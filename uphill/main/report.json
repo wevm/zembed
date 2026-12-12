@@ -1,244 +1,13 @@
 {
   "version": 1,
-  "score": 79,
+  "score": 80,
   "categories": [
-    {
-      "name": "cells",
-      "title": "Cells",
-      "subject": "quickjs-ng",
-      "description": "Cells on each JavaScript engine: startup, CPU on fixed workloads, memory, nested calls, snapshots, and the wasm a page loads.",
-      "score": 74,
-      "rounds": 5,
-      "metrics": [
-        {
-          "name": "cell-start",
-          "title": "Cell startup",
-          "description": "Start a cell process at once. Restore the realm from its image and touch no memory a cell does not use.",
-          "kind": "time",
-          "unit": "ns",
-          "value": 2238000,
-          "item": null,
-          "score": 85,
-          "target": 2000000,
-          "default": 2000000,
-          "note": null,
-          "better": "lower",
-          "weight": 15,
-          "rollup": "p90",
-          "items": []
-        },
-        {
-          "name": "warm-cell",
-          "title": "Warm cell",
-          "description": "Keep a later cell in an open process cheap. Reuse the process's buffers instead of rebuilding them.",
-          "kind": "time",
-          "unit": "ns",
-          "value": 702000,
-          "item": null,
-          "score": 74,
-          "target": 500000,
-          "default": 500000,
-          "note": null,
-          "better": "lower",
-          "weight": 10,
-          "rollup": "p90",
-          "items": []
-        },
-        {
-          "name": "tool-call",
-          "title": "Nested call round trip",
-          "description": "Hand a nested call to the host and resume on its answer without delay.",
-          "kind": "time",
-          "unit": "ns",
-          "value": 50400,
-          "item": null,
-          "score": 89,
-          "target": 50000,
-          "default": 50000,
-          "note": null,
-          "better": "lower",
-          "weight": 10,
-          "rollup": "p90",
-          "items": []
-        },
-        {
-          "name": "cpu-loop",
-          "title": "CPU, numeric loop",
-          "description": "Run a numeric loop at the speed of the best engine. Keep dispatch and number arithmetic off the slow path.",
-          "kind": "time",
-          "unit": "ns",
-          "value": 298815000,
-          "item": null,
-          "score": 82,
-          "target": 250000000,
-          "default": 250000000,
-          "note": null,
-          "better": "lower",
-          "weight": 5,
-          "rollup": "p90",
-          "items": []
-        },
-        {
-          "name": "cpu-calls",
-          "title": "CPU, calls",
-          "description": "Call a function at the speed of the best engine. Keep frames in the host's buffers and allocate none per call.",
-          "kind": "time",
-          "unit": "ns",
-          "value": 13299000,
-          "item": null,
-          "score": 82,
-          "target": 11000000,
-          "default": 11000000,
-          "note": null,
-          "better": "lower",
-          "weight": 5,
-          "rollup": "p90",
-          "items": []
-        },
-        {
-          "name": "cpu-json",
-          "title": "CPU, JSON",
-          "description": "Parse and stringify JSON at the speed of the best engine.",
-          "kind": "time",
-          "unit": "ns",
-          "value": 136577000,
-          "item": null,
-          "score": 22,
-          "target": 45000000,
-          "default": 45000000,
-          "note": null,
-          "better": "lower",
-          "weight": 5,
-          "rollup": "p90",
-          "items": []
-        },
-        {
-          "name": "cpu-regexp",
-          "title": "CPU, regular expressions",
-          "description": "Match and replace at the speed of the best engine. Build each result string once, never by repeated concatenation.",
-          "kind": "time",
-          "unit": "ns",
-          "value": 28123000,
-          "item": null,
-          "score": 38,
-          "target": 12000000,
-          "default": 12000000,
-          "note": null,
-          "better": "lower",
-          "weight": 5,
-          "rollup": "p90",
-          "items": []
-        },
-        {
-          "name": "cpu-strings",
-          "title": "CPU, strings",
-          "description": "Join, split, and search strings at the speed of the best engine. Build each result string once.",
-          "kind": "time",
-          "unit": "ns",
-          "value": 31558000,
-          "item": null,
-          "score": 70,
-          "target": 21000000,
-          "default": 21000000,
-          "note": null,
-          "better": "lower",
-          "weight": 5,
-          "rollup": "p90",
-          "items": []
-        },
-        {
-          "name": "cpu-objects",
-          "title": "CPU, objects and Map",
-          "description": "Fill a Map and sort its objects at the speed of the best engine. Find a key by its hash, never by a scan.",
-          "kind": "time",
-          "unit": "ns",
-          "value": 420666000,
-          "item": null,
-          "score": 85,
-          "target": 370000000,
-          "default": 370000000,
-          "note": null,
-          "better": "lower",
-          "weight": 5,
-          "rollup": "p90",
-          "items": []
-        },
-        {
-          "name": "cpu-promises",
-          "title": "CPU, promises",
-          "description": "Settle and await promises at the speed of the best engine.",
-          "kind": "time",
-          "unit": "ns",
-          "value": 33832000,
-          "item": null,
-          "score": 41,
-          "target": 15000000,
-          "default": 15000000,
-          "note": null,
-          "better": "lower",
-          "weight": 5,
-          "rollup": "p90",
-          "items": []
-        },
-        {
-          "name": "idle-rss",
-          "title": "Peak memory, empty cell",
-          "description": "Keep an empty cell's memory small. Reserve the heap and buffers without touching them.",
-          "kind": "size",
-          "unit": "B",
-          "value": 3690496,
-          "item": null,
-          "score": 88,
-          "target": 3500000,
-          "default": 3500000,
-          "note": null,
-          "better": "lower",
-          "weight": 5,
-          "rollup": "p90",
-          "items": []
-        },
-        {
-          "name": "work-rss",
-          "title": "Peak memory, 100,000 objects",
-          "description": "Keep a large heap compact. Lay out each object and Map entry in as few bytes as the best engine.",
-          "kind": "size",
-          "unit": "B",
-          "value": 43675648,
-          "item": null,
-          "score": 72,
-          "target": 30000000,
-          "default": 30000000,
-          "note": null,
-          "better": "lower",
-          "weight": 5,
-          "rollup": "p90",
-          "items": []
-        },
-        {
-          "name": "wasm-size",
-          "title": "Cell wasm download",
-          "description": "Keep the cell's wasm small. Link only the builtins a cell uses, and build with `wasm-opt -Oz`.",
-          "kind": "size",
-          "unit": "B",
-          "value": 275236,
-          "item": null,
-          "score": 89,
-          "target": 275000,
-          "default": 275000,
-          "note": null,
-          "better": "lower",
-          "weight": 5,
-          "rollup": "p90",
-          "items": []
-        }
-      ]
-    },
     {
       "name": "cells",
       "title": "Cells",
       "subject": "zembed",
       "description": "Cells on each JavaScript engine: startup, CPU on fixed workloads, memory, nested calls, snapshots, and the wasm a page loads.",
-      "score": 94,
+      "score": 97,
       "rounds": 5,
       "metrics": [
         {
@@ -247,9 +16,9 @@
           "description": "Start a cell process at once. Restore the realm from its image and touch no memory a cell does not use.",
           "kind": "time",
           "unit": "ns",
-          "value": 1509000,
+          "value": 953000,
           "item": null,
-          "score": 96,
+          "score": 100,
           "target": 2000000,
           "default": 2000000,
           "note": null,
@@ -264,7 +33,7 @@
           "description": "Keep a later cell in an open process cheap. Reuse the process's buffers instead of rebuilding them.",
           "kind": "time",
           "unit": "ns",
-          "value": 134000,
+          "value": 92000,
           "item": null,
           "score": 100,
           "target": 500000,
@@ -281,9 +50,9 @@
           "description": "Hand a nested call to the host and resume on its answer without delay.",
           "kind": "time",
           "unit": "ns",
-          "value": 49400,
+          "value": 38300,
           "item": null,
-          "score": 90,
+          "score": 96,
           "target": 50000,
           "default": 50000,
           "note": null,
@@ -298,7 +67,7 @@
           "description": "Run a numeric loop at the speed of the best engine. Keep dispatch and number arithmetic off the slow path.",
           "kind": "time",
           "unit": "ns",
-          "value": 45040000,
+          "value": 37441000,
           "item": null,
           "score": 100,
           "target": 250000000,
@@ -315,9 +84,9 @@
           "description": "Call a function at the speed of the best engine. Keep frames in the host's buffers and allocate none per call.",
           "kind": "time",
           "unit": "ns",
-          "value": 8871000,
+          "value": 5836000,
           "item": null,
-          "score": 95,
+          "score": 99,
           "target": 11000000,
           "default": 11000000,
           "note": null,
@@ -332,9 +101,9 @@
           "description": "Parse and stringify JSON at the speed of the best engine.",
           "kind": "time",
           "unit": "ns",
-          "value": 33397000,
+          "value": 23017000,
           "item": null,
-          "score": 96,
+          "score": 99,
           "target": 45000000,
           "default": 45000000,
           "note": null,
@@ -349,9 +118,9 @@
           "description": "Match and replace at the speed of the best engine. Build each result string once, never by repeated concatenation.",
           "kind": "time",
           "unit": "ns",
-          "value": 11242000,
+          "value": 8072000,
           "item": null,
-          "score": 92,
+          "score": 98,
           "target": 12000000,
           "default": 12000000,
           "note": null,
@@ -366,9 +135,9 @@
           "description": "Join, split, and search strings at the speed of the best engine. Build each result string once.",
           "kind": "time",
           "unit": "ns",
-          "value": 20788000,
+          "value": 14032000,
           "item": null,
-          "score": 90,
+          "score": 98,
           "target": 21000000,
           "default": 21000000,
           "note": null,
@@ -383,9 +152,9 @@
           "description": "Fill a Map and sort its objects at the speed of the best engine. Find a key by its hash, never by a scan.",
           "kind": "time",
           "unit": "ns",
-          "value": 212824000,
+          "value": 165137000,
           "item": null,
-          "score": 99,
+          "score": 100,
           "target": 370000000,
           "default": 370000000,
           "note": null,
@@ -400,9 +169,9 @@
           "description": "Settle and await promises at the speed of the best engine.",
           "kind": "time",
           "unit": "ns",
-          "value": 13514000,
+          "value": 9194000,
           "item": null,
-          "score": 93,
+          "score": 98,
           "target": 15000000,
           "default": 15000000,
           "note": null,
@@ -417,9 +186,9 @@
           "description": "Keep an empty cell's memory small. Reserve the heap and buffers without touching them.",
           "kind": "size",
           "unit": "B",
-          "value": 2244608,
+          "value": 2121728,
           "item": null,
-          "score": 98,
+          "score": 99,
           "target": 3500000,
           "default": 3500000,
           "note": null,
@@ -434,9 +203,9 @@
           "description": "Keep a large heap compact. Lay out each object and Map entry in as few bytes as the best engine.",
           "kind": "size",
           "unit": "B",
-          "value": 27291648,
+          "value": 27156480,
           "item": null,
-          "score": 92,
+          "score": 93,
           "target": 30000000,
           "default": 30000000,
           "note": null,
@@ -468,9 +237,9 @@
           "description": "Thaw a snapshot and continue the cell at once.",
           "kind": "time",
           "unit": "ns",
-          "value": 5260000,
+          "value": 3972000,
           "item": null,
-          "score": 98,
+          "score": 99,
           "target": 8000000,
           "default": 8000000,
           "note": null,
@@ -503,7 +272,7 @@
       "title": "Style",
       "subject": null,
       "description": null,
-      "score": 71,
+      "score": 72,
       "rounds": 1,
       "metrics": [
         {
@@ -512,9 +281,9 @@
           "description": "Keep each function to 70 physical lines or fewer, including its signature.",
           "kind": "check",
           "unit": null,
-          "value": 0.8181818181818182,
+          "value": 0.828125,
           "item": null,
-          "score": 82,
+          "score": 83,
           "target": null,
           "default": null,
           "note": null,
@@ -526,13 +295,13 @@
               "name": "build.zig",
               "value": false,
               "target": null,
-              "note": "line 64: build has 347 lines"
+              "note": "line 64: build has 318 lines"
             },
             {
               "name": "src/cell/main.zig",
               "value": false,
               "target": null,
-              "note": "line 28: main has 146 lines"
+              "note": "line 27: main has 146 lines"
             },
             {
               "name": "src/gc.zig",
@@ -562,19 +331,13 @@
               "name": "tests/sim/zjs.zig",
               "value": false,
               "target": null,
-              "note": "line 176: runSeed has 75 lines"
+              "note": "line 175: runSeed has 75 lines"
             },
             {
               "name": "tools/graph.zig",
               "value": false,
               "target": null,
               "note": "line 76: parse has 79 lines"
-            },
-            {
-              "name": "tools/jsdiff.zig",
-              "value": false,
-              "target": null,
-              "note": "line 94: main has 81 lines"
             },
             {
               "name": "tools/mutate.zig",
@@ -644,12 +407,6 @@
             },
             {
               "name": "src/cell/cellrun.zig",
-              "value": true,
-              "target": null,
-              "note": null
-            },
-            {
-              "name": "src/cell/qjs.c",
               "value": true,
               "target": null,
               "note": null
@@ -877,6 +634,12 @@
               "note": null
             },
             {
+              "name": "tools/jsdiff.zig",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
               "name": "tools/jsgen.zig",
               "value": true,
               "target": null,
@@ -890,12 +653,6 @@
             },
             {
               "name": "tools/jsmod.zig",
-              "value": true,
-              "target": null,
-              "note": null
-            },
-            {
-              "name": "tools/jsmod_qjs.c",
               "value": true,
               "target": null,
               "note": null
@@ -925,12 +682,6 @@
               "note": "grammar could not parse source near line 168"
             },
             {
-              "name": "src/cell/qjs.zig",
-              "value": null,
-              "target": null,
-              "note": "grammar could not parse the complete source"
-            },
-            {
               "name": "src/compiler.zig",
               "value": null,
               "target": null,
@@ -944,7 +695,7 @@
           "description": "Keep each line to 100 columns or fewer.",
           "kind": "check",
           "unit": null,
-          "value": 0.3188405797101449,
+          "value": 0.3181818181818182,
           "item": null,
           "score": 32,
           "target": null,
@@ -964,7 +715,7 @@
               "name": "build.zig",
               "value": false,
               "target": null,
-              "note": "line 28: 119 columns; line 68: 123 columns; line 69: 129 columns; line 72: 137 columns; line 73: 156 columns (and 95 more)"
+              "note": "line 28: 119 columns; line 68: 123 columns; line 69: 129 columns; line 72: 137 columns; line 73: 156 columns (and 83 more)"
             },
             {
               "name": "examples/evaluate.zig",
@@ -1006,13 +757,7 @@
               "name": "src/cell/main.zig",
               "value": false,
               "target": null,
-              "note": "line 4: 107 columns"
-            },
-            {
-              "name": "src/cell/qjs.c",
-              "value": false,
-              "target": null,
-              "note": "line 100: 102 columns; line 152: 106 columns; line 220: 154 columns; line 225: 110 columns; line 253: 105 columns"
+              "note": "line 3: 107 columns"
             },
             {
               "name": "src/compiler.zig",
@@ -1180,19 +925,19 @@
               "name": "tests/sim/zjs.zig",
               "value": false,
               "target": null,
-              "note": "line 75: 120 columns; line 128: 129 columns; line 176: 118 columns; line 189: 113 columns; line 198: 150 columns (and 17 more)"
+              "note": "line 4: 126 columns; line 74: 120 columns; line 127: 129 columns; line 175: 118 columns; line 188: 113 columns (and 18 more)"
             },
             {
               "name": "tools/jsdiff.zig",
               "value": false,
               "target": null,
-              "note": "line 6: 103 columns; line 27: 104 columns; line 99: 105 columns; line 167: 112 columns; line 201: 109 columns (and 15 more)"
+              "note": "line 223: 109 columns; line 269: 101 columns; line 388: 103 columns; line 417: 104 columns"
             },
             {
               "name": "tools/jsgen.zig",
               "value": false,
               "target": null,
-              "note": "line 12: 173 columns; line 161: 102 columns; line 183: 101 columns; line 209: 108 columns; line 215: 115 columns (and 37 more)"
+              "note": "line 13: 173 columns; line 162: 102 columns; line 184: 101 columns; line 210: 108 columns; line 216: 115 columns (and 37 more)"
             },
             {
               "name": "tools/jsimage.zig",
@@ -1204,13 +949,7 @@
               "name": "tools/jsmod.zig",
               "value": false,
               "target": null,
-              "note": "line 33: 119 columns; line 36: 194 columns; line 157: 115 columns"
-            },
-            {
-              "name": "tools/jsmod_qjs.c",
-              "value": false,
-              "target": null,
-              "note": "line 55: 122 columns; line 60: 116 columns"
+              "note": "line 33: 119 columns; line 144: 115 columns"
             },
             {
               "name": "tools/mutate.zig",
@@ -1250,12 +989,6 @@
             },
             {
               "name": "examples/cell.zig",
-              "value": true,
-              "target": null,
-              "note": null
-            },
-            {
-              "name": "src/cell/qjs.zig",
               "value": true,
               "target": null,
               "note": null
@@ -1376,9 +1109,9 @@
           "description": "Write each comment as a sentence that starts with a capital letter and ends with a full stop or a colon.",
           "kind": "check",
           "unit": null,
-          "value": 0.803030303030303,
+          "value": 0.828125,
           "item": null,
-          "score": 80,
+          "score": 83,
           "target": null,
           "default": null,
           "note": null,
@@ -1387,16 +1120,10 @@
           "rollup": null,
           "items": [
             {
-              "name": "bench/cells.zig",
-              "value": false,
-              "target": null,
-              "note": "line 154: quickjs-ng runs first: it is the reference each wo"
-            },
-            {
               "name": "build.zig",
               "value": false,
               "target": null,
-              "note": "line 166: quickjs-ng's order of each builtin's own propertie; line 192: test262 over djs's active set, against tests/test2"
+              "note": "line 170: test262 over djs's active set, against tests/test2"
             },
             {
               "name": "src/bigint.zig",
@@ -1456,13 +1183,7 @@
               "name": "tools/jsgen.zig",
               "value": false,
               "target": null,
-              "note": "line 363: quickjs-ng's reverse scan of an Int8Array compares; line 589: quickjs-ng 0.18.0 never settles a `return()` after"
-            },
-            {
-              "name": "tools/jsmod_qjs.c",
-              "value": false,
-              "target": null,
-              "note": "line 1: quickjs-ng's side of `zig build jsmod` (tools/jsmo"
+              "note": "line 364: quickjs-ng's reverse scan of an Int8Array compares; line 590: quickjs-ng 0.18.0 never settles a `return()` after"
             },
             {
               "name": "bench/budget.zig",
@@ -1472,6 +1193,12 @@
             },
             {
               "name": "bench/cell_snap.zig",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "bench/cells.zig",
               "value": true,
               "target": null,
               "note": null
@@ -1502,12 +1229,6 @@
             },
             {
               "name": "src/cell/main.zig",
-              "value": true,
-              "target": null,
-              "note": null
-            },
-            {
-              "name": "src/cell/qjs.c",
               "value": true,
               "target": null,
               "note": null
@@ -1789,12 +1510,6 @@
               "note": "grammar could not parse source near line 168"
             },
             {
-              "name": "src/cell/qjs.zig",
-              "value": null,
-              "target": null,
-              "note": "grammar could not parse the complete source"
-            },
-            {
               "name": "src/compiler.zig",
               "value": null,
               "target": null,
@@ -1886,18 +1601,6 @@
             },
             {
               "name": "src/cell/main.zig",
-              "value": true,
-              "target": null,
-              "note": null
-            },
-            {
-              "name": "src/cell/qjs.c",
-              "value": true,
-              "target": null,
-              "note": null
-            },
-            {
-              "name": "src/cell/qjs.zig",
               "value": true,
               "target": null,
               "note": null
@@ -2191,12 +1894,6 @@
               "note": null
             },
             {
-              "name": "tools/jsmod_qjs.c",
-              "value": true,
-              "target": null,
-              "note": null
-            },
-            {
               "name": "tools/mutate.zig",
               "value": true,
               "target": null,
@@ -2312,7 +2009,7 @@
               "name": "DECISIONS.md",
               "value": false,
               "target": null,
-              "note": "line 14: 30 words (limit 25): \"Its reverse scan compares each byte with a 16-bit copy of the value ( …  in  … …\" (and 11 more)"
+              "note": "line 9: 28 words (limit 25): \"Each jsdiff entry is  … , then quickjs-ng's replies in the order they came: the…\" (and 15 more)"
             },
             {
               "name": "README.md",
@@ -2324,13 +2021,13 @@
               "name": "bench/README.md",
               "value": false,
               "target": null,
-              "note": "line 3: 32 words (limit 25): \"zembed starts a cell in 1.6 ms, posts the fastest time on all seven CPU workloa…\" (and 1 more)"
+              "note": "line 3: 31 words (limit 25): \"zembed starts a cell in 1.6 ms, posts the fastest time on all seven CPU workloa…\" (and 1 more)"
             },
             {
               "name": "spec/cellrun/DESIGN.md",
               "value": false,
               "target": null,
-              "note": "line 3: 39 words (limit 25): \"The run protocol of a Code Mode cell on the zembed engine: how a run gets its f…\" (and 1 more)"
+              "note": "line 3: 39 words (limit 25): \"The run protocol of a Code Mode cell on the zembed engine: how a run gets its f…\" (and 2 more)"
             },
             {
               "name": "spec/jobs/DESIGN.md",
@@ -2366,19 +2063,19 @@
               "name": "DECISIONS.md",
               "value": false,
               "target": null,
-              "note": "line 9: 57 words (limit 50): \"A function took a binding's name when it was only part of the value.  … ,  … , …\" (and 9 more)"
+              "note": "line 9: 74 words (limit 50): \"What a recording holds. Each jsdiff entry is  … , then quickjs-ng's replies in …\" (and 10 more)"
             },
             {
               "name": "README.md",
               "value": false,
               "target": null,
-              "note": "line 5: 55 words (limit 50): \"A small embeddable JavaScript engine in Zig. It does no I/O, takes every buffer…\""
+              "note": "line 5: 58 words (limit 50): \"A small embeddable JavaScript engine in Zig. It does no I/O, takes every buffer…\""
             },
             {
               "name": "bench/README.md",
               "value": false,
               "target": null,
-              "note": "line 3: 53 words (limit 50): \"zembed starts a cell in 1.6 ms, posts the fastest time on all seven CPU workloa…\" (and 2 more)"
+              "note": "line 54: 54 words (limit 50): \"Uphill runs the same command 5 times in CI, scores each row against the best en…\""
             },
             {
               "name": "spec/cellrun/DESIGN.md",
@@ -2420,7 +2117,7 @@
               "name": "DECISIONS.md",
               "value": false,
               "target": null,
-              "note": "line 22: 7 sentences (limit 6): \"The metrics job installs Node and Bun, which Uphill's packs install their linte…\" (and 2 more)"
+              "note": "line 49: 7 sentences (limit 6): \"The metrics job installs Node and Bun, which Uphill's packs install their linte…\" (and 2 more)"
             },
             {
               "name": "README.md",
@@ -2474,7 +2171,7 @@
               "name": "DECISIONS.md",
               "value": false,
               "target": null,
-              "note": "line 58: \"was read\" may be passive voice"
+              "note": "line 7: \"are frozen\" may be passive voice (and 1 more)"
             },
             {
               "name": "README.md",
@@ -2528,7 +2225,7 @@
               "name": "DECISIONS.md",
               "value": false,
               "target": null,
-              "note": "line 9: \"it was\" is wordy or unneeded (and 1 more)"
+              "note": "line 36: \"it was\" is wordy or unneeded (and 1 more)"
             },
             {
               "name": "README.md",
@@ -2744,7 +2441,7 @@
               "name": "DECISIONS.md",
               "value": false,
               "target": null,
-              "note": "line 16: Possible perfect: \"had found\""
+              "note": "line 43: Possible perfect: \"had found\""
             },
             {
               "name": "README.md",
@@ -3057,12 +2754,6 @@
               "note": null
             },
             {
-              "name": "src/cell/qjs.zig",
-              "value": true,
-              "target": null,
-              "note": null
-            },
-            {
               "name": "src/cell/wasm.zig",
               "value": true,
               "target": null,
@@ -3293,7 +2984,7 @@
       "title": "Correctness",
       "subject": null,
       "description": null,
-      "score": 54,
+      "score": 55,
       "rounds": 1,
       "metrics": [
         {
@@ -3302,9 +2993,9 @@
           "description": "Keep each file parseable without syntax recovery.",
           "kind": "check",
           "unit": null,
-          "value": 0.9565217391304348,
+          "value": 0.9696969696969697,
           "item": null,
-          "score": 96,
+          "score": 97,
           "target": null,
           "default": null,
           "note": null,
@@ -3317,12 +3008,6 @@
               "value": false,
               "target": null,
               "note": "grammar could not parse source near line 168"
-            },
-            {
-              "name": "src/cell/qjs.zig",
-              "value": false,
-              "target": null,
-              "note": "grammar could not parse the complete source"
             },
             {
               "name": "src/compiler.zig",
@@ -3392,12 +3077,6 @@
             },
             {
               "name": "src/cell/main.zig",
-              "value": true,
-              "target": null,
-              "note": null
-            },
-            {
-              "name": "src/cell/qjs.c",
               "value": true,
               "target": null,
               "note": null
@@ -3680,12 +3359,6 @@
             },
             {
               "name": "tools/jsmod.zig",
-              "value": true,
-              "target": null,
-              "note": null
-            },
-            {
-              "name": "tools/jsmod_qjs.c",
               "value": true,
               "target": null,
               "note": null
@@ -3811,12 +3484,6 @@
               "note": null
             },
             {
-              "name": "src/cell/qjs.c",
-              "value": true,
-              "target": null,
-              "note": null
-            },
-            {
               "name": "src/cell/wasm.zig",
               "value": true,
               "target": null,
@@ -4099,12 +3766,6 @@
               "note": null
             },
             {
-              "name": "tools/jsmod_qjs.c",
-              "value": true,
-              "target": null,
-              "note": null
-            },
-            {
               "name": "tools/mutate.zig",
               "value": true,
               "target": null,
@@ -4147,12 +3808,6 @@
               "note": "grammar could not parse source near line 168"
             },
             {
-              "name": "src/cell/qjs.zig",
-              "value": null,
-              "target": null,
-              "note": "grammar could not parse the complete source"
-            },
-            {
               "name": "src/compiler.zig",
               "value": null,
               "target": null,
@@ -4166,9 +3821,9 @@
           "description": "Use explicitly sized integers in Rust and Zig, such as `u32`, not `usize`.",
           "kind": "check",
           "unit": null,
-          "value": 0.53125,
+          "value": 0.546875,
           "item": null,
-          "score": 53,
+          "score": 55,
           "target": null,
           "default": null,
           "note": null,
@@ -4180,7 +3835,7 @@
               "name": "bench/cells.zig",
               "value": false,
               "target": null,
-              "note": "line 458: usize; line 478: usize"
+              "note": "line 480: usize; line 500: usize"
             },
             {
               "name": "src/bigint.zig",
@@ -4294,7 +3949,7 @@
               "name": "tests/sim/zjs.zig",
               "value": false,
               "target": null,
-              "note": "line 434: usize; line 435: usize"
+              "note": "line 433: usize; line 434: usize"
             },
             {
               "name": "tools/conventions.zig",
@@ -4312,13 +3967,7 @@
               "name": "tools/jsdiff.zig",
               "value": false,
               "target": null,
-              "note": "line 110: usize; line 219: usize; line 220: usize; line 257: usize; line 269: usize (and 10 more)"
-            },
-            {
-              "name": "tools/jsmod.zig",
-              "value": false,
-              "target": null,
-              "note": "line 36: usize; line 36: usize; line 36: usize; line 36: usize; line 107: usize"
+              "note": "line 110: usize; line 285: usize; line 286: usize; line 328: usize; line 346: usize (and 9 more)"
             },
             {
               "name": "tools/mutate.zig",
@@ -4561,16 +4210,16 @@
               "note": null
             },
             {
+              "name": "tools/jsmod.zig",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
               "name": "src/bytecode.zig",
               "value": null,
               "target": null,
               "note": "grammar could not parse source near line 168"
-            },
-            {
-              "name": "src/cell/qjs.zig",
-              "value": null,
-              "target": null,
-              "note": "grammar could not parse the complete source"
             },
             {
               "name": "src/compiler.zig",
@@ -4587,7 +4236,7 @@
           "kind": "count",
           "unit": null,
           "value": 0,
-          "item": "tools/tidy.zig",
+          "item": "tools/trace.zig",
           "score": 0,
           "target": 2,
           "default": 2,
@@ -4609,12 +4258,6 @@
               "note": "0 assertions in 1 functions: main (0, line 6)"
             },
             {
-              "name": "src/cell/qjs.c",
-              "value": 0,
-              "target": null,
-              "note": "0 assertions in 11 functions: on_interrupt (0, line 28), js_exit (0, line 39), set_report (0, line 49)"
-            },
-            {
               "name": "tools/conventions.zig",
               "value": 0,
               "target": null,
@@ -4624,13 +4267,7 @@
               "name": "tools/jsmod.zig",
               "value": 0,
               "target": null,
-              "note": "0 assertions in 10 functions: main (0, line 41), parse (0, line 78), source (0, line 102)"
-            },
-            {
-              "name": "tools/jsmod_qjs.c",
-              "value": 0,
-              "target": null,
-              "note": "0 assertions in 4 functions: eval_text (0, line 18), load_module (0, line 29), call_global (0, line 44)"
+              "note": "0 assertions in 8 functions: main (0, line 39), parse (0, line 79), source (0, line 103)"
             },
             {
               "name": "tools/tidy.zig",
@@ -4648,7 +4285,7 @@
               "name": "tools/jsgen.zig",
               "value": 0.06,
               "target": null,
-              "note": "3 assertions in 50 functions: init (0, line 32), r (0, line 36), w (0, line 45)"
+              "note": "3 assertions in 50 functions: init (0, line 33), r (0, line 37), w (0, line 46)"
             },
             {
               "name": "tools/test262.zig",
@@ -4696,7 +4333,7 @@
               "name": "bench/cells.zig",
               "value": 0.375,
               "target": null,
-              "note": "9 assertions in 24 functions: usage (0, line 186), emit (0, line 196), measureStart (0, line 212)"
+              "note": "9 assertions in 24 functions: usage (0, line 210), emit (0, line 220), measureStart (0, line 236)"
             },
             {
               "name": "src/snapshot_fuzz.zig",
@@ -4705,16 +4342,16 @@
               "note": "3 assertions in 8 functions: alloc (0, line 24), free (0, line 35), fuzzOne (0, line 71)"
             },
             {
-              "name": "build.zig",
-              "value": 0.38461538461538464,
-              "target": null,
-              "note": "5 assertions in 13 functions: build (0, line 64), jsCellModule (0, line 413), qjsModule (0, line 433)"
-            },
-            {
               "name": "tools/tlc.zig",
               "value": 0.4,
               "target": null,
               "note": "2 assertions in 5 functions: keep (0, line 85), isTemporal (0, line 180), violated (0, line 186)"
+            },
+            {
+              "name": "build.zig",
+              "value": 0.4166666666666667,
+              "target": null,
+              "note": "5 assertions in 12 functions: build (0, line 64), jsCellModule (0, line 384), cellWasm (0, line 402)"
             },
             {
               "name": "src/ops.zig",
@@ -4759,12 +4396,6 @@
               "note": "11 assertions in 22 functions: unit (0, line 34), codePoint (0, line 45), encodeFn (0, line 82)"
             },
             {
-              "name": "tools/jsdiff.zig",
-              "value": 0.5,
-              "target": null,
-              "note": "13 assertions in 26 functions: restart (0, line 46), open (0, line 51), main (0, line 94)"
-            },
-            {
               "name": "src/bigint.zig",
               "value": 0.5384615384615384,
               "target": null,
@@ -4798,7 +4429,7 @@
               "name": "src/cell/wasm.zig",
               "value": 0.6666666666666666,
               "target": null,
-              "note": "8 assertions in 12 functions: bytesOf (0, line 37), zcc_free (0, line 48), zcc_open (0, line 52)"
+              "note": "8 assertions in 12 functions: bytesOf (0, line 36), zcc_free (0, line 47), zcc_open (0, line 51)"
             },
             {
               "name": "tools/mutate.zig",
@@ -4816,7 +4447,7 @@
               "name": "src/cell/main.zig",
               "value": 0.7142857142857143,
               "target": null,
-              "note": "5 assertions in 7 functions: main (0, line 28), fresh (0, line 176), retire (0, line 187)"
+              "note": "5 assertions in 7 functions: main (0, line 27), fresh (0, line 175), retire (0, line 186)"
             },
             {
               "name": "src/sum.zig",
@@ -4829,6 +4460,12 @@
               "value": 0.75,
               "target": null,
               "note": "15 assertions in 20 functions: isPromise (0, line 54), toPromise (0, line 59), resolve (0, line 67)"
+            },
+            {
+              "name": "tools/jsdiff.zig",
+              "value": 0.76,
+              "target": null,
+              "note": "19 assertions in 25 functions: restart (0, line 41), open (0, line 46), main (0, line 97)"
             },
             {
               "name": "src/lexer.zig",
@@ -4970,9 +4607,9 @@
           "description": "Check one condition in each assertion: `assert(a); assert(b);`, not `assert(a and b)`.",
           "kind": "check",
           "unit": null,
-          "value": 0.639344262295082,
+          "value": 0.6271186440677966,
           "item": null,
-          "score": 64,
+          "score": 63,
           "target": null,
           "default": null,
           "note": null,
@@ -5167,12 +4804,6 @@
               "note": null
             },
             {
-              "name": "src/cell/qjs.c",
-              "value": true,
-              "target": null,
-              "note": null
-            },
-            {
               "name": "src/cell/wasm.zig",
               "value": true,
               "target": null,
@@ -5311,12 +4942,6 @@
               "note": null
             },
             {
-              "name": "tools/jsmod_qjs.c",
-              "value": true,
-              "target": null,
-              "note": null
-            },
-            {
               "name": "tools/mutate.zig",
               "value": true,
               "target": null,
@@ -5351,12 +4976,6 @@
               "value": null,
               "target": null,
               "note": "grammar could not parse source near line 168"
-            },
-            {
-              "name": "src/cell/qjs.zig",
-              "value": null,
-              "target": null,
-              "note": "grammar could not parse the complete source"
             },
             {
               "name": "src/compiler.zig",
@@ -5427,6 +5046,12 @@
           "rollup": null,
           "items": [
             {
+              "name": "ea33763",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
               "name": "fc00779",
               "value": true,
               "target": null,
@@ -5492,6 +5117,12 @@
           "weight": 1,
           "rollup": null,
           "items": [
+            {
+              "name": "ea33763",
+              "value": true,
+              "target": null,
+              "note": null
+            },
             {
               "name": "fc00779",
               "value": true,
@@ -5559,6 +5190,12 @@
           "rollup": null,
           "items": [
             {
+              "name": "ea33763",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
               "name": "fc00779",
               "value": true,
               "target": null,
@@ -5624,6 +5261,12 @@
           "weight": 1,
           "rollup": null,
           "items": [
+            {
+              "name": "ea33763",
+              "value": true,
+              "target": null,
+              "note": null
+            },
             {
               "name": "fc00779",
               "value": true,
@@ -5691,6 +5334,12 @@
           "rollup": null,
           "items": [
             {
+              "name": "ea33763",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
               "name": "fc00779",
               "value": true,
               "target": null,
@@ -5757,6 +5406,12 @@
           "rollup": null,
           "items": [
             {
+              "name": "ea33763",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
               "name": "fc00779",
               "value": true,
               "target": null,
@@ -5822,6 +5477,12 @@
           "weight": 1,
           "rollup": null,
           "items": [
+            {
+              "name": "ea33763",
+              "value": true,
+              "target": null,
+              "note": null
+            },
             {
               "name": "fc00779",
               "value": true,
@@ -6179,18 +5840,6 @@
               "note": "source scanner: tools/test262.zig: build-defined Zig import cell"
             },
             {
-              "name": "src/cell/qjs.c",
-              "value": null,
-              "target": null,
-              "note": "source scanner: tools/jsmod_qjs.c: unresolved module tools/quickjs.h"
-            },
-            {
-              "name": "src/cell/qjs.zig",
-              "value": null,
-              "target": null,
-              "note": "source scanner: tools/test262.zig: build-defined Zig import cell"
-            },
-            {
               "name": "src/cell/wasm.zig",
               "value": null,
               "target": null,
@@ -6299,12 +5948,6 @@
               "note": "source scanner: tools/test262.zig: build-defined Zig import cell"
             },
             {
-              "name": "tools/jsmod_qjs.c",
-              "value": null,
-              "target": null,
-              "note": "source scanner: tools/jsmod_qjs.c: unresolved module tools/quickjs.h"
-            },
-            {
               "name": "tools/mutate.zig",
               "value": null,
               "target": null,
@@ -6390,12 +6033,6 @@
             },
             {
               "name": "src/builtins.zig",
-              "value": true,
-              "target": null,
-              "note": "source scanner"
-            },
-            {
-              "name": "src/cell/qjs.c",
               "value": true,
               "target": null,
               "note": "source scanner"
@@ -6521,12 +6158,6 @@
               "note": "source scanner"
             },
             {
-              "name": "tools/jsmod_qjs.c",
-              "value": true,
-              "target": null,
-              "note": "source scanner"
-            },
-            {
               "name": "bench/cells.zig",
               "value": null,
               "target": null,
@@ -6548,7 +6179,7 @@
               "name": "src/cell/cell.zig",
               "value": null,
               "target": null,
-              "note": "source scanner: ambiguous type name Cell"
+              "note": "source scanner: ambiguous type name State"
             },
             {
               "name": "src/cell/cellrun.zig",
@@ -6561,12 +6192,6 @@
               "value": null,
               "target": null,
               "note": "source scanner: ambiguous type name Request"
-            },
-            {
-              "name": "src/cell/qjs.zig",
-              "value": null,
-              "target": null,
-              "note": "source scanner: ambiguous type name Cell"
             },
             {
               "name": "src/compiler.zig",
@@ -6797,12 +6422,6 @@
               "note": "source scanner"
             },
             {
-              "name": "src/cell/qjs.c",
-              "value": true,
-              "target": null,
-              "note": "source scanner"
-            },
-            {
               "name": "src/cell/wasm.zig",
               "value": true,
               "target": null,
@@ -6917,12 +6536,6 @@
               "note": "source scanner"
             },
             {
-              "name": "tools/jsmod_qjs.c",
-              "value": true,
-              "target": null,
-              "note": "source scanner"
-            },
-            {
               "name": "bench/cells.zig",
               "value": null,
               "target": null,
@@ -6944,7 +6557,7 @@
               "name": "src/cell/cell.zig",
               "value": null,
               "target": null,
-              "note": "source scanner: ambiguous type name Cell"
+              "note": "source scanner: ambiguous type name State"
             },
             {
               "name": "src/cell/cellrun.zig",
@@ -6957,12 +6570,6 @@
               "value": null,
               "target": null,
               "note": "source scanner: ambiguous type name Request"
-            },
-            {
-              "name": "src/cell/qjs.zig",
-              "value": null,
-              "target": null,
-              "note": "source scanner: ambiguous type name Cell"
             },
             {
               "name": "src/compiler.zig",
@@ -7253,18 +6860,6 @@
               "note": "source scanner: tools/test262.zig: build-defined Zig import cell"
             },
             {
-              "name": "src/cell/qjs.c",
-              "value": null,
-              "target": null,
-              "note": "source scanner: tools/jsmod_qjs.c: unresolved module tools/quickjs.h"
-            },
-            {
-              "name": "src/cell/qjs.zig",
-              "value": null,
-              "target": null,
-              "note": "source scanner: tools/test262.zig: build-defined Zig import cell"
-            },
-            {
               "name": "src/cell/wasm.zig",
               "value": null,
               "target": null,
@@ -7505,12 +7100,6 @@
               "note": "source scanner: tools/test262.zig: build-defined Zig import cell"
             },
             {
-              "name": "tools/jsmod_qjs.c",
-              "value": null,
-              "target": null,
-              "note": "source scanner: tools/jsmod_qjs.c: unresolved module tools/quickjs.h"
-            },
-            {
               "name": "tools/mutate.zig",
               "value": null,
               "target": null,
@@ -7557,20 +7146,40 @@
       "subject": null,
       "metric": "assertion-density",
       "item": null,
-      "items": 57,
+      "items": 55,
       "value": 0,
       "target": 2,
-      "gain": 23
+      "gain": 22
     },
     {
       "category": "style",
       "subject": null,
       "metric": "line-length",
       "item": null,
-      "items": 47,
+      "items": 45,
       "value": false,
       "target": true,
       "gain": 14
+    },
+    {
+      "category": "correctness",
+      "subject": null,
+      "metric": "sized-integers",
+      "item": null,
+      "items": 29,
+      "value": false,
+      "target": true,
+      "gain": 11
+    },
+    {
+      "category": "correctness",
+      "subject": null,
+      "metric": "compound-assertions",
+      "item": null,
+      "items": 22,
+      "value": false,
+      "target": true,
+      "gain": 9
     },
     {
       "category": "architecture",
@@ -7605,16 +7214,6 @@
     {
       "category": "style",
       "subject": null,
-      "metric": "comment-sentences",
-      "item": null,
-      "items": 13,
-      "value": false,
-      "target": true,
-      "gain": 4
-    },
-    {
-      "category": "style",
-      "subject": null,
       "metric": "workflow-keys",
       "item": ".github/workflows/docs.yml",
       "items": 1,
@@ -7633,54 +7232,24 @@
       "gain": 4
     },
     {
-      "category": "cells",
-      "subject": "quickjs-ng",
-      "metric": "cpu-json",
-      "item": null,
-      "items": 1,
-      "value": 136577000,
-      "target": 45000000,
-      "gain": 4
-    },
-    {
       "category": "style",
       "subject": null,
       "metric": "function-length",
       "item": null,
-      "items": 12,
+      "items": 11,
       "value": false,
       "target": true,
-      "gain": 4
-    },
-    {
-      "category": "cells",
-      "subject": "quickjs-ng",
-      "metric": "cpu-regexp",
-      "item": null,
-      "items": 1,
-      "value": 28123000,
-      "target": 12000000,
       "gain": 3
     },
     {
-      "category": "cells",
-      "subject": "quickjs-ng",
-      "metric": "cpu-promises",
+      "category": "style",
+      "subject": null,
+      "metric": "comment-sentences",
       "item": null,
-      "items": 1,
-      "value": 33832000,
-      "target": 15000000,
+      "items": 11,
+      "value": false,
+      "target": true,
       "gain": 3
-    },
-    {
-      "category": "cells",
-      "subject": "quickjs-ng",
-      "metric": "warm-cell",
-      "item": null,
-      "items": 1,
-      "value": 702000,
-      "target": 500000,
-      "gain": 2
     },
     {
       "category": "documentation",
@@ -7950,26 +7519,6 @@
       "items": 1,
       "value": false,
       "target": true,
-      "gain": 1
-    },
-    {
-      "category": "cells",
-      "subject": "quickjs-ng",
-      "metric": "cpu-strings",
-      "item": null,
-      "items": 1,
-      "value": 31558000,
-      "target": 21000000,
-      "gain": 1
-    },
-    {
-      "category": "cells",
-      "subject": "quickjs-ng",
-      "metric": "work-rss",
-      "item": null,
-      "items": 1,
-      "value": 43675648,
-      "target": 30000000,
       "gain": 1
     },
     {
@@ -8251,548 +7800,9 @@
       "value": 389939,
       "target": 275000,
       "gain": 1
-    },
-    {
-      "category": "cells",
-      "subject": "quickjs-ng",
-      "metric": "cell-start",
-      "item": null,
-      "items": 1,
-      "value": 2238000,
-      "target": 2000000,
-      "gain": 1
-    },
-    {
-      "category": "correctness",
-      "subject": null,
-      "metric": "sized-integers",
-      "item": "bench/cells.zig",
-      "items": 1,
-      "value": false,
-      "target": true,
-      "gain": 1
-    },
-    {
-      "category": "correctness",
-      "subject": null,
-      "metric": "sized-integers",
-      "item": "src/bigint.zig",
-      "items": 1,
-      "value": false,
-      "target": true,
-      "gain": 1
-    },
-    {
-      "category": "correctness",
-      "subject": null,
-      "metric": "sized-integers",
-      "item": "src/cell/cell.zig",
-      "items": 1,
-      "value": false,
-      "target": true,
-      "gain": 1
-    },
-    {
-      "category": "correctness",
-      "subject": null,
-      "metric": "sized-integers",
-      "item": "src/heap.zig",
-      "items": 1,
-      "value": false,
-      "target": true,
-      "gain": 1
-    },
-    {
-      "category": "correctness",
-      "subject": null,
-      "metric": "sized-integers",
-      "item": "src/lexer.zig",
-      "items": 1,
-      "value": false,
-      "target": true,
-      "gain": 1
-    },
-    {
-      "category": "correctness",
-      "subject": null,
-      "metric": "sized-integers",
-      "item": "src/lz.zig",
-      "items": 1,
-      "value": false,
-      "target": true,
-      "gain": 1
-    },
-    {
-      "category": "correctness",
-      "subject": null,
-      "metric": "sized-integers",
-      "item": "src/order.zig",
-      "items": 1,
-      "value": false,
-      "target": true,
-      "gain": 1
-    },
-    {
-      "category": "correctness",
-      "subject": null,
-      "metric": "sized-integers",
-      "item": "src/peephole.zig",
-      "items": 1,
-      "value": false,
-      "target": true,
-      "gain": 1
-    },
-    {
-      "category": "correctness",
-      "subject": null,
-      "metric": "sized-integers",
-      "item": "src/regexp.zig",
-      "items": 1,
-      "value": false,
-      "target": true,
-      "gain": 1
-    },
-    {
-      "category": "correctness",
-      "subject": null,
-      "metric": "sized-integers",
-      "item": "src/snapshot.zig",
-      "items": 1,
-      "value": false,
-      "target": true,
-      "gain": 1
-    },
-    {
-      "category": "correctness",
-      "subject": null,
-      "metric": "sized-integers",
-      "item": "src/snapshot_fuzz.zig",
-      "items": 1,
-      "value": false,
-      "target": true,
-      "gain": 1
-    },
-    {
-      "category": "correctness",
-      "subject": null,
-      "metric": "sized-integers",
-      "item": "src/strings.zig",
-      "items": 1,
-      "value": false,
-      "target": true,
-      "gain": 1
-    },
-    {
-      "category": "correctness",
-      "subject": null,
-      "metric": "sized-integers",
-      "item": "src/typed.zig",
-      "items": 1,
-      "value": false,
-      "target": true,
-      "gain": 1
-    },
-    {
-      "category": "correctness",
-      "subject": null,
-      "metric": "sized-integers",
-      "item": "src/unicode.zig",
-      "items": 1,
-      "value": false,
-      "target": true,
-      "gain": 1
-    },
-    {
-      "category": "correctness",
-      "subject": null,
-      "metric": "sized-integers",
-      "item": "src/vm.zig",
-      "items": 1,
-      "value": false,
-      "target": true,
-      "gain": 1
-    },
-    {
-      "category": "correctness",
-      "subject": null,
-      "metric": "sized-integers",
-      "item": "src/zembed.zig",
-      "items": 1,
-      "value": false,
-      "target": true,
-      "gain": 1
-    },
-    {
-      "category": "correctness",
-      "subject": null,
-      "metric": "sized-integers",
-      "item": "tests/labs/cellrun_lab.zig",
-      "items": 1,
-      "value": false,
-      "target": true,
-      "gain": 1
-    },
-    {
-      "category": "correctness",
-      "subject": null,
-      "metric": "sized-integers",
-      "item": "tests/labs/jobs_lab.zig",
-      "items": 1,
-      "value": false,
-      "target": true,
-      "gain": 1
-    },
-    {
-      "category": "correctness",
-      "subject": null,
-      "metric": "sized-integers",
-      "item": "tests/labs/modules_lab.zig",
-      "items": 1,
-      "value": false,
-      "target": true,
-      "gain": 1
-    },
-    {
-      "category": "correctness",
-      "subject": null,
-      "metric": "sized-integers",
-      "item": "tests/sim/zjs.zig",
-      "items": 1,
-      "value": false,
-      "target": true,
-      "gain": 1
-    },
-    {
-      "category": "correctness",
-      "subject": null,
-      "metric": "sized-integers",
-      "item": "tools/conventions.zig",
-      "items": 1,
-      "value": false,
-      "target": true,
-      "gain": 1
-    },
-    {
-      "category": "correctness",
-      "subject": null,
-      "metric": "sized-integers",
-      "item": "tools/graph.zig",
-      "items": 1,
-      "value": false,
-      "target": true,
-      "gain": 1
-    },
-    {
-      "category": "correctness",
-      "subject": null,
-      "metric": "sized-integers",
-      "item": "tools/jsdiff.zig",
-      "items": 1,
-      "value": false,
-      "target": true,
-      "gain": 1
-    },
-    {
-      "category": "correctness",
-      "subject": null,
-      "metric": "sized-integers",
-      "item": "tools/jsmod.zig",
-      "items": 1,
-      "value": false,
-      "target": true,
-      "gain": 1
-    },
-    {
-      "category": "correctness",
-      "subject": null,
-      "metric": "sized-integers",
-      "item": "tools/mutate.zig",
-      "items": 1,
-      "value": false,
-      "target": true,
-      "gain": 1
-    },
-    {
-      "category": "correctness",
-      "subject": null,
-      "metric": "sized-integers",
-      "item": "tools/test262.zig",
-      "items": 1,
-      "value": false,
-      "target": true,
-      "gain": 1
-    },
-    {
-      "category": "correctness",
-      "subject": null,
-      "metric": "sized-integers",
-      "item": "tools/tidy.zig",
-      "items": 1,
-      "value": false,
-      "target": true,
-      "gain": 1
-    },
-    {
-      "category": "correctness",
-      "subject": null,
-      "metric": "sized-integers",
-      "item": "tools/tlc.zig",
-      "items": 1,
-      "value": false,
-      "target": true,
-      "gain": 1
-    },
-    {
-      "category": "correctness",
-      "subject": null,
-      "metric": "sized-integers",
-      "item": "tools/trace.zig",
-      "items": 1,
-      "value": false,
-      "target": true,
-      "gain": 1
-    },
-    {
-      "category": "correctness",
-      "subject": null,
-      "metric": "sized-integers",
-      "item": "tools/unicode.zig",
-      "items": 1,
-      "value": false,
-      "target": true,
-      "gain": 1
-    },
-    {
-      "category": "correctness",
-      "subject": null,
-      "metric": "compound-assertions",
-      "item": "src/bigint.zig",
-      "items": 1,
-      "value": false,
-      "target": true,
-      "gain": 1
-    },
-    {
-      "category": "correctness",
-      "subject": null,
-      "metric": "compound-assertions",
-      "item": "src/cell/cellrun.zig",
-      "items": 1,
-      "value": false,
-      "target": true,
-      "gain": 1
-    },
-    {
-      "category": "correctness",
-      "subject": null,
-      "metric": "compound-assertions",
-      "item": "src/errors.zig",
-      "items": 1,
-      "value": false,
-      "target": true,
-      "gain": 1
-    },
-    {
-      "category": "correctness",
-      "subject": null,
-      "metric": "compound-assertions",
-      "item": "src/gc.zig",
-      "items": 1,
-      "value": false,
-      "target": true,
-      "gain": 1
-    },
-    {
-      "category": "correctness",
-      "subject": null,
-      "metric": "compound-assertions",
-      "item": "src/iter.zig",
-      "items": 1,
-      "value": false,
-      "target": true,
-      "gain": 1
-    },
-    {
-      "category": "correctness",
-      "subject": null,
-      "metric": "compound-assertions",
-      "item": "src/json.zig",
-      "items": 1,
-      "value": false,
-      "target": true,
-      "gain": 1
-    },
-    {
-      "category": "correctness",
-      "subject": null,
-      "metric": "compound-assertions",
-      "item": "src/libm.zig",
-      "items": 1,
-      "value": false,
-      "target": true,
-      "gain": 1
-    },
-    {
-      "category": "correctness",
-      "subject": null,
-      "metric": "compound-assertions",
-      "item": "src/module.zig",
-      "items": 1,
-      "value": false,
-      "target": true,
-      "gain": 1
-    },
-    {
-      "category": "correctness",
-      "subject": null,
-      "metric": "compound-assertions",
-      "item": "src/natives.zig",
-      "items": 1,
-      "value": false,
-      "target": true,
-      "gain": 1
-    },
-    {
-      "category": "correctness",
-      "subject": null,
-      "metric": "compound-assertions",
-      "item": "src/object.zig",
-      "items": 1,
-      "value": false,
-      "target": true,
-      "gain": 1
-    },
-    {
-      "category": "correctness",
-      "subject": null,
-      "metric": "compound-assertions",
-      "item": "src/ops.zig",
-      "items": 1,
-      "value": false,
-      "target": true,
-      "gain": 1
-    },
-    {
-      "category": "correctness",
-      "subject": null,
-      "metric": "compound-assertions",
-      "item": "src/peephole.zig",
-      "items": 1,
-      "value": false,
-      "target": true,
-      "gain": 1
-    },
-    {
-      "category": "correctness",
-      "subject": null,
-      "metric": "compound-assertions",
-      "item": "src/promise.zig",
-      "items": 1,
-      "value": false,
-      "target": true,
-      "gain": 1
-    },
-    {
-      "category": "correctness",
-      "subject": null,
-      "metric": "compound-assertions",
-      "item": "src/regexp.zig",
-      "items": 1,
-      "value": false,
-      "target": true,
-      "gain": 1
-    },
-    {
-      "category": "correctness",
-      "subject": null,
-      "metric": "compound-assertions",
-      "item": "src/run.zig",
-      "items": 1,
-      "value": false,
-      "target": true,
-      "gain": 1
-    },
-    {
-      "category": "correctness",
-      "subject": null,
-      "metric": "compound-assertions",
-      "item": "src/snapshot.zig",
-      "items": 1,
-      "value": false,
-      "target": true,
-      "gain": 1
-    },
-    {
-      "category": "correctness",
-      "subject": null,
-      "metric": "compound-assertions",
-      "item": "src/strings.zig",
-      "items": 1,
-      "value": false,
-      "target": true,
-      "gain": 1
-    },
-    {
-      "category": "correctness",
-      "subject": null,
-      "metric": "compound-assertions",
-      "item": "src/sum.zig",
-      "items": 1,
-      "value": false,
-      "target": true,
-      "gain": 1
-    },
-    {
-      "category": "correctness",
-      "subject": null,
-      "metric": "compound-assertions",
-      "item": "src/typed.zig",
-      "items": 1,
-      "value": false,
-      "target": true,
-      "gain": 1
-    },
-    {
-      "category": "correctness",
-      "subject": null,
-      "metric": "compound-assertions",
-      "item": "src/unicode.zig",
-      "items": 1,
-      "value": false,
-      "target": true,
-      "gain": 1
-    },
-    {
-      "category": "correctness",
-      "subject": null,
-      "metric": "compound-assertions",
-      "item": "src/vm.zig",
-      "items": 1,
-      "value": false,
-      "target": true,
-      "gain": 1
-    },
-    {
-      "category": "correctness",
-      "subject": null,
-      "metric": "compound-assertions",
-      "item": "tools/test262.zig",
-      "items": 1,
-      "value": false,
-      "target": true,
-      "gain": 1
     }
   ],
   "changes": [
-    {
-      "category": "cells",
-      "subject": "quickjs-ng",
-      "metric": "wasm-size",
-      "item": null,
-      "change": "new",
-      "before": null,
-      "after": null
-    },
     {
       "category": "cells",
       "subject": "zembed",
