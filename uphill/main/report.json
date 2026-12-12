@@ -16,7 +16,7 @@
           "description": "Start a cell process at once. Restore the realm from its image and touch no memory a cell does not use.",
           "kind": "time",
           "unit": "ns",
-          "value": 1184000,
+          "value": 1065000,
           "item": null,
           "score": 99,
           "target": 2000000,
@@ -33,7 +33,7 @@
           "description": "Keep a later cell in an open process cheap. Reuse the process's buffers instead of rebuilding them.",
           "kind": "time",
           "unit": "ns",
-          "value": 95000,
+          "value": 99000,
           "item": null,
           "score": 100,
           "target": 500000,
@@ -50,9 +50,9 @@
           "description": "Hand a nested call to the host and resume on its answer without delay.",
           "kind": "time",
           "unit": "ns",
-          "value": 30500,
+          "value": 43300,
           "item": null,
-          "score": 99,
+          "score": 94,
           "target": 50000,
           "default": 50000,
           "note": null,
@@ -67,7 +67,7 @@
           "description": "Run a numeric loop at the speed of the best engine. Keep dispatch and number arithmetic off the slow path.",
           "kind": "time",
           "unit": "ns",
-          "value": 39035000,
+          "value": 41588000,
           "item": null,
           "score": 100,
           "target": 250000000,
@@ -84,9 +84,9 @@
           "description": "Call a function at the speed of the best engine. Keep frames in the host's buffers and allocate none per call.",
           "kind": "time",
           "unit": "ns",
-          "value": 6820000,
+          "value": 6373000,
           "item": null,
-          "score": 98,
+          "score": 99,
           "target": 11000000,
           "default": 11000000,
           "note": null,
@@ -101,7 +101,7 @@
           "description": "Parse and stringify JSON at the speed of the best engine.",
           "kind": "time",
           "unit": "ns",
-          "value": 26908000,
+          "value": 25850000,
           "item": null,
           "score": 99,
           "target": 45000000,
@@ -118,9 +118,9 @@
           "description": "Match and replace at the speed of the best engine. Build each result string once, never by repeated concatenation.",
           "kind": "time",
           "unit": "ns",
-          "value": 8573000,
+          "value": 9355000,
           "item": null,
-          "score": 97,
+          "score": 96,
           "target": 12000000,
           "default": 12000000,
           "note": null,
@@ -135,7 +135,7 @@
           "description": "Join, split, and search strings at the speed of the best engine. Build each result string once.",
           "kind": "time",
           "unit": "ns",
-          "value": 16472000,
+          "value": 16181000,
           "item": null,
           "score": 96,
           "target": 21000000,
@@ -152,9 +152,9 @@
           "description": "Fill a Map and sort its objects at the speed of the best engine. Find a key by its hash, never by a scan.",
           "kind": "time",
           "unit": "ns",
-          "value": 168468000,
+          "value": 188078000,
           "item": null,
-          "score": 100,
+          "score": 99,
           "target": 370000000,
           "default": 370000000,
           "note": null,
@@ -169,7 +169,7 @@
           "description": "Settle and await promises at the speed of the best engine.",
           "kind": "time",
           "unit": "ns",
-          "value": 11042000,
+          "value": 10329000,
           "item": null,
           "score": 97,
           "target": 15000000,
@@ -186,9 +186,9 @@
           "description": "Keep an empty cell's memory small. Reserve the heap and buffers without touching them.",
           "kind": "size",
           "unit": "B",
-          "value": 2252800,
+          "value": 2121728,
           "item": null,
-          "score": 98,
+          "score": 99,
           "target": 3500000,
           "default": 3500000,
           "note": null,
@@ -203,9 +203,9 @@
           "description": "Keep a large heap compact. Lay out each object and Map entry in as few bytes as the best engine.",
           "kind": "size",
           "unit": "B",
-          "value": 27287552,
+          "value": 27156480,
           "item": null,
-          "score": 92,
+          "score": 93,
           "target": 30000000,
           "default": 30000000,
           "note": null,
@@ -237,7 +237,7 @@
           "description": "Thaw a snapshot and continue the cell at once.",
           "kind": "time",
           "unit": "ns",
-          "value": 4390000,
+          "value": 4441000,
           "item": null,
           "score": 99,
           "target": 8000000,
@@ -2231,7 +2231,7 @@
               "name": "README.md",
               "value": false,
               "target": null,
-              "note": "line 42: \"multiple\" is wordy or unneeded"
+              "note": "line 44: \"multiple\" is wordy or unneeded"
             },
             {
               "name": "spec/cellrun/DESIGN.md",
@@ -2279,7 +2279,7 @@
               "name": "README.md",
               "value": false,
               "target": null,
-              "note": "line 17: \"several\" is a weasel word (and 2 more)"
+              "note": "line 17: \"several\" is a weasel word (and 3 more)"
             },
             {
               "name": "spec/jobs/DESIGN.md",
@@ -2657,7 +2657,7 @@
               "name": "README.md",
               "value": false,
               "target": null,
-              "note": "line 285: Emoji: \"✅\" (and 23 more)"
+              "note": "line 292: Emoji: \"✅\" (and 23 more)"
             },
             {
               "name": "DECISIONS.md",
@@ -5046,6 +5046,18 @@
           "rollup": null,
           "items": [
             {
+              "name": "35a4281",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "5d16ada",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
               "name": "c5eec9b",
               "value": true,
               "target": null,
@@ -5207,6 +5219,18 @@
           "weight": 1,
           "rollup": null,
           "items": [
+            {
+              "name": "35a4281",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "5d16ada",
+              "value": true,
+              "target": null,
+              "note": null
+            },
             {
               "name": "c5eec9b",
               "value": true,
@@ -5370,6 +5394,18 @@
           "rollup": null,
           "items": [
             {
+              "name": "35a4281",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "5d16ada",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
               "name": "c5eec9b",
               "value": true,
               "target": null,
@@ -5532,6 +5568,18 @@
           "rollup": null,
           "items": [
             {
+              "name": "35a4281",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "5d16ada",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
               "name": "c5eec9b",
               "value": true,
               "target": null,
@@ -5683,7 +5731,7 @@
           "description": "Put a blank line before the body and the footer, and wrap them at 100 characters (commitlint `body-leading-blank`, `body-max-line-length`, and the matching footer rules).",
           "kind": "check",
           "unit": null,
-          "value": 0.9583333333333334,
+          "value": 0.9615384615384616,
           "item": null,
           "score": 96,
           "target": null,
@@ -5698,6 +5746,18 @@
               "value": false,
               "target": null,
               "note": "body's lines must not be longer than 100 characters: docs: illustrate ten execution concepts and compare engine snapshots"
+            },
+            {
+              "name": "35a4281",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "5d16ada",
+              "value": true,
+              "target": null,
+              "note": null
             },
             {
               "name": "c5eec9b",
@@ -5855,6 +5915,18 @@
           "weight": 1,
           "rollup": null,
           "items": [
+            {
+              "name": "35a4281",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "5d16ada",
+              "value": true,
+              "target": null,
+              "note": null
+            },
             {
               "name": "c5eec9b",
               "value": true,
@@ -6017,6 +6089,18 @@
           "weight": 1,
           "rollup": null,
           "items": [
+            {
+              "name": "35a4281",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "5d16ada",
+              "value": true,
+              "target": null,
+              "note": null
+            },
             {
               "name": "c5eec9b",
               "value": true,
