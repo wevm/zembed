@@ -1,13 +1,13 @@
 {
   "version": 1,
-  "score": 79,
+  "score": 80,
   "categories": [
     {
       "name": "cells",
       "title": "Cells",
       "subject": "zembed",
       "description": "Cells on each JavaScript engine: startup, CPU on fixed workloads, memory, nested calls, snapshots, and the wasm a page loads.",
-      "score": 96,
+      "score": 98,
       "rounds": 5,
       "metrics": [
         {
@@ -16,9 +16,9 @@
           "description": "Start a cell process at once. Restore the realm from its image and touch no memory a cell does not use.",
           "kind": "time",
           "unit": "ns",
-          "value": 1137000,
+          "value": 856000,
           "item": null,
-          "score": 99,
+          "score": 100,
           "target": 2000000,
           "default": 2000000,
           "note": null,
@@ -33,7 +33,7 @@
           "description": "Keep a later cell in an open process cheap. Reuse the process's buffers instead of rebuilding them.",
           "kind": "time",
           "unit": "ns",
-          "value": 95000,
+          "value": 39000,
           "item": null,
           "score": 100,
           "target": 500000,
@@ -50,9 +50,9 @@
           "description": "Hand a nested call to the host and resume on its answer without delay.",
           "kind": "time",
           "unit": "ns",
-          "value": 42700,
+          "value": 14800,
           "item": null,
-          "score": 94,
+          "score": 100,
           "target": 50000,
           "default": 50000,
           "note": null,
@@ -67,7 +67,7 @@
           "description": "Run a numeric loop at the speed of the best engine. Keep dispatch and number arithmetic off the slow path.",
           "kind": "time",
           "unit": "ns",
-          "value": 43622000,
+          "value": 34265000,
           "item": null,
           "score": 100,
           "target": 250000000,
@@ -84,9 +84,9 @@
           "description": "Call a function at the speed of the best engine. Keep frames in the host's buffers and allocate none per call.",
           "kind": "time",
           "unit": "ns",
-          "value": 6651000,
+          "value": 5242000,
           "item": null,
-          "score": 99,
+          "score": 100,
           "target": 11000000,
           "default": 11000000,
           "note": null,
@@ -101,9 +101,9 @@
           "description": "Parse and stringify JSON at the speed of the best engine.",
           "kind": "time",
           "unit": "ns",
-          "value": 26385000,
+          "value": 20741000,
           "item": null,
-          "score": 99,
+          "score": 100,
           "target": 45000000,
           "default": 45000000,
           "note": null,
@@ -118,9 +118,9 @@
           "description": "Match and replace at the speed of the best engine. Build each result string once, never by repeated concatenation.",
           "kind": "time",
           "unit": "ns",
-          "value": 10223000,
+          "value": 7957000,
           "item": null,
-          "score": 94,
+          "score": 98,
           "target": 12000000,
           "default": 12000000,
           "note": null,
@@ -135,9 +135,9 @@
           "description": "Join, split, and search strings at the speed of the best engine. Build each result string once.",
           "kind": "time",
           "unit": "ns",
-          "value": 16381000,
+          "value": 13404000,
           "item": null,
-          "score": 96,
+          "score": 98,
           "target": 21000000,
           "default": 21000000,
           "note": null,
@@ -152,9 +152,9 @@
           "description": "Fill a Map and sort its objects at the speed of the best engine. Find a key by its hash, never by a scan.",
           "kind": "time",
           "unit": "ns",
-          "value": 185017000,
+          "value": 146353000,
           "item": null,
-          "score": 99,
+          "score": 100,
           "target": 370000000,
           "default": 370000000,
           "note": null,
@@ -169,9 +169,9 @@
           "description": "Settle and await promises at the speed of the best engine.",
           "kind": "time",
           "unit": "ns",
-          "value": 12751000,
+          "value": 9488000,
           "item": null,
-          "score": 94,
+          "score": 98,
           "target": 15000000,
           "default": 15000000,
           "note": null,
@@ -186,7 +186,7 @@
           "description": "Keep an empty cell's memory small. Reserve the heap and buffers without touching them.",
           "kind": "size",
           "unit": "B",
-          "value": 2256896,
+          "value": 2314240,
           "item": null,
           "score": 98,
           "target": 3500000,
@@ -203,7 +203,7 @@
           "description": "Keep a large heap compact. Lay out each object and Map entry in as few bytes as the best engine.",
           "kind": "size",
           "unit": "B",
-          "value": 28798976,
+          "value": 28430336,
           "item": null,
           "score": 91,
           "target": 30000000,
@@ -220,7 +220,7 @@
           "description": "Write a small snapshot. Leave garbage out and encode the heap as compactly as the best engine.",
           "kind": "size",
           "unit": "B",
-          "value": 296357,
+          "value": 296329,
           "item": null,
           "score": 99,
           "target": 600000,
@@ -237,9 +237,9 @@
           "description": "Thaw a snapshot and continue the cell at once.",
           "kind": "time",
           "unit": "ns",
-          "value": 4872000,
+          "value": 3767000,
           "item": null,
-          "score": 99,
+          "score": 100,
           "target": 8000000,
           "default": 8000000,
           "note": null,
@@ -254,9 +254,9 @@
           "description": "Keep the cell's wasm small. Link only the builtins a cell uses, and build with `wasm-opt -Oz`.",
           "kind": "size",
           "unit": "B",
-          "value": 403950,
+          "value": 397807,
           "item": null,
-          "score": 71,
+          "score": 72,
           "target": 275000,
           "default": 275000,
           "note": null,
@@ -281,9 +281,9 @@
           "description": "Keep each function to 70 physical lines or fewer, including its signature.",
           "kind": "check",
           "unit": null,
-          "value": 0.782608695652174,
+          "value": 0.7857142857142857,
           "item": null,
-          "score": 78,
+          "score": 79,
           "target": null,
           "default": null,
           "note": null,
@@ -295,7 +295,7 @@
               "name": "build.zig",
               "value": false,
               "target": null,
-              "note": "line 64: build has 353 lines"
+              "note": "line 64: build has 367 lines"
             },
             {
               "name": "src/cell/main.zig",
@@ -307,7 +307,7 @@
               "name": "src/gc.zig",
               "value": false,
               "target": null,
-              "note": "line 335: objectFields has 77 lines"
+              "note": "line 378: objectFields has 77 lines"
             },
             {
               "name": "src/json.zig",
@@ -395,6 +395,12 @@
             },
             {
               "name": "bench/cells.zig",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "bench/memory.zig",
               "value": true,
               "target": null,
               "note": null
@@ -725,9 +731,9 @@
           "description": "Keep each line to 100 columns or fewer.",
           "kind": "check",
           "unit": null,
-          "value": 0.2676056338028169,
+          "value": 0.2777777777777778,
           "item": null,
-          "score": 27,
+          "score": 28,
           "target": null,
           "default": null,
           "note": null,
@@ -745,7 +751,7 @@
               "name": "build.zig",
               "value": false,
               "target": null,
-              "note": "line 28: 119 columns; line 68: 123 columns; line 69: 129 columns; line 72: 137 columns; line 73: 156 columns (and 84 more)"
+              "note": "line 28: 119 columns; line 68: 123 columns; line 69: 129 columns; line 72: 137 columns; line 73: 156 columns (and 85 more)"
             },
             {
               "name": "examples/evaluate.zig",
@@ -775,7 +781,7 @@
               "name": "src/cell/cell.zig",
               "value": false,
               "target": null,
-              "note": "line 10: 143 columns; line 87: 111 columns; line 257: 104 columns; line 258: 148 columns; line 261: 106 columns (and 16 more)"
+              "note": "line 10: 143 columns; line 87: 111 columns; line 327: 109 columns; line 329: 140 columns; line 331: 150 columns (and 14 more)"
             },
             {
               "name": "src/cell/cellrun.zig",
@@ -805,13 +811,13 @@
               "name": "src/gc.zig",
               "value": false,
               "target": null,
-              "note": "line 94: 104 columns; line 397: 114 columns; line 449: 103 columns"
+              "note": "line 136: 104 columns; line 440: 114 columns; line 492: 103 columns"
             },
             {
               "name": "src/heap.zig",
               "value": false,
               "target": null,
-              "note": "line 457: 122 columns; line 532: 105 columns"
+              "note": "line 477: 122 columns; line 552: 105 columns; line 572: 101 columns"
             },
             {
               "name": "src/iter.zig",
@@ -925,7 +931,7 @@
               "name": "src/snapshot.zig",
               "value": false,
               "target": null,
-              "note": "line 265: 133 columns; line 304: 119 columns; line 311: 108 columns; line 413: 106 columns"
+              "note": "line 265: 133 columns; line 305: 119 columns; line 312: 131 columns; line 316: 110 columns; line 322: 118 columns (and 1 more)"
             },
             {
               "name": "src/snapshot_fuzz.zig",
@@ -973,7 +979,7 @@
               "name": "src/zembed.zig",
               "value": false,
               "target": null,
-              "note": "line 244: 113 columns; line 256: 112 columns; line 262: 102 columns; line 316: 116 columns"
+              "note": "line 231: 105 columns; line 247: 113 columns; line 259: 112 columns; line 265: 102 columns; line 319: 116 columns"
             },
             {
               "name": "tests/labs/cellrun_lab.zig",
@@ -991,7 +997,7 @@
               "name": "tests/migration/main.zig",
               "value": false,
               "target": null,
-              "note": "line 103: 126 columns; line 109: 123 columns"
+              "note": "line 103: 126 columns; line 109: 123 columns; line 147: 111 columns; line 176: 104 columns"
             },
             {
               "name": "tests/sim/zjs.zig",
@@ -1055,6 +1061,12 @@
             },
             {
               "name": "bench/cells.zig",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "bench/memory.zig",
               "value": true,
               "target": null,
               "note": null
@@ -1169,7 +1181,7 @@
           "description": "Write each comment as a sentence that starts with a capital letter and ends with a full stop or a colon.",
           "kind": "check",
           "unit": null,
-          "value": 0.8405797101449275,
+          "value": 0.8428571428571429,
           "item": null,
           "score": 84,
           "target": null,
@@ -1183,7 +1195,7 @@
               "name": "build.zig",
               "value": false,
               "target": null,
-              "note": "line 189: test262 over djs's active set, against tests/test2"
+              "note": "line 193: test262 over djs's active set, against tests/test2"
             },
             {
               "name": "src/bigint.zig",
@@ -1225,7 +1237,7 @@
               "name": "src/run.zig",
               "value": false,
               "target": null,
-              "note": "line 84: quickjs-ng throws a fresh InternalError with a sta; line 1279: quickjs-ng names a constructor only when the calle; line 1293: quickjs-ng throws this inside the constructor's fr"
+              "note": "line 84: quickjs-ng throws a fresh InternalError with a sta; line 1282: quickjs-ng names a constructor only when the calle; line 1296: quickjs-ng throws this inside the constructor's fr"
             },
             {
               "name": "src/typed.zig",
@@ -1259,6 +1271,12 @@
             },
             {
               "name": "bench/cells.zig",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "bench/memory.zig",
               "value": true,
               "target": null,
               "note": null
@@ -1637,6 +1655,12 @@
             },
             {
               "name": "bench/cells.zig",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "bench/memory.zig",
               "value": true,
               "target": null,
               "note": null
@@ -2129,7 +2153,7 @@
               "name": "DECISIONS.md",
               "value": false,
               "target": null,
-              "note": "line 142: 28 words (limit 25): \"Each jsdiff entry is  … , then quickjs-ng's replies in the order they came: the…\" (and 15 more)"
+              "note": "line 197: 28 words (limit 25): \"Each jsdiff entry is  … , then quickjs-ng's replies in the order they came: the…\" (and 15 more)"
             },
             {
               "name": "bench/README.md",
@@ -2183,13 +2207,13 @@
               "name": "DECISIONS.md",
               "value": false,
               "target": null,
-              "note": "line 142: 74 words (limit 50): \"What a recording holds. Each jsdiff entry is  … , then quickjs-ng's replies in …\" (and 10 more)"
+              "note": "line 11: 51 words (limit 50): \"Linux maps the image privately over owned pages and copies it for borrowed bloc…\" (and 11 more)"
             },
             {
               "name": "bench/README.md",
               "value": false,
               "target": null,
-              "note": "line 54: 54 words (limit 50): \"Uphill runs the same command 5 times in CI, scores each row against the best en…\""
+              "note": "line 78: 54 words (limit 50): \"Uphill runs the same command 5 times in CI, scores each row against the best en…\""
             },
             {
               "name": "spec/cellrun/DESIGN.md",
@@ -2237,7 +2261,7 @@
               "name": "DECISIONS.md",
               "value": false,
               "target": null,
-              "note": "line 241: 7 sentences (limit 6): \"The metrics job installs Node and Bun, which Uphill's packs install their linte…\" (and 2 more)"
+              "note": "line 296: 7 sentences (limit 6): \"The metrics job installs Node and Bun, which Uphill's packs install their linte…\" (and 2 more)"
             },
             {
               "name": "README.md",
@@ -2291,7 +2315,7 @@
               "name": "DECISIONS.md",
               "value": false,
               "target": null,
-              "note": "line 140: \"are frozen\" may be passive voice (and 1 more)"
+              "note": "line 195: \"are frozen\" may be passive voice (and 1 more)"
             },
             {
               "name": "spec/cellrun/DESIGN.md",
@@ -2345,7 +2369,7 @@
               "name": "DECISIONS.md",
               "value": false,
               "target": null,
-              "note": "line 7: \"retain\" is wordy or unneeded (and 6 more)"
+              "note": "line 62: \"retain\" is wordy or unneeded (and 6 more)"
             },
             {
               "name": "README.md",
@@ -2399,7 +2423,7 @@
               "name": "DECISIONS.md",
               "value": false,
               "target": null,
-              "note": "line 210: \"huge\" is a weasel word"
+              "note": "line 265: \"huge\" is a weasel word"
             },
             {
               "name": "README.md",
@@ -2561,7 +2585,7 @@
               "name": "DECISIONS.md",
               "value": false,
               "target": null,
-              "note": "line 235: Possible perfect: \"had found\""
+              "note": "line 290: Possible perfect: \"had found\""
             },
             {
               "name": "README.md",
@@ -3128,7 +3152,7 @@
       "title": "Correctness",
       "subject": null,
       "description": null,
-      "score": 55,
+      "score": 56,
       "rounds": 1,
       "metrics": [
         {
@@ -3137,7 +3161,7 @@
           "description": "Keep each file parseable without syntax recovery.",
           "kind": "check",
           "unit": null,
-          "value": 0.971830985915493,
+          "value": 0.9722222222222222,
           "item": null,
           "score": 97,
           "target": null,
@@ -3173,6 +3197,12 @@
             },
             {
               "name": "bench/cells.zig",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "bench/memory.zig",
               "value": true,
               "target": null,
               "note": null
@@ -3610,6 +3640,12 @@
               "note": null
             },
             {
+              "name": "bench/memory.zig",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
               "name": "build.zig",
               "value": true,
               "target": null,
@@ -4025,7 +4061,7 @@
           "description": "Use explicitly sized integers in Rust and Zig, such as `u32`, not `usize`.",
           "kind": "check",
           "unit": null,
-          "value": 0.5652173913043478,
+          "value": 0.5714285714285714,
           "item": null,
           "score": 57,
           "target": null,
@@ -4051,13 +4087,13 @@
               "name": "src/cell/cell.zig",
               "value": false,
               "target": null,
-              "note": "line 46: usize; line 106: usize; line 107: usize; line 119: usize; line 120: usize (and 11 more)"
+              "note": "line 46: usize; line 106: usize; line 107: usize; line 119: usize; line 120: usize (and 17 more)"
             },
             {
               "name": "src/heap.zig",
               "value": false,
               "target": null,
-              "note": "line 670: usize"
+              "note": "line 690: usize"
             },
             {
               "name": "src/lexer.zig",
@@ -4099,7 +4135,7 @@
               "name": "src/snapshot.zig",
               "value": false,
               "target": null,
-              "note": "line 373: usize; line 375: usize"
+              "note": "line 375: usize; line 377: usize"
             },
             {
               "name": "src/snapshot_fuzz.zig",
@@ -4135,7 +4171,7 @@
               "name": "src/zembed.zig",
               "value": false,
               "target": null,
-              "note": "line 208: usize"
+              "note": "line 210: usize"
             },
             {
               "name": "tests/labs/cellrun_lab.zig",
@@ -4223,6 +4259,12 @@
             },
             {
               "name": "bench/cell_snap.zig",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "bench/memory.zig",
               "value": true,
               "target": null,
               "note": null
@@ -4470,7 +4512,7 @@
           "kind": "count",
           "unit": null,
           "value": 0,
-          "item": "tools/trace.zig",
+          "item": "tools/tidy.zig",
           "score": 0,
           "target": 2,
           "default": 2,
@@ -4479,6 +4521,12 @@
           "weight": 1,
           "rollup": "p10",
           "items": [
+            {
+              "name": "bench/memory.zig",
+              "value": 0,
+              "target": null,
+              "note": "0 assertions in 2 functions: main (0, line 7), sample (0, line 66)"
+            },
             {
               "name": "examples/cell.zig",
               "value": 0,
@@ -4609,7 +4657,7 @@
               "name": "build.zig",
               "value": 0.4166666666666667,
               "target": null,
-              "note": "5 assertions in 12 functions: build (0, line 64), jsCellModule (0, line 419), cellWasm (0, line 437)"
+              "note": "5 assertions in 12 functions: build (0, line 64), jsCellModule (0, line 433), cellWasm (0, line 451)"
             },
             {
               "name": "src/members.zig",
@@ -4648,6 +4696,12 @@
               "note": "11 assertions in 22 functions: unit (0, line 34), codePoint (0, line 45), encodeFn (0, line 82)"
             },
             {
+              "name": "src/cell/cell.zig",
+              "value": 0.5116279069767442,
+              "target": null,
+              "note": "22 assertions in 43 functions: drawSeed (0, line 53), release (0, line 104), mapRealm (0, line 144)"
+            },
+            {
               "name": "src/bigint.zig",
               "value": 0.5384615384615384,
               "target": null,
@@ -4658,12 +4712,6 @@
               "value": 0.5714285714285714,
               "target": null,
               "note": "8 assertions in 14 functions: domExceptionCtor (0, line 126), throwInvalid (0, line 137), getField (0, line 144)"
-            },
-            {
-              "name": "src/cell/cell.zig",
-              "value": 0.575,
-              "target": null,
-              "note": "23 assertions in 40 functions: drawSeed (0, line 53), release (0, line 104), mapRealm (0, line 144)"
             },
             {
               "name": "src/builtins.zig",
@@ -4739,9 +4787,9 @@
             },
             {
               "name": "src/heap.zig",
-              "value": 0.8913043478260869,
+              "value": 0.8541666666666666,
               "target": null,
-              "note": "41 assertions in 46 functions: tagged (0, line 30), boolean (0, line 50), isBigInt (0, line 76)"
+              "note": "41 assertions in 48 functions: tagged (0, line 30), boolean (0, line 50), isBigInt (0, line 76)"
             },
             {
               "name": "src/promise.zig",
@@ -4765,7 +4813,7 @@
               "name": "src/zembed.zig",
               "value": 0.9333333333333332,
               "target": null,
-              "note": "14 assertions in 15 functions: at (0, line 208), evaluate (0, line 244), newClosure (0, line 279)"
+              "note": "14 assertions in 15 functions: at (0, line 210), evaluate (0, line 247), newClosure (0, line 282)"
             },
             {
               "name": "src/snapshot.zig",
@@ -4810,16 +4858,16 @@
               "note": "19 assertions in 14 functions: isStore (0, line 115), nextKept (0, line 123), thread (1, line 79)"
             },
             {
-              "name": "src/gc.zig",
-              "value": 1.4166666666666667,
-              "target": null,
-              "note": "34 assertions in 24 functions: roots (0, line 81), value (0, line 102), ref (0, line 136)"
-            },
-            {
               "name": "src/order.zig",
               "value": 1.5,
               "target": null,
               "note": "6 assertions in 4 functions: own (0, line 52), apply (2, line 18), resolve (2, line 35)"
+            },
+            {
+              "name": "src/gc.zig",
+              "value": 1.52,
+              "target": null,
+              "note": "38 assertions in 25 functions: roots (0, line 123), value (0, line 144), ref (0, line 178)"
             },
             {
               "name": "src/regexp.zig",
@@ -4865,9 +4913,9 @@
           "description": "Check one condition in each assertion: `assert(a); assert(b);`, not `assert(a and b)`.",
           "kind": "check",
           "unit": null,
-          "value": 0.6507936507936508,
+          "value": 0.65625,
           "item": null,
-          "score": 65,
+          "score": 66,
           "target": null,
           "default": null,
           "note": null,
@@ -4897,7 +4945,7 @@
               "name": "src/gc.zig",
               "value": false,
               "target": null,
-              "note": "line 234: sparse: assert(o.class == .map or o.class == .set)"
+              "note": "line 277: sparse: assert(o.class == .map or o.class == .set)"
             },
             {
               "name": "src/iter.zig",
@@ -4963,7 +5011,7 @@
               "name": "src/run.zig",
               "value": false,
               "target": null,
-              "note": "line 855: slot: assert(f.base + i < vm.sp + 1 or true); line 1024: ownData: assert(key.isString() or key.isSymbol()); line 1083: inherited: assert(key == 0 or vm.heap.strEql(key, entry.payload())); line 1124: protoData: assert(key.isString() or key.isSymbol())"
+              "note": "line 855: slot: assert(f.base + i < vm.sp + 1 or true); line 1024: ownData: assert(key.isString() or key.isSymbol()); line 1083: inherited: assert(key == 0 or vm.heap.strEql(key, entry.payload())); line 1127: protoData: assert(key.isString() or key.isSymbol())"
             },
             {
               "name": "src/snapshot.zig",
@@ -5021,6 +5069,12 @@
             },
             {
               "name": "bench/cells.zig",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "bench/memory.zig",
               "value": true,
               "target": null,
               "note": null
@@ -5328,6 +5382,12 @@
           "rollup": null,
           "items": [
             {
+              "name": "3d724ad",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
               "name": "ec7fd12",
               "value": true,
               "target": null,
@@ -5531,6 +5591,12 @@
           "weight": 1,
           "rollup": null,
           "items": [
+            {
+              "name": "3d724ad",
+              "value": true,
+              "target": null,
+              "note": null
+            },
             {
               "name": "ec7fd12",
               "value": true,
@@ -5736,6 +5802,12 @@
           "rollup": null,
           "items": [
             {
+              "name": "3d724ad",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
               "name": "ec7fd12",
               "value": true,
               "target": null,
@@ -5940,6 +6012,12 @@
           "rollup": null,
           "items": [
             {
+              "name": "3d724ad",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
               "name": "ec7fd12",
               "value": true,
               "target": null,
@@ -6133,7 +6211,7 @@
           "description": "Put a blank line before the body and the footer, and wrap them at 100 characters (commitlint `body-leading-blank`, `body-max-line-length`, and the matching footer rules).",
           "kind": "check",
           "unit": null,
-          "value": 0.9354838709677419,
+          "value": 0.9375,
           "item": null,
           "score": 94,
           "target": null,
@@ -6154,6 +6232,12 @@
               "value": false,
               "target": null,
               "note": "body's lines must not be longer than 100 characters: docs: illustrate ten execution concepts and compare engine snapshots"
+            },
+            {
+              "name": "3d724ad",
+              "value": true,
+              "target": null,
+              "note": null
             },
             {
               "name": "ec7fd12",
@@ -6347,6 +6431,12 @@
           "weight": 1,
           "rollup": null,
           "items": [
+            {
+              "name": "3d724ad",
+              "value": true,
+              "target": null,
+              "note": null
+            },
             {
               "name": "ec7fd12",
               "value": true,
@@ -6551,6 +6641,12 @@
           "weight": 1,
           "rollup": null,
           "items": [
+            {
+              "name": "3d724ad",
+              "value": true,
+              "target": null,
+              "note": null
+            },
             {
               "name": "ec7fd12",
               "value": true,
@@ -7016,6 +7112,12 @@
               "note": "source scanner: tools/test262.zig: build-defined Zig import cell"
             },
             {
+              "name": "bench/memory.zig",
+              "value": null,
+              "target": null,
+              "note": "source scanner: tools/test262.zig: build-defined Zig import cell"
+            },
+            {
               "name": "build.zig",
               "value": null,
               "target": null,
@@ -7239,6 +7341,12 @@
             },
             {
               "name": "bench/cell_snap.zig",
+              "value": true,
+              "target": null,
+              "note": "source scanner"
+            },
+            {
+              "name": "bench/memory.zig",
               "value": true,
               "target": null,
               "note": "source scanner"
@@ -7652,6 +7760,12 @@
               "note": "source scanner"
             },
             {
+              "name": "bench/memory.zig",
+              "value": true,
+              "target": null,
+              "note": "source scanner"
+            },
+            {
               "name": "examples/cell.zig",
               "value": true,
               "target": null,
@@ -8057,7 +8171,7 @@
               "name": "src/heap.zig",
               "value": false,
               "target": null,
-              "note": "source scanner: shows 43 of its 46 functions: `number`, `boolean`, `string`, `object`, `symbol`, `bigint`, `isBigInt` and 36 more"
+              "note": "source scanner: shows 45 of its 48 functions: `number`, `boolean`, `string`, `object`, `symbol`, `bigint`, `isBigInt` and 38 more"
             },
             {
               "name": "src/promise.zig",
@@ -8085,6 +8199,12 @@
             },
             {
               "name": "bench/cells.zig",
+              "value": null,
+              "target": null,
+              "note": "source scanner: tools/test262.zig: build-defined Zig import cell"
+            },
+            {
+              "name": "bench/memory.zig",
               "value": null,
               "target": null,
               "note": "source scanner: tools/test262.zig: build-defined Zig import cell"
@@ -8448,10 +8568,10 @@
       "subject": null,
       "metric": "assertion-density",
       "item": null,
-      "items": 60,
+      "items": 61,
       "value": 0,
       "target": 2,
-      "gain": 22
+      "gain": 23
     },
     {
       "category": "style",
@@ -8461,17 +8581,17 @@
       "items": 52,
       "value": false,
       "target": true,
-      "gain": 15
+      "gain": 14
     },
     {
       "category": "correctness",
       "subject": null,
-      "metric": "sized-integers",
+      "metric": "compound-assertions",
       "item": null,
-      "items": 30,
+      "items": 22,
       "value": false,
       "target": true,
-      "gain": 11
+      "gain": 9
     },
     {
       "category": "architecture",
@@ -8829,7 +8949,7 @@
       "metric": "wasm-size",
       "item": null,
       "items": 1,
-      "value": 403950,
+      "value": 397807,
       "target": 275000,
       "gain": 1
     },
@@ -9136,7 +9256,17 @@
     {
       "category": "correctness",
       "subject": null,
-      "metric": "compound-assertions",
+      "metric": "sized-integers",
+      "item": "bench/cells.zig",
+      "items": 1,
+      "value": false,
+      "target": true,
+      "gain": 1
+    },
+    {
+      "category": "correctness",
+      "subject": null,
+      "metric": "sized-integers",
       "item": "src/bigint.zig",
       "items": 1,
       "value": false,
@@ -9146,8 +9276,8 @@
     {
       "category": "correctness",
       "subject": null,
-      "metric": "compound-assertions",
-      "item": "src/cell/cellrun.zig",
+      "metric": "sized-integers",
+      "item": "src/cell/cell.zig",
       "items": 1,
       "value": false,
       "target": true,
@@ -9156,8 +9286,8 @@
     {
       "category": "correctness",
       "subject": null,
-      "metric": "compound-assertions",
-      "item": "src/errors.zig",
+      "metric": "sized-integers",
+      "item": "src/heap.zig",
       "items": 1,
       "value": false,
       "target": true,
@@ -9166,8 +9296,8 @@
     {
       "category": "correctness",
       "subject": null,
-      "metric": "compound-assertions",
-      "item": "src/gc.zig",
+      "metric": "sized-integers",
+      "item": "src/lexer.zig",
       "items": 1,
       "value": false,
       "target": true,
@@ -9176,8 +9306,8 @@
     {
       "category": "correctness",
       "subject": null,
-      "metric": "compound-assertions",
-      "item": "src/iter.zig",
+      "metric": "sized-integers",
+      "item": "src/liveness.zig",
       "items": 1,
       "value": false,
       "target": true,
@@ -9186,8 +9316,8 @@
     {
       "category": "correctness",
       "subject": null,
-      "metric": "compound-assertions",
-      "item": "src/json.zig",
+      "metric": "sized-integers",
+      "item": "src/lz.zig",
       "items": 1,
       "value": false,
       "target": true,
@@ -9196,8 +9326,8 @@
     {
       "category": "correctness",
       "subject": null,
-      "metric": "compound-assertions",
-      "item": "src/libm.zig",
+      "metric": "sized-integers",
+      "item": "src/order.zig",
       "items": 1,
       "value": false,
       "target": true,
@@ -9206,47 +9336,7 @@
     {
       "category": "correctness",
       "subject": null,
-      "metric": "compound-assertions",
-      "item": "src/module.zig",
-      "items": 1,
-      "value": false,
-      "target": true,
-      "gain": 1
-    },
-    {
-      "category": "correctness",
-      "subject": null,
-      "metric": "compound-assertions",
-      "item": "src/natives.zig",
-      "items": 1,
-      "value": false,
-      "target": true,
-      "gain": 1
-    },
-    {
-      "category": "correctness",
-      "subject": null,
-      "metric": "compound-assertions",
-      "item": "src/object.zig",
-      "items": 1,
-      "value": false,
-      "target": true,
-      "gain": 1
-    },
-    {
-      "category": "correctness",
-      "subject": null,
-      "metric": "compound-assertions",
-      "item": "src/ops.zig",
-      "items": 1,
-      "value": false,
-      "target": true,
-      "gain": 1
-    },
-    {
-      "category": "correctness",
-      "subject": null,
-      "metric": "compound-assertions",
+      "metric": "sized-integers",
       "item": "src/peephole.zig",
       "items": 1,
       "value": false,
@@ -9256,17 +9346,7 @@
     {
       "category": "correctness",
       "subject": null,
-      "metric": "compound-assertions",
-      "item": "src/promise.zig",
-      "items": 1,
-      "value": false,
-      "target": true,
-      "gain": 1
-    },
-    {
-      "category": "correctness",
-      "subject": null,
-      "metric": "compound-assertions",
+      "metric": "sized-integers",
       "item": "src/regexp.zig",
       "items": 1,
       "value": false,
@@ -9276,17 +9356,7 @@
     {
       "category": "correctness",
       "subject": null,
-      "metric": "compound-assertions",
-      "item": "src/run.zig",
-      "items": 1,
-      "value": false,
-      "target": true,
-      "gain": 1
-    },
-    {
-      "category": "correctness",
-      "subject": null,
-      "metric": "compound-assertions",
+      "metric": "sized-integers",
       "item": "src/snapshot.zig",
       "items": 1,
       "value": false,
@@ -9296,7 +9366,17 @@
     {
       "category": "correctness",
       "subject": null,
-      "metric": "compound-assertions",
+      "metric": "sized-integers",
+      "item": "src/snapshot_fuzz.zig",
+      "items": 1,
+      "value": false,
+      "target": true,
+      "gain": 1
+    },
+    {
+      "category": "correctness",
+      "subject": null,
+      "metric": "sized-integers",
       "item": "src/strings.zig",
       "items": 1,
       "value": false,
@@ -9306,17 +9386,7 @@
     {
       "category": "correctness",
       "subject": null,
-      "metric": "compound-assertions",
-      "item": "src/sum.zig",
-      "items": 1,
-      "value": false,
-      "target": true,
-      "gain": 1
-    },
-    {
-      "category": "correctness",
-      "subject": null,
-      "metric": "compound-assertions",
+      "metric": "sized-integers",
       "item": "src/typed.zig",
       "items": 1,
       "value": false,
@@ -9326,7 +9396,7 @@
     {
       "category": "correctness",
       "subject": null,
-      "metric": "compound-assertions",
+      "metric": "sized-integers",
       "item": "src/unicode.zig",
       "items": 1,
       "value": false,
@@ -9336,7 +9406,7 @@
     {
       "category": "correctness",
       "subject": null,
-      "metric": "compound-assertions",
+      "metric": "sized-integers",
       "item": "src/vm.zig",
       "items": 1,
       "value": false,
@@ -9346,8 +9416,138 @@
     {
       "category": "correctness",
       "subject": null,
-      "metric": "compound-assertions",
+      "metric": "sized-integers",
+      "item": "src/zembed.zig",
+      "items": 1,
+      "value": false,
+      "target": true,
+      "gain": 1
+    },
+    {
+      "category": "correctness",
+      "subject": null,
+      "metric": "sized-integers",
+      "item": "tests/labs/cellrun_lab.zig",
+      "items": 1,
+      "value": false,
+      "target": true,
+      "gain": 1
+    },
+    {
+      "category": "correctness",
+      "subject": null,
+      "metric": "sized-integers",
+      "item": "tests/labs/jobs_lab.zig",
+      "items": 1,
+      "value": false,
+      "target": true,
+      "gain": 1
+    },
+    {
+      "category": "correctness",
+      "subject": null,
+      "metric": "sized-integers",
+      "item": "tests/labs/modules_lab.zig",
+      "items": 1,
+      "value": false,
+      "target": true,
+      "gain": 1
+    },
+    {
+      "category": "correctness",
+      "subject": null,
+      "metric": "sized-integers",
+      "item": "tests/sim/zjs.zig",
+      "items": 1,
+      "value": false,
+      "target": true,
+      "gain": 1
+    },
+    {
+      "category": "correctness",
+      "subject": null,
+      "metric": "sized-integers",
+      "item": "tools/conventions.zig",
+      "items": 1,
+      "value": false,
+      "target": true,
+      "gain": 1
+    },
+    {
+      "category": "correctness",
+      "subject": null,
+      "metric": "sized-integers",
+      "item": "tools/graph.zig",
+      "items": 1,
+      "value": false,
+      "target": true,
+      "gain": 1
+    },
+    {
+      "category": "correctness",
+      "subject": null,
+      "metric": "sized-integers",
+      "item": "tools/jsdiff.zig",
+      "items": 1,
+      "value": false,
+      "target": true,
+      "gain": 1
+    },
+    {
+      "category": "correctness",
+      "subject": null,
+      "metric": "sized-integers",
+      "item": "tools/mutate.zig",
+      "items": 1,
+      "value": false,
+      "target": true,
+      "gain": 1
+    },
+    {
+      "category": "correctness",
+      "subject": null,
+      "metric": "sized-integers",
       "item": "tools/test262.zig",
+      "items": 1,
+      "value": false,
+      "target": true,
+      "gain": 1
+    },
+    {
+      "category": "correctness",
+      "subject": null,
+      "metric": "sized-integers",
+      "item": "tools/tidy.zig",
+      "items": 1,
+      "value": false,
+      "target": true,
+      "gain": 1
+    },
+    {
+      "category": "correctness",
+      "subject": null,
+      "metric": "sized-integers",
+      "item": "tools/tlc.zig",
+      "items": 1,
+      "value": false,
+      "target": true,
+      "gain": 1
+    },
+    {
+      "category": "correctness",
+      "subject": null,
+      "metric": "sized-integers",
+      "item": "tools/trace.zig",
+      "items": 1,
+      "value": false,
+      "target": true,
+      "gain": 1
+    },
+    {
+      "category": "correctness",
+      "subject": null,
+      "metric": "sized-integers",
+      "item": "tools/unicode.zig",
       "items": 1,
       "value": false,
       "target": true,
