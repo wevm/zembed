@@ -1,0 +1,107 @@
+# quickjs-ng's replies at a71d444b, recorded by jsdiff and frozen (tools/jsdiff.zig).
+//@ dispose-1 f7a509aae3028d0e
+{"status":1,"report":{"calls":[],"output":[{"text":"[\"SuppressedError\",\"msg\",[\"message\",\"error\",\"suppressed\"],\"a\",\"b\",3,[\"name\",\"message\",\"constructor\"],true,\"SuppressedError: msg\"]","type":"text"}]}}
+//@ dispose-2 aa8515aaed787d41
+{"status":1,"report":{"calls":[],"output":[{"text":"[[\"error\",\"suppressed\"],\"\",true]","type":"text"}]}}
+//@ dispose-3 e4aaa888a66edcba
+{"status":1,"report":{"calls":[],"output":[{"text":"[[\"cause\",\"error\",\"suppressed\"],3]","type":"text"}]}}
+//@ dispose-4 642e01cf2c8d7f76
+{"status":1,"report":{"calls":[],"output":[{"text":"[[\"adopt\",\"defer\",\"dispose\",\"move\",\"use\",\"disposed\",\"constructor\"],[\"adopt\",\"defer\",\"disposeAsync\",\"move\",\"use\",\"disposed\",\"constructor\"],0,\"DisposableStack\",true]","type":"text"}]}}
+//@ dispose-5 8f9fa30773c6f2a1
+{"status":1,"report":{"calls":[],"output":[{"text":"[false]","type":"text"},{"text":"[[\"c\",\"b1\",\"a\"],true]","type":"text"}]}}
+//@ dispose-6 55c0246fcbdff1d7
+{"status":2,"report":{"calls":[],"output":[],"error":"ReferenceError: DisposableStack has been disposed\n    at use (native)\n    at <anonymous> (<cell>:1:186)\n"}}
+//@ dispose-7 4aaced01e4a76012
+{"status":1,"report":{"calls":[],"output":[{"text":"[\"SuppressedError\",\"x\",\"y\",\"\"]","type":"text"}]}}
+//@ dispose-8 2a996cd389fb6544
+{"status":2,"report":{"calls":[],"output":[],"error":"TypeError: not an object\n    at use (native)\n    at <anonymous> (<cell>:1:169)\n"}}
+//@ dispose-9 339b08ac3d32c8b3
+{"status":2,"report":{"calls":[],"output":[],"error":"TypeError: property is not a function\n    at use (native)\n    at <anonymous> (<cell>:1:169)\n"}}
+//@ dispose-10 91104ce7a9a3c6a5
+{"status":1,"report":{"calls":[],"output":[{"text":"[true,false,true]","type":"text"}]}}
+//@ dispose-11 c920f5eb8c3f881d
+{"status":2,"report":{"calls":[],"output":[],"error":"TypeError: Constructor requires 'new'\n    at DisposableStack (native)\n    at <anonymous> (<cell>:1:134)\n"}}
+//@ dispose-12 c51c71955dcc6cdd
+{"status":1,"report":{"calls":[],"output":[{"text":"[[\"c\",\"s\",\"a\"],\"<undefined>\",true]","type":"text"}]}}
+//@ dispose-13 a9e50f0313b117d0
+{"status":2,"report":{"calls":[],"output":[],"error":"TypeError: not a function\n    at adopt (native)\n    at <anonymous> (<cell>:1:169)\n"}}
+//@ dispose-14 6b802213c5f68ecf
+{"status":2,"report":{"calls":[],"output":[],"error":"TypeError: not a function\n    at defer (native)\n    at <anonymous> (<cell>:1:169)\n"}}
+//@ dispose-15 a2617ccf9b4dd945
+{"status":2,"report":{"calls":[],"output":[],"error":"TypeError: DisposableStack object expected\n    at dispose (native)\n    at call (native)\n    at <anonymous> (<cell>:1:168)\n"}}
+//@ dispose-16 267e7345ebda3708
+{"status":2,"report":{"calls":[],"output":[],"error":"ReferenceError: DisposableStack has been disposed\n    at move (native)\n    at <anonymous> (<cell>:1:182)\n"}}
+//@ dispose-17 394ecebd3b2701e3
+{"status":2,"report":{"calls":[],"output":[],"error":"ReferenceError: DisposableStack has been disposed\n    at defer (native)\n    at <anonymous> (<cell>:1:182)\n"}}
+//@ dispose-18 43b3d4c6847e0f6b
+{"status":2,"report":{"calls":[],"output":[],"error":"ReferenceError: DisposableStack has been disposed\n    at adopt (native)\n    at <anonymous> (<cell>:1:182)\n"}}
+//@ dispose-19 585c9695bbfad1c9
+{"status":1,"report":{"calls":[],"output":[{"text":"\"<undefined>\"","type":"text"},{"text":"null","type":"text"},{"text":"true","type":"text"},{"text":"5","type":"text"}]}}
+//@ dispose-20 a57ab1dd38a15f10
+{"status":2,"report":{"calls":[],"output":[],"error":"TypeError: property is not a function\n    at use (native)\n    at <anonymous> (<cell>:1:181)\n"}}
+//@ dispose-21 948e85b3c2aa0475
+{"status":2,"report":{"calls":[],"output":[],"error":"TypeError: property is not a function\n    at use (native)\n    at <anonymous> (<cell>:1:182)\n"}}
+//@ dispose-22 72f38395604a6964
+{"status":1,"report":{"calls":[],"output":[{"text":"\"x\"","type":"text"}]}}
+//@ dispose-23 44ca3b6a53e5b8f7
+{"status":2,"report":{"calls":[],"output":[],"error":"TypeError: not a function\n    at <anonymous> (<cell>:1:174)\n"}}
+//@ dispose-24 a57ccb455ff6322d
+{"status":1,"report":{"calls":[],"output":[{"text":"[\"get disposed\",1,2,0,\"dispose\",\"disposeAsync\"]","type":"text"}]}}
+//@ dispose-25 edd05be437dedbbe
+{"status":1,"report":{"calls":[],"output":[{"text":"[[\"s\"],\"<undefined>\"]","type":"text"}]}}
+//@ dispose-26 8a2a3dbab31bfdc8
+{"status":1,"report":{"calls":[],"output":[{"text":"[[1],\"[object DisposableStack]\",[]]","type":"text"}]}}
+//@ dispose-27 b480e4cac9ef325c
+{"status":1,"report":{"calls":[],"output":[{"text":"[1,true,false]","type":"text"}]}}
+//@ dispose-28 34ddc7b17afeadda
+{"status":1,"report":{"calls":[],"output":[{"text":"\"AsyncDisposableStack object expected\"","type":"text"}]}}
+//@ dispose-29 6a0188080ef45d3c
+{"status":1,"report":{"calls":[],"output":[{"text":"[\"d\",\"t1\",\"done\",\"t2\",\"t3\"]","type":"text"}]}}
+//@ dispose-30 c0c09f56a323adfb
+{"status":1,"report":{"calls":[],"output":[{"text":"[\"body\",\"b\",\"a\"]","type":"text"}]}}
+//@ dispose-31 35120e11041d0410
+{"status":1,"report":{"calls":[],"output":[{"text":"[\"body\",\"a\"]","type":"text"}]}}
+//@ dispose-32 7b7f786713b517f4
+{"status":2,"report":{"calls":[],"output":[],"error":"TypeError: not an object\n    at <anonymous> (<cell>:1:1)\n"}}
+//@ dispose-33 5f004a24f28d0cb2
+{"status":1,"report":{"calls":[],"output":[{"text":"[\"SuppressedError\",\"d\",\"b\"]","type":"text"}]}}
+//@ dispose-34 7bc86cafa4dd7897
+{"status":1,"report":{"calls":[],"output":[{"text":"3","type":"text"}]}}
+//@ dispose-35 5ad3d5dfd1e36616
+{"status":1,"report":{"calls":[],"output":[{"text":"[5,[\"x\"]]","type":"text"}]}}
+//@ dispose-36 f52aada15082c64d
+{"status":1,"report":{"calls":[],"output":[{"text":"1","type":"text"}]}}
+//@ dispose-37 b7cec1e410ceaa35
+{"status":1,"report":{"calls":[],"output":[{"text":"[\"d0\",\"b1\",\"d1\"]","type":"text"}]}}
+//@ dispose-38 c7bfd59b17a2e5c5
+{"status":1,"report":{"calls":[],"output":[{"text":"[\"t\",[\"a\"]]","type":"text"}]}}
+//@ dispose-39 8bad4a28a14f0b7a
+{"status":1,"report":{"calls":[],"output":[{"text":"[\"SuppressedError\",\"1\",\"2\",\"Error\"]","type":"text"}]}}
+//@ dispose-40 a79b8a5edd9ae55d
+{"status":1,"report":{"calls":[],"output":[{"text":"[7,[\"body\",\"sync\"]]","type":"text"}]}}
+//@ dispose-41 36ca973a8c3677fa
+{"status":1,"report":{"calls":[],"output":[{"text":"\"ad\"","type":"text"}]}}
+//@ dispose-42 3e609e7ac06db4ff
+{"status":1,"report":{"calls":[],"output":[{"text":"[\"d\",\"after\",\"t1\",\"t2\"]","type":"text"}]}}
+//@ dispose-43 964a377a4c34d03e
+{"status":2,"report":{"calls":[],"output":[],"error":"TypeError: 'x' is read-only\n    at <anonymous> (<cell>:1:174)\n"}}
+//@ dispose-44 ec5615f0586a17c4
+{"status":1,"report":{"calls":[],"output":[{"text":"true","type":"text"}]}}
+//@ dispose-45 8ef1bf34478c33f7
+{"status":1,"report":{"calls":[],"output":[{"text":"\"gen disposed\"","type":"text"}]}}
+//@ dispose-46 442ed17dd2c90f00
+{"status":1,"report":{"calls":[],"output":[{"text":"[\"i\",1,\"i\",2]","type":"text"}]}}
+//@ dispose-47 dde750aeaec58d26
+{"status":1,"report":{"calls":[],"output":[{"text":"[\"b\",\"d1\",\"b\",\"d2\",\"b\",\"d3\"]","type":"text"}]}}
+//@ dispose-48 57608efdda333f20
+{"status":1,"report":{"calls":[],"output":[{"text":"[\"d1\",\"b2\",\"d2\"]","type":"text"}]}}
+//@ dispose-49 d821f02acb58895b
+{"status":1,"report":{"calls":[],"output":[{"text":"[\"i\",\"a\",\"i\"]","type":"text"}]}}
+//@ dispose-50 417f82482d04d2a7
+{"status":2,"report":{"calls":[],"output":[],"error":"TypeError: not an object\n    at <anonymous> (<cell>:1:1)\n"}}
+//@ dispose-51 6bbf71f4940e77df
+{"status":1,"report":{"calls":[],"output":[{"text":"[4,[\"d\"]]","type":"text"}]}}
+//@ dispose-52 cb600bdda96c07be
+{"status":1,"report":{"calls":[],"output":[{"text":"[\"t\",[\"d\"]]","type":"text"}]}}
+//@ dispose-53 46146274ea76e398
+{"status":1,"report":{"calls":[],"output":[{"text":"2","type":"text"}]}}

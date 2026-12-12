@@ -1,0 +1,179 @@
+# quickjs-ng's replies at a71d444b, recorded by jsdiff and frozen (tools/jsdiff.zig).
+//@ w1-1 c104ca12ee622d5f
+{"status":1,"report":{"calls":[],"output":[{"text":"[\"aGk=\",\"hi\",\"\",\"hi\",1,\"atob\"]","type":"text"}]}}
+//@ w1-2 955ce0a262925538
+{"status":2,"report":{"calls":[],"output":[],"error":"InvalidCharacterError: String contains an invalid character"}}
+//@ w1-3 2f5a171f05d46a31
+{"status":2,"report":{"calls":[],"output":[],"error":"InvalidCharacterError: The string to be decoded is not correctly encoded"}}
+//@ w1-4 92fd56d4ef1b360d
+{"status":2,"report":{"calls":[],"output":[],"error":"InvalidCharacterError: The string to be decoded is not correctly encoded"}}
+//@ w1-5 ea4d00156eec5dff
+{"status":1,"report":{"calls":[],"output":[{"text":"[\"function\",\"<undefined>\",0,\"\",[\"length\",\"name\",\"caller\",\"arguments\",\"call\",\"apply\",\"bind\",\"toString\",\"fileName\",\"lineNumber\",\"columnNumber\",\"constructor\"]]","type":"text"}]}}
+//@ w1-6 24a8d3013cac9ce7
+{"status":2,"report":{"calls":[],"output":[],"error":"TypeError: invalid property access\n    at <anonymous> (native)\n    at <anonymous> (<cell>:1:151)\n"}}
+//@ w1-7 77380238bc91f46e
+{"status":2,"report":{"calls":[],"output":[],"error":"TypeError: invalid property access\n    at <anonymous> (native)\n    at <anonymous> (<cell>:1:151)\n"}}
+//@ w1-8 30c8d96ff79e7be4
+{"status":1,"report":{"calls":[],"output":[{"text":"[\"length\",\"name\",\"prototype\"]","type":"text"}]}}
+//@ w1-9 7100ce239363d856
+{"status":1,"report":{"calls":[],"output":[{"text":"[\"string\",\"    at <anonymous> (<cell>:1:173)\"]","type":"text"}]}}
+//@ w1-10 e6e321f0e6c597dd
+{"status":1,"report":{"calls":[],"output":[{"text":"[[\"message\"],true]","type":"text"}]}}
+//@ w1-11 c420f441fc852c34
+{"status":1,"report":{"calls":[],"output":[{"text":"[\"gi\",\"a\",true,\"<undefined>\",\"(?:)\",\"\",\"get flags\"]","type":"text"}]}}
+//@ w1-12 5044f48c52c2669e
+{"status":1,"report":{"calls":[],"output":[{"text":"[1,2]","type":"text"}]}}
+//@ w1-13 3b9f81f8cb0caf6e
+{"status":1,"report":{"calls":[],"output":[{"text":"[\"{\\\"a\\\":1e1000}\",true,false]","type":"text"}]}}
+//@ w1-14 552cadf9323091c2
+{"status":1,"report":{"calls":[],"output":[{"text":"[0.1,0,0.30000000000000004]","type":"text"}]}}
+//@ w1-15 4aac7a5f7db3f9ed
+{"status":1,"report":{"calls":[],"output":[{"text":"\"    at <anonymous> (<cell>:1:149)\\n\"","type":"text"}]}}
+//@ w1-16 e4e32f39c0b7ee2b
+{"status":1,"report":{"calls":[],"output":[{"text":"[\"    at E (<cell>:1:1)\",\"Error\",\"Error: m\"]","type":"text"}]}}
+//@ w1-17 83f2e137806261ff
+{"status":1,"report":{"calls":[],"output":[{"text":"true","type":"text"}]}}
+//@ w1-18 ecf5c94454b3feb9
+{"status":1,"report":{"calls":[],"output":[{"text":"\"AbortError\"","type":"text"}]}}
+//@ w1-19 c392b8fbda87fa70
+{"status":1,"report":{"calls":[],"output":[{"text":"[true,\"InvalidCharacterError\",5,\"The string to be decoded is not correctly encoded\",[\"stack\"],\"InvalidCharacterError: The string to be decoded is not correctly encoded\",\"    at atob (native)\\n    at <anonymous> (<cell>:1:140)\\n\"]","type":"text"}]}}
+//@ w1-20 6b29e55a05aa3426
+{"status":1,"report":{"calls":[],"output":[{"text":"[[\"length\",\"name\",\"prototype\",\"INDEX_SIZE_ERR\",\"DOMSTRING_SIZE_ERR\",\"HIERARCHY_REQUEST_ERR\",\"WRONG_DOCUMENT_ERR\",\"INVALID_CHARACTER_ERR\",\"NO_DATA_ALLOWED_ERR\",\"NO_MODIFICATION_ALLOWED_ERR\",\"NOT_FOUND_ERR\",\"NOT_SUPPORTED_ERR\",\"INUSE_ATTRIBUTE_ERR\",\"INVALID_STATE_ERR\",\"SYNTAX_ERR\",\"INVALID_MODIFICATION_ERR\",\"NAMESPACE_ERR\",\"INVALID_ACCESS_ERR\",\"VALIDATION_ERR\",\"TYPE_MISMATCH_ERR\",\"SECURITY_ERR\",\"NETWORK_ERR\",\"ABORT_ERR\",\"URL_MISMATCH_ERR\",\"QUOTA_EXCEEDED_ERR\",\"TIMEOUT_ERR\",\"INVALID_NODE_TYPE_ERR\",\"DATA_CLONE_ERR\"],[\"name\",\"message\",\"code\",\"constructor\",\"INDEX_SIZE_ERR\",\"DOMSTRING_SIZE_ERR\",\"HIERARCHY_REQUEST_ERR\",\"WRONG_DOCUMENT_ERR\",\"INVALID_CHARACTER_ERR\",\"NO_DATA_ALLOWED_ERR\",\"NO_MODIFICATION_ALLOWED_ERR\",\"NOT_FOUND_ERR\",\"NOT_SUPPORTED_ERR\",\"INUSE_ATTRIBUTE_ERR\",\"INVALID_STATE_ERR\",\"SYNTAX_ERR\",\"INVALID_MODIFICATION_ERR\",\"NAMESPACE_ERR\",\"INVALID_ACCESS_ERR\",\"VALIDATION_ERR\",\"TYPE_MISMATCH_ERR\",\"SECURITY_ERR\",\"NETWORK_ERR\",\"ABORT_ERR\",\"URL_MISMATCH_ERR\",\"QUOTA_EXCEEDED_ERR\",\"TIMEOUT_ERR\",\"INVALID_NODE_TYPE_ERR\",\"DATA_CLONE_ERR\"],0,true]","type":"text"}]}}
+//@ w1-21 2db4f9977810bf76
+{"status":1,"report":{"calls":[],"output":[{"text":"[\"Error\",\"\",0,\"Error\",[\"stack\"],\"    at <anonymous> (<cell>:1:149)\\n\",20,8]","type":"text"}]}}
+//@ w1-22 e1d304c38e82b1a5
+{"status":1,"report":{"calls":[],"output":[{"text":"[[\"now\",\"timeOrigin\"],\"number\",\"[object Object]\",[\"toString\",\"toLocaleString\",\"valueOf\",\"hasOwnProperty\",\"isPrototypeOf\",\"propertyIsEnumerable\",\"__proto__\",\"__defineGetter__\",\"__defineSetter__\",\"__lookupGetter__\",\"__lookupSetter__\",\"constructor\"]]","type":"text"}]}}
+//@ w1-23 ebb069d066e1df01
+{"status":1,"report":{"calls":[],"output":[{"text":"[\"function\",true,\"\",0,false,true,true]","type":"text"}]}}
+//@ w1-24 3409e2c174bd9d9b
+{"status":1,"report":{"calls":[],"output":[{"text":"[[\"length\",\"name\",\"prototype\",\"isError\",\"captureStackTrace\",\"stackTraceLimit\",\"prepareStackTrace\"],[\"toString\",\"name\",\"message\",\"stack\",\"constructor\"],2]","type":"text"}]}}
+//@ w1-25 fe7945c1f34fbeda
+{"status":1,"report":{"calls":[],"output":[{"text":"[\"function\",\"function\",\"get stack\",\"set stack\",false,true]","type":"text"}]}}
+//@ w1-26 938355af3f596638
+{"status":1,"report":{"calls":[],"output":[{"text":"{\"enumerable\":false,\"configurable\":true}","type":"text"}]}}
+//@ w1-27 be564a0b81a55e7e
+{"status":1,"report":{"calls":[],"output":[{"text":"11","type":"text"}]}}
+//@ w1-28 08e4d58cac197e5f
+{"status":1,"report":{"calls":[],"output":[{"text":"\"    at f (<cell>:1:201)\\n    at f (<cell>:1:228)\\n\"","type":"text"}]}}
+//@ w1-29 5f514db4e0ab4ac3
+{"status":1,"report":{"calls":[],"output":[{"text":"\"\"","type":"text"}]}}
+//@ w1-30 672dd873ec4a5d1b
+{"status":1,"report":{"calls":[],"output":[{"text":"\"    at h (<cell>:1:210)\\n    at <anonymous> (<cell>:1:216)\\n\"","type":"text"}]}}
+//@ w1-31 e2236d64b58c31cd
+{"status":1,"report":{"calls":[],"output":[{"text":"[{\"value\":\"    at <anonymous> (<cell>:1:173)\\n\",\"writable\":true,\"enumerable\":false,\"configurable\":true}]","type":"text"}]}}
+//@ w1-32 405faef20600de32
+{"status":1,"report":{"calls":[],"output":[{"text":"[\"mine\",[\"message\",\"stack\"]]","type":"text"}]}}
+//@ w1-33 b1f1226356c3914e
+{"status":1,"report":{"calls":[],"output":[{"text":"[\"flags\",\"source\",\"global\",\"ignoreCase\",\"multiline\",\"dotAll\",\"unicode\",\"unicodeSets\",\"sticky\",\"hasIndices\",\"exec\",\"compile\",\"test\",\"toString\",\"constructor\"]","type":"text"}]}}
+//@ w1-34 93ca3844c7b7ea68
+{"status":1,"report":{"calls":[],"output":[{"text":"[1,\"[object Promise]\"]","type":"text"}]}}
+//@ w1-35 5ce2e0df5fc7ccb3
+{"status":1,"report":{"calls":[],"output":[{"text":"[null,true,[\"rawJSON\"],\"\\\"x\\\"\",\"[\\\"x\\\",{\\\"k\\\":null}]\"]","type":"text"}]}}
+//@ w1-36 3f222431a19565e2
+{"status":2,"report":{"calls":[],"output":[],"error":"SyntaxError: invalid rawJSON string\n    at rawJSON (native)\n    at <anonymous> (<cell>:1:139)\n"}}
+//@ w1-37 f48247995aa4a23f
+{"status":2,"report":{"calls":[],"output":[],"error":"SyntaxError: invalid rawJSON string\n    at rawJSON (native)\n    at <anonymous> (<cell>:1:139)\n"}}
+//@ w1-38 8ad40f6e46ce076d
+{"status":2,"report":{"calls":[],"output":[],"error":"SyntaxError: invalid rawJSON string\n    at rawJSON (native)\n    at <anonymous> (<cell>:1:139)\n"}}
+//@ w1-39 7dc7e51a158b2499
+{"status":1,"report":{"calls":[],"output":[{"text":"[1,0,0,null,null,1e+308]","type":"text"}]}}
+//@ w1-40 40325bd1730d3d19
+{"status":2,"report":{"calls":[],"output":[],"error":"TypeError: not a number\n    at sumPrecise (native)\n    at <anonymous> (<cell>:1:139)\n"}}
+//@ w1-41 83190f1299d671be
+{"status":2,"report":{"calls":[],"output":[],"error":"TypeError: value is not iterable\n    at sumPrecise (native)\n    at <anonymous> (<cell>:1:139)\n"}}
+//@ w1-42 c725158594be7229
+{"status":1,"report":{"calls":[],"output":[{"text":"null","type":"text"}]}}
+//@ w1-43 b77484b5fdb59550
+{"status":1,"report":{"calls":[],"output":[{"text":"[[],[\"name\",\"message\",\"code\",\"constructor\",\"INDEX_SIZE_ERR\",\"DOMSTRING_SIZE_ERR\",\"HIERARCHY_REQUEST_ERR\",\"WRONG_DOCUMENT_ERR\",\"INVALID_CHARACTER_ERR\",\"NO_DATA_ALLOWED_ERR\",\"NO_MODIFICATION_ALLOWED_ERR\",\"NOT_FOUND_ERR\",\"NOT_SUPPORTED_ERR\",\"INUSE_ATTRIBUTE_ERR\",\"INVALID_STATE_ERR\",\"SYNTAX_ERR\",\"INVALID_MODIFICATION_ERR\",\"NAMESPACE_ERR\",\"INVALID_ACCESS_ERR\",\"VALIDATION_ERR\",\"TYPE_MISMATCH_ERR\",\"SECURITY_ERR\",\"NETWORK_ERR\",\"ABORT_ERR\",\"URL_MISMATCH_ERR\",\"QUOTA_EXCEEDED_ERR\",\"TIMEOUT_ERR\",\"INVALID_NODE_TYPE_ERR\",\"DATA_CLONE_ERR\"],{\"value\":20,\"writable\":false,\"enumerable\":true,\"configurable\":false},20]","type":"text"}]}}
+//@ w1-44 df9fa2bcd0b894d5
+{"status":1,"report":{"calls":[],"output":[{"text":"[\"function\",\"get name\",\"<undefined>\",true,\"[object DOMException]\",0,\"2\",\"Error\"]","type":"text"}]}}
+//@ w1-45 bdab818bd0f13279
+{"status":2,"report":{"calls":[],"output":[],"error":"TypeError: DOMException object expected\n    at get name (native)\n    at toString (native)\n    at <anonymous> (<cell>:1:213)\n    at map (native)\n    at <anonymous> (<cell>:1:184)\n"}}
+//@ w1-46 1512488050f67b3e
+{"status":2,"report":{"calls":[],"output":[],"error":"TypeError: DOMException object expected\n    at get name (native)\n    at <anonymous> (<cell>:1:135)\n"}}
+//@ w1-47 784e160db796e154
+{"status":2,"report":{"calls":[],"output":[],"error":"TypeError: constructor requires 'new'\n    at DOMException (native)\n    at <anonymous> (<cell>:1:134)\n"}}
+//@ w1-48 8e646417fc6698fd
+{"status":1,"report":{"calls":[],"output":[{"text":"[false,true,{\"value\":\"    at <anonymous> (<cell>:1:249)\\n\",\"writable\":true,\"enumerable\":false,\"configurable\":true}]","type":"text"}]}}
+//@ w1-49 aec989531145c71f
+{"status":1,"report":{"calls":[],"output":[{"text":"\"    at f (<cell>:1:161)\\n    at <anonymous> (<cell>:1:185)\\n\"","type":"text"}]}}
+//@ w1-50 34b5b192a37e0205
+{"status":1,"report":{"calls":[],"output":[]}}
+//@ w1-51 e36b8a79ceb7102b
+{"status":2,"report":{"calls":[],"output":[],"error":"InvalidCharacterError: The string to be decoded is not correctly encoded"}}
+//@ w1-52 908c27eeec05c428
+{"status":2,"report":{"calls":[],"output":[],"error":"InvalidCharacterError: The string to be decoded is not correctly encoded"}}
+//@ w1-53 da946663687b9614
+{"status":1,"report":{"calls":[],"output":[]}}
+//@ w1-54 208c7602485c0609
+{"status":2,"report":{"calls":[],"output":[],"error":"InvalidCharacterError: The string to be decoded is not correctly encoded"}}
+//@ w1-55 cab0b4fb80481468
+{"status":2,"report":{"calls":[],"output":[],"error":"InvalidCharacterError: The string to be decoded is not correctly encoded"}}
+//@ w1-56 2289f4e4c938701a
+{"status":1,"report":{"calls":[],"output":[{"text":"[[\"function\",\"get fileName\",\"undefined\",false,true],[\"function\",\"get lineNumber\",\"undefined\",false,true],[\"function\",\"get columnNumber\",\"undefined\",false,true]]","type":"text"}]}}
+//@ w1-57 31d665f9b088df55
+{"status":1,"report":{"calls":[],"output":[{"text":"[\"<cell>\",1,134,\"<undefined>\",\"<undefined>\"]","type":"text"}]}}
+//@ w1-58 b868c1393c56e82a
+{"status":1,"report":{"calls":[],"output":[{"text":"[1,144,3]","type":"text"}]}}
+//@ w1-59 c4cc6de243f959e7
+{"status":1,"report":{"calls":[],"output":[{"text":"\"X: m\"","type":"text"}]}}
+//@ w1-60 130076597d64c6f2
+{"status":1,"report":{"calls":[],"output":[{"text":"\"function () {\\n    [native code]\\n}\"","type":"text"}]}}
+//@ w1-61 7d78e489ac066f4b
+{"status":1,"report":{"calls":[],"output":[{"text":"[[\"lastIndex\"],false,\"<undefined>\"]","type":"text"}]}}
+//@ w1-62 8c6da96cb5058abd
+{"status":1,"report":{"calls":[],"output":[{"text":"[\"get global\",\"<undefined>\",true,false]","type":"text"}]}}
+//@ w1-63 c09b2b31b6bd29e0
+{"status":2,"report":{"calls":[],"output":[],"error":"TypeError: RegExp object expected\n    at get global (native)\n    at call (native)\n    at <anonymous> (<cell>:1:198)\n"}}
+//@ w1-64 c5d27d76ca9b3640
+{"status":2,"report":{"calls":[],"output":[],"error":"TypeError: RegExp object expected\n    at get source (native)\n    at call (native)\n    at <anonymous> (<cell>:1:198)\n"}}
+//@ w1-65 691f1592efd81404
+{"status":2,"report":{"calls":[],"output":[],"error":"TypeError: not an object\n    at get flags (native)\n    at call (native)\n    at <anonymous> (<cell>:1:197)\n"}}
+//@ w1-66 74d52aeae2d959dc
+{"status":1,"report":{"calls":[],"output":[{"text":"\"dgv\"","type":"text"}]}}
+//@ w1-67 ed442b134945b7fb
+{"status":1,"report":{"calls":[],"output":[{"text":"[true,\"dgimsuy\",\"/(?:)/\",\"/(?:)/\"]","type":"text"}]}}
+//@ w1-68 e36eabb1ded4e5f7
+{"status":1,"report":{"calls":[],"output":[{"text":"[\"b\",\"i\",0,2,true]","type":"text"}]}}
+//@ w1-69 3739fe63205bb698
+{"status":1,"report":{"calls":[],"output":[]}}
+//@ w1-70 4417719acf1b21a5
+{"status":2,"report":{"calls":[],"output":[],"error":"TypeError: Error.prototype.stack setter called on the home object\n    at set stack (native)\n    at call (native)\n    at <anonymous> (<cell>:1:202)\n"}}
+//@ w1-71 d5d9e3b6252e9f08
+{"status":2,"report":{"calls":[],"output":[],"error":"TypeError: Error.prototype.stack setter expects a string\n    at set stack (native)\n    at <anonymous> (<cell>:1:158)\n"}}
+//@ w1-72 70e673a2504c7e36
+{"status":1,"report":{"calls":[],"output":[{"text":"[{\"value\":\"x\",\"writable\":true,\"enumerable\":true,\"configurable\":true},\"<undefined>\"]","type":"text"}]}}
+//@ w1-73 6cf642391e360329
+{"status":2,"report":{"calls":[],"output":[],"error":"TypeError: not an object\n    at captureStackTrace (native)\n    at <anonymous> (<cell>:1:140)\n"}}
+//@ w1-74 952f0b5e27130ca1
+{"status":1,"report":{"calls":[],"output":[{"text":"[\"abc\",\"\",\"abc\"]","type":"text"}]}}
+//@ w1-75 055ea198f11bdf45
+{"status":2,"report":{"calls":[],"output":[],"error":"TypeError: t\n    at a (<cell>:1:189)\n"}}
+//@ w1-76 dfc32ce21b8594de
+{"status":2,"report":{"calls":[],"output":[],"error":"TypeError: cannot read property 'x' of null"}}
+//@ w1-77 2df76d0c1a675a6e
+{"status":2,"report":{"calls":[],"output":[],"error":"Error: x\n    at <anonymous> (<cell>:1:188)\n"}}
+//@ w1-78 6ff115e2ee6aebd8
+{"status":1,"report":{"calls":[],"output":[{"text":"[\"a\\\\/b\",\"a\\\\nb\",\"[/]\",\"/a\\\\/b/\",\"(?:)\",\"gi\",\"gy\"]","type":"text"}]}}
+//@ w1-79 625f50b7ad798519
+{"status":1,"report":{"calls":[],"output":[{"text":"[\"[Symbol.iterator]\",\"values\",\"entries\"]","type":"text"}]}}
+//@ w1-80 ebf87f6f2fa3badc
+{"status":1,"report":{"calls":[],"output":[{"text":"[\"[Symbol.iterator]\",\"function [Symbol.iterator]() {\\n    [native code]\\n}\"]","type":"text"}]}}
+//@ w1-81 5fc7b4e41e3b9690
+{"status":1,"report":{"calls":[],"output":[{"text":"134","type":"text"}]}}
+//@ w1-82 b351f96214e6147b
+{"status":1,"report":{"calls":[],"output":[{"text":"136","type":"text"}]}}
+//@ w1-83 14dd8d0bd4d4a8c8
+{"status":2,"report":{"calls":[],"output":[],"error":"TypeError: cannot read property 'x' of null\n    at <anonymous> (<cell>:1:134)\n"}}
+//@ w1-84 2650c83385438f01
+{"status":1,"report":{"calls":[],"output":[{"text":"[\"get x() { return 1 }\",\"set x(v) {}\",\"async m() {}\",\"*g() {}\",\"async *ag() {}\",\"['c' + 1]() {}\"]","type":"text"}]}}
+//@ w1-85 491009080a5faaaa
+{"status":1,"report":{"calls":[],"output":[{"text":"[\"s() {}\",\"get y() { return 2 }\",\"async *z() {}\",\"#p() {}\"]","type":"text"}]}}
+//@ w1-86 72a60f122f0b9be9
+{"status":2,"report":{"calls":[],"output":[],"error":"TypeError: DOMException object expected\n    at get name (native)\n    at toString (native)\n    at <anonymous> (<cell>:1:140)\n"}}
+//@ w1-87 7c60ebd06b754cd1
+{"status":2,"report":{"calls":[],"output":[],"error":"TypeError: DOMException object expected\n    at get name (native)\n    at toString (native)\n    at String (native)\n    at <anonymous> (<cell>:1:142)\n"}}
+//@ w1-88 10b30ccbaf36f26f
+{"status":2,"report":{"calls":[],"output":[],"error":"TypeError: DOMException object expected\n    at get name (native)\n    at toString (native)\n    at <anonymous> (<cell>:1:157)\n"}}
+//@ w1-89 e0c1ba7f9605e6f5
+{"status":2,"report":{"calls":[],"output":[],"error":"TypeError: DOMException object expected\n    at get name (native)\n    at toString (native)\n    at <anonymous> (<cell>:1:138)\n"}}

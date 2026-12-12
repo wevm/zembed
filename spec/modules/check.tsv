@@ -1,0 +1,13 @@
+# spec	config	expect	[deep]
+# expect: "-" must pass. An invariant or property name must be the one violated. "temporal" accepts any liveness violation.
+Modules	modules	-
+Modules	modules-wide	-
+Modules	modules-lab	-
+Modules	modules-mutation-rerun-async	RunsOnce
+Modules	modules-mutation-no-wait	DepsFirst
+Modules	modules-mutation-resolve-on-error	SettlesRight
+Modules	modules-mutation-drop-released	EverySettles
+Modules	modules-mutation-fresh-promise	OnePromise
+Modules	modules-witness-released	WitnessReleased
+Modules	modules-witness-sticky-error	WitnessStickyError
+Modules	modules-witness-cycle	WitnessCycle

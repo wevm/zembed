@@ -1,0 +1,135 @@
+//! Cells (`cell.zig`) as a wasm32-wasi module for JavaScript hosts, built by `zig build wasm`
+//! into `zembed-cell.wasm`. The cell needs the host's clock, so the module
+//! imports `wasi_snapshot_preview1` for the clock, entropy, and stderr, which the host supplies.
+//! `zembed-cell` runs the same cells natively.
+//!
+//! All sizes and pointers are u32 offsets into this module's memory. A handle is a nonzero u32,
+//! and 0 means out of memory.
+//!
+//! Exports:
+//!
+//! - `zcc_allocate(len) -> ptr` and `zcc_free(ptr, len)`: memory for arguments.
+//! - `zcc_open(memory_bytes, max_checks) -> cell` and `zcc_close(cell)`: a cell with
+//!   `Cell.Limits` of these values.
+//! - `zcc_recycle(cell) -> 0 or -1`: `Cell.recycle`, which makes a cell that ended a fresh one
+//!   with the same limits, or -1 when it fails and the host closes the cell.
+//! - `zcc_start(cell, context, context_len, source, len) -> state`: `Cell.start`, with `State`
+//!   as its value.
+//! - `zcc_resolve(cell, id, json, len, failed) -> state`: `Cell.resolve`, or -1 for a call the
+//!   cell does not wait on.
+//! - `zcc_report(cell) -> ptr` and `zcc_report_len(cell) -> len`: `Cell.report`, valid until the
+//!   cell's next call.
+//! - `zcc_snapshot(cell) -> (len << 32) | ptr`: `Cell.snapshot` of a cell that waits, in memory
+//!   the host frees with `zcc_free(ptr, len)`, or 0 when the cell cannot write one.
+//! - `zcc_thaw(memory_bytes, max_checks, bytes, len) -> cell`: `Cell.thaw` of a snapshot, whose
+//!   report lists every call it waits on (`Cell.writeWaiting`), or 0.
+const std = @import("std");
+const Cell = @import("backend").Cell;
+
+const gpa = std.heap.wasm_allocator;
+
+comptime {
+    // A `u32` length is the pointer-sized integer of wasm32, so the exports keep their signature.
+    std.debug.assert(@bitSizeOf(*u8) == 32);
+}
+
+fn bytesOf(ptr: ?[*]const u8, len: u32) []const u8 {
+    if (len == 0) return "";
+    return ptr.?[0..len];
+}
+
+export fn zcc_allocate(len: u32) ?[*]u8 {
+    const bytes = gpa.alloc(u8, @max(len, 1)) catch return null;
+    std.debug.assert(bytes.len >= len);
+    return bytes.ptr;
+}
+
+export fn zcc_free(ptr: ?[*]u8, len: u32) void {
+    gpa.free((ptr orelse return)[0..@max(len, 1)]);
+}
+
+export fn zcc_open(memory_bytes: u32, max_checks: u64) ?*Cell {
+    const cell = gpa.create(Cell) catch return null;
+    cell.* = Cell.open(.{ .memory_bytes = memory_bytes, .max_checks = max_checks }) catch {
+        gpa.destroy(cell);
+        return null;
+    };
+    return cell;
+}
+
+export fn zcc_recycle(cell: *Cell) i32 {
+    cell.recycle() catch return -1;
+    return 0;
+}
+
+export fn zcc_close(cell: *Cell) void {
+    cell.close();
+    gpa.destroy(cell);
+}
+
+export fn zcc_start(
+    cell: *Cell,
+    context: ?[*]const u8,
+    context_len: u32,
+    source: ?[*]const u8,
+    len: u32,
+) i32 {
+    const state: i32 = @intCast(
+        @backingInt(cell.start(bytesOf(context, context_len), bytesOf(source, len))),
+    );
+    std.debug.assert(state >= 0);
+    std.debug.assert(state <= 2);
+    return state;
+}
+
+export fn zcc_resolve(cell: *Cell, id: u32, json: ?[*]const u8, len: u32, failed: u32) i32 {
+    const state = cell.resolve(id, bytesOf(json, len), failed != 0) catch return -1;
+    const value: i32 = @intCast(@backingInt(state));
+    std.debug.assert(value >= 0);
+    std.debug.assert(value <= 2);
+    return value;
+}
+
+export fn zcc_report(cell: *Cell) [*]const u8 {
+    return cell.report().ptr;
+}
+
+export fn zcc_report_len(cell: *Cell) u32 {
+    // On wasm32 a slice length is a `u32`, so the cast never narrows.
+    return @intCast(cell.report().len);
+}
+
+export fn zcc_snapshot(cell: *Cell) u64 {
+    if (comptime @hasDecl(Cell, "snapshot")) {
+        var out: std.Io.Writer.Allocating = .init(gpa);
+        defer out.deinit();
+        cell.snapshot(&out.writer) catch return 0;
+        // A snapshot past the cap is dropped, as the native host drops it.
+        if (out.written().len > Cell.max_snapshot_bytes) return 0;
+        const bytes = out.toOwnedSlice() catch return 0;
+        std.debug.assert(bytes.len > 0);
+        std.debug.assert(bytes.len < 1 << 32);
+        return @as(u64, bytes.len) << 32 | @intFromPtr(bytes.ptr);
+    } else return 0;
+}
+
+export fn zcc_thaw(memory_bytes: u32, max_checks: u64, bytes: ?[*]const u8, len: u32) ?*Cell {
+    if (comptime @hasDecl(Cell, "thaw")) {
+        const cell = gpa.create(Cell) catch return null;
+        const limits: @import("backend").Limits = .{
+            .memory_bytes = memory_bytes,
+            .max_checks = max_checks,
+        };
+        cell.* = Cell.thaw(limits, bytesOf(bytes, len)) catch {
+            gpa.destroy(cell);
+            return null;
+        };
+        if (!cell.writeWaiting()) {
+            cell.close();
+            gpa.destroy(cell);
+            return null;
+        }
+        std.debug.assert(cell.report().len > 0);
+        return cell;
+    } else return null;
+}

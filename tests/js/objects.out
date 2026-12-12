@@ -1,0 +1,335 @@
+# quickjs-ng's replies at a71d444b, recorded by jsdiff and frozen (tools/jsdiff.zig).
+//@ b1-1 7c8711c4182431f1
+{"status":1,"report":{"calls":[],"output":[{"text":"[[1,9,3],[1,2,0],[1,\"a\",4],[1],[4,5,3,4,5],[1,1,2,3,5],\"1,a,\"]","type":"text"}]}}
+//@ b1-2 7649a734e91945d0
+{"status":2,"report":{"calls":[],"output":[],"error":"RangeError: invalid array index: 5\n    at with (native)\n    at <anonymous> (<cell>:1:138)\n"}}
+//@ b1-3 b247df17bb29ee27
+{"status":1,"report":{"calls":[],"output":[{"text":"[false,true,\"a�b\",true,\"trimStart\",\" x\"]","type":"text"}]}}
+//@ b1-4 b099a737ba6a96bd
+{"status":1,"report":{"calls":[],"output":[{"text":"[\"<a name=\\\"a&quot;b\\\">x</a>\",\"<b>x</b>\",\"<a href=\\\"u\\\">x</a>\",\"<font size=\\\"3\\\">x</font>\",\"anchor\",0]","type":"text"}]}}
+//@ b1-5 78f8cdb44d0bf2c1
+{"status":1,"report":{"calls":[],"output":[{"text":"[1.3169578969248166,0.881373587019543,0.5493061443340548,12,-5,1.3369140625,null]","type":"text"}]}}
+//@ b1-6 c89f2e957fc7bd01
+{"status":1,"report":{"calls":[],"output":[{"text":"[4,10]","type":"text"}]}}
+//@ b1-7 5016e46a171c111e
+{"status":2,"report":{"calls":[],"output":[],"error":"Error: t\n    at <anonymous> (<cell>:1:171)\n    at try (native)\n    at <anonymous> (<cell>:1:148)\n"}}
+//@ b1-8 e30f843b1883de1b
+{"status":1,"report":{"calls":[],"output":[{"text":"[1,1,\"b!\",[[\"a\",1],[\"b\",\"b!\"]]]","type":"text"}]}}
+//@ b1-9 39e86fc9b6e33a10
+{"status":1,"report":{"calls":[],"output":[{"text":"[[1,2,3,4],[2,3],[1],[1,4],false,true,true,true]","type":"text"}]}}
+//@ b1-10 327770098a1c0460
+{"status":2,"report":{"calls":[],"output":[],"error":"TypeError: .size is undefined\n    at union (native)\n    at <anonymous> (<cell>:1:147)\n"}}
+//@ b1-11 342673b11f870e9e
+{"status":1,"report":{"calls":[],"output":[{"text":"[\"\\\\x61\\\\.b\\\\*c\",\"\\\\x31\\\\x20\\\\+\\\\x202\",\"\\\\x66oo\\\\x2dbar\",\"\\\\x78\\\\n\"]","type":"text"},{"text":"[\"\\\"\\\\\\\\ud800x\\\"\",\"\\\"\\\\\\\\x61\\\\\\\\udfff\\\"\",\"\\\"\\\\\\\\udc00\\\\\\\\ud800\\\"\"]","type":"text"}]}}
+//@ b1-12 92121f58b0a35ff4
+{"status":1,"report":{"calls":[],"output":[{"text":"[true,false,false]","type":"text"}]}}
+//@ b2-1 cbe66cf4584b978e
+{"status":2,"report":{"calls":[],"output":[],"error":"TypeError: .size is not a legal size\n    at union (native)\n    at <anonymous> (<cell>:1:147)\n"}}
+//@ b2-2 4aa537083194e2ae
+{"status":2,"report":{"calls":[],"output":[],"error":"TypeError: .has is not a function\n    at union (native)\n    at <anonymous> (<cell>:1:147)\n"}}
+//@ b2-3 d66539afd7a09ee9
+{"status":2,"report":{"calls":[],"output":[],"error":"TypeError: .keys is not a function\n    at union (native)\n    at <anonymous> (<cell>:1:147)\n"}}
+//@ b2-4 c62d2209385f703b
+{"status":2,"report":{"calls":[],"output":[],"error":"RangeError: .size is not a legal size\n    at union (native)\n    at <anonymous> (<cell>:1:147)\n"}}
+//@ b2-5 435fdef39eb0b6b9
+{"status":2,"report":{"calls":[],"output":[],"error":"TypeError: cannot read property 'size' of null\n    at union (native)\n    at <anonymous> (<cell>:1:153)\n"}}
+//@ args-1 d516b441bb72b9aa
+{"status":1,"report":{"calls":[],"output":[{"text":"[3,1,3,false,[1,2,3],\"object\",\"[object Arguments]\",\"{\\\"0\\\":1,\\\"1\\\":2,\\\"2\\\":3}\",[\"0\",\"1\",\"2\",\"length\",\"callee\"]]","type":"text"}]}}
+//@ args-2 31a1162e4dd6464f
+{"status":1,"report":{"calls":[],"output":[{"text":"\"b\"","type":"text"}]}}
+//@ args-3 686ff76537bf9731
+{"status":1,"report":{"calls":[],"output":[{"text":"\"undefined\"","type":"text"}]}}
+//@ args-4 643e1c844ba1ef3b
+{"status":1,"report":{"calls":[],"output":[{"text":"[0,5]","type":"text"}]}}
+//@ args-5 33e138ffa0af30a8
+{"status":2,"report":{"calls":[],"output":[],"error":"TypeError: invalid property access\n    at <anonymous> (native)\n    at f (<cell>:1:150)\n    at <anonymous> (<cell>:1:169)\n"}}
+//@ args-6 e16aa41c01046f8a
+{"status":1,"report":{"calls":[],"output":[{"text":"1","type":"text"}]}}
+//@ args-7 951b5ad072b7ab12
+{"status":1,"report":{"calls":[],"output":[{"text":"7","type":"text"}]}}
+//@ args-8 e35579a1661e0c6b
+{"status":1,"report":{"calls":[],"output":[{"text":"[3]","type":"text"}]}}
+//@ args-9 b19ee67ec728bbd0
+{"status":1,"report":{"calls":[],"output":[{"text":"2","type":"text"}]}}
+//@ args-10 b4e6647c041b4194
+{"status":1,"report":{"calls":[],"output":[{"text":"[2,3]","type":"text"}]}}
+//@ args-11 9cf12560399b7de0
+{"status":2,"report":{"calls":[],"output":[],"error":"ReferenceError: x is not initialized\n    at f (<cell>:1:158)\n    at <anonymous> (<cell>:1:172)\n"}}
+//@ args-12 25cbb038aa609757
+{"status":1,"report":{"calls":[],"output":[{"text":"\"<undefined>\"","type":"text"}]}}
+//@ li-1 f7b496932ecdcc95
+{"status":1,"report":{"calls":[],"output":[{"text":"[3,-1,-1,1,-1,3,-1,-1,0]","type":"text"}]}}
+//@ li-2 5483dc70e00babbc
+{"status":2,"report":{"calls":[],"output":[],"error":"TypeError: cannot read property 'x' of null\n    at g (<cell>:1:159)\n    at <anonymous> (<cell>:1:184)\n"}}
+//@ li-3 3497cb53a4da2afd
+{"status":2,"report":{"calls":[],"output":[],"error":"TypeError: cannot read property 'x' of null\n    at g (<cell>:1:159)\n    at from (native)\n    at <anonymous> (<cell>:1:179)\n"}}
+//@ li-4 0f22e7743f1057c0
+{"status":2,"report":{"calls":[],"output":[],"error":"TypeError: cannot read property 'x' of null\n    at g (<cell>:1:159)\n    at <anonymous> (<cell>:1:1)\n"}}
+//@ li-5 e1018e8c9fa123c6
+{"status":2,"report":{"calls":[],"output":[],"error":"TypeError: cannot read property 'x' of null\n    at g (<cell>:1:159)\n    at <anonymous> (<cell>:1:204)\n    at forEach (native)\n    at <anonymous> (<cell>:1:186)\n"}}
+//@ box-1 0052a384ea45df9d
+{"status":1,"report":{"calls":[],"output":[{"text":"[\"object\",6,2,\"b\",true,\"x\"]","type":"text"}]}}
+//@ box-2 58fa28e939dc9051
+{"status":1,"report":{"calls":[],"output":[{"text":"[\"object\",6,2,\"[\\\"q\\\",2,false]\"]","type":"text"}]}}
+//@ box-3 1ba806ee16cfb7da
+{"status":1,"report":{"calls":[],"output":[{"text":"[\"object\",true,\"q\",\"Symbol(q)\",true,[\"0\",\"1\"]]","type":"text"}]}}
+//@ box-4 0ebddea95fd3bbe1
+{"status":1,"report":{"calls":[],"output":[{"text":"[true,true,true]","type":"text"}]}}
+//@ sym-1 630aa0760fbb5942
+{"status":1,"report":{"calls":[],"output":[{"text":"[\"symbol\",\"Symbol(a)\",\"Symbol(a)\",\"a\",\"<undefined>\"]","type":"text"}]}}
+//@ sym-2 0aab34a8c7f96ede
+{"status":1,"report":{"calls":[],"output":[{"text":"[true,\"k\",\"<undefined>\"]","type":"text"}]}}
+//@ sym-3 d6320ad04c0cd203
+{"status":1,"report":{"calls":[],"output":[{"text":"[[\"a\"],1,\"{\\\"a\\\":2}\",1]","type":"text"}]}}
+//@ sym-4 cb8dfbc5ed8d8b8b
+{"status":1,"report":{"calls":[],"output":[{"text":"[\"symbol\",\"Symbol(Symbol.iterator)\",true,\"function\"]","type":"text"}]}}
+//@ sym-5 327d9fdc667d5fcd
+{"status":2,"report":{"calls":[],"output":[],"error":"TypeError: cannot convert symbol to string\n    at <anonymous> (<cell>:1:144)\n"}}
+//@ sym-6 450ac0c481aa9460
+{"status":2,"report":{"calls":[],"output":[],"error":"TypeError: cannot convert symbol to number\n    at <anonymous> (<cell>:1:153)\n"}}
+//@ sym-7 058b4e74d59a2014
+{"status":2,"report":{"calls":[],"output":[],"error":"TypeError: cannot convert symbol to string\n    at <anonymous> (<cell>:1:142)\n"}}
+//@ sym-8 94d21cc988296195
+{"status":2,"report":{"calls":[],"output":[],"error":"TypeError: not a constructor\n    at Symbol (native)\n    at <anonymous> (<cell>:1:144)\n"}}
+//@ sym-9 f73b324a25d1e7ca
+{"status":1,"report":{"calls":[],"output":[{"text":"[{\"value\":\"a\",\"done\":false},{\"value\":\"b\",\"done\":false},{\"value\":\"<undefined>\",\"done\":true}]","type":"text"}]}}
+//@ sym-10 79dc000dfdecb12f
+{"status":1,"report":{"calls":[],"output":[{"text":"[[1,2]]","type":"text"}]}}
+//@ sym-11 abfe63e3dc00046c
+{"status":1,"report":{"calls":[],"output":[{"text":"[false,true]","type":"text"}]}}
+//@ sym-12 0f589ceefb4235da
+{"status":1,"report":{"calls":[],"output":[{"text":"[[],[]]","type":"text"}]}}
+//@ sym-13 a0e350f5f72b1072
+{"status":2,"report":{"calls":[],"output":[],"error":"TypeError: not a symbol\n    at toString (native)\n    at call (native)\n    at <anonymous> (<cell>:1:165)\n"}}
+//@ sym-14 c28e6649302f6b14
+{"status":1,"report":{"calls":[],"output":[{"text":"\"{\\\"b\\\":[null]}\"","type":"text"}]}}
+//@ sym2-1 434be2dcdc1918dc
+{"status":1,"report":{"calls":[],"output":[{"text":"\"@Symbol(x)\"","type":"text"}]}}
+//@ sym2-2 e357b68c3a8a2cbc
+{"status":2,"report":{"calls":[],"output":[],"error":"ReferenceError: console is not defined\n    at <anonymous> (<cell>:1:135)\n"}}
+//@ sym2-3 040ce8acf9b0fc09
+{"status":1,"report":{"calls":[],"output":[{"text":"\"[object Foo]\"","type":"text"}]}}
+//@ sym2-4 8581e61b3468a691
+{"status":1,"report":{"calls":[],"output":[{"text":"[\"length\",\"name\",\"for\",\"keyFor\",\"toPrimitive\",\"iterator\",\"match\",\"matchAll\",\"replace\",\"search\",\"split\",\"toStringTag\",\"isConcatSpreadable\",\"hasInstance\",\"species\",\"unscopables\",\"asyncIterator\",\"dispose\",\"asyncDispose\",\"prototype\"]","type":"text"}]}}
+//@ sym2-5 c2396c88192750bf
+{"status":1,"report":{"calls":[],"output":[{"text":"[1,false]","type":"text"}]}}
+//@ obj-1 6fd3cbc169d118d6
+{"status":2,"report":{"calls":[],"output":[],"error":"TypeError: 'a' is read-only\n    at <anonymous> (<cell>:1:170)\n"}}
+//@ obj-2 d33481df9c614602
+{"status":2,"report":{"calls":[],"output":[],"error":"TypeError: object is not extensible\n    at <anonymous> (<cell>:1:170)\n"}}
+//@ obj-3 ece369dc33bde02e
+{"status":2,"report":{"calls":[],"output":[],"error":"TypeError: could not delete property\n    at <anonymous> (<cell>:1:177)\n"}}
+//@ obj-4 df86ce077c120103
+{"status":2,"report":{"calls":[],"output":[{"text":"[2,true,false,false]","type":"text"}],"error":"TypeError: could not delete property\n    at <anonymous> (<cell>:1:261)\n"}}
+//@ obj-5 db75d381adfa8d05
+{"status":2,"report":{"calls":[],"output":[{"text":"[{},false,true]","type":"text"}],"error":"TypeError: object is not extensible\n    at <anonymous> (<cell>:1:257)\n"}}
+//@ obj-6 2ceece5780295d05
+{"status":2,"report":{"calls":[],"output":[{"text":"{\"value\":1,\"writable\":false,\"enumerable\":false,\"configurable\":false}","type":"text"}],"error":"TypeError: property is not configurable\n    at defineProperty (native)\n    at <anonymous> (<cell>:1:263)\n"}}
+//@ obj-7 26b48aa2739f1f04
+{"status":2,"report":{"calls":[],"output":[],"error":"TypeError: could not delete property\n    at <anonymous> (<cell>:1:201)\n"}}
+//@ obj-8 ad21bb39d64389d6
+{"status":1,"report":{"calls":[],"output":[{"text":"[6,{\"value\":6,\"writable\":true,\"enumerable\":false,\"configurable\":false}]","type":"text"}]}}
+//@ obj-9 b0e35af1fa12bef7
+{"status":2,"report":{"calls":[],"output":[],"error":"TypeError: '0' is read-only\n    at <anonymous> (<cell>:1:168)\n"}}
+//@ obj-10 d4d4aa25a934d4ce
+{"status":2,"report":{"calls":[],"output":[],"error":"TypeError: object is not extensible\n    at push (native)\n    at <anonymous> (<cell>:1:169)\n"}}
+//@ obj-11 eae537300c22328d
+{"status":2,"report":{"calls":[],"output":[{"text":"[5,2]","type":"text"}],"error":"TypeError: object is not extensible\n    at <anonymous> (<cell>:1:185)\n"}}
+//@ obj-12 dc42a34b4102f777
+{"status":1,"report":{"calls":[],"output":[{"text":"[{\"value\":\"@Symbol(Symbol.iterator)\",\"writable\":false,\"enumerable\":false,\"configurable\":false},{\"value\":{},\"writable\":true,\"enumerable\":false,\"configurable\":false},{\"value\":{},\"writable\":false,\"enumerable\":false,\"configurable\":false},{\"value\":3.141592653589793,\"writable\":false,\"enumerable\":false,\"configurable\":false}]","type":"text"}]}}
+//@ obj-13 3e681700b1dbb627
+{"status":2,"report":{"calls":[],"output":[{"text":"[true,true,false,true]","type":"text"}],"error":"TypeError: circular prototype chain\n    at setPrototypeOf (native)\n    at <anonymous> (<cell>:1:341)\n"}}
+//@ obj-14 111e96baa5d095a7
+{"status":1,"report":{"calls":[],"output":[{"text":"[[\"apply\",\"construct\",\"defineProperty\",\"deleteProperty\",\"get\",\"getOwnPropertyDescriptor\",\"getPrototypeOf\",\"has\",\"isExtensible\",\"ownKeys\",\"preventExtensions\",\"set\",\"setPrototypeOf\"],2,true,3,5]","type":"text"}]}}
+//@ obj-15 65add0856cedf0f6
+{"status":1,"report":{"calls":[],"output":[{"text":"[4,true,true,false,false]","type":"text"}]}}
+//@ obj-16 7a50f02b0c7ec3f1
+{"status":2,"report":{"calls":[],"output":[],"error":"TypeError: not an object\n    at get (native)\n    at <anonymous> (<cell>:1:142)\n"}}
+//@ obj-17 6b520b49f780dc72
+{"status":1,"report":{"calls":[],"output":[{"text":"{\"a\":{\"value\":1,\"writable\":true,\"enumerable\":true,\"configurable\":true},\"b\":{\"set\":\"<undefined>\",\"enumerable\":true,\"configurable\":true}}","type":"text"}]}}
+//@ obj-18 29e758d0a7e0e752
+{"status":1,"report":{"calls":[],"output":[{"text":"[{\"a\":1},2]","type":"text"}]}}
+//@ obj-19 d7091ed2a55f7d31
+{"status":1,"report":{"calls":[],"output":[{"text":"{\"odd\":[1,3],\"even\":[2,4]}","type":"text"}]}}
+//@ obj-20 c8bac5071468e433
+{"status":1,"report":{"calls":[],"output":[{"text":"[[false,[1]],[true,[2,3]]]","type":"text"}]}}
+//@ obj-21 2b38e57f2d8702d3
+{"status":1,"report":{"calls":[],"output":[{"text":"\"[object Reflect]\"","type":"text"}]}}
+//@ obj2-1 320a3ba94001776e
+{"status":2,"report":{"calls":[],"output":[],"error":"TypeError: could not delete property\n    at pop (native)\n    at <anonymous> (<cell>:1:169)\n"}}
+//@ obj2-2 67be8d5cf19408f5
+{"status":2,"report":{"calls":[],"output":[],"error":"TypeError: 'length' is read-only\n    at <anonymous> (<cell>:1:168)\n"}}
+//@ obj2-3 c18c3689e62ed00a
+{"status":2,"report":{"calls":[],"output":[],"error":"TypeError: could not delete property\n    at pop (native)\n    at <anonymous> (<cell>:1:167)\n"}}
+//@ obj2-4 e1f19ecb5a512bc3
+{"status":2,"report":{"calls":[],"output":[{"text":"[1]","type":"text"}],"error":"TypeError: object is not extensible\n    at push (native)\n    at <anonymous> (<cell>:1:198)\n"}}
+//@ obj2-5 8a1b4baf808ca76b
+{"status":2,"report":{"calls":[],"output":[],"error":"TypeError: '0' is read-only\n    at sort (native)\n    at <anonymous> (<cell>:1:169)\n"}}
+//@ obj2-6 6798252b023a0704
+{"status":1,"report":{"calls":[],"output":[{"text":"[[3,1],[3,1],[3,1,1],true,false]","type":"text"}]}}
+//@ obj2-7 08994186c3193890
+{"status":2,"report":{"calls":[],"output":[],"error":"TypeError: property is not configurable\n    at defineProperty (native)\n    at <anonymous> (<cell>:1:247)\n"}}
+//@ obj2-8 c10afa9313e2ab54
+{"status":2,"report":{"calls":[],"output":[],"error":"TypeError: no setter for property\n    at <anonymous> (<cell>:1:204)\n"}}
+//@ obj2-9 83f0c3839d68e220
+{"status":1,"report":{"calls":[],"output":[{"text":"[2,{\"value\":2,\"writable\":false,\"enumerable\":true,\"configurable\":true}]","type":"text"}]}}
+//@ obj2-10 1f89d8c279c4addb
+{"status":1,"report":{"calls":[],"output":[{"text":"[9,\"<undefined>\"]","type":"text"}]}}
+//@ obj2-11 25b266251e7c5ce5
+{"status":2,"report":{"calls":[],"output":[],"error":"TypeError: Getter must be a function\n    at defineProperty (native)\n    at <anonymous> (<cell>:1:141)\n"}}
+//@ obj2-12 0712e2588847905d
+{"status":2,"report":{"calls":[],"output":[],"error":"TypeError: Invalid property descriptor. Cannot both specify accessors and a value or writable attribute\n    at defineProperty (native)\n    at <anonymous> (<cell>:1:141)\n"}}
+//@ obj2-13 07971d6b147a01ce
+{"status":2,"report":{"calls":[],"output":[],"error":"TypeError: not an object\n    at defineProperty (native)\n    at <anonymous> (<cell>:1:141)\n"}}
+//@ obj2-14 5988e077d5469028
+{"status":1,"report":{"calls":[],"output":[{"text":"{\"value\":2,\"writable\":true,\"enumerable\":false,\"configurable\":false}","type":"text"}]}}
+//@ obj2-15 778844c6fdee1d80
+{"status":1,"report":{"calls":[],"output":[{"text":"{\"value\":2,\"writable\":false,\"enumerable\":false,\"configurable\":true}","type":"text"}]}}
+//@ obj2-16 0745a88615cb38c3
+{"status":1,"report":{"calls":[],"output":[{"text":"{\"value\":\"a\",\"writable\":false,\"enumerable\":true,\"configurable\":false}","type":"text"}]}}
+//@ obj2-17 2805d5a00aa5b6bb
+{"status":1,"report":{"calls":[],"output":[{"text":"{\"n\":{\"m\":2}}","type":"text"}]}}
+//@ obj2-18 10936e5857cf64bc
+{"status":2,"report":{"calls":[],"output":[],"error":"TypeError: 'x' is read-only\n    at <anonymous> (<cell>:1:178)\n"}}
+//@ obj2-19 0eb6e533d6f41280
+{"status":1,"report":{"calls":[],"output":[{"text":"[true,true,false,true,false]","type":"text"}]}}
+//@ more-98 f2e2bbdae7dbe435
+{"status":2,"report":{"calls":[],"output":[],"error":"TypeError: invalid value used as WeakMap key\n    at set (native)\n    at <anonymous> (<cell>:1:148)\n"}}
+//@ more-99 146fdd5e33b81b75
+{"status":2,"report":{"calls":[],"output":[],"error":"TypeError: invalid value used as WeakSet key\n    at add (native)\n    at <anonymous> (<cell>:1:148)\n"}}
+//@ more-100 c76ab8a0d6cd78d4
+{"status":2,"report":{"calls":[],"output":[],"error":"TypeError: must be called with new\n    at WeakMap (native)\n    at <anonymous> (<cell>:1:134)\n"}}
+//@ more-101 c8b4c3f1846805e1
+{"status":1,"report":{"calls":[],"output":[{"text":"[0,\"WeakMap\",[\"set\",\"get\",\"getOrInsert\",\"getOrInsertComputed\",\"has\",\"delete\",\"constructor\"],[\"add\",\"has\",\"delete\",\"constructor\"],\"function WeakMap() {\\n    [native code]\\n}\",\"function get() {\\n    [native code]\\n}\"]","type":"text"}]}}
+//@ more-102 a602658ae654696e
+{"status":2,"report":{"calls":[],"output":[],"error":"TypeError: WeakMap object expected\n    at get (native)\n    at call (native)\n    at <anonymous> (<cell>:1:166)\n"}}
+//@ more-103 03205ee9eec11587
+{"status":1,"report":{"calls":[],"output":[{"text":"[1,\"<undefined>\",false,false,true,\"[object WeakMap]\"]","type":"text"}]}}
+//@ more-104 354f51809c7752fc
+{"status":1,"report":{"calls":[],"output":[{"text":"[\"function\",[\"deref\",\"constructor\"]]","type":"text"}]}}
+//@ more-105 a6a3e20fe04fb4c1
+{"status":1,"report":{"calls":[],"output":[{"text":"[\"2020-01-01T05:06:00.000Z\",1578027960000,1612328760000,\"2021-02-03T05:06:00.000Z\",null,946684800000,4]","type":"text"}]}}
+//@ more-106 1ab9a1700326ae4a
+{"status":1,"report":{"calls":[],"output":[{"text":"[\"01/01/1970, 12:00:00 AM\",\"01/01/1970\",\"12:00:00 AM\"]","type":"text"}]}}
+//@ more-107 eab2675952133570
+{"status":1,"report":{"calls":[],"output":[{"text":"[\"a\\\\n1b\",\"x1y\",1]","type":"text"}]}}
+//@ more-108 f3396fdcb7a69e62
+{"status":1,"report":{"calls":[],"output":[{"text":"[\"05/06/2020, 05:07:09 AM\",\"12/16/2020, 01:00:00 PM\",\"Invalid Date\",\"Invalid Date\",0,\"01/01/-0005\",\"01/01/12000\"]","type":"text"}]}}
+//@ more-109 198b9c9685ae0cd7
+{"status":1,"report":{"calls":[],"output":[{"text":"[\"valueOf\",\"toString\",\"toUTCString\",\"toGMTString\",\"toISOString\",\"toDateString\",\"toTimeString\",\"toLocaleString\",\"toLocaleDateString\",\"toLocaleTimeString\",\"getTimezoneOffset\",\"getTime\",\"getYear\",\"getFullYear\",\"getUTCFullYear\",\"getMonth\",\"getUTCMonth\",\"getDate\",\"getUTCDate\",\"getHours\",\"getUTCHours\",\"getMinutes\",\"getUTCMinutes\",\"getSeconds\",\"getUTCSeconds\",\"getMilliseconds\",\"getUTCMilliseconds\",\"getDay\",\"getUTCDay\",\"setTime\",\"setMilliseconds\",\"setUTCMilliseconds\",\"setSeconds\",\"setUTCSeconds\",\"setMinutes\",\"setUTCMinutes\",\"setHours\",\"setUTCHours\",\"setDate\",\"setUTCDate\",\"setMonth\",\"setUTCMonth\",\"setYear\",\"setFullYear\",\"setUTCFullYear\",\"toJSON\",\"constructor\"]","type":"text"}]}}
+//@ more-110 a81a3d9a03deb682
+{"status":1,"report":{"calls":[],"output":[{"text":"[\"toLocaleString\",true,70,-2051222400000,978307200000,1]","type":"text"}]}}
+//@ more-111 0f4d3149fde76efc
+{"status":1,"report":{"calls":[],"output":[{"text":"[1,2,\"get size\",\"<undefined>\",false,true,\"function get size() {\\n    [native code]\\n}\",0]","type":"text"}]}}
+//@ more-112 c9c52aab935869c4
+{"status":2,"report":{"calls":[],"output":[],"error":"TypeError: Map object expected\n    at get size (native)\n    at call (native)\n    at <anonymous> (<cell>:1:193)\n"}}
+//@ more-113 f5821963d0321481
+{"status":2,"report":{"calls":[],"output":[],"error":"TypeError: Map object expected\n    at get (native)\n    at call (native)\n    at <anonymous> (<cell>:1:152)\n"}}
+//@ more-114 79668cc6417f311d
+{"status":2,"report":{"calls":[],"output":[],"error":"TypeError: no setter for property\n    at <anonymous> (<cell>:1:139)\n"}}
+//@ more-115 ff66054b97aa9c65
+{"status":2,"report":{"calls":[],"output":[],"error":"TypeError: no setter for property\n    at <anonymous> (<cell>:1:156)\n"}}
+//@ more-116 9c285a611b175a39
+{"status":1,"report":{"calls":[],"output":[{"text":"[]","type":"text"}]}}
+//@ more-117 3f89e67cd9a2e222
+{"status":1,"report":{"calls":[],"output":[{"text":"1","type":"text"}]}}
+//@ more-118 de79487573ae5735
+{"status":1,"report":{"calls":[],"output":[{"text":"[1,true,true,\"<undefined>\"]","type":"text"}]}}
+//@ more-119 4ef0a25776a32f17
+{"status":1,"report":{"calls":[],"output":[{"text":"[\"get __proto__\",\"set __proto__\",false,true,\"function get __proto__() {\\n    [native code]\\n}\"]","type":"text"}]}}
+//@ more-120 e820672d99c40631
+{"status":1,"report":{"calls":[],"output":[{"text":"[5,3,\"function\",\"<undefined>\",2]","type":"text"}]}}
+//@ more-121 95e25af4ecb63594
+{"status":1,"report":{"calls":[],"output":[{"text":"true","type":"text"}]}}
+//@ more-122 60f15b8b985f08ba
+{"status":2,"report":{"calls":[],"output":[],"error":"TypeError: 'Immutable prototype object 'Object.prototype' cannot have their prototype set'\n    at set __proto__ (native)\n    at <anonymous> (<cell>:1:135)\n"}}
+//@ more-123 53220439c5579220
+{"status":2,"report":{"calls":[],"output":[],"error":"TypeError: object is not extensible\n    at set __proto__ (native)\n    at <anonymous> (<cell>:1:175)\n"}}
+//@ more-124 4835b99e8099fc90
+{"status":1,"report":{"calls":[],"output":[{"text":"[\"__proto__\"]","type":"text"}]}}
+//@ more-125 e3ac5c9a9b80712b
+{"status":1,"report":{"calls":[],"output":[{"text":"true","type":"text"}]}}
+//@ more-126 51788968d8873e14
+{"status":1,"report":{"calls":[],"output":[{"text":"\"a\\\\n1b\"","type":"text"}]}}
+//@ more-127 54a0219015a36816
+{"status":1,"report":{"calls":[],"output":[{"text":"[[\"x\",\"y\",\"\"],[\"x\",\"y\",\"\"],[1,2]]","type":"text"}]}}
+//@ more-128 806c00e60b62afaf
+{"status":1,"report":{"calls":[],"output":[{"text":"[\"2020-01-01T05:06:00.000Z\",1578027960000]","type":"text"}]}}
+//@ more-129 6eb898639e832875
+{"status":1,"report":{"calls":[],"output":[{"text":"[1,false,true,false]","type":"text"}]}}
+//@ more-130 1096df5ddf67053d
+{"status":1,"report":{"calls":[],"output":[{"text":"[true,\"[object WeakSet]\"]","type":"text"}]}}
+//@ more-131 04c889ab6bb806f7
+{"status":1,"report":{"calls":[],"output":[{"text":"[1,\"get size\"]","type":"text"}]}}
+//@ more-132 28f7bb2bc2642373
+{"status":1,"report":{"calls":[],"output":[{"text":"[[2,4,6],\"function\"]","type":"text"}]}}
+//@ more-133 97fd63c6c03cf823
+{"status":1,"report":{"calls":[],"output":[{"text":"[\"next\"]","type":"text"}]}}
+//@ more-134 1b95ef02e14c2af8
+{"status":1,"report":{"calls":[],"output":[{"text":"[1,true]","type":"text"}]}}
+//@ more-135 6ecd556c14a478ca
+{"status":1,"report":{"calls":[],"output":[{"text":"true","type":"text"}]}}
+//@ more-136 89cd63d0752d9e38
+{"status":1,"report":{"calls":[],"output":[{"text":"1","type":"text"}]}}
+//@ more-137 d4f19778a9742b85
+{"status":1,"report":{"calls":[],"output":[{"text":"{\"value\":[0,\"a\"],\"done\":false}","type":"text"}]}}
+//@ more-138 4e9e0a4ee4a3400e
+{"status":1,"report":{"calls":[],"output":[{"text":"[1,2,3]","type":"text"}]}}
+//@ more-139 5ca472968aaa3852
+{"status":1,"report":{"calls":[],"output":[{"text":"[0.30000000000000004,\"1234.57\",\"ff\",16,8,\"1e+21\"]","type":"text"}]}}
+//@ more-140 0af440f119fbf068
+{"status":1,"report":{"calls":[],"output":[{"text":"\"aBC\"","type":"text"}]}}
+//@ more-141 899aa61c3e6fc3c3
+{"status":1,"report":{"calls":[],"output":[{"text":"[1,3]","type":"text"}]}}
+//@ more-142 e3b41c417620b4dd
+{"status":1,"report":{"calls":[],"output":[{"text":"\"1234567.891\"","type":"text"}]}}
+//@ more-143 4673d2ad8bd29773
+{"status":1,"report":{"calls":[],"output":[{"text":"\"01/01/1970\"","type":"text"}]}}
+//@ more-144 6a6beb2f74f5e52d
+{"status":1,"report":{"calls":[],"output":[{"text":"[[\"a\",2],[\"b\",1]]","type":"text"}]}}
+//@ names-145 8053151d266f3da6
+{"status":1,"report":{"calls":[],"output":[{"text":"[\"[Symbol.iterator]\",\"a1\",\"get g\",[\"[Symbol.iterator]\",\"\"]]","type":"text"}]}}
+//@ names-146 e941bfe57f5aec73
+{"status":1,"report":{"calls":[],"output":[{"text":"[\"[Symbol.hasInstance]\",\"m2\",{\"value\":\"m2\",\"writable\":false,\"enumerable\":false,\"configurable\":true}]","type":"text"}]}}
+//@ names-147 9189cac50aeb712f
+{"status":2,"report":{"calls":[],"output":[],"error":"Error: e\n    at x (<cell>:1:167)\n    at <anonymous> (<cell>:1:184)\n"}}
+//@ names-148 adaec5b1461c9e66
+{"status":2,"report":{"calls":[],"output":[],"error":"Error: e\n    at renamed (<cell>:1:160)\n    at <anonymous> (<cell>:1:228)\n"}}
+//@ names-149 5daa5665821ddbf0
+{"status":2,"report":{"calls":[],"output":[],"error":"Error: e\n    at <anonymous> (<cell>:1:169)\n    at <anonymous> (<cell>:1:230)\n"}}
+//@ proto-150 73b58189a5776c99
+{"status":1,"report":{"calls":[],"output":[{"text":"[0,[\"length\",\"at\",\"with\"],0,true,\"[object String]\",\"\",[\"length\",\"at\"]]","type":"text"}]}}
+//@ proto-151 6c4018bd9f51832f
+{"status":1,"report":{"calls":[],"output":[{"text":"[[\"0\",\"length\",\"x\"],[\"0\",\"x\"],[\"0\",\"1\",\"length\",\"y\"]]","type":"text"}]}}
+//@ proto-152 9e5d089b6f3f1b15
+{"status":1,"report":{"calls":[],"output":[{"text":"[\"[object Number]\",\"[object Boolean]\",\"[object Symbol]\",\"[object Number]\",\"[object Boolean]\"]","type":"text"}]}}
+//@ proto-153 f91d217ae58d67c2
+{"status":1,"report":{"calls":[],"output":[{"text":"[0,false,\"false\",\"0.0\",\"0\",1,true,\"false\"]","type":"text"}]}}
+//@ proto-154 1b7585b23de0b1d1
+{"status":1,"report":{"calls":[],"output":[{"text":"[\"<undefined>\",true,[],\"[]\",[1]]","type":"text"}]}}
+//@ proto-155 1009a4ade7fce040
+{"status":1,"report":{"calls":[],"output":[{"text":"[true,true,true,true,true,false,true,false,true,false,false]","type":"text"}]}}
+//@ proto-156 1fc20b452e2edbb1
+{"status":1,"report":{"calls":[],"output":[{"text":"true","type":"text"}]}}
+//@ proto-157 2d30b1cd96e88736
+{"status":2,"report":{"calls":[],"output":[],"error":"TypeError: invalid 'in' operand\n    at t (<cell>:1:176)\n    at <anonymous> (<cell>:1:183)\n"}}
+//@ object-copy-symbols a3a834deb165ed98
+{"status":1,"report":{"calls":[],"output":[{"text":"[7,7,7,false,false,8,8,1]","type":"text"}]}}
+//@ delete-fixed-virtual 0446e72a7b7319a6
+{"status":1,"report":{"calls":[],"output":[{"text":"array length TypeError, string length TypeError, string index TypeError, string past end ok, function prototype TypeError, function name ok, sealed element TypeError","type":"text"}]}}
+//@ weak-churn 68c661e9cdffeefe
+{"status":1,"report":{"calls":[],"output":[{"text":"200000","type":"text"}]}}
+//@ weak-ephemeron-chains 6339b799511a5b04
+{"status":1,"report":{"calls":[],"output":[{"text":"3000,3000","type":"text"}]}}
+//@ weak-delete-and-collect 1ee29d8bc1746930
+{"status":1,"report":{"calls":[],"output":[{"text":"0- 1+ x- 3+ -4- 5+ x- 7+ -8- 9+ x- 11+ -12- 13+ x- 15+ -16- 17+ x- 19+ -20- 21+ x- 23+ -24- 25+ x- 27+ -28- 29+ x- 31+ -32- 33+ x- 35+ -36- 37+ x- 39+ -40- 41+ x- 43+ -44- 45+ x- 47+ -48- 49+ x- 51+ -52- 53+ x- 55+ -56- 57+ x- 59+ -60- 61+ x- 63+","type":"text"}]}}
+//@ array-shrink-releases 923b7847aa13785d
+{"status":1,"report":{"calls":[],"output":[{"text":"1:0 1:0 1:0 1:29999 1:0 1:0 1:0 1:29999 1:0 1:0 1:0 1:29999,false,","type":"text"}]}}
+//@ map-churn fbc6144277787909
+{"status":1,"report":{"calls":[],"output":[{"text":"8 8 23999964","type":"text"}]}}
+//@ collection-iterate-across-compaction f8604d174f6c0f35
+{"status":1,"report":{"calls":[],"output":[{"text":"0 0 1 1 2 2 3 3 4 4 5 5 6 6 7 7 8 8 9 9 10 10 11 11 12 12 13 13 14 14 15 15 16 16 17 17 18 18 19 19 20 20 21 21 22 22 23 23 24 24 25 25 26 26 27 27 28 28 29 29 30 30 31 31 32 32 33 33 34 34 35 35 36 36 37 37 38 38 39 39 40 40 41 41 42 42 43 43 44 44 45 45 46 46 47 47 48 48 49 49 | 50 50 70 70 | 55 60 65 70 75 80 85 90 95 100 105 110 115 120 125 130 135 140 145 150 155 160 165 170 175 180 185 190 195 500 | 75 80 85 90 95 100 105 110 115 120 125 130 135 140 145 150 155 160 165 170 175 180 185 190 195 500 | a b 2 | 0 1 2 3 39 z","type":"text"}]}}
+//@ realm-pollute 6b94000d2e83bd4a
+{"status":1,"report":{"calls":[],"output":[{"text":"number,2,3,4,undefined","type":"text"}]}}
+//@ realm-fresh 12ecbb918c0527d6
+{"status":1,"report":{"calls":[],"output":[{"text":"undefined,,,2,function,false,false","type":"text"}]}}

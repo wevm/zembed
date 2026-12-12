@@ -1,0 +1,3 @@
+# Cases of tests/js where the engine departs from its recorded replies, quickjs-ng's, on purpose,
+# one per line: the case name, then the reason. jsdiff requires each to differ (tools/jsdiff.zig, --departures).
+surface the engine has no SharedArrayBuffer or Atomics, since cells are single-threaded, and has Symbol.metadata, Promise.allKeyed, and Promise.allSettledKeyed, which quickjs-ng lacks

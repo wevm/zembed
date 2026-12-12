@@ -1,0 +1,23 @@
+# quickjs-ng's replies at a71d444b, recorded by jsdiff and frozen (tools/jsdiff.zig).
+//@ bigint-literals 68f9a7f22ea17fbb
+{"status":1,"report":{"calls":[],"output":[{"text":"0 | 1 | -1 | 123456789012345678901234567890 | 31 | 15 | 5 | 1000 | 18446744073709551615","type":"text"},{"text":"bigint | object | 10 | ff | -11111111 | 3ewfdnca0n6ld1ggvfgg","type":"text"}]}}
+//@ bigint-arith 98927d7a0e8e0abb
+{"status":1,"report":{"calls":[],"output":[{"text":"5 | -1 | -42 | 3 | -3 | 1 | -1 | 1 | 18446744073709551616 | -9223372036854775808 | 1","type":"text"},{"text":"13278792798075784164192672490677735 | 99999999999999999993 | 49","type":"text"},{"text":"-5 | 0 | -6 | 0 | -1","type":"text"},{"text":"44","type":"text"}]}}
+//@ bigint-bitwise 9db31d649e05f708
+{"status":1,"report":{"calls":[],"output":[{"text":"8 | 14 | 6 | 0 | -2 | -2 | -12 | -10 | 2","type":"text"},{"text":"1267650600228229401496703205376 | -8 | 16 | -16 | -1 | -3 | 10 | 2 | -3","type":"text"},{"text":"18446744073709551619 | 1180591620717411303425 | -1180591620717411291079","type":"text"}]}}
+//@ bigint-compare b793acca0ddb11ad
+{"status":1,"report":{"calls":[],"output":[{"text":"true | false | true | true | false | true | false | true | true | true | true | true","type":"text"},{"text":"true | true | true | true | false | false | true | true | true","type":"text"},{"text":"false | false | false | true | true | true | 0","type":"text"},{"text":"2 | a | false | true","type":"text"}]}}
+//@ bigint-conversions f267f3f3160050f7
+{"status":1,"report":{"calls":[],"output":[{"text":"10 | 0 | 42 | 16 | 3 | 7 | 0 | 1 | -12","type":"text"},{"text":"9007199254740992 | -1.1805916207174113e+21 | 12 | 12 | 12 | -3 | 3 | 4 | 5,6","type":"text"},{"text":"9007199254740993 | 1000000000000000000000 | false | true | true | n | yes","type":"text"},{"text":"1 | -1 | -9223372036854775808 | 18446744073709551615 | 0 | 1","type":"text"},{"text":"123 | 5 | 8 | bigint | true","type":"text"},{"text":"true | Infinity | 1.348269851146737e+308","type":"text"}]}}
+//@ bigint-errors f2c860363b546f70
+{"status":1,"report":{"calls":[],"output":[{"text":"TypeError: cannot convert BigInt to number\nTypeError: cannot convert BigInt to number\nTypeError: bigint argument with unary +\nRangeError: BigInt division by zero\nRangeError: BigInt division by zero\nRangeError: BigInt negative exponent\nTypeError: BigInt operands are forbidden for >>>\nRangeError: cannot convert to BigInt: not an integer\nRangeError: cannot convert NaN or Infinity to BigInt\nSyntaxError: invalid BigInt literal\nSyntaxError: invalid BigInt literal\nTypeError: not a constructor\nTypeError: cannot convert to BigInt\nTypeError: cannot convert to BigInt\nTypeError: cannot convert to BigInt\nTypeError: cannot convert BigInt to number\nTypeError: BigInt are forbidden in JSON.stringify\nRangeError: toString() radix argument must be between 2 and 36\nTypeError: not a BigInt\nTypeError: cannot convert symbol to number\nTypeError: cannot convert BigInt to number\nTypeError: cannot convert BigInt to number\nSyntaxError: invalid BigInt literal\n1,2,3","type":"text"}]}}
+//@ bigint-objects c3a79848d2ddc8ca
+{"status":1,"report":{"calls":[],"output":[{"text":"ten | ten | 10 | 2 | object | 1 | BigInt","type":"text"},{"text":"[object BigInt] | [object BigInt] | BigInt","type":"text"},{"text":"{\"a\":\"1\"}","type":"text"},{"text":"[\"1n\",{\"b\":\"2n\"}]","type":"text"},{"text":"false | true | true","type":"text"}]}}
+//@ bigint-large bfd118ee478157e1
+{"status":1,"report":{"calls":[],"output":[{"text":"375 | 78865786736479050355 | 0000000000 | 722479105 | 3 | true | 29a857090114","type":"text"},{"text":"105 | 670451326 | 1","type":"text"},{"text":"189 | 4000 | -5iddvbjuibj9szrzsmlj8th0ynntu9nhkwqo8fwov7963mkj5s","type":"text"}]}}
+//@ bigint-limits 786514d0a3decb5d
+{"status":1,"report":{"calls":[],"output":[{"text":"RangeError: BigInt is too large\nRangeError: BigInt is too large to allocate\nRangeError: BigInt is too large to allocate\n301030","type":"text"}]}}
+//@ bigint-division-addback 610bd42a35bda942
+{"status":1,"report":{"calls":[],"output":[{"text":"4294967294 39614081257132168792477007874 -4294967294 39614081257132168792477007874 true\n404285456 39614081258468382411602263688 -404285456 39614081258468382411602263688 true\n922121675 39614081276648804161811382232 -922121675 39614081276648804161811382232 true","type":"text"}]}}
+//@ bigint-pow-near-limit 4d90b54d0d76901a
+{"status":1,"report":{"calls":[],"output":[{"text":"102013303 207749","type":"text"}]}}

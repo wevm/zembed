@@ -1,0 +1,570 @@
+=== live-binding
+--- main.js
+import { n, inc } from './counter.js'
+import * as c from './counter.js'
+print(n, c.n)
+inc()
+print(n, c.n)
+--- counter.js
+export let n = 1
+export function inc() { n += 1 }
+--- expect
+1 1
+2 2
+fulfilled
+=== hoisted-function-in-cycle
+--- main.js
+import './b.js'
+export function hello() { return 'hello from main' }
+print('main runs')
+--- b.js
+import { hello } from './main.js'
+print(hello())
+--- expect
+hello from main
+main runs
+fulfilled
+=== tdz-in-cycle
+--- main.js
+import './b.js'
+export let late = 'set'
+print('main', late)
+--- b.js
+import { late } from './main.js'
+try { print(late) } catch (e) { print('b caught', e.name) }
+--- expect
+b caught ReferenceError
+main set
+fulfilled
+=== diamond-order
+--- main.js
+import './left.js'
+import './right.js'
+print('main')
+--- left.js
+import './shared.js'
+print('left')
+--- right.js
+import './shared.js'
+print('right')
+--- shared.js
+print('shared')
+--- expect
+shared
+left
+right
+main
+fulfilled
+=== same-module-two-referrers
+--- main.js
+import { id } from './lib/a.js'
+import { id2 } from './lib/b.js'
+print(id === id2)
+--- lib/a.js
+print('a evaluates')
+export const id = {}
+--- lib/b.js
+export { id as id2 } from './a.js'
+--- expect
+a evaluates
+true
+fulfilled
+=== star-ambiguous-left-out
+--- main.js
+import * as ns from './both.js'
+import { only1, only2 } from './both.js'
+print(Object.keys(ns).join(), only1, only2, 'dup' in ns)
+--- both.js
+export * from './one.js'
+export * from './two.js'
+--- one.js
+export const dup = 1
+export const only1 = 'one'
+--- two.js
+export const dup = 2
+export const only2 = 'two'
+--- expect
+only1,only2 one two false
+fulfilled
+=== star-ambiguous-import
+--- main.js
+import { dup } from './both.js'
+print(dup)
+--- both.js
+export * from './one.js'
+export * from './two.js'
+--- one.js
+export const dup = 1
+--- two.js
+export const dup = 2
+--- expect
+threw SyntaxError
+=== star-same-binding-twice
+--- main.js
+import { x } from './both.js'
+print(x)
+--- both.js
+export * from './one.js'
+export * from './two.js'
+--- one.js
+export { x } from './base.js'
+--- two.js
+export * from './base.js'
+--- base.js
+export const x = 'unambiguous'
+--- expect
+unambiguous
+fulfilled
+=== star-skips-default
+--- main.js
+import * as ns from './star.js'
+print(Object.keys(ns).join())
+--- star.js
+export * from './lib.js'
+--- lib.js
+export default 1
+export const named = 2
+--- expect
+named
+fulfilled
+=== missing-export
+--- main.js
+import { nope } from './lib.js'
+print(nope)
+--- lib.js
+export const yes = 1
+--- expect
+threw SyntaxError
+=== missing-module
+--- main.js
+import { x } from './absent.js'
+print(x)
+--- expect
+threw ReferenceError
+=== defaults
+--- main.js
+import f from './fn.js'
+import C from './cls.js'
+import v from './value.js'
+import g from './named.js'
+import arrow from './arrow.js'
+print(f.name, C.name, v, g.name, arrow.name, f(), new C().k)
+--- fn.js
+export default function () { return 'f called' }
+--- cls.js
+export default class { k = 'k' }
+--- value.js
+export default 6 * 7
+--- named.js
+export default function given() {}
+--- arrow.js
+export default () => {}
+--- expect
+default default 42 given default f called k
+fulfilled
+=== default-function-hoisted
+--- main.js
+import './b.js'
+export default function () { return 'early' }
+--- b.js
+import early from './main.js'
+print(early())
+--- expect
+early
+fulfilled
+=== renames-and-strings
+--- main.js
+import { a as x, 'b-c' as y, default as z } from './lib.js'
+print(x, y, z)
+--- lib.js
+const a = 'A'
+const b = 'B'
+export { a, b as 'b-c', a as default }
+--- expect
+A B A
+fulfilled
+=== indirect-and-namespace-reexports
+--- main.js
+import { y, ns, inner } from './middle.js'
+print(y, ns.x, inner.x, ns === inner)
+--- middle.js
+export { x as y } from './base.js'
+export * as ns from './base.js'
+import * as inner from './base.js'
+export { inner }
+--- base.js
+export const x = 'x'
+--- expect
+x x x true
+fulfilled
+=== namespace-object
+--- main.js
+import * as ns from './lib.js'
+print(Object.prototype.toString.call(ns), Object.getPrototypeOf(ns), Object.isExtensible(ns))
+print(Reflect.ownKeys(ns).map(String).join())
+const d = Object.getOwnPropertyDescriptor(ns, 'b')
+print(d.value, d.writable, d.enumerable, d.configurable)
+print('missing' in ns, ns.missing, 'a' in ns)
+try { ns.a = 1 } catch (e) { print('set', e.name) }
+try { delete ns.a } catch (e) { print('delete', e.name) }
+print(delete ns.missing, Reflect.defineProperty(ns, 'a', { value: 'a' }), Reflect.defineProperty(ns, 'a', { value: 0 }))
+print(Object.isFrozen(ns), Object.isSealed(ns))
+--- lib.js
+export const b = 'b'
+export const a = 'a'
+export const Z = 'Z'
+--- expect
+[object Module] null false
+Z,a,b,Symbol(Symbol.toStringTag)
+b true true false
+false undefined true
+set TypeError
+delete TypeError
+true true false
+false true
+fulfilled
+=== namespace-tdz
+--- main.js
+import './b.js'
+export let later = 1
+--- b.js
+// [[DefineOwnProperty]] reads the binding first, which throws while it is uninitialized
+// (ECMA-262 10.4.6.6, step 2). quickjs-ng returns true.
+import * as ns from './main.js'
+try { ns.later } catch (e) { print('get', e.name) }
+try { Object.keys(ns) } catch (e) { print('keys', e.name) }
+print('later' in ns, Reflect.ownKeys(ns).length)
+--- expect
+get ReferenceError
+keys ReferenceError
+true 2
+fulfilled
+=== import-is-immutable
+--- main.js
+import { x } from './lib.js'
+try { x = 2 } catch (e) { print(e.name) }
+print(x)
+--- lib.js
+export let x = 1
+--- expect
+TypeError
+1
+fulfilled
+=== this-and-meta
+--- main.js
+import { meta as other } from './lib.js'
+print(this, typeof import.meta, Object.getPrototypeOf(import.meta), import.meta === import.meta, import.meta === other)
+--- lib.js
+export const meta = import.meta
+--- expect
+undefined object null true false
+fulfilled
+=== top-level-await-order
+--- main.js
+import './slow.js'
+import './fast.js'
+print('main')
+--- slow.js
+print('slow start')
+await null
+print('slow end')
+--- fast.js
+print('fast')
+--- expect
+slow start
+fast
+slow end
+main
+fulfilled
+=== top-level-await-rejects
+--- main.js
+import './bad.js'
+print('never')
+--- bad.js
+await null
+throw new RangeError('late')
+--- expect
+rejected RangeError
+=== evaluation-error
+--- main.js
+import './bad.js'
+print('never')
+--- bad.js
+throw new TypeError('early')
+--- expect
+rejected TypeError
+=== errored-module-stays-errored
+--- main.js
+try { await import('./bad.js') } catch (e) { print('first', e.message) }
+try { await import('./bad.js') } catch (e) { print('second', e.message) }
+--- bad.js
+print('bad runs')
+throw new Error('once')
+--- expect
+bad runs
+first once
+second once
+fulfilled
+=== dynamic-import
+--- main.js
+const ns = await import('./lib.js')
+print(ns.value, ns.default)
+const again = await import('./lib.js')
+print(ns === again)
+--- lib.js
+print('lib runs')
+export const value = 'v'
+export default 'd'
+--- expect
+lib runs
+v d
+true
+fulfilled
+=== dynamic-import-missing
+--- main.js
+try { await import('./absent.js') } catch (e) { print('caught') }
+--- expect
+caught
+fulfilled
+=== duplicate-export
+--- main.js
+export const a = 1
+export { a }
+--- expect
+threw SyntaxError
+=== undeclared-export
+--- main.js
+export { nothing }
+--- expect
+threw SyntaxError
+=== export-declarations
+--- main.js
+import { v, l, c, f, g, K, p, q } from './lib.js'
+print(v, l, c, f(), g().next().value, new K().k, p, q)
+--- lib.js
+export var v = 'var'
+export let l = 'let'
+export const c = 'const'
+export function f() { return 'fn' }
+export function* g() { yield 'gen' }
+export class K { k = 'class' }
+export const { p, q } = { p: 'p', q: 'q' }
+--- expect
+var let const fn gen class p q
+fulfilled
+=== function-identity
+--- main.js
+import { f } from './lib.js'
+import { g } from './other.js'
+print(f === g)
+--- lib.js
+export function f() {}
+--- other.js
+export { f as g } from './lib.js'
+--- expect
+true
+fulfilled
+=== var-starts-undefined-in-cycle
+--- main.js
+import './b.js'
+export var early = 'assigned'
+--- b.js
+import { early } from './main.js'
+print(early)
+--- expect
+undefined
+fulfilled
+=== circular-reexport
+--- main.js
+import { x } from './a.js'
+print(x)
+--- a.js
+export { x } from './b.js'
+--- b.js
+export { x } from './a.js'
+--- expect
+threw SyntaxError
+=== star-cycle
+--- main.js
+import * as ns from './a.js'
+print(Object.keys(ns).join(), ns.fromB)
+--- a.js
+export * from './b.js'
+export const fromA = 'a'
+--- b.js
+export * from './a.js'
+export const fromB = 'b'
+--- expect
+fromA,fromB b
+fulfilled
+=== hashbang
+--- main.js
+#!/usr/bin/env zc
+import { x } from './lib.js'
+print(x)
+--- lib.js
+#!ignored
+export const x = 'after hashbang'
+--- expect
+after hashbang
+fulfilled
+=== using-at-top-level
+--- main.js
+import { log } from './lib.js'
+using r = { [Symbol.dispose]() { log.push('disposed') } }
+log.push('body')
+export const after = 1
+--- lib.js
+export const log = []
+Promise.resolve().then(() => print(log.join()))
+--- expect
+body,disposed
+fulfilled
+=== json-key-apart-from-js-key
+--- main.js
+// A JSON import and a JavaScript import are two modules, whatever their keys look like
+// (ECMA-262 16.2.1.3, ModuleRequestsEqual). quickjs-ng's loader in jsmod reads no attributes.
+import data from 'data.json' with { type: 'json' }
+import { v } from 'json:data.json'
+print(data.n, v)
+--- data.json
+{ "n": 1 }
+--- json:data.json
+export const v = 'js'
+--- expect
+1 js
+fulfilled
+=== namespace-ignores-replaced-intrinsics
+--- main.js
+Object.defineProperty = () => { throw new Error('replaced') }
+Object.preventExtensions = () => { throw new Error('replaced') }
+const ns = await import('./lib.js')
+print(ns.v)
+--- lib.js
+export const v = 'loaded'
+--- expect
+loaded
+fulfilled
+=== namespace-define-reads-binding
+--- main.js
+import './b.js'
+export let x = 1
+--- b.js
+// [[DefineOwnProperty]] reads the binding first, which throws while it is uninitialized
+// (ECMA-262 10.4.6.6, step 2). quickjs-ng returns true.
+import * as ns from './main.js'
+try { print(Reflect.defineProperty(ns, 'x', {})) } catch (e) { print(e.name) }
+--- expect
+ReferenceError
+fulfilled
+=== long-identifier-not-cut
+--- main.js
+try { await import('aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaabbbb.js') } catch (e) { print('caught') }
+--- aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+print('wrong module')
+--- expect
+caught
+fulfilled
+=== tla-shared-dependency-runs-once
+--- main.js
+import './a.js'
+import './b.js'
+print('main')
+--- a.js
+import './x.js'
+print('a')
+--- b.js
+import './x.js'
+print('b')
+--- x.js
+print('x')
+await null
+print('x done')
+--- expect
+x
+x done
+a
+b
+main
+fulfilled
+=== tla-dependency-before-parent
+--- main.js
+import './a.js'
+print('main')
+--- a.js
+print('a starts')
+await null
+print('a done')
+--- expect
+a starts
+a done
+main
+fulfilled
+=== sync-throw-rejects
+--- main.js
+import './bad.js'
+print('main')
+--- bad.js
+print('bad')
+throw new Error('boom')
+--- expect
+bad
+rejected Error
+=== tla-release-parent
+--- main.js
+import { v } from './slow.js'
+print('main', v)
+--- slow.js
+export let v = 'unset'
+await null
+v = 'set'
+--- expect
+main set
+fulfilled
+=== import-twice-one-promise
+--- main.js
+import('./slow.js').then(() => print('one'))
+import('./slow.js').then(() => print('two'))
+--- slow.js
+print('slow')
+await null
+print('slow done')
+--- expect
+slow
+fulfilled
+slow done
+one
+two
+=== failed-parent-without-cycle-root
+--- main.js
+// p.js fails while a.js still waits, so p.js gets no cycle root. a.js's completion must still
+// release c.js, which a later import made a parent of a.js.
+let open
+globalThis.gate = new Promise((r) => { open = r })
+await import('./p.js').catch((e) => print('p', e.message))
+const c = import('./c.js').then(() => print('c ok'), (e) => print('c', e.message))
+await null
+await null
+await null
+open()
+await c
+--- p.js
+import './a.js'
+import './b.js'
+print('p')
+--- a.js
+print('a')
+await gate
+print('a done')
+--- b.js
+throw new Error('b')
+--- c.js
+import './a.js'
+print('c')
+--- expect
+a
+p b
+a done
+c
+c ok
+fulfilled

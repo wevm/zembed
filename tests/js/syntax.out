@@ -1,0 +1,87 @@
+# quickjs-ng's replies at a71d444b, recorded by jsdiff and frozen (tools/jsdiff.zig).
+//@ syn-let-eq 04086d98120ed27b
+{"status":2,"report":{"calls":[],"output":[],"error":"SyntaxError: variable name expected\n    at <cell>:1:5\n"}}
+//@ syn-missing-paren f7964e21441b79c2
+{"status":2,"report":{"calls":[],"output":[],"error":"SyntaxError: Unexpected end of input\n    at <cell>:2:1\n"}}
+//@ syn-missing-brace 2b3db4f9a5013cd2
+{"status":2,"report":{"calls":[],"output":[],"error":"SyntaxError: unexpected token in expression: ''\n    at <cell>:2:1\n"}}
+//@ syn-unterminated-string 7f0fd8ff29210c5d
+{"status":2,"report":{"calls":[],"output":[],"error":"SyntaxError: unexpected end of string\n    at <cell>:1:11\n"}}
+//@ syn-bad-token b292becfb43054ec
+{"status":2,"report":{"calls":[],"output":[],"error":"SyntaxError: expecting ';'\n    at <cell>:1:13\n"}}
+//@ syn-extra-paren 84a013256aa0843d
+{"status":2,"report":{"calls":[],"output":[],"error":"SyntaxError: expecting ';'\n    at <cell>:1:8\n"}}
+//@ syn-await-in-fn b50ee3d8ff4dfa0b
+{"status":2,"report":{"calls":[],"output":[],"error":"SyntaxError: unexpected 'await' keyword\n    at <cell>:1:16\n"}}
+//@ syn-return-top 0805bfdc02e872ed
+{"status":2,"report":{"calls":[],"output":[],"error":"SyntaxError: return not in a function\n    at <cell>:1:1\n"}}
+//@ syn-dup-let 2756aa774eba95fc
+{"status":2,"report":{"calls":[],"output":[],"error":"SyntaxError: invalid redefinition of global identifier\n    at <cell>:1:18\n"}}
+//@ syn-const-no-init 9643ba200ac4013c
+{"status":2,"report":{"calls":[],"output":[],"error":"SyntaxError: missing initializer for variable\n    at <cell>:2:1\n"}}
+//@ syn-bad-assign e7e11d96efcd6df9
+{"status":2,"report":{"calls":[],"output":[],"error":"SyntaxError: invalid assignment left-hand side\n    at <cell>:1:5\n"}}
+//@ syn-keyword-var c75c0361bf7abd97
+{"status":2,"report":{"calls":[],"output":[],"error":"SyntaxError: variable name expected\n    at <cell>:1:7\n"}}
+//@ syn-arrow-newline d84b74eff302c70d
+{"status":2,"report":{"calls":[],"output":[],"error":"SyntaxError: unexpected token in expression: '=>'\n    at <cell>:2:1\n"}}
+//@ syn-object 672dac1b01a69fcd
+{"status":2,"report":{"calls":[],"output":[],"error":"SyntaxError: Unexpected identifier 'b'\n    at <cell>:1:18\n"}}
+//@ syn-template a4e19fe1aee66f26
+{"status":2,"report":{"calls":[],"output":[],"error":"SyntaxError: unexpected end of string\n    at <cell>:1:11\n"}}
+//@ syn-regexp c03a7439fba6caf8
+{"status":2,"report":{"calls":[],"output":[],"error":"SyntaxError: expecting ')'"}}
+//@ syn-number 576c18ce8142dc0c
+{"status":2,"report":{"calls":[],"output":[],"error":"SyntaxError: expecting ';'\n    at <cell>:1:14\n"}}
+//@ syn-trailing-dot 59c8de70cd3cb802
+{"status":2,"report":{"calls":[],"output":[],"error":"SyntaxError: expecting field name\n    at <cell>:1:8\n"}}
+//@ syn-import e054fd88efbadf58
+{"status":2,"report":{"calls":[],"output":[],"error":"ReferenceError: could not load module 'y'"}}
+//@ syn-class f119fc42a923d52c
+{"status":1,"report":{"calls":[],"output":[]}}
+//@ syn-eof 16c536777ed78a4b
+{"status":2,"report":{"calls":[],"output":[],"error":"SyntaxError: unexpected token in expression: ''\n    at <cell>:2:1\n"}}
+//@ syn-comma 79d525baf2543e5e
+{"status":2,"report":{"calls":[],"output":[],"error":"SyntaxError: unexpected token in expression: ','\n    at <cell>:1:8\n"}}
+//@ syn-break 84a6ea824cac8e3b
+{"status":2,"report":{"calls":[],"output":[],"error":"SyntaxError: break must be inside loop or switch\n    at <cell>:2:1\n"}}
+//@ syn-continue-outside 7134fe6667b4b228
+{"status":2,"report":{"calls":[],"output":[],"error":"SyntaxError: continue must be inside loop\n    at <cell>:2:1\n"}}
+//@ syn-ts-type f0b99085a69729a0
+{"status":2,"report":{"calls":[],"output":[],"error":"SyntaxError: missing initializer for variable\n    at <cell>:1:8\n"}}
+//@ syn-colon 4fc9c76de8442b2b
+{"status":2,"report":{"calls":[],"output":[],"error":"SyntaxError: Unexpected token ')'\n    at <cell>:1:11\n"}}
+//@ syn-delete-ident 71b2aa253383a49f
+{"status":2,"report":{"calls":[],"output":[],"error":"SyntaxError: cannot delete a direct reference in strict mode\n    at <cell>:2:1\n"}}
+//@ syn-octal 2cf4d6acceaf1d6a
+{"status":2,"report":{"calls":[],"output":[],"error":"SyntaxError: Octal literals are not allowed in strict mode\n    at <cell>:1:11\n"}}
+//@ syn-with 4dcbc33b1df0298b
+{"status":2,"report":{"calls":[],"output":[],"error":"SyntaxError: invalid keyword: with\n    at <cell>:1:1\n"}}
+//@ finally-break-30 81ab0334e0daa9f6
+{"status":1,"report":{"calls":[],"output":[{"text":"f","type":"text"},{"text":"after","type":"text"}]}}
+//@ finally-break-31 51b4fda266344b14
+{"status":1,"report":{"calls":[],"output":[{"text":"f","type":"text"},{"text":"after","type":"text"}]}}
+//@ finally-break-32 4565523a6dd4c089
+{"status":1,"report":{"calls":[],"output":[{"text":"f","type":"text"},{"text":"after","type":"text"}]}}
+//@ new-target-top f70a1dbe6c531e9f
+{"status":2,"report":{"calls":[],"output":[],"error":"SyntaxError: new.target only allowed within functions\n    at <cell>:1:5\n"}}
+//@ new-target-arrow-top c58fba9e9904b379
+{"status":2,"report":{"calls":[],"output":[],"error":"SyntaxError: new.target only allowed within functions\n    at <cell>:1:21\n"}}
+//@ new-target-bad b2d388ebb0eed526
+{"status":2,"report":{"calls":[],"output":[],"error":"SyntaxError: expecting target\n    at <cell>:1:27\n"}}
+//@ new-target-assign 7f65358f1c312031
+{"status":2,"report":{"calls":[],"output":[],"error":"SyntaxError: invalid assignment left-hand side\n    at <cell>:1:29\n"}}
+//@ try-block-lookahead 30265babbc178ad6
+{"status":1,"report":{"calls":[],"output":[{"text":"2 3 f 1 2 12 async () => 1","type":"text"}]}}
+//@ syn-escaped-keyword-reference 72a19a6a9a89e649
+{"status":2,"report":{"calls":[],"output":[],"error":"SyntaxError: 'null' is a reserved identifier\n    at <cell>:1:11\n"}}
+//@ syn-escaped-keyword-binding 2cd0dbdb71de4435
+{"status":2,"report":{"calls":[],"output":[],"error":"SyntaxError: 'break' is a reserved identifier\n    at <cell>:1:7\n"}}
+//@ for-comma-update 82c35992c104b8be
+{"status":1,"report":{"calls":[],"output":[{"text":"0,1,2","type":"text"}]}}
+//@ await-identifier 4dd7554bdb4ae539
+{"status":1,"report":{"calls":[],"output":[{"text":"var await = 1; return await => 1","type":"text"},{"text":"function await() { return 2 } return await() => 2","type":"text"},{"text":"var await = 3; return (() => await)() => 3","type":"text"},{"text":"var await = 4; let r; class C { static { r = (function () { return await })() } } return r => 4","type":"text"},{"text":"class C { static { await } } => SyntaxError","type":"text"},{"text":"class C { static { var await } } => SyntaxError","type":"text"},{"text":"class C { static { (() => await)() } } => ReferenceError","type":"text"},{"text":"var await = 5; class C { static x = await } return C.x => 5","type":"text"},{"text":"async function f() { return () => { var await = 6; return await } } return \"ok\" => ok","type":"text"},{"text":"await: for (;;) break await; return 7 => 7","type":"text"},{"text":"class C { static { await: 0 } } => SyntaxError","type":"text"},{"text":"let r; class C { static { r = (function await(await) { return await })(8) } } return r => 8","type":"text"}]}}
+//@ early-errors 452413308602c4a0
+{"status":1,"report":{"calls":[],"output":[{"text":"\"function f() { super.x }\" => SyntaxError","type":"text"},{"text":"\"function* g(a = yield) {}\" => SyntaxError","type":"text"},{"text":"\"function* g(a = () => 1) {} return \\\"ok\\\"\" => ok","type":"text"},{"text":"\"async function f(a = await 1) {}\" => SyntaxError","type":"text"},{"text":"\"(async function* await() {})\" => SyntaxError","type":"text"},{"text":"\"return typeof async function* f() {}\" => function","type":"text"},{"text":"\"return { get a(x) {} }\" => SyntaxError","type":"text"},{"text":"\"return { set a() {} }\" => SyntaxError","type":"text"},{"text":"\"return Object.keys({ get a() {}, set a(v) {} }).join()\" => a","type":"text"},{"text":"\"class C { get a(x) {} }\" => SyntaxError","type":"text"},{"text":"\"class C { static get [1](x) {} }\" => SyntaxError","type":"text"},{"text":"\"return 1 ?? 2 || 3\" => SyntaxError","type":"text"},{"text":"\"return 1 && 2 ?? 3\" => SyntaxError","type":"text"},{"text":"\"return 1 ?? (2 || 3)\" => 1","type":"text"},{"text":"\"return (null ?? 2) && 3\" => 3","type":"text"},{"text":"\"return null ?? undefined ?? 4\" => 4","type":"text"},{"text":"\"return null ?? 2 | 1\" => 3","type":"text"},{"text":"\"var x = 1; return ({ this })\" => SyntaxError","type":"text"},{"text":"\"return ({ true })\" => SyntaxError","type":"text"},{"text":"\"return ({ default })\" => SyntaxError","type":"text"},{"text":"\"\\\"use strict\\\"; var { yield } = {}\" => SyntaxError","type":"text"},{"text":"\"var { default } = {}\" => SyntaxError","type":"text"},{"text":"\"var x; ({ x } = { x: 5 }); return x\" => 5","type":"text"},{"text":"\"return { __proto__: null, __proto__: null }\" => SyntaxError","type":"text"},{"text":"\"return { __proto__: null, \\\"__proto__\\\": null }\" => SyntaxError","type":"text"},{"text":"\"var __proto__ = 1; return Object.keys({ __proto__, __proto__: null }).join()\" => __proto__","type":"text"},{"text":"\"var a, b; ({ __proto__: a, __proto__: b } = { __proto__: 9 }); return a === b\" => true","type":"text"},{"text":"\"return { async\\n m() {} }\" => SyntaxError","type":"text"},{"text":"\"return ({ async async })\" => SyntaxError","type":"text"},{"text":"\"return typeof { async async() {} }.async\" => function","type":"text"},{"text":"\"var a = null; return a?.b`x`\" => SyntaxError","type":"text"},{"text":"\"var a = null; return a?.b\\n`x`\" => SyntaxError","type":"text"},{"text":"\"return \\\"\\\\u{1_F}\\\"\" => SyntaxError","type":"text"},{"text":"\"return \\\"\\\\u{+41}\\\"\" => SyntaxError","type":"text"},{"text":"\"return \\\"\\\\x+1\\\"\" => SyntaxError","type":"text"},{"text":"\"return \\\"\\\\u{000041}\\\"\" => A","type":"text"},{"text":"\"return /a /\" => SyntaxError","type":"text"},{"text":"\"return 1 //  + 2\" => 3","type":"text"},{"text":"\"return 1 //\\r + 2\" => 3","type":"text"},{"text":"\"return 1 //\\n + 2\" => 3","type":"text"},{"text":"\"a: a: 0\" => SyntaxError","type":"text"},{"text":"\"a: { b: { a: 0 } }\" => SyntaxError","type":"text"},{"text":"\"a: { } a: { } return \\\"ok\\\"\" => ok","type":"text"},{"text":"\"class C { static { return } }\" => SyntaxError","type":"text"},{"text":"\"class C { static { x: x: 0 } }\" => SyntaxError","type":"text"},{"text":"\"while (false) class C {}\" => SyntaxError","type":"text"},{"text":"\"if (true) async function f() {}\" => SyntaxError","type":"text"},{"text":"\"\\\"use strict\\\"; a: let\\nx = 1\" => SyntaxError","type":"text"},{"text":"\"var async; for (async of [1]) ;\" => SyntaxError","type":"text"},{"text":"\"var async, r = []; for (async in { k: 1 }) r.push(async); return r.join()\" => k","type":"text"},{"text":"\"switch (1) { default: default: }\" => SyntaxError","type":"text"},{"text":"\"class C { static { using await = null } }\" => SyntaxError","type":"text"},{"text":"\"class C { static { var { await } = {} } }\" => SyntaxError","type":"text"}]}}
+//@ syn-error-after-regexp-in-array dc01e4cc3cdd0cda
+{"status":2,"report":{"calls":[],"output":[],"error":"SyntaxError: expecting ';'\n    at <cell>:2:12\n"}}

@@ -1,0 +1,12 @@
+{
+  "about": "Planted bugs in src/gc.zig, the collection that keeps the realm's cells in place, that tests/sim/zjs.zig must catch. tools/mutate.zig applies one at a time to a copy and requires tests/sim/zjs_check.sh to fail.",
+  "file": "src/gc.zig",
+  "code": [
+    {
+      "id": "dead_pinned_kept",
+      "breaks": "a dead realm cell left in place holds no reference",
+      "find": "        h.flags = @backingInt(heap_mod.RawKind.bytes);\n",
+      "replace": ""
+    }
+  ]
+}

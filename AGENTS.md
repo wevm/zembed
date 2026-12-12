@@ -1,0 +1,397 @@
+# AGENTS.md
+
+Follow the [Uphill rules](.agents/uphill/rules.md), which `uphill rules --write` rewrites from each metric's `description`: @.agents/uphill/rules.md
+
+zembed is a small embeddable JavaScript engine in Zig. The engine does no I/O, takes every buffer from its host, stops on fuel between any two instructions, and snapshots a paused run. The cell on top of it runs a module that awaits host calls. This file holds the principles, the conventions, and how to prove a change works.
+
+> **Update this file after a lesson.** When a correction, a new convention, or a hard-won fact comes up during work, add it to the section that owns it in the same change. A fact that cost an hour to learn belongs in **Learned facts** at the end.
+
+## Commands
+
+```sh
+zig build                          # zig-out/bin/zembed-cell
+zig build check                    # compile everything, run nothing
+zig build test                     # snapshot corpus, jsmod and native/WASI migration with Node 24
+zig build examples                 # build and run each program in examples/
+zig build jsdiff                   # tests/js on the engine against their recorded replies, byte for byte
+zig build jsdiff -Djscase=NAME     # one case
+zig build jsmod                    # ES module graphs against their recorded output
+zig build sim                      # the deterministic simulation over its gate seeds
+zig build sim -Dseed=N             # replay one seed with its trace
+zig build sim -Dfull               # the full seeds
+zig build tidy                     # layering, purity, banned and deprecated APIs, zig fmt, prose
+zig build trace                    # every law has an invariant, a mutation, and a test
+zig build wasm                     # zig-out/bin/zembed-cell.wasm, through wasm-opt -Oz
+zig build budget                   # the sizes of zembed-cell and the wasm against bench/budgets.zon
+zig build docs                     # the reference in zig-out/docs
+zig build spec lab -Dtla2tools=$JAR -Djava=$(which java)   # TLC verdict tables and the lab walks
+zig build mutate -Dtla2tools=$JAR  # plant each recorded bug and require its check to catch it
+zig build mutate -Dpackets=sim-zjs -Dmutate-shard=0/4      # one shard of the sim's planted bugs
+zig build mutants                  # plant each packet's bugs in a copy of the tree against their integration checks
+zig build proofs -Dlean=$(which lean)   # the Lean proof, its planted bugs, and the fuel lab
+zig build test262 -Dtest262=PATH   # test262 over djs's active set, against tests/test262/zjs-failures.txt
+zig build fuzz-snapshot --fuzz=10K # search the snapshot reader past its checksum
+zig build unicode -Ducd=DIR        # src/unicode.bin from the Unicode 17.0.0 database files in DIR
+zig build cell-metrics -Dcell-metrics-djs=PATH -Dcell-metrics-ibex=PATH   # metric lines for Uphill and bench/README.md
+zig build cell-memory -Dcells=10000 # Linux fleet memory through host waits, bursts and recycle
+zig build verify -j8               # check, test, examples, jsdiff, sim, tidy, trace, wasm, budget
+uphill                             # cell-metrics 5 times and the packs, scored on .agents/uphill/uphill.yaml
+```
+
+- `verify`, `spec`, `lab`, `mutate`, `proofs`, and `test262` fail, never skip, when a tool is missing. `tools/ci/install.sh <dir>` installs the pinned Zig, tla2tools.jar, Binaryen, and Lean with their sha256 checks and prints their paths.
+- `zig build` caches its configuration without the environment, so pass `-Dtla2tools=`, `-Dwasm-opt=`, and `-Dlean=` on the command line, as CI does.
+- CI runs on 2-vCPU Linux runners and 3-vCPU macOS runners. Every job stays under 5 minutes. Time a job on 2 cores (`taskset -c 0,1`) before adding work to it.
+- Run the narrowest check while iterating. Before declaring the work ready, run `verify` and `zig build spec lab mutate -Dpackets=...` for each packet or table the change touches.
+
+## Declaring work ready
+
+Do not say the work is ready, done, or complete until every item holds:
+
+1. `zig build verify` passes on the exact tree you are reporting, and so do `spec lab mutate -Dpackets=...` for every packet whose module, spec, or checks the change touches, and `mutate -Dpackets=sim-zjs` for a change to the engine or the cell.
+2. You ran the freshly built `zig-out/bin/zembed-cell` or an example on the changed path and recorded its output.
+3. Every new check has a planted bug that it catches, and you saw it fail.
+4. The commit body records what the change establishes, the commands, the numbers, and answers to the review questions below.
+5. Any difference from an oracle is stated in the code that makes it, in the commit body, and, for a recorded reply, in `tests/js/departures.txt`.
+6. Sizes still meet `bench/budgets.zon`, or the entry explains why a budget moved.
+7. A change that can move test262 runs `zig build test262` and updates `tests/test262/zjs-failures.txt` only for intended changes.
+8. A user-facing feature has an example in `examples/`, which `zig build examples` runs, and a README section whose `zig` block is lines copied whole from it, which `zig build tidy` checks.
+
+## Review questions
+
+Answer these questions in the commit body in one line each:
+
+- **Best practice.** Which rule in **Zig rules** or **Prose** below, or which pattern in djs or a leading engine, does this follow? Where it departs, why.
+- **Best approach.** Which alternative was considered and why it lost.
+- **Scales.** What grows with sources, heap bytes, jobs, or modules, and what bounds it.
+
+## Verification
+
+Pick every row the change touches. The checks in a row are the minimum, not the whole proof.
+
+| Change | Checks that must pass | Evidence to record |
+| --- | --- | --- |
+| The engine (`src/*.zig`, `builtins.js`, `modules.js`) | `jsdiff`, `jsmod`, `sim`, `mutate -Dpackets=sim-zjs`, `test262`, `budget` | cases and seeds run, test262 count, sizes |
+| Promises and the job queue (`promise.zig`) | the row above, and `spec lab mutate -Dpackets=jobs` | TLC rows, states and edges walked, mutations caught |
+| Module evaluation (`module.zig`, `modules.js`) | the engine row, and `spec lab mutate -Dpackets=modules` | the same |
+| The run protocol (`src/cell/cellrun.zig`) | `spec lab mutate -Dpackets=cellrun`, `proofs`, `sim` | the same, and the fuel lab's cases |
+| The cell (`src/cell`) | `examples`, `jsdiff`, `sim`, `mutate -Dpackets=sim-zjs` | the command and its output |
+| The snapshot format (`snapshot.zig`) | `sim`, `fuzz-snapshot --fuzz=10K`, `mutate -Dpackets=sim-zjs` | inputs searched, failures |
+| A parser of outside bytes | its fuzz target with a committed corpus | inputs searched, the oracle |
+| Anything that can change size or speed | `budget`, `cell-metrics` on Linux | the bench table |
+| Markdown | `tidy` | none |
+
+**Design each test to fail on a plausible wrong implementation.** Name the likely mistake first, then pick an input where the right and wrong answers differ: both sides of a bound, a slice that ends inside a match, a collection between two allocations of one operation, a snapshot taken in a generator.
+
+**Derive expected values from outside the code under test.** Expected output comes from the replies recorded from quickjs-ng (`tests/js/*.out`, `expect` in `tests/js/modules.txt`), djs's recorded output (`//=` lines in `tests/js`), test262, a TLA+ model, the Lean model, or a hand computation written in the test. Never run the engine to produce the expectation it is then checked against.
+
+**Plant the bug before trusting the check.** For a law, the planted bug lives in `spec/<packet>/mutations.json`, and `zig build mutate` keeps it caught. For the sim, it lives in a `tests/sim/zjs*.mutations.json` table. For other checks, apply the bug by hand, watch the check fail, revert, and record the bug in the commit body.
+
+**A bug fix lands with one regression test that fails without the fix.** Prefer a case in `tests/js` or a sim seed over a new kind of test.
+
+## Adding a feature
+
+Answer these in order before writing code. If one has no answer yet, write the contract first.
+
+1. **Which layer owns it?** Semantics go in the engine, the run protocol in `cellrun`, and the cell's host surface in `src/cell`. See **Layers**.
+2. **Which oracle owns the behavior?** ECMA-262 first, then djs at `21eda41a`, then the replies recorded from quickjs-ng at `a71d444b`. Cite upstream paths and revisions in the commit body.
+3. **Is it stateful across host calls?** A protocol the host drives step by step needs a proof packet before it is wired in.
+4. **What bounds it?** Name the buffer, the cap, or the loop maximum, and the outcome when it is reached.
+5. **Does it change the image or snapshot format?** Bump `image_version` and say so in the commit body.
+6. **Does it differ from an oracle?** State the difference and its reason in the module's `//!` comment first.
+7. **How will it be proved?** Pick the rows of the verification table and the bug you will plant.
+
+## Oracles
+
+Each upstream is pinned in `oracle.lock` and has one job:
+
+- **ECMA-262 and test262** decide semantics. `zig build test262` runs djs's active set at test262 `7ab7fafa`.
+- **djs** (`earendil-works/djs` `21eda41a`, MIT or Apache-2.0, `src/LICENSE-djs`) owns the engine's design: NaN-boxed values, a relocatable heap of 32-bit offsets, fuel, snapshots, and the builtins' structure. Its recorded output settles behavior where the recorded replies depart from ECMA-262.
+- **Recorded replies.** quickjs-ng at `a71d444b` was the live oracle of `jsdiff` and `jsmod` until jxom removed it. Its replies stay frozen in `tests/js/*.out` and in each graph's `expect`. A new or edited case needs replies written by hand from ECMA-262 or djs, never from the engine.
+- **A disagreement is a bug in one engine.** Find which against ECMA-262. Never normalize it away. A deliberate departure goes in `tests/js/departures.txt` with its reason.
+- **Bumping a pin is its own change.** It updates `oracle.lock`, reruns `jsdiff`, `jsmod`, and `test262`, and lists every drift in the commit body.
+
+## Layers
+
+```text
+src/             the engine: pure, no std.Io, no clock, no entropy, no allocation after init
+src/zembed.zig   the engine's surface: init, restore, evaluate, compile, call, runJobs, proceed
+src/cell/        the cell: cellrun (the pure run protocol), cell.zig (a cell on the engine),
+                 main.zig (the cell process),
+                 wasm.zig (the cell for JavaScript hosts), prelude.js (the cell's globals)
+tools/           jsdiff, jsgen (the sim's cells), jsmod, test262, jsimage, unicode, tlc, graph, mutate, trace, tidy
+tests/js         the cell corpus with its recorded replies, and the module graphs
+tests/sim        the deterministic simulation and its planted bugs
+tests/labs       the labs that walk the real code along TLC's state graphs, and the fuel lab
+spec/            one proof packet per stateful protocol, and the Lean proof
+bench/           the cell metrics, the size budgets, and their README
+examples/        programs on the public modules, run by `zig build examples`
+vendor/          test262, checked out by `zig build test262`, never committed
+```
+
+- **`zig build tidy` enforces the layering.** A file directly under `src` imports only `std`, `builtin`, `root`, and its siblings, and uses no `std.Io` beyond an in-memory `Writer` or `Reader`, no clock, entropy, process, thread, or page allocator. `src/cell/cellrun.zig` imports only `std`.
+- **The host owns every effect.** The cell reads the clock and entropy, and the host settles nested calls. The engine never opens a file, a socket, or a process, so the same code runs natively and in wasm.
+- **Decisions live in a `step`.** `cellrun.step` takes a state and an event and returns a plan, and the cell carries it out. That is what lets a lab rebuild state from plans alone.
+- **The public surface is `src/zembed.zig` and `src/cell/cell.zig`.** A consumer imports the `zembed` and `cell` modules. `build.zig` configures nothing else when zembed is a dependency (`b.isRoot()`).
+
+## Proof packets
+
+Every stateful protocol has a packet under `spec/<packet>/`: `cellrun` (the run protocol and its fuel), `jobs` (promises and the job queue), and `modules` (ES module evaluation).
+
+1. **`DESIGN.md` with numbered laws.** One law per line in the form `- **C1. Statement.** Inv `Name`. Mutation `spec:x`, `code:y`. Test `sim:zjs`.`, which `tools/trace.zig` parses. The test is an integration test: `sim:NAME`, `jsdiff:NAME`, or `jsmod:NAME`. A law whose bug no host can reach names `lab:NAME`. jxom approves the laws.
+2. **A TLA+ spec** (`<Packet>.tla`) whose invariants are named after the laws, with configs and expected TLC verdicts in `check.tsv`. A `-` verdict must pass. An invariant name must be the one violated. A row at large bounds ends in `deep`, so only `-Dfull` checks it. Witness configs assert a reachable state, so a vacuous spec fails.
+3. **Spec mutations.** For each law, a `<packet>-mutation-<name>.cfg` that TLC must reject by that law's invariant.
+4. **The code**, with each rule commented by the law it serves.
+5. **A lab** (`tests/labs/<packet>_lab.zig`) that walks the real code along every edge of the TLC state graph and compares states, then takes random walks.
+6. **Code mutations.** For each law, a find and replace in `spec/<packet>/mutations.json`. `find` must match exactly once. Its `check` holds the `zig build` arguments of the integration test that must catch it. `zig build mutate` requires the lab to catch it, and `zig build mutants` requires the integration check to catch it.
+7. **Traceability.** `zig build trace` fails when a law lacks an invariant, a mutation, or a test, or when its mutation's `check` does not run that test.
+
+**Proofs.** TLC checks the models within bounds. Where a law rests on a claim about every input, a Lean file proves it with no bound, in core Lean with no library. `spec/cellrun/Fuel.lean` proves that a sliced run ends as an unsliced run. `zig build proofs` requires each file to check with no output, plants each bug in `spec/cellrun/proofs.mutations.json` and requires the proof to break, and runs the fuel lab, which compares the Zig core with the Lean model's executable definitions over every program up to 5 steps, every budget up to 6, and every slice up to 4. The Lean model is the oracle, as AWS's Cedar checks its Rust against its Lean model.
+
+Use these evidence words and no others: proved, model-checked (bounds), compile-time checked, exhaustively tested (domain), conformance-tested, simulated, fuzzed, differential (N). Give the bound or domain every time.
+
+## Simulation
+
+`tests/sim/zjs.zig` is a deterministic simulation of cells on the engine, one seed per run. Even seeds generate a cell with `tools/jsgen.zig`, and odd seeds take a case of `tests/js`. Each seed runs a reference, then repeats it under schedules that draw fuel slices, snapshot and thaw at pauses and waits, force collections with the heap verified, shrink the heap, and fail allocations at random though the heap has room (`Heap.inject`).
+
+- **Every check is a property, not an expected output.** Equal runs, equal fuel, the snapshot fixed point, a verified heap, no phantom budget, slices that pause, and refusals at the wrong phase. The `//!` comment of `tests/sim/zjs.zig` lists them.
+- **A failure replays from its seed and commit.** `zig build sim -Dseed=N` prints the trace. CI also runs seeds drawn from the commit hash, as TigerBeetle's VOPR does, and a seed that ever fails joins the gate seeds.
+- **Planted bugs keep the sim honest.** Each `tests/sim/zjs*.mutations.json` table plants bugs in one file, and `tests/sim/zjs_check.sh` must fail on each within `mutate_seeds` seeds.
+
+## Zig rules
+
+These rules come from TigerBeetle, Ghostty, fx, zempo, Bun, libxev, ZLS, the Zig standard library, and the 0.15 to 0.17 release notes. They were collated on 17 Nov 2026 by reading source and notes, not by compiling, so a claim marked unverified needs a check before code depends on it. Explain any departure from these rules in the commit body. The current stable Zig is **0.17.1**, released 2026-11-02 ([download page](https://ziglang.org/download/), `index.json`).
+
+Citation keys:
+
+- **RN15 / RN16 / RN17**: release notes for [0.15.1](https://ziglang.org/download/0.15.1/release-notes.html), [0.16.0](https://ziglang.org/download/0.16.0/release-notes.html), and [0.17.0](https://ziglang.org/download/0.17.0/release-notes.html), cited by section name.
+- **TS**: TigerBeetle [TIGER_STYLE.md](https://github.com/tigerbeetle/tigerbeetle/blob/a2a3c7064519e08233abe26c54a43fca2f9ad9bc/docs/TIGER_STYLE.md). zempo vendors it unmodified (diff-checked).
+- **TB / GH**: paths in TigerBeetle at `a2a3c706` and Ghostty at `5ebe501a`.
+- **fx / zempo**: paths in fx at `1ed36ddd` and zempo at `9b5e9a56`.
+- **std**: the Zig 0.17.1 tarball, `lib/std` and `doc/langref.html`.
+
+### Version
+
+- **Pin 0.17.1 and check `zig version` first.** `build.zig` does this at comptime. Neither 0.16 nor 0.17 enforces `minimum_zig_version`, so a wrong compiler "fails late and misleadingly" (fx `.fx/skills/zig/SKILL.md`). Ghostty also pins 0.17.1. TigerBeetle and zempo pin 0.16.0 (TB `build.zig#L53-L57`), so their idioms need translating.
+- **`zig build tidy` rejects the removed and deprecated APIs it can match by text** (the `deprecated` table in `tools/tidy.zig`). The rest of this list needs review. Add an entry to the table when a new one bites.
+- **No `usingnamespace`, no `async` or `await` keywords.** Concurrency lives in `std.Io`: "there will not be async/await keywords in the language" (RN15).
+- **Use the concrete `std.Io.Reader` and `Writer` with a caller-supplied buffer, and flush.** "the buffer is in the interface, not the implementation" and "don't forget to flush!" (RN15 Writergate). `GenericReader`, `AnyReader`, and `FixedBufferStream` are deleted. Use `.fixed(buf)` (RN16).
+- **Format methods need `{f}`.** A bare `{}` on a type with `format` is a compile error (RN15).
+- **`std.ArrayList` is unmanaged and `BoundedArray` is gone.** Initialize with `.empty`, pass the allocator per call, and use `initBuffer` plus `appendSliceBounded` for fixed buffers (RN15). `Thread.Pool`, `heap.ThreadSafeAllocator`, and the managed hash maps are removed (RN16).
+- **All I/O takes an `Io`.** "anything that potentially blocks control flow or introduces nondeterminism" is owned by it, including clock and entropy (RN16). `main(init: std.process.Init)` supplies `gpa`, `io`, `arena`, and `environ_map`. Environment and args are no longer global (RN16).
+- **`std.time.Timer` and `Instant` became `std.Io.Timestamp`** (RN16 Time).
+- **Removed in 0.17:** `a ** b` (use `@splat`), `errdefer |err|`, `void{}`, `i0`, `@cImport` (use the translate-c package), and comparing against old optimize tags (now `.debug`, `.safe`, `.fast`, `.small`) (RN17).
+- **Deprecated in 0.17:** `@intFromEnum` and `@enumFromInt` become `@backingInt` and `@fromBackingInt`, `std.fmt.allocPrint` becomes `gpa.print`, `DebugAllocator` becomes `SafeAllocator`, `std.builtin` becomes `std.lang`, and `StackFallbackAllocator` becomes `BufferFirstAllocator` (RN17).
+- **Three 0.17 changes compile but change behavior.** `@hasDecl` sees only `pub` declarations, `containsAtLeastScalar` swapped its last two parameters, and `@bitCast` on arrays and vectors was redefined (RN17).
+- **Build system:** `build.zig` runs in a separate configurer process. Avoid "cache poisoning" (`findProgram`) and prefer `dependOnFileContents` (RN17). `zig build -fincremental --watch` works for "most projects targeting x86_64-linux" (RN17). Loop vectorization is still disabled in LLVM 22 (RN17).
+- **Fuzzer:** tests take `*std.testing.Smith` since 0.16, and multiprocess mode and crash dumps were added (RN16). 0.17 made "no changes … to the fuzzer itself" (RN17).
+
+### Memory
+
+- **Every API that allocates takes an `Allocator`, and a library never picks one.** "best to accept an Allocator as a parameter" (std langref, Choosing an Allocator). "Never use a global allocator" (fx `AGENTS.md:188`). The cell process picks its allocators, and the engine takes buffers.
+- **Allocate up front and bound everything.** Buffers are sized at open, loops have a stated maximum, queues have a cap, and reaching a bound is a typed error. The cell's limits live in `Limits` in `src/cell/cell.zig`. "No memory may be dynamically allocated (or freed and reallocated) after initialization" ([TS L151-L156](https://github.com/tigerbeetle/tigerbeetle/blob/a2a3c7064519e08233abe26c54a43fca2f9ad9bc/docs/TIGER_STYLE.md#L151-L156)), and "static allocation is a forcing function to ensure that everything has a limit" (TB `docs/ARCHITECTURE.md#L189-L230`). TB enforces it with an allocator that can be switched off after init ([static_allocator.zig](https://github.com/tigerbeetle/tigerbeetle/blob/a2a3c7064519e08233abe26c54a43fca2f9ad9bc/src/static_allocator.zig#L1-L3)). libxev advertises "Zero runtime allocations" (README L39).
+- **The hot path allocates nothing.** A run allocates nothing after `init` except compiler scratch per compiled source. Keep it so.
+- **Use an arena per request or turn** when a full static design is too strict (langref, fx `AGENTS.md:190`). The arena is lock-free and thread-safe since 0.16 (RN16).
+- **Take caller buffers instead of guessing limits.** "Don't guess. Don't make that choice for the calling code. Accept a buffer as a slice" (RN15, Removal of BoundedArray).
+- **Reserve first, then mutate infallibly.** `ensureUnusedCapacity`, then `errdefer comptime unreachable`, gives strong error safety, so a failure leaves state unchanged ([matklad, Reserve First](https://matklad.github.io/2025/08/16/reserve-first.html)).
+- **Document ownership and lifetime on every returned pointer or slice** (langref, Lifetime and Ownership, fx `AGENTS.md:192`). Put `defer` and `errdefer` directly after the acquisition and group them visually (TS L440-L441).
+- **Lay data out for the cache.** Use `MultiArrayList` ("memory savings if the struct … has padding", std `multi_array_list.zig:9-19`), 32-bit indices instead of pointers ([matklad, Newtype Index](https://matklad.github.io/2025/12/23/zig-newtype-index-pattern.html)), and comptime size asserts (TS L128-L134). Ghostty stores typed offsets into one contiguous page ([size.zig](https://github.com/ghostty-org/ghostty/blob/5ebe501a63425b13d9952e8c54682c046386e5af/src/terminal/size.zig#L40-L46)). Kelley's talk adds out-of-band booleans and "encodings instead of polymorphism" ([Vimeo](https://vimeo.com/649009599), read through a third-party transcript).
+- **Construct large structs in place through an out pointer** to avoid copies and stack growth (TS L381-L387).
+
+### Errors
+
+- **Separate three failure kinds.** Programmer bugs get `assert` or `unreachable`, expected operating errors get error unions, and unrecoverable environment errors get a fatal exit only in `main`. "Assertions detect programmer errors. Unlike operating errors, which are expected and which must be handled" (TS L104-L107). `fatal` is for when "stopping is the intended end response" ([vsr.zig](https://github.com/tigerbeetle/tigerbeetle/blob/a2a3c7064519e08233abe26c54a43fca2f9ad9bc/src/vsr.zig#L715-L731)). A library returns the third kind to its host rather than exiting.
+- **Never assert on bytes from outside the process.** `std.debug.assert` is optimized away in fast and small modes (std `debug.zig:427-440`). "Code must not depend on a safe-mode panic to validate data that production accepts" (fx `references/types-memory-errors.md`).
+- **Assert densely.** Average two per function, split compound asserts, and assert both positive and negative space (TS L109-L113, L123, L136). TB keeps assertions on in production (TB `docs/internals/vopr.md`).
+- **Use named error sets at public boundaries, never `anyerror`.** `anyerror` is allowed only in a vtable, marked `// tidy: vtable` on the same line. Error sets are codes for control flow, and detail goes through a diagnostics sink ([matklad, Error Codes for Control Flow](https://matklad.github.io/2025/11/06/error-codes-for-control-flow.html), [Diagnostics Factory](https://matklad.github.io/2026/02/16/diagnostics-factory.html)).
+- **Propagate OOM in libraries.** Converting it to a crash is an application decision (fx `references/types-memory-errors.md`). Bun does this with `bun.handleOom` (`src/CLAUDE.md` at tag bun-v1.3.14).
+- **Ship ReleaseSafe where failure cost is high.** fx builds its N-API addon `.safe` (`build.zig:448`), and zempo ships ReleaseSafe (`docs/COMPILE-TIMES.md`). `zembed-cell` benchmarks and ships ReleaseSafe.
+
+### Comptime
+
+- **Prefer concrete types and vtables at boundaries.** The old generic writer was "poisoning structs that contain them and forcing all functions to be generic" (RN15). The `Io` vtable has "the upside of reducing code bloat" ([Loris Cro](https://kristoff.it/blog/zig-new-async-io)).
+- **Count instantiations.** "Each distinct instantiation can increase compile time and binary size" (fx `references/types-memory-errors.md`). Share one parser or writer across types instead of generating one per type, as fx does for JSON and sorting (`AGENTS.md:202-204`). TB's copyhound lists functions by monomorphized size ([copyhound.zig](https://github.com/tigerbeetle/tigerbeetle/blob/a2a3c7064519e08233abe26c54a43fca2f9ad9bc/src/copyhound.zig#L1-L28)).
+- **Use comptime for design checks.** Assert sizes, alignment, and constant relationships (TS L128-L134, GH `src/terminal/page.zig#L163-L171`), and reject wrong build configurations with `@compileError` (fx `src/wasm_core_main.zig:28-32`).
+- **Keep metaprogramming simple.** Zig has no declaration-site checking of comptime code ([matklad, Things Zig comptime Won't Do](https://matklad.github.io/2025/04/19/things-zig-comptime-wont-do.html)). Do not force `inline` without a measurement (fx, same reference).
+
+### I/O
+
+- **Every API that blocks takes a `std.Io`,** as with `Allocator` (RN16, Loris Cro). Use `std.testing.io` in tests (std `testing.zig:24`).
+- **Inject clock and randomness. Pure cores read neither.** zempo's tidy bans `std.Io.Clock`, `std.Io.Dir`, and `std.time.*` in simulated files (`src/tidy.zig:181-195`). fx's recovery module "performs no I/O, reads no clock, and never allocates" (`AGENTS.md`, Architecture). Our `tools/tidy.zig` enforces the same for `src/core`.
+- **Propagate `error.Canceled`.** Only the requester may swallow it. Any other code calls `io.recancel()` (RN16 Cancelation).
+- **Use `std.Io.Threaded`.** `Evented` is "work-in-progress, experimental" (RN16), and fx says it does not compile on 0.17.x (unverified).
+- **Single-threaded builds have no task concurrency or cancelation** (RN16). `io.async` may call the function inline, so wasm code must be correct under that (RN16 Future).
+- **Prefer one control thread with bounded queues.** Functions run to completion so preconditions stay true (TS L431-L433). fx's addon runs one native thread per runtime that never touches JS values (`sdk/NAPI.md`).
+
+### Performance
+
+- **Sketch first, then measure.** Do back-of-envelope sums over network, disk, memory, and CPU (TS L241-L243).
+- **Batch, and push `for`s down and `if`s up** ([matklad](https://matklad.github.io/2023/11/15/push-ifs-up-and-fors-down.html), TS L254-L257).
+- **Extract hot loops into standalone functions with primitive arguments** (TS L259-L262).
+- **Use `@branchHint` sparingly on proven paths.** It must be the first statement in a branch (langref). Examples: GH `src/terminal/sgr.zig#L196`, TB `src/lsm/binary_search.zig#L110`.
+- **Write SIMD as `@Vector` sized by `std.simd.suggestVectorLength`, with a scalar tail** ([GH stream.zig](https://github.com/ghostty-org/ghostty/blob/5ebe501a63425b13d9952e8c54682c046386e5af/src/terminal/stream.zig#L1302-L1312)). Do not rely on auto-vectorization in 0.17 (RN17).
+- **Benchmark release binaries on identical pre-generated inputs,** never in parallel (GH `src/benchmark/AGENTS.md`). fx gates PRs on a 2 ms startup budget (`CONTRIBUTING.md`, Check startup performance). zempo climbs cheap tiers before a full run and logs every result (`AGENTS.md:113`).
+
+### Binary size
+
+- **Treat ReleaseSmall as its own mode.** It disables safety and is "not simply a smaller ReleaseSafe" (fx `references/testing-build-size.md`).
+- **Set module flags deliberately.** fx's wasm build uses `.optimize = .small, .single_threaded = true, .unwind_tables = .none, .error_tracing = false, .strip = true, .omit_frame_pointer = true` (`build.zig:401-415`). These are fields of `std.Build.Module` (std `Build/Module.zig:28-41`), and `link_gc_sections` is on `Step.Compile`. The `wasm` step in `build.zig` follows them.
+- **Run `wasm-opt -Oz --strip-debug --strip-producers` on shipped wasm** (fx `sdk/scripts/optimize-wasm.mjs`).
+- **Rely on lazy analysis and keep exports minimal.** "Zig will only include function calls and features that you actually use" (libxev README L62-L68). Ghostty exports only through explicit `@export` in one file (GH `src/terminal/c/AGENTS.md`). Ours are `src/zembed.zig` and `src/cell/wasm.zig`.
+- **Commit byte budgets and fail CI on growth.** fx keeps them in `sdk/tests/package-size-budgets.json` and raises one "only for a change that has to grow the package" (`sdk/AGENTS.md`). Ours are in `bench/budgets.zon`.
+- **Rank by section and symbol before editing source** (fx `references/testing-build-size.md`, TB copyhound).
+- **Lower the wasm stack.** Ghostty uses 128 KB because it is "preallocated up front in Wasm linear memory" ([GhosttyLibVt.zig](https://github.com/ghostty-org/ghostty/blob/5ebe501a63425b13d9952e8c54682c046386e5af/src/build/GhosttyLibVt.zig#L59-L73)).
+
+### Build
+
+- **Zero dependencies in `build.zig.zon`.** Dependencies "inevitably lead to supply chain attacks, safety and performance risk, and slow install times" (TS L476-L493). fx's `.dependencies = .{}` matches. No other engine links into any build.
+- **Tooling is Zig.** Write tools as `tools/*.zig` run by the build, not system tools (TS L476-L493, build system docs, Generating Files). A shell script is allowed only as a bootstrap before a Zig binary exists or as a thin wrapper with no logic.
+- **Expose `standardTargetOptions` and `standardOptimizeOption`, and pass config through `b.addOptions()`** ([build system docs](https://ziglang.org/learn/build-system/)). "Libraries should not dictate the consumer's optimization mode" (fx `references/testing-build-size.md`).
+- **Give each concern a named step.** TB has `check`, `test:unit`, `fuzz`, `vopr`, `ci`, and `test:fmt` (TB `build.zig#L152-L185`). ZLS has `check`. zempo has `tidy`. Ours are listed under **Commands**.
+- **Split a large `build.zig` into `src/build/*.zig` structs** when it grows. Ghostty has about 40.
+- **Keep the Debug build LLVM-free and libc-free** so incremental rebuilds take about 1 s (zempo `AGENTS.md:76`, `docs/COMPILE-TIMES.md`).
+
+### Tests
+
+- **Write no unit tests** (**Testing**). The integration tests are `jsdiff`, `jsmod`, `test262`, the examples, and the simulation. A test block that no test root reaches is silently absent (fx `references/testing-build-size.md`), so check that a fuzz target ran with `zig build test --summary all`.
+- **Use `std.testing.allocator`.** It is a `SafeAllocator` and fails on leaks (std `testing.zig:20-21`).
+- **Sweep allocation failure through a host,** such as the sim's injected failures on a cell (`Heap.inject`), or `checkAllAllocationFailures`. 0.17.1 fails every resize (`.resize_fail_index = 0`, std `testing.zig:1145-1163`), and 0.17.0 does not, per fx.
+- **Fuzz every parser of untrusted bytes with `std.testing.fuzz` and a committed corpus.** fx keeps a registry and a nightly run (`CONTRIBUTING.md`, Fuzz a parser). fx reports that `--fuzz` prints failures but exits 0 on 0.17 (unverified).
+- **Make determinism the basis of simulation testing.** "all non-deterministic parts of the system are stubbed out", and failures replay from seed plus commit (TB `docs/internals/vopr.md`). A new check needs "a mutation that it catches" (zempo `AGENTS.md:17`).
+- **Use self-updating snapshot tests** through `SNAP_UPDATE=1` ([TB snaptest.zig](https://github.com/tigerbeetle/tigerbeetle/blob/a2a3c7064519e08233abe26c54a43fca2f9ad9bc/src/stdx/testing/snaptest.zig#L1-L40)). Review every update. A snapshot is not an oracle.
+- **Run TSAN nightly** (`-Dsanitize-thread`, fx `CONTRIBUTING.md`) and Valgrind when C is linked (GH `HACKING.md`, Checking for Memory Leaks).
+- **Use `--test-timeout`** to catch hung tests (RN16).
+
+### C ABI
+
+- **Use opaque handles for long-lived objects and `extern struct` with a leading `size` field for growable structs** (GH `src/terminal/c/AGENTS.md`). TB exports `tb_client_t` as an opaque `[4]u64` with comptime size asserts (TB `src/clients/c/tb_client_exports.zig#L11-L17`).
+- **Return an integer result enum from every export,** with 0 for success and negatives for errors ([GH result.zig](https://github.com/ghostty-org/ghostty/blob/5ebe501a63425b13d9952e8c54682c046386e5af/src/terminal/c/result.zig)). `_get` and `_set` return it even when currently infallible.
+- **Validate enums from C in every build mode.** "Never guard the check with `std.debug.runtime_safety`" (GH `src/terminal/c/AGENTS.md`).
+- **Let the embedder supply the allocator** through a C vtable with reserved slots, where a null argument selects the default ([GH allocator.zig](https://github.com/ghostty-org/ghostty/blob/5ebe501a63425b13d9952e8c54682c046386e5af/src/lib/allocator.zig#L47-L70)).
+- **Freeze an ABI with committed goldens** once one ships. "Never update the goldens to get past a failure" (GH `src/terminal/c/AGENTS.md`).
+- **For wasm with no OS needs, build `wasm32-freestanding`.** Use `entry = .disabled` and `rdynamic = true`, and export alloc and free helpers for JS (GH `GhosttyLibVt.zig`, `include/ghostty/vt/wasm.h`). fx uses `wasm32-wasi` with libc for a full agent (`build.zig:373-415`). WASI libc is replaced by zig libc in 0.18 (RN17).
+- **For N-API, keep one small versioned surface.** fx registers through `napi_register_module_v1`, type-tags handles, uses finalizers, bounds every value before allocation, and returns numeric outcomes (`sdk/NAPI.md`). "Do not replace the tagged wrapped object with a numeric pointer".
+
+### Style
+
+- **Naming.** `camelCase` functions, `snake_case` variables, fields, and files, `PascalCase` types.
+- **Keep `pub` minimal.** Mark a declaration `pub` only when another file uses it. Remember that `@hasDecl` sees only `pub` declarations.
+- **Every module starts with a `//!` comment** that states its responsibility and its model and laws if it has a packet. Describe behavior in source comments without naming other libraries. Preserve license notices.
+- **Comments state invariants and reasons,** not mechanics, and never mention plans, task ids, or earlier versions of the code.
+
+### Sources
+
+- **Confirmed from release notes or std source:** every item under Version, the 0.17.1 date, the `checkAllAllocationFailures` resize behavior, `testing.allocator` being a `SafeAllocator`, the `fuzz` signature, and the `Module` flag names.
+- **From fx's skill only, not in the release notes read:** the 0.17.0 to 0.17.1 differences (the download page links only the 0.17.0 notes), `std.mem.print`, all of `std.fs` being deprecated, and `@memmove` replacing `copyForwards`.
+- **Docs disagree:** the 0.17.1 langref still recommends `DebugAllocator`, while RN17 deprecates it.
+- **Bun:** `main` is now Rust with zero `.zig` files. Its Zig rules are cited from tag `bun-v1.3.14` (`0d9b296a`). Its `#` private fields belong to Bun's Zig fork, not upstream.
+- **Not sourced:** bloaty and tracy appear in none of the files read, and poop appears only as benchmark output in the release notes. zig.guide, Mach, River, http.zig, zap, zig-gamedev, and zig-clap were not consulted.
+- **Revisions read:** tigerbeetle/tigerbeetle `a2a3c706`, ghostty-org/ghostty `5ebe501a`, oven-sh/bun `67d1f55f` plus tag `bun-v1.3.14`, mitchellh/libxev `451a2bc0`, zigtools/zls `37521c98`, vercel-labs/fx `1ed36ddd`, zempo `9b5e9a56`, and the Zig 0.17.1 tarball.
+
+## Testing
+
+- **No unit tests.** jxom's rule: every test is an integration test. A test drives a real host end to end: a cell process against recorded replies (`jsdiff`), the module runner (`jsmod`), test262 in child processes, an example, or the seeded simulation of real cells. A test that calls one function in process and asserts its return is a unit test and is not written.
+- **Labs, proofs, and fuzz targets stay.** The labs (`tests/labs`) are model conformance, the fuel lab compares the core with the Lean model, and `fuzz-snapshot` is fuzzing. Every planted bug must still fail an integration test.
+- **Put each behavior in the corpus that reaches it.** A behavior of a cell is a case in `tests/js` with its replies in the `.out` file beside it. A case that djs settles has djs's output as `//=` lines. A module graph is a case in `tests/js/modules.txt`. A race between fuel, snapshots, and collections is a sim property.
+- **No fakes of our own code.** Tests drive the real engine, the real cell, and real child processes, against recorded output.
+- **Waits are bounded.** jsdiff fails a case still waiting after 64 rounds, and test262 fails a test after 200 million units of fuel or 20 s.
+- **Swarm and stress, not one tuned default.** The sim draws its fault settings per seed. Keep adding draws (heap size, slice, collection points, failure rate) rather than fixing one configuration.
+
+## Size and speed
+
+- `bench/budgets.zon` holds the byte budgets of `zembed-cell` and `zembed-cell.wasm`, measured on Linux x86_64. `zig build budget` checks them in `verify`.
+- `zig build cell-metrics` measures startup, CPU workloads, memory, nested calls, snapshots, and wasm size on the engine, djs, and ibex. Uphill scores it, and `bench/README.md` holds the latest table.
+- Raise a budget only for a change that has to grow, with the bench table and the cause (a per-function profile for wasm) in the commit body.
+- Benchmarks measure ReleaseSafe stripped builds, as shipped. Run baseline and candidate on the same machine, in alternating runs, with nothing else running. Orb timings vary by 20% or more.
+- Never claim a size or speed advantage over another engine without a matched row for both.
+
+## Abstractions
+
+- **Start concrete, extract later.** Wait for three concrete uses before a general helper unless a hard boundary already exists.
+- **Prefer duplication over the wrong abstraction.** An abstraction that needs a flag or a mode per call site is the wrong one. Inline it.
+- **One authoritative copy.** Limits, texts, schemas, and constants live in one place and everything else derives from them.
+- **No wrapper that only renames.** A new layer must narrow a capability or add a contract.
+- **Optimize for change, not DRYness.**
+
+## Prose
+
+These rules govern Markdown, code comments, doc comments, error messages, commits, and pull requests.
+
+### Voice
+
+- No semicolons and no em dashes in prose. `zig build tidy` checks `AGENTS.md`, `README.md`, `CHANGELOG.md`, `bench/README.md`, and `spec/`. Inline code and code blocks are exempt.
+- Plain technical words. Do not use emoji.
+- Write about the code, not the reader. No second person.
+- Describe behavior in technical terms, not by the experience it produces. Prefer precise verbs (returns, sends, rejects, emits, throws) over conversational ones (hands, gets, gives, tells, knows).
+- State invariants and reasons the code cannot show. Leave out justification the code already makes plain.
+- Write numbers with their units and their source: "768,216 bytes, `zig build budget`".
+- Do not document planned behavior as if it exists. Say "lands in M<n>".
+
+### Sentences
+
+Apply its writing rules, not its dictionary.
+
+- Use the short, common word: "use", "start", "before", "about", not "utilize", "commence", "prior to", "approximately". Technical names are always valid.
+- Use one word for one thing, and give each word one meaning. Do not switch synonyms for variety. The terms here are engine, realm, cell, host, run, slice, fuel, snapshot, packet, law, and oracle.
+- Keep an instruction to 20 words or fewer and a description to 25. Give one instruction per sentence.
+- Put a condition before the instruction it controls: "If Java is missing, run `tools/ci/install.sh` first."
+- Use the active voice. Use the passive only when the agent is unknown or not important.
+- Use simple tenses. No progressive or perfect form as the main verb.
+- Stack at most three nouns, except in a technical name. Keep "the", "a", and "this".
+- Vary how sentences start, but keep each one simple.
+
+### Documents
+
+- Headings use sentence case. Headings in `spec/` state takeaways. Headings in `AGENTS.md` are short labels. No questions or gerunds.
+- `README.md` follows this order: Overview, Quick Prompt, Usage, Concepts, Walkthrough. Open with what zembed is and why an application embeds it. Keep feature mechanics in the walkthrough. Describe only what ships today. Copy each `zig` block verbatim from a program in `examples/`.
+- Keep a paragraph to one topic. In a record, at most six sentences. In a guide or README, two or three sentences and at most 50 words.
+- Use bullets for enumerable content, tables for comparisons and mappings, and a numbered list for steps. Start each item of a list of topics with a bold label.
+- Check facts against the code. Update docs and doc comments in the same change as the behavior, and run each example.
+- Give every code block at least one comment above the code it describes. JSON is exempt.
+
+## Commits
+
+- **Subject lines are conventional commits** in the form `type(scope): summary`: `feat(cell): thaw a snapshot on wasm`.
+- **The type is one of** `feat`, `fix`, `refactor`, `perf`, `test`, `docs`, `build`, `ci`, or `chore`.
+- **The scope is optional and names the area:** `engine`, `cell`, `cellrun`, `sim`, `spec`, `bench`, `tools`, or `agents`. Leave it out when a change spans several.
+- **The summary is an imperative in lowercase,** with no trailing period.
+- **The body says what changed and the evidence,** in a few wrapped lines, and stands alone for a reader who has not seen the thread.
+- **State the change, not the reason,** in the codebase's identifiers.
+- **A `fix:` commit adds or edits a test source:** a case in `tests/js`, a sim seed or property, or a planted bug.
+- **Push small commits,** one logical change each. Work that has not passed `zig build verify` goes to a branch.
+- **Never commit generated output:** `zig-out/`, `.zig-cache/`, `vendor/test262/`, or `/tmp` graphs.
+
+## Host safety
+
+- Never push to `main` with a failing `zig build verify`.
+- Never kill processes by pattern. Kill the pid you started.
+- Keep scratch files and TLC metadata in `/tmp`, never in the tree.
+
+## Learned facts
+
+- **Embedded JavaScript comments can change the realm image.** Function offsets enter the heap, and snapshots check the base image hash. To check compatibility, thaw a snapshot from the previous binary in the new one.
+- **A fleet can outgrow the `/proc/self/maps` scan buffer.** Each cell adds mappings. Cache the executable's image offset and parse only complete lines. Measure PSS, since RSS counts each mapping of the same pages.
+- **The lab and mutate steps read TLC graphs from `/tmp/zembed-graph-<config>.dot`.** They depend on the dump step in `build.zig`, so run them through `zig build`, not by hand, unless you pass the same graph.
+- **`tools/mutate.zig` patches a copy and sets `ZEMBED_MUTANT`.** The `tests/labs/<packet>_check.sh` wrappers check that copy, so a mutation that does not apply exactly once is an error, not a pass.
+- **`zig build` caches its configuration without the environment.** A changed `WASM_OPT` or `TLA2TOOLS_JAR` has no effect until the command line changes, so CI passes `-Dwasm-opt=` and `-Dtla2tools=`. `ZC_SCENARIO_UPDATE=1` wrote no golden until the command line changed.
+- **std zeroes a 256 KiB thread-local signal stack in every thread.** `std.options.signal_stack_size` reserves it for the segfault handler, and TLS setup clears the whole area, so each thread costs 256 KB of RSS unless the root sets it to null, as `zembed-cell` does.
+- **`@min` with a comptime bound narrows its result type.** `@min(n, 128 << 10)` is a `u18`, so a later `size << 3` drops the top bits without a safety check. Give the result an explicit width (`const size: usize = @min(...)`) before shifting it, as `writeZstd` in `src/host/net.zig` does.
+- **The sim check scripts build the engine by hand.** `tests/sim/zjs_check.sh` call `zig build-exe` with one `-M` per module, so a module the engine or the hand newly imports goes into each script too. Without `cells`, the control build exited 3 and `mutate` printed `the unpatched src/engine.zig does not pass its own checks`.
+- **A mutant that does not compile fails its check like a caught one.** Sim check scripts exit 3 when the build fails, and `tools/mutate.zig` counts that as missed.
+- **`zig build --fuzz` exits 0 when a fuzz test fails.** It prints `failed with error.X` and saves the input to `.zig-cache/f/crash`, so a script that runs it checks the output, not the exit code. A planted bug in `a parser` was found in 1,090 runs and the command still exited 0.
+- **The fuzzer searches only the first fuzz test in a test binary.** A binary with three fuzz tests ran 958,507 inputs on the first and none on the others, so `zig build fuzz` builds one binary per test with a name filter.
+- **A comptime-built slice returned from a function reads as undefined at runtime.** `corpusEntry` in `a parser` returns a pointer to a `comptime` array instead, so each corpus entry holds its bytes.
+- **A run step that inherits stdio holds the build runner's stderr lock until it exits.** A `has_side_effects` run with default stdio inherits it (`lib/compiler/Maker/Step/Run.zig`), so every check in `verify` ran one at a time, and Linux CI took 66 minutes. `parallel` in `build.zig` pipes stderr instead, which the runner prints when the step ends after a `failed command:` line, even on success.
+- **`zig build`'s `-j` slots hold run steps that wait.** Replay, the scenarios, and the SDK tests sleep on fixtures and child processes, and each holds a slot, so compiles queue behind them. Zig 0.17.1 runs at most one step fewer than the machine has cores by default (`std.Io.Threaded`), and `verify -j8` took 173 s where the default took 343 s on 4 cores.
+- **Parallel lab walks can exhaust an 8 GB orb.** Two journal mutants walking `journal-cells-lab` at once got the build killed by the kernel's OOM killer. A lab's `rss` in `build.zig` sets `max_rss` on its walks and mutants, which the build runner reserves before it starts them. Zig 0.17.1 reads a run step's peak RSS before it waits on the child, so it never checks the claim, and the claim only schedules.
+- **TLC writes a `_TTrace_` spec beside the module for every violation.** Rows of one spec that run at once share its directory and a file name made of the second, so `tools/tlc.zig` passes `-noGenerateSpecTE`.
+- **Each type `std.json` parses or writes is its own code in a wasm module.** A typed parse of Gemini's nested server message added 8.5 KB to `a wasm module`, a `std.json.Value` parse 18 KB more, and two identical anonymous structs count twice. Writers of fixed shapes print with `std.json.fmt` for the strings, and a long text written twice, as `a ++ b`, is stored twice.
+- **`mutate` passes where `mutants` fails.** `zig build mutate` requires each code mutation to fail the lab, and `zig build mutants` requires its integration `check`. A change that moved a scenario off the mutated line passed `mutate` and failed `mutants (queue)` on main, so a change to a packet runs both.
+- **A jsdiff case that redeclares a binding of its file's header runs on neither engine.** Both report the same SyntaxError, which jsdiff counts as a match, so `primitive-conversion-natives` passed with its fix removed until its `p` became `pv`. A new case is checked to end with status 1 on zjs.
+- **Run one `zig build test262` at a time per machine.** Two runs share `/tmp/zembed-test262` and can pair one worker's results with another worker's test names.
+- **A new case in `tests/js` shifts the schedules of later cases.** Run `zig build mutate -Dpackets=sim-zjs` after a corpus edit. Force critical schedules in the sim, as `retryFuel` does for a collection during a match.
+- **A day of builds fills an orb's 64 GB disk.** The main checkout's `.zig-cache` reached 31 GB, and the compiler then failed with `DWARF TODO: 'NoSpaceLeft'`, which reads like a compiler bug. Check `df -h /` when a build fails that way, and clear old `.zig-cache/o` entries.
+- **A zjs collection keeps what its count no longer covers.** Shrinking an array lowered its length and left the removed values in its elements cell, and a Map delete left a hole that no insert reused, so both pinned memory until `gc.zig` cleared array tails and compacted sparse collections. Code that lowers a count past live values leaves them to the collector.
+- **Lean prints deprecation warnings, and the proofs step fails on any output.** Lean 4.36.0 deprecated `if_pos` and `if_neg`, so `Fuel.lean` uses `ite_eq_left` and `ite_eq_right`. Pin Lean in `tools/ci/install.sh` and fix warnings in the same change as a bump.
+- **A Debug zjs sim runs 400 seeds in 4 minutes, and a ReleaseSafe one in 79 s with its build.** The `sim` step builds ReleaseSafe whatever the command line's mode. `tests/sim/zjs_check.sh` builds the image tool Debug and the sim ReleaseSafe: its clean run took 85 s, against 205 s with a Debug sim.
+- **A lookahead that fails keeps its diagnostic unless it calls `Parser.forget`.** The first diagnostic wins, so a skip that misread `/\d/` as an escape reported its error in place of the real one.
+- **Recorded replies came through glibc's libm.** quickjs-ng called the platform's libm, and glibc's `cbrt`, `atan`, `asin`, and `acos` are not correctly rounded, so jsdiff allows 1 ulp in a case whose every `Math.` call is one of them. The engine's fdlibm computes the same on every platform, so jsdiff runs on macOS too.

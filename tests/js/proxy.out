@@ -1,0 +1,179 @@
+# quickjs-ng's replies at a71d444b, recorded by jsdiff and frozen (tools/jsdiff.zig).
+//@ proxy-1 037524569a38d582
+{"status":1,"report":{"calls":[],"output":[{"text":"[[\"set b\"],4]","type":"text"}]}}
+//@ proxy-2 8f1af1892c5d7db4
+{"status":1,"report":{"calls":[],"output":[{"text":"[true,false]","type":"text"}]}}
+//@ proxy-3 ff9a7a69964a0903
+{"status":1,"report":{"calls":[],"output":[{"text":"[[\"b\"],\"{\\\"b\\\":2}\"]","type":"text"}]}}
+//@ proxy-4 3f793b993060a88e
+{"status":1,"report":{"calls":[],"output":[{"text":"3","type":"text"}]}}
+//@ proxy-5 8c6b7b0497aa9a94
+{"status":1,"report":{"calls":[],"output":[{"text":"[true]","type":"text"}]}}
+//@ proxy-6 1e1b55cdee9cb878
+{"status":1,"report":{"calls":[],"output":[{"text":"{\"n\":2}","type":"text"}]}}
+//@ proxy-7 b78161bc7a196ff2
+{"status":1,"report":{"calls":[],"output":[{"text":"[\"foo\",\"1\"]","type":"text"}]}}
+//@ proxy-8 a0013a0f38074a86
+{"status":1,"report":{"calls":[],"output":[{"text":"[3,2,true,\"[1,2,3]\"]","type":"text"}]}}
+//@ proxy-9 afedfb14c0936f2e
+{"status":1,"report":{"calls":[],"output":[{"text":"[2,[\"a\",\"b\"],true]","type":"text"}]}}
+//@ proxy-10 bcdd88a1982be381
+{"status":1,"report":{"calls":[],"output":[{"text":"9","type":"text"}]}}
+//@ proxy-11 7d7e98c03d47f25b
+{"status":1,"report":{"calls":[],"output":[{"text":"true","type":"text"}]}}
+//@ proxy-12 f39e8c15f4f90237
+{"status":1,"report":{"calls":[],"output":[{"text":"2","type":"text"}]}}
+//@ proxy-13 9f67b88f5b1a6cf6
+{"status":1,"report":{"calls":[],"output":[{"text":"[true,false]","type":"text"}]}}
+//@ proxy-14 1598cbd9b1168e43
+{"status":1,"report":{"calls":[],"output":[{"text":"[\"function\",true]","type":"text"}]}}
+//@ proxy-15 a0001ef3f9485ffb
+{"status":1,"report":{"calls":[],"output":[{"text":"[false]","type":"text"}]}}
+//@ proxy-16 a8188c2f1c24973b
+{"status":1,"report":{"calls":[],"output":[{"text":"[true]","type":"text"}]}}
+//@ proxy-17 09729d8e1bf361cb
+{"status":1,"report":{"calls":[],"output":[{"text":"[1,2,3]","type":"text"}]}}
+//@ proxy-18 0e7aaff589f25dad
+{"status":1,"report":{"calls":[],"output":[{"text":"3","type":"text"}]}}
+//@ proxy-19 cf623bb48b54c4ee
+{"status":1,"report":{"calls":[],"output":[{"text":"[\"x\",\"<undefined>\"]","type":"text"}]}}
+//@ proxy-20 4b64cb9c9a34a3ba
+{"status":1,"report":{"calls":[],"output":[{"text":"0","type":"text"}]}}
+//@ proxy-21 31d99cc25da2c9c2
+{"status":2,"report":{"calls":[],"output":[],"error":"TypeError: not a object\n    at apply (native)\n    at <anonymous> (<cell>:1:158)\n"}}
+//@ proxy-22 2ea15434a113d61e
+{"status":2,"report":{"calls":[],"output":[{"text":"1","type":"text"}],"error":"TypeError: revoked proxy\n    at <anonymous> (<cell>:1:217)\n"}}
+//@ proxy-23 3b05ef1faaeab854
+{"status":1,"report":{"calls":[],"output":[{"text":"[[\"length\",\"name\",\"revocable\"],2]","type":"text"}]}}
+//@ proxy-24 58706d46252c8605
+{"status":1,"report":{"calls":[],"output":[{"text":"[[\"proxy\",\"revoke\"],\"function\",\"\",0,\"<undefined>\",\"<undefined>\"]","type":"text"}]}}
+//@ proxy-25 eb7be03ceb833f7a
+{"status":2,"report":{"calls":[],"output":[{"text":"\"function\"","type":"text"}],"error":"TypeError: revoked proxy\n    at <anonymous> (<cell>:1:217)\n"}}
+//@ proxy-26 8fe6ad1f1db112ae
+{"status":2,"report":{"calls":[],"output":[],"error":"TypeError: revoked proxy\n    at isArray (native)\n    at <anonymous> (<cell>:1:196)\n"}}
+//@ proxy-27 a7ec1343fc6941ce
+{"status":1,"report":{"calls":[],"output":[{"text":"[\"object\",\"[object Object]\",\"\"]","type":"text"}]}}
+//@ proxy-28 499fae7d4ff546fa
+{"status":1,"report":{"calls":[],"output":[{"text":"[\"function\",\"[object Function]\",\"f\",0]","type":"text"}]}}
+//@ proxy-29 bbfea2038a892f22
+{"status":2,"report":{"calls":[],"output":[],"error":"TypeError: proxy: inconsistent get\n    at <anonymous> (<cell>:1:242)\n"}}
+//@ proxy-30 841f2836d3249885
+{"status":2,"report":{"calls":[],"output":[],"error":"TypeError: proxy: inconsistent has\n    at <anonymous> (<cell>:1:253)\n"}}
+//@ proxy-31 212fd1960575567d
+{"status":2,"report":{"calls":[],"output":[],"error":"TypeError: proxy: duplicate property\n    at keys (native)\n    at <anonymous> (<cell>:1:209)\n"}}
+//@ proxy-32 c89cb06d577e95fc
+{"status":2,"report":{"calls":[],"output":[],"error":"TypeError: proxy: properties must be strings or symbols\n    at keys (native)\n    at <anonymous> (<cell>:1:202)\n"}}
+//@ proxy-33 5b58c45a31ce9455
+{"status":2,"report":{"calls":[],"output":[],"error":"TypeError: proxy: ownKeys must return an object\n    at keys (native)\n    at <anonymous> (<cell>:1:200)\n"}}
+//@ proxy-34 0044970006bbe316
+{"status":2,"report":{"calls":[],"output":[],"error":"TypeError: proxy: target property must be present in proxy ownKeys\n    at keys (native)\n    at <anonymous> (<cell>:1:246)\n"}}
+//@ proxy-35 2ba7520b10f5a75f
+{"status":2,"report":{"calls":[],"output":[],"error":"TypeError: proxy: inconsistent prototype\n    at getPrototypeOf (native)\n    at <anonymous> (<cell>:1:217)\n"}}
+//@ proxy-36 b8a9bb7a36e72a89
+{"status":2,"report":{"calls":[],"output":[],"error":"TypeError: proxy: cannot set property\n    at <anonymous> (<cell>:1:188)\n"}}
+//@ proxy-37 c8a607ea2976532a
+{"status":1,"report":{"calls":[],"output":[{"text":"false","type":"text"}]}}
+//@ proxy-38 e3d9458f24c8c133
+{"status":2,"report":{"calls":[],"output":[],"error":"TypeError: proxy: defineProperty exception\n    at defineProperty (native)\n    at <anonymous> (<cell>:1:221)\n"}}
+//@ proxy-39 85085aa0b31e8955
+{"status":2,"report":{"calls":[],"output":[],"error":"TypeError: could not delete property\n    at <anonymous> (<cell>:1:206)\n"}}
+//@ proxy-40 5d81ad84fe56fe57
+{"status":2,"report":{"calls":[],"output":[],"error":"TypeError: proxy: inconsistent preventExtensions\n    at preventExtensions (native)\n    at <anonymous> (<cell>:1:226)\n"}}
+//@ proxy-41 13bd136edbff1f97
+{"status":2,"report":{"calls":[],"output":[],"error":"TypeError: proxy: inconsistent isExtensible\n    at isExtensible (native)\n    at <anonymous> (<cell>:1:217)\n"}}
+//@ proxy-42 463404f0825a1454
+{"status":2,"report":{"calls":[],"output":[],"error":"TypeError: proxy: inconsistent getOwnPropertyDescriptor\n    at getOwnPropertyDescriptor (native)\n    at <anonymous> (<cell>:1:237)\n"}}
+//@ proxy-43 bbf098813d918ccd
+{"status":1,"report":{"calls":[],"output":[{"text":"[\"a\",\"b\"]","type":"text"}]}}
+//@ proxy-44 9902379f49b83474
+{"status":1,"report":{"calls":[],"output":[{"text":"[[1,2,3],[1,2,3],3]","type":"text"}]}}
+//@ proxy-45 27796a215acb7b4e
+{"status":1,"report":{"calls":[],"output":[{"text":"{\"a\":1,\"b\":2}","type":"text"}]}}
+//@ proxy-46 e6eca785c9832de4
+{"status":1,"report":{"calls":[],"output":[{"text":"[1,{\"y\":2}]","type":"text"}]}}
+//@ proxy-47 071d6370858b8f5b
+{"status":1,"report":{"calls":[],"output":[{"text":"[\"get\",\"set\",\"getOwnPropertyDescriptor\",\"defineProperty\",\"has\",\"deleteProperty\",\"ownKeys\",\"getOwnPropertyDescriptor\"]","type":"text"}]}}
+//@ proxy-48 672f78ff51012de7
+{"status":1,"report":{"calls":[],"output":[{"text":"true","type":"text"}]}}
+//@ proxy-49 983eb7ea801a2008
+{"status":2,"report":{"calls":[],"output":[],"error":"RangeError: Maximum call stack size exceeded\n    at set (<cell>:1:202)\n    at set (<cell>:1:202)\n    at set (<cell>:1:202)\n    at set (<cell>:1:202)\n    at set (<cell>:1:202)\n    at set (<cell>:1:202)\n    at set (<cell>:1:202)\n    at set (<cell>:1:202)\n    at set (<cell>:1:202)\n    at set (<cell>:1:202)\n"}}
+//@ proxy-50 235f7cc246437a9e
+{"status":1,"report":{"calls":[],"output":[{"text":"[true,1]","type":"text"}]}}
+//@ proxy-51 fa6381f412dc1d80
+{"status":1,"report":{"calls":[],"output":[{"text":"true","type":"text"}]}}
+//@ proxy-52 3f848572e211169a
+{"status":1,"report":{"calls":[],"output":[{"text":"[5,3]","type":"text"}]}}
+//@ proxy-53 f312e6a4c4f24c83
+{"status":1,"report":{"calls":[],"output":[{"text":"[false,false,false]","type":"text"}]}}
+//@ proxy-54 734553739945590b
+{"status":1,"report":{"calls":[],"output":[{"text":"[true,true,false]","type":"text"}]}}
+//@ proxy-55 9960f69a265a6d8a
+{"status":1,"report":{"calls":[],"output":[{"text":"[true,false,true,true]","type":"text"}]}}
+//@ proxy-56 c2564857890971dc
+{"status":1,"report":{"calls":[],"output":[{"text":"\"{\\\"a\\\":[1,{\\\"b\\\":2}]}\"","type":"text"}]}}
+//@ proxy-57 0a62af77a6328c0e
+{"status":1,"report":{"calls":[],"output":[{"text":"\"{\\\"p\\\":{}}\"","type":"text"}]}}
+//@ proxy-58 0c589114a7beaeab
+{"status":1,"report":{"calls":[],"output":[{"text":"[3,true]","type":"text"}]}}
+//@ proxy-59 35a3ca68e5b89476
+{"status":1,"report":{"calls":[],"output":[{"text":"[null,6,9,[11]]","type":"text"}]}}
+//@ proxy-60 716cfc419bedb606
+{"status":2,"report":{"calls":[],"output":[],"error":"Error: trap x\n    at get (<cell>:1:206)\n    at <anonymous> (<cell>:1:216)\n"}}
+//@ proxy-61 6e5d6e7af3b51514
+{"status":2,"report":{"calls":[],"output":[],"error":"TypeError: not an object\n    at Proxy (native)\n    at <anonymous> (<cell>:1:149)\n"}}
+//@ proxy-62 18268ed684f38310
+{"status":2,"report":{"calls":[],"output":[],"error":"TypeError: not an object\n    at Proxy (native)\n    at <anonymous> (<cell>:1:139)\n"}}
+//@ proxy-63 2ba5cc5ab9ceae16
+{"status":2,"report":{"calls":[],"output":[],"error":"TypeError: must be called with new\n    at Proxy (native)\n    at <anonymous> (<cell>:1:134)\n"}}
+//@ proxy-64 a47a19c69eec7acf
+{"status":2,"report":{"calls":[],"output":[],"error":"TypeError: not a function\n    at <anonymous> (<cell>:1:172)\n"}}
+//@ proxy-65 563dbef684911455
+{"status":1,"report":{"calls":[],"output":[{"text":"[\"a\",\"Symbol(Symbol.iterator)\"]","type":"text"}]}}
+//@ proxy-66 a3a73d948419fcdc
+{"status":1,"report":{"calls":[],"output":[{"text":"true","type":"text"}]}}
+//@ proxy-67 cf1f4b25054552cb
+{"status":1,"report":{"calls":[],"output":[{"text":"[true,true]","type":"text"}]}}
+//@ proxy-68 33258aa99b34e812
+{"status":1,"report":{"calls":[],"output":[{"text":"7","type":"text"}]}}
+//@ proxy-69 a5eab7992e9192b6
+{"status":1,"report":{"calls":[],"output":[{"text":"[1,3,2,[\"g\"]]","type":"text"}]}}
+//@ proxy-70 c7ba861aeb5b63db
+{"status":1,"report":{"calls":[],"output":[{"text":"[\"x\",{\"b\":2}]","type":"text"}]}}
+//@ proxy-71 37521b4080844682
+{"status":1,"report":{"calls":[],"output":[{"text":"{\"c\":3}","type":"text"}]}}
+//@ proxy-72 d7a7f369a33005d0
+{"status":1,"report":{"calls":[],"output":[{"text":"1","type":"text"}]}}
+//@ proxy-73 39d33c0a17e25f1d
+{"status":1,"report":{"calls":[],"output":[{"text":"[\"get\",\"a\",5,\"b\",\"c\"]","type":"text"}]}}
+//@ proxy-74 b3d5efa98584159b
+{"status":1,"report":{"calls":[],"output":[{"text":"\"boom\"","type":"text"}]}}
+//@ proxy-75 a1e4d339e48a2fb2
+{"status":1,"report":{"calls":[],"output":[{"text":"true","type":"text"}]}}
+//@ proxy-76 b4ca2cbfc5ffbd24
+{"status":1,"report":{"calls":[],"output":[{"text":"[[0,1],[[0,\"a\"],[1,\"b\"]],[\"a\",\"b\"]]","type":"text"}]}}
+//@ proxy-77 18a79ea4180d0d08
+{"status":1,"report":{"calls":[],"output":[{"text":"[\"g\",\"h\",\"n\",\"q\",\"r\",\"s\"]","type":"text"}]}}
+//@ proxy-78 fa1860218ea30e92
+{"status":1,"report":{"calls":[],"output":[{"text":"[\"function\",\"g\"]","type":"text"}]}}
+//@ proxy-79 5e8e18172b9178d0
+{"status":1,"report":{"calls":[],"output":[{"text":"9","type":"text"}]}}
+//@ proxy-80 93f51ab0cc51fdde
+{"status":1,"report":{"calls":[],"output":[{"text":"\"no then\"","type":"text"}]}}
+//@ proxy-81 0a77dae6ff34df7a
+{"status":1,"report":{"calls":[],"output":[{"text":"[\"function\",\"g\",\"undefined\"]","type":"text"}]}}
+//@ proxy-82 77c7de93dd1e15d7
+{"status":1,"report":{"calls":[],"output":[{"text":"120","type":"text"}]}}
+//@ proxy-83 1a16e07c5786c0ed
+{"status":2,"report":{"calls":[],"output":[],"error":"TypeError: 'g' is read-only\n    at g (<cell>:1:160)\n    at <anonymous> (<cell>:1:168)\n"}}
+//@ proxy-84 26554b8b695e162b
+{"status":1,"report":{"calls":[],"output":[{"text":"2","type":"text"}]}}
+//@ proxy-85 5a7e06fc9213d958
+{"status":1,"report":{"calls":[],"output":[{"text":"3","type":"text"}]}}
+//@ proxy-86 ecec76fb18fc8a65
+{"status":1,"report":{"calls":[],"output":[{"text":"\"function\"","type":"text"}]}}
+//@ proxy-87 729f97b489d1f1f0
+{"status":1,"report":{"calls":[],"output":[{"text":"[\"function\"]","type":"text"}]}}
+//@ proxy-88 6ccb8b3f034a43c5
+{"status":1,"report":{"calls":[],"output":[{"text":"true","type":"text"}]}}
+//@ proxy-89 a47519374d8d8adb
+{"status":1,"report":{"calls":[],"output":[{"text":"4","type":"text"}]}}

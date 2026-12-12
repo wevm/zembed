@@ -1,0 +1,103 @@
+# quickjs-ng's replies at a71d444b, recorded by jsdiff and frozen (tools/jsdiff.zig).
+//@ arithmetic 8f80ae577beaa7b7
+{"status":1,"report":{"calls":[],"output":[{"text":"3","type":"text"}]}}
+//@ numeric-back-edges f1f67fe9d7cc3e4d
+{"status":1,"report":{"calls":[],"output":[{"text":"-269:-52:-1:-Infinity:0.09999999999999995:1:7","type":"text"},{"text":"406230.75:3100.75:-0.25:407116.75","type":"text"},{"text":"-171644417","type":"text"}]}}
+//@ register-field-guards 48298726eacdc877
+{"status":1,"report":{"calls":[],"output":[{"text":"717056:4","type":"text"}]}}
+//@ register-literal-escape 656cac284512feb3
+{"status":1,"report":{"calls":[],"output":[{"text":"[[6665,4,17],[2922,10,17],[0,[0,12]],{\"a\":9}]","type":"text"},{"text":"[[90927,419],[405470,905]]","type":"text"}]}}
+//@ register-string-length 9556c6567b4947f2
+{"status":1,"report":{"calls":[],"output":[{"text":"1928:1928:2478:275","type":"text"}]}}
+//@ register-coercion 733189a79dd1c740
+{"status":1,"report":{"calls":[],"output":[{"text":"13:10|10:4|22:17|21,5","type":"text"}]}}
+//@ register-leaf-guards 6371adece74bc055
+{"status":1,"report":{"calls":[],"output":[{"text":"2656","type":"text"},{"text":"2046","type":"text"},{"text":"2046:409","type":"text"}]}}
+//@ local-immediates f528a90b292396c9
+{"status":1,"report":{"calls":[],"output":[{"text":"202:a22:11","type":"text"}]}}
+//@ strings 2433707f489174c7
+{"status":1,"report":{"calls":[],"output":[{"text":"HELLO WORLD","type":"text"}]}}
+//@ objects 8a2b6817006ec424
+{"status":1,"report":{"calls":[],"output":[{"text":"{\"a\":1,\"b\":{\"c\":[1,2,3]},\"d-e\":null}","type":"text"}]}}
+//@ arrays 0229812f5246924e
+{"status":1,"report":{"calls":[],"output":[{"text":"[10,6,18,2]","type":"text"}]}}
+//@ closures 7cb6e703627136e5
+{"status":1,"report":{"calls":[],"output":[{"text":"3","type":"text"}]}}
+//@ loops 49c826479e09eebd
+{"status":1,"report":{"calls":[],"output":[{"text":"0,1,2,10,20","type":"text"}]}}
+//@ destructuring dd7b433a656d6213
+{"status":1,"report":{"calls":[],"output":[{"text":"1","type":"text"}]}}
+//@ spread 170ce1b62b106fb9
+{"status":1,"report":{"calls":[],"output":[{"text":"3","type":"text"}]}}
+//@ throw-error d49398189e98324e
+{"status":2,"report":{"calls":[],"output":[],"error":"Error: boom\n    at f (<cell>:1:26)\n    at <anonymous> (<cell>:2:1)\n"}}
+//@ throw-type 7110efae066f5d15
+{"status":2,"report":{"calls":[],"output":[],"error":"TypeError: cannot read property 'x' of null\n    at <anonymous> (<cell>:1:1)\n"}}
+//@ throw-value 9e0e9ed54797ba38
+{"status":2,"report":{"calls":[],"output":[],"error":"42"}}
+//@ try-catch 2e1c05dd1753f770
+{"status":1,"report":{"calls":[],"output":[{"text":"SyntaxError","type":"text"}]}}
+//@ finally 5d01701b020316bf
+{"status":1,"report":{"calls":[],"output":[{"text":"fin","type":"text"},{"text":"1","type":"text"}]}}
+//@ await-tool a1b113df1af85b05
+{"status":0,"report":{"calls":[{"id":1,"input":"{\"a\":1}","tool":"echo"}],"output":[]}}
+{"status":1,"report":{"calls":[],"output":[{"text":"{\"a\":1}","type":"text"}]}}
+//@ await-parallel f00edeaf046c00c1
+{"status":0,"report":{"calls":[{"id":1,"input":"1","tool":"echo"},{"id":2,"input":"2","tool":"echo"}],"output":[]}}
+{"status":0,"report":{"calls":[],"output":[]}}
+{"status":1,"report":{"calls":[],"output":[{"text":"3","type":"text"}]}}
+//@ await-fail d5c5e74bd1144f6d
+{"status":0,"report":{"calls":[{"id":1,"input":"\"nope\"","tool":"fail"}],"output":[]}}
+{"status":1,"report":{"calls":[],"output":[{"text":"nope","type":"text"}]}}
+//@ map-set d16a0b6cc6f70224
+{"status":1,"report":{"calls":[],"output":[{"text":"b","type":"text"}]}}
+//@ regexp 02c44e51ea85b87c
+{"status":1,"report":{"calls":[],"output":[{"text":"ab:12 cd:34","type":"text"}]}}
+//@ json 3c005a756b25ee63
+{"status":1,"report":{"calls":[],"output":[{"text":"{\n  \"a\": [\n    1,\n    {\n      \"b\": 2\n    }\n  ],\n  \"c\": \"x\"\n}","type":"text"}]}}
+//@ typeof 617ec3c943503b87
+{"status":1,"report":{"calls":[],"output":[{"text":"number","type":"text"}]}}
+//@ numbers 78644df76872e82a
+{"status":1,"report":{"calls":[],"output":[{"text":"ff","type":"text"}]}}
+//@ date 441f0e56b11295df
+{"status":1,"report":{"calls":[],"output":[{"text":"1970-01-01T00:00:00.000Z","type":"text"}]}}
+//@ async-fn c902006b304fc5c7
+{"status":0,"report":{"calls":[{"id":1,"input":"1","tool":"echo"}],"output":[]}}
+{"status":0,"report":{"calls":[{"id":2,"input":"10","tool":"echo"}],"output":[]}}
+{"status":1,"report":{"calls":[],"output":[{"text":"2","type":"text"}]}}
+//@ promise-order abc3fb2552d2a405
+{"status":1,"report":{"calls":[],"output":[{"text":"a,b,c","type":"text"}]}}
+//@ optional-chain f9f5f20c02583f85
+{"status":1,"report":{"calls":[],"output":[{"text":"undefined","type":"text"}]}}
+//@ labels-switch d27d0c705417f7bd
+{"status":1,"report":{"calls":[],"output":[{"text":"34","type":"text"}]}}
+//@ syntax-error 04086d98120ed27b
+{"status":2,"report":{"calls":[],"output":[],"error":"SyntaxError: variable name expected\n    at <cell>:1:5\n"}}
+//@ ref-error daca532c4762e164
+{"status":2,"report":{"calls":[],"output":[],"error":"ReferenceError: nope is not defined\n    at <anonymous> (<cell>:1:6)\n"}}
+//@ tdz 3cf8e7c68957b23a
+{"status":2,"report":{"calls":[],"output":[],"error":"ReferenceError: later is not initialized\n    at <anonymous> (<cell>:1:6)\n"}}
+//@ const-assign 040ab66c254e4dc1
+{"status":2,"report":{"calls":[],"output":[],"error":"TypeError: 'c' is read-only\n    at <anonymous> (<cell>:1:14)\n"}}
+//@ captured-global-write 118d3f84bd205613
+{"status":1,"report":{"calls":[],"output":[{"text":"'Infinity' is read-only,'NaN' is read-only,undeclared is not defined","type":"text"}]}}
+//@ convert-toprimitive c7a10846d7e1e3c5
+{"status":1,"report":{"calls":[],"output":[{"text":"[\"custom-string\",\"custom-string\",\"custom-default\",5]","type":"text"}]}}
+//@ convert-valueof-numeric b79b43e816c2afb6
+{"status":1,"report":{"calls":[],"output":[{"text":"[5,-5,10,4,true,false,5,true,false,false,false,25,2,5,5,2]","type":"text"}]}}
+//@ convert-toprimitive-hints c798c524905d3f39
+{"status":1,"report":{"calls":[],"output":[{"text":"[3,\"x\",\"x1\",true,true,[\"number\",\"string\",\"default\",\"number\",\"default\"]]","type":"text"}]}}
+//@ convert-toprimitive-bad 07732942ccc2a1e6
+{"status":1,"report":{"calls":[],"output":[{"text":"\"TypeError\"","type":"text"},{"text":"\"TypeError\"","type":"text"}]}}
+//@ var-redeclare 9114ce06532f6804
+{"status":1,"report":{"calls":[],"output":[{"text":"1 5","type":"text"}]}}
+//@ var-captured df8437d60be63971
+{"status":1,"report":{"calls":[],"output":[{"text":"3","type":"text"}]}}
+//@ logical-assign-members 3784281d41e6848f
+{"status":1,"report":{"calls":[],"output":[{"text":"[[2,3,4,0,7,5],{\"x\":0,\"y\":10,\"z\":4},[7,5],[6,8,8,8],10,10]","type":"text"}]}}
+//@ escaped-identifier-names 5cd45ec6192fd3b3
+{"status":1,"report":{"calls":[],"output":[{"text":"1 2 3 4 5 if,class,break","type":"text"}]}}
+//@ regexp-literal-in-lookahead cf51257470a9ff2c
+{"status":1,"report":{"calls":[],"output":[{"text":"if,block,finally 2 2 2","type":"text"}]}}
+//@ shared-string-constants 4278e1bec28da2bd
+{"status":1,"report":{"calls":[],"output":[{"text":"ab 扡 false 2 25185 1 2 ab|扡 v,v,v,ab,","type":"text"}]}}

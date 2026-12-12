@@ -1,0 +1,62 @@
+# quickjs-ng's replies at a71d444b, recorded by jsdiff and frozen (tools/jsdiff.zig).
+//@ realm-tables-outgrown 4cb2f2b041389aa0
+{"status":0,"report":{"calls":[{"id":1,"input":"5","tool":"wait"}],"output":[]}}
+{"status":1,"report":{"calls":[],"output":[{"text":"[5,\"max\",2,11]","type":"text"}]}}
+//@ await-settled-order 3b4bac19ddf0c137
+{"status":1,"report":{"calls":[],"output":[{"text":"[\"then\",\"p\",7,\"in1\",\"after-call\",\"in2\",\"micro\",\"q\",\"no\",\"thenable\",\"t\",499500]","type":"text"}]}}
+//@ async-1 a1c05563146e9e14
+{"status":1,"report":{"calls":[],"output":[{"text":"[1,2]","type":"text"}]}}
+//@ async-2 3673be88a095fa74
+{"status":1,"report":{"calls":[],"output":[{"text":"[0,1,2]","type":"text"}]}}
+//@ async-3 91bc205ced86e47d
+{"status":1,"report":{"calls":[],"output":[{"text":"[1,2]","type":"text"}]}}
+//@ async-4 1bbb2c42740c1bc8
+{"status":1,"report":{"calls":[],"output":[{"text":"[[1,10],[2,20]]","type":"text"}]}}
+//@ async-5 a74f870315a349ce
+{"status":2,"report":{"calls":[],"output":[],"error":"TypeError: not a function\n    at <anonymous> (<cell>:1:1)\n"}}
+//@ async-6 1f59b34030398d25
+{"status":2,"report":{"calls":[],"output":[],"error":"TypeError: iterator must return an object\n    at <anonymous> (<cell>:1:227)\n"}}
+//@ async-7 7f5c2a7500aa7a82
+{"status":2,"report":{"calls":[],"output":[],"error":"TypeError: not an object\n    at <anonymous> (<cell>:1:253)\n"}}
+//@ async-8 0c261932dbc1e4a0
+{"status":1,"report":{"calls":[],"output":[{"text":"ret","type":"text"},{"text":"\"body\"","type":"text"}]}}
+//@ async-9 cef6a3d9a7c3ea5b
+{"status":1,"report":{"calls":[],"output":[{"text":"ret","type":"text"},{"text":"\"r\"","type":"text"}]}}
+//@ async-10 f003e3ee80702d69
+{"status":1,"report":{"calls":[],"output":[{"text":"[0,2]","type":"text"}]}}
+//@ async-11 6d82b041b2719627
+{"status":1,"report":{"calls":[],"output":[{"text":"[\"a1\",\"b1\",\"b2\",\"a1\",\"b3\",\"b4\",\"a2\"]","type":"text"}]}}
+//@ async-12 388287a29a95f512
+{"status":1,"report":{"calls":[],"output":[{"text":"[1,2]","type":"text"}]}}
+//@ async-13 6ad603a35be1f56e
+{"status":1,"report":{"calls":[],"output":[{"text":"1","type":"text"}]}}
+//@ async-14 da10b10ddf532d91
+{"status":1,"report":{"calls":[],"output":[{"text":"closed","type":"text"},{"text":"\"rej\"","type":"text"}]}}
+//@ async-15 fd72b63bd1b87776
+{"status":1,"report":{"calls":[],"output":[{"text":"0","type":"text"},{"text":"2","type":"text"},{"text":"3","type":"text"}]}}
+//@ async-16 2c485f9d92da3f58
+{"status":1,"report":{"calls":[],"output":[{"text":"0","type":"text"},{"text":"1","type":"text"},{"text":"2","type":"text"}]}}
+//@ async-17 899f9ae3e681cc7e
+{"status":1,"report":{"calls":[],"output":[{"text":"1","type":"text"},{"text":"2","type":"text"}]}}
+//@ async-18 cad48b54028e4f31
+{"status":1,"report":{"calls":[],"output":[{"text":"after","type":"text"}]}}
+//@ async-19 057afc6f54c4fd85
+{"status":1,"report":{"calls":[],"output":[{"text":"after","type":"text"}]}}
+//@ async-20 71d24a5b7a6cb98a
+{"status":1,"report":{"calls":[],"output":[{"text":"r","type":"text"},{"text":"after","type":"text"}]}}
+//@ async-21 f3fe34f062826b08
+{"status":1,"report":{"calls":[],"output":[{"text":"r","type":"text"},{"text":"after","type":"text"}]}}
+//@ async-22 eeebb56cbd64c63a
+{"status":2,"report":{"calls":[],"output":[],"error":"TypeError: iterator must return an object\n    at <anonymous> (<cell>:1:230)\n"}}
+//@ async-23 c8e093820a7b9931
+{"status":2,"report":{"calls":[],"output":[],"error":"TypeError: iterator must return an object\n    at <anonymous> (<cell>:1:228)\n"}}
+//@ async-24 ab4e850e3203c0e5
+{"status":2,"report":{"calls":[],"output":[],"error":"TypeError: iterator must return an object\n    at <anonymous> (<cell>:1:227)\n"}}
+//@ async-25 739ab6e4b1ac7c63
+{"status":1,"report":{"calls":[],"output":[{"text":"[\"a\",\"b\"]","type":"text"}]}}
+//@ async-26 fd65e3d6264e4995
+{"status":1,"report":{"calls":[],"output":[{"text":"[7]","type":"text"}]}}
+//@ async-yield-star e9a06c2a8a485f9d
+{"status":1,"report":{"calls":[],"output":[{"text":"[\"caught done getter\",\"{\\\"done\\\":true}\",\"closed\",\"TypeError\",\"throw result\",\"tick\",\"then\",\"get return\",\"SyntaxError\",\"ok\"]","type":"text"}]}}
+//@ async-gen-discarded 7436a144afee3afa
+{"status":1,"report":{"calls":[],"output":[{"text":"19999900000 TypeError,TypeError,TypeError","type":"text"}]}}

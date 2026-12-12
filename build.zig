@@ -1,0 +1,670 @@
+//! zembed build. `zig build` installs `zembed-cell`. `zig build verify` compiles everything and
+//! runs the integration checks beside each other. `zig build spec lab mutate` model-checks the
+//! packets and plants the recorded bugs those checks must catch, which CI splits with
+//! `-Dpackets=`.
+//!
+//! Modules for consumers: `zembed`, the engine (`src/zembed.zig`), and `cell`, a cell on it with
+//! fuel slices, nested host calls, and snapshots (`src/cell/cell.zig`). Artifacts: `zembed-cell`,
+//! the cell process, and the lazy path `zembed-cell.wasm`, which the `wasm` step installs.
+//!
+//! Checks: `check` (compile only), `test` (the snapshot reader's corpus and the module graphs),
+//! `examples`, `jsdiff` (cells against their recorded replies), `sim` (the deterministic
+//! simulation), `tidy`, `trace`, `budget` (sizes against
+//! `bench/budgets.zon`), and `verify` (all of these). `spec`, `lab`, `mutate`, `mutants`,
+//! `proofs`, `test262`, `fuzz-snapshot`, and `cell-metrics` run as their own CI jobs.
+//!
+//! The spec steps need Java and tla2tools.jar: `-Djava=` and `-Dtla2tools=`, or the `JAVA` and
+//! `TLA2TOOLS_JAR` environment variables. The wasm step needs Binaryen's `wasm-opt`:
+//! `-Dwasm-opt=`, `WASM_OPT`, or `wasm-opt` on `PATH`. `proofs` needs `-Dlean=`. Each fails when
+//! its tool is missing, so no check passes by skipping.
+const std = @import("std");
+
+const zig_version: std.SemanticVersion = .{ .major = 0, .minor = 17, .patch = 1 };
+
+comptime {
+    // Fail early and plainly on any other compiler (AGENTS.md, Zig rules, Version).
+    const builtin = @import("builtin");
+    if (builtin.zig_version.order(zig_version) != .eq)
+        @compileError(std.fmt.comptimePrint("zembed needs Zig {f}, found {f}", .{ zig_version, builtin.zig_version }));
+}
+
+/// A packet: a stateful part with a TLA+ model, a lab, and planted bugs.
+const Packet = struct {
+    name: []const u8,
+    /// The configs whose state graphs the lab walks.
+    labs: []const Lab,
+    /// The module the lab imports under the packet's name.
+    module: []const u8,
+};
+
+/// One lab run: a config, and the lab's arguments after the graph.
+const Lab = struct {
+    config: []const u8,
+    args: []const []const u8,
+    /// A walk at large bounds, which `lab` runs only with `-Dfull`. `mutate` walks it always.
+    deep: bool = false,
+};
+
+const packets = [_]Packet{
+    // The arguments are each config's `Budget` and `Slice`.
+    .{ .name = "cellrun", .labs = &.{
+        .{ .config = "cellrun-lab", .args = &.{ "3", "1" } },
+        .{ .config = "cellrun-whole", .args = &.{ "4", "0" } },
+    }, .module = "src/cell/cellrun.zig" },
+    // The arguments are each config's `N` and `R`. The lab drives the whole engine.
+    .{ .name = "jobs", .labs = &.{
+        .{ .config = "jobs-lab", .args = &.{ "2", "3" } },
+    }, .module = "src/zembed.zig" },
+    // The argument is each config's `N`. The lab drives the whole engine with modules.
+    .{ .name = "modules", .labs = &.{
+        .{ .config = "modules-lab", .args = &.{"2"} },
+    }, .module = "src/zembed.zig" },
+};
+
+pub fn build(b: *std.Build) void {
+    const target = b.standardTargetOptions(.{});
+    const optimize = b.standardOptimizeOption(.{});
+
+    const java = b.option([]const u8, "java", "Java runtime for TLC") orelse b.graph.environ_map.get("JAVA") orelse "java";
+    const tla2tools = b.option([]const u8, "tla2tools", "Path to tla2tools.jar") orelse b.graph.environ_map.get("TLA2TOOLS_JAR");
+    // Main and the nightly pass -Dfull: the simulation over its full seeds, and the model checks
+    // and lab walks at large bounds (`deep` in `check.tsv` and `packets`).
+    const full = b.option(bool, "full", "Run the simulation over its full seeds and model-check deep bounds (default off)") orelse false;
+    const wasm_opt = b.option([]const u8, "wasm-opt", "Binaryen wasm-opt for the wasm module") orelse b.graph.environ_map.get("WASM_OPT") orelse "wasm-opt";
+    const strip = b.option(bool, "strip", "Strip zembed-cell (default: on outside Debug)") orelse (optimize != .debug);
+
+    // The engine, the module consumers import.
+    const zembed = b.addModule("zembed", .{ .root_source_file = b.path("src/zembed.zig"), .target = target, .optimize = optimize });
+
+    // The realm image each cell restores, recorded at build time from a realm that ran
+    // `builtins.js` and compiled the cell's prelude as source 1 (tools/jsimage.zig).
+    const js_host = b.createModule(.{ .root_source_file = b.path("src/zembed.zig"), .target = b.graph.host, .optimize = .ReleaseSafe });
+    const jsimage_run = b.addRunArtifact(devTool(b, "jsimage", "tools/jsimage.zig", &.{.{ .name = "js", .module = js_host }}));
+    const realm_files = b.addWriteFiles();
+    _ = realm_files.addCopyFile(jsimage_run.addOutputFileArg("realm.img"), "realm.img");
+    _ = realm_files.addCopyFile(jsimage_run.addOutputFileArg("realm.stored"), "realm.stored");
+    jsimage_run.addFileArg(b.path("src/cell/prelude.js"));
+    jsimage_run.addArg("1");
+    // The wasm cell embeds the compressed image, which a page downloads, and native cells the
+    // stored one, which restores with one copy. The stored image sits at 16 KiB in the binary,
+    // so its heap at `stored_heap_offset` sits on whole pages, which a Linux cell maps
+    // copy-on-write.
+    const stored_zig = "const data align(16 << 10) = @embedFile(\"realm.stored\").*;\n" ++
+        "pub const bytes: []const u8 = &data;\n";
+    const realm_image = b.createModule(.{ .root_source_file = realm_files.add("image.zig", "pub const bytes = @embedFile(\"realm.img\");\n") });
+    const realm_stored = b.createModule(.{ .root_source_file = realm_files.add("stored.zig", stored_zig) });
+
+    // The cell, the second module consumers import, on the engine above.
+    const cell = b.addModule("cell", .{
+        .root_source_file = b.path("src/cell/cell.zig"),
+        .target = target,
+        .optimize = optimize,
+        .link_libc = target.result.os.tag != .linux,
+        .imports = &.{
+            .{ .name = "js", .module = zembed },
+            .{ .name = "realm_image", .module = realm_stored },
+            .{ .name = "cellrun", .module = b.createModule(.{ .root_source_file = b.path("src/cell/cellrun.zig"), .target = target, .optimize = optimize }) },
+        },
+    });
+    const zembed_cell = b.addExecutable(.{ .name = "zembed-cell", .root_module = b.createModule(.{ .root_source_file = b.path("src/cell/main.zig"), .target = target, .optimize = optimize, .imports = &.{.{ .name = "backend", .module = cell }} }) });
+    zembed_cell.root_module.strip = strip;
+    // Linux cells build JS traces from VM frames. Keep native unwinding for debug builds.
+    if (strip and target.result.os.tag == .linux) zembed_cell.root_module.unwind_tables = .none;
+    b.installArtifact(zembed_cell);
+    // The cell for JavaScript hosts, wasm32-wasi since the cell reads the clock through libc.
+    const cell_wasm_target = b.resolveTargetQuery(.{ .cpu_arch = .wasm32, .os_tag = .wasi });
+    const wasm_backend = jsCellModule(b, cell_wasm_target, .ReleaseSmall, realm_image);
+    const cell_wasm = cellWasm(b, wasm_opt, wasm_backend);
+    const wasm_step = b.step("wasm", "Build zembed-cell.wasm for JavaScript hosts");
+    wasm_step.dependOn(&b.addInstallBinFile(cell_wasm, "zembed-cell.wasm").step);
+    // A consumer installs the module under its own name: `dependency.namedLazyPath("zembed-cell.wasm")`.
+    b.addNamedLazyPath("zembed-cell.wasm", cell_wasm);
+
+    // The reference documentation, from the engine's doc comments.
+    const docs_lib = b.addLibrary(.{ .name = "zembed", .root_module = zembed });
+    b.step("docs", "Write the reference documentation to zig-out/docs").dependOn(&b.addInstallDirectory(.{ .source_dir = docs_lib.getEmittedDocs(), .install_dir = .prefix, .install_subdir = "docs" }).step);
+
+    // A package that depends on zembed configures only the modules and artifacts above, as
+    // ZLS does, so it never reads the tables below or builds the oracle.
+    if (!b.isRoot()) return;
+
+    const check = b.step("check", "Compile everything, run nothing");
+    const check_shard = b.option([]const u8, "check-shard", "Compile only programs I, I+N, and so on, as I/N (default 0/1)");
+    var checks: Check = .{ .step = check, .shard = parseShard(check_shard orelse "0/1") };
+    checks.add(&zembed_cell.step);
+    const test_step = b.step("test", "Run the snapshot reader's corpus and the module graphs");
+
+    // Each program in examples/, built against the public modules and run.
+    const examples = b.step("examples", "Build and run each example");
+    for ([_][]const u8{ "evaluate", "cell" }) |name| {
+        const exe = b.addExecutable(.{ .name = b.fmt("example-{s}", .{name}), .root_module = b.createModule(.{ .root_source_file = b.path(b.fmt("examples/{s}.zig", .{name})), .target = target, .optimize = optimize, .imports = &.{ .{ .name = "zembed", .module = zembed }, .{ .name = "cell", .module = cell } } }) });
+        checks.add(&exe.step);
+        examples.dependOn(&parallel(b.addRunArtifact(exe)).step);
+    }
+
+    // Each case of tests/js on the engine against its recorded replies, ReleaseSafe whatever the
+    // command line's mode, as `cell-metrics` measures it.
+    const host_cell = jsCellModule(b, b.graph.host, .ReleaseSafe, realm_stored);
+    const host_js = host_cell.import_table.get("js").?;
+    // The two processes share no address space or image encoding, only the checkpoint bytes.
+    const migration_root = "tests/migration/main.zig";
+    const native = hostTool(b, "migration-native", migration_root, &.{.{ .name = "backend", .module = host_cell }});
+    const wasi = b.addExecutable(.{ .name = "migration-wasi", .root_module = b.createModule(.{
+        .root_source_file = b.path(migration_root),
+        .target = cell_wasm_target,
+        .optimize = .ReleaseSmall,
+        .link_libc = true,
+        .imports = &.{.{ .name = "backend", .module = wasm_backend }},
+    }) });
+    const migration = parallel(b.addSystemCommand(&.{ "node", "--no-warnings" }));
+    migration.addFileArg(b.path("tests/migration/check.mjs"));
+    migration.addArtifactArg(native);
+    migration.addArtifactArg(wasi);
+    test_step.dependOn(&migration.step);
+    const wasm_fleet = parallel(b.addSystemCommand(&.{ "node", "--no-warnings" }));
+    wasm_fleet.addFileArg(b.path("tests/migration/fleet.mjs"));
+    wasm_fleet.addFileArg(cell_wasm);
+    test_step.dependOn(&wasm_fleet.step);
+    b.step("migration", "Resume native and Wasm cells across hosts").dependOn(&migration.step);
+    const diff_zembed = hostTool(b, "zembed-cell", "src/cell/main.zig", &.{.{ .name = "backend", .module = host_cell }});
+    // Stripped, as `zembed-cell` ships, since `cell-metrics` measures it.
+    diff_zembed.root_module.strip = true;
+    if (b.graph.host.result.os.tag == .linux) diff_zembed.root_module.unwind_tables = .none;
+    const jsdiff_exe = devTool(b, "jsdiff", "tools/jsdiff.zig", &.{});
+    const jsdiff_run = parallel(b.addRunArtifact(jsdiff_exe));
+    jsdiff_run.addArtifactArg(diff_zembed);
+    jsdiff_run.setCwd(b.path("."));
+    if (b.option([]const u8, "jscase", "Run one jsdiff case by name")) |name| jsdiff_run.addArgs(&.{ "--only", name });
+    jsdiff_run.addDirectoryArg(b.path("tests/js"));
+    jsdiff_run.addArg("--departures");
+    jsdiff_run.addFileArg(b.path("tests/js/departures.txt"));
+    const jsdiff = b.step("jsdiff", "Run cells on the engine against their recorded replies");
+    jsdiff.dependOn(&jsdiff_run.step);
+
+    // The tables of `\p{...}` from the Unicode Character Database.
+    if (b.option([]const u8, "ucd", "A directory of Unicode Character Database 17.0.0 files, for the unicode step")) |ucd| {
+        const unicode_run = b.addRunArtifact(devTool(b, "unicode", "tools/unicode.zig", &.{}));
+        unicode_run.setCwd(b.path("."));
+        unicode_run.has_side_effects = true;
+        unicode_run.addArgs(&.{ ucd, "src/unicode.bin" });
+        b.step("unicode", "Write src/unicode.bin from the UCD files in -Ducd=DIR").dependOn(&unicode_run.step);
+    } else b.step("unicode", "Write src/unicode.bin from the UCD files in -Ducd=DIR").dependOn(&b.addFail("the unicode step needs -Ducd=DIR").step);
+
+    // test262 over djs's active set, against tests/test262/zjs-failures.txt, and ES module graphs
+    // against their recorded output (tools/jsmod.zig). Both load modules through the engine's
+    // linker, which their roots turn on with `zjs_modules`.
+    {
+        const t262_exe = hostTool(b, "test262", "tools/test262.zig", &.{ .{ .name = "js", .module = host_js }, .{ .name = "cell", .module = host_cell } });
+        t262_exe.root_module.link_libc = true;
+        const t262_run = b.addRunArtifact(t262_exe);
+        t262_run.setCwd(b.path("."));
+        t262_run.has_side_effects = true;
+        t262_run.addArg(b.option([]const u8, "test262", "Path to a test262 checkout at djs's pinned commit") orelse "vendor/test262");
+        t262_run.addArg("tests/test262/zjs-failures.txt");
+        if (b.option(bool, "test262-update", "Rewrite tests/test262/zjs-failures.txt") orelse false) t262_run.addArg("--update");
+        if (b.option([]const u8, "test262-only", "Run the test262 tests under one path prefix")) |p| t262_run.addArgs(&.{ "--only", p });
+        if (b.option([]const u8, "test262-shard", "Run only part I of N of the tests, as I/N")) |s| t262_run.addArgs(&.{ "--shard", s });
+        b.step("test262", "Run test262 on the engine over djs's active set").dependOn(&t262_run.step);
+        checks.add(&t262_exe.step);
+
+        const jsmod_exe = hostTool(b, "jsmod", "tools/jsmod.zig", &.{ .{ .name = "js", .module = host_js }, .{ .name = "cell", .module = host_cell } });
+        jsmod_exe.root_module.link_libc = true;
+        const jsmod_run = parallel(b.addRunArtifact(jsmod_exe));
+        jsmod_run.setCwd(b.path("."));
+        jsmod_run.addArg("tests/js/modules.txt");
+        if (b.option([]const u8, "jsmod-case", "Run one jsmod case by name")) |name| jsmod_run.addArgs(&.{ "--only", name });
+        b.step("jsmod", "Run ES module graphs on the engine against their recorded output").dependOn(&jsmod_run.step);
+        test_step.dependOn(&jsmod_run.step);
+    }
+
+    // The snapshot reader reads bytes from outside the process, so it is fuzzed past the
+    // checksum (src/snapshot_fuzz.zig). `test` runs its corpus once, and an input reads and
+    // collects a whole realm, about 100 ms under the fuzzer's coverage, so the search has its own
+    // step: zig build fuzz-snapshot --fuzz=N.
+    const snapshot_fuzz = b.addTest(.{ .root_module = b.createModule(.{ .root_source_file = b.path("src/snapshot_fuzz.zig"), .target = target, .optimize = .ReleaseSafe }) });
+    b.step("fuzz-snapshot", "Fuzz the snapshot reader past its checksum: zig build fuzz-snapshot --fuzz[=N]").dependOn(&b.addRunArtifact(snapshot_fuzz).step);
+    test_step.dependOn(&b.addRunArtifact(snapshot_fuzz).step);
+
+    // Tidy: layering, banned APIs, prose, and formatting.
+    const tidy_run = parallel(b.addRunArtifact(devTool(b, "tidy", "tools/tidy.zig", &.{})));
+    tidy_run.setCwd(b.path("."));
+    const fmt = b.addFmt(.{ .paths = &.{ b.path("build.zig"), b.path("src"), b.path("tools"), b.path("tests"), b.path("bench"), b.path("examples") }, .check = true });
+    const tidy = b.step("tidy", "Check layering, banned APIs, prose, and formatting");
+    tidy.dependOn(&tidy_run.step);
+    tidy.dependOn(&fmt.step);
+
+    // The two checks Uphill scores in its testing category (.agents/uphill/uphill.yaml).
+    const conventions_run = b.addRunArtifact(devTool(b, "conventions", "tools/conventions.zig", &.{}));
+    conventions_run.setCwd(b.path("."));
+    conventions_run.has_side_effects = true;
+    b.step("conventions", "Write the unit-test check as Uphill metric lines").dependOn(&conventions_run.step);
+
+    // Spec, lab, mutate, mutants, trace.
+    const graph_mod = b.createModule(.{ .root_source_file = b.path("tools/graph.zig"), .target = b.graph.host, .optimize = .ReleaseSafe });
+    const tlc_exe = devTool(b, "tlc", "tools/tlc.zig", &.{});
+    const mutate_exe = devTool(b, "mutate", "tools/mutate.zig", &.{});
+    const trace_exe = devTool(b, "trace", "tools/trace.zig", &.{});
+    const spec = b.step("spec", "Model-check every packet and require each config's verdict");
+    const lab = b.step("lab", "Walk each stateful part along its model's state graph");
+    const mutate = b.step("mutate", "Plant each recorded bug and require a check to catch it");
+    const trace = b.step("trace", "Require every law to have an invariant, a mutation, and a test");
+    const mutants = b.step("mutants", "Plant each packet's bugs in a copy of the tree and require each one's integration check to catch it");
+    const only_packets = b.option([]const u8, "packets", "Check only these packets, comma separated, with sim-NAME for a simulation's planted bugs (default all)");
+    const only_rows = b.option([]const u8, "rows", "Check only these check.tsv rows and lab walks, comma separated (default all)");
+    const mutate_shard = parseShard(b.option([]const u8, "mutate-shard", "Plant only bugs I, I+N, I+2N, and so on, as I/N (default 0/1)") orelse "0/1");
+    var last_tree_run: ?*std.Build.Step.Run = null;
+    for (packets) |packet| {
+        if (!selected(only_packets, packet.name)) continue;
+        const dir = b.fmt("spec/{s}", .{packet.name});
+        // TLC dumps each lab config's graph while it checks the config's row.
+        const dumps = modelCheck(b, .{ .step = spec, .exe = tlc_exe, .java = java, .jar = tla2tools, .dir = dir, .labs = packet.labs, .spec = capitalized(b, packet.name), .full = full, .rows = only_rows });
+
+        const lab_exe = b.addExecutable(.{
+            .name = b.fmt("{s}_lab", .{packet.name}),
+            .root_module = b.createModule(.{
+                .root_source_file = b.path(b.fmt("tests/labs/{s}_lab.zig", .{packet.name})),
+                .target = b.graph.host,
+                .optimize = .ReleaseSafe,
+                .imports = &.{
+                    .{ .name = packet.name, .module = b.createModule(.{ .root_source_file = b.path(packet.module), .target = b.graph.host, .optimize = .ReleaseSafe }) },
+                    .{ .name = "graph", .module = graph_mod },
+                },
+            }),
+        });
+        checks.add(&lab_exe.step);
+        // The check script gets each lab's graph and arguments, in the order of `labs`.
+        var lab_check: std.ArrayList([]const u8) = .empty;
+        lab_check.appendSlice(b.allocator, &.{ b.fmt("tests/labs/{s}_check.sh", .{packet.name}), b.graph.zig_exe }) catch @panic("OOM");
+        const tree_run = b.addRunArtifact(mutate_exe);
+        tree_run.setCwd(b.path("."));
+        tree_run.addArgs(&.{ b.fmt("{s}/mutations.json", .{dir}), "--tree", b.graph.zig_exe, "--shard", b.fmt("{d}/{d}", .{ mutate_shard.index, mutate_shard.count }) });
+        tree_run.has_side_effects = true;
+        // One tree copy at a time: every packet's run writes `/tmp/zembed-mutant-tree`.
+        if (last_tree_run) |prev| tree_run.step.dependOn(&prev.step);
+        last_tree_run = tree_run;
+        mutants.dependOn(&tree_run.step);
+
+        for (packet.labs, dumps) |config, dump| {
+            const graph = b.fmt("/tmp/zembed-graph-{s}.dot", .{config.config});
+            const lab_run = parallel(b.addRunArtifact(lab_exe));
+            lab_run.setName(b.fmt("lab {s}", .{config.config}));
+            lab_run.addArg(graph);
+            lab_run.addArgs(config.args);
+            lab_run.step.dependOn(dump);
+            if ((full or !config.deep) and selected(only_rows, config.config)) lab.dependOn(&lab_run.step);
+
+            lab_check.append(b.allocator, graph) catch @panic("OOM");
+            lab_check.appendSlice(b.allocator, config.args) catch @panic("OOM");
+        }
+        _ = plantAll(b, .{ .step = mutate, .exe = mutate_exe, .table = b.fmt("{s}/mutations.json", .{dir}), .name = packet.name, .check = lab_check.items, .after = dumps, .shard = mutate_shard });
+
+        const trace_run = parallel(b.addRunArtifact(trace_exe));
+        trace_run.setCwd(b.path("."));
+        trace_run.addArg(dir);
+        trace.dependOn(&trace_run.step);
+    }
+
+    // Lean proofs of what the models check only within bounds. Each file must check with no
+    // output, so a `sorry` or a warning fails as an error does, and each planted bug must break
+    // its proof. The proof's executable model then answers generated runs that the lab compares
+    // with the Zig core (tests/labs/fuel_lab.zig).
+    const proofs = b.step("proofs", "Check the Lean proofs, require each planted bug to break one, and compare the model with the core");
+    if (b.option([]const u8, "lean", "Lean 4 for the proofs step")) |lean_exe| {
+        const execution = "spec/cellrun/Execution.lean";
+        const register_lab = parallel(b.addSystemCommand(&.{ lean_exe, "--run" }));
+        register_lab.addFileArg(b.path(execution));
+        register_lab.addArtifactArg(diff_zembed);
+        register_lab.expectStdOutEqual("Register lab: 144 cells matched the stack model\n");
+        proofs.dependOn(&register_lab.step);
+        _ = plantAll(b, .{
+            .step = proofs,
+            .exe = mutate_exe,
+            .table = "spec/cellrun/execution.mutations.json",
+            .name = "proofs-execution",
+            .check = &.{ "spec/cellrun/proofs_check.sh", lean_exe, execution },
+            .after = &.{},
+            .shard = mutate_shard,
+        });
+        const proved = parallel(b.addSystemCommand(&.{ lean_exe, "spec/cellrun/Fuel.lean" }));
+        proved.setCwd(b.path("."));
+        proved.addFileInput(b.path("spec/cellrun/Fuel.lean"));
+        proved.expectStdOutEqual("");
+        proofs.dependOn(&proved.step);
+        _ = plantAll(b, .{ .step = proofs, .exe = mutate_exe, .table = "spec/cellrun/proofs.mutations.json", .name = "proofs-cellrun", .check = &.{ "spec/cellrun/proofs_check.sh", lean_exe }, .after = &.{}, .shard = mutate_shard });
+        const fuel_lab = b.addExecutable(.{ .name = "fuel_lab", .root_module = b.createModule(.{ .root_source_file = b.path("tests/labs/fuel_lab.zig"), .target = b.graph.host, .optimize = .ReleaseSafe, .imports = &.{.{ .name = "cellrun", .module = b.createModule(.{ .root_source_file = b.path("src/cell/cellrun.zig"), .target = b.graph.host, .optimize = .ReleaseSafe }) }} }) });
+        const fuel_run = parallel(b.addRunArtifact(fuel_lab));
+        fuel_run.setCwd(b.path("."));
+        fuel_run.addArgs(&.{ lean_exe, "spec/cellrun/Fuel.lean" });
+        proofs.dependOn(&fuel_run.step);
+        _ = plantAll(b, .{ .step = proofs, .exe = mutate_exe, .table = "spec/cellrun/fuel.mutations.json", .name = "fuel-cellrun", .check = &.{ "tests/labs/fuel_check.sh", b.graph.zig_exe, lean_exe }, .after = &.{}, .shard = mutate_shard });
+    } else proofs.dependOn(&b.addFail("the proofs step needs -Dlean=PATH to Lean 4").step);
+
+    // The deterministic simulation (tests/sim/zjs.zig) over seeds `-Dseed` to `-Dseed + -Dseeds`.
+    // A seed alone replays one run with its trace. Without either, it runs `gate_seeds`, or `seeds`
+    // with `-Dfull`. Its planted bugs join `mutate` as `sim-zjs`.
+    const sim_step = b.step("sim", "Run the deterministic simulation over a range of seeds");
+    const sim_seed = b.option(u64, "seed", "First simulation seed (default 0)");
+    const sim_seeds = b.option(u64, "seeds", "Seeds to run (default the simulation's, or 1 with -Dseed)");
+    const sim_shard = parseShard(b.option([]const u8, "sim-shard", "Run only part I of N of the seeds, as I/N (default 0/1)") orelse "0/1");
+    // ReleaseSafe, as shipped, with every safety check: 400 seeds took 79 s with the build on 4
+    // cores, where a Debug build took 4 minutes to run them.
+    const sim_mode: std.builtin.OptimizeMode = .ReleaseSafe;
+    // Each seed runs one cell five times or so, about 50 ms in Debug. Odd seeds walk the cases of
+    // tests/js, so 200 seeds reach the first 100. `mutate_seeds` covers each planted bug's first
+    // failing seed about twice over.
+    const Sim = struct { seeds: u64, gate_seeds: u64, mutate_seeds: u64, tables: []const []const u8 };
+    const sim: Sim = .{ .seeds = 4000, .gate_seeds = 400, .mutate_seeds = 200, .tables = &.{ "", "_cell", "_engine", "_strings", "_run", "_gc" } };
+    {
+        const sim_cell = jsCellModule(b, b.graph.host, sim_mode, realm_stored);
+        sim_cell.link_libc = true;
+        const exe = b.addExecutable(.{ .name = "zjs_sim", .root_module = b.createModule(.{ .root_source_file = b.path("tests/sim/zjs.zig"), .target = b.graph.host, .optimize = sim_mode, .imports = &.{
+            .{ .name = "js", .module = sim_cell.import_table.get("js").? },
+            .{ .name = "cell", .module = sim_cell },
+            .{ .name = "jsgen", .module = b.createModule(.{ .root_source_file = b.path("tools/jsgen.zig"), .target = b.graph.host, .optimize = sim_mode }) },
+        } }) });
+        checks.add(&exe.step);
+        const run = b.addRunArtifact(exe);
+        const first = sim_seed orelse 0;
+        const count = sim_seeds orelse if (sim_seed != null) 1 else if (full) sim.seeds else sim.gate_seeds;
+        // Shard I of N runs the Ith of N equal parts of the range, the last one shorter.
+        const chunk = std.math.divCeil(u64, count, sim_shard.count) catch unreachable;
+        const skip = @min(count, chunk * sim_shard.index);
+        run.setCwd(b.path("."));
+        run.addArg(b.fmt("{d}", .{first + skip}));
+        run.addArg(b.fmt("{d}", .{@min(chunk, count - skip)}));
+        if (sim_seed != null and sim_seeds == null) {
+            run.addArg("--trace");
+            run.has_side_effects = true;
+        } else _ = parallel(run);
+        sim_step.dependOn(&run.step);
+        var offset: u32 = 0;
+        if (selected(only_packets, "sim-zjs")) for (sim.tables, 0..) |table, index| {
+            const sim_check: []const []const u8 = &.{ "tests/sim/zjs_check.sh", b.graph.zig_exe, "0", b.fmt("{d}", .{sim.mutate_seeds}) };
+            offset += plantAll(b, .{ .step = mutate, .exe = mutate_exe, .table = b.fmt("tests/sim/zjs{s}.mutations.json", .{table}), .name = b.fmt("sim-zjs{s}", .{table}), .check = sim_check, .after = &.{}, .shard = mutate_shard, .clean = index == 0, .offset = offset });
+        };
+    }
+
+    // Sizes against bench/budgets.zon: the stripped ReleaseSafe cell and the wasm module.
+    const budget_cell = b.addExecutable(.{ .name = "zembed-cell-budget", .root_module = b.createModule(.{ .root_source_file = b.path("src/cell/main.zig"), .target = target, .optimize = .ReleaseSafe, .imports = &.{.{ .name = "backend", .module = jsCellModule(b, target, .ReleaseSafe, realm_stored) }} }) });
+    budget_cell.root_module.strip = true;
+    if (target.result.os.tag == .linux) budget_cell.root_module.unwind_tables = .none;
+    const budget_run = parallel(b.addRunArtifact(devTool(b, "budget", "bench/budget.zig", &.{})));
+    budget_run.addFileArg(b.path("bench/budgets.zon"));
+    budget_run.addArg("cell_bytes");
+    budget_run.addArtifactArg(budget_cell);
+    budget_run.addArg("wasm_bytes");
+    budget_run.addFileArg(cell_wasm);
+    const budget = b.step("budget", "Check the sizes of zembed-cell and zembed-cell.wasm against bench/budgets.zon");
+    budget.dependOn(&budget_run.step);
+
+    // The cell metrics: the same cells on the engine and, with -Dcell-metrics-djs= and
+    // -Dcell-metrics-ibex=, djs and ibex, written as metric lines that Uphill scores. The
+    // cells build ReleaseSafe and stripped, as `zembed-cell` ships, whatever the command line's mode.
+    const runner = hostTool(b, "cell-metrics", "bench/cells.zig", &.{});
+    const snap = hostTool(b, "cell-snap", "bench/cell_snap.zig", &.{.{ .name = "backend", .module = host_cell }});
+    const cell_metrics_run = b.addRunArtifact(runner);
+    const bench = b.addRunArtifact(runner);
+    const smoke = parallel(b.addRunArtifact(runner));
+    for ([_]*std.Build.Step.Run{ cell_metrics_run, bench, smoke }) |run| {
+        run.addArg("--zjs");
+        run.addArtifactArg(diff_zembed);
+        run.addArg("--snap");
+        run.addArtifactArg(snap);
+        run.setCwd(b.path("."));
+        run.has_side_effects = true;
+    }
+    bench.addArgs(&.{ "--bench", "3" });
+    bench.addPassthruArgs();
+    b.step("bench", "Compare workload time and peak memory on local JS engines").dependOn(&bench.step);
+    smoke.addArgs(&.{ "--bench", "1" });
+    test_step.dependOn(&smoke.step);
+    const density = hostTool(b, "cell-memory", "bench/memory.zig", &.{.{ .name = "backend", .module = host_cell }});
+    const measure = b.addRunArtifact(density);
+    measure.addArg(b.option([]const u8, "cells", "Number of concurrent cells") orelse "100");
+    measure.has_side_effects = true;
+    b.step("cell-memory", "Measure live cell fleets on Linux").dependOn(&measure.step);
+    if (b.graph.host.result.os.tag == .linux and b.graph.host.result.cpu.arch == .x86_64) {
+        const fleet = parallel(b.addRunArtifact(density));
+        fleet.addArg("512");
+        test_step.dependOn(&fleet.step);
+    }
+    cell_metrics_run.addArgs(&.{ "--djs", b.option([]const u8, "cell-metrics-djs", "djs CLI binary for the cell metrics") orelse "" });
+    cell_metrics_run.addArgs(&.{ "--ibex", b.option([]const u8, "cell-metrics-ibex", "ibex CLI binary for the cell metrics") orelse "" });
+    cell_metrics_run.addArg("--wasm");
+    cell_metrics_run.addPrefixedFileArg("zembed=", cell_wasm);
+    cell_metrics_run.addArgs(&.{ "--wasm", b.fmt("djs={s}", .{b.option([]const u8, "cell-metrics-djs-wasm", "djs's shipped wasm module for the cell metrics") orelse ""}) });
+    b.step("cell-metrics", "Measure cells on the engine, djs, and ibex for Uphill").dependOn(&cell_metrics_run.step);
+
+    const verify = b.step("verify", "Compile everything and run the integration checks");
+    for ([_]*std.Build.Step{ check, test_step, examples, jsdiff, sim_step, tidy, trace, wasm_step, budget }) |s| verify.dependOn(s);
+}
+
+/// The cell on the engine for `target`, with the realm image it restores.
+fn jsCellModule(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.builtin.OptimizeMode, realm_image: *std.Build.Module) *std.Build.Module {
+    const js = b.createModule(.{ .root_source_file = b.path("src/zembed.zig"), .target = target, .optimize = optimize });
+    const cellrun = b.createModule(.{ .root_source_file = b.path("src/cell/cellrun.zig"), .target = target, .optimize = optimize });
+    return b.createModule(.{
+        .root_source_file = b.path("src/cell/cell.zig"),
+        .target = target,
+        .optimize = optimize,
+        // Linux cells use the kernel directly. Other hosts read clocks and entropy through libc.
+        .link_libc = target.result.os.tag != .linux,
+        .imports = &.{
+            .{ .name = "js", .module = js },
+            .{ .name = "realm_image", .module = realm_image },
+            .{ .name = "cellrun", .module = cellrun },
+        },
+    });
+}
+
+/// A cell as a wasm32-wasi reactor, with fx's size flags, through `wasm-opt -Oz`.
+fn cellWasm(b: *std.Build, wasm_opt: []const u8, backend: *std.Build.Module) std.Build.LazyPath {
+    const cell_wasm = b.addExecutable(.{
+        .name = "zembed-cell",
+        .root_module = b.createModule(.{
+            .root_source_file = b.path("src/cell/wasm.zig"),
+            .target = backend.resolved_target,
+            .optimize = .ReleaseSmall,
+            .imports = &.{.{ .name = "backend", .module = backend }},
+        }),
+    });
+    cell_wasm.root_module.single_threaded = true;
+    cell_wasm.root_module.strip = true;
+    cell_wasm.root_module.unwind_tables = .none;
+    cell_wasm.entry = .disabled;
+    cell_wasm.rdynamic = true;
+    cell_wasm.wasi_exec_model = .reactor;
+    const run = b.addSystemCommand(&.{
+        wasm_opt,                   "-Oz",                               "--strip-debug",           "--strip-producers",
+        "--enable-bulk-memory-opt", "--enable-call-indirect-overlong",   "--enable-extended-const", "--enable-multivalue",
+        "--enable-mutable-globals", "--enable-nontrapping-float-to-int", "--enable-sign-ext",
+    });
+    run.addArtifactArg(cell_wasm);
+    run.addArg("-o");
+    return run.addOutputFileArg("zembed-cell.wasm");
+}
+
+/// One packet's verdict table for `modelCheck`.
+const Verdicts = struct {
+    step: *std.Build.Step,
+    exe: *std.Build.Step.Compile,
+    java: []const u8,
+    jar: ?[]const u8,
+    /// `spec/<packet>`, from the repository root.
+    dir: []const u8,
+    /// The configs whose state graphs the packet's lab walks.
+    labs: []const Lab,
+    /// The packet's TLA+ spec name, such as `Jobs`.
+    spec: []const u8,
+    /// Whether `step` also checks the rows marked `deep`.
+    full: bool,
+    /// The configs `step` checks, comma separated, or null for every row.
+    rows: ?[]const u8,
+};
+
+/// One step per row of the packet's `check.tsv` (`tools/tlc.zig --config`), so the build runner
+/// model-checks every config beside the others. Returns the step that dumps each lab config's
+/// graph to `/tmp/zembed-graph-<config>.dot`, in the order of `labs`: the config's row, which
+/// then runs TLC once for both, or a plain dump for a lab config without a row. The table is
+/// read here, so a changed table configures the build again.
+fn modelCheck(b: *std.Build, verdicts: Verdicts) []const *std.Build.Step {
+    const table_path = b.fmt("{s}/check.tsv", .{verdicts.dir});
+    b.dependOnFileContents(b.path(table_path));
+    const path = b.root.joinString(b.allocator, table_path) catch @panic("OOM");
+    const text = std.Io.Dir.cwd().readFileAlloc(b.graph.io, path, b.allocator, .limited(1 << 20)) catch |err| std.debug.panic("{s}: {t}", .{ table_path, err });
+    const jar = verdicts.jar orelse "missing: pass -Dtla2tools= or set TLA2TOOLS_JAR";
+    const dumps = b.allocator.alloc(?*std.Build.Step, verdicts.labs.len) catch @panic("OOM");
+    @memset(dumps, null);
+    var rows: u32 = 0;
+    var lines = std.mem.splitScalar(u8, text, '\n');
+    while (lines.next()) |raw| {
+        const line = std.mem.trim(u8, raw, " \t\r");
+        if (line.len == 0 or line[0] == '#') continue;
+        var fields = std.mem.tokenizeAny(u8, line, " \t");
+        _ = fields.next();
+        const config = fields.next() orelse std.debug.panic("{s}: a row without a config: {s}", .{ table_path, line });
+        _ = fields.next();
+        const deep = if (fields.next()) |mark| std.mem.eql(u8, mark, "deep") else false;
+        const run = parallel(b.addRunArtifact(verdicts.exe));
+        run.setName(b.fmt("tlc {s}", .{config}));
+        run.addArgs(&.{ verdicts.java, jar, "--config", config });
+        for (verdicts.labs, dumps) |lab, *dump| if (std.mem.eql(u8, lab.config, config)) {
+            run.addArgs(&.{ "--dump", b.fmt("/tmp/zembed-graph-{s}", .{config}) });
+            dump.* = &run.step;
+        };
+        run.addArg(verdicts.dir);
+        if ((verdicts.full or !deep) and selected(verdicts.rows, config)) verdicts.step.dependOn(&run.step);
+        rows += 1;
+    }
+    std.debug.assert(rows > 0);
+    const steps = b.allocator.alloc(*std.Build.Step, verdicts.labs.len) catch @panic("OOM");
+    for (verdicts.labs, dumps, steps) |lab, row, *step| step.* = row orelse plain: {
+        const dump = parallel(b.addSystemCommand(&.{ verdicts.java, "-XX:+UseParallelGC", "-cp", jar, "tlc2.TLC", "-workers", "1", "-cleanup", "-metadir", b.fmt("/tmp/zembed-lab-{s}", .{lab.config}), "-dump", "dot,actionlabels", b.fmt("/tmp/zembed-graph-{s}", .{lab.config}), "-config", b.fmt("{s}.cfg", .{lab.config}), b.fmt("{s}.tla", .{verdicts.spec}) }));
+        dump.setName(b.fmt("tlc dump {s}", .{lab.config}));
+        dump.setCwd(b.path(verdicts.dir));
+        break :plain &dump.step;
+    };
+    return steps;
+}
+
+/// Whether `name` is in the comma-separated `list`, where no list selects every name.
+fn selected(list: ?[]const u8, name: []const u8) bool {
+    std.debug.assert(name.len > 0);
+    var names = std.mem.tokenizeScalar(u8, list orelse return true, ',');
+    while (names.next()) |entry| if (std.mem.eql(u8, entry, name)) return true;
+    return false;
+}
+
+/// One table of planted bugs for `plantAll`: the check its mutants must fail, and the steps the
+/// check needs first, such as the TLC dumps a lab walks.
+const Planted = struct {
+    step: *std.Build.Step,
+    exe: *std.Build.Step.Compile,
+    /// A `mutations.json`, from the repository root.
+    table: []const u8,
+    /// The table's name in step names, such as `jobs` or `sim-zjs`.
+    name: []const u8,
+    check: []const []const u8,
+    after: []const *std.Build.Step,
+    shard: Shard,
+    /// Whether to run the check on the unpatched tree. Tables that share one check run it once.
+    clean: bool = true,
+    /// The bugs of earlier tables that share the shard count, so a shard plants one bug of all
+    /// of them rather than one of each.
+    offset: u32 = 0,
+};
+
+/// `-Dmutate-shard` and `-Dsim-shard`: parts `index`, `index + count`, and so on.
+const Shard = struct { index: u32, count: u32 };
+
+/// The programs `check` compiles, which `-Dcheck-shard` splits across CI jobs in order.
+const Check = struct {
+    step: *std.Build.Step,
+    shard: Shard,
+    seen: u32 = 0,
+
+    /// Makes `check` compile `program` when it falls in this shard.
+    fn add(c: *Check, program: *std.Build.Step) void {
+        std.debug.assert(c.shard.index < c.shard.count);
+        if (c.seen % c.shard.count == c.shard.index) c.step.dependOn(program);
+        c.seen += 1;
+    }
+};
+
+fn parseShard(text: []const u8) Shard {
+    const slash = std.mem.indexOfScalar(u8, text, '/') orelse std.debug.panic("shard {s}: expected I/N", .{text});
+    const index = std.fmt.parseInt(u32, text[0..slash], 10) catch std.debug.panic("shard {s}: expected I/N", .{text});
+    const count = std.fmt.parseInt(u32, text[slash + 1 ..], 10) catch std.debug.panic("shard {s}: expected I/N", .{text});
+    if (count == 0 or index >= count) std.debug.panic("shard {s}: I must be below N", .{text});
+    return .{ .index = index, .count = count };
+}
+
+/// The table's clean check and one step per mutation (`tools/mutate.zig`), so the build runner
+/// runs every mutant beside the others. `mutate` fails when either fails, so a caught mutant
+/// never passes on a check that fails unpatched. The table is read here, so a changed table
+/// configures the build again.
+fn plantAll(b: *std.Build, planted: Planted) u32 {
+    std.debug.assert(planted.check.len > 0);
+    b.dependOnFileContents(b.path(planted.table));
+    const path = b.root.joinString(b.allocator, planted.table) catch @panic("OOM");
+    const text = std.Io.Dir.cwd().readFileAlloc(b.graph.io, path, b.allocator, .limited(1 << 20)) catch |err| std.debug.panic("{s}: {t}", .{ planted.table, err });
+    const Table = struct { code: []const struct { id: []const u8 } };
+    const table = std.json.parseFromSliceLeaky(Table, b.allocator, text, .{ .ignore_unknown_fields = true }) catch |err| std.debug.panic("{s}: {t}", .{ planted.table, err });
+    std.debug.assert(table.code.len > 0);
+
+    const clean = parallel(b.addRunArtifact(planted.exe));
+    clean.setName(b.fmt("mutate {s} unpatched", .{planted.name}));
+    clean.setCwd(b.path("."));
+    clean.addArgs(&.{ planted.table, "--clean" });
+    clean.addArgs(planted.check);
+    for (planted.after) |step| clean.step.dependOn(step);
+    // The unpatched check counts as one bug after the last, so a shard of two splits it from
+    // the first bug.
+    const bugs: u32 = @intCast(table.code.len);
+    const count = planted.shard.count;
+    if (planted.clean and (planted.offset + bugs) % count == planted.shard.index) planted.step.dependOn(&clean.step);
+    for (table.code, 0..) |mutation, index| {
+        if ((planted.offset + index) % count != planted.shard.index) continue;
+        const run = parallel(b.addRunArtifact(planted.exe));
+        run.setName(b.fmt("mutate {s} {s}", .{ planted.name, mutation.id }));
+        run.setCwd(b.path("."));
+        run.addArgs(&.{ planted.table, "--index", b.fmt("{d}", .{index}) });
+        run.addArgs(planted.check);
+        for (planted.after) |step| run.step.dependOn(step);
+        planted.step.dependOn(&run.step);
+    }
+    return bugs;
+}
+
+/// `run` as a check that runs every time, beside other steps. A run step that inherits stdio
+/// holds the build runner's stderr lock until its process exits (`lib/compiler/Maker/Step/Run.zig`
+/// in Zig 0.17.1), so checks ran one at a time. This one pipes stderr, which the runner prints
+/// when the step ends, and drops stdout.
+fn parallel(run: *std.Build.Step.Run) *std.Build.Step.Run {
+    run.has_side_effects = true;
+    run.expectExitCode(0);
+    return run;
+}
+
+/// A tool that checks or drives others, built Debug for the host: it builds in seconds, and none
+/// of them is CPU-bound.
+fn devTool(b: *std.Build, name: []const u8, root: []const u8, imports: []const std.Build.Module.Import) *std.Build.Step.Compile {
+    return b.addExecutable(.{
+        .name = name,
+        .root_module = b.createModule(.{ .root_source_file = b.path(root), .target = b.graph.host, .optimize = .Debug, .imports = imports }),
+    });
+}
+
+/// A tool whose own speed is measured or matters, built ReleaseSafe for the host.
+fn hostTool(b: *std.Build, name: []const u8, root: []const u8, imports: []const std.Build.Module.Import) *std.Build.Step.Compile {
+    return b.addExecutable(.{
+        .name = name,
+        .root_module = b.createModule(.{ .root_source_file = b.path(root), .target = b.graph.host, .optimize = .ReleaseSafe, .imports = imports }),
+    });
+}
+
+fn capitalized(b: *std.Build, name: []const u8) []const u8 {
+    const out = b.allocator.dupe(u8, name) catch @panic("out of memory");
+    out[0] = std.ascii.toUpper(out[0]);
+    return out;
+}

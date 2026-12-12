@@ -1,0 +1,12 @@
+# spec	config	expect	[deep]
+# expect: "-" must pass. An invariant or property name must be the one violated. "temporal" accepts any liveness violation.
+Jobs	jobs	-
+Jobs	jobs-wide	-
+Jobs	jobs-lab	-
+Jobs	jobs-mutation-settle-twice	SettlesOnce
+Jobs	jobs-mutation-wrong-handler	RunsOnceAfterSettle
+Jobs	jobs-mutation-lifo	InOrder
+Jobs	jobs-mutation-drop-last	NoLostReaction
+Jobs	jobs-mutation-stuck-queue	EveryReactionRuns
+Jobs	jobs-witness-late-then	WitnessLateThen
+Jobs	jobs-witness-both-handlers	WitnessBothHandlers

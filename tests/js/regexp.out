@@ -1,0 +1,6 @@
+# quickjs-ng's replies at a71d444b, recorded by jsdiff and frozen (tools/jsdiff.zig).
+# Node V8: regexp-ordered-groups.
+//@ regexp-ordered-groups eaf6c00c3737b0a8
+{"status":1,"report":{"calls":[],"output":[{"text":"1600:a:3:b,Ā12:a:3:b,:0","type":"text"},{"text":"2240:>,Ā<12=a>:<3=b>,:0","type":"text"},{"text":"1600:2:b:3,Āa:12:b:3,:0","type":"text"},{"text":"1600:a:b3b,Āa12a:b3b,:0","type":"text"},{"text":"800:,Āa:b,Āa:b,Āa:b,:0","type":"text"},{"text":",Āa:b,Āa:c4,","type":"text"}]}}
+//@ regexp-capture-spans 9a0dac8eae53fdd1
+{"status":1,"report":{"calls":[],"output":[{"text":"[\"Āx1\\r[a:2:x2a:20] [:3:x3:30] [b:4:x4b:40]\\nĀx1\\r[a:2:x2a:20] [:3:x3:30] [b:4:x4b:40]\\nĀx1\\r[a:2:x2a:20] [:3:x3:30] [b:4:x4b:40]\\nĀx1\\r[a:2:x2a:20] [:3:x3:30] [b:4:x4b:40]\\nĀx1\\r[a:2:x2a:20] [:3:x3:30] [b:4:x4b:40]\\n\",0,\"Ā1\\ra2 3 b4\\nĀ1\\ra2 3 b4\\nĀ1\\ra2 3 b4\\nĀ1\\ra2 3 b4\\nĀ1\\ra2 3 b4\\n\",\"Āx1\\rx2a x3 x4b\\nĀx1\\rx2a x3 x4b\\nĀx1\\rx2a x3 x4b\\nĀx1\\rx2a x3 x4b\\nĀx1\\rx2a x3 x4b\\n\",\"Ā<x>x\",\"aĀb$c\",\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaab\",\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaab\"]","type":"text"}]}}

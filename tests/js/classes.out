@@ -1,0 +1,109 @@
+# quickjs-ng's replies at a71d444b, recorded by jsdiff and frozen (tools/jsdiff.zig).
+//@ ctor-function 11c6e98e3ac0b0ba
+{"status":2,"report":{"calls":[],"output":[],"error":"SyntaxError: invalid redefinition of global identifier\n    at <cell>:3:9\n"}}
+//@ ctor-return-object 6c2b796a47e24210
+{"status":1,"report":{"calls":[],"output":[{"text":"{\"b\":2} | {\"a\":1}","type":"text"}]}}
+//@ ctor-prototype-keys a8bb3c3a9444ce07
+{"status":1,"report":{"calls":[],"output":[{"text":"0 | object | F | 0","type":"text"}]}}
+//@ ctor-arrow-new 95f23a791688c860
+{"status":2,"report":{"calls":[],"output":[],"error":"TypeError: not a constructor\n    at <anonymous> (<cell>:2:5)\n"}}
+//@ ctor-method-new 07c3941957c1a753
+{"status":2,"report":{"calls":[],"output":[],"error":"TypeError: not a constructor\n    at <anonymous> (<cell>:2:5)\n"}}
+//@ getter-literal 825c4c82fcb2c315
+{"status":1,"report":{"calls":[],"output":[{"text":"40 | 4 | {\"_v\":4,\"v\":40} | _v,v","type":"text"}]}}
+//@ getter-only-assign df59be40a5ad6333
+{"status":2,"report":{"calls":[],"output":[],"error":"TypeError: no setter for property\n    at <anonymous> (<cell>:2:1)\n"}}
+//@ getter-throws fac10131001738db
+{"status":1,"report":{"calls":[],"output":[{"text":"nope","type":"text"}]}}
+//@ getter-spread 133bee310a321118
+{"status":1,"report":{"calls":[],"output":[{"text":"{\"a\":1,\"b\":2} | {\"a\":1,\"b\":2} | 1,2 | [[\"a\",1],[\"b\",2]]","type":"text"}]}}
+//@ define-property-getter cc1ddafe6baf6574
+{"status":1,"report":{"calls":[],"output":[{"text":"42 | x | {\"x\":42}","type":"text"}]}}
+//@ class-basic d94eb10d8d6db9b2
+{"status":1,"report":{"calls":[],"output":[{"text":"11 | 22 | function | n | constructor,inc,double","type":"text"}]}}
+//@ class-call-without-new 885b4f85a6c02996
+{"status":2,"report":{"calls":[],"output":[],"error":"TypeError: class constructors must be invoked with 'new'\n    at A (<cell>:1:1)\n    at <anonymous> (<cell>:2:1)\n"}}
+//@ class-extends 536255ee2b108941
+{"status":1,"report":{"calls":[],"output":[{"text":"rex makes a sound (woof) | true | true | dog | true","type":"text"}]}}
+//@ class-default-ctor 65f3412c301301ff
+{"status":1,"report":{"calls":[],"output":[{"text":"7","type":"text"}]}}
+//@ class-fields a6a1ddc16c336af6
+{"status":1,"report":{"calls":[],"output":[{"text":"1 | 2 | st | 3 | 9 | {\"a\":1,\"b\":2} | a,b","type":"text"}]}}
+//@ class-derived-fields 818935850480fc3e
+{"status":1,"report":{"calls":[],"output":[{"text":"{\"x\":1,\"y\":2}","type":"text"}]}}
+//@ class-this-before-super c387789bc319e2be
+{"status":2,"report":{"calls":[],"output":[],"error":"ReferenceError: this is not initialized\n    at B (<cell>:2:37)\n    at <anonymous> (<cell>:3:5)\n"}}
+//@ class-extends-error e2ba58c0ad1296ae
+{"status":1,"report":{"calls":[],"output":[{"text":"bad | MyError | true | true | MyError: bad","type":"text"}]}}
+//@ class-extends-error-throw 02cd4b50709564fb
+{"status":2,"report":{"calls":[],"output":[],"error":"Error: uncaught\n    at MyError (<cell>:1:1)\n    at <anonymous> (<cell>:2:11)\n"}}
+//@ class-extends-array b981fedab2fac4a8
+{"status":1,"report":{"calls":[],"output":[{"text":"3 | 3 | true","type":"text"}]}}
+//@ class-extends-map 095f9c9b677fd4d4
+{"status":1,"report":{"calls":[],"output":[{"text":"1 | 0 | 1","type":"text"}]}}
+//@ class-expression 075ecce0c3f5794b
+{"status":1,"report":{"calls":[],"output":[{"text":"Named | Named","type":"text"}]}}
+//@ class-computed-method 30682291eba1f6fe
+{"status":1,"report":{"calls":[],"output":[{"text":"1 | 2","type":"text"}]}}
+//@ class-static-block f874cbfe380ae156
+{"status":1,"report":{"calls":[],"output":[{"text":"2","type":"text"}]}}
+//@ class-to-string 3cff73411ba121af
+{"status":1,"report":{"calls":[],"output":[{"text":"A! | A! | A!","type":"text"}]}}
+//@ class-getter-setter-static 328a57567e19a3d1
+{"status":1,"report":{"calls":[],"output":[{"text":"2","type":"text"}]}}
+//@ class-async-method eb50509f73c72752
+{"status":1,"report":{"calls":[],"output":[{"text":"42","type":"text"}]}}
+//@ class-instanceof-symbol-free 6a0726377e9fb094
+{"status":1,"report":{"calls":[],"output":[{"text":"false | true","type":"text"}]}}
+//@ class-super-property-static a3b0a4e57291efc2
+{"status":1,"report":{"calls":[],"output":[{"text":"AB","type":"text"}]}}
+//@ class-method-enumerable 5bd6d1a646854f1d
+{"status":1,"report":{"calls":[],"output":[{"text":"0 | 1","type":"text"}]}}
+//@ class-redeclare 119df56bc1ba49a8
+{"status":2,"report":{"calls":[],"output":[],"error":"SyntaxError: invalid redefinition of global identifier\n    at <cell>:3:1\n"}}
+//@ class-tdz 914f1aaa526692a4
+{"status":2,"report":{"calls":[],"output":[],"error":"ReferenceError: A is not initialized\n    at <anonymous> (<cell>:1:70)\n"}}
+//@ privacc-33 736f639bdee85ab1
+{"status":2,"report":{"calls":[],"output":[],"error":"ReferenceError: show is not defined\n    at <anonymous> (<cell>:1:160)\n"}}
+//@ privacc-34 0cf3ae7d969c5822
+{"status":2,"report":{"calls":[],"output":[],"error":"ReferenceError: show is not defined\n    at <anonymous> (<cell>:1:124)\n"}}
+//@ privacc-35 e770ed2e8b0f6ce1
+{"status":2,"report":{"calls":[],"output":[],"error":"TypeError: '#p' is read-only\n    at n (<cell>:1:102)\n    at <anonymous> (<cell>:1:123)\n"}}
+//@ privacc-36 f93fd82cec269e74
+{"status":2,"report":{"calls":[],"output":[],"error":"TypeError: '#p' is read-only\n    at n (<cell>:1:100)\n    at <anonymous> (<cell>:1:117)\n"}}
+//@ privacc-37 2d19058a4dbf07a7
+{"status":2,"report":{"calls":[],"output":[],"error":"TypeError: '#m' is read-only\n    at n (<cell>:1:88)\n    at <anonymous> (<cell>:1:109)\n"}}
+//@ privacc-38 34a20962dc165339
+{"status":2,"report":{"calls":[],"output":[],"error":"ReferenceError: show is not defined\n    at <anonymous> (<cell>:1:179)\n"}}
+//@ privacc-39 58b20c34205aa2ae
+{"status":2,"report":{"calls":[],"output":[],"error":"ReferenceError: show is not defined\n    at <anonymous> (<cell>:1:170)\n"}}
+//@ privacc-40 d646f4ae3e24a055
+{"status":2,"report":{"calls":[],"output":[],"error":"Error: g\n    at <anonymous> (<cell>:1:87)\n    at n (<cell>:1:121)\n    at <anonymous> (<cell>:1:138)\n"}}
+//@ privacc-41 1a17d2000e3bfcf4
+{"status":2,"report":{"calls":[],"output":[],"error":"ReferenceError: show is not defined\n    at <anonymous> (<cell>:1:121)\n"}}
+//@ privacc-42 18f95514ce05dbb1
+{"status":2,"report":{"calls":[],"output":[],"error":"ReferenceError: show is not defined\n    at <anonymous> (<cell>:1:166)\n"}}
+//@ privacc-43 088949c5d3e00bf9
+{"status":2,"report":{"calls":[],"output":[],"error":"ReferenceError: show is not defined\n    at <anonymous> (<cell>:1:126)\n"}}
+//@ privacc-44 e642bc5a226c7a78
+{"status":2,"report":{"calls":[],"output":[],"error":"TypeError: not a symbol\n    at [Symbol.toPrimitive] (native)\n    at call (native)\n    at <anonymous> (<cell>:1:92)\n"}}
+//@ privacc-45 26baa61985c53085
+{"status":2,"report":{"calls":[],"output":[],"error":"ReferenceError: show is not defined\n    at <anonymous> (<cell>:1:79)\n"}}
+//@ derived-primitive-return c6101b0452e58888
+{"status":1,"report":{"calls":[],"output":[{"text":"TypeError: derived class constructor must return an object or undefined true {\"d\":1}","type":"text"}]}}
+//@ reflect-construct-newtarget 73cb8f77a8c9c598
+{"status":1,"report":{"calls":[],"output":[{"text":"[true,true,\"D\",true,true]","type":"text"}]}}
+//@ reflect-construct-returns 5db85c6bc161430f
+{"status":1,"report":{"calls":[],"output":[{"text":"[true,true]","type":"text"}]}}
+//@ reflect-construct-many f98f29a1767246c2
+{"status":1,"report":{"calls":[],"output":[{"text":"done","type":"text"}]}}
+//@ new-target 6931f748255cdd03
+{"status":1,"report":{"calls":[],"output":[{"text":"[false,true,null,false,true,true,false,\"function\",\"undefined\"]","type":"text"}]}}
+//@ new-target-methods 7c90dc50a3073086
+{"status":1,"report":{"calls":[],"output":[{"text":"[null,null,null,null,null,true,\"undefined\"]","type":"text"}]}}
+//@ class-computed-fields eb036364872c28f2
+{"status":1,"report":{"calls":[],"output":[{"text":"[2,3,2,2,true,null,9,\"z\",[\"k\",\"third\"],[\"2\",\"kk\",\"mn\",\"z\"]]","type":"text"}]}}
+//@ array-named-setter 81f64dd56db0d37a
+{"status":1,"report":{"calls":[],"output":[{"text":"[5,2,1]","type":"text"}]}}
+//@ names-whole-value-only 134b550faa11a258
+{"status":1,"report":{"calls":[],"output":[{"text":"[\"\",\"\",\"\",\"\",\"e\",\"f\",\"g\",\"\",\"\",\"j\",\"call\"]","type":"text"}]}}

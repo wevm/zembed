@@ -1,0 +1,29 @@
+# quickjs-ng's replies at a71d444b, recorded by jsdiff and frozen (tools/jsdiff.zig).
+//@ destr-swap 3e8f3752670a4249
+{"status":1,"report":{"calls":[],"output":[{"text":"2 | 1","type":"text"}]}}
+//@ destr-assign-members 904b080b1fe788bd
+{"status":1,"report":{"calls":[],"output":[{"text":"{\"q\":1,\"rest\":{\"s\":2}} | 5","type":"text"}]}}
+//@ destr-assign-elements f245b5c5bdbd2123
+{"status":1,"report":{"calls":[],"output":[{"text":"[9,7]","type":"text"}]}}
+//@ destr-assign-value f13560d44be2276e
+{"status":1,"report":{"calls":[],"output":[{"text":"1 | 3 | [1]","type":"text"}]}}
+//@ destr-iterables d726069f0e1ac87a
+{"status":1,"report":{"calls":[],"output":[{"text":"h | l | [\"l\",\"o\",\"😀\"] | 1 | 2 | 3 | [4,5]","type":"text"}]}}
+//@ destr-not-iterable f22d317c37d95b0c
+{"status":2,"report":{"calls":[],"output":[],"error":"TypeError: value is not iterable\n    at <anonymous> (<cell>:1:101)\n"}}
+//@ destr-undefined-iterable c33e9ce8d87cfb8c
+{"status":2,"report":{"calls":[],"output":[],"error":"TypeError: cannot read property 'Symbol.iterator' of undefined\n    at <anonymous> (<cell>:1:101)\n"}}
+//@ destr-null-object b9808457064e86a9
+{"status":2,"report":{"calls":[],"output":[],"error":"TypeError: Cannot convert undefined or null to object\n    at <anonymous> (<cell>:1:101)\n"}}
+//@ destr-default-throws 896c53630b2c5acc
+{"status":2,"report":{"calls":[],"output":[],"error":"TypeError: cannot read property 'y' of null\n    at <anonymous> (<cell>:2:12)\n"}}
+//@ destr-nested-defaults aaffebd000971a9f
+{"status":1,"report":{"calls":[],"output":[{"text":"1 | 2 | 4","type":"text"}]}}
+//@ destr-initializer-position 5afc950483e75c39
+{"status":2,"report":{"calls":[],"output":[],"error":"TypeError: cannot read property 'a' of undefined\n    at <anonymous> (<cell>:2:20)\n"}}
+//@ destr-assign-not-iterable 5e94cc4bbb07839f
+{"status":2,"report":{"calls":[],"output":[],"error":"TypeError: value is not iterable\n    at <anonymous> (<cell>:3:1)\n"}}
+//@ destr-params 52773c12b735872c
+{"status":1,"report":{"calls":[],"output":[{"text":"[1,2,4,[5]] | [1,\"x\",\"z\",[\"w\"]]","type":"text"}]}}
+//@ destr-for-of f064f9c70a51767e
+{"status":1,"report":{"calls":[],"output":[{"text":"[\"a0\",\"b2\",2,1]","type":"text"}]}}

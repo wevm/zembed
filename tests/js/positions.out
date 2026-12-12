@@ -1,0 +1,49 @@
+# quickjs-ng's replies at a71d444b, recorded by jsdiff and frozen (tools/jsdiff.zig).
+//@ pos-null-field 7110efae066f5d15
+{"status":2,"report":{"calls":[],"output":[],"error":"TypeError: cannot read property 'x' of null\n    at <anonymous> (<cell>:1:1)\n"}}
+//@ pos-chain 8b01f15cd4eb061d
+{"status":2,"report":{"calls":[],"output":[],"error":"TypeError: cannot read property 'c' of null\n    at <anonymous> (<cell>:2:2)\n"}}
+//@ pos-call-arg 8d2ed531c4cf6473
+{"status":2,"report":{"calls":[],"output":[],"error":"TypeError: cannot read property 'c' of null\n    at <anonymous> (<cell>:2:8)\n"}}
+//@ pos-method-missing 5613e2ef0eb4f4ed
+{"status":2,"report":{"calls":[],"output":[],"error":"TypeError: not a function\n    at <anonymous> (<cell>:2:4)\n"}}
+//@ pos-set bcc9d71994d0e3e4
+{"status":2,"report":{"calls":[],"output":[],"error":"TypeError: cannot set property 'b' of null\n    at <anonymous> (<cell>:2:2)\n"}}
+//@ pos-new 492117e1490e6f83
+{"status":2,"report":{"calls":[],"output":[],"error":"TypeError: not a function\n    at <anonymous> (<cell>:2:6)\n"}}
+//@ pos-paren 49e26e3dcd4432ce
+{"status":2,"report":{"calls":[],"output":[],"error":"TypeError: cannot read property 'y' of undefined\n    at <anonymous> (<cell>:1:2)\n"}}
+//@ pos-paren-line2 01c1300a03066091
+{"status":2,"report":{"calls":[],"output":[],"error":"TypeError: cannot read property 'y' of undefined\n    at <anonymous> (<cell>:2:3)\n"}}
+//@ pos-binary 48da407ae57b50e1
+{"status":2,"report":{"calls":[],"output":[],"error":"TypeError: cannot read property 'y' of undefined\n    at <anonymous> (<cell>:2:7)\n"}}
+//@ pos-assign-rhs a62f250615b0f3f8
+{"status":2,"report":{"calls":[],"output":[],"error":"TypeError: cannot read property 'y' of undefined\n    at <anonymous> (<cell>:2:2)\n"}}
+//@ pos-call-args 5e955c4f687afd8e
+{"status":2,"report":{"calls":[],"output":[],"error":"Error: 1\n    at f (<cell>:2:26)\n    at <anonymous> (<cell>:3:8)\n"}}
+//@ pos-call-binary d28860e3877f8f13
+{"status":2,"report":{"calls":[],"output":[],"error":"Error: 1\n    at f (<cell>:2:26)\n    at <anonymous> (<cell>:4:6)\n"}}
+//@ pos-elem-call ea67c321a54d7beb
+{"status":2,"report":{"calls":[],"output":[],"error":"TypeError: not a function\n    at <anonymous> (<cell>:2:2)\n"}}
+//@ pos-multiline-chain d560c5565bdb9f6e
+{"status":2,"report":{"calls":[],"output":[],"error":"TypeError: cannot read property 'y' of undefined\n    at <anonymous> (<cell>:2:6)\n"}}
+//@ pos-ident-paren 9077f25874964a39
+{"status":2,"report":{"calls":[],"output":[],"error":"ReferenceError: nope is not defined\n    at <anonymous> (<cell>:1:5)\n"}}
+//@ pos-nested-frames caf1f4ea134947b1
+{"status":2,"report":{"calls":[],"output":[],"error":"TypeError: cannot read property 'x' of null\n    at inner (<cell>:1:1)\n    at outer (<cell>:2:27)\n    at run (<cell>:3:19)\n    at <anonymous> (<cell>:4:1)\n"}}
+//@ pos-utf8 37e69ad17b270c2b
+{"status":2,"report":{"calls":[],"output":[],"error":"TypeError: cannot read property 'x' of null\n    at <anonymous> (<cell>:1:40)\n"}}
+//@ pos-async-throw 5eb118fad8787bbb
+{"status":2,"report":{"calls":[],"output":[],"error":"TypeError: late\n    at f (<cell>:1:44)\n"}}
+//@ pos-comment 8eed833574c746dd
+{"status":2,"report":{"calls":[],"output":[],"error":"TypeError: cannot read property 'x' of null\n    at <anonymous> (<cell>:1:8)\n"}}
+//@ pos-comment-line2 4365445ec7195876
+{"status":2,"report":{"calls":[],"output":[],"error":"TypeError: cannot read property 'x' of null\n    at <anonymous> (<cell>:2:9)\n"}}
+//@ pos-iife-frame-name 06711b49436dd1d9
+{"status":2,"report":{"calls":[],"output":[],"error":"ReferenceError: v0 is not defined\n    at <anonymous> (<cell>:1:18)\n    at <anonymous> (<cell>:1:17)\n"}}
+//@ pos-iife-frame-name-nested 0871739821495a4a
+{"status":2,"report":{"calls":[],"output":[],"error":"ReferenceError: v0 is not defined\n    at <anonymous> (<cell>:1:18)\n    at <anonymous> (<cell>:1:17)\n"}}
+//@ pos-field-initializer-start 9377bd8e93cba1e9
+{"status":2,"report":{"calls":[],"output":[],"error":"TypeError: cannot read property '1' of undefined\n    at <anonymous> (<cell>:0:1)\n    at K (<cell>:1:1)\n    at <anonymous> (<cell>:2:5)\n"}}
+//@ pos-field-initializer-before-first 7e5d8ad07802496b
+{"status":2,"report":{"calls":[],"output":[],"error":"TypeError: value is not iterable\n    at <anonymous> (<cell>:0:0)\n    at <anonymous> (<cell>:2:1)\n    at <anonymous> (<cell>:2:91)\n"}}

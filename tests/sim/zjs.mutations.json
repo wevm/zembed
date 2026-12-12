@@ -1,0 +1,30 @@
+{
+  "about": "Planted bugs in src/snapshot.zig that tests/sim/zjs.zig must catch. tools/mutate.zig applies one at a time to a copy and requires tests/sim/zjs_check.sh to fail.",
+  "file": "src/snapshot.zig",
+  "code": [
+    {
+      "id": "overdraft_dropped",
+      "breaks": "a thawed cell keeps the budget an unsliced run has",
+      "find": "\"exception\", \"fuel\",            \"fuel_overdraft\", \"now_ms\",",
+      "replace": "\"exception\", \"fuel\",            \"now_ms\","
+    },
+    {
+      "id": "job_head_dropped",
+      "breaks": "a thawed cell runs each job once",
+      "find": "\"sp\",        \"fp\",              \"nh\",             \"jobs\",   \"job_head\",",
+      "replace": "\"sp\",        \"fp\",              \"nh\",             \"jobs\","
+    },
+    {
+      "id": "delta_sign",
+      "breaks": "a thawed cell's heap above the realm equals the one written",
+      "find": "@bitCast(a +% b);",
+      "replace": "@bitCast(a -% b);"
+    },
+    {
+      "id": "realm_runs_dropped",
+      "breaks": "a thawed cell keeps what the run changed in the realm",
+      "find": "@memcpy(heap[start..][0..len], try r.slice(len));",
+      "replace": "_ = try r.slice(len);"
+    }
+  ]
+}

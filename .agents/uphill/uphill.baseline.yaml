@@ -1,0 +1,19 @@
+# Each measurement's `baseline`, the size, count, or check `uphill --update` accepted, and its
+# `target`. Edit a target here, and each run reports what changed since the baseline.
+
+cells:
+  cell-start: { target: 2ms }
+  warm-cell: { target: 500us }
+  tool-call: { target: 50us }
+  cpu-loop: { target: 250ms }
+  cpu-calls: { target: 11ms }
+  cpu-json: { target: 45ms }
+  cpu-regexp: { target: 12ms }
+  cpu-strings: { target: 21ms }
+  cpu-objects: { target: 370ms }
+  cpu-promises: { target: 15ms }
+  idle-rss: { target: 3.5MB }
+  work-rss: { target: 30MB }
+  snapshot-size: { target: 600kB }
+  thaw: { target: 8ms }
+  wasm-size: { target: 275kB }

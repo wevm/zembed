@@ -1,0 +1,5 @@
+# Vendored upstream sources.
+vendor/** linguist-vendored linguist-documentation=false
+# Generated tables the engine embeds.
+src/unicode.bin binary
+src/order.txt linguist-generated

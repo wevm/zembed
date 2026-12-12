@@ -1,0 +1,18 @@
+{
+  "about": "Planted bugs in src/run.zig, the interpreter's fuel, that tests/sim/zjs.zig must catch. tools/mutate.zig applies one at a time to a copy and requires tests/sim/zjs_check.sh to fail.",
+  "file": "src/run.zig",
+  "code": [
+    {
+      "id": "retry_enters_constructor",
+      "breaks": "a collection during a class call error retries the call rather than the body",
+      "find": "vm.fp -= 1;\n            vm.sp = fn_at + 1 + argc;\n            caller.pc = pc;",
+      "replace": "_ = pc;"
+    },
+    {
+      "id": "retry_charges_twice",
+      "breaks": "a step that needs a collection spends its fuel once, whenever the collection runs",
+      "find": "vm.gc_retry = true;\n                vm.fuel = fuel;\n                vm.fuel_overdraft = overdraft;",
+      "replace": "vm.gc_retry = true;\n                if (polls) vm.fuel += 1;\n                _ = .{ fuel, overdraft };"
+    }
+  ]
+}

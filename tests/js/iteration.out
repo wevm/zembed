@@ -1,0 +1,195 @@
+# quickjs-ng's replies at a71d444b, recorded by jsdiff and frozen (tools/jsdiff.zig).
+//@ protocol-1 774e5573695e9be9
+{"status":1,"report":{"calls":[],"output":[{"text":"[[0,1,2],[0,1,2],[0,1,2],2]","type":"text"}]}}
+//@ protocol-2 bb3c0873cacb7f57
+{"status":1,"report":{"calls":[],"output":[{"text":"[\"n\",\"n\",\"n\",\"r\"]","type":"text"}]}}
+//@ protocol-3 f94cafde7fb3bf20
+{"status":1,"report":{"calls":[],"output":[{"text":"[\"x1\",[\"r\"]]","type":"text"}]}}
+//@ protocol-4 03bfd5ac794515d5
+{"status":1,"report":{"calls":[],"output":[{"text":"[\"r\",\"boom\"]","type":"text"}]}}
+//@ protocol-5 d78bb0f46b5eec69
+{"status":1,"report":{"calls":[],"output":[{"text":"[\"r\",\"boom\"]","type":"text"}]}}
+//@ protocol-6 68a37f4a06e644e7
+{"status":1,"report":{"calls":[],"output":[{"text":"[\"r\",\"ret\"]","type":"text"}]}}
+//@ protocol-7 449c0037cd711327
+{"status":1,"report":{"calls":[],"output":[{"text":"[\"r\",\"not an object\"]","type":"text"}]}}
+//@ protocol-8 41f0937bd9007d30
+{"status":1,"report":{"calls":[],"output":[{"text":"[0,1,1,[2,3],[\"it\",\"n\",\"n\",\"r\",\"it\",\"r\"]]","type":"text"}]}}
+//@ protocol-9 91672a9c469f0fdc
+{"status":1,"report":{"calls":[],"output":[{"text":"[0,[1,2,3]]","type":"text"}]}}
+//@ protocol-10 953b76f7b4c7c18e
+{"status":2,"report":{"calls":[],"output":[],"error":"TypeError: value is not iterable\n    at <anonymous> (<cell>:1:1)\n"}}
+//@ protocol-11 46faf45d7f79d497
+{"status":2,"report":{"calls":[],"output":[],"error":"TypeError: value is not iterable\n    at <anonymous> (<cell>:1:154)\n"}}
+//@ protocol-12 3d5ec84f7695e03d
+{"status":2,"report":{"calls":[],"output":[],"error":"TypeError: not an object\n    at <anonymous> (<cell>:1:154)\n"}}
+//@ protocol-13 8355d2efd243d798
+{"status":2,"report":{"calls":[],"output":[],"error":"TypeError: iterator must return an object\n    at <anonymous> (<cell>:1:154)\n"}}
+//@ protocol-14 1705c01eee2b2dd8
+{"status":2,"report":{"calls":[],"output":[],"error":"TypeError: not a function\n    at <anonymous> (<cell>:1:154)\n"}}
+//@ protocol-15 4b70236003eb75f2
+{"status":1,"report":{"calls":[],"output":[{"text":"[[[0,0],[1,2]],2,{\"0\":0,\"1\":2}]","type":"text"}]}}
+//@ protocol-16 73feaf24542ccbe2
+{"status":1,"report":{"calls":[],"output":[{"text":"[\"r\",\"r\",\"r\",\"r\"]","type":"text"}]}}
+//@ protocol-17 3dff62ca0b94dd87
+{"status":1,"report":{"calls":[],"output":[{"text":"[0,[\"f\",\"r\"]]","type":"text"}]}}
+//@ protocol-18 5b2d0afe60f1a9b2
+{"status":1,"report":{"calls":[],"output":[{"text":"1","type":"text"}]}}
+//@ protocol-19 1618e6b016d7a098
+{"status":1,"report":{"calls":[],"output":[{"text":"[]","type":"text"}]}}
+//@ protocol-20 5c319ce976c9cf39
+{"status":1,"report":{"calls":[],"output":[{"text":"[\"r\"]","type":"text"}]}}
+//@ protocol-21 34c9831bd8022000
+{"status":1,"report":{"calls":[],"output":[{"text":"[0,1]","type":"text"}]}}
+//@ symbol-1 630aa0760fbb5942
+{"status":1,"report":{"calls":[],"output":[{"text":"[\"symbol\",\"Symbol(a)\",\"Symbol(a)\",\"a\",\"<undefined>\"]","type":"text"}]}}
+//@ symbol-2 0aab34a8c7f96ede
+{"status":1,"report":{"calls":[],"output":[{"text":"[true,\"k\",\"<undefined>\"]","type":"text"}]}}
+//@ symbol-3 d6320ad04c0cd203
+{"status":1,"report":{"calls":[],"output":[{"text":"[[\"a\"],1,\"{\\\"a\\\":2}\",1]","type":"text"}]}}
+//@ symbol-4 cb8dfbc5ed8d8b8b
+{"status":1,"report":{"calls":[],"output":[{"text":"[\"symbol\",\"Symbol(Symbol.iterator)\",true,\"function\"]","type":"text"}]}}
+//@ symbol-5 327d9fdc667d5fcd
+{"status":2,"report":{"calls":[],"output":[],"error":"TypeError: cannot convert symbol to string\n    at <anonymous> (<cell>:1:144)\n"}}
+//@ symbol-6 450ac0c481aa9460
+{"status":2,"report":{"calls":[],"output":[],"error":"TypeError: cannot convert symbol to number\n    at <anonymous> (<cell>:1:153)\n"}}
+//@ symbol-7 058b4e74d59a2014
+{"status":2,"report":{"calls":[],"output":[],"error":"TypeError: cannot convert symbol to string\n    at <anonymous> (<cell>:1:142)\n"}}
+//@ symbol-8 94d21cc988296195
+{"status":2,"report":{"calls":[],"output":[],"error":"TypeError: not a constructor\n    at Symbol (native)\n    at <anonymous> (<cell>:1:144)\n"}}
+//@ symbol-9 f73b324a25d1e7ca
+{"status":1,"report":{"calls":[],"output":[{"text":"[{\"value\":\"a\",\"done\":false},{\"value\":\"b\",\"done\":false},{\"value\":\"<undefined>\",\"done\":true}]","type":"text"}]}}
+//@ symbol-10 79dc000dfdecb12f
+{"status":1,"report":{"calls":[],"output":[{"text":"[[1,2]]","type":"text"}]}}
+//@ symbol-11 abfe63e3dc00046c
+{"status":1,"report":{"calls":[],"output":[{"text":"[false,true]","type":"text"}]}}
+//@ symbol-12 0f589ceefb4235da
+{"status":1,"report":{"calls":[],"output":[{"text":"[[],[]]","type":"text"}]}}
+//@ symbol-13 a0e350f5f72b1072
+{"status":2,"report":{"calls":[],"output":[],"error":"TypeError: not a symbol\n    at toString (native)\n    at call (native)\n    at <anonymous> (<cell>:1:165)\n"}}
+//@ symbol-14 c28e6649302f6b14
+{"status":1,"report":{"calls":[],"output":[{"text":"\"{\\\"b\\\":[null]}\"","type":"text"}]}}
+//@ symbol-more-1 434be2dcdc1918dc
+{"status":1,"report":{"calls":[],"output":[{"text":"\"@Symbol(x)\"","type":"text"}]}}
+//@ symbol-more-2 e357b68c3a8a2cbc
+{"status":2,"report":{"calls":[],"output":[],"error":"ReferenceError: console is not defined\n    at <anonymous> (<cell>:1:135)\n"}}
+//@ symbol-more-3 040ce8acf9b0fc09
+{"status":1,"report":{"calls":[],"output":[{"text":"\"[object Foo]\"","type":"text"}]}}
+//@ symbol-more-4 8581e61b3468a691
+{"status":1,"report":{"calls":[],"output":[{"text":"[\"length\",\"name\",\"for\",\"keyFor\",\"toPrimitive\",\"iterator\",\"match\",\"matchAll\",\"replace\",\"search\",\"split\",\"toStringTag\",\"isConcatSpreadable\",\"hasInstance\",\"species\",\"unscopables\",\"asyncIterator\",\"dispose\",\"asyncDispose\",\"prototype\"]","type":"text"}]}}
+//@ symbol-more-5 c2396c88192750bf
+{"status":1,"report":{"calls":[],"output":[{"text":"[1,false]","type":"text"}]}}
+//@ box-1 0052a384ea45df9d
+{"status":1,"report":{"calls":[],"output":[{"text":"[\"object\",6,2,\"b\",true,\"x\"]","type":"text"}]}}
+//@ box-2 58fa28e939dc9051
+{"status":1,"report":{"calls":[],"output":[{"text":"[\"object\",6,2,\"[\\\"q\\\",2,false]\"]","type":"text"}]}}
+//@ box-3 1ba806ee16cfb7da
+{"status":1,"report":{"calls":[],"output":[{"text":"[\"object\",true,\"q\",\"Symbol(q)\",true,[\"0\",\"1\"]]","type":"text"}]}}
+//@ box-4 0ebddea95fd3bbe1
+{"status":1,"report":{"calls":[],"output":[{"text":"[true,true,true]","type":"text"}]}}
+//@ function-names-1 42799aeaeaa18b16
+{"status":1,"report":{"calls":[],"output":[{"text":"[\"length\",\"name\",\"prototype\"]","type":"text"}]}}
+//@ function-names-2 61f4cfdd2012372b
+{"status":1,"report":{"calls":[],"output":[{"text":"[\"length\",\"name\"]","type":"text"}]}}
+//@ function-names-3 d2ef4f6f7afec4d2
+{"status":1,"report":{"calls":[],"output":[{"text":"[\"length\",\"name\",\"prototype\",\"m\",\"x\"]","type":"text"}]}}
+//@ function-names-4 ddd06da254ddf4a5
+{"status":1,"report":{"calls":[],"output":[{"text":"[\"length\",\"name\"]","type":"text"}]}}
+//@ function-names-5 836a3ad06b602e22
+{"status":1,"report":{"calls":[],"output":[{"text":"[\"length\",\"name\",\"isArray\",\"from\",\"of\",\"prototype\"]","type":"text"}]}}
+//@ function-names-6 5374ecbd0275c5c2
+{"status":1,"report":{"calls":[],"output":[{"text":"[\"length\",\"name\",\"prototype\"]","type":"text"}]}}
+//@ function-names-7 bd7895c80712c007
+{"status":1,"report":{"calls":[],"output":[{"text":"[\"length\",\"name\",\"prototype\"]","type":"text"}]}}
+//@ function-names-8 3dbf457694c7e198
+{"status":1,"report":{"calls":[],"output":[{"text":"[[\"x\"],[\"length\",\"name\",\"prototype\",\"x\"]]","type":"text"}]}}
+//@ function-names-9 e4cbfe73f733a0ac
+{"status":1,"report":{"calls":[],"output":[{"text":"[\"length\",\"name\"]","type":"text"}]}}
+//@ function-names-10 b072c30d8e3543b6
+{"status":1,"report":{"calls":[],"output":[{"text":"[\"length\",\"name\"]","type":"text"}]}}
+//@ native-frames-1 8641293f12dd12ff
+{"status":2,"report":{"calls":[],"output":[],"error":"Error: x\n    at f (<cell>:1:160)\n    at call (native)\n    at <anonymous> (<cell>:1:179)\n"}}
+//@ native-frames-2 4e1547c66f214322
+{"status":2,"report":{"calls":[],"output":[],"error":"Error: x\n    at f (<cell>:1:160)\n    at map (native)\n    at <anonymous> (<cell>:1:181)\n"}}
+//@ native-frames-3 e5fbf31464567700
+{"status":2,"report":{"calls":[],"output":[],"error":"TypeError: cannot read property 'x' of null\n    at f (<cell>:1:149)\n    at apply (native)\n    at <anonymous> (<cell>:1:166)\n"}}
+//@ native-frames-4 7a7aad98091b9f4a
+{"status":2,"report":{"calls":[],"output":[],"error":"TypeError: not a constructor\n    at <anonymous> (<cell>:1:158)\n"}}
+//@ native-frames-5 9a0d6a3815977fb8
+{"status":2,"report":{"calls":[],"output":[],"error":"TypeError: g is not a constructor\n    at <anonymous> (<cell>:1:156)\n"}}
+//@ native-frames-6 aebca7825e7f59f6
+{"status":2,"report":{"calls":[],"output":[],"error":"TypeError: not a constructor\n    at <anonymous> (<cell>:1:161)\n"}}
+//@ native-frames-7 fd0032d91457e1aa
+{"status":1,"report":{"calls":[],"output":[{"text":"false","type":"text"}]}}
+//@ native-frames-8 c28e6649302f6b14
+{"status":1,"report":{"calls":[],"output":[{"text":"\"{\\\"b\\\":[null]}\"","type":"text"}]}}
+//@ helpers-63 86fb3583ca667eec
+{"status":1,"report":{"calls":[],"output":[{"text":"[\"[object Array Iterator]\",\"[object Iterator Helper]\",\"[object Iterator]\",\"function\",0,\"Iterator\"]","type":"text"}]}}
+//@ helpers-64 de288b70148fb72a
+{"status":2,"report":{"calls":[],"output":[],"error":"TypeError: abstract class not constructable\n    at Iterator (native)\n    at <anonymous> (<cell>:1:139)\n"}}
+//@ helpers-65 c185b97b4eacad83
+{"status":2,"report":{"calls":[],"output":[],"error":"TypeError: constructor requires 'new'\n    at Iterator (native)\n    at <anonymous> (<cell>:1:134)\n"}}
+//@ helpers-66 a02ba05faffe6577
+{"status":1,"report":{"calls":[],"output":[{"text":"[true,[]]","type":"text"}]}}
+//@ helpers-67 b5972caf7b9e38d9
+{"status":2,"report":{"calls":[],"output":[],"error":"TypeError: not a function\n    at map (native)\n    at <anonymous> (<cell>:1:147)\n"}}
+//@ helpers-68 8c03512f638d3252
+{"status":1,"report":{"calls":[],"output":[{"text":"[[4,6],{\"value\":4,\"done\":false}]","type":"text"}]}}
+//@ helpers-69 2e00673fe6c90ddc
+{"status":1,"report":{"calls":[],"output":[{"text":"[[2,3],[1,1,2,2],6,true,false,2]","type":"text"}]}}
+//@ helpers-70 e2ac894fd7a285d3
+{"status":1,"report":{"calls":[],"output":[{"text":"[[1,0],[2,1]]","type":"text"}]}}
+//@ helpers-71 24bf5273522b2288
+{"status":1,"report":{"calls":[],"output":[{"text":"[]","type":"text"}]}}
+//@ helpers-72 392628a5994e57dc
+{"status":1,"report":{"calls":[],"output":[{"text":"[{\"value\":1,\"done\":false},{\"value\":\"<undefined>\",\"done\":true},{\"value\":\"<undefined>\",\"done\":true},[\"next\",\"return\"]]","type":"text"}]}}
+//@ helpers-73 45cc1b3da9a62044
+{"status":2,"report":{"calls":[],"output":[],"error":"TypeError: empty iterator\n    at reduce (native)\n    at <anonymous> (<cell>:1:146)\n"}}
+//@ helpers-74 32f60460ff07484e
+{"status":2,"report":{"calls":[],"output":[],"error":"RangeError: must be positive\n    at take (native)\n    at <anonymous> (<cell>:1:147)\n"}}
+//@ helpers-75 199a242b0fc75303
+{"status":1,"report":{"calls":[],"output":[{"text":"[{\"value\":1,\"done\":false},{\"value\":\"<undefined>\",\"done\":true},1]","type":"text"}]}}
+//@ helpers-76 f4637c373a905692
+{"status":1,"report":{"calls":[],"output":[{"text":"[3,1,true,2]","type":"text"}]}}
+//@ helpers-77 3423b85ed0ed8a02
+{"status":1,"report":{"calls":[],"output":[{"text":"[[[1,2],[3,4],[5]],[[1,2],[2,3]],true,\"1-2\"]","type":"text"}]}}
+//@ helpers-78 9881f25b68f08266
+{"status":1,"report":{"calls":[],"output":[{"text":"[true,\"function\"]","type":"text"}]}}
+//@ iter-map-done 9607063dddf92d14
+{"status":1,"report":{"calls":[],"output":[{"text":"{\"value\":\"<undefined>\",\"done\":true}","type":"text"}]}}
+//@ iter-set-done 6a5abd75a42e8ee9
+{"status":1,"report":{"calls":[],"output":[{"text":"{\"value\":\"<undefined>\",\"done\":true}","type":"text"}]}}
+//@ iter-array-done 169b0d4e8b3b36c2
+{"status":1,"report":{"calls":[],"output":[{"text":"{\"value\":\"<undefined>\",\"done\":true}","type":"text"}]}}
+//@ iter-next-under-collection 0f616366fc57355f
+{"status":1,"report":{"calls":[],"output":[{"text":"[2000,1999000]","type":"text"}]}}
+//@ iterator-helper-return-early 8a006fc66d08a5b7
+{"status":1,"report":{"calls":[],"output":[{"text":"[[],[\"closed\",\"closed2\"]]","type":"text"}]}}
+//@ iterator-getter 4459132613819635
+{"status":1,"report":{"calls":[],"output":[{"text":"[[1,2],[1,2]]","type":"text"}]}}
+//@ for-member-targets 8ba3cfce17e85d82
+{"status":1,"report":{"calls":[],"output":[{"text":"[1,2,3,4,5,13,17,21,\"z\",\"2,2\"]","type":"text"}]}}
+//@ for-target-frozen b2eea6bb210b012b
+{"status":1,"report":{"calls":[],"output":[{"text":"TypeError","type":"text"}]}}
+//@ for-target-call 15a410a1eb06a109
+{"status":2,"report":{"calls":[],"output":[],"error":"SyntaxError: invalid for in/of left hand-side\n    at <cell>:1:144\n"}}
+//@ for-target-junk bd76f0ba5f7c4b0a
+{"status":2,"report":{"calls":[],"output":[],"error":"SyntaxError: expected 'of' or 'in' in for control expression\n    at <cell>:1:142\n"}}
+//@ iter-result-getters ce6cf091f062f335
+{"status":1,"report":{"calls":[],"output":[{"text":"[[0,1,2,0],[0,1],0,1,[0,1],\"v1\",\"d00 v00 d10 v10 d20 v20 d30 d00 v00 d10 v10 d20 d00 v00 d10 v10 closed d00 v00 d10 v10 d20 d00 v00 d10 v10\"]","type":"text"}]}}
+//@ helpers-argument-order 017247c56515a1ea
+{"status":1,"report":{"calls":[],"output":[{"text":"[\"return\",\"map TypeError\",\"return\",\"filter TypeError\",\"return\",\"take RangeError\",\"return\",\"drop RangeError\",\"return\",\"chunks RangeError\",\"return\",\"windows TypeError\",\"return\",\"includes TypeError\",\"return\",\"every TypeError\"]","type":"text"}]}}
+//@ helpers-value-getter-throws abb63bff6992f360
+{"status":1,"report":{"calls":[],"output":[{"text":"[\"map value\",\"filter value\",\"flatMap value\",\"take value\",\"drop value\",\"toArray value\"]","type":"text"}]}}
+//@ helpers-callback-error-wins bec8442e4d7e11f2
+{"status":1,"report":{"calls":[],"output":[{"text":"[\"return\",\"map callback\",\"return\",\"filter callback\",\"return\",\"flatMap callback\",\"return\",\"forEach callback\",\"return\",\"some callback\",\"return\",\"every callback\",\"return\",\"find callback\",\"return\",\"reduce callback\",\"return\",\"return at yield close\"]","type":"text"}]}}
+//@ helpers-chunks-windows 3c9a37c807fa2529
+{"status":1,"report":{"calls":[],"output":[{"text":"[[[1,2],[3,4],[5]],[[1,2,3],[2,3,4],[3,4,5]],[],[[1,2]],false,true,\"1-2-3-4-5\"]","type":"text"}]}}
+//@ iterator-concat 3203c6b909c90934
+{"status":1,"report":{"calls":[],"output":[{"text":"[[\"open a\",\"open b\",\"open c\",\"close c\",1,2,3,\"{\\\"done\\\":true}\",\"{\\\"done\\\":true}\",\"1,2,x,y\",\"TypeError\",\"TypeError\"],0,\"[object Iterator Helper]\"]","type":"text"}]}}
+//@ iterator-zip 676d84e48517d996
+{"status":1,"report":{"calls":[],"output":[{"text":"[[[[1,\"a\"],[2,\"b\"]],[[1,\"a\"],[2,\"b\"],[3,\"z\"]],[[1,\"<undefined>\"]],\"TypeError\",\"TypeError\",\"TypeError\",\"TypeError\",\"TypeError\",[{\"a\":1,\"b\":\"x\"},{\"a\":2,\"b\":\"y\"}],[{\"a\":1,\"b\":3},{\"a\":2,\"b\":9}]],1,1]","type":"text"}]}}
+//@ iterator-zip-close-order e68e93e4abe3d670
+{"status":1,"report":{"calls":[],"output":[{"text":"[\"close 3\",\"close 2\",\"close 1\",\"close 5\",\"close 4\",\"{\\\"done\\\":true}\",\"close 7\",\"close 6\"]","type":"text"}]}}
+//@ helpers-discarded 279ba8f6d549b0a2
+{"status":1,"report":{"calls":[],"output":[{"text":"20000100000","type":"text"}]}}

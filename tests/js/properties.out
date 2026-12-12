@@ -1,0 +1,113 @@
+# quickjs-ng's replies at a71d444b, recorded by jsdiff and frozen (tools/jsdiff.zig).
+//@ props-1 6fd3cbc169d118d6
+{"status":2,"report":{"calls":[],"output":[],"error":"TypeError: 'a' is read-only\n    at <anonymous> (<cell>:1:170)\n"}}
+//@ props-2 d33481df9c614602
+{"status":2,"report":{"calls":[],"output":[],"error":"TypeError: object is not extensible\n    at <anonymous> (<cell>:1:170)\n"}}
+//@ props-3 ece369dc33bde02e
+{"status":2,"report":{"calls":[],"output":[],"error":"TypeError: could not delete property\n    at <anonymous> (<cell>:1:177)\n"}}
+//@ props-4 df86ce077c120103
+{"status":2,"report":{"calls":[],"output":[{"text":"[2,true,false,false]","type":"text"}],"error":"TypeError: could not delete property\n    at <anonymous> (<cell>:1:261)\n"}}
+//@ props-5 db75d381adfa8d05
+{"status":2,"report":{"calls":[],"output":[{"text":"[{},false,true]","type":"text"}],"error":"TypeError: object is not extensible\n    at <anonymous> (<cell>:1:257)\n"}}
+//@ props-6 2ceece5780295d05
+{"status":2,"report":{"calls":[],"output":[{"text":"{\"value\":1,\"writable\":false,\"enumerable\":false,\"configurable\":false}","type":"text"}],"error":"TypeError: property is not configurable\n    at defineProperty (native)\n    at <anonymous> (<cell>:1:263)\n"}}
+//@ props-7 26b48aa2739f1f04
+{"status":2,"report":{"calls":[],"output":[],"error":"TypeError: could not delete property\n    at <anonymous> (<cell>:1:201)\n"}}
+//@ props-8 ad21bb39d64389d6
+{"status":1,"report":{"calls":[],"output":[{"text":"[6,{\"value\":6,\"writable\":true,\"enumerable\":false,\"configurable\":false}]","type":"text"}]}}
+//@ props-9 b0e35af1fa12bef7
+{"status":2,"report":{"calls":[],"output":[],"error":"TypeError: '0' is read-only\n    at <anonymous> (<cell>:1:168)\n"}}
+//@ props-10 d4d4aa25a934d4ce
+{"status":2,"report":{"calls":[],"output":[],"error":"TypeError: object is not extensible\n    at push (native)\n    at <anonymous> (<cell>:1:169)\n"}}
+//@ props-11 eae537300c22328d
+{"status":2,"report":{"calls":[],"output":[{"text":"[5,2]","type":"text"}],"error":"TypeError: object is not extensible\n    at <anonymous> (<cell>:1:185)\n"}}
+//@ props-12 dc42a34b4102f777
+{"status":1,"report":{"calls":[],"output":[{"text":"[{\"value\":\"@Symbol(Symbol.iterator)\",\"writable\":false,\"enumerable\":false,\"configurable\":false},{\"value\":{},\"writable\":true,\"enumerable\":false,\"configurable\":false},{\"value\":{},\"writable\":false,\"enumerable\":false,\"configurable\":false},{\"value\":3.141592653589793,\"writable\":false,\"enumerable\":false,\"configurable\":false}]","type":"text"}]}}
+//@ props-13 3e681700b1dbb627
+{"status":2,"report":{"calls":[],"output":[{"text":"[true,true,false,true]","type":"text"}],"error":"TypeError: circular prototype chain\n    at setPrototypeOf (native)\n    at <anonymous> (<cell>:1:341)\n"}}
+//@ props-14 111e96baa5d095a7
+{"status":1,"report":{"calls":[],"output":[{"text":"[[\"apply\",\"construct\",\"defineProperty\",\"deleteProperty\",\"get\",\"getOwnPropertyDescriptor\",\"getPrototypeOf\",\"has\",\"isExtensible\",\"ownKeys\",\"preventExtensions\",\"set\",\"setPrototypeOf\"],2,true,3,5]","type":"text"}]}}
+//@ props-15 65add0856cedf0f6
+{"status":1,"report":{"calls":[],"output":[{"text":"[4,true,true,false,false]","type":"text"}]}}
+//@ props-16 7a50f02b0c7ec3f1
+{"status":2,"report":{"calls":[],"output":[],"error":"TypeError: not an object\n    at get (native)\n    at <anonymous> (<cell>:1:142)\n"}}
+//@ props-17 6b520b49f780dc72
+{"status":1,"report":{"calls":[],"output":[{"text":"{\"a\":{\"value\":1,\"writable\":true,\"enumerable\":true,\"configurable\":true},\"b\":{\"set\":\"<undefined>\",\"enumerable\":true,\"configurable\":true}}","type":"text"}]}}
+//@ props-18 29e758d0a7e0e752
+{"status":1,"report":{"calls":[],"output":[{"text":"[{\"a\":1},2]","type":"text"}]}}
+//@ props-19 d7091ed2a55f7d31
+{"status":1,"report":{"calls":[],"output":[{"text":"{\"odd\":[1,3],\"even\":[2,4]}","type":"text"}]}}
+//@ props-20 c8bac5071468e433
+{"status":1,"report":{"calls":[],"output":[{"text":"[[false,[1]],[true,[2,3]]]","type":"text"}]}}
+//@ props-21 2b38e57f2d8702d3
+{"status":1,"report":{"calls":[],"output":[{"text":"\"[object Reflect]\"","type":"text"}]}}
+//@ props-more-1 320a3ba94001776e
+{"status":2,"report":{"calls":[],"output":[],"error":"TypeError: could not delete property\n    at pop (native)\n    at <anonymous> (<cell>:1:169)\n"}}
+//@ props-more-2 67be8d5cf19408f5
+{"status":2,"report":{"calls":[],"output":[],"error":"TypeError: 'length' is read-only\n    at <anonymous> (<cell>:1:168)\n"}}
+//@ props-more-3 c18c3689e62ed00a
+{"status":2,"report":{"calls":[],"output":[],"error":"TypeError: could not delete property\n    at pop (native)\n    at <anonymous> (<cell>:1:167)\n"}}
+//@ props-more-4 e1f19ecb5a512bc3
+{"status":2,"report":{"calls":[],"output":[{"text":"[1]","type":"text"}],"error":"TypeError: object is not extensible\n    at push (native)\n    at <anonymous> (<cell>:1:198)\n"}}
+//@ props-more-5 8a1b4baf808ca76b
+{"status":2,"report":{"calls":[],"output":[],"error":"TypeError: '0' is read-only\n    at sort (native)\n    at <anonymous> (<cell>:1:169)\n"}}
+//@ props-more-6 6798252b023a0704
+{"status":1,"report":{"calls":[],"output":[{"text":"[[3,1],[3,1],[3,1,1],true,false]","type":"text"}]}}
+//@ props-more-7 08994186c3193890
+{"status":2,"report":{"calls":[],"output":[],"error":"TypeError: property is not configurable\n    at defineProperty (native)\n    at <anonymous> (<cell>:1:247)\n"}}
+//@ props-more-8 c10afa9313e2ab54
+{"status":2,"report":{"calls":[],"output":[],"error":"TypeError: no setter for property\n    at <anonymous> (<cell>:1:204)\n"}}
+//@ props-more-9 83f0c3839d68e220
+{"status":1,"report":{"calls":[],"output":[{"text":"[2,{\"value\":2,\"writable\":false,\"enumerable\":true,\"configurable\":true}]","type":"text"}]}}
+//@ props-more-10 1f89d8c279c4addb
+{"status":1,"report":{"calls":[],"output":[{"text":"[9,\"<undefined>\"]","type":"text"}]}}
+//@ props-more-11 25b266251e7c5ce5
+{"status":2,"report":{"calls":[],"output":[],"error":"TypeError: Getter must be a function\n    at defineProperty (native)\n    at <anonymous> (<cell>:1:141)\n"}}
+//@ props-more-12 0712e2588847905d
+{"status":2,"report":{"calls":[],"output":[],"error":"TypeError: Invalid property descriptor. Cannot both specify accessors and a value or writable attribute\n    at defineProperty (native)\n    at <anonymous> (<cell>:1:141)\n"}}
+//@ props-more-13 07971d6b147a01ce
+{"status":2,"report":{"calls":[],"output":[],"error":"TypeError: not an object\n    at defineProperty (native)\n    at <anonymous> (<cell>:1:141)\n"}}
+//@ props-more-14 5988e077d5469028
+{"status":1,"report":{"calls":[],"output":[{"text":"{\"value\":2,\"writable\":true,\"enumerable\":false,\"configurable\":false}","type":"text"}]}}
+//@ props-more-15 778844c6fdee1d80
+{"status":1,"report":{"calls":[],"output":[{"text":"{\"value\":2,\"writable\":false,\"enumerable\":false,\"configurable\":true}","type":"text"}]}}
+//@ props-more-16 0745a88615cb38c3
+{"status":1,"report":{"calls":[],"output":[{"text":"{\"value\":\"a\",\"writable\":false,\"enumerable\":true,\"configurable\":false}","type":"text"}]}}
+//@ props-more-17 2805d5a00aa5b6bb
+{"status":1,"report":{"calls":[],"output":[{"text":"{\"n\":{\"m\":2}}","type":"text"}]}}
+//@ props-more-18 10936e5857cf64bc
+{"status":2,"report":{"calls":[],"output":[],"error":"TypeError: 'x' is read-only\n    at <anonymous> (<cell>:1:178)\n"}}
+//@ props-more-19 0eb6e533d6f41280
+{"status":1,"report":{"calls":[],"output":[{"text":"[true,true,false,true,false]","type":"text"}]}}
+//@ accessor-rest-getter fb2dd4e500a05ec2
+{"status":1,"report":{"calls":[],"output":[{"text":"21000","type":"text"}]}}
+//@ accessor-bound f06558e9d5d44bed
+{"status":1,"report":{"calls":[],"output":[{"text":"7 3","type":"text"}]}}
+//@ inherited-readonly c5e7d81e7ff45a61
+{"status":1,"report":{"calls":[],"output":[{"text":"TypeError false","type":"text"}]}}
+//@ inherited-readonly-messages 731291e073ab2c9a
+{"status":1,"report":{"calls":[],"output":[{"text":"'x' is read-only | '0' is read-only | 'y' is read-only | 'z' is read-only","type":"text"}]}}
+//@ object-create-descriptors 77585b8eaac4335f
+{"status":1,"report":{"calls":[],"output":[{"text":"[7,8,[\"x\"],true,2,1,\"TypeError\",true]","type":"text"}]}}
+//@ descriptors-own-proto 8395b54155bb696b
+{"status":1,"report":{"calls":[],"output":[{"text":"[true,true,7,[\"__proto__\",\"a\"]]","type":"text"}]}}
+//@ index-key-fast-paths 5dafac6ba22668fe
+{"status":1,"report":{"calls":[],"output":[{"text":"[true,false,true,false,true,false,false]","type":"text"},{"text":"[true,\"p\"]","type":"text"},{"text":"[\"TypeError\"]","type":"text"},{"text":"[\"TypeError\"]","type":"text"},{"text":"[\"TypeError\"]","type":"text"},{"text":"[[2,4,6],[1,2,3],[1,3]]","type":"text"},{"text":"[\"a0\",\"a-5\",\"7b\",\"c9007199254740992\",\"c9007199254740994\",\"d1.5\",\"é1\",\"中2\",\"0\",\"3\"]","type":"text"}]}}
+//@ sort-sparse-room 472c18c6af63dbe6
+{"status":1,"report":{"calls":[],"output":[{"text":"[5000000,\"a\",\"b\",false]","type":"text"}]}}
+//@ global-getter a1d1c0404e5399e9
+{"status":1,"report":{"calls":[],"output":[{"text":"[15,5,\"number\"]","type":"text"}]}}
+//@ global-setter f953a2892939eeb3
+{"status":1,"report":{"calls":[],"output":[{"text":"[4,4]","type":"text"}]}}
+//@ global-delete ac2b1d26ba3b3d3c
+{"status":2,"report":{"calls":[],"output":[{"text":"[3,\"undefined\"]","type":"text"}],"error":"ReferenceError: gy is not defined\n    at <anonymous> (<cell>:1:246)\n"}}
+//@ site-shadow e8f0523a663af3c2
+{"status":1,"report":{"calls":[],"output":[{"text":"[2,3,\"own\",4]","type":"text"}]}}
+//@ site-proto 39f6925528aadc96
+{"status":1,"report":{"calls":[],"output":[{"text":"[2,3,\"p\"]","type":"text"}]}}
+//@ site-getter 29dcad0489eab9f5
+{"status":1,"report":{"calls":[],"output":[{"text":"[5,5,\"g\",5]","type":"text"}]}}
+//@ site-string c4922b3e07738330
+{"status":1,"report":{"calls":[],"output":[{"text":"[\"a\",\"b\",\"T\"]","type":"text"}]}}
+//@ site-moved 50938a04a0231453
+{"status":1,"report":{"calls":[],"output":[{"text":"[\"a\",\"a\",\"a2\"]","type":"text"}]}}

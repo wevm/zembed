@@ -1,0 +1,94 @@
+# quickjs-ng's replies at a71d444b, recorded by jsdiff and frozen (tools/jsdiff.zig).
+# Node V8: generator-method-shadow.
+//@ generator-method-shadow 8da2dd77757fe663
+{"status":1,"report":{"calls":[],"output":[{"text":"[1,41,2]","type":"text"}]}}
+//@ generator-1 f507c4a571383522
+{"status":1,"report":{"calls":[],"output":[{"text":"[{\"value\":1,\"done\":false},{\"value\":2,\"done\":false},{\"value\":3,\"done\":true},{\"value\":\"<undefined>\",\"done\":true}]","type":"text"}]}}
+//@ generator-2 6706c6d64550f79d
+{"status":1,"report":{"calls":[],"output":[{"text":"[1,11,{\"value\":14,\"done\":true}]","type":"text"}]}}
+//@ generator-3 593faa929b40f160
+{"status":1,"report":{"calls":[],"output":[{"text":"[0,1,2,3,4]","type":"text"}]}}
+//@ generator-4 4bc01ab3f621508c
+{"status":1,"report":{"calls":[],"output":[{"text":"[1,2,\"a\",\"b\",9]","type":"text"}]}}
+//@ generator-5 955432461486a104
+{"status":1,"report":{"calls":[],"output":[{"text":"[\"fin\"]","type":"text"}]}}
+//@ generator-6 045ee7098d37ecd2
+{"status":1,"report":{"calls":[],"output":[{"text":"[{\"value\":\"caught x\",\"done\":false},{\"value\":\"<undefined>\",\"done\":true}]","type":"text"}]}}
+//@ generator-7 261b47d63f3afc35
+{"status":1,"report":{"calls":[],"output":[{"text":"[{\"value\":5,\"done\":true},{\"value\":\"<undefined>\",\"done\":true}]","type":"text"}]}}
+//@ generator-8 9006cdfd4a6af8a9
+{"status":1,"report":{"calls":[],"output":[{"text":"[{\"value\":\"f\",\"done\":false},{\"value\":5,\"done\":true},{\"value\":\"<undefined>\",\"done\":true}]","type":"text"}]}}
+//@ generator-9 6f7a9ba647a8152b
+{"status":2,"report":{"calls":[],"output":[],"error":"Error: early\n    at <anonymous> (<cell>:1:190)\n"}}
+//@ generator-10 1aa7dbb45c541d16
+{"status":2,"report":{"calls":[],"output":[],"error":"TypeError: cannot invoke a running generator\n    at next (native)\n    at g (<cell>:1:153)\n    at next (native)\n    at <anonymous> (<cell>:1:181)\n"}}
+//@ generator-11 8e5e89419a07c3af
+{"status":1,"report":{"calls":[],"output":[{"text":"[[4],[1,2],[\"s\"]]","type":"text"}]}}
+//@ generator-12 eb0ed27fc75f76e5
+{"status":1,"report":{"calls":[],"output":[{"text":"[3,6]","type":"text"}]}}
+//@ generator-13 d62e7fc0737aaa50
+{"status":2,"report":{"calls":[],"output":[],"error":"ReferenceError: boom is not defined\n    at g (<cell>:1:151)\n    at <anonymous> (<cell>:1:161)\n"}}
+//@ generator-14 9a0d6a3815977fb8
+{"status":2,"report":{"calls":[],"output":[],"error":"TypeError: g is not a constructor\n    at <anonymous> (<cell>:1:156)\n"}}
+//@ generator-15 af2ea6e5e7dea08c
+{"status":1,"report":{"calls":[],"output":[{"text":"[\"function\",true,true,\"function* g() {}\"]","type":"text"}]}}
+//@ generator-16 a563585ec1afa8b1
+{"status":1,"report":{"calls":[],"output":[{"text":"[0,1,1,2,3,5,8,13,21,34]","type":"text"}]}}
+//@ generator-17 fcaf80de5db40929
+{"status":1,"report":{"calls":[],"output":[{"text":"[1,2,\"<undefined>\",[1,2],2,2]","type":"text"}]}}
+//@ generator-18 cd9ac201e2acc25b
+{"status":1,"report":{"calls":[],"output":[{"text":"3","type":"text"}]}}
+//@ generator-19 3676193655ecc523
+{"status":1,"report":{"calls":[],"output":[{"text":"[\"a\",\"r\"]","type":"text"}]}}
+//@ generator-20 bdede56a817c735e
+{"status":2,"report":{"calls":[],"output":[],"error":"TypeError: not a generator\n    at next (native)\n    at call (native)\n    at <anonymous> (<cell>:1:189)\n"}}
+//@ generator-21 d459e83984c061b5
+{"status":1,"report":{"calls":[],"output":[{"text":"[\"<undefined>\"]","type":"text"}]}}
+//@ generator-22 af4be7fc3b5dba6e
+{"status":1,"report":{"calls":[],"output":[{"text":"[{\"value\":1,\"done\":false},{\"value\":\"a\",\"done\":false},{\"value\":\"b\",\"done\":true},{\"value\":\"<undefined>\",\"done\":true}]","type":"text"}]}}
+//@ generator-23 d8eb870674f1e2cb
+{"status":1,"report":{"calls":[],"output":[{"text":"[[\"f\",\"e\"],{\"value\":\"<undefined>\",\"done\":true}]","type":"text"}]}}
+//@ generator-24 0ba3ee0d38c40fac
+{"status":1,"report":{"calls":[],"output":[{"text":"[1,2,3]","type":"text"}]}}
+//@ yield-star-1 3676193655ecc523
+{"status":1,"report":{"calls":[],"output":[{"text":"[\"a\",\"r\"]","type":"text"}]}}
+//@ yield-star-2 4cebf362223b921c
+{"status":1,"report":{"calls":[],"output":[{"text":"[{\"value\":1,\"done\":false},{\"value\":\"X\",\"done\":false},{\"value\":\"done:Y\",\"done\":true},{\"value\":\"<undefined>\",\"done\":true}]","type":"text"}]}}
+//@ yield-star-3 e02a033908d18136
+{"status":1,"report":{"calls":[],"output":[{"text":"[{\"value\":\"inner caught boom\",\"done\":false},{\"value\":\"<undefined>\",\"done\":true}]","type":"text"}]}}
+//@ yield-star-4 cdd6e7caf75e679a
+{"status":1,"report":{"calls":[],"output":[{"text":"[{\"value\":7,\"done\":true},[\"inner fin\",\"outer fin\"]]","type":"text"}]}}
+//@ yield-star-5 2749a60d6afaa2d4
+{"status":2,"report":{"calls":[],"output":[],"error":"TypeError: iterator does not have a throw method\n    at g (<cell>:1:150)\n    at throw (native)\n    at <anonymous> (<cell>:1:207)\n"}}
+//@ yield-star-6 808d5e9485130617
+{"status":1,"report":{"calls":[],"output":[{"text":"[{\"value\":3,\"done\":true},{\"value\":\"<undefined>\",\"done\":true}]","type":"text"}]}}
+//@ yield-star-7 1918394af3a901ca
+{"status":1,"report":{"calls":[],"output":[{"text":"[{\"value\":1,\"done\":false},{\"value\":2,\"done\":false},{\"value\":\"<undefined>\",\"done\":true},[[\"n\",\"<undefined>\"],[\"n\",\"b\"],[\"n\",\"c\"],[\"res\",3]]]","type":"text"}]}}
+//@ yield-star-8 14f95d9b555b1505
+{"status":1,"report":{"calls":[],"output":[{"text":"[{\"value\":\"rv\",\"done\":false},[[\"r\",\"q\"]]]","type":"text"}]}}
+//@ yield-star-9 af9a57a2da26385e
+{"status":2,"report":{"calls":[],"output":[],"error":"TypeError: value is not iterable\n    at g (<cell>:1:150)\n    at <anonymous> (<cell>:1:166)\n"}}
+//@ yield-star-10 c0ceed37e57d4589
+{"status":2,"report":{"calls":[],"output":[],"error":"TypeError: not an object\n    at g (<cell>:1:161)\n    at <anonymous> (<cell>:1:222)\n"}}
+//@ yield-star-11 4593a9ee96ce7934
+{"status":1,"report":{"calls":[],"output":[{"text":"[4]","type":"text"}]}}
+//@ yield-star-12 b6e027c69f20d1bd
+{"status":1,"report":{"calls":[],"output":[{"text":"[1,[2,3]]","type":"text"}]}}
+//@ yield-star-13 ff3dbf47175745f4
+{"status":1,"report":{"calls":[],"output":[{"text":"[true]","type":"text"}]}}
+//@ genfn-38 6da8a01833bdc37b
+{"status":1,"report":{"calls":[],"output":[{"text":"[\"GeneratorFunction\",1,[\"length\",\"name\",\"prototype\"],true,\"GeneratorFunction\"]","type":"text"}]}}
+//@ genfn-39 a35cdb74837b5705
+{"status":1,"report":{"calls":[],"output":[{"text":"[\"AsyncFunction\",[\"constructor\"],true,\"<undefined>\"]","type":"text"}]}}
+//@ genfn-40 6b7ce336d42856c2
+{"status":1,"report":{"calls":[],"output":[{"text":"[{\"value\":{},\"writable\":false,\"enumerable\":false,\"configurable\":true},{\"value\":{},\"writable\":false,\"enumerable\":false,\"configurable\":true},true]","type":"text"}]}}
+//@ genfn-41 06fe342c27fb3afe
+{"status":1,"report":{"calls":[],"output":[{"text":"[\"GeneratorFunction\",\"AsyncFunction\",\"AsyncFunction\"]","type":"text"}]}}
+//@ genfn-42 d1860ecff23a0434
+{"status":1,"report":{"calls":[],"output":[{"text":"[\"[object GeneratorFunction]\",\"[object AsyncFunction]\",\"function\"]","type":"text"}]}}
+//@ genfn-43 2fc4cfb0b5927da6
+{"status":1,"report":{"calls":[],"output":[{"text":"[true,true,true,{\"value\":1,\"done\":false}]","type":"text"}]}}
+//@ genfn-44 a35cdb74837b5705
+{"status":1,"report":{"calls":[],"output":[{"text":"[\"AsyncFunction\",[\"constructor\"],true,\"<undefined>\"]","type":"text"}]}}
+//@ generator-var-return c38eb0a5d1f045f0
+{"status":1,"report":{"calls":[],"output":[{"text":"[{\"value\":5,\"done\":true},{\"done\":true},{\"value\":7,\"done\":true},{\"done\":true}]","type":"text"}]}}

@@ -1,0 +1,31 @@
+# quickjs-ng's replies at a71d444b, recorded by jsdiff and frozen (tools/jsdiff.zig).
+//@ jobs-settle-once 0308454e6f667e1e
+{"status":1,"report":{"calls":[],"output":[{"text":"[\"r1\",\"r1\"]","type":"text"}]}}
+//@ jobs-handler acc6b0b9f2f16168
+{"status":1,"report":{"calls":[],"output":[{"text":"[\"a-f\",\"b-r\",\"c-f\",\"d-r\"]","type":"text"}]}}
+//@ jobs-order 9291098093fcc7a8
+{"status":1,"report":{"calls":[],"output":[{"text":"[\"x\",1,2,3,4]","type":"text"}]}}
+//@ jobs-all-run 68bc7bd4adadd032
+{"status":1,"report":{"calls":[],"output":[{"text":"[1,2]","type":"text"}]}}
+//@ jobs-last aad65fca77f72411
+{"status":1,"report":{"calls":[],"output":[{"text":"ran","type":"text"}]}}
+//@ jobs-native-throw c7fa1dfe7142973a
+{"status":1,"report":{"calls":[],"output":[{"text":"URIError","type":"text"}]}}
+//@ jobs-already-resolved 4bfd66d602058aca
+{"status":1,"report":{"calls":[],"output":[{"text":"1","type":"text"}]}}
+//@ jobs-thenable-throws d94c4b7f34cb98be
+{"status":1,"report":{"calls":[],"output":[{"text":"boom","type":"text"}]}}
+//@ jobs-executor-throws-after-resolve 4f588a5047f85702
+{"status":1,"report":{"calls":[],"output":[{"text":"1","type":"text"}]}}
+//@ jobs-adoption-pair a5581637748ced8d
+{"status":1,"report":{"calls":[],"output":[{"text":"1","type":"text"}]}}
+//@ jobs-bound-handler 25ea7f2c98bdedfd
+{"status":1,"report":{"calls":[],"output":[{"text":"2","type":"text"}]}}
+//@ jobs-native-handler-redirect f1a2b7a241fea6be
+{"status":1,"report":{"calls":[],"output":[{"text":"[\"ok\",\"5\"]","type":"text"}]}}
+//@ jobs-resolving-handler-chain 590f7e0696b88c28
+{"status":1,"report":{"calls":[],"output":[{"text":"[300,299,5650,300]","type":"text"}]}}
+//@ promise-all-noniterable 59dacff52dc67d6f
+{"status":1,"report":{"calls":[],"output":[{"text":"TypeError TypeError TypeError TypeError TypeError TypeError TypeError TypeError","type":"text"}]}}
+//@ promise-combinator-protocol 9ed7a84d7b7ecd54
+{"status":1,"report":{"calls":[],"output":[{"text":"[\"closed\",\"all:then\",\"closed\",\"allSettled:then\",\"closed\",\"race:then\",\"closed\",\"any:then\",true,2,6,true,\"[1,2]\",true,false]","type":"text"}]}}
