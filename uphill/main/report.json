@@ -1,6 +1,6 @@
 {
   "version": 1,
-  "score": 81,
+  "score": 80,
   "categories": [
     {
       "name": "cells",
@@ -16,7 +16,7 @@
           "description": "Start a cell process at once. Restore the realm from its image and touch no memory a cell does not use.",
           "kind": "time",
           "unit": "ns",
-          "value": 1153000,
+          "value": 1059000,
           "item": null,
           "score": 99,
           "target": 2000000,
@@ -33,7 +33,7 @@
           "description": "Keep a later cell in an open process cheap. Reuse the process's buffers instead of rebuilding them.",
           "kind": "time",
           "unit": "ns",
-          "value": 99000,
+          "value": 83000,
           "item": null,
           "score": 100,
           "target": 500000,
@@ -50,9 +50,9 @@
           "description": "Hand a nested call to the host and resume on its answer without delay.",
           "kind": "time",
           "unit": "ns",
-          "value": 41200,
+          "value": 30500,
           "item": null,
-          "score": 95,
+          "score": 99,
           "target": 50000,
           "default": 50000,
           "note": null,
@@ -67,7 +67,7 @@
           "description": "Run a numeric loop at the speed of the best engine. Keep dispatch and number arithmetic off the slow path.",
           "kind": "time",
           "unit": "ns",
-          "value": 43029000,
+          "value": 36274000,
           "item": null,
           "score": 100,
           "target": 250000000,
@@ -84,9 +84,9 @@
           "description": "Call a function at the speed of the best engine. Keep frames in the host's buffers and allocate none per call.",
           "kind": "time",
           "unit": "ns",
-          "value": 6895000,
+          "value": 6011000,
           "item": null,
-          "score": 98,
+          "score": 99,
           "target": 11000000,
           "default": 11000000,
           "note": null,
@@ -101,7 +101,7 @@
           "description": "Parse and stringify JSON at the speed of the best engine.",
           "kind": "time",
           "unit": "ns",
-          "value": 26347000,
+          "value": 22451000,
           "item": null,
           "score": 99,
           "target": 45000000,
@@ -118,9 +118,9 @@
           "description": "Match and replace at the speed of the best engine. Build each result string once, never by repeated concatenation.",
           "kind": "time",
           "unit": "ns",
-          "value": 9379000,
+          "value": 8105000,
           "item": null,
-          "score": 96,
+          "score": 98,
           "target": 12000000,
           "default": 12000000,
           "note": null,
@@ -135,9 +135,9 @@
           "description": "Join, split, and search strings at the speed of the best engine. Build each result string once.",
           "kind": "time",
           "unit": "ns",
-          "value": 16213000,
+          "value": 14514000,
           "item": null,
-          "score": 96,
+          "score": 97,
           "target": 21000000,
           "default": 21000000,
           "note": null,
@@ -152,9 +152,9 @@
           "description": "Fill a Map and sort its objects at the speed of the best engine. Find a key by its hash, never by a scan.",
           "kind": "time",
           "unit": "ns",
-          "value": 192451000,
+          "value": 164987000,
           "item": null,
-          "score": 99,
+          "score": 100,
           "target": 370000000,
           "default": 370000000,
           "note": null,
@@ -169,9 +169,9 @@
           "description": "Settle and await promises at the speed of the best engine.",
           "kind": "time",
           "unit": "ns",
-          "value": 10815000,
+          "value": 9191000,
           "item": null,
-          "score": 97,
+          "score": 98,
           "target": 15000000,
           "default": 15000000,
           "note": null,
@@ -186,7 +186,7 @@
           "description": "Keep an empty cell's memory small. Reserve the heap and buffers without touching them.",
           "kind": "size",
           "unit": "B",
-          "value": 2138112,
+          "value": 2121728,
           "item": null,
           "score": 99,
           "target": 3500000,
@@ -203,9 +203,9 @@
           "description": "Keep a large heap compact. Lay out each object and Map entry in as few bytes as the best engine.",
           "kind": "size",
           "unit": "B",
-          "value": 27172864,
+          "value": 27156480,
           "item": null,
-          "score": 92,
+          "score": 93,
           "target": 30000000,
           "default": 30000000,
           "note": null,
@@ -237,7 +237,7 @@
           "description": "Thaw a snapshot and continue the cell at once.",
           "kind": "time",
           "unit": "ns",
-          "value": 4724000,
+          "value": 4578000,
           "item": null,
           "score": 99,
           "target": 8000000,
@@ -1986,7 +1986,7 @@
       "title": "Documentation",
       "subject": null,
       "description": null,
-      "score": 70,
+      "score": 69,
       "rounds": 1,
       "metrics": [
         {
@@ -2265,9 +2265,9 @@
           "description": "Avoid weasel words such as \"very\" (write-good `weasel`).",
           "kind": "check",
           "unit": null,
-          "value": 0.8333333333333334,
+          "value": 0.6666666666666666,
           "item": null,
-          "score": 83,
+          "score": 67,
           "target": null,
           "default": null,
           "note": null,
@@ -2276,6 +2276,12 @@
           "rollup": null,
           "items": [
             {
+              "name": "README.md",
+              "value": false,
+              "target": null,
+              "note": "line 54: \"few\" is a weasel word"
+            },
+            {
               "name": "spec/jobs/DESIGN.md",
               "value": false,
               "target": null,
@@ -2283,12 +2289,6 @@
             },
             {
               "name": "DECISIONS.md",
-              "value": true,
-              "target": null,
-              "note": null
-            },
-            {
-              "name": "README.md",
               "value": true,
               "target": null,
               "note": null
@@ -5046,6 +5046,18 @@
           "rollup": null,
           "items": [
             {
+              "name": "3cf27fd",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "c9f853c",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
               "name": "9c94df4",
               "value": true,
               "target": null,
@@ -5129,6 +5141,18 @@
           "weight": 1,
           "rollup": null,
           "items": [
+            {
+              "name": "3cf27fd",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "c9f853c",
+              "value": true,
+              "target": null,
+              "note": null
+            },
             {
               "name": "9c94df4",
               "value": true,
@@ -5214,6 +5238,18 @@
           "rollup": null,
           "items": [
             {
+              "name": "3cf27fd",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "c9f853c",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
               "name": "9c94df4",
               "value": true,
               "target": null,
@@ -5297,6 +5333,18 @@
           "weight": 1,
           "rollup": null,
           "items": [
+            {
+              "name": "3cf27fd",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "c9f853c",
+              "value": true,
+              "target": null,
+              "note": null
+            },
             {
               "name": "9c94df4",
               "value": true,
@@ -5382,6 +5430,18 @@
           "rollup": null,
           "items": [
             {
+              "name": "3cf27fd",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "c9f853c",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
               "name": "9c94df4",
               "value": true,
               "target": null,
@@ -5466,6 +5526,18 @@
           "rollup": null,
           "items": [
             {
+              "name": "3cf27fd",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "c9f853c",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
               "name": "9c94df4",
               "value": true,
               "target": null,
@@ -5549,6 +5621,18 @@
           "weight": 1,
           "rollup": null,
           "items": [
+            {
+              "name": "3cf27fd",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "c9f853c",
+              "value": true,
+              "target": null,
+              "note": null
+            },
             {
               "name": "9c94df4",
               "value": true,
@@ -7428,16 +7512,6 @@
     {
       "category": "documentation",
       "subject": null,
-      "metric": "weasel-words",
-      "item": "spec/jobs/DESIGN.md",
-      "items": 1,
-      "value": false,
-      "target": true,
-      "gain": 1
-    },
-    {
-      "category": "documentation",
-      "subject": null,
       "metric": "verb-tenses",
       "item": "DECISIONS.md",
       "items": 1,
@@ -7540,6 +7614,26 @@
       "subject": null,
       "metric": "paragraph-words",
       "item": "spec/modules/DESIGN.md",
+      "items": 1,
+      "value": false,
+      "target": true,
+      "gain": 1
+    },
+    {
+      "category": "documentation",
+      "subject": null,
+      "metric": "weasel-words",
+      "item": "README.md",
+      "items": 1,
+      "value": false,
+      "target": true,
+      "gain": 1
+    },
+    {
+      "category": "documentation",
+      "subject": null,
+      "metric": "weasel-words",
+      "item": "spec/jobs/DESIGN.md",
       "items": 1,
       "value": false,
       "target": true,
