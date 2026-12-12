@@ -1,13 +1,13 @@
 {
   "version": 1,
-  "score": 80,
+  "score": 81,
   "categories": [
     {
       "name": "cells",
       "title": "Cells",
       "subject": "zembed",
       "description": "Cells on each JavaScript engine: startup, CPU on fixed workloads, memory, nested calls, snapshots, and the wasm a page loads.",
-      "score": 97,
+      "score": 98,
       "rounds": 5,
       "metrics": [
         {
@@ -16,7 +16,7 @@
           "description": "Start a cell process at once. Restore the realm from its image and touch no memory a cell does not use.",
           "kind": "time",
           "unit": "ns",
-          "value": 953000,
+          "value": 930000,
           "item": null,
           "score": 100,
           "target": 2000000,
@@ -33,7 +33,7 @@
           "description": "Keep a later cell in an open process cheap. Reuse the process's buffers instead of rebuilding them.",
           "kind": "time",
           "unit": "ns",
-          "value": 92000,
+          "value": 64000,
           "item": null,
           "score": 100,
           "target": 500000,
@@ -50,9 +50,9 @@
           "description": "Hand a nested call to the host and resume on its answer without delay.",
           "kind": "time",
           "unit": "ns",
-          "value": 38300,
+          "value": 24200,
           "item": null,
-          "score": 96,
+          "score": 100,
           "target": 50000,
           "default": 50000,
           "note": null,
@@ -67,7 +67,7 @@
           "description": "Run a numeric loop at the speed of the best engine. Keep dispatch and number arithmetic off the slow path.",
           "kind": "time",
           "unit": "ns",
-          "value": 37441000,
+          "value": 31783000,
           "item": null,
           "score": 100,
           "target": 250000000,
@@ -84,9 +84,9 @@
           "description": "Call a function at the speed of the best engine. Keep frames in the host's buffers and allocate none per call.",
           "kind": "time",
           "unit": "ns",
-          "value": 5836000,
+          "value": 4238000,
           "item": null,
-          "score": 99,
+          "score": 100,
           "target": 11000000,
           "default": 11000000,
           "note": null,
@@ -101,9 +101,9 @@
           "description": "Parse and stringify JSON at the speed of the best engine.",
           "kind": "time",
           "unit": "ns",
-          "value": 23017000,
+          "value": 19628000,
           "item": null,
-          "score": 99,
+          "score": 100,
           "target": 45000000,
           "default": 45000000,
           "note": null,
@@ -118,9 +118,9 @@
           "description": "Match and replace at the speed of the best engine. Build each result string once, never by repeated concatenation.",
           "kind": "time",
           "unit": "ns",
-          "value": 8072000,
+          "value": 6037000,
           "item": null,
-          "score": 98,
+          "score": 99,
           "target": 12000000,
           "default": 12000000,
           "note": null,
@@ -135,9 +135,9 @@
           "description": "Join, split, and search strings at the speed of the best engine. Build each result string once.",
           "kind": "time",
           "unit": "ns",
-          "value": 14032000,
+          "value": 11484000,
           "item": null,
-          "score": 98,
+          "score": 99,
           "target": 21000000,
           "default": 21000000,
           "note": null,
@@ -152,7 +152,7 @@
           "description": "Fill a Map and sort its objects at the speed of the best engine. Find a key by its hash, never by a scan.",
           "kind": "time",
           "unit": "ns",
-          "value": 165137000,
+          "value": 116912000,
           "item": null,
           "score": 100,
           "target": 370000000,
@@ -169,9 +169,9 @@
           "description": "Settle and await promises at the speed of the best engine.",
           "kind": "time",
           "unit": "ns",
-          "value": 9194000,
+          "value": 7473000,
           "item": null,
-          "score": 98,
+          "score": 99,
           "target": 15000000,
           "default": 15000000,
           "note": null,
@@ -186,9 +186,9 @@
           "description": "Keep an empty cell's memory small. Reserve the heap and buffers without touching them.",
           "kind": "size",
           "unit": "B",
-          "value": 2121728,
+          "value": 2187264,
           "item": null,
-          "score": 99,
+          "score": 98,
           "target": 3500000,
           "default": 3500000,
           "note": null,
@@ -203,9 +203,9 @@
           "description": "Keep a large heap compact. Lay out each object and Map entry in as few bytes as the best engine.",
           "kind": "size",
           "unit": "B",
-          "value": 27156480,
+          "value": 27222016,
           "item": null,
-          "score": 93,
+          "score": 92,
           "target": 30000000,
           "default": 30000000,
           "note": null,
@@ -237,9 +237,9 @@
           "description": "Thaw a snapshot and continue the cell at once.",
           "kind": "time",
           "unit": "ns",
-          "value": 3972000,
+          "value": 3212000,
           "item": null,
-          "score": 99,
+          "score": 100,
           "target": 8000000,
           "default": 8000000,
           "note": null,
@@ -1986,7 +1986,7 @@
       "title": "Documentation",
       "subject": null,
       "description": null,
-      "score": 65,
+      "score": 70,
       "rounds": 1,
       "metrics": [
         {
@@ -1995,9 +1995,9 @@
           "description": "Keep each sentence in a paragraph to 25 words or fewer.",
           "kind": "check",
           "unit": null,
-          "value": 0,
+          "value": 0.16666666666666666,
           "item": null,
-          "score": 0,
+          "score": 17,
           "target": null,
           "default": null,
           "note": null,
@@ -2009,13 +2009,7 @@
               "name": "DECISIONS.md",
               "value": false,
               "target": null,
-              "note": "line 9: 28 words (limit 25): \"Each jsdiff entry is  … , then quickjs-ng's replies in the order they came: the…\" (and 15 more)"
-            },
-            {
-              "name": "README.md",
-              "value": false,
-              "target": null,
-              "note": "line 5: 34 words (limit 25): \"It does no I/O, takes every buffer from its host up front, stops between any tw…\" (and 1 more)"
+              "note": "line 17: 28 words (limit 25): \"Each jsdiff entry is  … , then quickjs-ng's replies in the order they came: the…\" (and 15 more)"
             },
             {
               "name": "bench/README.md",
@@ -2040,6 +2034,12 @@
               "value": false,
               "target": null,
               "note": "line 5: 32 words (limit 25): \"The engine is not a pure core, so the lab drives the whole engine with modules …\" (and 5 more)"
+            },
+            {
+              "name": "README.md",
+              "value": true,
+              "target": null,
+              "note": null
             }
           ]
         },
@@ -2049,9 +2049,9 @@
           "description": "Keep each paragraph to about 40 words, and never more than 50.",
           "kind": "check",
           "unit": null,
-          "value": 0,
+          "value": 0.16666666666666666,
           "item": null,
-          "score": 0,
+          "score": 17,
           "target": null,
           "default": null,
           "note": null,
@@ -2063,13 +2063,7 @@
               "name": "DECISIONS.md",
               "value": false,
               "target": null,
-              "note": "line 9: 74 words (limit 50): \"What a recording holds. Each jsdiff entry is  … , then quickjs-ng's replies in …\" (and 10 more)"
-            },
-            {
-              "name": "README.md",
-              "value": false,
-              "target": null,
-              "note": "line 5: 58 words (limit 50): \"A small embeddable JavaScript engine in Zig. It does no I/O, takes every buffer…\""
+              "note": "line 17: 74 words (limit 50): \"What a recording holds. Each jsdiff entry is  … , then quickjs-ng's replies in …\" (and 10 more)"
             },
             {
               "name": "bench/README.md",
@@ -2094,6 +2088,12 @@
               "value": false,
               "target": null,
               "note": "line 23: 70 words (limit 50): \"The world is N linked modules, each importing up to D others in order, over eve…\" (and 1 more)"
+            },
+            {
+              "name": "README.md",
+              "value": true,
+              "target": null,
+              "note": null
             }
           ]
         },
@@ -2117,7 +2117,7 @@
               "name": "DECISIONS.md",
               "value": false,
               "target": null,
-              "note": "line 49: 7 sentences (limit 6): \"The metrics job installs Node and Bun, which Uphill's packs install their linte…\" (and 2 more)"
+              "note": "line 57: 7 sentences (limit 6): \"The metrics job installs Node and Bun, which Uphill's packs install their linte…\" (and 2 more)"
             },
             {
               "name": "README.md",
@@ -2157,9 +2157,9 @@
           "description": "Use the active voice. Avoid passive phrases such as \"is processed\" (write-good `passive`).",
           "kind": "check",
           "unit": null,
-          "value": 0.16666666666666666,
+          "value": 0.3333333333333333,
           "item": null,
-          "score": 17,
+          "score": 33,
           "target": null,
           "default": null,
           "note": null,
@@ -2171,13 +2171,7 @@
               "name": "DECISIONS.md",
               "value": false,
               "target": null,
-              "note": "line 7: \"are frozen\" may be passive voice (and 1 more)"
-            },
-            {
-              "name": "README.md",
-              "value": false,
-              "target": null,
-              "note": "line 5: \"is checked\" may be passive voice (and 1 more)"
+              "note": "line 15: \"are frozen\" may be passive voice (and 1 more)"
             },
             {
               "name": "spec/cellrun/DESIGN.md",
@@ -2198,6 +2192,12 @@
               "note": "line 34: \"is settled\" may be passive voice"
             },
             {
+              "name": "README.md",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
               "name": "bench/README.md",
               "value": true,
               "target": null,
@@ -2211,9 +2211,9 @@
           "description": "Use the short word instead of a wordy phrase, such as \"to\" for \"in order to\" (write-good `tooWordy`).",
           "kind": "check",
           "unit": null,
-          "value": 0.16666666666666666,
+          "value": 0.3333333333333333,
           "item": null,
-          "score": 17,
+          "score": 33,
           "target": null,
           "default": null,
           "note": null,
@@ -2225,13 +2225,7 @@
               "name": "DECISIONS.md",
               "value": false,
               "target": null,
-              "note": "line 36: \"it was\" is wordy or unneeded (and 1 more)"
-            },
-            {
-              "name": "README.md",
-              "value": false,
-              "target": null,
-              "note": "line 35: \"evaluate\" is wordy or unneeded"
+              "note": "line 44: \"it was\" is wordy or unneeded (and 1 more)"
             },
             {
               "name": "spec/cellrun/DESIGN.md",
@@ -2250,6 +2244,12 @@
               "value": false,
               "target": null,
               "note": "line 11: \"Evaluate\" is wordy or unneeded (and 4 more)"
+            },
+            {
+              "name": "README.md",
+              "value": true,
+              "target": null,
+              "note": null
             },
             {
               "name": "bench/README.md",
@@ -2441,7 +2441,7 @@
               "name": "DECISIONS.md",
               "value": false,
               "target": null,
-              "note": "line 43: Possible perfect: \"had found\""
+              "note": "line 51: Possible perfect: \"had found\""
             },
             {
               "name": "README.md",
@@ -5046,6 +5046,12 @@
           "rollup": null,
           "items": [
             {
+              "name": "2534400",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
               "name": "ea33763",
               "value": true,
               "target": null,
@@ -5117,6 +5123,12 @@
           "weight": 1,
           "rollup": null,
           "items": [
+            {
+              "name": "2534400",
+              "value": true,
+              "target": null,
+              "note": null
+            },
             {
               "name": "ea33763",
               "value": true,
@@ -5190,6 +5202,12 @@
           "rollup": null,
           "items": [
             {
+              "name": "2534400",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
               "name": "ea33763",
               "value": true,
               "target": null,
@@ -5261,6 +5279,12 @@
           "weight": 1,
           "rollup": null,
           "items": [
+            {
+              "name": "2534400",
+              "value": true,
+              "target": null,
+              "note": null
+            },
             {
               "name": "ea33763",
               "value": true,
@@ -5334,6 +5358,12 @@
           "rollup": null,
           "items": [
             {
+              "name": "2534400",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
               "name": "ea33763",
               "value": true,
               "target": null,
@@ -5406,6 +5436,12 @@
           "rollup": null,
           "items": [
             {
+              "name": "2534400",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
               "name": "ea33763",
               "value": true,
               "target": null,
@@ -5477,6 +5513,12 @@
           "weight": 1,
           "rollup": null,
           "items": [
+            {
+              "name": "2534400",
+              "value": true,
+              "target": null,
+              "note": null
+            },
             {
               "name": "ea33763",
               "value": true,
@@ -7254,128 +7296,88 @@
     {
       "category": "documentation",
       "subject": null,
-      "metric": "sentence-words",
-      "item": "DECISIONS.md",
-      "items": 1,
-      "value": false,
-      "target": true,
-      "gain": 1
-    },
-    {
-      "category": "documentation",
-      "subject": null,
-      "metric": "sentence-words",
-      "item": "README.md",
-      "items": 1,
-      "value": false,
-      "target": true,
-      "gain": 1
-    },
-    {
-      "category": "documentation",
-      "subject": null,
-      "metric": "sentence-words",
-      "item": "bench/README.md",
-      "items": 1,
-      "value": false,
-      "target": true,
-      "gain": 1
-    },
-    {
-      "category": "documentation",
-      "subject": null,
-      "metric": "sentence-words",
-      "item": "spec/cellrun/DESIGN.md",
-      "items": 1,
-      "value": false,
-      "target": true,
-      "gain": 1
-    },
-    {
-      "category": "documentation",
-      "subject": null,
-      "metric": "sentence-words",
-      "item": "spec/jobs/DESIGN.md",
-      "items": 1,
-      "value": false,
-      "target": true,
-      "gain": 1
-    },
-    {
-      "category": "documentation",
-      "subject": null,
-      "metric": "sentence-words",
-      "item": "spec/modules/DESIGN.md",
-      "items": 1,
-      "value": false,
-      "target": true,
-      "gain": 1
-    },
-    {
-      "category": "documentation",
-      "subject": null,
-      "metric": "paragraph-words",
-      "item": "DECISIONS.md",
-      "items": 1,
-      "value": false,
-      "target": true,
-      "gain": 1
-    },
-    {
-      "category": "documentation",
-      "subject": null,
-      "metric": "paragraph-words",
-      "item": "README.md",
-      "items": 1,
-      "value": false,
-      "target": true,
-      "gain": 1
-    },
-    {
-      "category": "documentation",
-      "subject": null,
-      "metric": "paragraph-words",
-      "item": "bench/README.md",
-      "items": 1,
-      "value": false,
-      "target": true,
-      "gain": 1
-    },
-    {
-      "category": "documentation",
-      "subject": null,
-      "metric": "paragraph-words",
-      "item": "spec/cellrun/DESIGN.md",
-      "items": 1,
-      "value": false,
-      "target": true,
-      "gain": 1
-    },
-    {
-      "category": "documentation",
-      "subject": null,
-      "metric": "paragraph-words",
-      "item": "spec/jobs/DESIGN.md",
-      "items": 1,
-      "value": false,
-      "target": true,
-      "gain": 1
-    },
-    {
-      "category": "documentation",
-      "subject": null,
-      "metric": "paragraph-words",
-      "item": "spec/modules/DESIGN.md",
-      "items": 1,
-      "value": false,
-      "target": true,
-      "gain": 1
-    },
-    {
-      "category": "documentation",
-      "subject": null,
       "metric": "paragraph-sentences",
       "item": "DECISIONS.md",
+      "items": 1,
+      "value": false,
+      "target": true,
+      "gain": 1
+    },
+    {
+      "category": "documentation",
+      "subject": null,
+      "metric": "passive-voice",
+      "item": "DECISIONS.md",
+      "items": 1,
+      "value": false,
+      "target": true,
+      "gain": 1
+    },
+    {
+      "category": "documentation",
+      "subject": null,
+      "metric": "passive-voice",
+      "item": "spec/cellrun/DESIGN.md",
+      "items": 1,
+      "value": false,
+      "target": true,
+      "gain": 1
+    },
+    {
+      "category": "documentation",
+      "subject": null,
+      "metric": "passive-voice",
+      "item": "spec/jobs/DESIGN.md",
+      "items": 1,
+      "value": false,
+      "target": true,
+      "gain": 1
+    },
+    {
+      "category": "documentation",
+      "subject": null,
+      "metric": "passive-voice",
+      "item": "spec/modules/DESIGN.md",
+      "items": 1,
+      "value": false,
+      "target": true,
+      "gain": 1
+    },
+    {
+      "category": "documentation",
+      "subject": null,
+      "metric": "wordy-words",
+      "item": "DECISIONS.md",
+      "items": 1,
+      "value": false,
+      "target": true,
+      "gain": 1
+    },
+    {
+      "category": "documentation",
+      "subject": null,
+      "metric": "wordy-words",
+      "item": "spec/cellrun/DESIGN.md",
+      "items": 1,
+      "value": false,
+      "target": true,
+      "gain": 1
+    },
+    {
+      "category": "documentation",
+      "subject": null,
+      "metric": "wordy-words",
+      "item": "spec/jobs/DESIGN.md",
+      "items": 1,
+      "value": false,
+      "target": true,
+      "gain": 1
+    },
+    {
+      "category": "documentation",
+      "subject": null,
+      "metric": "wordy-words",
+      "item": "spec/modules/DESIGN.md",
       "items": 1,
       "value": false,
       "target": true,
@@ -7404,7 +7406,7 @@
     {
       "category": "documentation",
       "subject": null,
-      "metric": "passive-voice",
+      "metric": "sentence-words",
       "item": "DECISIONS.md",
       "items": 1,
       "value": false,
@@ -7414,8 +7416,8 @@
     {
       "category": "documentation",
       "subject": null,
-      "metric": "passive-voice",
-      "item": "README.md",
+      "metric": "sentence-words",
+      "item": "bench/README.md",
       "items": 1,
       "value": false,
       "target": true,
@@ -7424,7 +7426,7 @@
     {
       "category": "documentation",
       "subject": null,
-      "metric": "passive-voice",
+      "metric": "sentence-words",
       "item": "spec/cellrun/DESIGN.md",
       "items": 1,
       "value": false,
@@ -7434,7 +7436,7 @@
     {
       "category": "documentation",
       "subject": null,
-      "metric": "passive-voice",
+      "metric": "sentence-words",
       "item": "spec/jobs/DESIGN.md",
       "items": 1,
       "value": false,
@@ -7444,7 +7446,7 @@
     {
       "category": "documentation",
       "subject": null,
-      "metric": "passive-voice",
+      "metric": "sentence-words",
       "item": "spec/modules/DESIGN.md",
       "items": 1,
       "value": false,
@@ -7454,7 +7456,7 @@
     {
       "category": "documentation",
       "subject": null,
-      "metric": "wordy-words",
+      "metric": "paragraph-words",
       "item": "DECISIONS.md",
       "items": 1,
       "value": false,
@@ -7464,8 +7466,8 @@
     {
       "category": "documentation",
       "subject": null,
-      "metric": "wordy-words",
-      "item": "README.md",
+      "metric": "paragraph-words",
+      "item": "bench/README.md",
       "items": 1,
       "value": false,
       "target": true,
@@ -7474,7 +7476,7 @@
     {
       "category": "documentation",
       "subject": null,
-      "metric": "wordy-words",
+      "metric": "paragraph-words",
       "item": "spec/cellrun/DESIGN.md",
       "items": 1,
       "value": false,
@@ -7484,7 +7486,7 @@
     {
       "category": "documentation",
       "subject": null,
-      "metric": "wordy-words",
+      "metric": "paragraph-words",
       "item": "spec/jobs/DESIGN.md",
       "items": 1,
       "value": false,
@@ -7494,7 +7496,7 @@
     {
       "category": "documentation",
       "subject": null,
-      "metric": "wordy-words",
+      "metric": "paragraph-words",
       "item": "spec/modules/DESIGN.md",
       "items": 1,
       "value": false,
