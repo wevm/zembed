@@ -7,7 +7,7 @@
       "title": "Cells",
       "subject": "zembed",
       "description": "Cells on each JavaScript engine: startup, CPU on fixed workloads, memory, nested calls, snapshots, and the wasm a page loads.",
-      "score": 96,
+      "score": 95,
       "rounds": 5,
       "metrics": [
         {
@@ -16,9 +16,9 @@
           "description": "Start a cell process at once. Restore the realm from its image and touch no memory a cell does not use.",
           "kind": "time",
           "unit": "ns",
-          "value": 1425000,
+          "value": 1280000,
           "item": null,
-          "score": 97,
+          "score": 98,
           "target": 2000000,
           "default": 2000000,
           "note": null,
@@ -33,7 +33,7 @@
           "description": "Keep a later cell in an open process cheap. Reuse the process's buffers instead of rebuilding them.",
           "kind": "time",
           "unit": "ns",
-          "value": 85000,
+          "value": 98000,
           "item": null,
           "score": 100,
           "target": 500000,
@@ -50,9 +50,9 @@
           "description": "Hand a nested call to the host and resume on its answer without delay.",
           "kind": "time",
           "unit": "ns",
-          "value": 38100,
+          "value": 47000,
           "item": null,
-          "score": 96,
+          "score": 91,
           "target": 50000,
           "default": 50000,
           "note": null,
@@ -67,7 +67,7 @@
           "description": "Run a numeric loop at the speed of the best engine. Keep dispatch and number arithmetic off the slow path.",
           "kind": "time",
           "unit": "ns",
-          "value": 50194000,
+          "value": 49177000,
           "item": null,
           "score": 100,
           "target": 250000000,
@@ -84,9 +84,9 @@
           "description": "Call a function at the speed of the best engine. Keep frames in the host's buffers and allocate none per call.",
           "kind": "time",
           "unit": "ns",
-          "value": 9027000,
+          "value": 8650000,
           "item": null,
-          "score": 95,
+          "score": 96,
           "target": 11000000,
           "default": 11000000,
           "note": null,
@@ -101,7 +101,7 @@
           "description": "Parse and stringify JSON at the speed of the best engine.",
           "kind": "time",
           "unit": "ns",
-          "value": 27316000,
+          "value": 26371000,
           "item": null,
           "score": 99,
           "target": 45000000,
@@ -118,7 +118,7 @@
           "description": "Match and replace at the speed of the best engine. Build each result string once, never by repeated concatenation.",
           "kind": "time",
           "unit": "ns",
-          "value": 11564000,
+          "value": 11367000,
           "item": null,
           "score": 91,
           "target": 12000000,
@@ -135,7 +135,7 @@
           "description": "Join, split, and search strings at the speed of the best engine. Build each result string once.",
           "kind": "time",
           "unit": "ns",
-          "value": 20173000,
+          "value": 19847000,
           "item": null,
           "score": 91,
           "target": 21000000,
@@ -152,7 +152,7 @@
           "description": "Fill a Map and sort its objects at the speed of the best engine. Find a key by its hash, never by a scan.",
           "kind": "time",
           "unit": "ns",
-          "value": 180190000,
+          "value": 166467000,
           "item": null,
           "score": 100,
           "target": 370000000,
@@ -169,7 +169,7 @@
           "description": "Settle and await promises at the speed of the best engine.",
           "kind": "time",
           "unit": "ns",
-          "value": 10119000,
+          "value": 10133000,
           "item": null,
           "score": 98,
           "target": 15000000,
@@ -186,7 +186,7 @@
           "description": "Keep an empty cell's memory small. Reserve the heap and buffers without touching them.",
           "kind": "size",
           "unit": "B",
-          "value": 2306048,
+          "value": 2224128,
           "item": null,
           "score": 98,
           "target": 3500000,
@@ -203,7 +203,7 @@
           "description": "Keep a large heap compact. Lay out each object and Map entry in as few bytes as the best engine.",
           "kind": "size",
           "unit": "B",
-          "value": 24567808,
+          "value": 24506368,
           "item": null,
           "score": 95,
           "target": 30000000,
@@ -237,9 +237,9 @@
           "description": "Thaw a snapshot and continue the cell at once.",
           "kind": "time",
           "unit": "ns",
-          "value": 5779000,
+          "value": 5349000,
           "item": null,
-          "score": 97,
+          "score": 98,
           "target": 8000000,
           "default": 8000000,
           "note": null,
@@ -733,7 +733,7 @@
               "name": "src/compiler.zig",
               "value": null,
               "target": null,
-              "note": "grammar could not parse source near line 1812"
+              "note": "grammar could not parse source near line 1811"
             }
           ]
         },
@@ -823,7 +823,7 @@
               "name": "src/compiler.zig",
               "value": false,
               "target": null,
-              "note": "line 334: 103 columns; line 511: 103 columns; line 562: 113 columns; line 573: 110 columns; line 588: 102 columns (and 84 more)"
+              "note": "line 333: 103 columns; line 510: 103 columns; line 561: 113 columns; line 572: 110 columns; line 587: 102 columns (and 84 more)"
             },
             {
               "name": "src/errors.zig",
@@ -1069,7 +1069,7 @@
               "name": "tools/tidy.zig",
               "value": false,
               "target": null,
-              "note": "line 20: 115 columns; line 52: 130 columns; line 128: 108 columns; line 129: 116 columns; line 130: 102 columns (and 4 more)"
+              "note": "line 20: 115 columns; line 52: 114 columns; line 128: 108 columns; line 129: 116 columns; line 130: 102 columns (and 4 more)"
             },
             {
               "name": "tools/trace.zig",
@@ -1657,7 +1657,7 @@
               "name": "src/compiler.zig",
               "value": null,
               "target": null,
-              "note": "grammar could not parse source near line 1812"
+              "note": "grammar could not parse source near line 1811"
             }
           ]
         },
@@ -2178,7 +2178,7 @@
       "title": "Documentation",
       "subject": null,
       "description": null,
-      "score": 65,
+      "score": 69,
       "rounds": 1,
       "metrics": [
         {
@@ -2187,9 +2187,9 @@
           "description": "Keep each sentence in a paragraph to 25 words or fewer.",
           "kind": "check",
           "unit": null,
-          "value": 0.16666666666666666,
+          "value": 0.2,
           "item": null,
-          "score": 17,
+          "score": 20,
           "target": null,
           "default": null,
           "note": null,
@@ -2197,12 +2197,6 @@
           "weight": 1,
           "rollup": null,
           "items": [
-            {
-              "name": "DECISIONS.md",
-              "value": false,
-              "target": null,
-              "note": "line 33: 29 words (limit 25): \"Three fresh processes restored one reservoir snapshot with releases of 0, 10 an…\" (and 17 more)"
-            },
             {
               "name": "bench/README.md",
               "value": false,
@@ -2241,9 +2235,9 @@
           "description": "Keep each paragraph to about 40 words, and never more than 50.",
           "kind": "check",
           "unit": null,
-          "value": 0.16666666666666666,
+          "value": 0.2,
           "item": null,
-          "score": 17,
+          "score": 20,
           "target": null,
           "default": null,
           "note": null,
@@ -2251,12 +2245,6 @@
           "weight": 1,
           "rollup": null,
           "items": [
-            {
-              "name": "DECISIONS.md",
-              "value": false,
-              "target": null,
-              "note": "line 126: 51 words (limit 50): \"Linux maps the image privately over owned pages and copies it for borrowed bloc…\" (and 11 more)"
-            },
             {
               "name": "bench/README.md",
               "value": false,
@@ -2295,9 +2283,9 @@
           "description": "Keep each paragraph to six sentences or fewer.",
           "kind": "check",
           "unit": null,
-          "value": 0.8333333333333334,
+          "value": 1,
           "item": null,
-          "score": 83,
+          "score": 100,
           "target": null,
           "default": null,
           "note": null,
@@ -2305,12 +2293,6 @@
           "weight": 1,
           "rollup": null,
           "items": [
-            {
-              "name": "DECISIONS.md",
-              "value": false,
-              "target": null,
-              "note": "line 411: 7 sentences (limit 6): \"The metrics job installs Node and Bun, which Uphill's packs install their linte…\" (and 2 more)"
-            },
             {
               "name": "README.md",
               "value": true,
@@ -2349,9 +2331,9 @@
           "description": "Use the active voice. Avoid passive phrases such as \"is processed\" (write-good `passive`).",
           "kind": "check",
           "unit": null,
-          "value": 0.3333333333333333,
+          "value": 0.4,
           "item": null,
-          "score": 33,
+          "score": 40,
           "target": null,
           "default": null,
           "note": null,
@@ -2359,12 +2341,6 @@
           "weight": 1,
           "rollup": null,
           "items": [
-            {
-              "name": "DECISIONS.md",
-              "value": false,
-              "target": null,
-              "note": "line 310: \"are frozen\" may be passive voice (and 1 more)"
-            },
             {
               "name": "spec/cellrun/DESIGN.md",
               "value": false,
@@ -2403,9 +2379,9 @@
           "description": "Use the short word instead of a wordy phrase, such as \"to\" for \"in order to\" (write-good `tooWordy`).",
           "kind": "check",
           "unit": null,
-          "value": 0.16666666666666666,
+          "value": 0.2,
           "item": null,
-          "score": 17,
+          "score": 20,
           "target": null,
           "default": null,
           "note": null,
@@ -2413,12 +2389,6 @@
           "weight": 1,
           "rollup": null,
           "items": [
-            {
-              "name": "DECISIONS.md",
-              "value": false,
-              "target": null,
-              "note": "line 91: \"retain\" is wordy or unneeded (and 7 more)"
-            },
             {
               "name": "README.md",
               "value": false,
@@ -2457,9 +2427,9 @@
           "description": "Avoid weasel words such as \"very\" (write-good `weasel`).",
           "kind": "check",
           "unit": null,
-          "value": 0.5,
+          "value": 0.6,
           "item": null,
-          "score": 50,
+          "score": 60,
           "target": null,
           "default": null,
           "note": null,
@@ -2467,12 +2437,6 @@
           "weight": 1,
           "rollup": null,
           "items": [
-            {
-              "name": "DECISIONS.md",
-              "value": false,
-              "target": null,
-              "note": "line 73: \"huge\" is a weasel word (and 1 more)"
-            },
             {
               "name": "README.md",
               "value": false,
@@ -2522,12 +2486,6 @@
           "rollup": null,
           "items": [
             {
-              "name": "DECISIONS.md",
-              "value": true,
-              "target": null,
-              "note": null
-            },
-            {
               "name": "README.md",
               "value": true,
               "target": null,
@@ -2565,9 +2523,9 @@
           "description": "Use precise verbs such as \"returns\" or \"reports\", not get, give, hand, know, say, see, or tell.",
           "kind": "check",
           "unit": null,
-          "value": 0.5,
+          "value": 0.4,
           "item": null,
-          "score": 50,
+          "score": 40,
           "target": null,
           "default": null,
           "note": null,
@@ -2594,12 +2552,6 @@
               "note": "line 11: Conversational verb: \"hands\" (and 1 more)"
             },
             {
-              "name": "DECISIONS.md",
-              "value": true,
-              "target": null,
-              "note": null
-            },
-            {
               "name": "bench/README.md",
               "value": true,
               "target": null,
@@ -2619,9 +2571,9 @@
           "description": "Use the imperative, simple present, simple past, or simple future. Do not use a progressive or perfect form.",
           "kind": "check",
           "unit": null,
-          "value": 0.8333333333333334,
+          "value": 1,
           "item": null,
-          "score": 83,
+          "score": 100,
           "target": null,
           "default": null,
           "note": null,
@@ -2629,12 +2581,6 @@
           "weight": 1,
           "rollup": null,
           "items": [
-            {
-              "name": "DECISIONS.md",
-              "value": false,
-              "target": null,
-              "note": "line 405: Possible perfect: \"had found\""
-            },
             {
               "name": "README.md",
               "value": true,
@@ -2684,12 +2630,6 @@
           "rollup": null,
           "items": [
             {
-              "name": "DECISIONS.md",
-              "value": true,
-              "target": null,
-              "note": null
-            },
-            {
               "name": "README.md",
               "value": true,
               "target": null,
@@ -2737,12 +2677,6 @@
           "weight": 1,
           "rollup": null,
           "items": [
-            {
-              "name": "DECISIONS.md",
-              "value": true,
-              "target": null,
-              "note": null
-            },
             {
               "name": "README.md",
               "value": true,
@@ -2792,12 +2726,6 @@
           "rollup": null,
           "items": [
             {
-              "name": "DECISIONS.md",
-              "value": true,
-              "target": null,
-              "note": null
-            },
-            {
               "name": "README.md",
               "value": true,
               "target": null,
@@ -2845,12 +2773,6 @@
           "weight": 1,
           "rollup": null,
           "items": [
-            {
-              "name": "DECISIONS.md",
-              "value": true,
-              "target": null,
-              "note": null
-            },
             {
               "name": "README.md",
               "value": true,
@@ -3235,7 +3157,7 @@
               "name": "src/compiler.zig",
               "value": false,
               "target": null,
-              "note": "grammar could not parse source near line 1812"
+              "note": "grammar could not parse source near line 1811"
             },
             {
               "name": "bench/budget.zig",
@@ -4129,7 +4051,7 @@
               "name": "src/compiler.zig",
               "value": null,
               "target": null,
-              "note": "grammar could not parse source near line 1812"
+              "note": "grammar could not parse source near line 1811"
             }
           ]
         },
@@ -4591,7 +4513,7 @@
               "name": "src/compiler.zig",
               "value": null,
               "target": null,
-              "note": "grammar could not parse source near line 1812"
+              "note": "grammar could not parse source near line 1811"
             }
           ]
         },
@@ -4999,7 +4921,7 @@
               "name": "src/libm.zig",
               "value": 2.0444444444444443,
               "target": null,
-              "note": "92 assertions in 45 functions: bits (0, line 11), float (0, line 15), high (0, line 27)"
+              "note": "92 assertions in 45 functions: bits (0, line 10), float (0, line 14), high (0, line 26)"
             },
             {
               "name": "src/date.zig",
@@ -5065,7 +4987,7 @@
               "name": "src/libm.zig",
               "value": false,
               "target": null,
-              "note": "line 803: atanh: assert(std.math.isNan(x) or xa == @abs(x)); line 960: atan: assert(std.math.isNan(x) or a >= 0.0); line 961: atan: assert(std.math.isNan(x) or std.math.copysign(a, x) == x); line 1044: asin: assert(std.math.isNan(x) or a >= 0.0); line 1045: asin: assert(std.math.isNan(x) or std.math.copysign(a, x) == x) (and 2 more)"
+              "note": "line 802: atanh: assert(std.math.isNan(x) or xa == @abs(x)); line 959: atan: assert(std.math.isNan(x) or a >= 0.0); line 960: atan: assert(std.math.isNan(x) or std.math.copysign(a, x) == x); line 1043: asin: assert(std.math.isNan(x) or a >= 0.0); line 1044: asin: assert(std.math.isNan(x) or std.math.copysign(a, x) == x) (and 2 more)"
             },
             {
               "name": "src/module.zig",
@@ -5431,7 +5353,7 @@
               "name": "src/compiler.zig",
               "value": null,
               "target": null,
-              "note": "grammar could not parse source near line 1812"
+              "note": "grammar could not parse source near line 1811"
             }
           ]
         }
@@ -5476,7 +5398,7 @@
       "title": "Commits",
       "subject": null,
       "description": null,
-      "score": 99,
+      "score": 100,
       "rounds": 1,
       "metrics": [
         {
@@ -5496,223 +5418,7 @@
           "rollup": null,
           "items": [
             {
-              "name": "31a6a62",
-              "value": true,
-              "target": null,
-              "note": null
-            },
-            {
-              "name": "73c158e",
-              "value": true,
-              "target": null,
-              "note": null
-            },
-            {
-              "name": "78f383a",
-              "value": true,
-              "target": null,
-              "note": null
-            },
-            {
-              "name": "c929d3b",
-              "value": true,
-              "target": null,
-              "note": null
-            },
-            {
-              "name": "14d7057",
-              "value": true,
-              "target": null,
-              "note": null
-            },
-            {
-              "name": "3d724ad",
-              "value": true,
-              "target": null,
-              "note": null
-            },
-            {
-              "name": "ec7fd12",
-              "value": true,
-              "target": null,
-              "note": null
-            },
-            {
-              "name": "c39d9fb",
-              "value": true,
-              "target": null,
-              "note": null
-            },
-            {
-              "name": "8a79fe9",
-              "value": true,
-              "target": null,
-              "note": null
-            },
-            {
-              "name": "25ec18d",
-              "value": true,
-              "target": null,
-              "note": null
-            },
-            {
-              "name": "43a070f",
-              "value": true,
-              "target": null,
-              "note": null
-            },
-            {
-              "name": "35a4281",
-              "value": true,
-              "target": null,
-              "note": null
-            },
-            {
-              "name": "5d16ada",
-              "value": true,
-              "target": null,
-              "note": null
-            },
-            {
-              "name": "c5eec9b",
-              "value": true,
-              "target": null,
-              "note": null
-            },
-            {
-              "name": "7662c22",
-              "value": true,
-              "target": null,
-              "note": null
-            },
-            {
-              "name": "8ea5613",
-              "value": true,
-              "target": null,
-              "note": null
-            },
-            {
-              "name": "1aad5de",
-              "value": true,
-              "target": null,
-              "note": null
-            },
-            {
-              "name": "3cc5f57",
-              "value": true,
-              "target": null,
-              "note": null
-            },
-            {
-              "name": "b802dc5",
-              "value": true,
-              "target": null,
-              "note": null
-            },
-            {
-              "name": "e8cc553",
-              "value": true,
-              "target": null,
-              "note": null
-            },
-            {
-              "name": "15b9d03",
-              "value": true,
-              "target": null,
-              "note": null
-            },
-            {
-              "name": "de63df0",
-              "value": true,
-              "target": null,
-              "note": null
-            },
-            {
-              "name": "5f2e39b",
-              "value": true,
-              "target": null,
-              "note": null
-            },
-            {
-              "name": "6449bf8",
-              "value": true,
-              "target": null,
-              "note": null
-            },
-            {
-              "name": "3cf27fd",
-              "value": true,
-              "target": null,
-              "note": null
-            },
-            {
-              "name": "c9f853c",
-              "value": true,
-              "target": null,
-              "note": null
-            },
-            {
-              "name": "9c94df4",
-              "value": true,
-              "target": null,
-              "note": null
-            },
-            {
-              "name": "2534400",
-              "value": true,
-              "target": null,
-              "note": null
-            },
-            {
-              "name": "ea33763",
-              "value": true,
-              "target": null,
-              "note": null
-            },
-            {
-              "name": "fc00779",
-              "value": true,
-              "target": null,
-              "note": null
-            },
-            {
-              "name": "a22ca79",
-              "value": true,
-              "target": null,
-              "note": null
-            },
-            {
-              "name": "aa17b22",
-              "value": true,
-              "target": null,
-              "note": null
-            },
-            {
-              "name": "8e16d74",
-              "value": true,
-              "target": null,
-              "note": null
-            },
-            {
-              "name": "73842aa",
-              "value": true,
-              "target": null,
-              "note": null
-            },
-            {
-              "name": "00b603c",
-              "value": true,
-              "target": null,
-              "note": null
-            },
-            {
-              "name": "ab598ac",
-              "value": true,
-              "target": null,
-              "note": null
-            },
-            {
-              "name": "76dfa62",
+              "name": "e4c10f0",
               "value": true,
               "target": null,
               "note": null
@@ -5736,223 +5442,7 @@
           "rollup": null,
           "items": [
             {
-              "name": "31a6a62",
-              "value": true,
-              "target": null,
-              "note": null
-            },
-            {
-              "name": "73c158e",
-              "value": true,
-              "target": null,
-              "note": null
-            },
-            {
-              "name": "78f383a",
-              "value": true,
-              "target": null,
-              "note": null
-            },
-            {
-              "name": "c929d3b",
-              "value": true,
-              "target": null,
-              "note": null
-            },
-            {
-              "name": "14d7057",
-              "value": true,
-              "target": null,
-              "note": null
-            },
-            {
-              "name": "3d724ad",
-              "value": true,
-              "target": null,
-              "note": null
-            },
-            {
-              "name": "ec7fd12",
-              "value": true,
-              "target": null,
-              "note": null
-            },
-            {
-              "name": "c39d9fb",
-              "value": true,
-              "target": null,
-              "note": null
-            },
-            {
-              "name": "8a79fe9",
-              "value": true,
-              "target": null,
-              "note": null
-            },
-            {
-              "name": "25ec18d",
-              "value": true,
-              "target": null,
-              "note": null
-            },
-            {
-              "name": "43a070f",
-              "value": true,
-              "target": null,
-              "note": null
-            },
-            {
-              "name": "35a4281",
-              "value": true,
-              "target": null,
-              "note": null
-            },
-            {
-              "name": "5d16ada",
-              "value": true,
-              "target": null,
-              "note": null
-            },
-            {
-              "name": "c5eec9b",
-              "value": true,
-              "target": null,
-              "note": null
-            },
-            {
-              "name": "7662c22",
-              "value": true,
-              "target": null,
-              "note": null
-            },
-            {
-              "name": "8ea5613",
-              "value": true,
-              "target": null,
-              "note": null
-            },
-            {
-              "name": "1aad5de",
-              "value": true,
-              "target": null,
-              "note": null
-            },
-            {
-              "name": "3cc5f57",
-              "value": true,
-              "target": null,
-              "note": null
-            },
-            {
-              "name": "b802dc5",
-              "value": true,
-              "target": null,
-              "note": null
-            },
-            {
-              "name": "e8cc553",
-              "value": true,
-              "target": null,
-              "note": null
-            },
-            {
-              "name": "15b9d03",
-              "value": true,
-              "target": null,
-              "note": null
-            },
-            {
-              "name": "de63df0",
-              "value": true,
-              "target": null,
-              "note": null
-            },
-            {
-              "name": "5f2e39b",
-              "value": true,
-              "target": null,
-              "note": null
-            },
-            {
-              "name": "6449bf8",
-              "value": true,
-              "target": null,
-              "note": null
-            },
-            {
-              "name": "3cf27fd",
-              "value": true,
-              "target": null,
-              "note": null
-            },
-            {
-              "name": "c9f853c",
-              "value": true,
-              "target": null,
-              "note": null
-            },
-            {
-              "name": "9c94df4",
-              "value": true,
-              "target": null,
-              "note": null
-            },
-            {
-              "name": "2534400",
-              "value": true,
-              "target": null,
-              "note": null
-            },
-            {
-              "name": "ea33763",
-              "value": true,
-              "target": null,
-              "note": null
-            },
-            {
-              "name": "fc00779",
-              "value": true,
-              "target": null,
-              "note": null
-            },
-            {
-              "name": "a22ca79",
-              "value": true,
-              "target": null,
-              "note": null
-            },
-            {
-              "name": "aa17b22",
-              "value": true,
-              "target": null,
-              "note": null
-            },
-            {
-              "name": "8e16d74",
-              "value": true,
-              "target": null,
-              "note": null
-            },
-            {
-              "name": "73842aa",
-              "value": true,
-              "target": null,
-              "note": null
-            },
-            {
-              "name": "00b603c",
-              "value": true,
-              "target": null,
-              "note": null
-            },
-            {
-              "name": "ab598ac",
-              "value": true,
-              "target": null,
-              "note": null
-            },
-            {
-              "name": "76dfa62",
+              "name": "e4c10f0",
               "value": true,
               "target": null,
               "note": null
@@ -5976,223 +5466,7 @@
           "rollup": null,
           "items": [
             {
-              "name": "31a6a62",
-              "value": true,
-              "target": null,
-              "note": null
-            },
-            {
-              "name": "73c158e",
-              "value": true,
-              "target": null,
-              "note": null
-            },
-            {
-              "name": "78f383a",
-              "value": true,
-              "target": null,
-              "note": null
-            },
-            {
-              "name": "c929d3b",
-              "value": true,
-              "target": null,
-              "note": null
-            },
-            {
-              "name": "14d7057",
-              "value": true,
-              "target": null,
-              "note": null
-            },
-            {
-              "name": "3d724ad",
-              "value": true,
-              "target": null,
-              "note": null
-            },
-            {
-              "name": "ec7fd12",
-              "value": true,
-              "target": null,
-              "note": null
-            },
-            {
-              "name": "c39d9fb",
-              "value": true,
-              "target": null,
-              "note": null
-            },
-            {
-              "name": "8a79fe9",
-              "value": true,
-              "target": null,
-              "note": null
-            },
-            {
-              "name": "25ec18d",
-              "value": true,
-              "target": null,
-              "note": null
-            },
-            {
-              "name": "43a070f",
-              "value": true,
-              "target": null,
-              "note": null
-            },
-            {
-              "name": "35a4281",
-              "value": true,
-              "target": null,
-              "note": null
-            },
-            {
-              "name": "5d16ada",
-              "value": true,
-              "target": null,
-              "note": null
-            },
-            {
-              "name": "c5eec9b",
-              "value": true,
-              "target": null,
-              "note": null
-            },
-            {
-              "name": "7662c22",
-              "value": true,
-              "target": null,
-              "note": null
-            },
-            {
-              "name": "8ea5613",
-              "value": true,
-              "target": null,
-              "note": null
-            },
-            {
-              "name": "1aad5de",
-              "value": true,
-              "target": null,
-              "note": null
-            },
-            {
-              "name": "3cc5f57",
-              "value": true,
-              "target": null,
-              "note": null
-            },
-            {
-              "name": "b802dc5",
-              "value": true,
-              "target": null,
-              "note": null
-            },
-            {
-              "name": "e8cc553",
-              "value": true,
-              "target": null,
-              "note": null
-            },
-            {
-              "name": "15b9d03",
-              "value": true,
-              "target": null,
-              "note": null
-            },
-            {
-              "name": "de63df0",
-              "value": true,
-              "target": null,
-              "note": null
-            },
-            {
-              "name": "5f2e39b",
-              "value": true,
-              "target": null,
-              "note": null
-            },
-            {
-              "name": "6449bf8",
-              "value": true,
-              "target": null,
-              "note": null
-            },
-            {
-              "name": "3cf27fd",
-              "value": true,
-              "target": null,
-              "note": null
-            },
-            {
-              "name": "c9f853c",
-              "value": true,
-              "target": null,
-              "note": null
-            },
-            {
-              "name": "9c94df4",
-              "value": true,
-              "target": null,
-              "note": null
-            },
-            {
-              "name": "2534400",
-              "value": true,
-              "target": null,
-              "note": null
-            },
-            {
-              "name": "ea33763",
-              "value": true,
-              "target": null,
-              "note": null
-            },
-            {
-              "name": "fc00779",
-              "value": true,
-              "target": null,
-              "note": null
-            },
-            {
-              "name": "a22ca79",
-              "value": true,
-              "target": null,
-              "note": null
-            },
-            {
-              "name": "aa17b22",
-              "value": true,
-              "target": null,
-              "note": null
-            },
-            {
-              "name": "8e16d74",
-              "value": true,
-              "target": null,
-              "note": null
-            },
-            {
-              "name": "73842aa",
-              "value": true,
-              "target": null,
-              "note": null
-            },
-            {
-              "name": "00b603c",
-              "value": true,
-              "target": null,
-              "note": null
-            },
-            {
-              "name": "ab598ac",
-              "value": true,
-              "target": null,
-              "note": null
-            },
-            {
-              "name": "76dfa62",
+              "name": "e4c10f0",
               "value": true,
               "target": null,
               "note": null
@@ -6216,223 +5490,7 @@
           "rollup": null,
           "items": [
             {
-              "name": "31a6a62",
-              "value": true,
-              "target": null,
-              "note": null
-            },
-            {
-              "name": "73c158e",
-              "value": true,
-              "target": null,
-              "note": null
-            },
-            {
-              "name": "78f383a",
-              "value": true,
-              "target": null,
-              "note": null
-            },
-            {
-              "name": "c929d3b",
-              "value": true,
-              "target": null,
-              "note": null
-            },
-            {
-              "name": "14d7057",
-              "value": true,
-              "target": null,
-              "note": null
-            },
-            {
-              "name": "3d724ad",
-              "value": true,
-              "target": null,
-              "note": null
-            },
-            {
-              "name": "ec7fd12",
-              "value": true,
-              "target": null,
-              "note": null
-            },
-            {
-              "name": "c39d9fb",
-              "value": true,
-              "target": null,
-              "note": null
-            },
-            {
-              "name": "8a79fe9",
-              "value": true,
-              "target": null,
-              "note": null
-            },
-            {
-              "name": "25ec18d",
-              "value": true,
-              "target": null,
-              "note": null
-            },
-            {
-              "name": "43a070f",
-              "value": true,
-              "target": null,
-              "note": null
-            },
-            {
-              "name": "35a4281",
-              "value": true,
-              "target": null,
-              "note": null
-            },
-            {
-              "name": "5d16ada",
-              "value": true,
-              "target": null,
-              "note": null
-            },
-            {
-              "name": "c5eec9b",
-              "value": true,
-              "target": null,
-              "note": null
-            },
-            {
-              "name": "7662c22",
-              "value": true,
-              "target": null,
-              "note": null
-            },
-            {
-              "name": "8ea5613",
-              "value": true,
-              "target": null,
-              "note": null
-            },
-            {
-              "name": "1aad5de",
-              "value": true,
-              "target": null,
-              "note": null
-            },
-            {
-              "name": "3cc5f57",
-              "value": true,
-              "target": null,
-              "note": null
-            },
-            {
-              "name": "b802dc5",
-              "value": true,
-              "target": null,
-              "note": null
-            },
-            {
-              "name": "e8cc553",
-              "value": true,
-              "target": null,
-              "note": null
-            },
-            {
-              "name": "15b9d03",
-              "value": true,
-              "target": null,
-              "note": null
-            },
-            {
-              "name": "de63df0",
-              "value": true,
-              "target": null,
-              "note": null
-            },
-            {
-              "name": "5f2e39b",
-              "value": true,
-              "target": null,
-              "note": null
-            },
-            {
-              "name": "6449bf8",
-              "value": true,
-              "target": null,
-              "note": null
-            },
-            {
-              "name": "3cf27fd",
-              "value": true,
-              "target": null,
-              "note": null
-            },
-            {
-              "name": "c9f853c",
-              "value": true,
-              "target": null,
-              "note": null
-            },
-            {
-              "name": "9c94df4",
-              "value": true,
-              "target": null,
-              "note": null
-            },
-            {
-              "name": "2534400",
-              "value": true,
-              "target": null,
-              "note": null
-            },
-            {
-              "name": "ea33763",
-              "value": true,
-              "target": null,
-              "note": null
-            },
-            {
-              "name": "fc00779",
-              "value": true,
-              "target": null,
-              "note": null
-            },
-            {
-              "name": "a22ca79",
-              "value": true,
-              "target": null,
-              "note": null
-            },
-            {
-              "name": "aa17b22",
-              "value": true,
-              "target": null,
-              "note": null
-            },
-            {
-              "name": "8e16d74",
-              "value": true,
-              "target": null,
-              "note": null
-            },
-            {
-              "name": "73842aa",
-              "value": true,
-              "target": null,
-              "note": null
-            },
-            {
-              "name": "00b603c",
-              "value": true,
-              "target": null,
-              "note": null
-            },
-            {
-              "name": "ab598ac",
-              "value": true,
-              "target": null,
-              "note": null
-            },
-            {
-              "name": "76dfa62",
+              "name": "e4c10f0",
               "value": true,
               "target": null,
               "note": null
@@ -6445,9 +5503,9 @@
           "description": "Put a blank line before the body and the footer, and wrap them at 100 characters (commitlint `body-leading-blank`, `body-max-line-length`, and the matching footer rules).",
           "kind": "check",
           "unit": null,
-          "value": 0.918918918918919,
+          "value": 1,
           "item": null,
-          "score": 92,
+          "score": 100,
           "target": null,
           "default": null,
           "note": null,
@@ -6456,223 +5514,7 @@
           "rollup": null,
           "items": [
             {
-              "name": "14d7057",
-              "value": false,
-              "target": null,
-              "note": "body's lines must not be longer than 100 characters: feat(bench): compare time and peak RSS across four engines"
-            },
-            {
-              "name": "c39d9fb",
-              "value": false,
-              "target": null,
-              "note": "body's lines must not be longer than 100 characters: ci: run native and WASI migration checks with Node 24"
-            },
-            {
-              "name": "6449bf8",
-              "value": false,
-              "target": null,
-              "note": "body's lines must not be longer than 100 characters: docs: illustrate ten execution concepts and compare engine snapshots"
-            },
-            {
-              "name": "31a6a62",
-              "value": true,
-              "target": null,
-              "note": null
-            },
-            {
-              "name": "73c158e",
-              "value": true,
-              "target": null,
-              "note": null
-            },
-            {
-              "name": "78f383a",
-              "value": true,
-              "target": null,
-              "note": null
-            },
-            {
-              "name": "c929d3b",
-              "value": true,
-              "target": null,
-              "note": null
-            },
-            {
-              "name": "3d724ad",
-              "value": true,
-              "target": null,
-              "note": null
-            },
-            {
-              "name": "ec7fd12",
-              "value": true,
-              "target": null,
-              "note": null
-            },
-            {
-              "name": "8a79fe9",
-              "value": true,
-              "target": null,
-              "note": null
-            },
-            {
-              "name": "25ec18d",
-              "value": true,
-              "target": null,
-              "note": null
-            },
-            {
-              "name": "43a070f",
-              "value": true,
-              "target": null,
-              "note": null
-            },
-            {
-              "name": "35a4281",
-              "value": true,
-              "target": null,
-              "note": null
-            },
-            {
-              "name": "5d16ada",
-              "value": true,
-              "target": null,
-              "note": null
-            },
-            {
-              "name": "c5eec9b",
-              "value": true,
-              "target": null,
-              "note": null
-            },
-            {
-              "name": "7662c22",
-              "value": true,
-              "target": null,
-              "note": null
-            },
-            {
-              "name": "8ea5613",
-              "value": true,
-              "target": null,
-              "note": null
-            },
-            {
-              "name": "1aad5de",
-              "value": true,
-              "target": null,
-              "note": null
-            },
-            {
-              "name": "3cc5f57",
-              "value": true,
-              "target": null,
-              "note": null
-            },
-            {
-              "name": "b802dc5",
-              "value": true,
-              "target": null,
-              "note": null
-            },
-            {
-              "name": "e8cc553",
-              "value": true,
-              "target": null,
-              "note": null
-            },
-            {
-              "name": "15b9d03",
-              "value": true,
-              "target": null,
-              "note": null
-            },
-            {
-              "name": "de63df0",
-              "value": true,
-              "target": null,
-              "note": null
-            },
-            {
-              "name": "5f2e39b",
-              "value": true,
-              "target": null,
-              "note": null
-            },
-            {
-              "name": "3cf27fd",
-              "value": true,
-              "target": null,
-              "note": null
-            },
-            {
-              "name": "c9f853c",
-              "value": true,
-              "target": null,
-              "note": null
-            },
-            {
-              "name": "9c94df4",
-              "value": true,
-              "target": null,
-              "note": null
-            },
-            {
-              "name": "2534400",
-              "value": true,
-              "target": null,
-              "note": null
-            },
-            {
-              "name": "ea33763",
-              "value": true,
-              "target": null,
-              "note": null
-            },
-            {
-              "name": "fc00779",
-              "value": true,
-              "target": null,
-              "note": null
-            },
-            {
-              "name": "a22ca79",
-              "value": true,
-              "target": null,
-              "note": null
-            },
-            {
-              "name": "aa17b22",
-              "value": true,
-              "target": null,
-              "note": null
-            },
-            {
-              "name": "8e16d74",
-              "value": true,
-              "target": null,
-              "note": null
-            },
-            {
-              "name": "73842aa",
-              "value": true,
-              "target": null,
-              "note": null
-            },
-            {
-              "name": "00b603c",
-              "value": true,
-              "target": null,
-              "note": null
-            },
-            {
-              "name": "ab598ac",
-              "value": true,
-              "target": null,
-              "note": null
-            },
-            {
-              "name": "76dfa62",
+              "name": "e4c10f0",
               "value": true,
               "target": null,
               "note": null
@@ -6696,223 +5538,7 @@
           "rollup": null,
           "items": [
             {
-              "name": "31a6a62",
-              "value": true,
-              "target": null,
-              "note": null
-            },
-            {
-              "name": "73c158e",
-              "value": true,
-              "target": null,
-              "note": null
-            },
-            {
-              "name": "78f383a",
-              "value": true,
-              "target": null,
-              "note": null
-            },
-            {
-              "name": "c929d3b",
-              "value": true,
-              "target": null,
-              "note": null
-            },
-            {
-              "name": "14d7057",
-              "value": true,
-              "target": null,
-              "note": null
-            },
-            {
-              "name": "3d724ad",
-              "value": true,
-              "target": null,
-              "note": null
-            },
-            {
-              "name": "ec7fd12",
-              "value": true,
-              "target": null,
-              "note": null
-            },
-            {
-              "name": "c39d9fb",
-              "value": true,
-              "target": null,
-              "note": null
-            },
-            {
-              "name": "8a79fe9",
-              "value": true,
-              "target": null,
-              "note": null
-            },
-            {
-              "name": "25ec18d",
-              "value": true,
-              "target": null,
-              "note": null
-            },
-            {
-              "name": "43a070f",
-              "value": true,
-              "target": null,
-              "note": null
-            },
-            {
-              "name": "35a4281",
-              "value": true,
-              "target": null,
-              "note": null
-            },
-            {
-              "name": "5d16ada",
-              "value": true,
-              "target": null,
-              "note": null
-            },
-            {
-              "name": "c5eec9b",
-              "value": true,
-              "target": null,
-              "note": null
-            },
-            {
-              "name": "7662c22",
-              "value": true,
-              "target": null,
-              "note": null
-            },
-            {
-              "name": "8ea5613",
-              "value": true,
-              "target": null,
-              "note": null
-            },
-            {
-              "name": "1aad5de",
-              "value": true,
-              "target": null,
-              "note": null
-            },
-            {
-              "name": "3cc5f57",
-              "value": true,
-              "target": null,
-              "note": null
-            },
-            {
-              "name": "b802dc5",
-              "value": true,
-              "target": null,
-              "note": null
-            },
-            {
-              "name": "e8cc553",
-              "value": true,
-              "target": null,
-              "note": null
-            },
-            {
-              "name": "15b9d03",
-              "value": true,
-              "target": null,
-              "note": null
-            },
-            {
-              "name": "de63df0",
-              "value": true,
-              "target": null,
-              "note": null
-            },
-            {
-              "name": "5f2e39b",
-              "value": true,
-              "target": null,
-              "note": null
-            },
-            {
-              "name": "6449bf8",
-              "value": true,
-              "target": null,
-              "note": null
-            },
-            {
-              "name": "3cf27fd",
-              "value": true,
-              "target": null,
-              "note": null
-            },
-            {
-              "name": "c9f853c",
-              "value": true,
-              "target": null,
-              "note": null
-            },
-            {
-              "name": "9c94df4",
-              "value": true,
-              "target": null,
-              "note": null
-            },
-            {
-              "name": "2534400",
-              "value": true,
-              "target": null,
-              "note": null
-            },
-            {
-              "name": "ea33763",
-              "value": true,
-              "target": null,
-              "note": null
-            },
-            {
-              "name": "fc00779",
-              "value": true,
-              "target": null,
-              "note": null
-            },
-            {
-              "name": "a22ca79",
-              "value": true,
-              "target": null,
-              "note": null
-            },
-            {
-              "name": "aa17b22",
-              "value": true,
-              "target": null,
-              "note": null
-            },
-            {
-              "name": "8e16d74",
-              "value": true,
-              "target": null,
-              "note": null
-            },
-            {
-              "name": "73842aa",
-              "value": true,
-              "target": null,
-              "note": null
-            },
-            {
-              "name": "00b603c",
-              "value": true,
-              "target": null,
-              "note": null
-            },
-            {
-              "name": "ab598ac",
-              "value": true,
-              "target": null,
-              "note": null
-            },
-            {
-              "name": "76dfa62",
+              "name": "e4c10f0",
               "value": true,
               "target": null,
               "note": null
@@ -6936,226 +5562,10 @@
           "rollup": null,
           "items": [
             {
-              "name": "31a6a62",
+              "name": "e4c10f0",
               "value": true,
               "target": null,
               "note": null
-            },
-            {
-              "name": "73c158e",
-              "value": true,
-              "target": null,
-              "note": null
-            },
-            {
-              "name": "78f383a",
-              "value": true,
-              "target": null,
-              "note": null
-            },
-            {
-              "name": "c929d3b",
-              "value": true,
-              "target": null,
-              "note": null
-            },
-            {
-              "name": "14d7057",
-              "value": true,
-              "target": null,
-              "note": null
-            },
-            {
-              "name": "3d724ad",
-              "value": true,
-              "target": null,
-              "note": null
-            },
-            {
-              "name": "ec7fd12",
-              "value": true,
-              "target": null,
-              "note": null
-            },
-            {
-              "name": "c39d9fb",
-              "value": true,
-              "target": null,
-              "note": null
-            },
-            {
-              "name": "8a79fe9",
-              "value": true,
-              "target": null,
-              "note": null
-            },
-            {
-              "name": "25ec18d",
-              "value": true,
-              "target": null,
-              "note": null
-            },
-            {
-              "name": "43a070f",
-              "value": true,
-              "target": null,
-              "note": null
-            },
-            {
-              "name": "35a4281",
-              "value": true,
-              "target": null,
-              "note": null
-            },
-            {
-              "name": "5d16ada",
-              "value": true,
-              "target": null,
-              "note": null
-            },
-            {
-              "name": "c5eec9b",
-              "value": true,
-              "target": null,
-              "note": null
-            },
-            {
-              "name": "7662c22",
-              "value": true,
-              "target": null,
-              "note": null
-            },
-            {
-              "name": "8ea5613",
-              "value": true,
-              "target": null,
-              "note": null
-            },
-            {
-              "name": "1aad5de",
-              "value": true,
-              "target": null,
-              "note": null
-            },
-            {
-              "name": "3cc5f57",
-              "value": true,
-              "target": null,
-              "note": null
-            },
-            {
-              "name": "b802dc5",
-              "value": true,
-              "target": null,
-              "note": null
-            },
-            {
-              "name": "e8cc553",
-              "value": true,
-              "target": null,
-              "note": null
-            },
-            {
-              "name": "15b9d03",
-              "value": true,
-              "target": null,
-              "note": null
-            },
-            {
-              "name": "de63df0",
-              "value": true,
-              "target": null,
-              "note": null
-            },
-            {
-              "name": "5f2e39b",
-              "value": true,
-              "target": null,
-              "note": null
-            },
-            {
-              "name": "6449bf8",
-              "value": true,
-              "target": null,
-              "note": null
-            },
-            {
-              "name": "3cf27fd",
-              "value": true,
-              "target": null,
-              "note": null
-            },
-            {
-              "name": "c9f853c",
-              "value": true,
-              "target": null,
-              "note": null
-            },
-            {
-              "name": "9c94df4",
-              "value": true,
-              "target": null,
-              "note": null
-            },
-            {
-              "name": "2534400",
-              "value": true,
-              "target": null,
-              "note": null
-            },
-            {
-              "name": "ea33763",
-              "value": true,
-              "target": null,
-              "note": null
-            },
-            {
-              "name": "fc00779",
-              "value": true,
-              "target": null,
-              "note": null
-            },
-            {
-              "name": "8e16d74",
-              "value": true,
-              "target": null,
-              "note": null
-            },
-            {
-              "name": "00b603c",
-              "value": true,
-              "target": null,
-              "note": null
-            },
-            {
-              "name": "ab598ac",
-              "value": true,
-              "target": null,
-              "note": null
-            },
-            {
-              "name": "76dfa62",
-              "value": true,
-              "target": null,
-              "note": null
-            },
-            {
-              "name": "a22ca79",
-              "value": null,
-              "target": null,
-              "note": "no known verb form for the opening word: shard"
-            },
-            {
-              "name": "aa17b22",
-              "value": null,
-              "target": null,
-              "note": "no known verb form for the opening word: fuzz"
-            },
-            {
-              "name": "73842aa",
-              "value": null,
-              "target": null,
-              "note": "no known verb form for the opening word: shard"
             }
           ]
         },
@@ -7165,23 +5575,16 @@
           "description": "Add or edit a test source file in each `fix:` commit.",
           "kind": "check",
           "unit": null,
-          "value": 1,
+          "value": null,
           "item": null,
-          "score": 100,
+          "score": null,
           "target": null,
           "default": null,
-          "note": null,
+          "note": "no fix: commits in the last 50",
           "better": "lower",
           "weight": 1,
           "rollup": null,
-          "items": [
-            {
-              "name": "00b603c",
-              "value": true,
-              "target": null,
-              "note": null
-            }
-          ]
+          "items": []
         },
         {
           "name": "changeset-sentences",
@@ -9038,142 +7441,12 @@
     {
       "category": "documentation",
       "subject": null,
-      "metric": "paragraph-sentences",
-      "item": "DECISIONS.md",
-      "items": 1,
-      "value": false,
-      "target": true,
-      "gain": 1
-    },
-    {
-      "category": "documentation",
-      "subject": null,
-      "metric": "passive-voice",
-      "item": "DECISIONS.md",
-      "items": 1,
-      "value": false,
-      "target": true,
-      "gain": 1
-    },
-    {
-      "category": "documentation",
-      "subject": null,
-      "metric": "passive-voice",
-      "item": "spec/cellrun/DESIGN.md",
-      "items": 1,
-      "value": false,
-      "target": true,
-      "gain": 1
-    },
-    {
-      "category": "documentation",
-      "subject": null,
-      "metric": "passive-voice",
-      "item": "spec/jobs/DESIGN.md",
-      "items": 1,
-      "value": false,
-      "target": true,
-      "gain": 1
-    },
-    {
-      "category": "documentation",
-      "subject": null,
-      "metric": "passive-voice",
-      "item": "spec/modules/DESIGN.md",
-      "items": 1,
-      "value": false,
-      "target": true,
-      "gain": 1
-    },
-    {
-      "category": "documentation",
-      "subject": null,
-      "metric": "weasel-words",
-      "item": "DECISIONS.md",
-      "items": 1,
-      "value": false,
-      "target": true,
-      "gain": 1
-    },
-    {
-      "category": "documentation",
-      "subject": null,
-      "metric": "weasel-words",
-      "item": "README.md",
-      "items": 1,
-      "value": false,
-      "target": true,
-      "gain": 1
-    },
-    {
-      "category": "documentation",
-      "subject": null,
-      "metric": "weasel-words",
-      "item": "spec/jobs/DESIGN.md",
-      "items": 1,
-      "value": false,
-      "target": true,
-      "gain": 1
-    },
-    {
-      "category": "documentation",
-      "subject": null,
-      "metric": "conversational-verbs",
-      "item": "README.md",
-      "items": 1,
-      "value": false,
-      "target": true,
-      "gain": 1
-    },
-    {
-      "category": "documentation",
-      "subject": null,
-      "metric": "conversational-verbs",
-      "item": "spec/cellrun/DESIGN.md",
-      "items": 1,
-      "value": false,
-      "target": true,
-      "gain": 1
-    },
-    {
-      "category": "documentation",
-      "subject": null,
-      "metric": "conversational-verbs",
-      "item": "spec/modules/DESIGN.md",
-      "items": 1,
-      "value": false,
-      "target": true,
-      "gain": 1
-    },
-    {
-      "category": "documentation",
-      "subject": null,
-      "metric": "verb-tenses",
-      "item": "DECISIONS.md",
-      "items": 1,
-      "value": false,
-      "target": true,
-      "gain": 1
-    },
-    {
-      "category": "documentation",
-      "subject": null,
-      "metric": "sentence-words",
-      "item": "DECISIONS.md",
-      "items": 1,
-      "value": false,
-      "target": true,
-      "gain": 1
-    },
-    {
-      "category": "documentation",
-      "subject": null,
       "metric": "sentence-words",
       "item": "bench/README.md",
       "items": 1,
       "value": false,
       "target": true,
-      "gain": 1
+      "gain": 2
     },
     {
       "category": "documentation",
@@ -9183,7 +7456,7 @@
       "items": 1,
       "value": false,
       "target": true,
-      "gain": 1
+      "gain": 2
     },
     {
       "category": "documentation",
@@ -9193,7 +7466,7 @@
       "items": 1,
       "value": false,
       "target": true,
-      "gain": 1
+      "gain": 2
     },
     {
       "category": "documentation",
@@ -9203,17 +7476,7 @@
       "items": 1,
       "value": false,
       "target": true,
-      "gain": 1
-    },
-    {
-      "category": "documentation",
-      "subject": null,
-      "metric": "paragraph-words",
-      "item": "DECISIONS.md",
-      "items": 1,
-      "value": false,
-      "target": true,
-      "gain": 1
+      "gain": 2
     },
     {
       "category": "documentation",
@@ -9223,7 +7486,7 @@
       "items": 1,
       "value": false,
       "target": true,
-      "gain": 1
+      "gain": 2
     },
     {
       "category": "documentation",
@@ -9233,7 +7496,7 @@
       "items": 1,
       "value": false,
       "target": true,
-      "gain": 1
+      "gain": 2
     },
     {
       "category": "documentation",
@@ -9243,7 +7506,7 @@
       "items": 1,
       "value": false,
       "target": true,
-      "gain": 1
+      "gain": 2
     },
     {
       "category": "documentation",
@@ -9253,17 +7516,37 @@
       "items": 1,
       "value": false,
       "target": true,
-      "gain": 1
+      "gain": 2
     },
     {
       "category": "documentation",
       "subject": null,
-      "metric": "wordy-words",
-      "item": "DECISIONS.md",
+      "metric": "passive-voice",
+      "item": "spec/cellrun/DESIGN.md",
       "items": 1,
       "value": false,
       "target": true,
-      "gain": 1
+      "gain": 2
+    },
+    {
+      "category": "documentation",
+      "subject": null,
+      "metric": "passive-voice",
+      "item": "spec/jobs/DESIGN.md",
+      "items": 1,
+      "value": false,
+      "target": true,
+      "gain": 2
+    },
+    {
+      "category": "documentation",
+      "subject": null,
+      "metric": "passive-voice",
+      "item": "spec/modules/DESIGN.md",
+      "items": 1,
+      "value": false,
+      "target": true,
+      "gain": 2
     },
     {
       "category": "documentation",
@@ -9273,7 +7556,7 @@
       "items": 1,
       "value": false,
       "target": true,
-      "gain": 1
+      "gain": 2
     },
     {
       "category": "documentation",
@@ -9283,7 +7566,7 @@
       "items": 1,
       "value": false,
       "target": true,
-      "gain": 1
+      "gain": 2
     },
     {
       "category": "documentation",
@@ -9293,7 +7576,7 @@
       "items": 1,
       "value": false,
       "target": true,
-      "gain": 1
+      "gain": 2
     },
     {
       "category": "documentation",
@@ -9303,7 +7586,57 @@
       "items": 1,
       "value": false,
       "target": true,
-      "gain": 1
+      "gain": 2
+    },
+    {
+      "category": "documentation",
+      "subject": null,
+      "metric": "weasel-words",
+      "item": "README.md",
+      "items": 1,
+      "value": false,
+      "target": true,
+      "gain": 2
+    },
+    {
+      "category": "documentation",
+      "subject": null,
+      "metric": "weasel-words",
+      "item": "spec/jobs/DESIGN.md",
+      "items": 1,
+      "value": false,
+      "target": true,
+      "gain": 2
+    },
+    {
+      "category": "documentation",
+      "subject": null,
+      "metric": "conversational-verbs",
+      "item": "README.md",
+      "items": 1,
+      "value": false,
+      "target": true,
+      "gain": 2
+    },
+    {
+      "category": "documentation",
+      "subject": null,
+      "metric": "conversational-verbs",
+      "item": "spec/cellrun/DESIGN.md",
+      "items": 1,
+      "value": false,
+      "target": true,
+      "gain": 2
+    },
+    {
+      "category": "documentation",
+      "subject": null,
+      "metric": "conversational-verbs",
+      "item": "spec/modules/DESIGN.md",
+      "items": 1,
+      "value": false,
+      "target": true,
+      "gain": 2
     },
     {
       "category": "cells",
@@ -9313,16 +7646,6 @@
       "items": 1,
       "value": 398175,
       "target": 275000,
-      "gain": 1
-    },
-    {
-      "category": "commits",
-      "subject": null,
-      "metric": "message-body",
-      "item": null,
-      "items": 3,
-      "value": false,
-      "target": true,
       "gain": 1
     },
     {
