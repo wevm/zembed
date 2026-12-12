@@ -7,7 +7,7 @@
       "title": "Cells",
       "subject": "zembed",
       "description": "Cells on each JavaScript engine: startup, CPU on fixed workloads, memory, nested calls, snapshots, and the wasm a page loads.",
-      "score": 95,
+      "score": 94,
       "rounds": 5,
       "metrics": [
         {
@@ -16,9 +16,9 @@
           "description": "Start a cell process at once. Restore the realm from its image and touch no memory a cell does not use.",
           "kind": "time",
           "unit": "ns",
-          "value": 1359000,
+          "value": 1392000,
           "item": null,
-          "score": 98,
+          "score": 97,
           "target": 2000000,
           "default": 2000000,
           "note": null,
@@ -33,7 +33,7 @@
           "description": "Keep a later cell in an open process cheap. Reuse the process's buffers instead of rebuilding them.",
           "kind": "time",
           "unit": "ns",
-          "value": 134000,
+          "value": 145000,
           "item": null,
           "score": 100,
           "target": 500000,
@@ -50,7 +50,7 @@
           "description": "Hand a nested call to the host and resume on its answer without delay.",
           "kind": "time",
           "unit": "ns",
-          "value": 47900,
+          "value": 47200,
           "item": null,
           "score": 91,
           "target": 50000,
@@ -67,7 +67,7 @@
           "description": "Run a numeric loop at the speed of the best engine. Keep dispatch and number arithmetic off the slow path.",
           "kind": "time",
           "unit": "ns",
-          "value": 44377000,
+          "value": 44988000,
           "item": null,
           "score": 100,
           "target": 250000000,
@@ -84,9 +84,9 @@
           "description": "Call a function at the speed of the best engine. Keep frames in the host's buffers and allocate none per call.",
           "kind": "time",
           "unit": "ns",
-          "value": 8936000,
+          "value": 9219000,
           "item": null,
-          "score": 95,
+          "score": 94,
           "target": 11000000,
           "default": 11000000,
           "note": null,
@@ -101,7 +101,7 @@
           "description": "Parse and stringify JSON at the speed of the best engine.",
           "kind": "time",
           "unit": "ns",
-          "value": 29178000,
+          "value": 30010000,
           "item": null,
           "score": 98,
           "target": 45000000,
@@ -118,9 +118,9 @@
           "description": "Match and replace at the speed of the best engine. Build each result string once, never by repeated concatenation.",
           "kind": "time",
           "unit": "ns",
-          "value": 10902000,
+          "value": 11519000,
           "item": null,
-          "score": 92,
+          "score": 91,
           "target": 12000000,
           "default": 12000000,
           "note": null,
@@ -135,9 +135,9 @@
           "description": "Join, split, and search strings at the speed of the best engine. Build each result string once.",
           "kind": "time",
           "unit": "ns",
-          "value": 19637000,
+          "value": 20860000,
           "item": null,
-          "score": 92,
+          "score": 90,
           "target": 21000000,
           "default": 21000000,
           "note": null,
@@ -152,9 +152,9 @@
           "description": "Fill a Map and sort its objects at the speed of the best engine. Find a key by its hash, never by a scan.",
           "kind": "time",
           "unit": "ns",
-          "value": 181409000,
+          "value": 196420000,
           "item": null,
-          "score": 100,
+          "score": 99,
           "target": 370000000,
           "default": 370000000,
           "note": null,
@@ -169,9 +169,9 @@
           "description": "Settle and await promises at the speed of the best engine.",
           "kind": "time",
           "unit": "ns",
-          "value": 13188000,
+          "value": 13713000,
           "item": null,
-          "score": 93,
+          "score": 92,
           "target": 15000000,
           "default": 15000000,
           "note": null,
@@ -186,7 +186,7 @@
           "description": "Keep an empty cell's memory small. Reserve the heap and buffers without touching them.",
           "kind": "size",
           "unit": "B",
-          "value": 2187264,
+          "value": 2252800,
           "item": null,
           "score": 98,
           "target": 3500000,
@@ -203,9 +203,9 @@
           "description": "Keep a large heap compact. Lay out each object and Map entry in as few bytes as the best engine.",
           "kind": "size",
           "unit": "B",
-          "value": 27869184,
+          "value": 28196864,
           "item": null,
-          "score": 92,
+          "score": 91,
           "target": 30000000,
           "default": 30000000,
           "note": null,
@@ -237,9 +237,9 @@
           "description": "Thaw a snapshot and continue the cell at once.",
           "kind": "time",
           "unit": "ns",
-          "value": 4759000,
+          "value": 5692000,
           "item": null,
-          "score": 99,
+          "score": 97,
           "target": 8000000,
           "default": 8000000,
           "note": null,
@@ -2057,7 +2057,7 @@
               "name": "DECISIONS.md",
               "value": false,
               "target": null,
-              "note": "line 17: 28 words (limit 25): \"Each jsdiff entry is  … , then quickjs-ng's replies in the order they came: the…\" (and 15 more)"
+              "note": "line 29: 28 words (limit 25): \"Each jsdiff entry is  … , then quickjs-ng's replies in the order they came: the…\" (and 15 more)"
             },
             {
               "name": "bench/README.md",
@@ -2111,7 +2111,7 @@
               "name": "DECISIONS.md",
               "value": false,
               "target": null,
-              "note": "line 17: 74 words (limit 50): \"What a recording holds. Each jsdiff entry is  … , then quickjs-ng's replies in …\" (and 10 more)"
+              "note": "line 29: 74 words (limit 50): \"What a recording holds. Each jsdiff entry is  … , then quickjs-ng's replies in …\" (and 10 more)"
             },
             {
               "name": "bench/README.md",
@@ -2165,7 +2165,7 @@
               "name": "DECISIONS.md",
               "value": false,
               "target": null,
-              "note": "line 116: 7 sentences (limit 6): \"The metrics job installs Node and Bun, which Uphill's packs install their linte…\" (and 2 more)"
+              "note": "line 128: 7 sentences (limit 6): \"The metrics job installs Node and Bun, which Uphill's packs install their linte…\" (and 2 more)"
             },
             {
               "name": "README.md",
@@ -2219,7 +2219,7 @@
               "name": "DECISIONS.md",
               "value": false,
               "target": null,
-              "note": "line 15: \"are frozen\" may be passive voice (and 1 more)"
+              "note": "line 27: \"are frozen\" may be passive voice (and 1 more)"
             },
             {
               "name": "spec/cellrun/DESIGN.md",
@@ -2273,7 +2273,7 @@
               "name": "DECISIONS.md",
               "value": false,
               "target": null,
-              "note": "line 58: \"sufficient\" is wordy or unneeded (and 2 more)"
+              "note": "line 14: \"aggregate\" is wordy or unneeded (and 3 more)"
             },
             {
               "name": "README.md",
@@ -2327,7 +2327,7 @@
               "name": "DECISIONS.md",
               "value": false,
               "target": null,
-              "note": "line 85: \"huge\" is a weasel word"
+              "note": "line 97: \"huge\" is a weasel word"
             },
             {
               "name": "README.md",
@@ -2489,7 +2489,7 @@
               "name": "DECISIONS.md",
               "value": false,
               "target": null,
-              "note": "line 110: Possible perfect: \"had found\""
+              "note": "line 122: Possible perfect: \"had found\""
             },
             {
               "name": "README.md",
@@ -5128,7 +5128,7 @@
       "title": "Commits",
       "subject": null,
       "description": null,
-      "score": 100,
+      "score": 99,
       "rounds": 1,
       "metrics": [
         {
@@ -5147,6 +5147,12 @@
           "weight": 1,
           "rollup": null,
           "items": [
+            {
+              "name": "c39d9fb",
+              "value": true,
+              "target": null,
+              "note": null
+            },
             {
               "name": "8a79fe9",
               "value": true,
@@ -5340,6 +5346,12 @@
           "rollup": null,
           "items": [
             {
+              "name": "c39d9fb",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
               "name": "8a79fe9",
               "value": true,
               "target": null,
@@ -5531,6 +5543,12 @@
           "weight": 1,
           "rollup": null,
           "items": [
+            {
+              "name": "c39d9fb",
+              "value": true,
+              "target": null,
+              "note": null
+            },
             {
               "name": "8a79fe9",
               "value": true,
@@ -5724,6 +5742,12 @@
           "rollup": null,
           "items": [
             {
+              "name": "c39d9fb",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
               "name": "8a79fe9",
               "value": true,
               "target": null,
@@ -5905,9 +5929,9 @@
           "description": "Put a blank line before the body and the footer, and wrap them at 100 characters (commitlint `body-leading-blank`, `body-max-line-length`, and the matching footer rules).",
           "kind": "check",
           "unit": null,
-          "value": 0.9655172413793104,
+          "value": 0.9333333333333333,
           "item": null,
-          "score": 97,
+          "score": 93,
           "target": null,
           "default": null,
           "note": null,
@@ -5915,6 +5939,12 @@
           "weight": 1,
           "rollup": null,
           "items": [
+            {
+              "name": "c39d9fb",
+              "value": false,
+              "target": null,
+              "note": "body's lines must not be longer than 100 characters: ci: run native and WASI migration checks with Node 24"
+            },
             {
               "name": "6449bf8",
               "value": false,
@@ -6108,6 +6138,12 @@
           "rollup": null,
           "items": [
             {
+              "name": "c39d9fb",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
               "name": "8a79fe9",
               "value": true,
               "target": null,
@@ -6299,6 +6335,12 @@
           "weight": 1,
           "rollup": null,
           "items": [
+            {
+              "name": "c39d9fb",
+              "value": true,
+              "target": null,
+              "note": null
+            },
             {
               "name": "8a79fe9",
               "value": true,
@@ -8765,6 +8807,16 @@
       "items": 1,
       "value": 391475,
       "target": 275000,
+      "gain": 1
+    },
+    {
+      "category": "commits",
+      "subject": null,
+      "metric": "message-body",
+      "item": null,
+      "items": 2,
+      "value": false,
+      "target": true,
       "gain": 1
     },
     {
