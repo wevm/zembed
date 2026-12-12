@@ -7,7 +7,7 @@
       "title": "Cells",
       "subject": "zembed",
       "description": "Cells on each JavaScript engine: startup, CPU on fixed workloads, memory, nested calls, snapshots, and the wasm a page loads.",
-      "score": 98,
+      "score": 97,
       "rounds": 5,
       "metrics": [
         {
@@ -16,9 +16,9 @@
           "description": "Start a cell process at once. Restore the realm from its image and touch no memory a cell does not use.",
           "kind": "time",
           "unit": "ns",
-          "value": 837000,
+          "value": 1101000,
           "item": null,
-          "score": 100,
+          "score": 99,
           "target": 2000000,
           "default": 2000000,
           "note": null,
@@ -33,7 +33,7 @@
           "description": "Keep a later cell in an open process cheap. Reuse the process's buffers instead of rebuilding them.",
           "kind": "time",
           "unit": "ns",
-          "value": 37000,
+          "value": 232000,
           "item": null,
           "score": 100,
           "target": 500000,
@@ -50,9 +50,9 @@
           "description": "Hand a nested call to the host and resume on its answer without delay.",
           "kind": "time",
           "unit": "ns",
-          "value": 14300,
+          "value": 29900,
           "item": null,
-          "score": 100,
+          "score": 99,
           "target": 50000,
           "default": 50000,
           "note": null,
@@ -67,7 +67,7 @@
           "description": "Run a numeric loop at the speed of the best engine. Keep dispatch and number arithmetic off the slow path.",
           "kind": "time",
           "unit": "ns",
-          "value": 34063000,
+          "value": 38895000,
           "item": null,
           "score": 100,
           "target": 250000000,
@@ -84,7 +84,7 @@
           "description": "Call a function at the speed of the best engine. Keep frames in the host's buffers and allocate none per call.",
           "kind": "time",
           "unit": "ns",
-          "value": 5745000,
+          "value": 6556000,
           "item": null,
           "score": 99,
           "target": 11000000,
@@ -101,9 +101,9 @@
           "description": "Parse and stringify JSON at the speed of the best engine.",
           "kind": "time",
           "unit": "ns",
-          "value": 20209000,
+          "value": 22973000,
           "item": null,
-          "score": 100,
+          "score": 99,
           "target": 45000000,
           "default": 45000000,
           "note": null,
@@ -118,9 +118,9 @@
           "description": "Match and replace at the speed of the best engine. Build each result string once, never by repeated concatenation.",
           "kind": "time",
           "unit": "ns",
-          "value": 7823000,
+          "value": 8739000,
           "item": null,
-          "score": 98,
+          "score": 97,
           "target": 12000000,
           "default": 12000000,
           "note": null,
@@ -135,9 +135,9 @@
           "description": "Join, split, and search strings at the speed of the best engine. Build each result string once.",
           "kind": "time",
           "unit": "ns",
-          "value": 13233000,
+          "value": 15241000,
           "item": null,
-          "score": 98,
+          "score": 97,
           "target": 21000000,
           "default": 21000000,
           "note": null,
@@ -152,7 +152,7 @@
           "description": "Fill a Map and sort its objects at the speed of the best engine. Find a key by its hash, never by a scan.",
           "kind": "time",
           "unit": "ns",
-          "value": 132048000,
+          "value": 137625000,
           "item": null,
           "score": 100,
           "target": 370000000,
@@ -169,9 +169,9 @@
           "description": "Settle and await promises at the speed of the best engine.",
           "kind": "time",
           "unit": "ns",
-          "value": 7171000,
+          "value": 7798000,
           "item": null,
-          "score": 100,
+          "score": 99,
           "target": 15000000,
           "default": 15000000,
           "note": null,
@@ -186,7 +186,7 @@
           "description": "Keep an empty cell's memory small. Reserve the heap and buffers without touching them.",
           "kind": "size",
           "unit": "B",
-          "value": 2215936,
+          "value": 2240512,
           "item": null,
           "score": 98,
           "target": 3500000,
@@ -203,7 +203,7 @@
           "description": "Keep a large heap compact. Lay out each object and Map entry in as few bytes as the best engine.",
           "kind": "size",
           "unit": "B",
-          "value": 24498176,
+          "value": 24522752,
           "item": null,
           "score": 95,
           "target": 30000000,
@@ -237,9 +237,9 @@
           "description": "Thaw a snapshot and continue the cell at once.",
           "kind": "time",
           "unit": "ns",
-          "value": 3694000,
+          "value": 4249000,
           "item": null,
-          "score": 100,
+          "score": 99,
           "target": 8000000,
           "default": 8000000,
           "note": null,
@@ -2201,7 +2201,7 @@
               "name": "DECISIONS.md",
               "value": false,
               "target": null,
-              "note": "line 11: 44 words (limit 25): \"In 16 rounds, schema validation took 11.957 ms against Ibex at 17.959 ms. Regul…\" (and 16 more)"
+              "note": "line 11: 29 words (limit 25): \"Three fresh processes restored one reservoir snapshot with releases of 0, 10 an…\" (and 17 more)"
             },
             {
               "name": "bench/README.md",
@@ -2255,7 +2255,7 @@
               "name": "DECISIONS.md",
               "value": false,
               "target": null,
-              "note": "line 90: 51 words (limit 50): \"Linux maps the image privately over owned pages and copies it for borrowed bloc…\" (and 11 more)"
+              "note": "line 104: 51 words (limit 50): \"Linux maps the image privately over owned pages and copies it for borrowed bloc…\" (and 11 more)"
             },
             {
               "name": "bench/README.md",
@@ -2309,7 +2309,7 @@
               "name": "DECISIONS.md",
               "value": false,
               "target": null,
-              "note": "line 375: 7 sentences (limit 6): \"The metrics job installs Node and Bun, which Uphill's packs install their linte…\" (and 2 more)"
+              "note": "line 389: 7 sentences (limit 6): \"The metrics job installs Node and Bun, which Uphill's packs install their linte…\" (and 2 more)"
             },
             {
               "name": "README.md",
@@ -2363,7 +2363,7 @@
               "name": "DECISIONS.md",
               "value": false,
               "target": null,
-              "note": "line 274: \"are frozen\" may be passive voice (and 1 more)"
+              "note": "line 288: \"are frozen\" may be passive voice (and 1 more)"
             },
             {
               "name": "spec/cellrun/DESIGN.md",
@@ -2417,13 +2417,13 @@
               "name": "DECISIONS.md",
               "value": false,
               "target": null,
-              "note": "line 55: \"retain\" is wordy or unneeded (and 7 more)"
+              "note": "line 69: \"retain\" is wordy or unneeded (and 7 more)"
             },
             {
               "name": "README.md",
               "value": false,
               "target": null,
-              "note": "line 44: \"multiple\" is wordy or unneeded (and 1 more)"
+              "note": "line 200: \"Additional\" is wordy or unneeded (and 1 more)"
             },
             {
               "name": "spec/cellrun/DESIGN.md",
@@ -2471,13 +2471,13 @@
               "name": "DECISIONS.md",
               "value": false,
               "target": null,
-              "note": "line 37: \"huge\" is a weasel word (and 1 more)"
+              "note": "line 51: \"huge\" is a weasel word (and 1 more)"
             },
             {
               "name": "README.md",
               "value": false,
               "target": null,
-              "note": "line 17: \"several\" is a weasel word (and 3 more)"
+              "note": "line 17: \"several\" is a weasel word"
             },
             {
               "name": "spec/jobs/DESIGN.md",
@@ -2565,9 +2565,9 @@
           "description": "Use precise verbs such as \"returns\" or \"reports\", not get, give, hand, know, say, see, or tell.",
           "kind": "check",
           "unit": null,
-          "value": 0.6666666666666666,
+          "value": 0.5,
           "item": null,
-          "score": 67,
+          "score": 50,
           "target": null,
           "default": null,
           "note": null,
@@ -2575,6 +2575,12 @@
           "weight": 1,
           "rollup": null,
           "items": [
+            {
+              "name": "README.md",
+              "value": false,
+              "target": null,
+              "note": "line 239: Conversational verb: \"gives\""
+            },
             {
               "name": "spec/cellrun/DESIGN.md",
               "value": false,
@@ -2589,12 +2595,6 @@
             },
             {
               "name": "DECISIONS.md",
-              "value": true,
-              "target": null,
-              "note": null
-            },
-            {
-              "name": "README.md",
               "value": true,
               "target": null,
               "note": null
@@ -2633,7 +2633,7 @@
               "name": "DECISIONS.md",
               "value": false,
               "target": null,
-              "note": "line 369: Possible perfect: \"had found\""
+              "note": "line 383: Possible perfect: \"had found\""
             },
             {
               "name": "README.md",
@@ -2835,9 +2835,9 @@
           "description": "Do not use emoji in prose.",
           "kind": "check",
           "unit": null,
-          "value": 0.8333333333333334,
+          "value": 1,
           "item": null,
-          "score": 83,
+          "score": 100,
           "target": null,
           "default": null,
           "note": null,
@@ -2846,13 +2846,13 @@
           "rollup": null,
           "items": [
             {
-              "name": "README.md",
-              "value": false,
+              "name": "DECISIONS.md",
+              "value": true,
               "target": null,
-              "note": "line 398: Emoji: \"✅\" (and 23 more)"
+              "note": null
             },
             {
-              "name": "DECISIONS.md",
+              "name": "README.md",
               "value": true,
               "target": null,
               "note": null
@@ -5496,6 +5496,12 @@
           "rollup": null,
           "items": [
             {
+              "name": "78f383a",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
               "name": "c929d3b",
               "value": true,
               "target": null,
@@ -5717,6 +5723,12 @@
           "weight": 1,
           "rollup": null,
           "items": [
+            {
+              "name": "78f383a",
+              "value": true,
+              "target": null,
+              "note": null
+            },
             {
               "name": "c929d3b",
               "value": true,
@@ -5940,6 +5952,12 @@
           "rollup": null,
           "items": [
             {
+              "name": "78f383a",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
               "name": "c929d3b",
               "value": true,
               "target": null,
@@ -6162,6 +6180,12 @@
           "rollup": null,
           "items": [
             {
+              "name": "78f383a",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
               "name": "c929d3b",
               "value": true,
               "target": null,
@@ -6373,7 +6397,7 @@
           "description": "Put a blank line before the body and the footer, and wrap them at 100 characters (commitlint `body-leading-blank`, `body-max-line-length`, and the matching footer rules).",
           "kind": "check",
           "unit": null,
-          "value": 0.9117647058823529,
+          "value": 0.9142857142857143,
           "item": null,
           "score": 91,
           "target": null,
@@ -6400,6 +6424,12 @@
               "value": false,
               "target": null,
               "note": "body's lines must not be longer than 100 characters: docs: illustrate ten execution concepts and compare engine snapshots"
+            },
+            {
+              "name": "78f383a",
+              "value": true,
+              "target": null,
+              "note": null
             },
             {
               "name": "c929d3b",
@@ -6605,6 +6635,12 @@
           "weight": 1,
           "rollup": null,
           "items": [
+            {
+              "name": "78f383a",
+              "value": true,
+              "target": null,
+              "note": null
+            },
             {
               "name": "c929d3b",
               "value": true,
@@ -6827,6 +6863,12 @@
           "weight": 1,
           "rollup": null,
           "items": [
+            {
+              "name": "78f383a",
+              "value": true,
+              "target": null,
+              "note": null
+            },
             {
               "name": "c929d3b",
               "value": true,
@@ -9002,6 +9044,36 @@
     {
       "category": "documentation",
       "subject": null,
+      "metric": "conversational-verbs",
+      "item": "README.md",
+      "items": 1,
+      "value": false,
+      "target": true,
+      "gain": 1
+    },
+    {
+      "category": "documentation",
+      "subject": null,
+      "metric": "conversational-verbs",
+      "item": "spec/cellrun/DESIGN.md",
+      "items": 1,
+      "value": false,
+      "target": true,
+      "gain": 1
+    },
+    {
+      "category": "documentation",
+      "subject": null,
+      "metric": "conversational-verbs",
+      "item": "spec/modules/DESIGN.md",
+      "items": 1,
+      "value": false,
+      "target": true,
+      "gain": 1
+    },
+    {
+      "category": "documentation",
+      "subject": null,
       "metric": "verb-tenses",
       "item": "DECISIONS.md",
       "items": 1,
@@ -9012,16 +9084,6 @@
     {
       "category": "documentation",
       "subject": null,
-      "metric": "emoji",
-      "item": "README.md",
-      "items": 1,
-      "value": false,
-      "target": true,
-      "gain": 1
-    },
-    {
-      "category": "documentation",
-      "subject": null,
       "metric": "sentence-words",
       "item": "DECISIONS.md",
       "items": 1,
@@ -9163,26 +9225,6 @@
       "category": "documentation",
       "subject": null,
       "metric": "wordy-words",
-      "item": "spec/modules/DESIGN.md",
-      "items": 1,
-      "value": false,
-      "target": true,
-      "gain": 1
-    },
-    {
-      "category": "documentation",
-      "subject": null,
-      "metric": "conversational-verbs",
-      "item": "spec/cellrun/DESIGN.md",
-      "items": 1,
-      "value": false,
-      "target": true,
-      "gain": 1
-    },
-    {
-      "category": "documentation",
-      "subject": null,
-      "metric": "conversational-verbs",
       "item": "spec/modules/DESIGN.md",
       "items": 1,
       "value": false,
