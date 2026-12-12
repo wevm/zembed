@@ -1,0 +1,12 @@
+The expm1, log1p, sinh, cosh, tanh, asinh, acosh, and atanh functions in libm.zig are ported
+from fdlibm as distributed in FreeBSD lib/msun/src (revision
+06fbb0b84ae9e2084c83c0537198b26e452bb10c), which carries this notice:
+
+====================================================
+Copyright (C) 1993 by Sun Microsystems, Inc. All rights reserved.
+
+Developed at SunPro, a Sun Microsystems, Inc. business.
+Permission to use, copy, modify, and distribute this
+software is freely granted, provided that this notice
+is preserved.
+====================================================

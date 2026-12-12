@@ -1,0 +1,7 @@
+# Oracle pins. Each row: name, source, revision or version, and binary sha256 where a binary is used, else none.
+djs        https://github.com/earendil-works/djs     21eda41a0258f8a9501971e0ecf0936f5e5fecdc   none
+quickjs-ng https://github.com/quickjs-ng/quickjs     a71d444be5f72cb6b3418aff4f05cffb8af3690f   vendored
+test262    https://github.com/tc39/test262           7ab7fafa0003f73fc85c1b95d88094d33f7eb8bd   none
+ibex       https://github.com/expo/ibex              d1f0cea                                    none
+tla2tools  https://github.com/tlaplus/tlaplus        v1.8.0                                     67f9575c3b9ef7a0787b1bded34812862ffe79d711298e5a75b1a77720b19928
+lean       https://github.com/leanprover/lean4       v4.36.0                                    2b7ab1ed8b92d2e6abfaf41344823b510064dbc9c0260cac73eb496ab2dea6eb

@@ -1,0 +1,4344 @@
+// Builtins that call functions, written in JavaScript so no native calls back into the
+// interpreter (src/builtins.zig). This script runs once per realm, before any cell code,
+// with `__intrinsics`, which it removes from the global object. Each method follows its
+// ECMA-262 algorithm for the arrays, strings, and collections the engine serves.
+(function (g, I) {
+  'use strict'
+  // The realm's own constructors, bound once, so a cell that replaces a global such as
+  // `globalThis.Object` changes no builtin's result and runs none of its code.
+  const {
+    AggregateError, Array, ArrayBuffer, AsyncDisposableStack, BigInt, Boolean, DataView, Date,
+    DisposableStack, Error, Function, Int8Array, Iterator, JSON, Map, Math, Number, Object,
+    Promise, Proxy, RangeError, ReferenceError, RegExp, Set, String, SuppressedError, Symbol,
+    SyntaxError, TypeError, Uint8Array, WeakMap, WeakSet,
+  } = g
+  const define = (target, methods) => {
+    for (const key of Object.keys(methods)) {
+      Object.defineProperty(target, key, { value: methods[key], writable: true, configurable: true })
+    }
+  }
+  const callable = (f) => {
+    if (typeof f !== 'function') throw new TypeError('not a function')
+  }
+  const arrayIs = Array.isArray
+  const A = Array.prototype
+  const NativeMap = Map
+  const NativeSet = Set
+  const NativeAggregateError = AggregateError
+  const nativeFromEntries = Object.fromEntries
+
+  // The iteration methods of ECMA-262 23.1.3 for any object: each converts `this` with
+  // ToObject, reads its length once, and only then checks the callback.
+  define(A, {
+    map(f, self = undefined) {
+      const o = toObj(this)
+      const n = lengthOf(o)
+      callable(f)
+      const out = speciesArray(o, n)
+      for (let i = 0; i < n; i++) if (i in o) createData(out, i, f.call(self, o[i], i, o))
+      return out
+    },
+    filter(f, self = undefined) {
+      const o = toObj(this)
+      const n = lengthOf(o)
+      callable(f)
+      const out = speciesArray(o, 0)
+      let to = 0
+      for (let i = 0; i < n; i++) {
+        if (!(i in o)) continue
+        const v = o[i]
+        if (f.call(self, v, i, o)) createData(out, to++, v)
+      }
+      return out
+    },
+    forEach(f, self = undefined) {
+      const o = toObj(this)
+      const n = lengthOf(o)
+      callable(f)
+      for (let i = 0; i < n; i++) if (i in o) f.call(self, o[i], i, o)
+    },
+    some(f, self = undefined) {
+      const o = toObj(this)
+      const n = lengthOf(o)
+      callable(f)
+      for (let i = 0; i < n; i++) if (i in o && f.call(self, o[i], i, o)) return true
+      return false
+    },
+    every(f, self = undefined) {
+      const o = toObj(this)
+      const n = lengthOf(o)
+      callable(f)
+      for (let i = 0; i < n; i++) if (i in o && !f.call(self, o[i], i, o)) return false
+      return true
+    },
+    find(f, self = undefined) {
+      const o = toObj(this)
+      const n = lengthOf(o)
+      callable(f)
+      for (let i = 0; i < n; i++) {
+        const v = o[i]
+        if (f.call(self, v, i, o)) return v
+      }
+      return undefined
+    },
+    findIndex(f, self = undefined) {
+      const o = toObj(this)
+      const n = lengthOf(o)
+      callable(f)
+      for (let i = 0; i < n; i++) if (f.call(self, o[i], i, o)) return i
+      return -1
+    },
+    findLast(f, self = undefined) {
+      const o = toObj(this)
+      const n = lengthOf(o)
+      callable(f)
+      for (let i = n - 1; i >= 0; i--) {
+        const v = o[i]
+        if (f.call(self, v, i, o)) return v
+      }
+      return undefined
+    },
+    findLastIndex(f, self = undefined) {
+      const o = toObj(this)
+      const n = lengthOf(o)
+      callable(f)
+      for (let i = n - 1; i >= 0; i--) if (f.call(self, o[i], i, o)) return i
+      return -1
+    },
+    reduce(f, ...init) {
+      const o = toObj(this)
+      const n = lengthOf(o)
+      callable(f)
+      let i = 0
+      let acc = init.length > 0 ? init[0] : undefined
+      // Without an initial value, the first element present starts the sum.
+      if (init.length === 0) {
+        while (i < n && !(i in o)) i++
+        if (i >= n) throw new TypeError('empty array')
+        acc = o[i++]
+      }
+      for (; i < n; i++) if (i in o) acc = f(acc, o[i], i, o)
+      return acc
+    },
+    reduceRight(f, ...init) {
+      const o = toObj(this)
+      const n = lengthOf(o)
+      callable(f)
+      let i = n - 1
+      let acc = init.length > 0 ? init[0] : undefined
+      if (init.length === 0) {
+        while (i >= 0 && !(i in o)) i--
+        if (i < 0) throw new TypeError('empty array')
+        acc = o[i--]
+      }
+      for (; i >= 0; i--) if (i in o) acc = f(acc, o[i], i, o)
+      return acc
+    },
+    flatMap(f, self = undefined) {
+      const o = toObj(this)
+      const n = lengthOf(o)
+      callable(f)
+      const out = speciesArray(o, 0)
+      let to = 0
+      // FlattenIntoArray with depth 1: each result's elements, holes left out.
+      for (let i = 0; i < n; i++) {
+        if (!(i in o)) continue
+        const v = f.call(self, o[i], i, o)
+        if (!arrayIs(v)) {
+          growTo(to + 1)
+          createData(out, to++, v)
+          continue
+        }
+        for (let k = 0, m = lengthOf(v); k < m; k++) {
+          if (!(k in v)) continue
+          growTo(to + 1)
+          createData(out, to++, v[k])
+        }
+      }
+      return out
+    },
+    sort(f) {
+      if (f !== undefined) callable(f)
+      const o = toObj(this)
+      const len = lengthOf(o)
+      const items = sortedItems(o, len, f, true)
+      for (let i = 0; i < items.length; i++) o[i] = items[i]
+      for (let i = items.length; i < len; i++) delete o[i]
+      return o
+    },
+    toSorted(f) {
+      if (f !== undefined) callable(f)
+      const o = toObj(this)
+      const len = lengthOf(o)
+      const out = new Array(arrayLength(len))
+      const items = sortedItems(o, len, f, false)
+      for (let i = 0; i < len; i++) createData(out, i, items[i])
+      return out
+    },
+    toReversed() {
+      const o = toObj(this)
+      const len = lengthOf(o)
+      const out = new Array(arrayLength(len))
+      for (let i = 0; i < len; i++) createData(out, i, o[len - 1 - i])
+      return out
+    },
+  })
+  // ArrayCreate's bound on a new array's length (ECMA-262 10.4.2.2).
+  const arrayLength = (len) => {
+    if (len > 2 ** 32 - 1) throw new RangeError('invalid array length')
+    return len
+  }
+  // SortIndexedProperties (ECMA-262 23.1.3.30.1): the values sorted with undefined last. With
+  // `skipHoles`, holes stay out and `sort` deletes their indices; without, they read as
+  // undefined, as `toSorted` needs.
+  const sortedItems = (o, len, f, skipHoles) => {
+    const items = []
+    // A dense array's elements are room it already holds, so the copy takes it at once.
+    I.reserve(items, o)
+    let undefs = 0
+    for (let i = 0; i < len; i++) {
+      if (skipHoles && !(i in o)) continue
+      const v = o[i]
+      if (v === undefined) undefs++
+      else createData(items, items.length, v)
+    }
+    const cmp =
+      f === undefined
+        ? (a, b) => {
+            const x = toStr(a)
+            const y = toStr(b)
+            return x < y ? -1 : x > y ? 1 : 0
+          }
+        : f
+    const sorted = mergeSort(items, cmp)
+    for (let i = 0; i < undefs; i++) createData(sorted, sorted.length, undefined)
+    return sorted
+  }
+
+  // A stable bottom-up merge sort. `sortStep` merges natively and stops at each comparison,
+  // whose operands it leaves in slots 0 and 1. This loop calls `cmp` and applies ToNumber to
+  // the result (SortCompare, ECMA-262 23.1.3.30.2), and ends with the state array holding the
+  // sorted items.
+  const sortStart = I.sortStart
+  const sortStep = I.sortStep
+  const mergeSort = (items, cmp) => {
+    const st = sortStart(items)
+    let r = 0
+    while (sortStep(st, r)) {
+      const x = cmp(st[0], st[1])
+      r = typeof x === 'number' ? x : +x
+    }
+    return st
+  }
+
+
+  const forEachEntry = {
+    forEach(f, self = undefined) {
+      callable(f)
+      for (const [k, v] of this.entries()) f.call(self, v, k, this)
+    },
+  }.forEach
+
+  define(Map.prototype, { forEach: forEachEntry })
+
+  const getDescriptor = Object.getOwnPropertyDescriptor
+  const defineProp = Object.defineProperty
+  const ownKeys = (o) => {
+    const keys = Object.getOwnPropertyNames(o)
+    for (const k of Object.getOwnPropertySymbols(o)) keys[keys.length] = k
+    return keys
+  }
+  const requireTarget = (o) => {
+    if (o === null || (typeof o !== 'object' && typeof o !== 'function')) {
+      throw new TypeError('not an object')
+    }
+  }
+  define(Object, {
+    defineProperties(o, props) {
+      requireTarget(o)
+      for (const k of ownKeys(props)) {
+        const d = getDescriptor(props, k)
+        if (d !== undefined && d.enumerable) defineProp(o, k, props[k])
+      }
+      return o
+    },
+    getOwnPropertyDescriptors(o) {
+      const out = {}
+      for (const k of ownKeys(o)) {
+        const d = getDescriptor(o, k)
+        // A key such as `__proto__` becomes an own property, not a call of its setter.
+        if (d !== undefined) defineProp(out, k, { value: d, writable: true, enumerable: true, configurable: true })
+      }
+      return out
+    },
+    groupBy(items, f) {
+      callable(f)
+      const out = Object.create(null)
+      let i = 0
+      for (const v of items) {
+        const k = f(v, i++)
+        if (Object.hasOwn(out, k)) out[k].push(v)
+        else out[k] = [v]
+      }
+      return out
+    },
+  })
+  define(Map, {
+    groupBy(items, f) {
+      callable(f)
+      const out = new NativeMap()
+      let i = 0
+      for (const v of items) {
+        const k = f(v, i++)
+        const list = out.get(k)
+        if (list === undefined) out.set(k, [v])
+        else list.push(v)
+      }
+      return out
+    },
+  })
+  define(Object.prototype, {
+    toLocaleString() {
+      return this.toString()
+    },
+  })
+  const nativeApply = Function.prototype.apply
+
+  // Proxy exotic objects (ECMA-262 10.5) with quickjs-ng's checks and TypeError texts
+  // (`js_proxy_*` in quickjs.c). The engine sends each internal method of a proxy here.
+  // `proxyParts` returns [target, handler] and throws once the proxy is revoked. A `strict`
+  // operation throws where the reflective one returns false.
+  const proxyParts = I.proxyParts
+  const isProxy = I.isProxy
+  const isConstructor = I.isConstructor
+  const chainHasProxy = I.chainHasProxy
+  const nativeHasOwn = Object.hasOwn
+  const nativeGetProto = Object.getPrototypeOf
+  // The internal methods of any object, without the stack frame a `Reflect` method adds.
+  const rOwnKeys = (o) => (isProxy(o) ? proxyOwnKeys(o) : ownKeys(o))
+  const rDesc = (o, k) => (isProxy(o) ? proxyGetOwnProperty(o, k) : getDescriptor(o, k))
+  const rProto = (o) => (isProxy(o) ? proxyGetPrototypeOf(o) : nativeGetProto(o))
+  const rIsExt = (o) => (isProxy(o) ? proxyIsExtensible(o) : Object.isExtensible(o))
+  const isObj = (v) => v !== null && (typeof v === 'object' || typeof v === 'function')
+  const trapOf = (handler, name) => {
+    const t = handler[name]
+    return t === null ? undefined : t
+  }
+  const callTrap = (trap, handler, args) => nativeApply.call(trap, handler, args)
+  const keyOf = (k) => (typeof k === 'symbol' ? k : nativeString(k))
+  const isAccessor = (d) => d !== undefined && ('get' in d || 'set' in d)
+  const isData = (d) => d !== undefined && ('value' in d || 'writable' in d)
+  // ToPropertyDescriptor (ECMA-262 6.2.6.5): a fresh record with only the fields `o` has.
+  const toDescriptor = (o) => {
+    if (!isObj(o)) throw new TypeError('not an object')
+    const d = {}
+    if ('enumerable' in o) d.enumerable = !!o.enumerable
+    if ('configurable' in o) d.configurable = !!o.configurable
+    if ('value' in o) d.value = o.value
+    if ('writable' in o) d.writable = !!o.writable
+    if ('get' in o) {
+      const f = o.get
+      if (f !== undefined && typeof f !== 'function') throw new TypeError('invalid getter')
+      d.get = f
+    }
+    if ('set' in o) {
+      const f = o.set
+      if (f !== undefined && typeof f !== 'function') throw new TypeError('invalid setter')
+      d.set = f
+    }
+    if (('get' in d || 'set' in d) && ('value' in d || 'writable' in d)) {
+      throw new TypeError('cannot have setter/getter and value or writable')
+    }
+    return d
+  }
+  // CompletePropertyDescriptor (ECMA-262 6.2.6.6).
+  const completeDescriptor = (d) => {
+    if (isAccessor(d)) {
+      if (!('get' in d)) d.get = undefined
+      if (!('set' in d)) d.set = undefined
+    } else {
+      if (!('value' in d)) d.value = undefined
+      if (!('writable' in d)) d.writable = false
+    }
+    if (!('enumerable' in d)) d.enumerable = false
+    if (!('configurable' in d)) d.configurable = false
+    return d
+  }
+  // IsCompatiblePropertyDescriptor (ECMA-262 10.1.6.2) without the object to change.
+  const compatible = (extensible, d, current) => {
+    if (current === undefined) return extensible
+    if (current.configurable) return true
+    if (d.configurable) return false
+    if ('enumerable' in d && d.enumerable !== current.enumerable) return false
+    const generic = !isAccessor(d) && !isData(d)
+    if (!generic && isAccessor(d) !== isAccessor(current)) return false
+    if (isAccessor(current)) {
+      if ('get' in d && d.get !== current.get) return false
+      if ('set' in d && d.set !== current.set) return false
+    } else if (!current.writable) {
+      if (d.writable) return false
+      if ('value' in d && !Object.is(d.value, current.value)) return false
+    }
+    return true
+  }
+  const proxyGetPrototypeOf = (p) => {
+    const [t, h] = proxyParts(p)
+    const trap = trapOf(h, 'getPrototypeOf')
+    if (trap === undefined) return rProto(t)
+    const v = callTrap(trap, h, [t])
+    if (v !== null && !isObj(v)) throw new TypeError('proxy: inconsistent prototype')
+    if (!rIsExt(t) && v !== rProto(t)) {
+      throw new TypeError('proxy: inconsistent prototype')
+    }
+    return v
+  }
+  const proxySetPrototypeOf = (p, v, strict) => {
+    const [t, h] = proxyParts(p)
+    const trap = trapOf(h, 'setPrototypeOf')
+    if (trap === undefined) {
+      if (!strict) return Reflect.setPrototypeOf(t, v)
+      Object.setPrototypeOf(t, v)
+      return true
+    }
+    if (!callTrap(trap, h, [t, v])) {
+      if (strict) throw new TypeError('proxy: bad prototype')
+      return false
+    }
+    if (!rIsExt(t) && v !== rProto(t)) {
+      throw new TypeError('proxy: inconsistent prototype')
+    }
+    return true
+  }
+  const proxyIsExtensible = (p) => {
+    const [t, h] = proxyParts(p)
+    const trap = trapOf(h, 'isExtensible')
+    if (trap === undefined) return rIsExt(t)
+    const r = !!callTrap(trap, h, [t])
+    if (r !== rIsExt(t)) throw new TypeError('proxy: inconsistent isExtensible')
+    return r
+  }
+  const proxyPreventExtensions = (p, strict) => {
+    const [t, h] = proxyParts(p)
+    const trap = trapOf(h, 'preventExtensions')
+    if (trap === undefined) {
+      if (!strict) return Reflect.preventExtensions(t)
+      Object.preventExtensions(t)
+      return true
+    }
+    const r = !!callTrap(trap, h, [t])
+    if (r && rIsExt(t)) throw new TypeError('proxy: inconsistent preventExtensions')
+    if (!r && strict) throw new TypeError('proxy: inconsistent preventExtensions')
+    return r
+  }
+  const proxyGetOwnProperty = (p, k) => {
+    const [t, h] = proxyParts(p)
+    const trap = trapOf(h, 'getOwnPropertyDescriptor')
+    if (trap === undefined) return rDesc(t, k)
+    const r = callTrap(trap, h, [t, k])
+    const fail = 'proxy: inconsistent getOwnPropertyDescriptor'
+    if (r !== undefined && !isObj(r)) throw new TypeError(fail)
+    const td = rDesc(t, k)
+    if (r === undefined) {
+      if (td === undefined) return undefined
+      if (!td.configurable || !rIsExt(t)) throw new TypeError(fail)
+      return undefined
+    }
+    const extensible = rIsExt(t)
+    const d = completeDescriptor(toDescriptor(r))
+    if (!compatible(extensible, d, td)) throw new TypeError(fail)
+    if (!d.configurable) {
+      if (td === undefined || td.configurable) throw new TypeError(fail)
+      if ('writable' in d && !d.writable && td.writable) throw new TypeError(fail)
+    }
+    return d
+  }
+  const proxyDefineProperty = (p, k, d, strict) => {
+    const [t, h] = proxyParts(p)
+    const trap = trapOf(h, 'defineProperty')
+    if (trap === undefined) {
+      if (!strict) return Reflect.defineProperty(t, k, d)
+      defineProp(t, k, d)
+      return true
+    }
+    if (!callTrap(trap, h, [t, k, Object.assign({}, d)])) {
+      if (strict) throw new TypeError('proxy: defineProperty exception')
+      return false
+    }
+    const td = rDesc(t, k)
+    const extensible = rIsExt(t)
+    const notConfigurable = 'configurable' in d && !d.configurable
+    const fail = 'proxy: inconsistent defineProperty'
+    if (td === undefined) {
+      if (!extensible || notConfigurable) throw new TypeError(fail)
+    } else {
+      if (!compatible(extensible, d, td) || (notConfigurable && td.configurable)) {
+        throw new TypeError(fail)
+      }
+      if (isData(td) && !td.configurable && td.writable && 'writable' in d && !d.writable) {
+        throw new TypeError(fail)
+      }
+    }
+    return true
+  }
+  const proxyHas = (p, k) => {
+    const [t, h] = proxyParts(p)
+    const trap = trapOf(h, 'has')
+    if (trap === undefined) return Reflect.has(t, k)
+    const r = !!callTrap(trap, h, [t, k])
+    if (!r) {
+      const td = rDesc(t, k)
+      if (td !== undefined && (!td.configurable || !rIsExt(t))) {
+        throw new TypeError('proxy: inconsistent has')
+      }
+    }
+    return r
+  }
+  const proxyGet = (p, k, receiver) => {
+    const [t, h] = proxyParts(p)
+    const trap = trapOf(h, 'get')
+    if (trap === undefined) return getWith(t, k, receiver)
+    const v = callTrap(trap, h, [t, k, receiver])
+    const td = rDesc(t, k)
+    if (td !== undefined && !td.configurable) {
+      const fixed = isData(td) && !td.writable && !Object.is(v, td.value)
+      if (fixed || (isAccessor(td) && td.get === undefined && v !== undefined)) {
+        throw new TypeError('proxy: inconsistent get')
+      }
+    }
+    return v
+  }
+  const proxySet = (p, k, v, receiver, strict) => {
+    const [t, h] = proxyParts(p)
+    const trap = trapOf(h, 'set')
+    if (trap === undefined) return setWith(t, k, v, receiver, strict)
+    if (!callTrap(trap, h, [t, k, v, receiver])) {
+      if (strict) throw new TypeError('proxy: cannot set property')
+      return false
+    }
+    const td = rDesc(t, k)
+    if (td !== undefined && !td.configurable) {
+      const fixed = isData(td) && !td.writable && !Object.is(v, td.value)
+      if (fixed || (isAccessor(td) && td.set === undefined)) {
+        throw new TypeError('proxy: inconsistent set')
+      }
+    }
+    return true
+  }
+  const proxyDelete = (p, k, strict) => {
+    const [t, h] = proxyParts(p)
+    const trap = trapOf(h, 'deleteProperty')
+    const r = trap === undefined ? Reflect.deleteProperty(t, k) : !!callTrap(trap, h, [t, k])
+    if (r && trap !== undefined) {
+      const td = rDesc(t, k)
+      if (td !== undefined && (!td.configurable || !rIsExt(t))) {
+        throw new TypeError('proxy: inconsistent deleteProperty')
+      }
+    }
+    if (!r && strict) throw new TypeError('could not delete property')
+    return r
+  }
+  const proxyOwnKeys = (p) => {
+    const [t, h] = proxyParts(p)
+    const trap = trapOf(h, 'ownKeys')
+    if (trap === undefined) return rOwnKeys(t)
+    const list = callTrap(trap, h, [t])
+    if (!isObj(list)) throw new TypeError('proxy: ownKeys must return an object')
+    const n = Math.min(Math.max(Math.trunc(Number(list.length)) || 0, 0), 2 ** 32 - 1)
+    const keys = []
+    for (let i = 0; i < n; i++) {
+      const k = list[i]
+      if (typeof k !== 'string' && typeof k !== 'symbol') {
+        throw new TypeError('proxy: properties must be strings or symbols')
+      }
+      keys.push(k)
+    }
+    for (let i = 1; i < keys.length; i++) {
+      if (keys.indexOf(keys[i]) < i) throw new TypeError('proxy: duplicate property')
+    }
+    const extensible = rIsExt(t)
+    const found = new NativeSet()
+    for (const k of rOwnKeys(t)) {
+      const td = rDesc(t, k)
+      if (td === undefined || (td.configurable && extensible)) continue
+      if (!keys.includes(k)) {
+        throw new TypeError('proxy: target property must be present in proxy ownKeys')
+      }
+      found.add(k)
+    }
+    if (!extensible && keys.some((k) => !found.has(k))) {
+      throw new TypeError(
+        'proxy: property not present in target were returned by non extensible proxy',
+      )
+    }
+    return keys
+  }
+  // [[Get]] with a receiver (ECMA-262 10.1.8.1), through any proxy on the prototype chain.
+  const getWith = (o, k, receiver) => {
+    if (receiver === o && !chainHasProxy(o)) return o[k]
+    for (let depth = 0; o !== null && depth < 10000; depth++) {
+      if (isProxy(o)) return proxyGet(o, k, receiver)
+      const d = getDescriptor(o, k)
+      if (d !== undefined) {
+        if (!isAccessor(d)) return d.value
+        return d.get === undefined ? undefined : nativeApply.call(d.get, receiver, [])
+      }
+      o = nativeGetProto(o)
+    }
+    return undefined
+  }
+  // [[Set]] with a receiver (ECMA-262 10.1.9.2): the own descriptor along the chain decides,
+  // and a data property lands on the receiver.
+  const setWith = (o, k, v, receiver, strict) => {
+    const start = o
+    let d
+    for (let depth = 0; depth < 10000; depth++) {
+      if (o === null) break
+      if (isProxy(o)) return proxySet(o, k, v, receiver, strict)
+      d = getDescriptor(o, k)
+      if (d !== undefined) break
+      o = nativeGetProto(o)
+    }
+    if (isAccessor(d)) {
+      if (d.set === undefined) {
+        if (strict) throw new TypeError('no setter for property')
+        return false
+      }
+      nativeApply.call(d.set, receiver, [v])
+      return true
+    }
+    if (d !== undefined && !d.writable) {
+      if (strict) throw new TypeError(`'${nativeString(k)}' is read-only`)
+      return false
+    }
+    if (!isObj(receiver)) {
+      if (strict) throw new TypeError('not an object')
+      return false
+    }
+    if (receiver === start && !chainHasProxy(start)) {
+      if (!nativeHasOwn(receiver, k) && !Object.isExtensible(receiver)) {
+        if (strict) throw new TypeError('object is not extensible')
+        return false
+      }
+      receiver[k] = v
+      return true
+    }
+    const existing = rDesc(receiver, k)
+    if (existing !== undefined) {
+      if (isAccessor(existing) || !existing.writable) {
+        if (strict) throw new TypeError(`'${nativeString(k)}' is read-only`)
+        return false
+      }
+      if (isProxy(receiver)) return proxyDefineProperty(receiver, k, { value: v }, strict)
+      return Reflect.defineProperty(receiver, k, { value: v })
+    }
+    const fresh = { value: v, writable: true, enumerable: true, configurable: true }
+    if (isProxy(receiver)) return proxyDefineProperty(receiver, k, fresh, strict)
+    if (!Reflect.defineProperty(receiver, k, fresh)) {
+      if (strict) throw new TypeError('object is not extensible')
+      return false
+    }
+    return true
+  }
+  // HasProperty through the prototype chain, asking each proxy on it.
+  const hasWith = (o, k) => {
+    for (let depth = 0; o !== null && depth < 10000; depth++) {
+      if (isProxy(o)) return proxyHas(o, k)
+      if (nativeHasOwn(o, k)) return true
+      o = nativeGetProto(o)
+    }
+    return false
+  }
+  const fromDescriptor = (d) => (d === undefined ? undefined : Object.assign({}, d))
+  // The enumerable own string keys, as Object.keys lists them through a proxy's traps.
+  const enumerableKeys = (o) => {
+    const out = []
+    for (const k of rOwnKeys(o)) {
+      if (typeof k !== 'string') continue
+      const d = rDesc(o, k)
+      if (d !== undefined && d.enumerable) out.push(k)
+    }
+    return out
+  }
+  // CopyDataProperties (ECMA-262 7.3.25), through a proxy's traps and getters.
+  const copyData = (target, source, excluded) => {
+    for (const k of rOwnKeys(source)) {
+      if (excluded.includes(k)) continue
+      const d = rDesc(source, k)
+      if (d === undefined || !d.enumerable) continue
+      const value = source[k]
+      defineProp(target, k, { value, writable: true, enumerable: true, configurable: true })
+    }
+    return target
+  }
+  // CreateArrayIterator (ECMA-262 23.1.5.1) for an object the engine cannot read itself.
+  const arrayLikeEntries = function* (o, kind) {
+    for (let i = 0; i < Math.min(Math.max(Math.trunc(Number(o.length)) || 0, 0), 2 ** 53 - 1); i++) {
+      if (kind === 0) yield i
+      else if (kind === 1) yield o[i]
+      else yield [i, o[i]]
+    }
+  }
+  // OrdinaryHasInstance (ECMA-262 7.3.21).
+  const hasInstance = (C, O) => {
+    if (typeof C !== 'function') return false
+    const target = I.boundTarget(C)
+    if (target !== undefined) return O instanceof target
+    if (!isObj(O)) return false
+    const P = C.prototype
+    if (!isObj(P)) throw new TypeError('operand \'prototype\' property is not an object')
+    for (let depth = 0; depth < 10000; depth++) {
+      O = rProto(O)
+      if (O === null) return false
+      if (O === P) return true
+    }
+    return false
+  }
+  const proxyCall = (p, self, args) => {
+    const [t, h] = proxyParts(p)
+    const trap = trapOf(h, 'apply')
+    if (trap === undefined) return nativeApply.call(t, self, args)
+    return callTrap(trap, h, [t, self, args])
+  }
+  const proxyConstruct = (p, args, newTarget) => {
+    const [t, h] = proxyParts(p)
+    const trap = trapOf(h, 'construct')
+    if (!isConstructor(t)) throw new TypeError('not a constructor')
+    if (trap === undefined) return Reflect.construct(t, args, newTarget)
+    const r = callTrap(trap, h, [t, args, newTarget])
+    if (!isObj(r)) throw new TypeError('not an object')
+    return r
+  }
+  // Integrity levels through a proxy's traps (ECMA-262 7.3.15 and 7.3.16).
+  const setIntegrity = (o, frozen) => {
+    proxyPreventExtensions(o, true)
+    for (const k of proxyOwnKeys(o)) {
+      if (!frozen) {
+        proxyDefineProperty(o, k, { configurable: false }, true)
+        continue
+      }
+      const d = proxyGetOwnProperty(o, k)
+      if (d === undefined) continue
+      const fixed = isAccessor(d) ? { configurable: false } : { configurable: false, writable: false }
+      proxyDefineProperty(o, k, fixed, true)
+    }
+    return o
+  }
+  const testIntegrity = (o, frozen) => {
+    if (proxyIsExtensible(o)) return false
+    for (const k of proxyOwnKeys(o)) {
+      const d = proxyGetOwnProperty(o, k)
+      if (d === undefined) continue
+      if (d.configurable || (frozen && isData(d) && d.writable)) return false
+    }
+    return true
+  }
+  // The slow paths of the natives that meet a proxy, and the operations the interpreter sends
+  // a proxy to (src/ops.zig).
+  I.register({
+    createWith: function create(proto, props) {
+      return Object.defineProperties(Object.create(proto), props)
+    },
+    keys(o) {
+      return enumerableKeys(o)
+    },
+    getOwnPropertyNames(o) {
+      return proxyOwnKeys(o).filter((k) => typeof k === 'string')
+    },
+    getOwnPropertySymbols(o) {
+      return proxyOwnKeys(o).filter((k) => typeof k === 'symbol')
+    },
+    getOwnPropertyDescriptor(o, k) {
+      return fromDescriptor(proxyGetOwnProperty(o, keyOf(k)))
+    },
+    defineProperty(o, k, d) {
+      proxyDefineProperty(o, keyOf(k), toDescriptor(d), true)
+      return o
+    },
+    // A descriptor with a getter or a proxy on its chain, which only JavaScript can read.
+    definePlain(o, k, d) {
+      return Object.defineProperty(o, k, toDescriptor(d))
+    },
+    getPrototypeOf(o) {
+      return proxyGetPrototypeOf(o)
+    },
+    setPrototypeOf(o, v) {
+      if (v !== null && !isObj(v)) throw new TypeError('not an object')
+      proxySetPrototypeOf(o, v, true)
+      return o
+    },
+    isExtensible(o) {
+      return proxyIsExtensible(o)
+    },
+    preventExtensions(o) {
+      proxyPreventExtensions(o, true)
+      return o
+    },
+    freeze(o) {
+      return setIntegrity(o, true)
+    },
+    seal(o) {
+      return setIntegrity(o, false)
+    },
+    isFrozen(o) {
+      return testIntegrity(o, true)
+    },
+    isSealed(o) {
+      return testIntegrity(o, false)
+    },
+    hasOwn(o, k) {
+      return proxyGetOwnProperty(o, keyOf(k)) !== undefined
+    },
+    hasOwnProperty(k) {
+      return proxyGetOwnProperty(this, keyOf(k)) !== undefined
+    },
+    propertyIsEnumerable(k) {
+      const d = proxyGetOwnProperty(this, keyOf(k))
+      return d !== undefined && d.enumerable
+    },
+    isPrototypeOf(v) {
+      if (!isObj(v)) return false
+      for (let depth = 0; depth < 10000; depth++) {
+        v = rProto(v)
+        if (v === null) return false
+        if (v === this) return true
+      }
+      return false
+    },
+    // The native takes this path when reading the tag runs JavaScript.
+    objectToString() {
+      const builtin = arrayIs(this) ? '[object Array]' : I.classTag(this)
+      const tag = this[Symbol.toStringTag]
+      return typeof tag === 'string' ? '[object ' + tag + ']' : builtin
+    },
+    proxyGet: function proxyGetOp(p, k, receiver) {
+      return proxyGet(p, keyOf(k), receiver)
+    },
+    proxySet: function proxySetOp(p, k, v, receiver) {
+      proxySet(p, keyOf(k), v, receiver, true)
+      return v
+    },
+    proxyHas: function proxyHasOp(k, o) {
+      return hasWith(o, keyOf(k))
+    },
+    proxyDelete: function proxyDeleteOp(o, k) {
+      return proxyDelete(o, keyOf(k), true)
+    },
+    proxyCall: function proxyCallOp(p, self, args) {
+      return proxyCall(p, self, args)
+    },
+    proxyConstruct: function proxyConstructOp(p, args, newTarget) {
+      return proxyConstruct(p, args, newTarget)
+    },
+    // InstanceofOperator (ECMA-262 13.10.2).
+    instanceOf: function instanceOf(v, C) {
+      if (!isObj(C)) throw new TypeError("invalid 'instanceof' right operand")
+      const h = C[Symbol.hasInstance]
+      if (h !== undefined && h !== null && h !== functionHasInstance) {
+        return !!nativeApply.call(h, C, [v])
+      }
+      if (typeof C !== 'function') throw new TypeError("invalid 'instanceof' right operand")
+      return hasInstance(C, v)
+    },
+    hasInstance(v) {
+      return hasInstance(this, v)
+    },
+    // The keys `for-in` visits on an object whose prototype chain holds a proxy.
+    forInKeys: function forInKeys(o) {
+      if (o === null || o === undefined) return []
+      o = Object(o)
+      const out = []
+      const seen = new NativeSet()
+      for (let depth = 0; o !== null && depth < 10000; depth++) {
+        for (const k of rOwnKeys(o)) {
+          if (typeof k !== 'string' || seen.has(k)) continue
+          seen.add(k)
+          const d = rDesc(o, k)
+          if (d !== undefined && d.enumerable) out.push(k)
+        }
+        o = rProto(o)
+      }
+      return out
+    },
+    // The `Symbol.iterator` method the engine calls on a proxy: it reads the real one through
+    // the proxy's traps.
+    proxyIterator: function proxyIterator() {
+      const m = this[Symbol.iterator]
+      if (typeof m !== 'function') throw new TypeError('value is not iterable')
+      return nativeApply.call(m, this, [])
+    },
+    // Array iterators over a proxy, which read its `length` and elements through its traps.
+    arrayKeys: function keys() {
+      return arrayLikeEntries(this, 0)
+    },
+    arrayValues: function values() {
+      return arrayLikeEntries(this, 1)
+    },
+    arrayEntries: function entries() {
+      return arrayLikeEntries(this, 2)
+    },
+  })
+  const functionHasInstance = Function.prototype[Symbol.hasInstance]
+
+  const Reflect = {
+    apply(f, self, args) {
+      if (typeof f !== 'function') throw new TypeError('not a function')
+      return nativeApply.call(f, self, args)
+    },
+    construct(F, args, ...rest) {
+      if (!isConstructor(F)) throw new TypeError('not a constructor')
+      const newTarget = rest.length > 0 ? rest[0] : F
+      if (!isConstructor(newTarget)) throw new TypeError('not a constructor')
+      if (isProxy(F)) return proxyConstruct(F, arrayFrom(args), newTarget)
+      if (newTarget === F) return new F(...arrayFrom(args))
+      // A closure takes `newTarget` as its `new.target` and keeps what it returns. Any other
+      // constructor makes its own object, which then takes `newTarget`'s prototype, as
+      // OrdinaryCreateFromConstructor would. The engine cannot read a proxy's prototype, so a
+      // proxy `newTarget` lends only that.
+      const viaProxy = isProxy(newTarget)
+      const o = I.constructWith(F, arrayFrom(args), viaProxy ? F : newTarget)
+      if (I.isClosure(F) && !viaProxy) return o
+      const proto = newTarget.prototype
+      const own = Object.getPrototypeOf(o)
+      if (proto !== null && typeof proto === 'object' && own === F.prototype && own !== proto) {
+        Object.setPrototypeOf(o, proto)
+      }
+      return o
+    },
+    defineProperty(o, k, d) {
+      requireTarget(o)
+      const key = keyOf(k)
+      if (isProxy(o)) return proxyDefineProperty(o, key, toDescriptor(d), false)
+      try {
+        defineProp(o, key, d)
+        return true
+      } catch (e) {
+        return false
+      }
+    },
+    deleteProperty(o, k) {
+      requireTarget(o)
+      const key = keyOf(k)
+      if (isProxy(o)) return proxyDelete(o, key, false)
+      try {
+        return delete o[key]
+      } catch (e) {
+        return false
+      }
+    },
+    get(o, k, ...rest) {
+      requireTarget(o)
+      return getWith(o, keyOf(k), rest.length > 0 ? rest[0] : o)
+    },
+    getOwnPropertyDescriptor(o, k) {
+      requireTarget(o)
+      return getDescriptor(o, k)
+    },
+    getPrototypeOf(o) {
+      requireTarget(o)
+      return Object.getPrototypeOf(o)
+    },
+    has(o, k) {
+      requireTarget(o)
+      return hasWith(o, keyOf(k))
+    },
+    isExtensible(o) {
+      requireTarget(o)
+      return Object.isExtensible(o)
+    },
+    ownKeys(o) {
+      requireTarget(o)
+      if (isProxy(o)) return proxyOwnKeys(o)
+      return ownKeys(o)
+    },
+    preventExtensions(o) {
+      requireTarget(o)
+      if (isProxy(o)) return proxyPreventExtensions(o, false)
+      Object.preventExtensions(o)
+      return true
+    },
+    set(o, k, v, ...rest) {
+      requireTarget(o)
+      return setWith(o, keyOf(k), v, rest.length > 0 ? rest[0] : o, false)
+    },
+    setPrototypeOf(o, p) {
+      requireTarget(o)
+      if (p !== null && !isObj(p)) throw new TypeError('not an object')
+      if (isProxy(o)) return proxySetPrototypeOf(o, p, false)
+      try {
+        Object.setPrototypeOf(o, p)
+        return true
+      } catch (e) {
+        return false
+      }
+    },
+  }
+  for (const k of Object.keys(Reflect)) defineProp(Reflect, k, { enumerable: false })
+  defineProp(Reflect, Symbol.toStringTag, { value: 'Reflect', configurable: true })
+  defineProp(g, 'Reflect', { value: Reflect, writable: true, configurable: true })
+  define(Set.prototype, { forEach: forEachEntry })
+
+  // Promises follow ECMA-262 27.2: each static method takes its constructor from `this`
+  // through NewPromiseCapability, and `then` from SpeciesConstructor. The natives `then`,
+  // `resolve`, and `reject` serve the realm's Promise and redirect here for any other.
+  const performThen = I.performThen
+  const isPromise = I.isPromise
+  const capabilityExecutor = (slots) => (resolve, reject) => {
+    if (slots.resolve !== undefined) throw new TypeError('resolve already set')
+    if (slots.reject !== undefined) throw new TypeError('reject already set')
+    slots.resolve = resolve
+    slots.reject = reject
+  }
+  // NewPromiseCapability (ECMA-262 27.2.1.5).
+  const newCapability = (C) => {
+    if (!isConstructor(C)) throw new TypeError('not a constructor')
+    const slots = { resolve: undefined, reject: undefined }
+    const promise = new C(capabilityExecutor(slots))
+    callable(slots.resolve)
+    callable(slots.reject)
+    return { promise, resolve: slots.resolve, reject: slots.reject }
+  }
+  // PromiseResolve (ECMA-262 27.2.4.7.1).
+  const promiseResolve = (C, x) => {
+    if (isPromise(x) && x.constructor === C) return x
+    const cap = newCapability(C)
+    cap.resolve(x)
+    return cap.promise
+  }
+  const settleWith = (cap, h, ok) => {
+    if (typeof h !== 'function') return ok ? (v) => cap.resolve(v) : (e) => cap.reject(e)
+    return (v) => {
+      let r
+      try {
+        r = h(v)
+      } catch (e) {
+        cap.reject(e)
+        return
+      }
+      cap.resolve(r)
+    }
+  }
+  const finallyThen = (C, f) => (value) => promiseResolve(C, f()).then(() => value)
+  const finallyCatch = (C, f) => (reason) =>
+    promiseResolve(C, f()).then(() => {
+      throw reason
+    })
+  I.register({
+    promiseThen: function then(onFulfilled, onRejected) {
+      const C = speciesOf(this, Promise)
+      if (C === Promise) return performThen(this, onFulfilled, onRejected)
+      const cap = newCapability(C)
+      performThen(this, settleWith(cap, onFulfilled, true), settleWith(cap, onRejected, false))
+      return cap.promise
+    },
+    promiseResolve: function resolve(x) {
+      if (!isObj(this)) throw new TypeError('not an object')
+      return promiseResolve(this, x)
+    },
+    promiseReject: function reject(r) {
+      if (!isObj(this)) throw new TypeError('not an object')
+      const cap = newCapability(this)
+      cap.reject(r)
+      return cap.promise
+    },
+  })
+  define(Promise.prototype, {
+    catch(f) {
+      return this.then(undefined, f)
+    },
+    finally(f) {
+      if (!isObj(this)) throw new TypeError('not an object')
+      const C = speciesOf(this, Promise)
+      if (typeof f !== 'function') return this.then(f, f)
+      return this.then(finallyThen(C, f), finallyCatch(C, f))
+    },
+  })
+  // The native species getter, which the natives recognize as Promise's own.
+  Object.defineProperty(Promise, Symbol.species, {
+    get: Object.getOwnPropertyDescriptor(Object.getPrototypeOf(Int8Array), Symbol.species).get,
+    configurable: true,
+  })
+
+  // A combinator's steps (PerformPromiseAll and its siblings) run inside `combine`, which
+  // rejects the capability with any abrupt completion and closes an iterator not yet done.
+  const finished = {}
+  const stepValue = (rec, state) => {
+    try {
+      const r = rec.next.call(rec.it)
+      if (!isObj(r)) throw new TypeError('iterator must return an object')
+      if (r.done) {
+        state.done = true
+        return finished
+      }
+      return r.value
+    } catch (e) {
+      state.done = true
+      throw e
+    }
+  }
+  const combine = (C, iterable, perform) => {
+    const cap = newCapability(C)
+    let resolveFn
+    let rec
+    try {
+      resolveFn = C.resolve
+      callable(resolveFn)
+      const m = iterable === null || iterable === undefined ? undefined : iterable[Symbol.iterator]
+      callable(m)
+      const it = m.call(iterable)
+      if (!isObj(it)) throw new TypeError('not an object')
+      rec = { it, next: it.next }
+    } catch (e) {
+      cap.reject(e)
+      return cap.promise
+    }
+    const state = { done: false }
+    try {
+      perform(rec, state, { C, cap, resolveFn })
+    } catch (e) {
+      if (!state.done) {
+        try {
+          closeIter(rec.it)
+        } catch (ignored) {}
+      }
+      cap.reject(e)
+    }
+    return cap.promise
+  }
+  // Each element function settles its slot once. `count.left` starts at 1 for the loop itself.
+  const allElement = (values, i, count, cap, wrap) => {
+    let called = false
+    return (x) => {
+      if (called) return undefined
+      called = true
+      values[i] = wrap(x)
+      if (--count.left === 0) return cap.resolve(values)
+      return undefined
+    }
+  }
+  const settledElements = (values, i, count, cap) => {
+    const once = { called: false }
+    const settle = (entry) => {
+      if (once.called) return undefined
+      once.called = true
+      values[i] = entry
+      if (--count.left === 0) return cap.resolve(values)
+      return undefined
+    }
+    return [(value) => settle({ status: 'fulfilled', value }), (reason) => settle({ status: 'rejected', reason })]
+  }
+  const anyElement = (errors, i, count, cap) => {
+    let called = false
+    return (e) => {
+      if (called) return undefined
+      called = true
+      errors[i] = e
+      if (--count.left === 0) return cap.reject(I.aggregate(errors))
+      return undefined
+    }
+  }
+  const same = (x) => x
+  const eachValue = (rec, state, c, f) => {
+    for (let i = 0; ; i++) {
+      const v = stepValue(rec, state)
+      if (v === finished) return
+      f(c.resolveFn.call(c.C, v), i)
+    }
+  }
+  // PerformPromiseAllKeyed (proposal-await-dictionary): each own enumerable key, in key order.
+  const combineKeyed = (C, promises, settled) => {
+    const cap = newCapability(C)
+    try {
+      const resolveFn = C.resolve
+      callable(resolveFn)
+      if (!isObj(promises)) throw new TypeError('not an object')
+      const keys = []
+      const values = []
+      const count = { left: 1 }
+      const result = () => {
+        const out = Object.create(null)
+        for (let i = 0; i < keys.length; i++) I.createData(out, keys[i], values[i])
+        return out
+      }
+      const done = { resolve: (v) => cap.resolve(result()), reject: cap.reject }
+      for (const key of Reflect.ownKeys(promises)) {
+        const d = Reflect.getOwnPropertyDescriptor(promises, key)
+        if (d === undefined || !d.enumerable) continue
+        const value = promises[key]
+        const i = keys.length
+        keys.push(key)
+        values.push(undefined)
+        const next = resolveFn.call(C, value)
+        count.left++
+        if (settled) {
+          const [ok, bad] = settledElements(values, i, count, done)
+          next.then(ok, bad)
+        } else next.then(allElement(values, i, count, done, same), cap.reject)
+      }
+      if (--count.left === 0) cap.resolve(result())
+    } catch (e) {
+      cap.reject(e)
+    }
+    return cap.promise
+  }
+  define(Promise, {
+    all(iterable) {
+      return combine(this, iterable, (rec, state, c) => {
+        const values = []
+        const count = { left: 1 }
+        eachValue(rec, state, c, (next, i) => {
+          I.createData(values, i, undefined)
+          count.left++
+          next.then(allElement(values, i, count, c.cap, same), c.cap.reject)
+        })
+        if (--count.left === 0) c.cap.resolve(values)
+      })
+    },
+    allKeyed(promises) {
+      return combineKeyed(this, promises, false)
+    },
+    allSettled(iterable) {
+      return combine(this, iterable, (rec, state, c) => {
+        const values = []
+        const count = { left: 1 }
+        eachValue(rec, state, c, (next, i) => {
+          I.createData(values, i, undefined)
+          count.left++
+          const [ok, bad] = settledElements(values, i, count, c.cap)
+          next.then(ok, bad)
+        })
+        if (--count.left === 0) c.cap.resolve(values)
+      })
+    },
+    allSettledKeyed(promises) {
+      return combineKeyed(this, promises, true)
+    },
+    any(iterable) {
+      return combine(this, iterable, (rec, state, c) => {
+        const errors = []
+        const count = { left: 1 }
+        eachValue(rec, state, c, (next, i) => {
+          I.createData(errors, i, undefined)
+          count.left++
+          next.then(c.cap.resolve, anyElement(errors, i, count, c.cap))
+        })
+        if (--count.left === 0) c.cap.reject(I.aggregate(errors))
+      })
+    },
+    race(iterable) {
+      return combine(this, iterable, (rec, state, c) => {
+        eachValue(rec, state, c, (next) => next.then(c.cap.resolve, c.cap.reject))
+      })
+    },
+    try(f, ...args) {
+      if (!isObj(this)) throw new TypeError('not an object')
+      const cap = newCapability(this)
+      try {
+        cap.resolve(f(...args))
+      } catch (e) {
+        cap.reject(e)
+      }
+      return cap.promise
+    },
+    withResolvers() {
+      return newCapability(this)
+    },
+  })
+
+  // A functional replacement, through captured functions only, since user code may delete
+  // or poison the Array and String methods.
+  const stringSlice = String.prototype.slice
+  const replaceWith = (string, pattern, f, all) => {
+    const s = String(string)
+    const matches = I.matches(s, pattern, all)
+    let out = ''
+    let last = 0
+    for (let i = 0; i < matches.length; i++) {
+      const m = matches[i]
+      const replacement = nativeApply.call(f, undefined, I.replaceArgs(m, s))
+      out += stringSlice.call(s, last, m.index) + `${replacement}`
+      last = m.index + m[0].length
+    }
+    return out + stringSlice.call(s, last)
+  }
+
+  Object.defineProperty(String, 'raw', {
+    value: function raw(strings, ...subs) {
+      const r = Object(strings).raw
+      const n = Number(r.length) || 0
+      let out = ''
+      for (let i = 0; i < n; i++) {
+        out += String(r[i])
+        if (i + 1 < n && i < subs.length) out += String(subs[i])
+      }
+      return out
+    },
+    writable: true,
+  })
+  // quickjs-ng's `get_date_string` in its locale-free form: local time is UTC here.
+  const pad = (n, w) => String(n).padStart(w, '0')
+  const localeDate = (d) => {
+    const y = d.getUTCFullYear()
+    const year = y < 0 ? '-' + pad(-y, 4) : pad(y, 4)
+    return `${pad(d.getUTCMonth() + 1, 2)}/${pad(d.getUTCDate(), 2)}/${year}`
+  }
+  const localeTime = (d) => {
+    const h = d.getUTCHours()
+    const m = `${pad(d.getUTCMinutes(), 2)}:${pad(d.getUTCSeconds(), 2)}`
+    return `${pad(h % 12 === 0 ? 12 : h % 12, 2)}:${m} ${h < 12 ? 'AM' : 'PM'}`
+  }
+  const dateTime = Date.prototype.getTime
+  const locale = (name, f) => {
+    const method = function () {
+      if (dateTime.call(this) !== dateTime.call(this)) return 'Invalid Date'
+      return f(this)
+    }
+    return Object.defineProperty(method, 'name', { value: name })
+  }
+  define(Date.prototype, {
+    toLocaleString: locale('toLocaleString', (d) => `${localeDate(d)}, ${localeTime(d)}`),
+    toLocaleDateString: locale('toLocaleDateString', localeDate),
+    toLocaleTimeString: locale('toLocaleTimeString', localeTime),
+    toGMTString: Date.prototype.toUTCString,
+    getYear() {
+      const t = dateTime.call(this)
+      return t !== t ? t : this.getUTCFullYear() - 1900
+    },
+    setYear(y) {
+      const n = Number(y)
+      const t = dateTime.call(this)
+      if (n !== n) return this.setTime(NaN)
+      const year = Math.trunc(n)
+      const full = year >= 0 && year <= 99 ? 1900 + year : year
+      if (t !== t) this.setTime(0)
+      return this.setUTCFullYear(full)
+    },
+  })
+
+  // JSON.parse with a reviver (ECMA-262 25.5.1.1 and the JSON.parse source text access
+  // proposal): the native parse, then InternalizeJSONProperty over records of the text. A
+  // record holds a parsed value and, for a primitive, its source text, or the records of an
+  // array's elements or an object's members. Both walks keep explicit stacks.
+  const jsonRecords = (text) => {
+    const root = { items: null, source: undefined, value: undefined }
+    const open = []
+    let pending = root
+    let key
+    let i = 0
+    const place = (rec) => {
+      if (open.length === 0) return
+      const top = open[open.length - 1]
+      if (arrayIs(top.items)) top.items.push(rec)
+      else if (top.items.has(key)) top.items.set(key, null)
+      else top.items.set(key, rec)
+    }
+    while (i < text.length) {
+      const ch = text[i]
+      if (ch === ' ' || ch === '\t' || ch === '\n' || ch === '\r' || ch === ',' || ch === ':') {
+        i++
+        continue
+      }
+      if (ch === '[' || ch === '{') {
+        const rec = pending ?? { items: null, source: undefined, value: undefined }
+        rec.items = ch === '[' ? [] : new NativeMap()
+        place(rec)
+        open.push(rec)
+        pending = null
+        i++
+        if (ch === '{') key = undefined
+        continue
+      }
+      if (ch === ']' || ch === '}') {
+        open.pop()
+        const outer = open[open.length - 1]
+        if (outer !== undefined && !arrayIs(outer.items)) key = undefined
+        i++
+        continue
+      }
+      let end = i + 1
+      if (ch === '"') {
+        while (text[end] !== '"') end += text[end] === '\\' ? 2 : 1
+        end++
+      } else {
+        while (end < text.length && !' \t\n\r,]}:'.includes(text[end])) end++
+      }
+      const source = text.slice(i, end)
+      i = end
+      const top = open[open.length - 1]
+      const isKey = top !== undefined && !arrayIs(top.items) && key === undefined
+      if (isKey) {
+        key = I.jsonParse(source)
+        continue
+      }
+      const rec = pending ?? { items: null, source: undefined, value: undefined }
+      rec.source = source
+      place(rec)
+      pending = null
+      if (top !== undefined && !arrayIs(top.items)) key = undefined
+    }
+    return root
+  }
+  // Fills each record's `value` with the parsed value it describes.
+  const jsonBind = (root, value) => {
+    const work = [[root, value]]
+    while (work.length > 0) {
+      const [rec, v] = work.pop()
+      rec.value = v
+      if (rec.items === null) continue
+      if (arrayIs(rec.items)) {
+        for (let i = 0; i < rec.items.length; i++) work.push([rec.items[i], v[i]])
+      } else {
+        // A key the object repeats has no record, so its value has no source, as in quickjs-ng.
+        for (const [k, child] of rec.items) if (child !== null) work.push([child, v[k]])
+      }
+    }
+  }
+  const jsonChild = (rec, holderValue, k) => {
+    if (rec === undefined || rec.items === null || rec.value !== holderValue) return undefined
+    return (arrayIs(rec.items) ? rec.items[k] : rec.items.get(k)) ?? undefined
+  }
+  const jsonContext = (rec, v) => {
+    const ctx = {}
+    if (rec !== undefined && rec.items === null && Object.is(rec.value, v)) ctx.source = rec.source
+    return ctx
+  }
+  const internalize = (root, rec, reviver) => {
+    const done = Symbol('done')
+    const frames = [{ holder: root, key: '', rec, keys: null, i: 0, val: done }]
+    let result
+    while (frames.length > 0) {
+      const f = frames[frames.length - 1]
+      if (f.val === done) {
+        f.val = f.holder[f.key]
+        if (isObj(f.val)) {
+          f.keys = arrayIs(f.val)
+            ? Array.from({ length: f.val.length }, (_, j) => String(j))
+            : Object.keys(f.val)
+        }
+      }
+      if (f.keys !== null && f.i < f.keys.length) {
+        const k = f.keys[f.i++]
+        const child = jsonChild(f.rec, f.val, arrayIs(f.val) ? Number(k) : k)
+        frames.push({ holder: f.val, key: k, rec: child, keys: null, i: 0, val: done })
+        continue
+      }
+      frames.pop()
+      const out = nativeApply.call(reviver, f.holder, [f.key, f.val, jsonContext(f.rec, f.val)])
+      if (frames.length === 0) {
+        result = out
+        break
+      }
+      if (out === undefined) delete f.holder[f.key]
+      else defineProp(f.holder, f.key, { value: out, writable: true, enumerable: true, configurable: true })
+    }
+    return result
+  }
+  I.register({
+    jsonParse: {
+      parse(text, reviver) {
+        const source = nativeString(text)
+        const value = I.jsonParse(source)
+        const rec = jsonRecords(source)
+        jsonBind(rec, value)
+        return internalize({ '': value }, rec, reviver)
+      },
+    }.parse,
+  })
+  // JSON.stringify follows quickjs-ng's JS_JSONStringify. The native walk serves every value
+  // whose only toJSON method is Date's, and returns itself when it meets another call.
+  const nativeStringify = I.stringify
+  const unbox = I.unbox
+  const isRawJSON = JSON.isRawJSON
+  const maxJsonDepth = 1024
+
+  // The replacer array as a list of unique keys, from strings, numbers, and their boxes.
+  const propertyList = (replacer) => {
+    const list = []
+    for (let i = 0; i < replacer.length; i++) {
+      const v = replacer[i]
+      const u = unbox(v)
+      const t = typeof u
+      if (t !== 'string' && t !== 'number') continue
+      const k = String(v)
+      if (!list.includes(k)) list.push(k)
+    }
+    return list
+  }
+
+  // The space argument as a gap string of at most ten units.
+  const gapOf = (space) => {
+    const s = unbox(space)
+    if (typeof s === 'number') return ' '.repeat(Math.min(10, Math.max(0, Math.trunc(s) || 0)))
+    if (typeof s === 'string') return s.slice(0, 10)
+    return ''
+  }
+
+  // SerializeJSONProperty's toJSON and replacer steps, as quickjs-ng's js_json_check.
+  const jsonCheck = (replacer, holder, key, v) => {
+    if (v !== null && (typeof v === 'object' || typeof v === 'function' || typeof v === 'bigint')) {
+      const f = v.toJSON
+      if (typeof f === 'function') v = f.call(v, key)
+    }
+    if (replacer !== undefined) v = replacer.call(holder, key, v)
+    const t = typeof v
+    if (t === 'bigint' || (t === 'object' && v !== null && typeof unbox(v) === 'bigint')) {
+      throw new TypeError('BigInt are forbidden in JSON.stringify')
+    }
+    if (v === null || t === 'object' || t === 'string' || t === 'number' || t === 'boolean') {
+      return v
+    }
+    return undefined
+  }
+
+  // The whole serialization in JavaScript, depth first with an explicit stack of frames.
+  const serialize = (value, replacer, list, gap) => {
+    const out = []
+    const frames = []
+    const seen = []
+    const emit = (v, indent) => {
+      const u = unbox(v)
+      if (u === null || typeof u !== 'object' || isRawJSON(u)) {
+        out.push(nativeStringify(u))
+        return
+      }
+      if (frames.length >= maxJsonDepth) throw new RangeError('Maximum call stack size exceeded')
+      if (seen.includes(u)) throw new TypeError('circular reference')
+      seen.push(u)
+      const isArray = arrayIs(u)
+      const keys = isArray ? undefined : list !== undefined ? list : Object.keys(u)
+      const len = isArray ? u.length : keys.length
+      out.push(isArray ? '[' : '{')
+      frames.push({ any: false, i: 0, indent: indent + gap, keys, len, outer: indent, v: u })
+    }
+    const root = jsonCheck(replacer, { '': value }, '', value)
+    if (root === undefined) return undefined
+    emit(root, '')
+    while (frames.length > 0) {
+      const f = frames[frames.length - 1]
+      if (f.i >= f.len) {
+        if (f.any && gap !== '') out.push('\n' + f.outer)
+        out.push(f.keys === undefined ? ']' : '}')
+        frames.pop()
+        seen.pop()
+        continue
+      }
+      const i = f.i++
+      const sep = gap === '' ? '' : '\n' + f.indent
+      if (f.keys === undefined) {
+        out.push((i > 0 ? ',' : '') + sep)
+        f.any = true
+        const e = jsonCheck(replacer, f.v, String(i), f.v[i])
+        emit(e === undefined ? null : e, f.indent)
+        continue
+      }
+      const k = f.keys[i]
+      const e = jsonCheck(replacer, f.v, k, f.v[k])
+      if (e === undefined) continue
+      out.push((f.any ? ',' : '') + sep + nativeStringify(k) + (gap === '' ? ':' : ': '))
+      f.any = true
+      emit(e, f.indent)
+    }
+    return out.join('')
+  }
+
+  define(JSON, {
+    stringify(value, replacer, space) {
+      const fn = typeof replacer === 'function' ? replacer : undefined
+      const list = fn === undefined && arrayIs(replacer) ? propertyList(replacer) : undefined
+      const gap = gapOf(space)
+      if (fn === undefined) {
+        const r = nativeStringify(value, list, gap === '' ? undefined : gap)
+        if (r !== nativeStringify) return r
+      }
+      return serialize(value, fn, list, gap)
+    },
+  })
+
+  // Slow paths. A native that would have to run a getter or a toString in JavaScript runs one
+  // of these in its place, with its own `this` and arguments (Vm.slowPath in src/vm.zig).
+  // The interpreter calls `str`, `add`, and `copyProps` for templates, `+`, and spread.
+  const nativeString = String
+  const nativeNumber = Number
+  const nativeBigInt = BigInt
+  const nativeAsIntN = BigInt.asIntN
+  const nativeAsUintN = BigInt.asUintN
+  const primitive = (v, hint) => {
+    if (v === null || (typeof v !== 'object' && typeof v !== 'function')) return v
+    const exotic = v[Symbol.toPrimitive]
+    if (exotic !== undefined && exotic !== null) {
+      if (typeof exotic !== 'function') throw new TypeError('toPrimitive')
+      const r = exotic.call(v, hint)
+      if (r === null || (typeof r !== 'object' && typeof r !== 'function')) return r
+      throw new TypeError('toPrimitive')
+    }
+    const order = hint === 'string' ? ['toString', 'valueOf'] : ['valueOf', 'toString']
+    for (const name of order) {
+      const f = v[name]
+      if (typeof f !== 'function') continue
+      const r = f.call(v)
+      if (r === null || (typeof r !== 'object' && typeof r !== 'function')) return r
+    }
+    throw new TypeError('toPrimitive')
+  }
+  const toInteger = (v) => {
+    const n = Number(v)
+    return n !== n ? 0 : Math.trunc(n)
+  }
+  const relative = (v, len, fallback) => {
+    if (v === undefined) return fallback
+    const n = toInteger(v)
+    return n < 0 ? Math.max(len + n, 0) : Math.min(n, len)
+  }
+  define(A, {
+    with(index, value) {
+      const len = this.length
+      const n = toInteger(index)
+      const k = n < 0 ? len + n : n
+      if (k < 0 || k >= len) throw new RangeError(`invalid array index: ${k}`)
+      const out = this.slice()
+      out[k] = value
+      return out
+    },
+    toSpliced(start, skip, ...items) {
+      const len = this.length
+      const s = relative(start, len, 0)
+      const n =
+        arguments.length === 0 ? 0 : arguments.length === 1 ? len - s : Math.min(Math.max(toInteger(skip), 0), len - s)
+      return [...this.slice(0, s), ...items, ...this.slice(s + n)]
+    },
+    copyWithin(target, start, end = undefined) {
+      const len = this.length
+      let to = relative(target, len, 0)
+      let from = relative(start, len, 0)
+      const last = relative(end, len, len)
+      let count = Math.min(last - from, len - to)
+      if (from < to && to < from + count) {
+        from += count - 1
+        to += count - 1
+        while (count-- > 0) this[to--] = this[from--]
+      } else {
+        while (count-- > 0) this[to++] = this[from++]
+      }
+      return this
+    },
+    toLocaleString() {
+      let out = ''
+      for (let i = 0; i < this.length; i++) {
+        if (i > 0) out += ','
+        const v = this[i]
+        if (v !== undefined && v !== null) out += v.toLocaleString()
+      }
+      return out
+    },
+  })
+  const SP = String.prototype
+  const html = (tag, attr) => {
+    if (attr === undefined) {
+      return function () {
+        return `<${tag}>${String(this)}</${tag}>`
+      }
+    }
+    return function (value) {
+      return `<${tag} ${attr}="${String(value).replaceAll('"', '&quot;')}">${String(this)}</${tag}>`
+    }
+  }
+  defineProp(SP, 'trimLeft', { value: SP.trimStart, writable: true, configurable: true })
+  defineProp(SP, 'trimRight', { value: SP.trimEnd, writable: true, configurable: true })
+  const tags = [
+    ['anchor', 'a', 'name'], ['big', 'big'], ['blink', 'blink'], ['bold', 'b'], ['fixed', 'tt'],
+    ['fontcolor', 'font', 'color'], ['fontsize', 'font', 'size'], ['italics', 'i'], ['link', 'a', 'href'],
+    ['small', 'small'], ['strike', 'strike'], ['sub', 'sub'], ['sup', 'sup'],
+  ]
+  for (const [name, tag, attr] of tags) {
+    const f = html(tag, attr)
+    defineProp(f, 'name', { value: name })
+    defineProp(SP, name, { value: f, writable: true, configurable: true })
+  }
+  const sumExact = I.sumExact
+  define(Math, {
+    // Math.sumPrecise: the exact sum of the numbers an iterable yields, rounded once
+    // (src/sum.zig). A value that is not a number closes the iterator.
+    sumPrecise(items) {
+      if (items === null || items === undefined || typeof items[Symbol.iterator] !== 'function') {
+        throw new TypeError('value is not iterable')
+      }
+      const list = []
+      for (const v of items) {
+        if (typeof v !== 'number') throw new TypeError('not a number')
+        list.push(v)
+      }
+      return sumExact(list)
+    },
+  })
+  define(Array, {
+    // Array.fromAsync (ECMA-262 2026): awaits each value of an async iterable, a sync
+    // iterable, or an array-like, and each result of the mapping function.
+    async fromAsync(items, ...rest) {
+      const f = rest[0]
+      const self = rest[1]
+      if (f !== undefined && typeof f !== 'function') throw new TypeError('not a function')
+      const out = []
+      const put = async (v) => {
+        out[out.length] = f === undefined ? v : await f.call(self, v, out.length)
+      }
+      if (items === null || items === undefined) throw new TypeError('not an object')
+      const asyncMethod = items[Symbol.asyncIterator]
+      if (asyncMethod !== undefined && asyncMethod !== null) {
+        for await (const v of items) await put(v)
+      } else if (items[Symbol.iterator] !== undefined && items[Symbol.iterator] !== null) {
+        for (const v of items) await put(await v)
+      } else {
+        const n = Math.min(Math.max(Math.trunc(Number(items.length)) || 0, 0), 2 ** 53 - 1)
+        for (let i = 0; i < n; i++) await put(await items[i])
+      }
+      return out
+    },
+  })
+  I.register({
+    WeakMap(src) {
+      return new WeakMap(arrayFrom(src))
+    },
+    WeakSet(src) {
+      return new WeakSet(arrayFrom(src))
+    },
+  })
+  define(Map.prototype, {
+    getOrInsert(key, value) {
+      if (!this.has(key)) this.set(key, value)
+      return this.get(key)
+    },
+    getOrInsertComputed(key, f) {
+      callable(f)
+      if (!this.has(key)) this.set(key, f(key))
+      return this.get(key)
+    },
+  })
+  define(WeakMap.prototype, {
+    getOrInsert: Map.prototype.getOrInsert,
+    getOrInsertComputed: Map.prototype.getOrInsertComputed,
+  })
+  // Iterator helpers (ECMA-262 27.1.4), after djs's `builtins/iterator.ts` at `21eda41a`.
+  // Each helper is a generator whose prototype becomes the Iterator Helper prototype. Its
+  // first `yield` runs at once and stands outside every `try`, so `return()` on a fresh
+  // helper completes it, and only then closes the underlying iterators, as
+  // %IteratorHelperPrototype%.return does in suspended-start. A return at a later yield
+  // closes them with a return completion, and a callback's error closes them ignoring
+  // their errors. An error of the underlying `next` or of reading a result closes nothing.
+  const IteratorProto = Iterator.prototype
+  const genProto = Object.getPrototypeOf((function* () {})())
+  const genNext = genProto.next
+  const genReturn = genProto.return
+  // A private field holds per-object state that a program cannot see and that dies with its
+  // object, which a WeakMap with strong keys would keep alive. The base constructor returns
+  // the object it receives, so a subclass stamps its fields onto that object.
+  const Stamp = class {
+    constructor(o) {
+      return o
+    }
+  }
+  // Each helper's state: the function that closes it in suspended-start, or false once
+  // it started.
+  class HelperSlot extends Stamp {
+    #start
+    constructor(o, start) {
+      super(o)
+      this.#start = start
+    }
+    static get(o) {
+      return isObj(o) && #start in o ? o.#start : undefined
+    }
+    static set(o, start) {
+      o.#start = start
+    }
+  }
+  const helperProto = Object.create(IteratorProto)
+  const helperStart = (o) => {
+    const start = HelperSlot.get(o)
+    if (start === undefined) throw new TypeError('not an Iterator Helper')
+    return start
+  }
+  define(helperProto, {
+    next() {
+      if (helperStart(this) !== false) HelperSlot.set(this, false)
+      return genNext.call(this)
+    },
+    return() {
+      const start = helperStart(this)
+      if (start === false) return genReturn.call(this)
+      HelperSlot.set(this, false)
+      genReturn.call(this)
+      start()
+      return { value: undefined, done: true }
+    },
+  })
+  Object.defineProperty(helperProto, Symbol.toStringTag, { value: 'Iterator Helper', configurable: true })
+  const direct = (o) => {
+    if (o === null || (typeof o !== 'object' && typeof o !== 'function')) throw new TypeError('not an object')
+    return { it: o, next: o.next }
+  }
+  const closeIter = (it) => {
+    const r = it.return
+    if (r !== undefined && r !== null) r.call(it)
+  }
+  // IteratorClose with a normal or return completion: the result of `return` must be an
+  // object.
+  const closeNormal = (it) => {
+    const m = it.return
+    if (m === undefined || m === null) return
+    if (!isObj(m.call(it))) throw new TypeError('iterator result is not an object')
+  }
+  // IteratorClose with a throw completion, which ignores every error of the close.
+  const closeQuiet = (it) => {
+    try {
+      const m = it.return
+      if (m !== undefined && m !== null) m.call(it)
+    } catch (e) {}
+  }
+  const stepIter = (d) => {
+    const r = d.next.call(d.it)
+    if (r === null || (typeof r !== 'object' && typeof r !== 'function')) {
+      throw new TypeError('iterator must return an object')
+    }
+    return r
+  }
+  // Starts generator `gen` as a helper that `close` closes in suspended-start.
+  const helper = (gen, close) => {
+    genNext.call(gen)
+    new HelperSlot(gen, close)
+    return Object.setPrototypeOf(gen, helperProto)
+  }
+  const thisIter = (o) => {
+    if (!isObj(o)) throw new TypeError('not an object')
+    return o
+  }
+  const callableOrClose = (o, f) => {
+    if (typeof f !== 'function') {
+      closeQuiet(o)
+      throw new TypeError('not a function')
+    }
+  }
+  // Calls `f` on a value and the counter, closing the iterator when it throws.
+  const callOrClose = (d, f, v, i) => {
+    try {
+      return f(v, i)
+    } catch (e) {
+      closeQuiet(d.it)
+      throw e
+    }
+  }
+  // The limit of take and drop (27.1.4.4 and 27.1.4.12, steps 3 to 9).
+  const helperLimit = (o, limit) => {
+    let n
+    try {
+      n = Number(limit)
+    } catch (e) {
+      closeQuiet(o)
+      throw e
+    }
+    if (n !== n || (n > 9007199254740991 && n !== Infinity) || Math.trunc(n) < 0) {
+      closeQuiet(o)
+      throw new RangeError('must be positive')
+    }
+    return Math.trunc(n)
+  }
+  // The size of chunks and windows (iterator-chunking): an integral Number in [1, 2**32 - 1].
+  const chunkingSize = (o, size, name) => {
+    let error
+    if (typeof size !== 'number' || size - size !== 0 || Math.trunc(size) !== size) {
+      error = new TypeError(name + ' is not an integral number')
+    } else if (size < 1 || size > 4294967295) error = new RangeError(name + ' out of range')
+    if (error !== undefined) {
+      closeQuiet(o)
+      throw error
+    }
+    return size
+  }
+  function* mapGen(d, f, keep) {
+    yield
+    for (let i = 0; ; i++) {
+      const r = stepIter(d)
+      if (r.done) return
+      const v = r.value
+      const out = callOrClose(d, f, v, i)
+      if (keep && !out) continue
+      let resumed = false
+      try {
+        yield keep ? v : out
+        resumed = true
+      } finally {
+        if (!resumed) closeNormal(d.it)
+      }
+    }
+  }
+  function* limitGen(d, limit, skip) {
+    yield
+    for (let left = skip; left > 0; ) {
+      if (left !== Infinity) left--
+      if (stepIter(d).done) return
+    }
+    for (let left = limit; ; ) {
+      if (left === 0) {
+        closeNormal(d.it)
+        return
+      }
+      if (left !== Infinity) left--
+      const r = stepIter(d)
+      if (r.done) return
+      const v = r.value
+      let resumed = false
+      try {
+        yield v
+        resumed = true
+      } finally {
+        if (!resumed) closeNormal(d.it)
+      }
+    }
+  }
+  const flattenable = (v) => {
+    if (v === null || (typeof v !== 'object' && typeof v !== 'function')) {
+      throw new TypeError('not an object')
+    }
+    const m = v[Symbol.iterator]
+    return direct(m === undefined || m === null ? v : m.call(v))
+  }
+  // A return at a yield of flatMap closes the inner iterator first (27.1.4.7, step
+  // 5.b.viii.4.b), and an error of that close closes the outer one ignoring its errors.
+  const closeFlat = (inner, d) => {
+    try {
+      closeNormal(inner.it)
+    } catch (e) {
+      closeQuiet(d.it)
+      throw e
+    }
+    closeNormal(d.it)
+  }
+  function* flatMapGen(d, f) {
+    yield
+    for (let i = 0; ; i++) {
+      const r = stepIter(d)
+      if (r.done) return
+      const v = r.value
+      const inner = callOrClose(d, (x, k) => flattenable(f(x, k)), v, i)
+      for (;;) {
+        let s
+        try {
+          s = stepIter(inner)
+          if (s.done) break
+          s = s.value
+        } catch (e) {
+          closeQuiet(d.it)
+          throw e
+        }
+        let resumed = false
+        try {
+          yield s
+          resumed = true
+        } finally {
+          if (!resumed) closeFlat(inner, d)
+        }
+      }
+    }
+  }
+  // A copy of the first `n` items of internal list `w`, as a new Array.
+  const prefix = (w, n) => {
+    const out = []
+    for (let i = 0; i < n; i++) createData(out, i, w[i])
+    return out
+  }
+  // A return at the yield of a last partial chunk or window closes nothing.
+  function* chunkGen(d, size) {
+    yield
+    for (;;) {
+      const buf = []
+      for (let n = 0; n < size; n++) {
+        const r = stepIter(d)
+        if (r.done) {
+          if (n > 0) yield buf
+          return
+        }
+        createData(buf, n, r.value)
+      }
+      let resumed = false
+      try {
+        yield buf
+        resumed = true
+      } finally {
+        if (!resumed) closeNormal(d.it)
+      }
+    }
+  }
+  function* windowGen(d, size, partial) {
+    yield
+    const w = []
+    for (;;) {
+      let n = w.length
+      const r = stepIter(d)
+      if (r.done) {
+        if (partial && n > 0 && n < size) yield prefix(w, n)
+        return
+      }
+      const v = r.value
+      if (n === size) {
+        for (let i = 1; i < n; i++) w[i - 1] = w[i]
+        n--
+        w.length = n
+      }
+      createData(w, n, v)
+      if (n + 1 < size) continue
+      let resumed = false
+      try {
+        yield prefix(w, size)
+        resumed = true
+      } finally {
+        if (!resumed) closeNormal(d.it)
+      }
+    }
+  }
+  // CreateAsyncFromSyncIterator (ECMA-262 27.1.6): awaits each value, and closes the sync
+  // iterator when a value it yields rejects.
+  const fromSync = (it) => {
+    const next = it.next
+    const settle = (r, close) => {
+      if (r === null || (typeof r !== 'object' && typeof r !== 'function')) {
+        throw new TypeError('iterator must return an object')
+      }
+      const done = Boolean(r.done)
+      const unwrap = (value) => ({ value, done })
+      return Promise.resolve(r.value).then(unwrap, (e) => {
+        if (!done && close) closeIter(it)
+        throw e
+      })
+    }
+    return {
+      next(v) {
+        try {
+          return settle(next.call(it, v), true)
+        } catch (e) {
+          return Promise.reject(e)
+        }
+      },
+      return(v) {
+        try {
+          const f = it.return
+          if (f === undefined || f === null) return Promise.resolve({ value: v, done: true })
+          return settle(f.call(it, v), false)
+        } catch (e) {
+          return Promise.reject(e)
+        }
+      },
+      // A sync iterator without `throw` closes, and the call rejects (27.1.6.2.3).
+      throw(v) {
+        try {
+          const f = it.throw
+          if (f !== undefined && f !== null) return settle(f.call(it, v), true)
+          const r = it.return
+          if (r !== undefined && r !== null) {
+            const result = r.call(it)
+            if (result === null || (typeof result !== 'object' && typeof result !== 'function')) {
+              throw new TypeError('iterator must return an object')
+            }
+          }
+          throw new TypeError('throw is not a method')
+        } catch (e) {
+          return Promise.reject(e)
+        }
+      },
+    }
+  }
+  // GetIterator(src, async) as a record of the iterator and its `next` method.
+  const asyncIterOf = (src) => {
+    const m = src[Symbol.asyncIterator]
+    if (m !== undefined && m !== null) {
+      const it = m.call(src)
+      if (it === null || (typeof it !== 'object' && typeof it !== 'function')) throw new TypeError('not an object')
+      return { it, next: it.next }
+    }
+    const sm = src[Symbol.iterator]
+    if (typeof sm !== 'function') throw new TypeError('not a function')
+    const it = sm.call(src)
+    if (it === null || (typeof it !== 'object' && typeof it !== 'function')) throw new TypeError('not an object')
+    const wrapped = fromSync(it)
+    return { it: wrapped, next: wrapped.next }
+  }
+  // The loop of forEach, some, every, and find (27.1.4.6, 27.1.4.11, 27.1.4.2, and 27.1.4.3):
+  // calls `f` on each value until `stop` decides a result, which closes the iterator.
+  const consume = (o, f, stop, end) => {
+    callableOrClose(o, f)
+    const d = direct(o)
+    for (let i = 0; ; i++) {
+      const r = stepIter(d)
+      if (r.done) return end
+      const v = r.value
+      const out = callOrClose(d, f, v, i)
+      const result = stop(out, v)
+      if (result === consume) continue
+      closeNormal(o)
+      return result
+    }
+  }
+  // SetterThatIgnoresPrototypeProperties (27.1.4.1.1).
+  const setIgnoringProto = (o, key, v) => {
+    if (!isObj(o)) throw new TypeError('not an object')
+    if (o === IteratorProto) throw new TypeError('Cannot assign to read only property')
+    if (rDesc(o, key) === undefined) createData(o, key, v)
+    else o[key] = v
+  }
+  const accessors = {
+    get constructor() {
+      return Iterator
+    },
+    set constructor(v) {
+      setIgnoringProto(this, 'constructor', v)
+    },
+    get [Symbol.toStringTag]() {
+      return 'Iterator'
+    },
+    set [Symbol.toStringTag](v) {
+      setIgnoringProto(this, Symbol.toStringTag, v)
+    },
+  }
+  for (const key of ['constructor', Symbol.toStringTag]) {
+    const d = getDescriptor(accessors, key)
+    const flags = { configurable: true, enumerable: false }
+    defineProp(IteratorProto, key, { ...flags, get: d.get, set: d.set })
+  }
+  define(IteratorProto, {
+    chunks(size) {
+      const o = thisIter(this)
+      const n = chunkingSize(o, size, 'chunkSize')
+      return helper(chunkGen(direct(o), n), () => closeNormal(o))
+    },
+    drop(limit) {
+      const o = thisIter(this)
+      const n = helperLimit(o, limit)
+      return helper(limitGen(direct(o), Infinity, n), () => closeNormal(o))
+    },
+    filter(f) {
+      const o = thisIter(this)
+      callableOrClose(o, f)
+      return helper(mapGen(direct(o), f, true), () => closeNormal(o))
+    },
+    flatMap(f) {
+      const o = thisIter(this)
+      callableOrClose(o, f)
+      return helper(flatMapGen(direct(o), f), () => closeNormal(o))
+    },
+    map(f) {
+      const o = thisIter(this)
+      callableOrClose(o, f)
+      return helper(mapGen(direct(o), f, false), () => closeNormal(o))
+    },
+    take(limit) {
+      const o = thisIter(this)
+      const n = helperLimit(o, limit)
+      return helper(limitGen(direct(o), n, 0), () => closeNormal(o))
+    },
+    windows(size, undersized = undefined) {
+      const o = thisIter(this)
+      const n = chunkingSize(o, size, 'windowSize')
+      const known = undersized === 'only-full' || undersized === 'allow-partial'
+      if (undersized !== undefined && !known) {
+        closeQuiet(o)
+        throw new TypeError('bad undersized option')
+      }
+      return helper(windowGen(direct(o), n, undersized === 'allow-partial'), () => closeNormal(o))
+    },
+    every(f) {
+      return consume(thisIter(this), f, (out) => (out ? consume : false), true)
+    },
+    find(f) {
+      return consume(thisIter(this), f, (out, v) => (out ? v : consume), undefined)
+    },
+    forEach(f) {
+      return consume(thisIter(this), f, () => consume, undefined)
+    },
+    some(f) {
+      return consume(thisIter(this), f, (out) => (out ? true : consume), false)
+    },
+    includes(search, skipped = undefined) {
+      const o = thisIter(this)
+      let toSkip = 0
+      if (skipped !== undefined) {
+        let error
+        if (typeof skipped !== 'number') error = new TypeError('not a number')
+        else if (skipped !== skipped || Math.trunc(skipped) !== skipped) {
+          error = new TypeError('not an integral number')
+        } else if (skipped < 0 || (skipped > 9007199254740991 && skipped !== Infinity)) {
+          error = new RangeError('must be positive')
+        }
+        if (error !== undefined) {
+          closeQuiet(o)
+          throw error
+        }
+        toSkip = skipped
+      }
+      const d = direct(o)
+      for (let i = 0; ; i++) {
+        const r = stepIter(d)
+        if (r.done) return false
+        const v = r.value
+        if (i < toSkip) continue
+        if (v === search || (v !== v && search !== search)) {
+          closeNormal(o)
+          return true
+        }
+      }
+    },
+    join(separator) {
+      const o = thisIter(this)
+      let sep = ','
+      if (separator !== undefined) {
+        try {
+          sep = `${separator}`
+        } catch (e) {
+          closeQuiet(o)
+          throw e
+        }
+      }
+      const d = direct(o)
+      let out = ''
+      for (let i = 0; ; i++) {
+        const r = stepIter(d)
+        if (r.done) return out
+        const v = r.value
+        if (i > 0) out += sep
+        if (v !== undefined && v !== null) out += callOrClose(d, (x) => `${x}`, v, i)
+      }
+    },
+    reduce(f, ...init) {
+      const o = thisIter(this)
+      callableOrClose(o, f)
+      const d = direct(o)
+      let acc = init[0]
+      let i = 0
+      if (init.length === 0) {
+        const r = stepIter(d)
+        if (r.done) throw new TypeError('empty iterator')
+        acc = r.value
+        i = 1
+      }
+      for (; ; i++) {
+        const r = stepIter(d)
+        if (r.done) return acc
+        const v = r.value
+        acc = callOrClose(d, (x, k) => f(acc, x, k), v, i)
+      }
+    },
+    toArray() {
+      const d = direct(thisIter(this))
+      const out = []
+      for (let i = 0; ; i++) {
+        const r = stepIter(d)
+        if (r.done) return out
+        createData(out, i, r.value)
+      }
+    },
+  })
+  // %IteratorPrototype% [ %Symbol.dispose% ] (explicit-resource-management), which `define`
+  // cannot name.
+  defineProp(IteratorProto, Symbol.dispose, {
+    value: {
+      [Symbol.dispose]() {
+        const m = this.return
+        if (m !== undefined && m !== null) m.call(this)
+      },
+    }[Symbol.dispose],
+    writable: true,
+    configurable: true,
+  })
+  // Iterator.concat (iterator-sequencing) and Iterator.zip and zipKeyed (joint-iteration),
+  // after djs's `builtins/iterator.ts` at `21eda41a`. A return at a yield closes the iterator
+  // a step reads with a return completion, whose result must be an object.
+  function* concatGen(items) {
+    yield
+    let cur = null
+    try {
+      for (let i = 0; i < items.length; i++) {
+        const it = items[i][0].call(items[i][1])
+        if (!isObj(it)) throw new TypeError('not an object')
+        const d = { it, next: it.next }
+        for (;;) {
+          const r = stepIter(d)
+          if (r.done) break
+          const v = r.value
+          cur = it
+          yield v
+          cur = null
+        }
+      }
+    } finally {
+      if (cur !== null) closeNormal(cur)
+    }
+  }
+  // IteratorCloseAll over a zip's open iterators, the last first. With `thrown` the closes
+  // ignore their errors and `err` is thrown, and otherwise the first error is.
+  const zipCloseAll = (z, thrown, err) => {
+    for (let i = z.iters.length - 1; i >= 0; i--) {
+      if (!z.open[i]) continue
+      z.open[i] = false
+      if (thrown) closeQuiet(z.iters[i])
+      else {
+        try {
+          closeNormal(z.iters[i])
+        } catch (e) {
+          thrown = true
+          err = e
+        }
+      }
+    }
+    if (thrown) throw err
+  }
+  // A zip step's value for iterator `i`: its next value, the padding once it is done in
+  // longest mode, or `zipDone` when the zip ends.
+  const zipDone = {}
+  const zipValue = (z, i) => {
+    let r
+    try {
+      r = stepIter({ it: z.iters[i], next: z.nexts[i] })
+      if (!r.done) return r.value
+    } catch (e) {
+      z.open[i] = false
+      zipCloseAll(z, true, e)
+    }
+    z.open[i] = false
+    if (z.mode === 'shortest') {
+      zipCloseAll(z, false)
+      return zipDone
+    }
+    if (z.mode === 'strict') {
+      const differ = () => new TypeError('iterators have different lengths')
+      if (i !== 0) zipCloseAll(z, true, differ())
+      for (let k = 1; k < z.iters.length; k++) {
+        let rest
+        try {
+          rest = stepIter({ it: z.iters[k], next: z.nexts[k] }).done
+        } catch (e) {
+          z.open[k] = false
+          zipCloseAll(z, true, e)
+        }
+        if (!rest) zipCloseAll(z, true, differ())
+        z.open[k] = false
+      }
+      return zipDone
+    }
+    if (!z.open.includes(true)) return zipDone
+    z.iters[i] = null
+    return z.padding[i]
+  }
+  function* zipGen(z) {
+    yield
+    try {
+      const n = z.iters.length
+      if (n === 0) return
+      for (;;) {
+        const results = []
+        for (let i = 0; i < n; i++) {
+          const v = z.iters[i] === null ? z.padding[i] : zipValue(z, i)
+          if (v === zipDone) return
+          createData(results, i, v)
+        }
+        let out = results
+        if (z.keys !== undefined) {
+          out = Object.create(null)
+          for (let i = 0; i < n; i++) createData(out, z.keys[i], results[i])
+        }
+        z.yielding = true
+        yield out
+        z.yielding = false
+      }
+    } finally {
+      if (z.yielding) {
+        z.yielding = false
+        zipCloseAll(z, false)
+      }
+    }
+  }
+  // The options of Iterator.zip and zipKeyed: a zip record with no iterators yet.
+  const zipOptions = (options) => {
+    if (options !== undefined && !isObj(options)) throw new TypeError('options must be an object')
+    const mode = options === undefined ? undefined : options.mode
+    const z = { iters: [], keys: undefined, mode: 'shortest', nexts: [], open: [], padding: [] }
+    z.yielding = false
+    if (mode === 'longest' || mode === 'strict') z.mode = mode
+    else if (mode !== undefined && mode !== 'shortest') throw new TypeError('invalid mode')
+    z.paddingOption = undefined
+    if (z.mode === 'longest') {
+      z.paddingOption = options === undefined ? undefined : options.padding
+      if (z.paddingOption !== undefined && !isObj(z.paddingOption)) {
+        throw new TypeError('padding must be an object')
+      }
+    }
+    return z
+  }
+  // Appends the iterator of `value` to the zip, or closes the zip's iterators and `outer`.
+  const zipAdd = (z, value, outer) => {
+    try {
+      const d = flattenable(value)
+      const n = z.iters.length
+      createData(z.iters, n, d.it)
+      createData(z.nexts, n, d.next)
+      createData(z.open, n, true)
+    } catch (e) {
+      try {
+        zipCloseAll(z, true, e)
+      } finally {
+        if (outer !== undefined) closeQuiet(outer)
+      }
+    }
+  }
+  // Iterator.zip's padding in longest mode, from the padding option's iterator.
+  const zipPadding = (z) => {
+    const n = z.iters.length
+    if (z.paddingOption === undefined) {
+      for (let i = 0; i < n; i++) createData(z.padding, i, undefined)
+      return
+    }
+    // GetIterator: the padding must be iterable, even for no iterators.
+    let d
+    try {
+      const m = z.paddingOption[Symbol.iterator]
+      if (typeof m !== 'function') throw new TypeError('padding is not iterable')
+      d = direct(m.call(z.paddingOption))
+    } catch (e) {
+      zipCloseAll(z, true, e)
+    }
+    let using = true
+    for (let i = 0; i < n; i++) {
+      let v
+      if (using) {
+        try {
+          const r = stepIter(d)
+          if (r.done) using = false
+          else v = r.value
+        } catch (e) {
+          zipCloseAll(z, true, e)
+        }
+      }
+      createData(z.padding, i, v)
+    }
+    if (!using) return
+    try {
+      closeNormal(d.it)
+    } catch (e) {
+      zipCloseAll(z, true, e)
+    }
+  }
+  // %WrapForValidIteratorPrototype% (27.1.3.2.2.1): Iterator.from's wrapper of an iterator
+  // that does not inherit from Iterator.prototype.
+  class WrapSlot extends Stamp {
+    #record
+    constructor(o, record) {
+      super(o)
+      this.#record = record
+    }
+    static get(o) {
+      return isObj(o) && #record in o ? o.#record : undefined
+    }
+  }
+  const wrapProto = Object.create(IteratorProto)
+  const wrapped = (o) => {
+    const d = WrapSlot.get(o)
+    if (d === undefined) throw new TypeError('not a wrapped iterator')
+    return d
+  }
+  define(wrapProto, {
+    next() {
+      const d = wrapped(this)
+      return d.next.call(d.it)
+    },
+    return() {
+      const d = wrapped(this)
+      const m = d.it.return
+      if (m === undefined || m === null) return { value: undefined, done: true }
+      return m.call(d.it)
+    },
+  })
+  define(Iterator, {
+    from(o) {
+      const d = typeof o === 'string' ? direct(o[Symbol.iterator]()) : flattenable(o)
+      if (IteratorProto.isPrototypeOf(d.it)) return d.it
+      return new WrapSlot(Object.create(wrapProto), d)
+    },
+    concat(...items) {
+      const pairs = []
+      for (let i = 0; i < items.length; i++) {
+        const item = items[i]
+        if (!isObj(item)) throw new TypeError('not an object')
+        const m = item[Symbol.iterator]
+        if (typeof m !== 'function') throw new TypeError('not a function')
+        createData(pairs, i, [m, item])
+      }
+      return helper(concatGen(pairs), () => {})
+    },
+    zip(iterables, options = undefined) {
+      if (!isObj(iterables)) throw new TypeError('not an object')
+      const z = zipOptions(options)
+      const m = iterables[Symbol.iterator]
+      if (typeof m !== 'function') throw new TypeError('not a function')
+      const input = direct(m.call(iterables))
+      for (;;) {
+        let r
+        try {
+          r = stepIter(input)
+          if (r.done) break
+          r = r.value
+        } catch (e) {
+          zipCloseAll(z, true, e)
+        }
+        zipAdd(z, r, input.it)
+      }
+      if (z.mode === 'longest') zipPadding(z)
+      return helper(zipGen(z), () => zipCloseAll(z, false))
+    },
+    zipKeyed(iterables, options = undefined) {
+      if (!isObj(iterables)) throw new TypeError('not an object')
+      const z = zipOptions(options)
+      z.keys = []
+      const keys = rOwnKeys(iterables)
+      for (let k = 0; k < keys.length; k++) {
+        const key = keys[k]
+        let value
+        try {
+          const d = rDesc(iterables, key)
+          if (d !== undefined && d.enumerable) value = iterables[key]
+        } catch (e) {
+          zipCloseAll(z, true, e)
+        }
+        if (value === undefined) continue
+        zipAdd(z, value, undefined)
+        createData(z.keys, z.keys.length, key)
+      }
+      if (z.mode === 'longest') {
+        for (let i = 0; i < z.iters.length; i++) {
+          let v
+          try {
+            if (z.paddingOption !== undefined) v = z.paddingOption[z.keys[i]]
+          } catch (e) {
+            zipCloseAll(z, true, e)
+          }
+          createData(z.padding, i, v)
+        }
+      }
+      return helper(zipGen(z), () => zipCloseAll(z, false))
+    },
+  })
+  // Async generators. The engine runs an async generator's body as a generator that yields a
+  // marker for each `await` and each `yield*`, and these methods drive it: each call queues a
+  // request, and the head request resumes the body until it yields a value, returns, or
+  // throws. A yielded value and a returned value are awaited before the request settles, as
+  // ECMA-262's AsyncGeneratorYield and AsyncGeneratorStart await them.
+  const asyncGenProto = Object.getPrototypeOf((async function* () {}).prototype)
+  const asyncIterProto = Object.getPrototypeOf(asyncGenProto)
+  const genThrow = genProto.throw
+  const markProto = Object.create(null)
+  const marked = (v, kind) => {
+    const m = Object.create(markProto)
+    m.kind = kind
+    m.v = v
+    return m
+  }
+  // Decorators (TC39 2023-11), after djs's `builtins/decorators.ts` at `21eda41a`. A list is
+  // an array of receiver and decorator pairs in source order, applied from the last. Flags:
+  // the kind in bits 0 to 2 (0 class, 1 method, 2 getter, 3 setter, 4 accessor, 5 field), 8
+  // static, 16 private.
+  const decKinds = ['class', 'method', 'getter', 'setter', 'accessor', 'field']
+  const decAccess = (kind, key) => {
+    const access = {}
+    const check = (o) => {
+      if (o === null || (typeof o !== 'object' && typeof o !== 'function')) throw new TypeError('not an object')
+    }
+    if (kind !== 3) access.get = (o) => (check(o), o[key])
+    if (kind >= 3) access.set = (o, v) => { check(o); o[key] = v }
+    access.has = (o) => (check(o), key in o)
+    return access
+  }
+  const decPrivateAccess = (kind, fns) => {
+    const access = {}
+    if (kind !== 3) access.get = fns[0]
+    if (kind >= 3) access.set = fns[1]
+    access.has = fns[2]
+    return access
+  }
+  const decContext = (flags, name, access, metadata, adder) => {
+    const kind = flags & 7
+    const ctx = { kind: decKinds[kind] }
+    if (kind !== 0) {
+      ctx.access = access
+      ctx.static = (flags & 8) !== 0
+      ctx.private = (flags & 16) !== 0
+    }
+    ctx.name = name
+    ctx.addInitializer = function addInitializer(f) {
+      if (adder.done) throw new TypeError('addInitializer() called after the decoration')
+      if (typeof f !== 'function') throw new TypeError('initializer must be a function')
+      adder.extras[adder.extras.length] = f
+    }
+    ctx.metadata = metadata
+    return ctx
+  }
+  const decFn = (o, name) => {
+    const f = o[name]
+    if (f !== undefined && typeof f !== 'function') {
+      throw new TypeError("accessor decorator: '" + name + "' must be a function")
+    }
+    return f
+  }
+  // Whether `target[key]` still holds the element's own function. A later element with the
+  // same key replaces it, and the later definition wins.
+  const decOwn = (target, key, kind, value) => {
+    const desc = Object.getOwnPropertyDescriptor(target, key)
+    if (desc === undefined) return false
+    if (kind === 1) return desc.value === value
+    if (kind === 3) return desc.set === value
+    return desc.get === value
+  }
+  // Replaces each half of a public auto-accessor that still holds its own function, so a
+  // later getter or setter with the same key keeps its half.
+  const decHalves = (target, key, value, get, set) => {
+    const desc = Object.getOwnPropertyDescriptor(target, key)
+    if (desc === undefined) return
+    const halves = {}
+    if (desc.get === value[0]) halves.get = get
+    if (desc.set === value[1]) halves.set = set
+    Object.defineProperty(target, key, halves)
+  }
+  const decCall = (decs, i, arg, ctx, adder) => {
+    try {
+      // A decorator is a function, called without reading its own `call` property.
+      const f = decs[2 * i + 1]
+      callable(f)
+      return nativeApply.call(f, decs[2 * i], [arg, ctx])
+    } finally {
+      adder.done = true
+    }
+  }
+  // Applies a list and returns what the compiler stores: a class, a private element's new
+  // value, or a field's or auto-accessor's record.
+  const decApply = (args) => {
+    const target = args[0]
+    const key = args[1]
+    const value = args[2]
+    const decs = args[3]
+    const state = args[4]
+    const flags = args[5]
+    const kind = flags & 7
+    const isPrivate = (flags & 16) !== 0
+    let name = key
+    let cur
+    let curSet
+    if (kind === 0) {
+      cur = target
+      if (typeof key !== 'string') {
+        name = target.name
+        if (typeof name !== 'string') name = ''
+      }
+    } else {
+      if (typeof key === 'number') name = String(key)
+      // The compiler passes each element's own function, which a later element with the
+      // same key may have replaced on `target`.
+      cur = kind === 4 ? value[0] : value
+      curSet = kind === 4 ? value[1] : undefined
+    }
+    const rec = kind >= 4 ? { inits: [], extras: [], getter: undefined, setter: undefined } : undefined
+    const extras = (() => {
+      if (rec !== undefined) return rec.extras
+      if (kind === 0) return state.classExtras
+      return (flags & 8) !== 0 ? state.staticExtras : state.instanceExtras
+    })()
+    for (let i = decs === undefined ? 0 : decs.length / 2; i > 0; ) {
+      i -= 1
+      const adder = { done: false, extras }
+      // Each decorator gets its own access object, so one cannot change another's.
+      const access = (() => {
+        if (kind === 0) return undefined
+        return isPrivate ? decPrivateAccess(kind, target) : decAccess(kind, key)
+      })()
+      const ctx = decContext(flags, name, access, state.metadata, adder)
+      const ret = decCall(decs, i, kind === 4 ? { get: cur, set: curSet } : cur, ctx, adder)
+      if (kind === 4) {
+        if (ret !== null && (typeof ret === 'object' || typeof ret === 'function')) {
+          const g = decFn(ret, 'get')
+          const s = decFn(ret, 'set')
+          const init = decFn(ret, 'init')
+          if (g !== undefined) cur = g
+          if (s !== undefined) curSet = s
+          if (init !== undefined) rec.inits[rec.inits.length] = init
+        } else if (ret !== undefined) {
+          throw new TypeError('accessor decorator must return an object or undefined')
+        }
+        continue
+      }
+      if (ret !== undefined && typeof ret !== 'function') {
+        throw new TypeError(decKinds[kind] + ' decorator must return a function or undefined')
+      }
+      if (ret === undefined) continue
+      if (kind === 5) rec.inits[rec.inits.length] = ret
+      else cur = ret
+    }
+    if (kind === 0) {
+      Object.defineProperty(cur, Symbol.metadata, { configurable: true, enumerable: true, value: state.metadata, writable: true })
+      return cur
+    }
+    if (kind === 5) return rec
+    if (kind === 4) {
+      if (!isPrivate) decHalves(target, key, value, cur, curSet)
+      rec.getter = cur
+      rec.setter = curSet
+      return rec
+    }
+    if (isPrivate || !decOwn(target, key, kind, value)) return cur
+    const desc = kind === 1 ? { value: cur } : kind === 2 ? { get: cur } : { set: cur }
+    Object.defineProperty(target, key, desc)
+    return undefined
+  }
+  I.register({
+    // The decoration state of class `args[0]`, whose metadata inherits from its parent's.
+    decStart: function decStart(args) {
+      const cls = args[0]
+      const derived = args[1]
+      let parent = null
+      if (derived) {
+        const sup = Object.getPrototypeOf(cls)
+        const isObj = sup !== null && (typeof sup === 'object' || typeof sup === 'function')
+        if (isObj) {
+          if (sup !== Function.prototype) {
+            parent = sup[Symbol.metadata]
+            if (parent === undefined) parent = null
+            else if (parent !== null && typeof parent !== 'object' && typeof parent !== 'function') {
+              throw new TypeError('invalid parent class metadata')
+            }
+          }
+        }
+      }
+      return { metadata: Object.create(parent), staticExtras: [], instanceExtras: [], classExtras: [] }
+    },
+    decApply: function decApply2(args) {
+      return decApply(args)
+    },
+    // A decorated field's initializers on its value, the first decorator's last.
+    decInits: function decInits(args) {
+      const rec = args[1]
+      const self = args[2]
+      let v = args[0]
+      for (let i = rec.inits.length; i > 0; ) {
+        i -= 1
+        v = rec.inits[i].call(self, v)
+      }
+      return v
+    },
+    // The extra initializers in list `args[2]` of `args[1]` on `args[0]`, in the order they
+    // were added.
+    decExtras: function decExtras(args) {
+      const self = args[0]
+      const list = args[1][args[2]]
+      for (let i = 0; i < list.length; i++) list[i].call(self)
+      return undefined
+    },
+  })
+  I.register({
+    awaitMark: function awaitMark(v) {
+      return marked(v, 'await')
+    },
+    delegateMark: function delegateMark(v) {
+      return marked(asyncIterOf(v), 'delegate')
+    },
+  })
+  const asyncSettle = (st, ok, value) => {
+    const req = st.queue.shift()
+    if (ok) req.resolve(value)
+    else req.reject(value)
+    st.running = false
+    asyncDrain(st)
+  }
+  const asyncResume = (st, kind, v) => {
+    let r
+    try {
+      if (kind === 'next') r = genNext.call(st.gen, v)
+      else if (kind === 'throw') r = genThrow.call(st.gen, v)
+      else r = genReturn.call(st.gen, v)
+    } catch (e) {
+      asyncSettle(st, false, e)
+      return
+    }
+    const x = r.value
+    if (r.done) {
+      Promise.resolve(x).then((value) => asyncSettle(st, true, { value, done: true }), (e) => asyncSettle(st, false, e))
+    } else if (x !== null && typeof x === 'object' && Object.getPrototypeOf(x) === markProto) {
+      if (x.kind === 'await') {
+        Promise.resolve(x.v).then((value) => asyncResume(st, 'next', value), (e) => asyncResume(st, 'throw', e))
+      } else {
+        st.inner = x.v
+        asyncInner(st, 'next', undefined)
+      }
+    } else {
+      Promise.resolve(x).then((value) => asyncSettle(st, true, { value, done: false }), (e) => asyncResume(st, 'throw', e))
+    }
+  }
+  // One request of `yield*`: forwards it to the inner async iterator, and resumes the body
+  // with the inner iterator's return value once it is done.
+  const asyncInner = (st, kind, v) => {
+    const rec = st.inner
+    const it = rec.it
+    let p
+    try {
+      if (kind === 'next') p = rec.next.call(it, v)
+      else {
+        const f = it[kind]
+        if (f === undefined || f === null) {
+          st.inner = null
+          if (kind === 'return') return asyncResume(st, 'return', v)
+          closeIter(it)
+          return asyncResume(st, 'throw', new TypeError('throw is not a method'))
+        }
+        p = f.call(it, v)
+      }
+    } catch (e) {
+      st.inner = null
+      return asyncResume(st, 'throw', e)
+    }
+    Promise.resolve(p).then(
+      (r) => {
+        // Reading `done` or `value` may throw, which the body receives (27.6.3.8 yield*).
+        let done, value
+        try {
+          if (r === null || (typeof r !== 'object' && typeof r !== 'function')) {
+            throw new TypeError('iterator must return an object')
+          }
+          done = Boolean(r.done)
+          value = r.value
+        } catch (e) {
+          st.inner = null
+          return asyncResume(st, 'throw', e)
+        }
+        if (!done) return asyncSettle(st, true, { value, done: false })
+        st.inner = null
+        asyncResume(st, kind === 'return' ? 'return' : 'next', value)
+      },
+      (e) => {
+        st.inner = null
+        asyncResume(st, 'throw', e)
+      },
+    )
+  }
+  const asyncDrain = (st) => {
+    if (st.running || st.queue.length === 0) return
+    st.running = true
+    const req = st.queue[0]
+    // A return that resumes `yield*` awaits its value before it reaches the inner iterator,
+    // and a rejection arrives as a throw (AsyncGeneratorUnwrapYieldResumption, 27.6.3.7).
+    if (st.inner !== null && req.kind === 'return') {
+      const toInner = (kind) => (w) => asyncInner(st, kind, w)
+      try {
+        Promise.resolve(req.v).then(toInner('return'), toInner('throw'))
+      } catch (e) {
+        asyncInner(st, 'throw', e)
+      }
+    } else if (st.inner !== null) asyncInner(st, req.kind, req.v)
+    else asyncResume(st, req.kind, req.v)
+  }
+  const asyncRequest = (gen, kind, v) => {
+    if (!asyncGenProto.isPrototypeOf(gen) || genProto.isPrototypeOf(gen)) {
+      return Promise.reject(new TypeError('not an AsyncGenerator object'))
+    }
+    // The generator holds its own record, so the record dies with it.
+    let st = I.asyncState(gen)
+    if (st === null) return Promise.reject(new TypeError('not an AsyncGenerator object'))
+    if (st === undefined) st = I.asyncState(gen, { gen, inner: null, queue: [], running: false })
+    return new Promise((resolve, reject) => {
+      st.queue.push({ kind, reject, resolve, v })
+      asyncDrain(st)
+    })
+  }
+  // quickjs-ng lists `constructor` after the methods, so it moves below them.
+  const asyncGenCtor = Object.getOwnPropertyDescriptor(asyncGenProto, 'constructor')
+  delete asyncGenProto.constructor
+  define(asyncGenProto, {
+    next(v) {
+      return asyncRequest(this, 'next', v)
+    },
+    return(v) {
+      return asyncRequest(this, 'return', v)
+    },
+    throw(v) {
+      return asyncRequest(this, 'throw', v)
+    },
+  })
+  Object.defineProperty(asyncGenProto, 'constructor', asyncGenCtor)
+  Object.defineProperty(asyncIterProto, Symbol.asyncIterator, {
+    value: {
+      [Symbol.asyncIterator]() {
+        return this
+      },
+    }[Symbol.asyncIterator],
+    writable: true,
+    configurable: true,
+  })
+  // DisposableStack and AsyncDisposableStack (Explicit Resource Management 12.3 and 12.4),
+  // with quickjs-ng's messages. Each stack's record holds `disposed` and the resources, each
+  // a value and the method that disposes of it, in the order the stack took them.
+  const NativeSuppressedError = SuppressedError
+  const NativeDisposableStack = DisposableStack
+  const NativeAsyncDisposableStack = AsyncDisposableStack
+  const openStack = (o, async) => {
+    const st = I.disposable(o, async)
+    if (st.disposed) {
+      throw new ReferenceError((async ? 'AsyncDisposableStack' : 'DisposableStack') + ' has been disposed')
+    }
+    return st
+  }
+  // GetDisposeMethod: an async stack falls back to `Symbol.dispose`, whose result it ignores.
+  const disposeMethod = (v, async) => {
+    if (async) {
+      const m = v[Symbol.asyncDispose]
+      if (m !== undefined && m !== null) {
+        if (typeof m !== 'function') throw new TypeError('property is not a function')
+        return m
+      }
+    }
+    const m = v[Symbol.dispose]
+    if (typeof m !== 'function') throw new TypeError('property is not a function')
+    if (!async) return m
+    return function () {
+      nativeApply.call(m, this, [])
+    }
+  }
+  const addResource = (st, v, async) => {
+    if (v === null || v === undefined) return
+    if (!isObj(v)) throw new TypeError('not an object')
+    st.list.push([v, disposeMethod(v, async)])
+  }
+  const suppress = (error, e, failed) => (failed ? new NativeSuppressedError(e, error) : e)
+  const disposeAll = (st) => {
+    st.disposed = true
+    const list = st.list
+    st.list = []
+    let error
+    let failed = false
+    for (let i = list.length - 1; i >= 0; i--) {
+      try {
+        nativeApply.call(list[i][1], list[i][0], [])
+      } catch (e) {
+        error = suppress(error, e, failed)
+        failed = true
+      }
+    }
+    if (failed) throw error
+  }
+  const disposeAllAsync = async (st) => {
+    st.disposed = true
+    const list = st.list
+    st.list = []
+    let error
+    let failed = false
+    for (let i = list.length - 1; i >= 0; i--) {
+      try {
+        await nativeApply.call(list[i][1], list[i][0], [])
+      } catch (e) {
+        error = suppress(error, e, failed)
+        failed = true
+      }
+    }
+    if (failed) throw error
+  }
+  const stackMethods = (async, Stack) => ({
+    adopt(value, onDispose) {
+      const st = openStack(this, async)
+      callable(onDispose)
+      st.list.push([undefined, () => onDispose(value)])
+      return value
+    },
+    defer(onDispose) {
+      const st = openStack(this, async)
+      callable(onDispose)
+      st.list.push([undefined, onDispose])
+    },
+    move() {
+      const st = openStack(this, async)
+      const next = new Stack()
+      I.disposable(next, async).list = st.list
+      st.list = []
+      st.disposed = true
+      return next
+    },
+    use(value) {
+      addResource(openStack(this, async), value, async)
+      return value
+    },
+  })
+  const disposedGetter = (async) =>
+    Object.getOwnPropertyDescriptor(
+      {
+        get disposed() {
+          return I.disposable(this, async).disposed
+        },
+      },
+      'disposed',
+    )
+  const syncStack = NativeDisposableStack.prototype
+  const asyncStack = NativeAsyncDisposableStack.prototype
+  const syncDispose = {
+    dispose() {
+      const st = I.disposable(this, false)
+      if (!st.disposed) disposeAll(st)
+    },
+  }.dispose
+  const asyncDispose = {
+    disposeAsync() {
+      let st
+      try {
+        st = I.disposable(this, true)
+      } catch (e) {
+        return Promise.reject(e)
+      }
+      if (st.disposed) return Promise.resolve()
+      return disposeAllAsync(st)
+    },
+  }.disposeAsync
+  const stackDefine = (proto, async, disposer, symbol) => {
+    const methods = stackMethods(async, async ? NativeAsyncDisposableStack : NativeDisposableStack)
+    const ctor = Object.getOwnPropertyDescriptor(proto, 'constructor')
+    delete proto.constructor
+    define(proto, { adopt: methods.adopt, defer: methods.defer })
+    define(proto, { [disposer.name]: disposer })
+    define(proto, { move: methods.move, use: methods.use })
+    Object.defineProperty(proto, 'disposed', disposedGetter(async))
+    Object.defineProperty(proto, 'constructor', ctor)
+    Object.defineProperty(proto, symbol, { value: disposer, writable: true, configurable: true })
+  }
+  // The resources of `using` and `await using` declarations (src/compiler.zig `usingRest`).
+  // `usingDispose` takes the completion of the finally block around them: kind 1 is a throw of
+  // `value`, which a disposal error suppresses, and which the block rethrows otherwise.
+  const disposeList = (list, value, kind) => {
+    let error = value
+    let failed = kind === 1
+    let threw = false
+    for (let i = list.length - 1; i >= 0; i--) {
+      try {
+        if (list[i][1] !== undefined) nativeApply.call(list[i][1], list[i][0], [])
+      } catch (e) {
+        error = suppress(error, e, failed)
+        failed = true
+        threw = true
+      }
+    }
+    if (threw) throw error
+  }
+  const disposeListAsync = async (list, value, kind) => {
+    let error = value
+    let failed = kind === 1
+    let threw = false
+    for (let i = list.length - 1; i >= 0; i--) {
+      try {
+        const r = list[i][1] === undefined ? undefined : nativeApply.call(list[i][1], list[i][0], [])
+        await r
+      } catch (e) {
+        error = suppress(error, e, failed)
+        failed = true
+        threw = true
+      }
+    }
+    if (threw) throw error
+  }
+  I.register({
+    usingAdd: function usingAdd(list, v, async) {
+      if (v === null || v === undefined) {
+        if (async) list.push([undefined, undefined])
+        return v
+      }
+      if (!isObj(v)) throw new TypeError('not an object')
+      list.push([v, disposeMethod(v, async)])
+      return v
+    },
+    usingDispose: function usingDispose(list, value, kind) {
+      disposeList(list, value, kind)
+    },
+    // One resource after a normal completion returns its method's result for the caller's
+    // single `await`, so the block takes the one tick that ECMA-262's Await takes.
+    usingDisposeAsync: function usingDisposeAsync(list, value, kind) {
+      if (list.length === 1 && kind !== 1) {
+        return list[0][1] === undefined ? undefined : nativeApply.call(list[0][1], list[0][0], [])
+      }
+      return disposeListAsync(list, value, kind)
+    },
+  })
+  stackDefine(syncStack, false, syncDispose, Symbol.dispose)
+  stackDefine(asyncStack, true, asyncDispose, Symbol.asyncDispose)
+  // GetSetRecord, with quickjs-ng's messages (`js_setlike_get_size`).
+  const setRecord = (other) => {
+    const raw = other.size
+    if (raw === undefined) throw new TypeError('.size is undefined')
+    const size = Number(raw)
+    if (size !== size) throw new TypeError('.size is not a legal size')
+    if (Math.trunc(size) < 0) throw new RangeError('.size is not a legal size')
+    if (typeof other.has !== 'function') throw new TypeError('.has is not a function')
+    if (typeof other.keys !== 'function') throw new TypeError('.keys is not a function')
+    return other
+  }
+  const keysOf = (other) => {
+    const out = []
+    const it = other.keys()
+    for (let r = it.next(); !r.done; r = it.next()) out.push(r.value)
+    return out
+  }
+  define(Set.prototype, {
+    union(other) {
+      setRecord(other)
+      const out = new NativeSet(this)
+      for (const k of keysOf(other)) out.add(k)
+      return out
+    },
+    intersection(other) {
+      setRecord(other)
+      const out = new NativeSet()
+      for (const k of this) if (other.has(k)) out.add(k)
+      return out
+    },
+    difference(other) {
+      setRecord(other)
+      const out = new NativeSet()
+      for (const k of this) if (!other.has(k)) out.add(k)
+      return out
+    },
+    symmetricDifference(other) {
+      setRecord(other)
+      const out = new NativeSet(this)
+      for (const k of keysOf(other)) {
+        if (this.has(k)) out.delete(k)
+        else out.add(k)
+      }
+      return out
+    },
+    isSubsetOf(other) {
+      setRecord(other)
+      for (const k of this) if (!other.has(k)) return false
+      return true
+    },
+    isSupersetOf(other) {
+      setRecord(other)
+      for (const k of keysOf(other)) if (!this.has(k)) return false
+      return true
+    },
+    isDisjointFrom(other) {
+      setRecord(other)
+      for (const k of this) if (other.has(k)) return false
+      return true
+    },
+  })
+  define(RegExp, {
+    escape(s) {
+      if (typeof s !== 'string') throw new TypeError('not a string')
+      let out = ''
+      for (let i = 0; i < s.length; i++) {
+        const c = s[i]
+        const code = s.charCodeAt(i)
+        // A surrogate pair is one code point and stays, and a lone surrogate is escaped
+        // (ECMA-262 22.2.5.1.1), as djs does. quickjs-ng escapes each half of a pair.
+        if (code >= 0xd800 && code <= 0xdbff && i + 1 < s.length) {
+          const low = s.charCodeAt(i + 1)
+          if (low >= 0xdc00 && low <= 0xdfff) {
+            out += c + s[++i]
+            continue
+          }
+        }
+        if (code >= 0xd800 && code <= 0xdfff) out += '\\u' + code.toString(16)
+        else if (i === 0 && /[0-9A-Za-z]/.test(c)) out += '\\x' + code.toString(16)
+        else if ('^$\\.*+?()[]{}|/'.includes(c)) out += '\\' + c
+        else if ('\t\n\v\f\r'.includes(c)) out += '\\' + 'tnvfr'['\t\n\v\f\r'.indexOf(c)]
+        else if (',-=<>#&!%:;@~\'`"'.includes(c) || /\s/.test(c)) {
+          out += code < 256 ? '\\x' + code.toString(16).padStart(2, '0') : '\\u' + code.toString(16).padStart(4, '0')
+        } else out += c
+      }
+      return out
+    },
+  })
+  const arrayFrom = Array.from
+  I.register({
+    // Array.from (ECMA-262 23.1.2.1): a constructor receiver, such as a subclass, builds the
+    // result, and each element is created rather than assigned.
+    from(src, f, self) {
+      if (f !== undefined) callable(f)
+      const C = this
+      if (src === null || src === undefined) throw new TypeError(`cannot read property 'Symbol.iterator' of ${src}`)
+      const method = src[Symbol.iterator]
+      if (method !== undefined && method !== null) {
+        const out = isConstructor(C) ? new C() : []
+        let k = 0
+        for (const v of src) {
+          createData(out, k, f === undefined ? v : f.call(self, v, k))
+          k++
+        }
+        out.length = k
+        return out
+      }
+      const o = Object(src)
+      const n = toLength(o.length)
+      const out = isConstructor(C) ? new C(n) : new Array(n)
+      for (let k = 0; k < n; k++) createData(out, k, f === undefined ? o[k] : f.call(self, o[k], k))
+      out.length = n
+      return out
+    },
+    // Array.of (ECMA-262 23.1.2.3) with a constructor receiver other than Array.
+    arrayOf: function of(...items) {
+      const C = this
+      const n = items.length
+      const out = isConstructor(C) ? new C(n) : new Array(n)
+      for (let k = 0; k < n; k++) createData(out, k, items[k])
+      out.length = n
+      return out
+    },
+    // `for await` (src/compiler.zig, forAwait): the iterator record, one step, and the
+    // close. `asyncReturn` returns the record itself when the iterator has no `return`.
+    asyncIter: function asyncIter(src) {
+      return asyncIterOf(src)
+    },
+    asyncNext: function asyncNext(rec) {
+      return rec.next.call(rec.it)
+    },
+    asyncReturn: function asyncReturn(rec) {
+      const f = rec.it.return
+      if (f === undefined || f === null) return rec
+      return f.call(rec.it)
+    },
+    template: function template(cooked, raw) {
+      Object.defineProperty(cooked, 'raw', { value: Object.freeze(raw) })
+      return Object.freeze(cooked)
+    },
+    spread: function spread(list, src) {
+      for (const v of src) list[list.length] = v
+      return list
+    },
+    Map(src) {
+      return new NativeMap(arrayFrom(src))
+    },
+    Set(src) {
+      return new NativeSet(arrayFrom(src))
+    },
+    AggregateError(errors, ...rest) {
+      // The message converts before the errors iterate (ECMA-262 20.5.7.1.1).
+      if (rest.length > 0 && rest[0] !== undefined) rest[0] = `${rest[0]}`
+      return new NativeAggregateError(arrayFrom(errors), ...rest)
+    },
+    fromEntries(src) {
+      return nativeFromEntries(arrayFrom(src))
+    },
+    String(v) {
+      return nativeString(primitive(v, 'string'))
+    },
+    join(sep) {
+      if (this === undefined || this === null) throw new TypeError('cannot convert to object')
+      const o = Object(this)
+      const n = toLength(o.length)
+      const s = sep === undefined ? ',' : nativeString(sep)
+      let out = ''
+      for (let i = 0; i < n; i++) {
+        const v = o[i]
+        if (i > 0) out += s
+        if (v !== undefined && v !== null) out += nativeString(primitive(v, 'string'))
+      }
+      return out
+    },
+    // `Error.prototype.toString` when a getter yields the name or the message.
+    toString() {
+      const n = this.name
+      const m = this.message
+      const name = n === undefined ? 'Error' : nativeString(primitive(n, 'string'))
+      const msg = m === undefined ? '' : nativeString(primitive(m, 'string'))
+      if (name === '') return msg
+      if (msg === '') return name
+      return name + ': ' + msg
+    },
+    str: function str(v) {
+      return nativeString(primitive(v, 'string'))
+    },
+    add: function add(a, b) {
+      return primitive(a, 'default') + primitive(b, 'default')
+    },
+    // An operator whose operand converts through JavaScript (`vm.needsJs`).
+    binary: function binary(op, a, b) {
+      if (op === 'eq' || op === 'ne') {
+        // null and undefined equal only each other, and convert nothing.
+        if (a === null || a === undefined || b === null || b === undefined) {
+          const same = (a === null || a === undefined) && (b === null || b === undefined)
+          return op === 'eq' ? same : !same
+        }
+        const bothObjects = isObj(a) && isObj(b)
+        const x = bothObjects ? a : primitive(a, 'default')
+        const y = bothObjects ? b : primitive(b, 'default')
+        return op === 'eq' ? x == y : x != y
+      }
+      const x = primitive(a, 'number')
+      const y = primitive(b, 'number')
+      switch (op) {
+        case 'sub': return x - y
+        case 'mul': return x * y
+        case 'div': return x / y
+        case 'mod': return x % y
+        case 'pow': return x ** y
+        case 'band': return x & y
+        case 'bor': return x | y
+        case 'bxor': return x ^ y
+        case 'shl': return x << y
+        case 'sar': return x >> y
+        case 'shr': return x >>> y
+        case 'lt': return x < y
+        case 'gt': return x > y
+        case 'le': return x <= y
+        default: return x >= y
+      }
+    },
+    unary: function unary(op, v) {
+      const p = primitive(v, 'number')
+      if (op === 'plus') return +p
+      // ToNumeric keeps a BigInt, which the operators below take as it is.
+      let x = typeof p === 'bigint' ? p : +p
+      if (op === 'neg') return -x
+      if (op === 'inc') return ++x
+      if (op === 'dec') return --x
+      if (op === 'bnot') return ~x
+      return x
+    },
+    BigInt(v) {
+      return nativeBigInt(primitive(v, 'number'))
+    },
+    asIntN(bits, v) {
+      const n = primitive(bits, 'number')
+      return nativeAsIntN(n, primitive(v, 'number'))
+    },
+    asUintN(bits, v) {
+      const n = primitive(bits, 'number')
+      return nativeAsUintN(n, primitive(v, 'number'))
+    },
+    Number(v) {
+      return nativeNumber(primitive(v, 'number'))
+    },
+    copyProps: function copyProps(target, source) {
+      return copyData(target, source, [])
+    },
+    // NewPromiseResolveThenableJob (ECMA-262 27.2.2.2) for a `then` behind a getter or proxy.
+    // A job's handler that only the call path can run, such as a bound function.
+    applyHandler: function applyHandler(f, self, ...rest) {
+      return nativeApply.call(f, self, rest)
+    },
+    // A thenable whose `then` resolve already read passes it as `known`, which is called once.
+    thenableJob: function thenableJob(v, resolve, reject, p, known) {
+      let then = known
+      if (then === undefined) {
+        try {
+          then = v.then
+        } catch (e) {
+          reject(e)
+          return
+        }
+      }
+      if (typeof then !== 'function') {
+        I.fulfill(p, v)
+        return
+      }
+      try {
+        nativeApply.call(then, v, [resolve, reject])
+      } catch (e) {
+        reject(e)
+      }
+    },
+    objectRest: function objectRest(source, excluded) {
+      return copyData({}, source, excluded.map(keyOf))
+    },
+    assign(target, ...sources) {
+      if (target === null || target === undefined) throw new TypeError('not an object')
+      for (const s of sources) {
+        if (s === null || s === undefined) continue
+        for (const k of ownKeys(s)) {
+          const d = getDescriptor(s, k)
+          if (d !== undefined && d.enumerable) target[k] = s[k]
+        }
+      }
+      return target
+    },
+    values(o) {
+      const out = []
+      for (const k of Object.keys(o)) out.push(o[k])
+      return out
+    },
+    entries(o) {
+      const out = []
+      for (const k of Object.keys(o)) out.push([k, o[k]])
+      return out
+    },
+  })
+
+  // Typed arrays: the callback methods, `from` and `of`, and the slow paths of the natives in
+  // src/typed.zig, which convert their arguments here and call the native again.
+  const TA = Object.getPrototypeOf(Int8Array)
+  const TAP = TA.prototype
+  const typedLength = I.typedLength
+  const typedKind = I.typedKind
+  const typedCtors = {}
+  for (const C of [Int8Array, Uint8Array, Uint8ClampedArray, Int16Array, Uint16Array, Int32Array,
+    Uint32Array, Float16Array, Float32Array, Float64Array, BigInt64Array, BigUint64Array]) {
+    typedCtors[C.name] = C
+  }
+  const prim = (v) => primitive(v, 'number')
+  const getterOf = (o, k) => Object.getOwnPropertyDescriptor(o, k).get
+  const taLength = getterOf(TAP, 'length')
+  const taBuffer = getterOf(TAP, 'buffer')
+  const taByteOffset = getterOf(TAP, 'byteOffset')
+  const bufferLength = getterOf(ArrayBuffer.prototype, 'byteLength')
+  // ToLength and a relative index clamped to [0, len], as the natives read them.
+  const toLength = (v) => {
+    const n = toInteger(v)
+    return n <= 0 ? 0 : Math.min(n, 9007199254740991)
+  }
+  const relativeIndex = (v, len, fallback) => {
+    if (v === undefined) return fallback
+    const n = toInteger(v)
+    return n < 0 ? Math.max(len + n, 0) : Math.min(n, len)
+  }
+  // SpeciesConstructor (ECMA-262 7.3.22), with quickjs-ng's texts.
+  const speciesOf = (o, fallback) => {
+    const C = o.constructor
+    if (C === undefined) return fallback
+    if (!isObj(C)) throw new TypeError('not an object')
+    const S = C[Symbol.species]
+    if (S === undefined || S === null) return fallback
+    if (!isConstructor(S)) throw new TypeError('not a constructor')
+    return S
+  }
+  // TypedArrayCreateFromConstructor: the result must be a typed array, long enough for a length.
+  const typedNew = (C, args) => {
+    if (!isConstructor(C)) throw new TypeError('not a constructor')
+    const r = new C(...args)
+    const n = typedLength(r)
+    if (args.length === 1 && n < args[0]) throw new TypeError('TypedArray length is too small')
+    return r
+  }
+  const typedSpecies = (o, args) => typedNew(speciesOf(o, typedCtors[typedKind(o)]), args)
+  // Calls native `f` with each argument in `mask` converted to a primitive first.
+  const primCall = (f, mask) => function (...a) {
+    for (let i = 0; i < a.length; i++) if ((mask >> i) & 1) a[i] = prim(a[i])
+    return nativeApply.call(f, this, a)
+  }
+  const typedFind = (o, f, self, from, step) => {
+    const n = typedLength(o)
+    callable(f)
+    for (let i = from < 0 ? n - 1 : 0; i >= 0 && i < n; i += step) {
+      const v = o[i]
+      if (f.call(self, v, i, o)) return [i, v]
+    }
+    return [-1, undefined]
+  }
+  define(TAP, {
+    every(f, self = undefined) {
+      const n = typedLength(this)
+      callable(f)
+      for (let i = 0; i < n; i++) if (!f.call(self, this[i], i, this)) return false
+      return true
+    },
+    some(f, self = undefined) {
+      const n = typedLength(this)
+      callable(f)
+      for (let i = 0; i < n; i++) if (f.call(self, this[i], i, this)) return true
+      return false
+    },
+    forEach(f, self = undefined) {
+      const n = typedLength(this)
+      callable(f)
+      for (let i = 0; i < n; i++) f.call(self, this[i], i, this)
+    },
+    find(f, self = undefined) {
+      return typedFind(this, f, self, 0, 1)[1]
+    },
+    findIndex(f, self = undefined) {
+      return typedFind(this, f, self, 0, 1)[0]
+    },
+    findLast(f, self = undefined) {
+      return typedFind(this, f, self, -1, -1)[1]
+    },
+    findLastIndex(f, self = undefined) {
+      return typedFind(this, f, self, -1, -1)[0]
+    },
+    map(f, self = undefined) {
+      const n = typedLength(this)
+      callable(f)
+      const out = typedSpecies(this, [n])
+      for (let i = 0; i < n; i++) out[i] = f.call(self, this[i], i, this)
+      return out
+    },
+    filter(f, self = undefined) {
+      const n = typedLength(this)
+      callable(f)
+      const kept = []
+      for (let i = 0; i < n; i++) {
+        const v = this[i]
+        if (f.call(self, v, i, this)) kept.push(v)
+      }
+      const out = typedSpecies(this, [kept.length])
+      for (let i = 0; i < kept.length; i++) out[i] = kept[i]
+      return out
+    },
+    reduce(f, ...init) {
+      const n = typedLength(this)
+      callable(f)
+      let i = 0
+      let acc
+      if (init.length > 0) acc = init[0]
+      else {
+        if (n === 0) throw new TypeError('empty array')
+        acc = this[0]
+        i = 1
+      }
+      for (; i < n; i++) acc = f(acc, this[i], i, this)
+      return acc
+    },
+    reduceRight(f, ...init) {
+      const n = typedLength(this)
+      callable(f)
+      let i = n - 1
+      let acc
+      if (init.length > 0) acc = init[0]
+      else {
+        if (n === 0) throw new TypeError('empty array')
+        acc = this[i]
+        i--
+      }
+      for (; i >= 0; i--) acc = f(acc, this[i], i, this)
+      return acc
+    },
+    toLocaleString() {
+      const n = typedLength(this)
+      let s = ''
+      for (let i = 0; i < n; i++) s += (i > 0 ? ',' : '') + this[i].toLocaleString()
+      return s
+    },
+  })
+  define(TA, {
+    from(src, f, self) {
+      if (f !== undefined) callable(f)
+      const m = src[Symbol.iterator]
+      let list = src
+      if (m !== undefined && m !== null) {
+        if (typeof m !== 'function') throw new TypeError('value is not iterable')
+        list = []
+        for (const v of { [Symbol.iterator]: () => m.call(src) }) list.push(v)
+      } else list = Object(src)
+      const n = toLength(list.length)
+      const out = typedNew(this, [n])
+      for (let i = 0; i < n; i++) out[i] = f === undefined ? list[i] : f.call(self, list[i], i)
+      return out
+    },
+    of(...items) {
+      const out = typedNew(this, [items.length])
+      for (let i = 0; i < items.length; i++) out[i] = items[i]
+      return out
+    },
+  })
+  // Sorts with comparator `f`, which may detach or shrink the array: elements read first, sort
+  // as numbers, and write back while the array still has room (ECMA-262 23.2.3.29).
+  const typedSortWith = (o, out, f) => {
+    const n = typedLength(o)
+    const items = []
+    for (let i = 0; i < n; i++) items.push(o[i])
+    items.sort((a, b) => {
+      const r = prim(f(a, b))
+      return r !== r ? 0 : +r
+    })
+    for (let i = 0; i < n; i++) out[i] = items[i]
+    return out
+  }
+  const ta = (name) => TAP[name]
+  const slowTyped = {
+    typedPut: function typedPut(o, k, v) {
+      const p = prim(v)
+      o[k] = p
+      return v
+    },
+    typedAt: primCall(ta('at'), 1),
+    typedCopyWithin: primCall(ta('copyWithin'), 7),
+    typedFill: primCall(ta('fill'), 7),
+    typedIndexOf: primCall(ta('indexOf'), 2),
+    typedLastIndexOf: primCall(ta('lastIndexOf'), 2),
+    typedIncludes: primCall(ta('includes'), 2),
+    typedJoin: function join(sep) {
+      return nativeApply.call(ta('join'), this, [sep === undefined ? sep : nativeString(sep)])
+    },
+    typedWith: primCall(ta('with'), 3),
+    typedSort: function sort(f) {
+      return typedSortWith(this, this, f)
+    },
+    typedToSorted: function toSorted(f) {
+      typedLength(this)
+      return typedSortWith(this, new typedCtors[typedKind(this)](typedLength(this)), f)
+    },
+    typedSet: function set(src, offset) {
+      const off = prim(offset)
+      if (typedKind(src) !== undefined) return nativeApply.call(ta('set'), this, [src, off])
+      const o = Object(src)
+      const n = toLength(o.length)
+      const list = []
+      for (let i = 0; i < n; i++) list.push(prim(o[i]))
+      return nativeApply.call(ta('set'), this, [list, off])
+    },
+    typedSlice: function slice(start, end) {
+      const n = typedLength(this)
+      const s = relativeIndex(prim(start), n, 0)
+      const e = relativeIndex(prim(end), n, n)
+      const count = Math.max(e - s, 0)
+      const out = typedSpecies(this, [count])
+      const m = Math.min(count, typedLength(this) - s)
+      for (let i = 0; i < m; i++) out[i] = this[s + i]
+      return out
+    },
+    typedSubarray: function subarray(start, end) {
+      const n = nativeApply.call(taLength, this, [])
+      const b = relativeIndex(prim(start), n, 0)
+      const e = relativeIndex(prim(end), n, n)
+      const kind = typedCtors[typedKind(this)]
+      const offset = nativeApply.call(taByteOffset, this, []) + b * kind.BYTES_PER_ELEMENT
+      const C = speciesOf(this, kind)
+      return typedNew(C, [nativeApply.call(taBuffer, this, []), offset, Math.max(e - b, 0)])
+    },
+    toBase64: function toBase64(options) {
+      const o = options === undefined ? undefined : { alphabet: options.alphabet, omitPadding: options.omitPadding }
+      return nativeApply.call(Uint8Array.prototype.toBase64, this, [o])
+    },
+    fromBase64: function fromBase64(s, options) {
+      const o = options === undefined ? undefined : { alphabet: options.alphabet, lastChunkHandling: options.lastChunkHandling }
+      return nativeFromBase64(s, o)
+    },
+    setFromBase64: function setFromBase64(s, options) {
+      const o = options === undefined ? undefined : { alphabet: options.alphabet, lastChunkHandling: options.lastChunkHandling }
+      return nativeApply.call(Uint8Array.prototype.setFromBase64, this, [s, o])
+    },
+    ArrayBuffer(len, options) {
+      const max = isObj(options) ? options.maxByteLength : undefined
+      return new NativeArrayBuffer(prim(len), max === undefined ? undefined : { maxByteLength: prim(max) })
+    },
+    DataView(buffer, ...rest) {
+      return new NativeDataView(buffer, ...rest.map(prim))
+    },
+    bufferResize: primCall(ArrayBuffer.prototype.resize, 1),
+    bufferTransfer: primCall(ArrayBuffer.prototype.transfer, 1),
+    bufferTransferFixed: primCall(ArrayBuffer.prototype.transferToFixedLength, 1),
+    bufferTransferImmutable: primCall(ArrayBuffer.prototype.transferToImmutable, 1),
+    bufferSliceImmutable: primCall(ArrayBuffer.prototype.sliceToImmutable, 3),
+    bufferSlice: function slice(start, end) {
+      const n = nativeApply.call(bufferLength, this, [])
+      const s = relativeIndex(prim(start), n, 0)
+      const e = relativeIndex(prim(end), n, n)
+      const count = Math.max(e - s, 0)
+      const C = speciesOf(this, NativeArrayBuffer)
+      if (C === NativeArrayBuffer) return nativeApply.call(nativeBufferSlice, this, [s, e])
+      const out = new C(count)
+      if (out === this) throw new TypeError('cannot use identical ArrayBuffer')
+      if (nativeApply.call(bufferLength, out, []) < count) throw new TypeError('new ArrayBuffer is too small')
+      new Uint8Array(out).set(new Uint8Array(this, s, count))
+      return out
+    },
+    arrayToString: function toString() {
+      return this.join()
+    },
+  }
+  const NativeArrayBuffer = ArrayBuffer
+  const NativeDataView = DataView
+  const nativeBufferSlice = ArrayBuffer.prototype.slice
+  const nativeFromBase64 = Uint8Array.fromBase64
+  for (const C of Object.values(typedCtors)) {
+    slowTyped['typed' + C.name] = function (src, ...rest) {
+      if (src instanceof NativeArrayBuffer) return new C(src, ...rest.map(prim))
+      const m = src[Symbol.iterator]
+      const list = []
+      if (m !== undefined && m !== null) {
+        if (typeof m !== 'function') throw new TypeError('value is not iterable')
+        for (const v of { [Symbol.iterator]: () => m.call(src) }) list.push(prim(v))
+      } else {
+        const n = toLength(src.length)
+        for (let i = 0; i < n; i++) list.push(prim(src[i]))
+      }
+      return new C(list)
+    }
+  }
+  for (const name of ['Int8', 'Uint8', 'Int16', 'Uint16', 'Int32', 'Uint32', 'Float16', 'Float32',
+    'Float64', 'BigInt64', 'BigUint64']) {
+    slowTyped['dvGet' + name] = primCall(DataView.prototype['get' + name], 1)
+    slowTyped['dvSet' + name] = primCall(DataView.prototype['set' + name], 3)
+  }
+  I.register(slowTyped)
+  // The RegExp protocol (ECMA-262 22.2.6 and 22.1.3), after djs's `builtins/regexp.ts` and
+  // `builtins/string-regexp.ts` at `21eda41a`. A String method asks an object pattern for its
+  // Symbol method, and each RegExp Symbol method runs `exec` through RegExpExec. A pristine
+  // RegExp, whose own state and builtins are as the realm made them, takes the natives, which
+  // no user code can observe.
+  // The realm's constructor, which a replaced `globalThis.RegExp` does not change.
+  const RegExpCtor = RegExp
+  const RP = RegExp.prototype
+  const nativeExec = RP.exec
+  const strMatch = SP.match
+  const strSearch = SP.search
+  const strSplit = SP.split
+  const flagsOf = Object.getOwnPropertyDescriptor(RP, 'flags').get
+  // ToString (ECMA-262 7.1.17), which throws on a Symbol where String() does not.
+  const toStr = (v) => `${v}`
+  const coercible = (v) => {
+    if (v === undefined || v === null) throw new TypeError('cannot convert to object')
+  }
+  const getMethod = (v, key) => {
+    const f = v[key]
+    if (f === undefined || f === null) return undefined
+    callable(f)
+    return f
+  }
+  const thisObject = (v) => {
+    if (!isObj(v)) throw new TypeError('not an object')
+    return v
+  }
+  // IsRegExp (ECMA-262 7.2.6).
+  const isRegExp = (v) => {
+    if (!isObj(v)) return false
+    const m = v[Symbol.match]
+    if (m !== undefined) return !!m
+    return I.regexpKind(v) !== 0
+  }
+  // The RegExp constructor with an object pattern (ECMA-262 22.2.4.1), which the native
+  // sends here. A call returns a RegExp pattern whose `constructor` is RegExp itself.
+  const regexpWith = (pattern, flags, called) => {
+    const patternIsRegExp = isRegExp(pattern)
+    if (called && patternIsRegExp && flags === undefined && pattern.constructor === RegExpCtor) {
+      return pattern
+    }
+    let P = pattern
+    let F = flags
+    if (I.regexpKind(pattern) !== 0) {
+      const original = I.regexpOriginal(pattern)
+      P = original[0]
+      if (flags === undefined) F = original[1]
+    } else if (patternIsRegExp) {
+      P = pattern.source
+      if (flags === undefined) F = pattern.flags
+    }
+    return new RegExpCtor(P === undefined ? '' : toStr(P), F === undefined ? '' : toStr(F))
+  }
+  I.register({
+    RegExpCall(pattern, flags) {
+      return regexpWith(pattern, flags, true)
+    },
+    RegExpNew(pattern, flags) {
+      return regexpWith(pattern, flags, false)
+    },
+  })
+  const requireGlobal = (v, name) => {
+    if (!isRegExp(v)) return
+    const flags = v.flags
+    coercible(flags)
+    if (!toStr(flags).includes('g')) throw new TypeError(`${name} must be called with a global RegExp`)
+  }
+  // RegExpExec (ECMA-262 22.2.7.1).
+  const regexpExec = (r, s) => {
+    const exec = r.exec
+    if (typeof exec === 'function') {
+      const result = exec.call(r, s)
+      if (!isObj(result) && result !== null) {
+        throw new TypeError('RegExp exec method must return an object or null')
+      }
+      return result
+    }
+    if (I.regexpKind(r) === 0) throw new TypeError('RegExp object expected')
+    return nativeExec.call(r, s)
+  }
+  const advanceIndex = (s, i, unicode) => {
+    if (!unicode || i + 1 >= s.length) return i + 1
+    const cp = s.codePointAt(i)
+    return cp > 0xffff ? i + 2 : i + 1
+  }
+  const advanceEmpty = (rx, s, unicode) => {
+    rx.lastIndex = advanceIndex(s, toLength(rx.lastIndex), unicode)
+  }
+  const isUnicode = (flags) => flags.includes('u') || flags.includes('v')
+  const regexpFrom = (pattern, flags) => new RegExpCtor(pattern === undefined ? '' : toStr(pattern), flags)
+  const ctorGuard = () => ctorGuardValue
+  const pristine = (r) => I.regexpKind(r) === 2 && I.guardHolds(RP, rpGuard) &&
+    I.guardHolds(RegExpCtor, ctorGuard())
+  const nativeTest = RP.test
+  const flagNames = [['hasIndices', 'd'], ['global', 'g'], ['ignoreCase', 'i'], ['multiline', 'm'],
+    ['dotAll', 's'], ['unicode', 'u'], ['unicodeSets', 'v'], ['sticky', 'y']]
+  const regexpAccessors = {
+    // get RegExp.prototype.flags (ECMA-262 22.2.6.4), which reads each flag's getter.
+    get flags() {
+      const r = thisObject(this)
+      let out = ''
+      for (const entry of flagNames) if (r[entry[0]]) out += entry[1]
+      return out
+    },
+  }
+  define(RP, {
+    // RegExp.prototype.test (ECMA-262 22.2.6.16), through RegExpExec.
+    test(string) {
+      const r = thisObject(this)
+      const s = toStr(string)
+      if (pristine(r)) return nativeTest.call(r, s)
+      return regexpExec(r, s) !== null
+    },
+    toString() {
+      const r = thisObject(this)
+      return '/' + toStr(r.source) + '/' + toStr(r.flags)
+    },
+  })
+  Object.defineProperty(RP, 'flags', {
+    get: Object.getOwnPropertyDescriptor(regexpAccessors, 'flags').get,
+    configurable: true,
+  })
+  const regexpMethods = {
+    [Symbol.match](string) {
+      const rx = thisObject(this)
+      const s = toStr(string)
+      if (pristine(rx)) return strMatch.call(s, rx)
+      const flags = toStr(rx.flags)
+      if (!flags.includes('g')) return regexpExec(rx, s)
+      const unicode = isUnicode(flags)
+      rx.lastIndex = 0
+      const a = []
+      for (;;) {
+        const result = regexpExec(rx, s)
+        if (result === null) return a.length === 0 ? null : a
+        const m = toStr(result[0])
+        a.push(m)
+        if (m === '') advanceEmpty(rx, s, unicode)
+      }
+    },
+    [Symbol.matchAll](string) {
+      const r = thisObject(this)
+      const s = toStr(string)
+      const C = pristine(r) ? RegExpCtor : speciesOf(r, RegExpCtor)
+      const flags = toStr(pristine(r) ? flagsOf.call(r) : r.flags)
+      const matcher = new C(r, flags)
+      matcher.lastIndex = toLength(r.lastIndex)
+      return regexpStringIterator(matcher, s, flags.includes('g'), isUnicode(flags))
+    },
+    [Symbol.replace](string, replaceValue) {
+      const rx = thisObject(this)
+      const s = toStr(string)
+      const functional = typeof replaceValue === 'function'
+      const replaceStr = functional ? '' : toStr(replaceValue)
+      if (pristine(rx)) {
+        if (functional) return replaceWith(s, rx, replaceValue, false)
+        return I.replace(s, rx, replaceStr, false)
+      }
+      const flags = toStr(rx.flags)
+      const global = flags.includes('g')
+      const unicode = global && isUnicode(flags)
+      if (global) rx.lastIndex = 0
+      const results = []
+      for (;;) {
+        const result = regexpExec(rx, s)
+        if (result === null) break
+        results.push(result)
+        if (!global) break
+        if (toStr(result[0]) === '') advanceEmpty(rx, s, unicode)
+      }
+      return replaceResults(s, results, functional, replaceValue, replaceStr)
+    },
+    [Symbol.search](string) {
+      const rx = thisObject(this)
+      const s = toStr(string)
+      if (pristine(rx)) return strSearch.call(s, rx)
+      const previous = rx.lastIndex
+      if (!Object.is(previous, 0)) rx.lastIndex = 0
+      const result = regexpExec(rx, s)
+      if (!Object.is(rx.lastIndex, previous)) rx.lastIndex = previous
+      return result === null ? -1 : result.index
+    },
+    [Symbol.split](string, limit) {
+      const rx = thisObject(this)
+      const s = toStr(string)
+      // The native split searches from each position, which a sticky separator does not, so
+      // a sticky one splits through the protocol.
+      const plain = limit === undefined || typeof limit === 'number'
+      if (plain && s.length > 0 && pristine(rx) && !rx.sticky) return strSplit.call(s, rx, limit)
+      return splitSlow(rx, s, limit)
+    },
+  }
+  // The rest of RegExp.prototype[@@replace] after its matches (ECMA-262 22.2.6.11, 14 on).
+  const replaceResults = (s, results, functional, replaceValue, replaceStr) => {
+    let out = ''
+    let next = 0
+    for (const result of results) {
+      const n = Math.max(toLength(result.length) - 1, 0)
+      const matched = toStr(result[0])
+      const position = Math.max(Math.min(toInteger(result.index), s.length), 0)
+      const captures = []
+      for (let i = 1; i <= n; i++) {
+        const c = result[i]
+        captures.push(c === undefined ? undefined : toStr(c))
+      }
+      let groups = result.groups
+      let replacement
+      if (functional) {
+        const args = [matched, ...captures, position, s]
+        if (groups !== undefined) args.push(groups)
+        replacement = toStr(nativeApply.call(replaceValue, undefined, args))
+      } else {
+        // ToObject (ECMA-262 7.1.18), which throws on null where Object() does not.
+        if (groups === null) throw new TypeError('cannot convert to object')
+        if (groups !== undefined) groups = Object(groups)
+        replacement = substitution(matched, s, position, captures, groups, replaceStr)
+      }
+      if (position >= next) {
+        out += s.slice(next, position) + replacement
+        next = position + matched.length
+      }
+    }
+    return next >= s.length ? out : out + s.slice(next)
+  }
+  // GetSubstitution (ECMA-262 22.1.3.19.1).
+  const substitution = (matched, str, position, captures, groups, template) => {
+    const m = captures.length
+    let out = ''
+    let i = 0
+    while (i < template.length) {
+      const c = template[i]
+      const d = template[i + 1]
+      if (c !== '$' || d === undefined) {
+        out += c
+        i++
+      } else if (d === '$') {
+        out += '$'
+        i += 2
+      } else if (d === '&') {
+        out += matched
+        i += 2
+      } else if (d === '`') {
+        out += str.slice(0, position)
+        i += 2
+      } else if (d === "'") {
+        out += str.slice(Math.min(position + matched.length, str.length))
+        i += 2
+      } else if (d >= '0' && d <= '9') {
+        let index = d.charCodeAt(0) - 48
+        let digits = 1
+        const e = template[i + 2]
+        if (e !== undefined && e >= '0' && e <= '9') {
+          const two = index * 10 + e.charCodeAt(0) - 48
+          if (two >= 1 && two <= m) {
+            index = two
+            digits = 2
+          }
+        }
+        if (index >= 1 && index <= m) {
+          const capture = captures[index - 1]
+          if (capture !== undefined) out += capture
+          i += 1 + digits
+        } else {
+          out += '$'
+          i++
+        }
+      } else if (d === '<' && groups !== undefined) {
+        const gt = template.indexOf('>', i)
+        if (gt < 0) {
+          out += '$<'
+          i += 2
+        } else {
+          const capture = groups[template.slice(i + 2, gt)]
+          if (capture !== undefined) out += toStr(capture)
+          i = gt + 1
+        }
+      } else {
+        out += '$'
+        i++
+      }
+    }
+    return out
+  }
+  // RegExp.prototype[@@split] (ECMA-262 22.2.6.14), through a sticky copy from the species.
+  const splitSlow = (rx, s, limit) => {
+    const C = speciesOf(rx, RegExpCtor)
+    const flags = toStr(rx.flags)
+    const unicode = isUnicode(flags)
+    const splitter = new C(rx, flags.includes('y') ? flags : flags + 'y')
+    const a = []
+    const lim = limit === undefined ? 2 ** 32 - 1 : Number(limit) >>> 0
+    if (lim === 0) return a
+    if (s.length === 0) {
+      if (regexpExec(splitter, s) === null) a.push(s)
+      return a
+    }
+    let p = 0
+    let q = 0
+    while (q < s.length) {
+      splitter.lastIndex = q
+      const z = regexpExec(splitter, s)
+      const e = z === null ? p : Math.min(toLength(splitter.lastIndex), s.length)
+      if (z === null || e === p) {
+        q = advanceIndex(s, q, unicode)
+        continue
+      }
+      a.push(s.slice(p, q))
+      if (a.length === lim) return a
+      p = e
+      const n = toLength(z.length)
+      for (let i = 1; i < n; i++) {
+        a.push(z[i])
+        if (a.length === lim) return a
+      }
+      q = p
+    }
+    a.push(s.slice(p))
+    return a
+  }
+  // %RegExpStringIteratorPrototype% (ECMA-262 22.2.9). The private fields are the iterator's
+  // internal slots, so `next` on any other object throws.
+  class RegExpStringIterator {
+    #r
+    #s
+    #global
+    #unicode
+    #done = false
+    constructor(r, s, global, unicode) {
+      this.#r = r
+      this.#s = s
+      this.#global = global
+      this.#unicode = unicode
+    }
+    static step(it) {
+      if (!isObj(it) || !(#r in it)) throw new TypeError('not a RegExp String Iterator')
+      if (it.#done) return { value: undefined, done: true }
+      const match = regexpExec(it.#r, it.#s)
+      if (match === null) {
+        it.#done = true
+        return { value: undefined, done: true }
+      }
+      if (!it.#global) it.#done = true
+      else if (toStr(match[0]) === '') advanceEmpty(it.#r, it.#s, it.#unicode)
+      return { value: match, done: false }
+    }
+  }
+  const stepRegExpIterator = RegExpStringIterator.step
+  const regexpIteratorProto = Object.create(IteratorProto)
+  define(regexpIteratorProto, {
+    next() {
+      return stepRegExpIterator(this)
+    },
+  })
+  Object.defineProperty(regexpIteratorProto, Symbol.toStringTag, {
+    value: 'RegExp String Iterator',
+    configurable: true,
+  })
+  const regexpStringIterator = (r, s, global, unicode) =>
+    Object.setPrototypeOf(new RegExpStringIterator(r, s, global, unicode), regexpIteratorProto)
+  for (const key of Object.getOwnPropertySymbols(regexpMethods)) {
+    Object.defineProperty(RP, key, { value: regexpMethods[key], writable: true, configurable: true })
+  }
+  // The String methods that delegate to a pattern (ECMA-262 22.1.3).
+  define(SP, {
+    match(regexp) {
+      coercible(this)
+      if (typeof this === 'string' && pristine(regexp)) return strMatch.call(this, regexp)
+      if (isObj(regexp)) {
+        const f = getMethod(regexp, Symbol.match)
+        if (f !== undefined) return f.call(regexp, this)
+      }
+      const s = toStr(this)
+      return regexpFrom(regexp, '')[Symbol.match](s)
+    },
+    matchAll(regexp) {
+      coercible(this)
+      if (typeof this === 'string' && pristine(regexp) && regexp.global) {
+        return regexp[Symbol.matchAll](this)
+      }
+      if (isObj(regexp)) {
+        requireGlobal(regexp, 'matchAll')
+        const f = getMethod(regexp, Symbol.matchAll)
+        if (f !== undefined) return f.call(regexp, this)
+      }
+      const s = toStr(this)
+      return regexpFrom(regexp, 'g')[Symbol.matchAll](s)
+    },
+    replace(searchValue, replaceValue) {
+      coercible(this)
+      if (isObj(searchValue)) {
+        const f = getMethod(searchValue, Symbol.replace)
+        if (f !== undefined) return f.call(searchValue, this, replaceValue)
+      }
+      const s = toStr(this)
+      const search = toStr(searchValue)
+      if (typeof replaceValue === 'function') return replaceWith(s, search, replaceValue, false)
+      return I.replace(s, search, toStr(replaceValue), false)
+    },
+    replaceAll(searchValue, replaceValue) {
+      coercible(this)
+      if (isObj(searchValue)) {
+        requireGlobal(searchValue, 'replaceAll')
+        const f = getMethod(searchValue, Symbol.replace)
+        if (f !== undefined) return f.call(searchValue, this, replaceValue)
+      }
+      const s = toStr(this)
+      const search = toStr(searchValue)
+      if (typeof replaceValue === 'function') return replaceWith(s, search, replaceValue, true)
+      return I.replace(s, search, toStr(replaceValue), true)
+    },
+    search(regexp) {
+      coercible(this)
+      if (isObj(regexp)) {
+        const f = getMethod(regexp, Symbol.search)
+        if (f !== undefined) return f.call(regexp, this)
+      }
+      const s = toStr(this)
+      return regexpFrom(regexp, '')[Symbol.search](s)
+    },
+    split(separator, limit) {
+      coercible(this)
+      if (isObj(separator)) {
+        const f = getMethod(separator, Symbol.split)
+        if (f !== undefined) return f.call(separator, this, limit)
+      }
+      const s = toStr(this)
+      const lim = limit === undefined ? limit : Number(limit) >>> 0
+      return strSplit.call(s, separator === undefined ? separator : toStr(separator), lim)
+    },
+  })
+  Object.defineProperty(RegExpCtor, Symbol.species, {
+    get: Object.getOwnPropertyDescriptor({ get [Symbol.species]() { return this } }, Symbol.species).get,
+    configurable: true,
+  })
+  const rpGuard = I.propGuard(RP)
+  const ctorGuardValue = I.propGuard(RegExpCtor)
+  // The generic Array methods (ECMA-262 23.1.3) for anything but a dense array of the realm:
+  // holes, attributed elements, a fixed length, a subclass, or an array-like. The natives run
+  // in their place on dense arrays (src/natives.zig, `thisArray` and `denseThis`).
+  const maxLength = 2 ** 53 - 1
+  const toObj = (v) => {
+    if (v === undefined || v === null) throw new TypeError('cannot convert to object')
+    return Object(v)
+  }
+  const lengthOf = (o) => toLength(o.length)
+  // CreateDataPropertyOrThrow: the native defines it, and a proxy's trap runs here.
+  const createData = (o, k, v) => {
+    if (I.createData(o, k, v)) return
+    Object.defineProperty(o, k, { value: v, writable: true, enumerable: true, configurable: true })
+  }
+  const growTo = (n) => {
+    if (n > maxLength) throw new TypeError('invalid array length')
+  }
+  // ArraySpeciesCreate (ECMA-262 10.4.2.3).
+  const speciesArray = (o, n) => {
+    if (!arrayIs(o)) return new Array(n)
+    let C = o.constructor
+    if (isObj(C)) {
+      C = C[Symbol.species]
+      if (C === null) C = undefined
+    }
+    if (C === undefined) return new Array(n)
+    if (!isConstructor(C)) throw new TypeError('not a constructor')
+    return new C(n)
+  }
+  // IsConcatSpreadable (ECMA-262 23.1.3.2.1).
+  const spreadable = (e) => {
+    if (!isObj(e)) return false
+    const s = e[Symbol.isConcatSpreadable]
+    return s !== undefined ? !!s : arrayIs(e)
+  }
+  // Moves element `from` to `to`, or deletes `to` when `from` is a hole.
+  const moveElement = (o, from, to) => {
+    if (from in o) o[to] = o[from]
+    else delete o[to]
+  }
+  const searchStart = (from, len) => {
+    const n = toInteger(from)
+    return n >= 0 ? n : Math.max(len + n, 0)
+  }
+  // FlattenIntoArray (ECMA-262 23.1.3.13.1) with an explicit stack of sources.
+  const flattenInto = (target, source, depth) => {
+    const stack = [{ src: source, len: lengthOf(source), k: 0, depth }]
+    let n = 0
+    while (stack.length > 0) {
+      const top = stack[stack.length - 1]
+      if (top.k >= top.len) {
+        stack.pop()
+        continue
+      }
+      const k = top.k++
+      if (!(k in top.src)) continue
+      const e = top.src[k]
+      if (top.depth > 0 && arrayIs(e)) {
+        stack.push({ src: e, len: lengthOf(e), k: 0, depth: top.depth - 1 })
+        continue
+      }
+      growTo(n + 1)
+      createData(target, n++, e)
+    }
+    return n
+  }
+  I.register({
+    arrayPush: function push(...items) {
+      const o = toObj(this)
+      const len = lengthOf(o)
+      growTo(len + items.length)
+      for (let i = 0; i < items.length; i++) o[len + i] = items[i]
+      o.length = len + items.length
+      return len + items.length
+    },
+    arrayPop: function pop() {
+      const o = toObj(this)
+      const len = lengthOf(o)
+      if (len === 0) {
+        o.length = 0
+        return undefined
+      }
+      const v = o[len - 1]
+      delete o[len - 1]
+      o.length = len - 1
+      return v
+    },
+    arrayShift: function shift() {
+      const o = toObj(this)
+      const len = lengthOf(o)
+      if (len === 0) {
+        o.length = 0
+        return undefined
+      }
+      const first = o[0]
+      for (let k = 1; k < len; k++) moveElement(o, k, k - 1)
+      delete o[len - 1]
+      o.length = len - 1
+      return first
+    },
+    arrayUnshift: function unshift(...items) {
+      const o = toObj(this)
+      const len = lengthOf(o)
+      const n = items.length
+      if (n > 0) {
+        growTo(len + n)
+        for (let k = len; k > 0; k--) moveElement(o, k - 1, k + n - 1)
+        for (let j = 0; j < n; j++) o[j] = items[j]
+      }
+      o.length = len + n
+      return len + n
+    },
+    arraySlice: function slice(start, end) {
+      const o = toObj(this)
+      const len = lengthOf(o)
+      let k = relativeIndex(start, len, 0)
+      const end2 = relativeIndex(end, len, len)
+      const a = speciesArray(o, Math.max(end2 - k, 0))
+      let n = 0
+      for (; k < end2; k++, n++) if (k in o) createData(a, n, o[k])
+      a.length = n
+      return a
+    },
+    arraySplice: function splice(...args) {
+      const o = toObj(this)
+      const len = lengthOf(o)
+      const start = relativeIndex(args[0], len, 0)
+      const items = args.length > 2 ? args.slice(2) : []
+      const del = (() => {
+        if (args.length === 0) return 0
+        if (args.length === 1) return len - start
+        return Math.min(Math.max(toInteger(args[1]), 0), len - start)
+      })()
+      const n = items.length
+      growTo(len + n - del)
+      const a = speciesArray(o, del)
+      for (let k = 0; k < del; k++) if (start + k in o) createData(a, k, o[start + k])
+      a.length = del
+      if (n < del) {
+        for (let k = start; k < len - del; k++) moveElement(o, k + del, k + n)
+        for (let k = len; k > len - del + n; k--) delete o[k - 1]
+      } else if (n > del) {
+        for (let k = len - del; k > start; k--) moveElement(o, k + del - 1, k + n - 1)
+      }
+      for (let k = 0; k < n; k++) o[start + k] = items[k]
+      o.length = len - del + n
+      return a
+    },
+    arrayConcat: function concat(...items) {
+      const o = toObj(this)
+      const a = speciesArray(o, 0)
+      let n = 0
+      for (let i = -1; i < items.length; i++) {
+        const e = i < 0 ? o : items[i]
+        if (!spreadable(e)) {
+          growTo(n + 1)
+          createData(a, n++, e)
+          continue
+        }
+        const len = lengthOf(e)
+        growTo(n + len)
+        for (let k = 0; k < len; k++, n++) if (k in e) createData(a, n, e[k])
+      }
+      a.length = n
+      return a
+    },
+    arrayReverse: function reverse() {
+      const o = toObj(this)
+      const len = lengthOf(o)
+      for (let lower = 0; lower < Math.floor(len / 2); lower++) {
+        const upper = len - lower - 1
+        const hasLower = lower in o
+        const lowerValue = hasLower ? o[lower] : undefined
+        const hasUpper = upper in o
+        const upperValue = hasUpper ? o[upper] : undefined
+        if (hasUpper) o[lower] = upperValue
+        else if (hasLower) delete o[lower]
+        if (hasLower) o[upper] = lowerValue
+        else if (hasUpper) delete o[upper]
+      }
+      return o
+    },
+    arrayIndexOf: function indexOf(x, from = undefined) {
+      const o = toObj(this)
+      const len = lengthOf(o)
+      for (let k = len === 0 ? 0 : searchStart(from, len); k < len; k++) {
+        if (k in o && o[k] === x) return k
+      }
+      return -1
+    },
+    arrayLastIndexOf: function lastIndexOf(x, ...rest) {
+      const o = toObj(this)
+      const len = lengthOf(o)
+      if (len === 0) return -1
+      const n = rest.length > 0 ? toInteger(rest[0]) : len - 1
+      for (let k = n >= 0 ? Math.min(n, len - 1) : len + n; k >= 0; k--) {
+        if (k in o && o[k] === x) return k
+      }
+      return -1
+    },
+    arrayIncludes: function includes(x, from = undefined) {
+      const o = toObj(this)
+      const len = lengthOf(o)
+      for (let k = len === 0 ? 0 : searchStart(from, len); k < len; k++) {
+        const v = o[k]
+        if (v === x || (v !== v && x !== x)) return true
+      }
+      return false
+    },
+    arrayAt: function at(index) {
+      const o = toObj(this)
+      const len = lengthOf(o)
+      const r = toInteger(index)
+      const k = r >= 0 ? r : len + r
+      return k < 0 || k >= len ? undefined : o[k]
+    },
+    arrayFill: function fill(value, start = undefined, end = undefined) {
+      const o = toObj(this)
+      const len = lengthOf(o)
+      const end2 = relativeIndex(end, len, len)
+      for (let k = relativeIndex(start, len, 0); k < end2; k++) o[k] = value
+      return o
+    },
+    arrayFlat: function flat(depth = undefined) {
+      const o = toObj(this)
+      const d = depth === undefined ? 1 : Math.max(toInteger(depth), 0)
+      const a = speciesArray(o, 0)
+      flattenInto(a, o, d)
+      return a
+    },
+  })
+  // The native species getter, which `concat` recognizes without running JavaScript.
+  Object.defineProperty(Array, Symbol.species, {
+    get: Object.getOwnPropertyDescriptor(Object.getPrototypeOf(Int8Array), Symbol.species).get,
+    configurable: true,
+  })
+  // An instruction met an object whose conversion runs JavaScript: it converts here, and the
+  // instruction runs again with the primitive (src/run.zig, `convert`).
+  I.register({
+    convertForRetry(v, hint, depth, pc) {
+      I.converted(depth, pc, v, primitive(v, hint === 1 ? 'string' : 'number'))
+    },
+  })
+})(globalThis, __intrinsics)

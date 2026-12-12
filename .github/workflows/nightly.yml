@@ -1,0 +1,47 @@
+name: nightly
+on:
+  schedule:
+    - cron: '41 15 * * *'
+  workflow_dispatch:
+jobs:
+  # The simulation over 50 times its seeds, from a seed drawn from the date, in 10 shards.
+  sim:
+    name: sim (${{ matrix.shard }})
+    runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: ['0/10', '1/10', '2/10', '3/10', '4/10', '5/10', '6/10', '7/10', '8/10', '9/10']
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: ./.github/actions/tools
+        with:
+          cache: nightly
+      - name: zig build sim
+        run: '"$ZIG" build sim -Dseed=$(( $(date +%s) / 86400 * 1000000 )) -Dseeds=20000 -Dsim-shard=${{ matrix.shard }} --summary failures'
+  # Generated cells on both engines, from a seed drawn from the date.
+  jsfuzz:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: ./.github/actions/tools
+        with:
+          cache: nightly
+      - name: zig build jsfuzz
+        run: '"$ZIG" build jsfuzz -Dfuzz-seed=$(( $(date +%s) / 86400 * 100000 )) -Dfuzz-cells=20000 --summary failures'
+  # The snapshot reader past its checksum. `zig build --fuzz` exits 0 when a test fails, so the
+  # step reads the output.
+  fuzz-snapshot:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: ./.github/actions/tools
+        with:
+          cache: nightly
+      - name: Fuzz the snapshot reader
+        run: |
+          "$ZIG" build fuzz-snapshot --fuzz=10K 2>&1 | tee fuzz-snapshot.log
+          if grep -qE 'failed with error|failed without output|terminated with signal' fuzz-snapshot.log; then exit 1; fi

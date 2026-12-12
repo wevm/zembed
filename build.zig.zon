@@ -1,0 +1,21 @@
+.{
+    .name = .zembed,
+    .version = "0.1.0-dev",
+    // Changing the fingerprint makes another package. Keep it unless forking.
+    .fingerprint = 0x9ae37d0a632899f3,
+    .minimum_zig_version = "0.17.1",
+    // Zero dependencies (AGENTS.md, Build). The oracle quickjs-ng is vendored, and the tools
+    // that check the engine, such as TLC and Lean, come from tools/ci/install.sh.
+    .dependencies = .{},
+    // What a consumer downloads and hashes: the engine, the cell, and the build. The checks,
+    // proofs, benchmarks, and the vendored oracle stay out.
+    .paths = .{
+        "build.zig",
+        "build.zig.zon",
+        "src",
+        "tools/jsimage.zig",
+        "LICENSE-APACHE",
+        "LICENSE-MIT",
+        "README.md",
+    },
+}

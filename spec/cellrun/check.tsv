@@ -1,0 +1,17 @@
+# spec	config	expect	[deep]
+# expect: "-" must pass. An invariant or property name must be the one violated. "temporal" accepts any liveness violation.
+Cellrun	cellrun	-
+Cellrun	cellrun-whole	-
+Cellrun	cellrun-tight	-
+Cellrun	cellrun-lab	-
+Cellrun	cellrun-mutation-fuel-past-slice	FuelBounded
+Cellrun	cellrun-mutation-lose-overdraft	BudgetConserved
+Cellrun	cellrun-mutation-pause-without-budget	PauseIffBudget
+Cellrun	cellrun-mutation-resolve-while-paused	OnlyAtStops
+Cellrun	cellrun-mutation-forget-stage	ResumesStage
+Cellrun	cellrun-mutation-proceed-after-end	EndsAreFinal
+Cellrun	cellrun-mutation-slice-zero-starves	CellEnds
+Cellrun	cellrun-mutation-thaw-loses-stage	ResumesStage
+Cellrun	cellrun-witness-thaw-then-done	WitnessThawThenDone
+Cellrun	cellrun-witness-budget-fail	WitnessBudgetFail
+Cellrun	cellrun-witness-paused-jobs	WitnessPausedJobs

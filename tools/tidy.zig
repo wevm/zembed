@@ -1,0 +1,273 @@
+//! Mechanical rules that review should not have to catch. Run from the repository root.
+//!
+//! 1. Engine layering: a file directly under `src` imports only `std`, `builtin`, `root` (the
+//!    `zjs_modules` flag), and other files directly under `src`. The engine never reaches the
+//!    cell or a host.
+//! 2. Engine purity: no file directly under `src` uses `std.Io`, a clock, entropy, a process,
+//!    or the page allocator. The host supplies every buffer and every effect (AGENTS.md, Layers).
+//!    `snapshot_fuzz.zig` is a fuzz root and may use the testing allocator.
+//! 3. `src/cell/cellrun.zig` is a pure core: it imports only `std` and follows rule 2.
+//! 4. Removed and deprecated APIs from Zig 0.15 to 0.17 (AGENTS.md, Zig rules, Version).
+//! 5. No `anyerror` outside a vtable, which is marked `// tidy: vtable` on the same line.
+//! 6. No semicolons or em dashes in Markdown prose outside code (AGENTS.md, Prose).
+//! 7. Every `zig` block of `README.md` is lines copied whole from a program in `examples`,
+//!    which `zig build examples` runs, so each example in the README runs as shown.
+//!
+//! zempo's `src/tidy.zig` does the same job.
+const std = @import("std");
+
+const banned = [_][]const u8{
+    "std.Io",                  "std.time",               "std.crypto.random", "std.process", "std.posix", "std.os",
+    "std.heap.page_allocator", "std.heap.smp_allocator", "std.Thread",        "std.fs.",
+};
+
+const deprecated = [_]struct { []const u8, []const u8 }{
+    .{ "@intFromEnum(", "use @backingInt (0.17)" },
+    .{ "@enumFromInt(", "use @fromBackingInt (0.17)" },
+    .{ "std.fmt.allocPrint(", "use gpa.print (0.17)" },
+    .{ "std.heap.DebugAllocator", "use std.heap.SafeAllocator (0.17)" },
+    .{ "usingnamespace", "removed in 0.15" },
+    .{ "std.io.getStdOut", "removed; use std.Io.File.stdout()" },
+    .{ "BoundedArray", "removed in 0.15; take a caller buffer" },
+    .{ "std.time.Timer", "replaced by std.Io.Timestamp (0.16)" },
+    .{ "errdefer |", "removed in 0.17" },
+    .{ "std.meta.fields(", "use @typeInfo(T).@\"struct\".field_names (0.17)" },
+};
+
+pub fn main(init: std.process.Init) !void {
+    const arena = init.arena.allocator();
+    const io = init.io;
+    var problems: usize = 0;
+    var files: usize = 0;
+    for ([_][]const u8{ "src", "tools", "tests", "bench", "examples", "build.zig" }) |root| {
+        var walker_paths: std.ArrayList([]const u8) = .empty;
+        try collect(arena, io, root, &walker_paths);
+        for (walker_paths.items) |path| {
+            files += 1;
+            const text = try std.Io.Dir.cwd().readFileAlloc(io, path, arena, .limited(16 << 20));
+            if (std.mem.endsWith(u8, path, ".zig")) problems += checkZig(path, text);
+        }
+    }
+    var docs: std.ArrayList([]const u8) = .empty;
+    for ([_][]const u8{ "AGENTS.md", "DECISIONS.md", "README.md", "CHANGELOG.md", "bench/README.md", "spec" }) |root| try collect(
+        arena,
+        io,
+        root,
+        &docs,
+    );
+    for (docs.items) |path| {
+        if (!std.mem.endsWith(u8, path, ".md")) continue;
+        files += 1;
+        const text = try std.Io.Dir.cwd().readFileAlloc(io, path, arena, .limited(16 << 20));
+        problems += checkProse(path, text);
+    }
+    var programs: std.ArrayList([]const u8) = .empty;
+    for ([_][]const u8{"examples"}) |root| try collect(
+        arena,
+        io,
+        root,
+        &programs,
+    );
+    var sources: std.ArrayList(Source) = .empty;
+    for (programs.items) |path| {
+        // Only the top-level programs run in the example suites.
+        const name = std.fs.path.basename(path);
+        if (!std.mem.eql(u8, std.fs.path.dirname(path).?, "examples")) continue;
+        if (!std.mem.endsWith(u8, name, ".zig")) continue;
+        const text = try std.Io.Dir.cwd().readFileAlloc(io, path, arena, .limited(16 << 20));
+        try sources.append(
+            arena,
+            .{ .path = path, .text = try std.mem.concat(arena, u8, &.{ "\n", text }) },
+        );
+    }
+    problems += try checkReadme(
+        arena,
+        try std.Io.Dir.cwd().readFileAlloc(io, "README.md", arena, .limited(16 << 20)),
+        sources.items,
+    );
+    std.debug.print("tidy: {d} files, {d} problems\n", .{ files, problems });
+    if (problems != 0) std.process.exit(1);
+}
+
+fn collect(
+    arena: std.mem.Allocator,
+    io: std.Io,
+    root: []const u8,
+    out: *std.ArrayList([]const u8),
+) !void {
+    const cwd = std.Io.Dir.cwd();
+    var dir = cwd.openDir(io, root, .{ .iterate = true }) catch |err| switch (err) {
+        error.NotDir => return out.append(arena, try arena.dupe(u8, root)),
+        error.FileNotFound => return,
+        else => return err,
+    };
+    defer dir.close(io);
+    var walker = try dir.walk(arena);
+    defer walker.deinit();
+    while (try walker.next(io)) |entry| {
+        if (entry.kind != .file) continue;
+        if (std.mem.indexOf(u8, entry.path, "fixtures") != null) continue;
+        try out.append(arena, try std.fs.path.join(arena, &.{ root, entry.path }));
+    }
+}
+
+fn checkZig(path: []const u8, text: []const u8) usize {
+    var problems: usize = 0;
+    const in_engine = std.mem.startsWith(u8, path, "src/") and
+        std.mem.indexOfScalarPos(u8, path, 4, '/') == null and
+        !std.mem.eql(u8, path, "src/snapshot_fuzz.zig");
+    const in_core = std.mem.eql(u8, path, "src/cell/cellrun.zig");
+    var lines = std.mem.splitScalar(u8, text, '\n');
+    var number: usize = 0;
+    while (lines.next()) |line| {
+        number += 1;
+        const code = stripComment(line);
+        if (in_engine or in_core) {
+            if (importOf(code)) |target| {
+                const ok = std.mem.eql(u8, target, "std") or
+                    (in_engine and (std.mem.eql(u8, target, "builtin") or std.mem.eql(u8, target, "root") or
+                        (std.mem.endsWith(u8, target, ".zig") and std.mem.indexOfScalar(u8, target, '/') == null) or
+                        std.mem.endsWith(u8, target, ".js") or std.mem.endsWith(u8, target, ".bin") or
+                        std.mem.endsWith(u8, target, ".txt")));
+                if (!ok) problems += report(path, number, "the engine imports only std and its own files, and cellrun only std", target);
+            }
+            for (banned) |name| {
+                var at: usize = 0;
+                while (std.mem.indexOfPos(u8, code, at, name)) |i| : (at = i + name.len) {
+                    // An in-memory `std.Io.Writer` or `Reader` over a caller's buffer is no I/O.
+                    if (std.mem.startsWith(u8, code[i..], "std.Io.Writer")) continue;
+                    if (std.mem.startsWith(u8, code[i..], "std.Io.Reader")) continue;
+                    problems += report(path, number, "the engine is pure: no I/O, clock, entropy, process, or page allocator", name);
+                    break;
+                }
+            }
+        }
+        for (deprecated) |entry| {
+            if (std.mem.indexOf(u8, code, entry[0]) != null and !std.mem.endsWith(u8, path, "tools/tidy.zig"))
+                problems += report(path, number, entry[1], entry[0]);
+        }
+        if (std.mem.indexOf(u8, code, "anyerror") != null and
+            std.mem.indexOf(u8, line, "tidy: vtable") == null and
+            !std.mem.endsWith(u8, path, "tools/tidy.zig"))
+            problems += report(path, number, "named error sets at boundaries; mark a vtable with `// tidy: vtable`", "anyerror");
+    }
+    return problems;
+}
+
+fn checkProse(path: []const u8, text: []const u8) usize {
+    var problems: usize = 0;
+    var lines = std.mem.splitScalar(u8, text, '\n');
+    var number: usize = 0;
+    var fenced = false;
+    while (lines.next()) |line| {
+        number += 1;
+        if (std.mem.startsWith(u8, std.mem.trimStart(u8, line, " "), "```")) {
+            fenced = !fenced;
+            continue;
+        }
+        if (fenced) continue;
+        const prose = withoutCode(line);
+        if (std.mem.indexOf(u8, prose, "\u{2014}") != null) problems += report(
+            path,
+            number,
+            "no em dashes in prose",
+            "\u{2014}",
+        );
+        if (std.mem.indexOfScalar(u8, prose, ';') != null) problems += report(
+            path,
+            number,
+            "no semicolons in prose",
+            ";",
+        );
+    }
+    return problems;
+}
+
+const Source = struct { path: []const u8, text: []const u8 };
+
+/// Each `zig` block of `readme` must appear whole, as consecutive lines, in one of `sources`.
+fn checkReadme(arena: std.mem.Allocator, readme: []const u8, sources: []const Source) !usize {
+    var problems: usize = 0;
+    var lines = std.mem.splitScalar(u8, readme, '\n');
+    var number: usize = 0;
+    var block: ?struct { lang: []const u8, start: usize, from: usize } = null;
+    var offset: usize = 0;
+    while (lines.next()) |line| {
+        number += 1;
+        const at = offset;
+        offset += line.len + 1;
+        if (!std.mem.startsWith(u8, line, "```")) continue;
+        if (block) |b| {
+            block = null;
+            const body = readme[b.from..at];
+            const needle = try std.mem.concat(arena, u8, &.{ "\n", body });
+            const ext = ".zig";
+            const found = for (sources) |source| {
+                if (std.mem.endsWith(
+                    u8,
+                    source.path,
+                    ext,
+                ) and std.mem.indexOf(u8, source.text, needle) != null) break true;
+            } else false;
+            if (!found) problems += report(
+                "README.md",
+                b.start,
+                "a README example is lines of a program in examples",
+                b.lang,
+            );
+            continue;
+        }
+        const lang = std.mem.trim(u8, line[3..], " ");
+        block = if (std.mem.eql(u8, lang, "zig")) .{
+            .lang = lang,
+            .start = number,
+            .from = offset,
+        } else null;
+        // Other blocks are skipped to their closing fence.
+        if (block == null and lang.len > 0) while (lines.next()) |inner| {
+            number += 1;
+            offset += inner.len + 1;
+            if (std.mem.startsWith(u8, inner, "```")) break;
+        };
+    }
+    return problems;
+}
+
+/// The line with inline code spans removed, so `a; b` inside backticks is not prose.
+fn withoutCode(line: []const u8) []const u8 {
+    const S = struct {
+        var buffer: [4096]u8 = undefined;
+    };
+    var len: usize = 0;
+    var in_code = false;
+    for (line) |c| {
+        if (c == '`') {
+            in_code = !in_code;
+            continue;
+        }
+        if (!in_code and len < S.buffer.len) {
+            S.buffer[len] = c;
+            len += 1;
+        }
+    }
+    return S.buffer[0..len];
+}
+
+fn stripComment(line: []const u8) []const u8 {
+    const at = std.mem.indexOf(u8, line, "//") orelse return line;
+    // A `//` inside a string literal is not a comment.
+    if (std.mem.count(u8, line[0..at], "\"") % 2 == 1) return line;
+    return line[0..at];
+}
+
+fn importOf(code: []const u8) ?[]const u8 {
+    const key = "@import(\"";
+    const start = (std.mem.indexOf(u8, code, key) orelse return null) + key.len;
+    const end = std.mem.indexOfScalarPos(u8, code, start, '"') orelse return null;
+    return code[start..end];
+}
+
+fn report(path: []const u8, line: usize, rule: []const u8, found: []const u8) usize {
+    std.debug.print("{s}:{d}: {s} (found {s})\n", .{ path, line, rule, found });
+    return 1;
+}

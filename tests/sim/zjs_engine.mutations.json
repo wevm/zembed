@@ -1,0 +1,12 @@
+{
+  "about": "Planted bugs in src/zembed.zig, the engine's proceed after a stop on fuel, that tests/sim/zjs.zig must catch. tools/mutate.zig applies one at a time to a copy and requires tests/sim/zjs_check.sh to fail.",
+  "file": "src/zembed.zig",
+  "code": [
+    {
+      "id": "queue_not_drained",
+      "breaks": "a job run that stopped on its fuel drains the queue once it proceeds",
+      "find": ".done, .threw => runJobs(engine),",
+      "replace": ".done, .threw => .done,"
+    }
+  ]
+}

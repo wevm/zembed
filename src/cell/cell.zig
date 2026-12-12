@@ -1,0 +1,786 @@
+//! A Code Mode cell on the zembed engine (`src`), with the interface of
+//! `cell.zig`, so `main.zig` runs either engine. The cell runs `prelude.js` and the cell source
+//! exactly as the quickjs-ng cell does, and builds its reports the same way: the prelude's
+//! `__zc.report()` JSON, with `error` set to the exception's text and stack for a failed cell.
+//!
+//! Each cell restores the realm from the image `zig build` records (`js.restore`), so no cell
+//! runs `builtins.js`.
+//!
+//! Limits: the heap is `Limits.memory_bytes`, reserved up front from the page allocator, which
+//! commits pages as the heap touches them, and on Linux in 256 KiB batches past its first MiB. Fuel counts the calls and jumps that quickjs-ng
+//! counts toward its interrupt handler, which it calls once per 10,000 of them, so a cell fails
+//! with `the cell ran past its step budget` after `(Limits.max_checks + 1) * 10,000`.
+
+const std = @import("std");
+const assert = std.debug.assert;
+const js = @import("js");
+const cellrun = @import("cellrun");
+
+const Value = js.heap.Value;
+const Vm = js.vm.Vm;
+
+const prelude = @embedFile("prelude.js");
+
+/// The cell's memory. Natively the page allocator commits the heap's pages as it touches them,
+/// and in `zembed-cell.wasm` the wasm allocator grows linear memory, whose new pages the
+/// runtime commits the same way. The heap zeroes each cell it allocates, so reused memory is
+/// safe.
+const pages = if (is_wasm) std.heap.wasm_allocator else std.heap.page_allocator;
+/// The compiler's scratch for one evaluation.
+const scratch = if (is_wasm) std.heap.wasm_allocator else std.heap.smp_allocator;
+const is_wasm = @import("builtin").cpu.arch.isWasm();
+const realm_image = @import("realm_image");
+
+pub const Limits = struct {
+    memory_bytes: u64 = 64 << 20,
+    max_checks: u64 = 1_000_000,
+    /// Fuel per slice, or 0 for none. With slices, a run that spends a slice's fuel stops as
+    /// `paused` between two instructions, and `proceed` continues it. The budget stays the
+    /// one `max_checks` sets, so a sliced run spends exactly what an unsliced one does.
+    slice: u64 = 0,
+    /// The seed of `Math.random`, or 0 to draw one from the system's entropy, so separate
+    /// cells draw separate sequences, as quickjs-ng's cells do. A thaw keeps the snapshot's.
+    seed: u64 = 0,
+};
+
+extern "c" fn getentropy(buf: [*]u8, len: usize) c_int;
+
+// On Linux the kernel supplies both clocks and entropy without a dynamic loader.
+const linux_host = @import("builtin").os.tag == .linux;
+const system = if (linux_host) std.os.linux else std.c;
+
+/// A nonzero seed from the system, or from the clocks when the entropy call fails.
+fn drawSeed() u64 {
+    var seed: u64 = 0;
+    const bytes = std.mem.asBytes(&seed);
+    const ok = if (linux_host)
+        system.getrandom(bytes, bytes.len, 0) == bytes.len
+    else
+        getentropy(bytes, bytes.len) == 0;
+    if (!ok) {
+        const wall: u64 = @intFromFloat(@max(0, wallClock()));
+        const mono: u64 = @intFromFloat(@max(0, monotonicClock() * 1000));
+        seed = (wall *% 0x9E3779B97F4A7C15) ^ mono;
+    }
+    return if (seed == 0) 0x9E3779B97F4A7C15 else seed;
+}
+
+pub const State = enum(c_int) { waiting = 0, done = 1, failed = 2, paused = 3 };
+
+pub const Error = error{ OutOfMemory, UnknownCall, NotPaused };
+
+pub const empty_context = "{\"stored\":[],\"room\":1048576}";
+
+const stack_values = 1 << 16;
+const frame_count = 4096;
+const handler_count = 4096;
+/// The fewest mark words a cell holds. A heap past 32 MiB holds one word per 512 bytes, so a
+/// snapshot check keeps a bitmap of its cell starts there (`gc.verify`). The words a collection
+/// does not reach stay untouched pages.
+const mark_count = 1 << 16;
+const regexp_bytes = 1 << 18;
+
+/// The system's wall clock in whole milliseconds, which `Date` reads, as quickjs-ng's cell does.
+fn wallClock() f64 {
+    var ts: system.timespec = undefined;
+    if (system.clock_gettime(.REALTIME, &ts) != 0) return 0;
+    const ms = @as(f64, @floatFromInt(ts.sec)) * 1000 + @as(f64, @floatFromInt(@divTrunc(ts.nsec, 1_000_000)));
+    assert(ms >= 0);
+    return ms;
+}
+
+/// The system's monotonic clock in milliseconds, which `performance.now()` reads, as
+/// quickjs-ng's `js__now_ms` reads it.
+fn monotonicClock() f64 {
+    var ts: system.timespec = undefined;
+    if (system.clock_gettime(.MONOTONIC, &ts) != 0) return 0;
+    const ms = @as(f64, @floatFromInt(ts.sec)) * 1000 + @as(f64, @floatFromInt(ts.nsec)) / 1e6;
+    assert(ms >= 0);
+    return ms;
+}
+
+/// Returns the pages of `bytes` to the system, which maps them anew on the next touch. A failure
+/// only keeps the pages resident, so it is ignored.
+fn release(bytes: []u8) void {
+    const page = std.heap.pageSize();
+    const start = std.mem.alignForward(usize, @intFromPtr(bytes.ptr), page);
+    const end = std.mem.alignBackward(usize, @intFromPtr(bytes.ptr) + bytes.len, page);
+    if (end <= start) return;
+    const ptr: [*]align(std.heap.page_size_min) u8 = @ptrFromInt(start);
+    std.posix.madvise(ptr, end - start, std.posix.MADV.DONTNEED) catch {};
+}
+
+/// Commits `bytes` with `MADV_POPULATE_WRITE`, one call for pages the heap would fault in one
+/// at a time. Linux before 5.14 refuses the advice, and the pages then fault in as touched.
+fn populate(bytes: []u8) void {
+    assert(bytes.len > 0);
+    const linux = std.os.linux;
+    const page = std.heap.pageSize();
+    const start = std.mem.alignBackward(usize, @intFromPtr(bytes.ptr), page);
+    const end = std.mem.alignForward(usize, @intFromPtr(bytes.ptr) + bytes.len, page);
+    assert(end > start);
+    _ = linux.madvise(@ptrFromInt(start), end - start, 23);
+}
+
+/// Has the heap commit its pages ahead of its top once it grows `populate_after` past the
+/// realm. A small cell faults in its few pages as it touches them, where a commit would cost
+/// its start 0.5 ms and 217 KB of resident memory, measured with `zig build cell-metrics`.
+fn startPopulating(engine: *Vm) void {
+    if (comptime @import("builtin").os.tag != .linux) return;
+    const page = std.heap.pageSize();
+    const after = std.mem.alignForward(usize, engine.heap.top + populate_after, page);
+    engine.heap.populate = populate;
+    engine.heap.populated = @intCast(@min(after, engine.heap.bytes.len));
+    assert(engine.heap.populated >= engine.heap.top);
+}
+
+/// The growth past the realm before the heap commits ahead: 256 pages that fault one at a time.
+const populate_after = 1 << 20;
+
+/// Returns the stored realm heap mapped copy-on-write over the start of `memory`, or null when
+/// the system cannot map it, and the caller copies it instead. A cell then faults in only the
+/// realm pages it reads, and a page it writes becomes its own. Only Linux maps it. Fails when
+/// a failed mapping cannot give the range back as zeroed memory.
+fn mapRealm(memory: []align(16) u8) Error!?[]u8 {
+    if (comptime @import("builtin").os.tag != .linux) return null;
+    const realm_heap = js.storedHeap(realm_image.bytes) orelse return null;
+    return mapLinux(memory, realm_heap);
+}
+
+/// Maps `realm_heap`, which sits on whole pages of the executable (`js.stored_heap_offset`),
+/// from the executable's file. An install that renames a new file over the executable leaves
+/// the old inode mapped. A mapping whose ends differ from the embedded bytes is dropped, so a
+/// wrong offset or a shorter file costs a copy, never a corrupt realm.
+fn mapLinux(memory: []align(16) u8, realm_heap: []const u8) Error!?[]u8 {
+    const linux = std.os.linux;
+    const page = std.heap.pageSize();
+    const at = @intFromPtr(realm_heap.ptr);
+    const len = std.mem.alignForward(usize, realm_heap.len, page);
+    if (at % page != 0 or @intFromPtr(memory.ptr) % page != 0 or len > memory.len) return null;
+    const offset = fileOffset(at) orelse return null;
+    const fd_rc = linux.open("/proc/self/exe", .{ .CLOEXEC = true }, 0);
+    if (linux.errno(fd_rc) != .SUCCESS) return null;
+    const fd: linux.fd_t = @intCast(fd_rc);
+    defer _ = linux.close(fd);
+    const rw: linux.PROT = .{ .READ = true, .WRITE = true };
+    const private: linux.MAP = .{ .TYPE = .PRIVATE, .FIXED = true };
+    const rc = linux.mmap(memory.ptr, len, rw, private, fd, @intCast(offset));
+    const mapped = memory[0..realm_heap.len];
+    const edge = @min(realm_heap.len, 64);
+    if (linux.errno(rc) == .SUCCESS and
+        std.mem.eql(u8, mapped[0..edge], realm_heap[0..edge]) and
+        std.mem.eql(u8, mapped[mapped.len - edge ..], realm_heap[realm_heap.len - edge ..]))
+    {
+        assert(rc == @intFromPtr(memory.ptr));
+        return mapped;
+    }
+    // A failed or wrong fixed mapping leaves the range unknown, so it becomes zeroed memory
+    // again, as the page allocator returned it.
+    const anon: linux.MAP = .{ .TYPE = .PRIVATE, .FIXED = true, .ANONYMOUS = true };
+    if (linux.errno(linux.mmap(memory.ptr, len, rw, anon, -1, 0)) != .SUCCESS) {
+        return error.OutOfMemory;
+    }
+    assert(memory[0] == 0);
+    return null;
+}
+
+/// Returns the offset in its file of the mapped address `at`, from `/proc/self/maps`, or null
+/// when no mapping holds it or the table does not fit the buffer.
+fn fileOffset(at: usize) ?u64 {
+    const linux = std.os.linux;
+    var buf: [32 << 10]u8 = undefined;
+    const fd_rc = linux.open("/proc/self/maps", .{ .CLOEXEC = true }, 0);
+    if (linux.errno(fd_rc) != .SUCCESS) return null;
+    const fd: linux.fd_t = @intCast(fd_rc);
+    defer _ = linux.close(fd);
+    var len: usize = 0;
+    // Each read adds at least one byte or ends the loop, so it runs at most `buf.len` times.
+    while (len < buf.len) {
+        const n = linux.read(fd, buf[len..].ptr, buf.len - len);
+        if (linux.errno(n) != .SUCCESS) return null;
+        if (n == 0) break;
+        len += n;
+    }
+    // A full buffer may end in a cut line, whose offset would be wrong.
+    if (len == buf.len) return null;
+    assert(len < buf.len);
+    var lines = std.mem.splitScalar(u8, buf[0..len], '\n');
+    while (lines.next()) |line| {
+        // A line reads `start-end perms offset dev inode path`.
+        var fields = std.mem.tokenizeScalar(u8, line, ' ');
+        const range = fields.next() orelse continue;
+        _ = fields.next() orelse continue;
+        const offset = fields.next() orelse continue;
+        const dash = std.mem.indexOfScalar(u8, range, '-') orelse continue;
+        const start = std.fmt.parseInt(usize, range[0..dash], 16) catch continue;
+        const end = std.fmt.parseInt(usize, range[dash + 1 ..], 16) catch continue;
+        if (at < start or at >= end) continue;
+        const base = std.fmt.parseInt(u64, offset, 16) catch return null;
+        return base + (at - start);
+    }
+    return null;
+}
+
+pub const Cell = struct {
+    vm: *Vm,
+    gpa: std.mem.Allocator,
+    memory: []align(16) u8,
+    buffers: []u8,
+    report_bytes: std.ArrayList(u8) = .empty,
+    source: []u8 = &.{},
+    fuel: u64,
+    /// The run protocol: which stop the cell is at and what a paused cell continues.
+    run: cellrun.State,
+    /// The last resolve named no call the cell waits on.
+    unknown: bool = false,
+    all: js.Buffers = undefined,
+    limits: Limits,
+    /// The realm image's heap as `restore` decodes it, which `recycle` copies into the heap.
+    /// Empty until the first `recycle`, so a process that runs one cell never holds it, and
+    /// always empty with a stored image, whose heap `recycle` copies instead.
+    realm: []u8 = &.{},
+
+    pub fn open(limits: Limits) Error!Cell {
+        var cell = try openRealm(limits);
+        try cell.begin();
+        return cell;
+    }
+
+    /// A cell whose heap holds the realm image as `js.restore` leaves it, before `begin`
+    /// changes it, as `thaw` needs it.
+    fn openRealm(limits: Limits) Error!Cell {
+        const gpa = pages;
+        const size: usize = @intCast(@max(limits.memory_bytes, 1 << 20));
+        const raw = gpa.rawAlloc(size, .@"16", @returnAddress()) orelse return error.OutOfMemory;
+        const memory: []align(16) u8 = @alignCast(raw[0..size]);
+        const engine = gpa.create(Vm) catch return error.OutOfMemory;
+        const marks_len: usize = @max(mark_count, std.math.divCeil(usize, size, 512) catch unreachable);
+        const total = stack_values * 8 + frame_count * @sizeOf(js.vm.Frame) + handler_count * @sizeOf(js.vm.Handler) + marks_len * 4 + regexp_bytes;
+        // Raw allocations skip the safe build's fill of fresh and freed memory, which cost more
+        // than the rest of a small cell. The page allocator returns zeroed pages.
+        const raw_buffers = gpa.rawAlloc(total, .@"16", @returnAddress()) orelse return error.OutOfMemory;
+        const buffers: []u8 = raw_buffers[0..total];
+        var cell: Cell = .{
+            .vm = engine,
+            .gpa = gpa,
+            .memory = memory,
+            .buffers = buffers,
+            .fuel = if (limits.max_checks == 0)
+                std.math.maxInt(u64)
+            else
+                (limits.max_checks +| 1) *| 10_000,
+            .run = .{ .slice = limits.slice },
+            .limits = limits,
+        };
+        var at: usize = 0;
+        const stack: []Value = @alignCast(std.mem.bytesAsSlice(Value, buffers[at..][0 .. stack_values * 8]));
+        at += stack_values * 8;
+        const frames: []js.vm.Frame = @alignCast(std.mem.bytesAsSlice(js.vm.Frame, buffers[at..][0 .. frame_count * @sizeOf(js.vm.Frame)]));
+        at += frame_count * @sizeOf(js.vm.Frame);
+        const handlers: []js.vm.Handler = @alignCast(std.mem.bytesAsSlice(js.vm.Handler, buffers[at..][0 .. handler_count * @sizeOf(js.vm.Handler)]));
+        at += handler_count * @sizeOf(js.vm.Handler);
+        const marks: []u32 = @alignCast(std.mem.bytesAsSlice(u32, buffers[at..][0 .. marks_len * 4]));
+        at += marks_len * 4;
+        assert(marks.len * 32 * 16 >= size);
+        const regexp = buffers[at..][0..regexp_bytes];
+        cell.all = .{ .memory = memory, .stack = stack, .frames = frames, .handlers = handlers, .marks = marks, .regexp = regexp };
+        const mapped = try mapRealm(memory);
+        js.restore(engine, cell.all, realm_image.bytes, mapped) catch return error.OutOfMemory;
+        assert(engine.pinned == engine.heap.top);
+        startPopulating(engine);
+        return cell;
+    }
+
+    /// Sets the restored realm's fuel, seed, and clocks from the cell's limits, and starts the
+    /// web builtins, which allocate on the heap.
+    fn begin(cell: *Cell) Error!void {
+        const engine = cell.vm;
+        const limits = cell.limits;
+        engine.compile_gpa = scratch;
+        engine.random_state = if (limits.seed != 0) limits.seed else drawSeed();
+        assert(engine.random_state != 0);
+        engine.fuel = cell.fuel;
+        engine.clock = wallClock;
+        engine.monotonic = monotonicClock;
+        js.web.start(engine) catch return error.OutOfMemory;
+        assert(engine.fp == 0);
+    }
+
+    /// Makes the cell a fresh one, as `open` with its limits leaves one, in the memory it
+    /// holds: a process that runs cells one after another maps, faults in, and decodes the
+    /// realm once. With a compressed image, the first call decodes its heap into memory the
+    /// cell keeps, and each call copies that into the heap instead of decoding the image. A
+    /// stored image's heap is copied as it is. The pages past the
+    /// realm go back to the system, so a large cell leaves no resident memory to the next. The
+    /// heap zeroes each cell it allocates, so the bytes a page keeps on a system that does not
+    /// zero it are never read.
+    pub fn recycle(cell: *Cell) Error!void {
+        cell.report_bytes.clearRetainingCapacity();
+        cell.gpa.free(cell.source);
+        cell.source = &.{};
+        cell.unknown = false;
+        cell.run = .{ .slice = cell.limits.slice };
+        const engine = cell.vm;
+        const copied = try cell.realmHeap();
+        if (!is_wasm) {
+            const page = std.heap.pageSize();
+            const keep = std.mem.alignForward(usize, copied.len, page);
+            release(cell.memory[keep..]);
+            release(cell.buffers);
+        }
+        // A copy overwrites the pages the last cell wrote. A fresh mapping would fault each
+        // page in again, which measured 30 us slower per warm cell than one 490 KB copy.
+        js.restore(engine, cell.all, realm_image.bytes, copied) catch return error.OutOfMemory;
+        assert(engine.heap.top == copied.len);
+        startPopulating(engine);
+        try cell.begin();
+    }
+
+    /// The realm image's heap: the stored image's own bytes, or the compressed image decoded
+    /// once into memory the cell keeps.
+    fn realmHeap(cell: *Cell) Error![]const u8 {
+        if (js.storedHeap(realm_image.bytes)) |stored| return stored;
+        if (cell.realm.len == 0) {
+            cell.realm = js.decodeImage(cell.gpa, realm_image.bytes) catch return error.OutOfMemory;
+        }
+        assert(cell.realm.len > 0);
+        return cell.realm;
+    }
+
+    pub fn close(cell: *Cell) void {
+        cell.gpa.free(cell.realm);
+        cell.report_bytes.deinit(cell.gpa);
+        cell.gpa.free(cell.source);
+        cell.gpa.rawFree(cell.buffers, .@"16", @returnAddress());
+        cell.gpa.rawFree(cell.memory, .@"16", @returnAddress());
+        cell.gpa.destroy(cell.vm);
+        cell.* = undefined;
+    }
+
+    /// Runs the prelude, then `source` as an async module, until it finishes or waits.
+    pub fn start(cell: *Cell, context: []const u8, source: []const u8) State {
+        const engine = cell.vm;
+        cell.source = cell.gpa.dupe(u8, source) catch return cell.fail("out of memory");
+        engine.sources[1] = .{ .name = "<prelude>", .text = prelude };
+        engine.sources[2] = .{ .name = "<cell>", .text = cell.source };
+        cell.setGlobals(context) catch return cell.fail("out of memory");
+        // The image holds the prelude compiled, so only a realm without it compiles it here.
+        const ran = if (engine.realm.host != 0)
+            js.call(engine, Value.object(engine.realm.host), .undefined, &.{})
+        else
+            js.evaluate(engine, scratch, prelude, .script, 1);
+        switch (ran) {
+            .value => {},
+            .threw => |e| return cell.failWith(e),
+            .syntax => |d| return cell.syntaxError(d, prelude, "<prelude>"),
+            else => return cell.fail("out of memory"),
+        }
+        cell.clearGlobals() catch return cell.fail("out of memory");
+        engine.extra_roots[1] = cell.global("__zc") catch return cell.fail("out of memory");
+        const plan = cellrun.step(&cell.run, .{ .start = cell.left() });
+        cell.setFuel(plan);
+        return cell.after(js.evaluate(engine, scratch, cell.source, .module, 2));
+    }
+
+    /// The budget the cell has left: the engine's fuel and its overdraft.
+    fn left(cell: *const Cell) u64 {
+        const engine = cell.vm;
+        const out = engine.fuel +| engine.fuel_overdraft;
+        assert(out >= engine.fuel);
+        return out;
+    }
+
+    /// Gives the engine the fuel a plan's run names.
+    fn setFuel(cell: *Cell, plan: cellrun.Plan) void {
+        assert(plan == .run);
+        const fuel = plan.run.fuel.?;
+        cell.vm.fuel = fuel.fuel;
+        cell.vm.fuel_overdraft = fuel.overdraft;
+        assert(cell.left() == fuel.fuel +| fuel.overdraft);
+    }
+
+    /// Reports each run's outcome to the run protocol and carries out its plan: the jobs after
+    /// a module or resolve run, then the stop it ends at.
+    fn after(cell: *Cell, first: js.Outcome) State {
+        const engine = cell.vm;
+        var outcome = first;
+        var runs: u32 = 0;
+        while (runs < 2) : (runs += 1) {
+            if (outcome == .syntax) return cell.stopAt(cellrun.step(&cell.run, .{ .ran = .{ .outcome = .threw, .left = cell.left() } }).stop, outcome);
+            const stage = cell.run.stage;
+            if (stage == .module and outcome == .value) engine.extra_roots[0] = outcome.value;
+            const kind: cellrun.Outcome = switch (outcome) {
+                .value => |v| if (stage == .resolve and v == .false) .unknown_call else .value,
+                .threw => .threw,
+                .exited => .exited,
+                .out_of_fuel => .out_of_fuel,
+                .out_of_memory, .syntax => .out_of_memory,
+            };
+            const settled: cellrun.Settled = if (stage == .jobs and kind == .value) switch (engine.obj(engine.extra_roots[0]).b) {
+                1 => .fulfilled,
+                2 => .rejected,
+                else => .pending,
+            } else .pending;
+            const plan = cellrun.step(&cell.run, .{ .ran = .{ .outcome = kind, .left = cell.left(), .settled = settled } });
+            switch (plan) {
+                .stop => |st| return cell.stopAt(st, outcome),
+                .run => |r| {
+                    assert(r.stage == .jobs);
+                    assert(r.fuel == null);
+                    outcome = cell.jobs(js.runJobs(engine));
+                },
+                .write, .refused => unreachable,
+            }
+        }
+        unreachable;
+    }
+
+    /// The outcome of a job run, as `js.call` returns one.
+    fn jobs(cell: *Cell, status: js.vm.Status) js.Outcome {
+        return switch (status) {
+            .done => .{ .value = .undefined },
+            .exited => .exited,
+            .out_of_fuel => .out_of_fuel,
+            .threw => .{ .threw = cell.vm.exception },
+        };
+    }
+
+    /// Ends a run at the stop the run protocol chose, and writes the report it shows.
+    fn stopAt(cell: *Cell, st: cellrun.Stop, outcome: js.Outcome) State {
+        const engine = cell.vm;
+        switch (st.reason) {
+            .budget => return cell.fail("the cell ran past its step budget"),
+            .unknown_call => {
+                cell.unknown = true;
+                return .waiting;
+            },
+            .none => {},
+        }
+        switch (st.phase) {
+            .paused => return .paused,
+            .waiting, .done => {
+                if (!cell.writeReport(null)) return cell.fail("out of memory");
+                return if (st.phase == .done) .done else .waiting;
+            },
+            .failed => return switch (outcome) {
+                .syntax => |d| cell.syntaxError(d, cell.source, "<cell>"),
+                .threw => |e| cell.failWith(e),
+                .out_of_memory => cell.fail("out of memory"),
+                // A module that settled rejected.
+                else => cell.failWith(engine.obj(engine.extra_roots[0]).value),
+            },
+            .idle, .running => unreachable,
+        }
+    }
+
+    /// Continues a paused cell with its next slice, until it finishes, waits, or pauses again.
+    pub fn proceed(cell: *Cell) Error!State {
+        const plan = cellrun.step(&cell.run, .{ .proceed = cell.left() });
+        if (plan == .refused) return error.NotPaused;
+        cell.setFuel(plan);
+        return cell.after(js.proceed(cell.vm));
+    }
+
+    /// The most bytes of a snapshot a host passes on. Its base64 and a report fit the native
+    /// host's 16 MiB line, and a larger one is dropped on every host, so the cell runs on
+    /// without one.
+    pub const max_snapshot_bytes: u32 = 8 << 20;
+
+    /// The most heap above the realm a snapshot writes without a collection first.
+    const snapshot_collect_bytes: u32 = 64 << 10;
+
+    /// Writes a snapshot of the cell between two instructions: waiting on nested calls, or
+    /// paused. `thaw` reads it in another process.
+    pub fn snapshot(cell: *Cell, w: *std.Io.Writer) std.Io.Writer.Error!void {
+        if (cellrun.step(&cell.run, .snapshot) != .write) return error.WriteFailed;
+        // The heap goes out up to its top, so garbage would travel too: a cell holding 20,000
+        // small objects wrote 5.1 MB without a collection. A collection marks the whole realm,
+        // 491,344 bytes, where a small cell leaves about 3 KB of garbage, so it runs only once
+        // the heap above the realm passes `snapshot_collect_bytes`, which bounds the garbage.
+        // A collection at a stop is one the run could have made itself, and on a collected heap
+        // it moves nothing. The choice reads only the heap, so a thawed cell decides as the
+        // writer did and writes its snapshot byte for byte. No native runs at a stop, and the
+        // last native called is no root a snapshot carries, so it goes first: it kept 192 bytes
+        // alive that the thawed cell's collection then freed.
+        cell.vm.current_native = .undefined;
+        assert(cell.vm.heap.top >= cell.vm.pinned);
+        if (cell.vm.heap.top - cell.vm.pinned > snapshot_collect_bytes) js.gc.collect(cell.vm);
+        try w.writeInt(u64, cell.run.slice, .little);
+        try w.writeByte(@backingInt(cell.run.phase));
+        try w.writeByte(@backingInt(cell.run.stage));
+        const base = cell.realmHeap() catch return error.WriteFailed;
+        js.snapshot.write(cell.vm, cell.gpa, w, base) catch return error.WriteFailed;
+    }
+
+    /// Opens a cell from `bytes`, a snapshot `snapshot` wrote, with `limits` for its memory.
+    pub fn thaw(limits: Limits, bytes: []const u8) Error!Cell {
+        var cell = try openRealm(limits);
+        errdefer cell.close();
+        if (bytes.len < 10) return error.OutOfMemory;
+        cell.run = .{
+            .slice = std.mem.readInt(u64, bytes[0..8], .little),
+            .phase = std.enums.fromInt(cellrun.Phase, bytes[8]) orelse return error.OutOfMemory,
+            .stage = std.enums.fromInt(cellrun.Stage, bytes[9]) orelse return error.OutOfMemory,
+        };
+        const own = cell.vm.sources;
+        js.snapshot.read(cell.vm, cell.all, bytes[10..]) catch return error.OutOfMemory;
+        // The bytes come from outside: the cell's stop must be the one the engine stopped at.
+        const kind = cell.vm.paused.kind;
+        const stage = cell.run.stage;
+        const consistent = switch (cell.run.phase) {
+            .paused => switch (stage) {
+                .none => false,
+                .module, .resolve => kind == .call,
+                .jobs => kind == .jobs,
+            },
+            .waiting, .done, .failed => kind == .none and stage == .none,
+            .idle, .running => false,
+        };
+        if (!consistent) return error.OutOfMemory;
+        // The sources point into `bytes`: the cell keeps its own copy of the cell's source, and
+        // the realm's sources as `open` set them.
+        const text = cell.vm.sources[2].text;
+        cell.source = cell.gpa.dupe(u8, text) catch return error.OutOfMemory;
+        cell.vm.sources = own;
+        cell.vm.sources[1] = .{ .name = "<prelude>", .text = prelude };
+        cell.vm.sources[2] = .{ .name = "<cell>", .text = cell.source };
+        cell.vm.clock = wallClock;
+        cell.vm.monotonic = monotonicClock;
+        cell.vm.compile_gpa = scratch;
+        return cell;
+    }
+
+    /// Settles nested call `id` with the JSON value `json` and runs the cell until it finishes
+    /// or waits again.
+    pub fn resolve(cell: *Cell, id: u32, json: []const u8, failed: bool) Error!State {
+        const engine = cell.vm;
+        const plan = cellrun.step(&cell.run, .{ .resolve = cell.left() });
+        if (plan == .refused) return error.UnknownCall;
+        const value = cell.parseValue(json) orelse return cell.after(.out_of_memory);
+        engine.extra_roots[2] = value;
+        defer engine.extra_roots[2] = .undefined;
+        const resolve_fn = cell.zcMethod("resolve") orelse return cell.after(.out_of_memory);
+        const args = [_]Value{ Value.number(@floatFromInt(id)), engine.extra_roots[2], Value.boolean(failed) };
+        cell.setFuel(plan);
+        cell.unknown = false;
+        const state = cell.after(js.call(engine, resolve_fn, engine.extra_roots[1], &args));
+        if (cell.unknown) return error.UnknownCall;
+        return state;
+    }
+
+    /// The value of the JSON text `json` on the heap, collecting once when the heap is full.
+    fn parseValue(cell: *Cell, json: []const u8) ?Value {
+        const engine = cell.vm;
+        var attempt: u32 = 0;
+        while (attempt < 2) : (attempt += 1) {
+            const text = engine.heap.utf8(json) catch {
+                js.gc.collect(engine);
+                continue;
+            };
+            return js.json.parse(engine, text) catch |err| switch (err) {
+                error.NeedGc => {
+                    js.gc.collect(engine);
+                    continue;
+                },
+                error.Throw, error.NeedJs => null,
+            };
+        }
+        return null;
+    }
+
+    /// `__zc[name]`, collecting once when the heap is full.
+    fn zcMethod(cell: *Cell, name: []const u8) ?Value {
+        const engine = cell.vm;
+        var attempt: u32 = 0;
+        while (attempt < 2) : (attempt += 1) {
+            const k = engine.key(name) catch {
+                js.gc.collect(engine);
+                continue;
+            };
+            return js.vm.getProp(engine, engine.extra_roots[1], k) catch |err| switch (err) {
+                error.NeedGc => {
+                    js.gc.collect(engine);
+                    continue;
+                },
+                error.Throw, error.NeedJs => null,
+            };
+        }
+        return null;
+    }
+
+    /// Sets the report to every call the cell waits on (`__zc.waiting()`), for a host that thawed
+    /// the cell and lost the reports before its snapshot. False when the cell does not wait or
+    /// the report cannot be written. It runs JavaScript, so a snapshot after it differs from the
+    /// one the cell thawed from.
+    pub fn writeWaiting(cell: *Cell) bool {
+        if (cell.run.phase != .waiting) return false;
+        const engine = cell.vm;
+        // The report is the host's own work, which counts against no budget.
+        const fuel = engine.fuel;
+        engine.fuel = std.math.maxInt(u64);
+        defer engine.fuel = fuel;
+        const f = cell.zcMethod("waiting") orelse return false;
+        const r = js.call(engine, f, engine.extra_roots[1], &.{});
+        if (r != .value or !r.value.isString()) return false;
+        assert(engine.fp == 0);
+        return cell.copyOut(r.value.payload());
+    }
+
+    /// JSON of the last `start` or `resolve`, as `cell.zig` documents. Owned by the cell.
+    pub fn report(cell: *const Cell) []const u8 {
+        return cell.report_bytes.items;
+    }
+
+    fn global(cell: *Cell, name: []const u8) js.vm.Error!Value {
+        const engine = cell.vm;
+        return js.vm.getProp(engine, Value.object(engine.realm.global), try engine.key(name));
+    }
+
+    fn setGlobals(cell: *Cell, context: []const u8) js.vm.Error!void {
+        const engine = cell.vm;
+        const g = Value.object(engine.realm.global);
+        const exit = try js.builtins.newNative(engine, js.builtins.nativeId("__intrinsics.exit"));
+        try js.vm.setOwn(engine, g, try engine.key("__zc_exit"), exit, js.vm.prop_hidden);
+        try js.vm.setOwn(engine, g, try engine.key("__zc_context"), Value.string(try engine.heap.utf8(context)), js.vm.prop_hidden);
+    }
+
+    fn clearGlobals(cell: *Cell) js.vm.Error!void {
+        const engine = cell.vm;
+        js.vm.deleteOwn(engine, engine.realm.global, try engine.key("__zc_exit"));
+        js.vm.deleteOwn(engine, engine.realm.global, try engine.key("__zc_context"));
+    }
+
+    /// Sets the report from `__zc.report()`, with `error` added last when `error_text` is given,
+    /// as `cell.c` adds it. The error text is escaped before the report runs, since running it
+    /// may move the string.
+    fn writeReport(cell: *Cell, error_text: ?Value) bool {
+        const engine = cell.vm;
+        var error_json: std.ArrayList(u8) = .empty;
+        defer error_json.deinit(cell.gpa);
+        if (error_text) |e| escapeJson(cell.gpa, &engine.heap, e.payload(), &error_json) catch return false;
+        // The report is the host's own work, which counts against no budget.
+        const fuel = engine.fuel;
+        engine.fuel = std.math.maxInt(u64);
+        defer engine.fuel = fuel;
+        const reported = cell.runReport();
+        if (error_text == null) return reported;
+        if (!reported) {
+            cell.report_bytes.clearRetainingCapacity();
+            cell.report_bytes.appendSlice(cell.gpa, "{}") catch return false;
+        }
+        const items = cell.report_bytes.items;
+        assert(items[items.len - 1] == '}');
+        cell.report_bytes.items.len -= 1;
+        const sep: []const u8 = if (cell.report_bytes.items.len > 1) "," else "";
+        cell.report_bytes.print(cell.gpa, "{s}\"error\":{s}}}", .{ sep, error_json.items }) catch return false;
+        return true;
+    }
+
+    /// Runs `__zc.report()` and copies its text out. False when there is no report to read.
+    fn runReport(cell: *Cell) bool {
+        const engine = cell.vm;
+        if (engine.extra_roots[1] == .undefined) return false;
+        const f = cell.zcMethod("report") orelse return false;
+        const r = js.call(engine, f, engine.extra_roots[1], &.{});
+        if (r != .value or !r.value.isString()) return false;
+        return cell.copyOut(r.value.payload());
+    }
+
+    fn copyOut(cell: *Cell, s: u32) bool {
+        cell.report_bytes.clearRetainingCapacity();
+        var aw: std.Io.Writer.Allocating = .fromArrayList(cell.gpa, &cell.report_bytes);
+        cell.vm.heap.writeUtf8(s, &aw.writer) catch return false;
+        cell.report_bytes = aw.toArrayList();
+        return true;
+    }
+
+    /// Fails the cell with exception `e`: its string form and, for an Error, its stack.
+    fn failWith(cell: *Cell, e: Value) State {
+        const engine = cell.vm;
+        engine.fuel = std.math.maxInt(u64);
+        engine.extra_roots[2] = e;
+        defer engine.extra_roots[2] = .undefined;
+        var attempt: u32 = 0;
+        const text = while (attempt < 2) : (attempt += 1) {
+            break errorText(engine, engine.extra_roots[2]) catch {
+                js.gc.collect(engine);
+                continue;
+            };
+        } else return cell.fail("out of memory");
+        if (!cell.writeReport(Value.string(text))) return cell.fail("out of memory");
+        return .failed;
+    }
+
+    fn syntaxError(cell: *Cell, d: js.compiler.Diagnostic, src: []const u8, name: []const u8) State {
+        const engine = cell.vm;
+        const pos = Vm.position(src, d.at);
+        var buf: [512]u8 = undefined;
+        const text = if (d.bare)
+            std.fmt.bufPrint(&buf, "{s}: {s}", .{ d.name, d.message }) catch "SyntaxError"
+        else
+            std.fmt.bufPrint(&buf, "SyntaxError: {s}\n    at {s}:{d}:{d}\n", .{ d.message, name, pos.line, pos.col }) catch "SyntaxError";
+        const s = engine.heap.utf8(text) catch return cell.fail("out of memory");
+        if (!cell.writeReport(Value.string(s))) return cell.fail("out of memory");
+        return .failed;
+    }
+
+    fn fail(cell: *Cell, message: []const u8) State {
+        cell.report_bytes.clearRetainingCapacity();
+        cell.report_bytes.print(cell.gpa, "{{\"error\":\"{s}\"}}", .{message}) catch {};
+        return .failed;
+    }
+};
+
+/// The text quickjs-ng's cell reports for an exception: `String(e)`, then its stack.
+fn errorText(engine: *Vm, e: Value) js.vm.Error!u32 {
+    const head = try js.vm.toStr(engine, e);
+    if (!e.isObject() or engine.obj(e).class != .err) return head;
+    const stack = switch (try js.vm.lookup(engine, e, try engine.key("stack"))) {
+        .value => |v| v,
+        // The getter on `Error.prototype` reads the stack the error keeps, and no native
+        // runs a getter written in JavaScript.
+        .accessor => engine.obj(e).value,
+        .proxy => .undefined,
+    };
+    if (!stack.isString() or engine.heap.strLen(stack.payload()) == 0) return head;
+    return engine.heap.concat(try engine.heap.concat(head, try engine.key("\n")), stack.payload());
+}
+
+/// Writes string `s` as a JSON string, as `JSON.stringify` writes it: lone surrogates and
+/// control characters as lowercase `\u` escapes.
+fn escapeJson(gpa: std.mem.Allocator, heap: *js.heap.Heap, s: u32, out: *std.ArrayList(u8)) !void {
+    const n = heap.strLen(s);
+    try out.append(gpa, '"');
+    var i: u32 = 0;
+    while (i < n) : (i += 1) {
+        const u = heap.unit(s, i);
+        switch (u) {
+            '"' => try out.appendSlice(gpa, "\\\""),
+            '\\' => try out.appendSlice(gpa, "\\\\"),
+            '\n' => try out.appendSlice(gpa, "\\n"),
+            '\r' => try out.appendSlice(gpa, "\\r"),
+            '\t' => try out.appendSlice(gpa, "\\t"),
+            0x08 => try out.appendSlice(gpa, "\\b"),
+            0x0C => try out.appendSlice(gpa, "\\f"),
+            0...0x07, 0x0B, 0x0E...0x1F => try out.print(gpa, "\\u{x:0>4}", .{u}),
+            0xD800...0xDBFF => {
+                const next = if (i + 1 < n) heap.unit(s, i + 1) else 0;
+                if (next >= 0xDC00 and next < 0xE000) {
+                    const cp = 0x10000 + ((@as(u21, u) - 0xD800) << 10) + (next - 0xDC00);
+                    var buf: [4]u8 = undefined;
+                    const len = std.unicode.utf8Encode(cp, &buf) catch unreachable;
+                    try out.appendSlice(gpa, buf[0..len]);
+                    i += 1;
+                } else try out.print(gpa, "\\u{x:0>4}", .{u});
+            },
+            0xDC00...0xDFFF => try out.print(gpa, "\\u{x:0>4}", .{u}),
+            else => {
+                var buf: [4]u8 = undefined;
+                const len = std.unicode.utf8Encode(u, &buf) catch unreachable;
+                try out.appendSlice(gpa, buf[0..len]);
+            },
+        }
+    }
+    try out.append(gpa, '"');
+    assert(out.items.len >= 2);
+}

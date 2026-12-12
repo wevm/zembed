@@ -1,0 +1,12 @@
+{
+  "about": "Planted bugs in src/strings.zig, the fuel of a regular expression match, that tests/sim/zjs.zig must catch. tools/mutate.zig applies one at a time to a copy and requires tests/sim/zjs_check.sh to fail.",
+  "file": "src/strings.zig",
+  "code": [
+    {
+      "id": "no_overdraft",
+      "breaks": "a match in a slice fails at the step an unsliced match fails at",
+      "find": "const allowed = vm.fuel +| vm.fuel_overdraft;",
+      "replace": "const allowed = vm.fuel;"
+    }
+  ]
+}
