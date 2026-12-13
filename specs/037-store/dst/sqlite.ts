@@ -1,7 +1,7 @@
 /** A local storage experiment. No Os engine or network service. @module */
 import * as crypto from 'node:crypto'
-import type { DatabaseSync } from 'node:sqlite'
 import type * as Os from '../Os.js'
+import type * as Stores from '../stores.js'
 
 /** SHA-256 of exactly the bytes supplied, encoded as lowercase hex. */
 export function digest(bytes: Uint8Array) {
@@ -17,7 +17,14 @@ const schema = `PRAGMA busy_timeout=5000; PRAGMA journal_mode=WAL; PRAGMA synchr
     tenant TEXT, id TEXT, digest TEXT, data BLOB, PRIMARY KEY(tenant,id,digest));`
 
 /** One authenticated tenant per adapter. The caller owns the database connection. */
-export function sqlite(db: DatabaseSync, tenant: string): Os.Store {
+export function sqlite(
+  db: Stores.sqlite.Database,
+  options: Stores.sqlite.Options = {},
+): Os.Store {
+  const tenant = 'tenant' in options ? options.tenant : ''
+  if (typeof tenant !== 'string' || !tenant.isWellFormed()) throw new Error('invalid-tenant')
+  if ('tenant' in options && !tenant) throw new Error('invalid-tenant')
+
   db.exec(schema)
   const head = db.prepare('SELECT token,body FROM heads WHERE tenant=? AND id=?')
   const proof = db.prepare('SELECT digest FROM proofs WHERE tenant=? AND id=? AND parent=?')

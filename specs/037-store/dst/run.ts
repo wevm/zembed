@@ -1,4 +1,4 @@
-/** Real SQLite processes, one lost acknowledgment, two competing successors. @module */
+/** Real SQLite processes, lost replies at creation and update, and competing writers. @module */
 import * as assert from 'node:assert/strict'
 import * as child from 'node:child_process'
 import * as fs from 'node:fs'
@@ -6,6 +6,7 @@ import * as os from 'node:os'
 import * as path from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 import * as util from 'node:util'
+import type * as Os from '../Os.js'
 import * as Store from './sqlite.ts'
 
 const exec = util.promisify(child.execFile)
@@ -16,10 +17,19 @@ const proposed = { expected: '1', head: Buffer.from('owner=A checkpoint=P'), id 
 const alternative = { ...proposed, head: Buffer.from('owner=A checkpoint=Q') }
 const takeover = Buffer.from('owner=B checkpoint=R')
 
+// A replacement host must select the same machine without a reply from the creator.
+function machineId(options: Os.StoredOptions) {
+  const { id = 'default' } = options
+  if (typeof id !== 'string' || !id || !id.isWellFormed()) throw new Error('invalid-input')
+  return id
+}
+
 async function worker(file: string, mode: string) {
   const db = new DatabaseSync(file)
-  const store = Store.sqlite(db, tenant)
-  const result = await store.compareExchange(mode.endsWith('P') ? proposed : alternative)
+  const store = Store.sqlite(db, { tenant })
+  const update = mode.endsWith('P') ? proposed : alternative
+  const request = mode === 'killCreate' ? { ...initial, id: machineId({ store }) } : update
+  const result = await store.compareExchange(request)
   if (mode.startsWith('kill')) {
     assert.equal(result.status, 'stored')
     process.kill(process.pid, 'SIGKILL')
@@ -28,18 +38,48 @@ async function worker(file: string, mode: string) {
   process.stdout.write(result.status)
 }
 
+function loseReply(file: string, mode: string) {
+  const run = child.spawnSync(process.execPath, [import.meta.filename, file, mode], {
+    timeout: 10_000, encoding: 'utf8',
+  })
+  assert.ifError(run.error)
+  assert.equal(run.signal, 'SIGKILL', run.stderr)
+  assert.equal(run.stdout, '')
+}
+
+async function lostCreation(file: string) {
+  loseReply(file, 'killCreate')
+  const db = new DatabaseSync(file)
+  try {
+    const store = Store.sqlite(db, { tenant })
+    const second = { id: machineId({ id, store }), expected: null, head: Buffer.from('owner=B') }
+    assert.equal((await store.compareExchange(second)).status, 'stored')
+
+    // The named machine is newer. It must not replace the default as the restore target.
+    const target = machineId({ store })
+    const current = await store.load(target)
+    assert.ok(current)
+    assert.ok(initial.head.equals(current.head))
+    const duplicate = await store.compareExchange({ ...second, id: 'default' })
+    assert.deepEqual(duplicate, { status: 'conflict' })
+    assert.deepEqual(await store.load('default'), current)
+    assert.equal((await store.load(id))?.token, '1')
+    assert.equal(await Store.sqlite(db, { tenant: 'tenant-b' }).load(target), null)
+    assert.equal(await Store.sqlite(db).load(target), null)
+    assert.throws(() => Store.sqlite(db, { tenant: '' }), /invalid-tenant/)
+    return target
+  } finally {
+    db.close()
+  }
+}
+
 async function history(file: string, proposal: string) {
   const db = new DatabaseSync(file)
   try {
-    const store = Store.sqlite(db, tenant)
+    const store = Store.sqlite(db, { tenant })
     assert.equal(await store.load(id), null)
     assert.deepEqual(await store.compareExchange(initial), { status: 'stored', token: '1' })
-    const run = child.spawnSync(process.execPath, [import.meta.filename, file, `kill${proposal}`], {
-      timeout: 10_000, encoding: 'utf8',
-    })
-    assert.ifError(run.error)
-    assert.equal(run.signal, 'SIGKILL', run.stderr)
-    assert.equal(run.stdout, '')
+    loseReply(file, `kill${proposal}`)
 
     const prior = await store.load(id)
     assert.equal(prior?.token, '2')
@@ -65,7 +105,7 @@ async function history(file: string, proposal: string) {
 async function race(file: string, peer: string) {
   const db = new DatabaseSync(file)
   try {
-    const store = Store.sqlite(db, tenant)
+    const store = Store.sqlite(db, { tenant })
     await store.compareExchange(initial)
     const runs = await Promise.all(['P', peer].map(name => exec(
       process.execPath, [import.meta.filename, file, name], { timeout: 10_000 },
@@ -85,8 +125,8 @@ async function race(file: string, peer: string) {
 async function blocks(file: string) {
   const db = new DatabaseSync(file)
   try {
-    const a = Store.sqlite(db, tenant)
-    const b = Store.sqlite(db, 'tenant-b')
+    const a = Store.sqlite(db, { tenant })
+    const b = Store.sqlite(db, { tenant: 'tenant-b' })
     const data = Buffer.from([255, 0, 65])
     const block = { id, digest: Store.digest(data), data }
     await a.writeBlock(block)
@@ -135,6 +175,7 @@ if (file && mode) await worker(file, mode)
 else {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'os-storage-'))
   try {
+    const recovered = await lostCreation(path.join(dir, 'create.db'))
     const p = await history(path.join(dir, 'p.db'), 'P')
     const q = await history(path.join(dir, 'q.db'), 'Q')
     assert.deepEqual(p.latest, q.latest)
@@ -142,6 +183,7 @@ else {
     const different = await race(path.join(dir, 'different.db'), 'Q')
     await blocks(path.join(dir, 'blocks.db'))
     process.stdout.write(JSON.stringify({
+      recovered,
       identicalHead: { token: p.latest.token, body: new TextDecoder().decode(p.latest.head) },
       lostReply: [p.verdict, q.verdict], expired: 'uncertain', same, different,
       blocks: 'duplicate, wrong digest, cross-tenant, cross-instance, corruption, loss checked',

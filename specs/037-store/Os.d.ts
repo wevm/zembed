@@ -1,9 +1,9 @@
 /** Proposed host contract for private durable machines. No SDK exports yet. @module */
 
-/** Top-level options for both Os.create and Os.restore on a durable private machine. */
-export type DurableOptions = {
-  /** Stable across claims, jobs and restarts. Never a host path or credential. */
-  id: string
+/** Top-level options for Os.create and Os.restore with a private store. */
+export type StoredOptions = {
+  /** Select one machine within this tenant. @default 'default' */
+  id?: string
   /** Host capability. Never pass it to a scoped view, guest or program. */
   store: Store
 }

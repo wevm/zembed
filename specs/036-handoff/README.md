@@ -12,11 +12,12 @@ survives the driver, including when the old driver merely paused.
 
 ### The durable head
 
-`Os.create()` uses memory by default. `Os.create({ id, store })` requires an absent head
-in the tenant's [durable store](../037-store/README.md). `Os.restore({ id, store })` claims
-an existing head for that instance.
+`Os.create()` starts fresh in memory. `Os.create({ store })` requires an absent head for
+the tenant's `default` machine. `Os.restore({ store })` claims that same machine.
+Both calls accept an explicit [machine ID](../037-store/README.md#machine-identity).
 
-A live attached workspace uses its own [volume protocol](../034-volume/README.md) instead.
+A memory store supports handoff only while that store survives. A live attached workspace
+uses its own [volume protocol](../034-volume/README.md) instead.
 
 The failure boundary is loss of the driver process, including a native host or a Wasm isolate.
 Require durable acknowledgments, a linearizable head and an authenticated journal that survives

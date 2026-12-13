@@ -18,7 +18,7 @@ out of portable state.
 
 ```text
 Host handles and the authority each retains:
-Os.create(options) -> owner  -> close, private fork/apply, durable suspend/job
+Os.create(options) -> owner  -> close, private fork/apply, stored id/suspend/job
                        | scope(options)
                        v
                       view   -> scope, capabilities, fs, optional files, exec, spawn
@@ -32,8 +32,8 @@ methods. A job handle controls only that job. Closing an owner stops its jobs, r
 resources and invalidates its views. Repeated close has no effect.
 
 `Os.create()` starts in an empty private `/work`. `files` seeds that tree. `tools: [files()]`
-adds [text operations](../034-volume/README.md) without a VM. Pass `id` and `store` together
-to [save the private machine](../037-store/README.md) across restarts.
+adds [text operations](../034-volume/README.md) without a VM. Pass a [store](../037-store/README.md)
+to keep the machine across owners. Set `id` only to select a machine other than `default`.
 
 An attached owner instead supplies `mounts`, `cwd` and explicit `permissions`.
 Never combine live mounts with `files`, `id` or `store`.

@@ -331,6 +331,7 @@ node tests/sdk/parity.ts
 ## Abstractions
 
 - **Start concrete, extract later.** Wait for three concrete uses before a general helper unless a hard boundary already exists.
+- **Inline arguments.** In code and examples, inline single-use values and write options directly at every call site. Share the resource, not a `config` object. Write `Os.create({ store, programs: [javascript()] })` and `Os.restore({ store, programs: [javascript()] })`.
 - **Prefer duplication over the wrong abstraction.** An abstraction that needs a flag or a mode per call site is the wrong one. Inline it.
 - **One authoritative copy.** Limits, texts, schemas, and constants live in one place and everything else derives from them.
 - **No wrapper that only renames.** A new layer must narrow a capability or add a contract.

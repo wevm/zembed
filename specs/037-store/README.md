@@ -10,32 +10,93 @@ cannot authorize a second send.
 
 ## Design
 
-### The host supplies the store
+### Machine identity
 
-The application chooses the instance and job IDs before submission. It binds the store to
-one authenticated tenant. Only the trusted host holds this capability. A guest, program or
-scoped view cannot select a tenant, read a checkpoint or replace a head.
+`Os.create()` starts fresh in memory. Pass `store` to keep a private machine across owners.
+Both `Os.create` and `Os.restore` default to the exact ID `default` within the store's tenant.
+The owner exposes the resolved name as read-only `os.id`.
 
 ```ts
-// Proposed TypeScript API. The application supplies a tenant-bound store.
+// Proposed TypeScript API. Hand off a machine in a dedicated local database.
+import { DatabaseSync } from 'node:sqlite'
 import { Os } from 'zembed'
 import { javascript } from 'zembed/programs'
+import { sqlite } from 'zembed/stores'
 
-const config = { id: 'project-42', store, programs: [javascript()] }
-const os = await Os.create(config)
-await os.spawn({ id: 'run-8', language: 'js', source: 'text(6 * 7)' })
+using db = new DatabaseSync('agent.db')
+const os = await Os.create({ store: sqlite(db), programs: [javascript()] })
+try {
+  await os.spawn({ id: 'run-8', language: 'js', source: 'text(6 * 7)' })
+  await os.suspend()
+} finally {
+  await os.close()
+}
 
-// In a replacement driver after an authorized takeover or handoff:
-const next = await Os.restore(config)
-const job = await next.job({ id: 'run-8' })
-const result = await job.wait()
+// The next owner can also open the same file in another process.
+const next = await Os.restore({ store: sqlite(db), programs: [javascript()] })
+try {
+  const job = await next.job({ id: 'run-8' })
+  console.log((await job.wait()).output)
+} finally {
+  await next.close()
+}
 ```
 
-Pass `id` and `store` together or omit both for an in-memory machine. `Os.restore` requires
-both. The machine ID selects a private `/work` tree and its jobs. The job ID selects one run.
+To share a store, pass `id: 'project-42'` on both calls. Each machine has its own `/work`,
+jobs and receipts. `run-8` identifies one job. Supply the job ID before submission if the
+caller must find that job after a lost reply.
 
-Closing an owner never deletes its durable head. Nanocode's live `/w` keeps its own worker,
+| Call | Selected machine | Guard |
+| --- | --- | --- |
+| `Os.create()` | A new private tree on every call | No store, ID or restore handle. |
+| `Os.create({ store })` | `default` | Create only. An existing machine returns `already-exists`. |
+| `Os.restore({ store })` | `default` | Claim only. Absence returns `not-found`, even with one named machine. |
+| Either call with `{ id, store }` | Exactly `id` | Apply the same guard to that name only. |
+
+Resolve the ID before any adapter call. Reject an empty or malformed string, `null` or an ID
+without a store. Compare names exactly, without case folding or normalization. A machine ID
+never grants ownership. Check [authority and identity][takeover] before takeover.
+
+A driver can die after creation commits but before the caller learns a generated ID.
+Selecting the newest machine could claim a peer's work. A stable name lets the host locate
+the head without listing machines or retrying creation.
+
+### Built-in stores
+
+The proposed [`zembed/stores` factories](stores.d.ts) live in the host. Importing `Os` adds
+no database driver to the engine or Wasm image. All stores use the same four operations.
+The lifetime of the backing data determines which failures a machine can survive.
+
+| Factory | Survives | Write boundary |
+| --- | --- | --- |
+| `memory()` | A new owner with the same store object, never process loss | Copy bytes and replace the head and witness together without a yield. Each factory call starts empty. |
+| `sqlite(db)` | A replacement process on the same local database | Lock with `BEGIN IMMEDIATE`, compare and update both rows, then acknowledge after `COMMIT`. Use WAL and `synchronous=FULL`. |
+| `await indexedDb({ name: 'agent' })` | A reload in the same origin and storage partition while the browser retains the database | Use one [read-write transaction][idb] for the head and witness. Request strict durability. Wait for `complete`, never a request's `success`. |
+
+The host binds each store to one authenticated tenant. Use `sqlite(db, { tenant })` on a
+shared database. Omission selects a separate namespace for a dedicated file. Reject an empty
+tenant. A browser database name alone cannot isolate scripts on the same origin.
+
+Only the trusted host holds the store. A guest, program or scoped view cannot select a tenant,
+read a checkpoint or replace a head. Reserve the SQLite connection for the adapter so no outer
+transaction can roll back an acknowledged write.
+
+`os.close()` never deletes a machine or closes a shared store. After the last owner stops,
+the host closes its SQLite connection or calls `store.close()` on the IndexedDB adapter.
+On `versionchange`, close old browser connections. Reopen and validate before another claim.
+
+Refuse unavailable storage, quota failures and incompatible schemas. Never switch to memory
+or create a replacement during restore. Browser eviction, database rollback and disk loss
+lie outside the recovery guarantee. Never infer that an external call did not run from missing data.
+
+Keep the same contract on Zig, Rust and TypeScript. Native hosts can supply SQLite. A Wasm
+host can supply browser storage or its own adapter. Nanocode's live `/w` keeps its own worker,
 [volume protocol](../034-volume/README.md) and journal outside this transaction.
+
+For a server, the next candidates are `postgres(pool, { tenant })` and `durableObject(ctx.storage)`.
+Postgres needs a transaction lock even for an absent head. A SQLite-backed Durable Object
+can use [`transactionSync`][object] and await `sync()` before acknowledgment. Neither belongs
+in the first set of factories.
 
 ### Four operations
 
@@ -155,7 +216,11 @@ node specs/037-store/dst/cells.ts
 ```
 
 The [SQLite probe](dst/run.ts) kills a writer after commit but before its caller receives
-the reply. P wins in one run and Q in another. R then wins in both. Both reads return R at
+the reply. At creation, a replacement driver opens the database and creates `project-42`.
+Omitting the ID still loads the original `default` head. Neither another tenant nor the
+dedicated namespace can read it.
+
+At update, P wins in one run and Q in another. R then wins in both. Both reads return R at
 token 3. Retrying P against token 1 returns `replayed` and `conflict`, respectively.
 
 After witness eviction both return `uncertain`. Two competing processes also submit equal
@@ -183,7 +248,11 @@ These checks cover process loss with a surviving database. They do not cover a p
 
 - [Private file maps](../035-files/README.md#space-and-lifetime) and [handoff](../036-handoff/README.md)
 - [SQLite transactions](https://sqlite.org/lang_transaction.html) and [synchronous mode](https://sqlite.org/pragma.html#pragma_synchronous)
+- [Zeptos host adapters](https://github.com/wevm/zeptos/blob/27110553b50951807202c26e2181f8cf8079c08f/bindings/ts/src/Store.ts#L126-L458) for memory, SQLite, Postgres and Durable Objects
 
+[idb]: https://www.w3.org/TR/IndexedDB-3/#transaction-lifetime
+[object]: https://developers.cloudflare.com/durable-objects/api/sqlite-storage-api/#transactionsync
+[takeover]: ../036-handoff/README.md#planned-handoff-and-crash-takeover
 [stage]: https://github.com/nanocodexyz/nanocode/blob/3bd6e6f9e1b4343e962145e738f57ea18c12ac04/crates/core/workspace-fs/src/sql.rs#L651-L704
 [commit]: https://github.com/nanocodexyz/nanocode/blob/3bd6e6f9e1b4343e962145e738f57ea18c12ac04/crates/core/workspace-fs/src/sql.rs#L758-L805
 

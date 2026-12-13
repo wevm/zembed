@@ -78,7 +78,7 @@ async function interrupt(dir: string, options: { start: string; cut: string }) {
   const { start, cut } = options
   const file = path.join(dir, 'store.db')
   const log = path.join(dir, 'log')
-  const store = Store.sqlite(new DatabaseSync(file), 'team')
+  const store = Store.sqlite(new DatabaseSync(file))
   const data = await capture(start)
   const digest = Store.digest(data)
   await store.writeBlock({ data, digest, id })
@@ -89,12 +89,12 @@ async function interrupt(dir: string, options: { start: string; cut: string }) {
   const request = { id, expected: saved.token, head: bytes(accepted) }
 
   if (cut === 'stale') {
-    const b = Store.sqlite(new DatabaseSync(file), 'team')
+    const b = Store.sqlite(new DatabaseSync(file))
     const claim = { ...request, head: bytes({ ...intent, owner: 'B' }) }
     assert.equal((await b.compareExchange(claim)).status, 'stored')
   } else if (cut === 'replayed') {
     // An identical submission already won and sent the append. Its reply never reached the cell.
-    const first = Store.sqlite(new DatabaseSync(file), 'team')
+    const first = Store.sqlite(new DatabaseSync(file))
     assert.equal((await first.compareExchange(request)).status, 'stored')
     fs.appendFileSync(log, effect.input)
   }
@@ -124,7 +124,7 @@ async function check(start: string, cut: string) {
     assert.equal(run.signal, 'SIGKILL', run.stderr)
     const db = new DatabaseSync(path.join(dir, 'store.db'))
     try {
-      const store = Store.sqlite(db, 'team')
+      const store = Store.sqlite(db)
       const current = await store.load(id)
       assert.ok(current)
       const state = JSON.parse(new TextDecoder().decode(current.head))
