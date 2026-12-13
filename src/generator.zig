@@ -41,7 +41,9 @@ pub const Mode = enum { next, @"return", throw };
 pub fn start(vm: *Vm, next: u32) Error!void {
     const f = vm.frame();
     const proto_v = try vm_mod.getProp(vm, Value.object(f.closure), try vm.key("prototype"));
-    const proto = if (proto_v.isObject()) proto_v.payload() else vm.realm.generator;
+    const async_gen = vm.heap.code(f.code).flags & vm_mod.code_async_gen != 0;
+    const fallback = if (async_gen) vm.realm.async_generator else vm.realm.generator;
+    const proto = if (proto_v.isObject()) proto_v.payload() else fallback;
     const gen = try vm.newObject(proto, .generator);
     const act = try frames.suspendFrame(vm, f, next, vm.sp);
     vm.obj(gen).value = act;

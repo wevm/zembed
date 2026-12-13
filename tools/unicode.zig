@@ -2,7 +2,7 @@
 //! `\p{...}` and `\P{...}` in `src` (`src/unicode.zig` reads them), from the files of the
 //! Unicode Character Database 17.0.0, the version test262 at its pinned commit expects.
 //!
-//! unicode UCD_DIR OUT
+//! unicode UCD_DIR OUT MAPPINGS
 //!
 //! UCD_DIR holds the files of https://www.unicode.org/Public/17.0.0/ucd/ under their own names
 //! (`extracted/DerivedGeneralCategory.txt`, `emoji/emoji-data.txt`, and so on), and
@@ -92,8 +92,8 @@ const Gen = struct {
 pub fn main(init: std.process.Init) !void {
     const arena = init.arena.allocator();
     const args = try init.minimal.args.toSlice(arena);
-    if (args.len != 3) {
-        std.debug.print("usage: unicode UCD_DIR OUT\n", .{});
+    if (args.len != 4) {
+        std.debug.print("usage: unicode UCD_DIR OUT MAPPINGS\n", .{});
         std.process.exit(2);
     }
     var gen: Gen = .{ .gpa = init.gpa, .arena = arena, .io = init.io, .dir = args[1] };
@@ -123,12 +123,13 @@ pub fn main(init: std.process.Init) !void {
     std.debug.print("unicode: {d} bytes, directory {d}, data {d}\n", .{
         out.items.len, gen.directory.items.len, gen.data.items.len,
     });
+    try mappings(&gen, args[3]);
 }
 
 /// The data lines of a UCD file, each split at `;` with its comment removed.
 const Lines = struct {
     rest: std.mem.SplitIterator(u8, .scalar),
-    fields: [6][]const u8 = undefined,
+    fields: [15][]const u8 = undefined,
 
     fn open(gen: *Gen, name: []const u8) !Lines {
         const path = try std.fs.path.join(gen.arena, &.{ gen.dir, name });
@@ -565,4 +566,105 @@ fn putSeqs(gen: *Gen, seqs: [][]const u32) !u32 {
     }
     assert(gen.data.items.len > offset);
     return offset;
+}
+
+const Table = std.AutoArrayHashMapUnmanaged(u64, []const u32);
+
+fn sequence(gen: *Gen, text: []const u8) ![]const u32 {
+    var fields = std.mem.tokenizeScalar(u8, text, ' ');
+    var points: std.ArrayList(u32) = .empty;
+    while (fields.next()) |cp| try points.append(gen.arena, try std.fmt.parseInt(u32, cp, 16));
+    assert(points.items.len > 0);
+    assert(points.items.len <= 18);
+    return points.items;
+}
+
+fn mappings(gen: *Gen, path: []const u8) !void {
+    const a = gen.arena;
+    var excluded = try std.DynamicBitSetUnmanaged.initEmpty(a, max_cp + 1);
+    var props = try Lines.open(gen, "DerivedNormalizationProps.txt");
+    while (props.next()) |f| {
+        if (!std.mem.eql(u8, f[1], "Full_Composition_Exclusion")) continue;
+        const r = try parseRange(f[0]);
+        excluded.setRangeValue(.{ .start = r[0], .end = r[1] + 1 }, true);
+    }
+    var upper: Table = .empty;
+    var lower: Table = .empty;
+    var classes: Table = .empty;
+    var canonical: Table = .empty;
+    var compatibility: Table = .empty;
+    var pairs: Table = .empty;
+    var data = try Lines.open(gen, "UnicodeData.txt");
+    while (data.next()) |f| {
+        const cp = try std.fmt.parseInt(u32, f[0], 16);
+        if (f[12].len != 0) try upper.put(a, cp, try sequence(gen, f[12]));
+        if (f[13].len != 0) try lower.put(a, cp, try sequence(gen, f[13]));
+        const class = try std.fmt.parseInt(u8, f[3], 10);
+        if (class != 0) try classes.put(a, cp, try a.dupe(u32, &.{class}));
+        if (f[5].len == 0) continue;
+        if (std.mem.indexOfScalar(u8, f[5], '>')) |end| {
+            try compatibility.put(a, cp, try sequence(gen, f[5][end + 1 ..]));
+            continue;
+        }
+        const seq = try sequence(gen, f[5]);
+        try canonical.put(a, cp, seq);
+        if (excluded.isSet(cp)) continue;
+        assert(seq.len == 2);
+        const key = (@as(u64, seq[0]) << 21) | seq[1];
+        try pairs.putNoClobber(a, key, try a.dupe(u32, &.{cp}));
+    }
+    var special = try Lines.open(gen, "SpecialCasing.txt");
+    while (special.next()) |f| {
+        if (f[4].len != 0) continue;
+        const cp = try std.fmt.parseInt(u32, f[0], 16);
+        try lower.put(a, cp, try sequence(gen, f[1]));
+        try upper.put(a, cp, try sequence(gen, f[3]));
+    }
+    gen.data.clearRetainingCapacity();
+    const tables = [_]Table{ lower, upper, classes, canonical, compatibility, pairs };
+    try gen.data.appendNTimes(gen.gpa, 0, (tables.len + 1) * 4);
+    for (tables, 0..) |table, i| {
+        writeOffset(gen, i * 4);
+        try encodeMappings(gen, table);
+    }
+    writeOffset(gen, tables.len * 4);
+    try std.Io.Dir.cwd().writeFile(gen.io, .{ .sub_path = path, .data = gen.data.items });
+}
+
+fn writeOffset(gen: *Gen, pos: u64) void {
+    assert(pos + 4 <= gen.data.items.len);
+    std.mem.writeInt(u32, gen.data.items[pos..][0..4], @intCast(gen.data.items.len), .little);
+}
+
+/// Each block starts with an absolute key. Gaps encode the length flag in their low bit.
+/// The first code point of each sequence continues the delta stream from the last.
+fn encodeMappings(gen: *Gen, table: Table) !void {
+    const keys = try gen.arena.dupe(u64, table.keys());
+    std.mem.sortUnstable(u64, keys, {}, std.sort.asc(u64));
+    const start = gen.data.items.len;
+    const blocks = (keys.len + 31) / 32;
+    try gen.data.appendNTimes(gen.gpa, 0, 4 + blocks * 12);
+    std.mem.writeInt(u32, gen.data.items[start..][0..4], @intCast(blocks), .little);
+    var last: u64 = 0;
+    var before: u32 = 0;
+    for (keys, 0..) |key, i| {
+        if (i % 32 == 0) {
+            const pos = start + 4 + i / 32 * 12;
+            std.mem.writeInt(u64, gen.data.items[pos..][0..8], key, .little);
+            writeOffset(gen, pos + 8);
+            before = 0;
+            last = key;
+        }
+        const seq = table.get(key).?;
+        assert(last <= key);
+        var gap = (key - last) * 2 + @as(u64, @intFromBool(seq.len != 1));
+        while (gap >= 128) : (gap >>= 7) try gen.data.append(gen.gpa, @as(u8, @truncate(gap)) | 128);
+        try gen.data.append(gen.gpa, @intCast(gap));
+        if (seq.len != 1) try varint(gen, &gen.data, @intCast(seq.len));
+        for (seq) |cp| {
+            try varint(gen, &gen.data, zigzag(@as(i64, cp) - before));
+            before = cp;
+        }
+        last = key;
+    }
 }

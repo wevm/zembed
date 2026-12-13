@@ -122,6 +122,10 @@ pub noinline fn run(vm: *vm_mod.Vm, bytes: []const u8, locals: [*]Value, consts:
         return;
     }
     const guard = code[0];
+    // A trailing counter update needs no dispatch or second operand on each back edge.
+    const last = code[n - 1];
+    const increment = last.op == .inc and last.dst == guard.a and last.a == guard.a;
+    const body = code[1 .. n - @as(u32, @intFromBool(increment))];
     var left = fuel.*;
     iterations: while (left >= loop.cost) : (left -= loop.cost) {
         const x = regs[guard.a];
@@ -134,7 +138,7 @@ pub noinline fn run(vm: *vm_mod.Vm, bytes: []const u8, locals: [*]Value, consts:
             else => unreachable,
         };
         if (!enter) break;
-        for (code[1..n]) |i| {
+        for (body) |i| {
             if (i.op == .make_object) {
                 if (!appendRecord(vm, &loop, &regs, i.a)) break :iterations;
                 continue;
@@ -156,10 +160,12 @@ pub noinline fn run(vm: *vm_mod.Vm, bytes: []const u8, locals: [*]Value, consts:
                 .div => a / b,
                 .call_method => @sqrt(a),
                 .get_elem => @floatFromInt(loop.lengths[@import("number.zig").toUint32(a) & i.b]),
-                .mod, .band, .bor, .bxor, .shl, .sar, .shr => ops.numeric(i.op, a, b),
+                .band => ops.numeric(.band, a, b),
+                .mod, .bor, .bxor, .shl, .sar, .shr => ops.numeric(i.op, a, b),
                 else => unreachable,
             };
         }
+        if (increment) regs[guard.a] += 1;
     }
     if (left == fuel.*) return;
     fuel.* = left;
@@ -275,7 +281,7 @@ fn appendRecord(vm: *vm_mod.Vm, loop: *const Loop, regs: *const [256]f64, key: u
     const o = vm.obj(dst);
     const map = o.class == .map;
     const capacity = if (map) (vm.heap.header(o.a).size - 16) / 16 else o.c;
-    if (o.b == capacity or vm.heap.top - vm.pinned > vm.collect_after) return false;
+    if (o.b >= capacity or vm.heap.top - vm.pinned > vm.collect_after) return false;
     const l = &loop.record;
     const top = vm.heap.top;
     const row = vm.newPlainObject(vm.realm.object, l.count) catch return false;
@@ -306,8 +312,8 @@ fn appendRecord(vm: *vm_mod.Vm, loop: *const Loop, regs: *const [256]f64, key: u
 fn prefixed(vm: *vm_mod.Vm, prefix: u32, x: f64) ?Value {
     if (!(@abs(x) <= 9007199254740992.0) or @trunc(x) != x) return null;
     const text = vm.heap.narrow(prefix);
-    var buf: [40]u8 = undefined;
-    const digits = @import("number.zig").toString(x, &buf);
+    var buf: [24]u8 = undefined;
+    const digits = std.fmt.bufPrint(&buf, "{d}", .{@as(i64, @intFromFloat(x))}) catch unreachable;
     assert(digits.len <= 17);
     assert(text.len <= (1 << 30) - 32);
     const at = vm.heap.stringBuffer(@intCast(text.len + digits.len), false) catch return null;
@@ -833,7 +839,8 @@ const Decoder = struct {
         if (method.class != .native) return null;
         d.scratch_array = v;
         d.leaf = .{ .method = true, .depth = d.sp, .result = switch (method.a) {
-            builtins.nativeId("Array.prototype.push") => if (!map and d.loop.output == null) .push else return null,
+            builtins.nativeId("Array.prototype.push") => if (!map and d.loop.output == null and
+                vm_mod.plainAppend(d.vm)) .push else return null,
             builtins.nativeId("Array.prototype.pop") => if (!map) .pop else return null,
             builtins.nativeId("Map.prototype.set") => if (map and d.loop.output == null) .insert else return null,
             builtins.nativeId("Map.prototype.delete") => if (map and d.loop.output == v) .remove else return null,
@@ -852,6 +859,7 @@ const Decoder = struct {
             .get_loc => d.locals[slot],
             .get_cap => d.vm.obj(ops.capBox(d.vm, slot)).value,
             .get_global => blk: {
+                if (d.vm.realm.lexical != 0) return null;
                 const global = d.vm.realm.global;
                 const key = d.consts[bc.readU16(d.bytes, arg)].payload();
                 const i = vm_mod.findOwn(d.vm, global, key) orelse return null;
@@ -965,7 +973,7 @@ const Decoder = struct {
             if (array != prior) return null;
         } else {
             const n = d.vm.obj(array).b;
-            if (n == 0 or n > d.loop.lengths.len) return null;
+            if (n == 0 or n > d.loop.lengths.len or n > d.vm.obj(array).c) return null;
             for (d.vm.elements(array), 0..) |item, i| {
                 if (!item.isString()) return null;
                 const len = d.vm.heap.strLen(item.payload());

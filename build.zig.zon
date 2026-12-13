@@ -14,6 +14,7 @@
         "build.zig.zon",
         "src",
         "tools/jsimage.zig",
+        "tools/pack.zig",
         "LICENSE-APACHE",
         "LICENSE-MIT",
         "README.md",

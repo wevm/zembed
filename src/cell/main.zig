@@ -22,10 +22,49 @@ pub const std_options: std.Options = .{ .signal_stack_size = null };
 
 // Stripped Linux cells omit unwind tables. Report safety traps without a native stack trace.
 const builtin = @import("builtin");
+const streams_only = builtin.strip_debug_info and builtin.os.tag == .linux and builtin.mode != .debug;
 pub const panic = if (builtin.strip_debug_info and builtin.os.tag == .linux)
     std.debug.simple_panic
 else
     std.debug.FullPanic(std.debug.defaultPanic);
+
+// Both the protocol and safety traps must use the stream table. Even one full table
+// retains the process, directory and network implementations in the executable.
+const Io = std.Io;
+const threaded = Io.Threaded.global_single_threaded;
+pub const std_options_debug_io: Io = if (streams_only) blk: {
+    const base = threaded.io();
+    var v = Io.failing.vtable.*;
+    v.operate = base.vtable.operate;
+    v.swapCancelProtection = base.vtable.swapCancelProtection;
+    v.fileEnableAnsiEscapeCodes = base.vtable.fileEnableAnsiEscapeCodes;
+    v.lockStderr = lockStderr;
+    v.unlockStderr = unlockStderr;
+    const table = v;
+    break :blk .{ .userdata = base.userdata, .vtable = &table };
+} else threaded.io();
+
+// The process has one writer. The default stderr lock installs a full table on first use.
+var stderr: Io.File.Writer = undefined;
+fn lockStderr(_: ?*anyopaque, mode: ?Io.Terminal.Mode) Io.Cancelable!Io.LockedStderr {
+    const io = std_options_debug_io;
+    stderr = Io.File.stderr().writerStreaming(io, &.{});
+    const env = threaded.environ.process_environ;
+    return .{
+        .file_writer = &stderr,
+        .terminal_mode = mode orelse try Io.Terminal.Mode.detect(
+            io,
+            stderr.file,
+            env.getPosix("NO_COLOR") != null,
+            env.getPosix("CLICOLOR_FORCE") != null,
+        ),
+    };
+}
+
+fn unlockStderr(_: ?*anyopaque) void {
+    if (stderr.err == null) stderr.interface.flush() catch {};
+    stderr = undefined;
+}
 
 const Running = struct {
     id: []u8,
@@ -35,9 +74,7 @@ const Running = struct {
 // The protocol reads only argv and the two streams. Skip the environment map and worker pool.
 pub fn main(init: std.process.Init.Minimal) !void {
     const gpa = std.heap.smp_allocator;
-    var threaded: std.Io.Threaded = .init_single_threaded;
-    defer threaded.deinit();
-    const io = threaded.io();
+    const io = std_options_debug_io;
     var arg_arena = std.heap.ArenaAllocator.init(std.heap.page_allocator);
     defer arg_arena.deinit();
     var limits: Limits = .{};

@@ -10,7 +10,7 @@
 //!
 //! A WeakMap or WeakSet holds its entries as ephemerons. Marking keeps an entry's value only
 //! once its key is live otherwise, repeating until no entry marks more, and then clears the
-//! entries whose keys died. WeakRef and FinalizationRegistry still hold their targets strongly.
+//! entries whose keys died. A registry uses the same weak table for unregister tokens.
 //!
 //! `verify` checks the heap's shape: every cell has a known kind and an aligned size inside the
 //! heap, and every reference lands on the start of a cell. Stress runs call it after each
@@ -395,7 +395,7 @@ fn objectFields(ctx: *Ctx, at: u32) void {
     // A collection's `b` entries, `c` of them live, index its entries cell (`natives.zig`), and
     // marking and lookups read them without checks.
     const table = switch (o.class) {
-        .map, .set, .weakmap, .weakset => true,
+        .map, .set, .weakmap, .weakset, .registry => true,
         else => false,
     };
     if (ctx.mode == .check and table and !entriesFit(ctx.vm, o)) ctx.bad += 1;
@@ -408,13 +408,13 @@ fn objectFields(ctx: *Ctx, at: u32) void {
             assert(h.mark == unmarked);
             h.mark = traced;
             const elems = ctx.vm.heap.raw(Value, o.a);
-            assert(o.b <= elems.len);
-            for (elems[o.b..]) |*e| e.* = .hole;
-            for (elems[0..o.b]) |*e| value(ctx, e);
+            assert(o.c <= elems.len);
+            for (elems[o.buffered()..]) |*e| e.* = .hole;
+            for (elems[0..o.buffered()]) |*e| value(ctx, e);
         } else ref(ctx, &o.a),
         .accessor, .dom_exception, .array_buffer => ref(ctx, &o.a),
         // Marking keeps a weak table's entries cell without tracing it (`ephemerons`).
-        .weakmap, .weakset => if (ctx.mode == .mark) {
+        .weakmap, .weakset, .registry => if (ctx.mode == .mark) {
             if (o.a != 0) ctx.vm.heap.header(o.a).mark = traced;
             o.d = ctx.weak;
             ctx.weak = at;

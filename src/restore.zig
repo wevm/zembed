@@ -70,7 +70,8 @@ const Program = struct {
             bc.readU16(p.bytes, pc + 1)
         else
             p.bytes[pc + 1];
-        const inputs = count + effect.pop + @as(u32, @intFromBool(op == .make_class and p.bytes[pc + 3] != 0));
+        const heritage = op == .make_class and p.bytes[pc + 3] != 0;
+        const inputs = count + effect.pop + 2 * @as(u32, @intFromBool(heritage));
         const required = switch (op) {
             .iter_next, .iter_value, .iter_rest, .set_fields => 2,
             .set_home => 3,
@@ -78,7 +79,7 @@ const Program = struct {
             else => inputs,
         };
         if (before - p.c.nslots < required) return false;
-        const after = before - inputs + effect.push + @as(u32, @intFromBool(op == .get_super and p.bytes[pc + 3] != 0));
+        const after = before - inputs + effect.push;
         if (bc.format(op) == .i32) {
             const dst = @as(i64, next) + bc.readI32(p.bytes, pc + 1);
             if (dst < 0 or dst >= p.bytes.len) return false;
@@ -107,8 +108,12 @@ const Program = struct {
             // A linked module has one environment entry per declaration, not per capture.
             .env_box => u < p.c.nslots,
             .get_cap, .set_cap => u < p.c.ncaps,
-            .push_const => u < constants.len and !constants[u].isObject(),
-            .get_global, .set_global, .typeof_global, .get_field, .set_field, .get_method, .delete_field, .define_field, .init_field, .define_method, .throw_const_assign, .declare_global, .define_global, .define_member, .get_super, .new_private => u < constants.len and constants[u].isString(),
+            .push_const => u < constants.len and (!constants[u].isObject() or
+                (h.header(constants[u].payload()).kind == .object and
+                    h.obj(constants[u].payload()).class == .plain and
+                    h.obj(constants[u].payload()).proto == 0)),
+            .get_global, .set_global, .typeof_global, .get_field, .set_field, .get_method, .delete_field, .define_field, .init_field, .define_method, .throw_const_assign, .declare_global, .define_global, .define_member, .new_private => u < constants.len and constants[u].isString(),
+            .check_var, .check_function, .check_lexical, .declare_let, .declare_const, .init_lexical, .has_global => u < constants.len and constants[u].isString(),
             .make_closure, .make_class, .set_fields => u < constants.len and constants[u].isObject() and
                 h.header(constants[u].payload()).kind == .code and p.captures(h, h.code(constants[u].payload())),
             .make_regexp => u + 2 < constants.len and constants[u].isObject() and

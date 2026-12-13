@@ -9,10 +9,7 @@
 //!
 //! `get_iter` also pushes a handler of kind `iter`, so a `return` or an exception that leaves
 //! the loop or pattern closes the iterator, as ECMA-262 IteratorClose requires.
-//! A JavaScript getter of a result's `done` or `value` runs in a frame, as any
-//! call does. Three differences: such a getter on a `yield*` result, or an accessor on the
-//! iterator's `return` while an exception unwinds, is not called, and the result of a `return`
-//! called by a `return` statement is not checked to be an object.
+//! Getters and proxy traps run in frames. The record keeps the result live across a read.
 
 const std = @import("std");
 const assert = std.debug.assert;
@@ -21,6 +18,7 @@ const vm_mod = @import("vm.zig");
 const run_mod = @import("run.zig");
 const generator = @import("generator.zig");
 const builtins = @import("builtins.zig");
+const members = @import("members.zig");
 
 const Value = heap_mod.Value;
 const Vm = vm_mod.Vm;
@@ -41,6 +39,9 @@ const user_closing: u32 = 8;
 /// record's `b` holds the result object, flagged `b_cell`.
 const user_getting_done: u32 = 9;
 const user_getting_value: u32 = 10;
+const user_getting_next: u32 = 11;
+const returning_done: u32 = 12;
+const returning_value: u32 = 13;
 
 /// What one step of a user iterator produced.
 pub const Step = union(enum) {
@@ -135,19 +136,25 @@ pub fn start(vm: *Vm, end: u32, method: Value, next: u32) Error!void {
 }
 
 /// Takes the iterator from the slot once `Symbol.iterator`'s method returned it.
-fn settleOpening(vm: *Vm, end: u32, r: Value) Error!void {
-    if (vm.obj(r).c != user_opening) return;
-    const it = vm.stack[end - 1];
-    if (!it.isObject()) {
-        return fail(vm, r, "not an object");
-    }
-    const next_fn = try vm_mod.getProp(vm, it, try vm.key("next"));
+pub fn settleOpening(vm: *Vm, end: u32, r: Value) Error!bool {
     const o = vm.obj(r);
-    o.value = it;
+    if (o.c == user_opening) {
+        const it = vm.stack[end - 1];
+        if (!it.isObject()) return fail(vm, r, "not an object");
+        const k = try vm.key("next");
+        const found = try vm_mod.lookup(vm, it, k);
+        const called = try members.deliver(vm, found, it, k, end - 1, vm.frame().pc);
+        o.value = it;
+        o.c = user_getting_next;
+        if (called) return true;
+    }
+    if (o.c != user_getting_next) return false;
+    const next_fn = vm.stack[end - 1];
     o.a = if (vm_mod.isCallable(vm, next_fn)) next_fn.payload() else 0;
     o.c = user_ready;
     vm.stack[end - 1] = Value.number(0);
     assert(isUser(vm, r));
+    return false;
 }
 
 /// Advances the record at `vm.sp - 2` by one value. A call resumes at `pc`, the instruction
@@ -156,7 +163,7 @@ fn settleOpening(vm: *Vm, end: u32, r: Value) Error!void {
 pub fn step(vm: *Vm, end: u32, pc: u32, list: ?Value) Error!Step {
     const r = vm.stack[end - 2];
     assert(isUser(vm, r));
-    try settleOpening(vm, end, r);
+    if (try settleOpening(vm, end, r)) return .called;
     const o = vm.obj(r);
     switch (o.c) {
         user_ready => {
@@ -279,35 +286,20 @@ fn readOrCall(
 ) Error!?Value {
     assert(res.isObject());
     assert(vm.obj(r).c == user_stepping);
-    const found = try vm_mod.lookup(vm, res, try vm.key(name));
-    const getter: Value = switch (found) {
-        .accessor => |a| vm.obj(a).value,
-        .value, .proxy => return try readResult(vm, r, res, name),
-    };
-    if (getter == .undefined or vm.obj(getter).class == .native)
-        return try readResult(vm, r, res, name);
+    const key = try vm.key(name);
+    const found = try vm_mod.lookup(vm, res, key);
+    if (found == .value) return found.value;
+    if (found == .accessor and vm.obj(found.accessor).value == .undefined) return .undefined;
+    const called = try members.deliver(vm, found, res, key, end - 1, pc);
+    assert(called);
     vm.obj(r).c = state;
     vm.obj(r).b = res.payload();
     vm.obj(r).bits |= heap_mod.b_cell;
-    run_mod.invoke(vm, getter, res, &.{}, end - 1, pc, 0) catch |err| {
-        if (err == error.NeedGc or err == error.NeedJs) {
-            vm.obj(r).c = user_stepping;
-            vm.obj(r).b = 0;
-            vm.obj(r).bits &= ~heap_mod.b_cell;
-        }
-        return err;
-    };
     return null;
 }
 
-/// `res[name]`. A throw ends the iteration, so no handler closes the iterator for it.
-fn readResult(vm: *Vm, r: Value, res: Value, comptime name: []const u8) Error!Value {
-    assert(res.isObject());
-    const k = try vm.key(name);
-    return vm_mod.getProp(vm, res, k) catch |err| {
-        if (err == error.Throw) vm.obj(r).c = user_done;
-        return err;
-    };
+fn helper(vm: *Vm, comptime name: []const u8) Error!Value {
+    return vm_mod.getProp(vm, Value.object(vm.realm.js), try vm.key(name));
 }
 
 /// Appends the rest of the record's values to its rest list, then leaves the list on the
@@ -343,9 +335,12 @@ pub fn close(vm: *Vm, end: u32, pc: u32) Error!bool {
         vm.sp = end - 2;
         return false;
     }
-    try settleOpening(vm, end, r);
+    if (try settleOpening(vm, end, r)) return true;
     const m: Value = if (vm.obj(r).c == user_ready)
-        try vm_mod.getProp(vm, vm.obj(r).value, try vm.key("return"))
+        switch (try vm_mod.lookup(vm, vm.obj(r).value, vm.realm.str_return)) {
+            .value => |v| v,
+            .accessor, .proxy => try helper(vm, "iteratorClose"),
+        }
     else
         .undefined;
     dropHandler(vm, end - 2);
@@ -377,8 +372,9 @@ fn dropHandler(vm: *Vm, at: u32) void {
 pub fn returnMethod(vm: *Vm, at: u32) Error!Value {
     const r = vm.stack[at];
     if (!isUser(vm, r) or vm.obj(r).c != user_ready) return .undefined;
-    const m = try vm_mod.getProp(vm, vm.obj(r).value, try vm.key("return"));
-    return if (vm_mod.isCallable(vm, m)) m else .undefined;
+    const found = try vm_mod.lookup(vm, vm.obj(r).value, vm.realm.str_return);
+    if (found == .value and found.value.isNullish()) return .undefined;
+    return helper(vm, "iteratorClose");
 }
 
 /// Calls `m`, the iterator's `return`, for the record at stack index `at` while a `return`
@@ -404,7 +400,7 @@ pub fn closeForThrow(vm: *Vm, at: u32, exception: Value) bool {
     const found = vm_mod.lookup(vm, it, vm.realm.str_return) catch return false;
     const m = switch (found) {
         .value => |v| v,
-        .accessor, .proxy => return false,
+        .accessor, .proxy => helper(vm, "iteratorClose") catch return false,
     };
     if (!vm_mod.isCallable(vm, m)) return false;
     vm.land(at, exception);
@@ -430,13 +426,13 @@ pub fn closeForThrow(vm: *Vm, at: u32, exception: Value) bool {
 pub fn delegate(vm: *Vm, end: u32, pc: u32) Error!bool {
     const r = vm.stack[end - 2];
     assert(isUser(vm, r));
-    if (vm.obj(r).c == user_opening) {
-        try settleOpening(vm, end, r);
+    if (vm.obj(r).c == user_opening or vm.obj(r).c == user_getting_next) {
+        if (try settleOpening(vm, end, r)) return true;
         vm.stack[end - 1] = .undefined;
     }
     return switch (vm.obj(r).c) {
         user_ready => delegateCall(vm, end, r, pc),
-        user_stepping => delegateResult(vm, end, r, pc),
+        user_stepping, user_getting_done, returning_done, user_getting_value, returning_value => delegateResult(vm, end, r, pc),
         else => unreachable,
     };
 }
@@ -447,16 +443,17 @@ fn delegateCall(vm: *Vm, end: u32, r: Value, pc: u32) Error!bool {
     const it = vm.obj(r).value;
     const m: Value = switch (mode) {
         0 => if (vm.obj(r).a == 0) .undefined else Value.object(vm.obj(r).a),
-        1 => try vm_mod.getProp(vm, it, try vm.key("return")),
-        else => try vm_mod.getProp(vm, it, try vm.key("throw")),
+        1 => switch (try vm_mod.lookup(vm, it, vm.realm.str_return)) {
+            .value => |v| v,
+            else => try helper(vm, "delegateReturn"),
+        },
+        else => try throwMethod(vm, it, r),
     };
     if (mode == 1 and m.isNullish()) {
         vm.obj(r).c = user_done;
+        dropHandler(vm, end - 2);
         return returnFrom(vm, end, received);
     }
-    // The record stays open, so the unwind closes the iterator before this error leaves.
-    if (mode == 2 and m.isNullish())
-        return vm.throwType("iterator does not have a throw method", .{});
     if (!vm_mod.isCallable(vm, m)) {
         return fail(vm, r, "not a function");
     }
@@ -473,6 +470,20 @@ fn delegateCall(vm: *Vm, end: u32, r: Value, pc: u32) Error!bool {
     return true;
 }
 
+/// A missing throw method closes the iterator before the TypeError. Without a close
+/// method the error belongs to the delegating frame itself.
+fn throwMethod(vm: *Vm, it: Value, r: Value) Error!Value {
+    const found = try vm_mod.lookup(vm, it, try vm.key("throw"));
+    if (found == .value) {
+        if (!found.value.isNullish()) return found.value;
+        const close_method = try vm_mod.lookup(vm, it, vm.realm.str_return);
+        if (close_method == .value and close_method.value.isNullish()) {
+            return fail(vm, r, "iterator does not have a throw method");
+        }
+    }
+    return helper(vm, "delegateThrow");
+}
+
 /// The generator method that `m` is, if it is one.
 fn genMethod(vm: *Vm, m: Value) ?generator.Mode {
     if (vm.obj(m).class != .native) return null;
@@ -484,19 +495,40 @@ fn genMethod(vm: *Vm, m: Value) ?generator.Mode {
 }
 
 fn delegateResult(vm: *Vm, end: u32, r: Value, pc: u32) Error!bool {
-    const res = vm.stack[end - 1];
-    if (!res.isObject()) {
-        return fail(vm, r, "not an object");
-    }
-    const done = vm_mod.toBool(vm, try readResult(vm, r, res, "done"));
-    if (!done) {
+    const o = vm.obj(r);
+    const state = o.c;
+    const slot = vm.stack[end - 1];
+    const res = if (state == user_stepping) slot else Value.object(o.b);
+    if (!res.isObject()) return fail(vm, r, "not an object");
+    // A getter needs `b` for its receiver, so its continuation encodes the return mode.
+    const returning = switch (state) {
+        user_stepping => o.b == 1,
+        returning_done, returning_value => true,
+        else => false,
+    };
+    const got_value = state == user_getting_value or state == returning_value;
+    const done_state = if (returning) returning_done else user_getting_done;
+    const done = if (state == user_stepping)
+        try readOrCall(vm, end, r, res, "done", pc, done_state) orelse return true
+    else if (got_value) Value.true else slot;
+    if (!vm_mod.toBool(vm, done)) {
+        vm.stack[end - 1] = res;
+        errdefer vm.stack[end - 1] = slot;
         try generator.yieldRaw(vm, pc, r, user_ready);
+        o.bits &= ~heap_mod.b_cell;
+        o.b = 0;
         return true;
     }
-    const v = try readResult(vm, r, res, "value");
-    vm.obj(r).c = user_done;
-    if (vm.obj(r).b == 1) return returnFrom(vm, end, v);
+    o.c = user_stepping;
+    errdefer o.c = state;
+    const value_state = if (returning) returning_value else user_getting_value;
+    const v = if (got_value) slot else try readOrCall(vm, end, r, res, "value", pc, value_state) orelse
+        return true;
+    o.bits &= ~heap_mod.b_cell;
+    o.b = 0;
+    o.c = user_done;
     dropHandler(vm, end - 2);
+    if (returning) return returnFrom(vm, end, v);
     vm.stack[end - 2] = v;
     vm.sp = end - 1;
     return false;

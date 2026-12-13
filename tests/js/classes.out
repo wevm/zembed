@@ -107,3 +107,5 @@
 {"status":1,"report":{"calls":[],"output":[{"text":"[5,2,1]","type":"text"}]}}
 //@ names-whole-value-only 134b550faa11a258
 {"status":1,"report":{"calls":[],"output":[{"text":"[\"\",\"\",\"\",\"\",\"e\",\"f\",\"g\",\"\",\"\",\"j\",\"call\"]","type":"text"}]}}
+//@ lexical-super-reference 8039832563a0fee7
+{"status":1,"report":{"calls":[],"output":[{"text":"4 | 5","type":"text"}]}}

@@ -50,7 +50,7 @@ pub fn main(init: std.process.Init) !void {
     }
     var source: std.Io.Writer.Allocating = .init(gpa);
     defer source.deinit();
-    try js.lz.compress(gpa, script, &source.writer, 512);
+    try js.lz.compressImage(gpa, script, &source.writer);
     try std.Io.Dir.cwd().writeFile(io, .{ .sub_path = args[4], .data = source.written() });
     // A collection before writing leaves out what building the realm left behind.
     js.gc.collect(engine);
@@ -67,8 +67,12 @@ pub fn main(init: std.process.Init) !void {
             if (script.len > js.stored_heap_offset - js.image_header) return error.PreludeTooLong;
             @memcpy(out.written()[js.image_header..][0..script.len], script);
         } else {
+            // Keep the suffix table out of the public image writer's memory budget.
+            try js.lz.decompress(out.written()[js.image_header..], scratch);
+            out.writer.end = js.image_header;
+            try js.realm.encode(init.arena.allocator(), scratch, &out.writer);
             // A cell may thaw a native snapshot on wasm. Both must hash the same realm.
-            const decoded = try js.decodeImage(gpa, out.written());
+            const decoded = try js.realm.decode(gpa, out.written()[js.image_header..], scratch);
             defer gpa.free(decoded);
             if (!std.mem.eql(u8, decoded, memory[0..engine.heap.top])) return error.RealmMismatch;
         }

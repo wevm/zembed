@@ -1,5 +1,7 @@
 # quickjs-ng's replies at a71d444b, recorded by jsdiff and frozen (tools/jsdiff.zig).
-# Node V8: generator-method-shadow.
+# Node V8: generator-method-shadow and generator-target-close.
+//@ generator-target-close ca605c8718ac1baf
+{"status":1,"report":{"calls":[],"output":[{"text":"[\"next\",\"key\",\"return\",\"TypeError\"]","type":"text"}]}}
 //@ generator-method-shadow 8da2dd77757fe663
 {"status":1,"report":{"calls":[],"output":[{"text":"[1,41,2]","type":"text"}]}}
 //@ generator-1 f507c4a571383522

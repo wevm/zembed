@@ -638,6 +638,12 @@ fn construct(vm: *Vm, kind: Kind, args: []const Value) Error!Value {
         else => {},
     }
     if (!iter.iterable(vm, src)) return vm.slowPath(slow);
+    if (vm.obj(src).class == .array) {
+        const next = try vm_mod.lookup(vm, Value.object(vm.realm.iterator), try vm.key("next"));
+        if (next != .value or !next.value.isObject() or vm.obj(next.value).class != .native or
+            vm.obj(next.value).a != builtins.nativeId("ArrayIterator.prototype.next"))
+            return vm.slowPath(slow);
+    }
     const list = if (vm_mod.denseArray(vm, src)) src else blk: {
         const l = try vm.newArray(0);
         try iter.appendAll(vm, l, src);
@@ -679,7 +685,7 @@ fn copyElements(vm: *Vm, dst: []u8, to: Kind, src: []const u8, from: Kind, n: u3
     assert(to.isBig() == from.isBig());
     if (to.size() == from.size() and (to == from or to.isBig())) {
         const bytes = n * to.size();
-        std.mem.copyForwards(u8, dst[0..bytes], src[0..bytes]);
+        @memmove(dst[0..bytes], src[0..bytes]);
         return;
     }
     var i: u32 = 0;
@@ -812,14 +818,14 @@ fn searchOf(comptime mode: enum { index, last, includes }) builtins.Fn {
     return struct {
         fn f(vm: *Vm, this: Value, args: []const Value) Error!Value {
             const s0 = try validate(vm, this);
+            const len: i64 = s0.len;
+            const not_found: Value = if (mode == .includes) .false else num(-1);
+            if (len == 0) return not_found;
             if (try argsNeedJs(vm, args, 1)) return vm.slowPath(switch (mode) {
                 .index => "typedIndexOf",
                 .last => "typedLastIndexOf",
                 .includes => "typedIncludes",
             });
-            const len: i64 = s0.len;
-            const not_found: Value = if (mode == .includes) .false else num(-1);
-            if (len == 0) return not_found;
             var k: i64 = if (mode == .last) len - 1 else 0;
             if (args.len > 1) {
                 const x = try toInteger(vm, args[1]);
@@ -1087,7 +1093,10 @@ fn base64Options(vm: *Vm, options: Value, last: bool, omit: bool) Error!?Base64O
     if (options == .undefined) return out;
     if (!options.isObject()) return vm.throwType("options must be an object", .{});
     const fields = [_][]const u8{ "alphabet", "lastChunkHandling", "omitPadding" };
-    for (fields) |name| if (try fieldNeedsJs(vm, options, name)) return null;
+    for (fields) |name| {
+        // Options use exact strings or ToBoolean. No option calls ToPrimitive.
+        if (try vm_mod.lookup(vm, options, try vm.key(name)) != .value) return null;
+    }
     const alphabet = try vm_mod.getProp(vm, options, try vm.key("alphabet"));
     if (alphabet != .undefined) {
         if (!alphabet.isString()) return vm.throwType("expected string for alphabet", .{});
@@ -1278,6 +1287,7 @@ fn fromOf(comptime hex: bool) builtins.Fn {
     return struct {
         fn f(vm: *Vm, this: Value, args: []const Value) Error!Value {
             _ = this;
+            if (vm.constructing) return vm.throwType("not a constructor", .{});
             const s = arg(args, 0);
             if (!s.isString()) return vm.throwType("expected string", .{});
             const opts = if (hex) Base64Options{} else try base64Options(vm, arg(args, 1), true, false) orelse return vm.slowPath("fromBase64");
@@ -1402,7 +1412,7 @@ fn getterOf(comptime kind: Kind, comptime name: []const u8) builtins.Fn {
 
 fn viewGet(vm: *Vm, this: Value, args: []const Value, kind: Kind, slow: []const u8) Error!Value {
     const dv = try thisView(vm, this);
-    if (try argsNeedJs(vm, args, 0)) return vm.slowPath(slow);
+    if (try vm_mod.needsJs(vm, arg(args, 0))) return vm.slowPath(slow);
     const pos = try toIndex(vm, arg(args, 0));
     const little = vm_mod.toBool(vm, arg(args, 1));
     const size = kind.size();
@@ -1424,11 +1434,12 @@ fn setterOf(comptime kind: Kind, comptime name: []const u8) builtins.Fn {
 
 fn viewSet(vm: *Vm, this: Value, args: []const Value, kind: Kind, slow: []const u8) Error!Value {
     const dv = try thisView(vm, this);
-    if (try argsNeedJs(vm, args, 0)) return vm.slowPath(slow);
+    if (isImmutable(vm, dv)) return immutable(vm);
+    if (try vm_mod.needsJs(vm, arg(args, 0))) return vm.slowPath(slow);
     const pos = try toIndex(vm, arg(args, 0));
+    if (try vm_mod.needsJs(vm, arg(args, 1))) return vm.slowPath(slow);
     const v = try coerce(vm, kind, arg(args, 1));
     const little = vm_mod.toBool(vm, arg(args, 2));
-    if (isImmutable(vm, dv)) return immutable(vm);
     const size = kind.size();
     const bytes = try viewBytes(vm, dv, pos, size);
     var tmp: [8]u8 = undefined;
@@ -1464,7 +1475,22 @@ fn kindCtors() [kind_count]builtins.Native {
 /// `__intrinsics.typedLength(o)`: ValidateTypedArray for `builtins.js`, the length or a throw.
 fn typedLength(vm: *Vm, this: Value, args: []const Value) Error!Value {
     _ = this;
+    if (arg(args, 1) == .true) return num((try writable(vm, arg(args, 0))).len);
     return num((try validate(vm, arg(args, 0))).len);
+}
+
+/// Subarray needs the original offset even when the public getter returns zero.
+fn subarrayArgs(vm: *Vm, this: Value, args: []const Value) Error!Value {
+    _ = this;
+    const ta = try thisTyped(vm, arg(args, 0));
+    const o = vm.obj(ta);
+    const tracking = o.d & view_tracking != 0 and arg(args, 2) == .undefined;
+    const list = try vm.newArray(if (tracking) 2 else 3);
+    const a = vm.elements(list);
+    a[0] = o.value;
+    a[1] = num(o.a);
+    if (!tracking) a[2] = arg(args, 1);
+    return list;
 }
 
 /// `__intrinsics.typedKind(o)`: the kind name of typed array `o`, or undefined.
@@ -1525,6 +1551,7 @@ pub const table = [_]builtins.Native{
     .{ .path = "DataView.prototype.get byteOffset", .len = 0, .f = viewByteOffset },
 } ++ viewMethods() ++ [_]builtins.Native{
     .{ .path = "__intrinsics.typedLength", .len = 1, .f = typedLength },
+    .{ .path = "__intrinsics.subarrayArgs", .len = 3, .f = subarrayArgs },
     .{ .path = "__intrinsics.typedKind", .len = 1, .f = typedKind },
 };
 

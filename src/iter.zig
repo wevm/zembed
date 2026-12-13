@@ -105,6 +105,8 @@ pub fn forIn(vm: *Vm, end: u32, resume_at: u32) Error!bool {
         return true;
     }
     const keys = if (v.isObject()) try ownKeys(vm, v) else try vm.newArray(0);
+    // Keep the source alive to skip keys deleted before their turn.
+    if (v.isObject()) vm.obj(keys).value = v;
     vm.stack[end - 1] = keys;
     return false;
 }
@@ -148,11 +150,11 @@ fn keysOf(vm: *Vm, v: Value, hidden: bool) Error!Value {
     const skip: u32 = if (hidden) vm_mod.prop_private else vm_mod.prop_hidden;
     const o = vm.obj(v);
     var n: u32 = 0;
-    if (o.class == .array) n = o.b;
+    if (o.class == .array) n = o.buffered();
     if (o.class == .typed) n = typed.length(vm, v);
     if (o.class == .box and o.value.isString()) n = vm.heap.strLen(o.value.payload());
     const list = try vm.newArray(0);
-    const is_fn = hidden and (o.class == .closure or o.class == .native);
+    const is_fn = o.class == .closure or o.class == .native;
     const is_closure = is_fn and o.class == .closure;
     var i: u32 = 0;
     while (i < n) : (i += 1) {
@@ -171,7 +173,7 @@ fn keysOf(vm: *Vm, v: Value, hidden: bool) Error!Value {
     // An array's attributed elements fill holes between its other indices.
     if (o.class == .array and ints > 0 and dense > 0) try mergeIndexKeys(vm, list, dense);
     // A function's own names follow its integer keys, as every object's integer keys come first.
-    if (is_fn) try functionNames(vm, v, list);
+    if (is_fn) try functionNames(vm, v, list, hidden);
     // An array's or string box's `length` follows its indices and precedes its other keys.
     const has_length = o.class == .array or (o.class == .box and o.value.isString());
     if (hidden and has_length) try vm.arrayPush(list, Value.string(try vm.key("length")));
@@ -191,13 +193,19 @@ fn keysOf(vm: *Vm, v: Value, hidden: bool) Error!Value {
 
 /// The names a function lists first: `length`, `name`,
 /// and a closure's `prototype`, which a constructor or generator makes on first read.
-fn functionNames(vm: *Vm, f: Value, list: Value) Error!void {
+fn functionNames(vm: *Vm, f: Value, list: Value, hidden: bool) Error!void {
     const o = vm.obj(f);
     // A deleted `length` or `name` is gone, and one redefined in place keeps its position.
-    if (o.bits & heap_mod.length_deleted == 0)
-        try vm.arrayPush(list, Value.string(try vm.key("length")));
-    if (o.bits & heap_mod.name_deleted == 0)
-        try vm.arrayPush(list, Value.string(try vm.key("name")));
+    for ([_][]const u8{ "length", "name" }) |name| {
+        const key = try vm.key(name);
+        if (vm_mod.metaDeleted(vm, f, key)) continue;
+        if (!hidden) {
+            const i = vm_mod.findOwn(vm, f.payload(), key) orelse continue;
+            if (vm_mod.props(vm, f.payload())[i].flags & vm_mod.prop_hidden != 0) continue;
+        }
+        try vm.arrayPush(list, Value.string(key));
+    }
+    if (!hidden) return;
     if (o.class != .closure) return;
     const k = try vm.key("prototype");
     const has = vm_mod.hasPrototype(vm.heap.code(o.a).flags) or
@@ -264,10 +272,15 @@ pub fn next(vm: *Vm, source: Value, position: *Value) Error!?Value {
     const o = vm.obj(source);
     switch (o.class) {
         .array => {
-            if (at >= o.b) return null;
-            const v = try vm_mod.readElement(vm, source, at);
-            position.* = Value.number(@floatFromInt(at + 1));
-            return v;
+            var i = at;
+            while (i < o.b) : (i += 1) {
+                const v = try vm_mod.readElement(vm, source, i);
+                if (o.value.isObject() and v.isString() and
+                    !try @import("object.zig").hasOwn(vm, o.value, v.payload())) continue;
+                position.* = Value.number(@floatFromInt(i + 1));
+                return v;
+            }
+            return null;
         },
         .map, .set => return collectionNext(vm, source, position, if (o.class == .map) 2 else 1),
         .iter => return iterNext(vm, source),
@@ -381,8 +394,15 @@ fn typedStep(vm: *Vm, it: Value, source: Value, mode: u32) Error!?Value {
 
 /// A new iterator over `source` in `mode`.
 pub fn newIter(vm: *Vm, source: Value, mode: u32) Error!Value {
-    const it = try vm.newObject(vm.realm.iterator, .iter);
+    const proto = if (source.isObject()) switch (vm.obj(source).class) {
+        .map => vm.realm.map_iterator,
+        .set => vm.realm.set_iterator,
+        else => vm.realm.iterator,
+    } else vm.realm.iterator;
+    const it = try vm.newObject(proto, .iter);
     const o = vm.obj(it);
+    // Keep the brand after exhaustion or a change to the public prototype.
+    o.a = proto;
     o.value = source;
     o.c = mode;
     return it;

@@ -4,9 +4,7 @@
 //! the VM's scratch buffer and its fuel. Replacement callbacks run in `builtins.js`, which reads
 //! the matches from `__intrinsics.matches`.
 //!
-//! Case mapping covers ASCII, Latin-1, Latin Extended-A, Greek, and Cyrillic, and `ß` uppercases
-//! to `SS`. Other scripts keep their case. `normalize`
-//! returns the string unchanged and `localeCompare` orders by code unit.
+//! Locale-free comparison orders NFC strings by code unit.
 
 const std = @import("std");
 const assert = std.debug.assert;
@@ -17,6 +15,7 @@ const number = @import("number.zig");
 const regexp = @import("regexp.zig");
 const iter = @import("iter.zig");
 const natives = @import("natives.zig");
+const mappings = @import("mappings.zig");
 
 const Value = heap_mod.Value;
 const Vm = vm_mod.Vm;
@@ -58,7 +57,7 @@ pub const table = [_]Native{
     .{ .path = "String.prototype.repeat", .len = 1, .f = repeat },
     .{ .path = "String.prototype.concat", .len = 1, .f = concat },
     .{ .path = "String.prototype.localeCompare", .len = 1, .f = localeCompare },
-    .{ .path = "String.prototype.normalize", .len = 0, .f = valueOf },
+    .{ .path = "String.prototype.normalize", .len = 0, .f = normalize },
     .{ .path = "String.prototype.split", .len = 2, .f = split },
     .{ .path = "String.prototype.match", .len = 1, .f = match },
     .{ .path = "String.prototype.matchAll", .len = 1, .f = matchAll },
@@ -103,6 +102,7 @@ fn valueOf(vm: *Vm, this: Value, args: []const Value) Error!Value {
 
 fn fromCharCode(vm: *Vm, this: Value, args: []const Value) Error!Value {
     _ = this;
+    if (vm.constructing) return vm.throwType("not a constructor", .{});
     // The first pass converts every argument. The run loop keeps each conversion for the call,
     // so the second reads the same units without running JavaScript twice.
     var wide = false;
@@ -290,16 +290,12 @@ fn lastIndexOf(vm: *Vm, this: Value, args: []const Value) Error!Value {
     return num(if (last) |i| @floatFromInt(i) else -1);
 }
 
-fn notRegExp(vm: *Vm, v: Value) Error!void {
-    if (v.isObject() and vm.obj(v).class == .regexp) return vm.throwType("argument must not be a RegExp", .{});
-}
-
 fn includes(vm: *Vm, this: Value, args: []const Value) Error!Value {
     if (speed and args.len == 1 and this.isString() and args[0].isString()) {
         return Value.boolean(find(vm, this.payload(), args[0].payload(), 0) != null);
     }
+    if (arg(args, 0).isObject()) return vm.slowPath("includes");
     const s = try thisString(vm, this);
-    try notRegExp(vm, arg(args, 0));
     const needle = try vm_mod.toStr(vm, arg(args, 0));
     const from = try clampPos(vm, arg(args, 1), vm.heap.strLen(s), 0);
     return Value.boolean(find(vm, s, needle, from) != null);
@@ -314,16 +310,16 @@ fn matchesAt(vm: *Vm, s: u32, needle: u32, i: u32) bool {
 }
 
 fn startsWith(vm: *Vm, this: Value, args: []const Value) Error!Value {
+    if (arg(args, 0).isObject()) return vm.slowPath("startsWith");
     const s = try thisString(vm, this);
-    try notRegExp(vm, arg(args, 0));
     const needle = try vm_mod.toStr(vm, arg(args, 0));
     const from = try clampPos(vm, arg(args, 1), vm.heap.strLen(s), 0);
     return Value.boolean(matchesAt(vm, s, needle, from));
 }
 
 fn endsWith(vm: *Vm, this: Value, args: []const Value) Error!Value {
+    if (arg(args, 0).isObject()) return vm.slowPath("endsWith");
     const s = try thisString(vm, this);
-    try notRegExp(vm, arg(args, 0));
     const needle = try vm_mod.toStr(vm, arg(args, 0));
     const end = try clampPos(vm, arg(args, 1), vm.heap.strLen(s), vm.heap.strLen(s));
     const m = vm.heap.strLen(needle);
@@ -357,72 +353,10 @@ fn substr(vm: *Vm, this: Value, args: []const Value) Error!Value {
     return Value.string(try vm.heap.substring(s, from, from + len));
 }
 
-fn upper(u: u16) u16 {
-    if (u >= 'a' and u <= 'z') return u - 32;
-    if (u < 0x80) return u;
-    if (u == 0xB5) return 0x39C;
-    if (u == 0xFF) return 0x178;
-    if (u >= 0xE0 and u <= 0xFE and u != 0xF7) return u - 32;
-    if (u >= 0x100 and u <= 0x17F and u != 0x131 and u != 0x138 and u != 0x149 and u != 0x17F) {
-        const odd_pairs = (u >= 0x139 and u <= 0x148) or (u >= 0x179 and u <= 0x17E);
-        if (odd_pairs) return if (u % 2 == 0) u - 1 else u;
-        return if (u % 2 == 1) u - 1 else u;
-    }
-    if (u >= 0x3B1 and u <= 0x3C9 and u != 0x3C2) return u - 32;
-    if (u == 0x3C2) return 0x3A3;
-    if (u >= 0x430 and u <= 0x44F) return u - 32;
-    if (u >= 0x450 and u <= 0x45F) return u - 80;
-    return u;
-}
-
-fn lower(u: u16) u16 {
-    if (u >= 'A' and u <= 'Z') return u + 32;
-    if (u < 0x80) return u;
-    if (u >= 0xC0 and u <= 0xDE and u != 0xD7) return u + 32;
-    if (u == 0x178) return 0xFF;
-    if (u >= 0x100 and u <= 0x17F and u != 0x130 and u != 0x131 and u != 0x138 and u != 0x149 and u != 0x17F) {
-        const odd_pairs = (u >= 0x139 and u <= 0x148) or (u >= 0x179 and u <= 0x17E);
-        if (odd_pairs) return if (u % 2 == 1) u + 1 else u;
-        return if (u % 2 == 0) u + 1 else u;
-    }
-    if (u >= 0x391 and u <= 0x3A9 and u != 0x3A2) return u + 32;
-    if (u >= 0x410 and u <= 0x42F) return u + 32;
-    if (u >= 0x400 and u <= 0x40F) return u + 80;
-    return u;
-}
-
 fn mapCase(vm: *Vm, this: Value, to_upper: bool) Error!Value {
     const s = try thisString(vm, this);
-    const n = vm.heap.strLen(s);
     if (try mapAscii(vm, s, to_upper)) |out| return Value.string(out);
-    var extra: u32 = 0;
-    var i: u32 = 0;
-    if (to_upper) while (i < n) : (i += 1) {
-        if (vm.heap.unit(s, i) == 0xDF) extra += 1;
-    };
-    var wide = vm.heap.strWide(s);
-    i = 0;
-    while (i < n and !wide) : (i += 1) {
-        const u = vm.heap.unit(s, i);
-        const m = if (to_upper) upper(u) else lower(u);
-        wide = m >= 0x100;
-    }
-    const out = try vm.heap.newString(n + extra, wide);
-    var j: u32 = 0;
-    i = 0;
-    while (i < n) : (i += 1) {
-        const u = vm.heap.unit(s, i);
-        if (to_upper and u == 0xDF) {
-            setUnit(vm, out, j, 'S');
-            setUnit(vm, out, j + 1, 'S');
-            j += 2;
-            continue;
-        }
-        setUnit(vm, out, j, if (to_upper) upper(u) else lower(u));
-        j += 1;
-    }
-    assert(j == n + extra);
-    return Value.string(out);
+    return Value.string(try mappings.changeCase(vm, s, to_upper));
 }
 
 /// The case mapping of narrow string `s` when all its units are ASCII, whose mapping keeps
@@ -638,10 +572,23 @@ fn concat(vm: *Vm, this: Value, args: []const Value) Error!Value {
     return Value.string(s);
 }
 
+fn normalize(vm: *Vm, this: Value, args: []const Value) Error!Value {
+    const s = try thisString(vm, this);
+    const form = arg(args, 0);
+    const f = if (form == .undefined) try vm.key("NFC") else try vm_mod.toStr(vm, form);
+    const compat = vm.heap.strIs(f, "NFKC") or vm.heap.strIs(f, "NFKD");
+    if (!compat and !vm.heap.strIs(f, "NFC") and !vm.heap.strIs(f, "NFD"))
+        return vm.throwError(vm.realm.range_error, "invalid normalization form");
+    const composed = vm.heap.unit(f, vm.heap.strLen(f) - 1) == 'C';
+    return Value.string(try mappings.normalize(vm, s, compat, composed));
+}
+
 fn localeCompare(vm: *Vm, this: Value, args: []const Value) Error!Value {
     const s = try thisString(vm, this);
     const other = try vm_mod.toStr(vm, arg(args, 0));
-    return num(switch (vm.heap.strOrder(s, other)) {
+    const a = try mappings.normalize(vm, s, false, true);
+    const b = try mappings.normalize(vm, other, false, true);
+    return num(switch (vm.heap.strOrder(a, b)) {
         .lt => -1,
         .eq => 0,
         .gt => 1,

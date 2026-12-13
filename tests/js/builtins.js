@@ -326,7 +326,7 @@ for (const src of [['a', 'return a +'], ['a){', ''], ['a', 'b', '}']]) {
   try { Function(...src); p('compiled', src) } catch (e) { p(e.name) }
 }
 //@ eval-indirect
-// eval compiles its argument as strict code of the global scope and returns its completion.
+// Indirect eval reads global bindings, but keeps lexical declarations local to each call.
 p(eval('1 + 1'), eval('let a = 2; a * 3'), typeof a, eval(42), eval('if (true) { 7 } else { 8 }'))
 const twice = eval('(function (n) { return n * 2 })')
 // eval is always indirect in djs and zembed, where quickjs-ng's `eval('this')` in a module is
@@ -334,6 +334,12 @@ const twice = eval('(function (n) { return n * 2 })')
 p(twice(4), String(twice), (0, eval)('typeof globalThis'), (0, eval)('this') === globalThis)
 try { eval('1 +') } catch (e) { p(e.name) }
 try { eval('null.x') } catch (e) { p(e.name) }
+eval?.('var dynamicVar = 12; function dynamicRead() { return dynamicVar }')
+p(dynamicRead(), Object.getOwnPropertyDescriptor(globalThis, 'dynamicVar').configurable)
+eval?.('"use strict"; var dynamicVar = 99;')
+p(dynamicRead(), Function('a', 'a', 'return a')(1, 7))
+try { Function('a', 'a', '/* first */ "other"; "use strict";') } catch (e) { p(e.name) }
+try { missingCellName = (globalThis.missingCellName = 5) } catch (e) { p(e.name, globalThis.missingCellName) }
 //@ typeof-undeclared-nested
 // typeof of an undeclared global inside a function reads "undefined" instead of throwing.
 function probe() { return typeof notDefinedAnywhere }
@@ -541,3 +547,14 @@ p(sizes)
 const s = '1234567 1234 123 12 1'
 p(s.match(/\d{2,4}\d/g), s.match(/\d{2,4}?\d/g), s.match(/\d{2,4}7/g))
 p('éÿX'.match(/[À-ÿ]+X/), 'AAz'.match(/[a-z]+z/i), s.match(/(?<=\d{2,4}) /g))
+//@ array-copy-species
+const a = [1, 2, 3]
+a.constructor = { [Symbol.species]: function (n) { this.size = n } }
+const part = a.slice(1)
+const removed = a.splice(0, 1)
+p(part.size, part[0], removed.size, removed[0], a)
+//= 2 | 2 | 1 | 1 | [2,3]
+const source = { length: 3, get 1() { throw 'discarded' }, 2: 7 }
+const copy = Array.prototype.with.call(source, 1, 4)
+p(0 in copy, copy, Array.prototype.toSpliced.call(source, 1, 1))
+//= true | [null,4,7] | [null,7]

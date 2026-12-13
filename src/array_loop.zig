@@ -111,8 +111,10 @@ fn predicate(vm: *Vm, code: *const heap.Code, captures: []const Value, input: Va
                     const x = stack[sp - 2];
                     const y = stack[sp - 1];
                     if (!x.isNumber() or !y.isNumber()) return null;
+                    const pass = compare(op, x.asNumber(), y.asNumber());
+                    if (pc < bytes.len and bytes[pc] == @backingInt(Op.ret)) return pass;
                     sp -= 1;
-                    stack[sp - 1] = Value.boolean(compare(op, x.asNumber(), y.asNumber()));
+                    stack[sp - 1] = Value.boolean(pass);
                 },
                 .jump_false_keep, .jump_true_keep => {
                     const by = bc.readI32(bytes, at);

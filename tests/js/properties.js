@@ -152,3 +152,15 @@ const call = (x) => x.at(0); const a = [5]; const r = [call(a), call(a)]; const 
 const call = (s) => s.trim(); const r = [call(' a '), call(new String(' b '))]; String.prototype.trim = function () { return 'T' }; r.push(call(' c ')); show(r)
 //@ site-moved
 const P = { a() { return 'a' }, b() { return 'b' } }; const o = Object.create(P); const call = (x) => x.a(); const r = [call(o), call(o)]; delete P.a; P.a = function () { return 'a2' }; r.push(call(o)); show(r)
+//@ sparse-length
+const max = 4294967295
+const a = new Array(max)
+a[max] = 'named'
+a[max - 1] = { x: 7 }
+a[0] = 1
+Object.defineProperty(a, 1000000, { value: 2 })
+await tools.wait(1)
+show([a.length, a[max - 1].x, Object.getOwnPropertyNames(a), 500 in a])
+try { a.length = 0 } catch (e) { show([e.name, a.length, max - 1 in a, a[max]]) }
+a.length = max
+show([a[0], a[1000000], max - 1 in a])

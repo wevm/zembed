@@ -34,7 +34,7 @@ const Value = heap_mod.Value;
 const Vm = vm_mod.Vm;
 
 pub const magic: u32 = 0x7a6a7372;
-pub const version: u32 = 10;
+pub const version: u32 = 11;
 /// The seed of the checksum at the end of a snapshot.
 const checksum_seed: u64 = 0x7a6a73;
 
@@ -131,12 +131,17 @@ fn writeRest(w: *Out, gpa: std.mem.Allocator, heap: []const u8, pinned: u32) Wri
     assert(heap.len % 16 == 0);
     // Only the bytes from `pinned` on are coded, so a small run over a large realm copies
     // and allocates only its own cells.
-    const coded = try gpa.alloc(u8, heap.len - pinned);
-    defer gpa.free(coded);
+    // The transform initializes every byte. Avoid two extra fills in safe builds.
+    const len = heap.len - pinned;
+    const coded: []u8 = if (len == 0) &.{} else blk: {
+        const bytes = gpa.rawAlloc(len, .@"1", @returnAddress()) orelse return error.OutOfMemory;
+        break :blk bytes[0..len];
+    };
+    defer if (len != 0) gpa.rawFree(coded, .@"1", @returnAddress());
     deltaEncode(heap, coded, pinned);
     var packed_bytes: std.Io.Writer.Allocating = .init(gpa);
     defer packed_bytes.deinit();
-    lz.compress(gpa, coded, &packed_bytes.writer, 64) catch |e| switch (e) {
+    lz.compress(gpa, coded, &packed_bytes.writer, 68) catch |e| switch (e) {
         error.WriteFailed => return error.OutOfMemory,
         error.OutOfMemory => return error.OutOfMemory,
     };
@@ -173,7 +178,7 @@ fn earlier(heap: []const u8, last: *const [slots]u32, at: u32) u32 {
 fn deltaEncode(heap: []const u8, out: []u8, pinned: u32) void {
     assert(heap.len - pinned == out.len);
     if (pinned != 0) assert(pinned >= 16);
-    @memcpy(out, heap[pinned..]);
+    if (pinned == 0) out[0..16].* = heap[0..16].*;
     var last: [slots]u32 = @splat(0);
     var at: u32 = @max(pinned, 16);
     while (at < heap.len) {
@@ -181,19 +186,24 @@ fn deltaEncode(heap: []const u8, out: []u8, pinned: u32) void {
         assert(h.size >= 16);
         assert(h.size % 16 == 0);
         const prev = earlier(heap, &last, at);
-        if (prev != 0) {
-            var p: u32 = 16;
-            while (p < h.size) : (p += 4) {
-                const a = std.mem.readInt(u32, heap[at + p ..][0..4], .little);
-                const b = std.mem.readInt(u32, heap[prev + p ..][0..4], .little);
-                std.mem.writeInt(u32, out[at - pinned + p ..][0..4], a -% b, .little);
-            }
+        const cell = heap[at..][0..h.size];
+        const dst = out[at - pinned ..][0..h.size];
+        if (prev == 0) {
+            @memcpy(dst, cell);
+        } else {
+            dst[0..16].* = cell[0..16].*;
+            const now = std.mem.bytesAsSlice(Words, cell[16..]);
+            const old = std.mem.bytesAsSlice(Words, heap[prev..][16..h.size]);
+            for (std.mem.bytesAsSlice(Words, dst[16..]), now, old) |*v, a, b| v.* = a -% b;
         }
         last[slot(h)] = at;
         at += h.size;
     }
     assert(at == heap.len);
 }
+
+// A cell consists of whole 16-byte blocks. Each lane wraps independently.
+const Words = @Vector(4, u32);
 
 /// Undo each delta during the verifier's first walk. Its bitmap occupies the start of
 /// the mark buffer. If the index fills, check the remaining cells in address order.
@@ -222,17 +232,12 @@ const Decoder = struct {
 
     fn expand(d: *Decoder, heap: []u8, at: u32, h: *const heap_mod.Header) void {
         const prev = earlier(heap, &d.last, at);
-        if (prev != 0) {
-            // A cell consists of whole 16-byte blocks. Each lane wraps independently.
-            const Words = @Vector(4, u32);
-            var p: u32 = 16;
-            while (p < h.size) : (p += 16) {
-                const a: Words = @bitCast(heap[at + p ..][0..16].*);
-                const b: Words = @bitCast(heap[prev + p ..][0..16].*);
-                heap[at + p ..][0..16].* = @bitCast(a +% b);
-            }
-        }
         d.last[slot(h)] = at;
+        if (prev != 0) {
+            const dst = std.mem.bytesAsSlice(Words, heap[at..][16..h.size]);
+            const src = std.mem.bytesAsSlice(Words, heap[prev..][16..h.size]);
+            for (dst, src) |*a, b| a.* +%= b;
+        }
     }
 };
 

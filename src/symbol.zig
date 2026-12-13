@@ -178,7 +178,10 @@ fn stringIterator(vm: *Vm, this: Value, args: []const Value) Error!Value {
     if (this.isNullish()) return vm.throwType("Cannot convert undefined or null to object", .{});
     const s = Value.string(try vm_mod.toStr(vm, this));
     assert(s.isString());
-    return iter.newIter(vm, s, 1);
+    const proto = try vm_mod.getProp(vm, Value.object(vm.realm.js), try vm.key("stringIteratorProto"));
+    const it = try iter.newIter(vm, s, 1);
+    vm.obj(it).proto = proto.payload();
+    return it;
 }
 
 fn selfIterator(vm: *Vm, this: Value, args: []const Value) Error!Value {

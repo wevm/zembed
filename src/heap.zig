@@ -145,8 +145,7 @@ pub const length_deleted: u16 = 16;
 /// An array's elements may hold a hole, `Value.hole`, where no element exists, as after
 /// `delete a[i]`, `new Array(n)`, or an elision. Reads of a hole go through the prototype chain.
 pub const holey: u16 = 32;
-/// An array keeps some index keys in its property table: elements with attributes other than
-/// writable, enumerable, and configurable, or accessors. Their element slots hold holes.
+/// Sparse and attributed elements live in the property table. Any matching buffer slot is a hole.
 pub const indexed: u16 = 64;
 /// An array's `length` is not writable.
 pub const length_readonly: u16 = 128;
@@ -187,6 +186,7 @@ pub const Class = enum(u8) {
     weakmap,
     weakset,
     weakref,
+    registry,
     dom_exception,
     /// A DisposableStack or AsyncDisposableStack: its kind in `b` (1 for async) and the record
     /// `builtins.js` keeps its resources in, in `value`.
@@ -226,6 +226,12 @@ pub const Object = extern struct {
     value: Value,
     d: u32,
     pad2: u32,
+
+    /// The logical length can exceed capacity. The rest of the indices have no buffer slot.
+    pub fn buffered(o: *const Object) u32 {
+        assert(o.class == .array);
+        return @min(o.b, o.c);
+    }
 };
 
 comptime {
@@ -363,13 +369,16 @@ pub const Heap = struct {
         if (comptime !is_wasm) {
             if (heap.top > heap.populated) heap.commit();
         }
-        // A short string or a single property fits one payload block. Keep the zero fill
-        // a constant width there, including the padding that snapshots write.
+        // Keep the zero fill constant width for short strings and small inline objects,
+        // including the padding that snapshots write.
         if (!clear) {
             @memset(heap.bytes[at..][0..16], 0);
             @memset(heap.bytes[at + 16 + payload .. heap.top], 0);
-        } else if (builtin.mode != .small and size == 32) {
-            @memset(heap.bytes[at..][0..32], 0);
+        } else if (builtin.mode != .small) {
+            switch (size) {
+                inline 32, 48, 64, 80, 96 => |width| @memset(heap.bytes[at..][0..width], 0),
+                else => @memset(heap.bytes[at..heap.top], 0),
+            }
         } else @memset(heap.bytes[at..heap.top], 0);
         const h = heap.header(at);
         h.kind = kind;

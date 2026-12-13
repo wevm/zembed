@@ -168,7 +168,7 @@ pub const Op = enum(u8) {
     this_check,
     debugger,
     /// `[heritage?] -> [ctor, proto]`: a class from constructor code constant `u16`. Flag 1 in
-    /// the `u8` means a heritage value is on the stack.
+    /// the `u8` means the parent and its prototype are on the stack.
     make_class,
     /// `[obj, fn] -> [obj]`: defines member `u16` of a class or object literal. The `u8` is the
     /// kind (0 method, 1 getter, 2 setter) plus 4 when the member is enumerable.
@@ -183,8 +183,20 @@ pub const Op = enum(u8) {
     super_call_spread,
     /// `[obj] -> [obj]`: binds `this` after `super(...)` and runs the field initializer.
     super_done,
-    /// `[this] -> [value]`, or `[this] -> [this, fn]` with `u8` 1: `super.name` for name `u16`.
+    /// `[key, base, this] -> [value]`: read through the saved base with a lexical receiver.
     get_super,
+    /// `[key, base, value, this] -> [value]`: write through the saved base.
+    set_super,
+    /// `[key, base] -> abrupt`: deletion of a super property always throws.
+    delete_super,
+    /// Push the home object's current prototype.
+    super_base,
+    /// `[parent] -> [parent, prototype]`: validate the constructor before the property read.
+    heritage,
+    /// `[receiver, key, value] -> [receiver]`: CreateDataPropertyOrThrow for a field.
+    define_public,
+    /// Name an anonymous function from the key below it, leaving both on the stack.
+    name_property,
     /// `[obj, key] -> [value]`: `obj.#name`, where `key` is the private name's symbol.
     get_private,
     /// `[obj, v, key] -> [v]`.
@@ -254,6 +266,20 @@ pub const Op = enum(u8) {
     reg_pair,
     /// A literal's next distinct data key, with space in the inline table.
     init_field,
+    /// Capture `next` before an assignment target can suspend or throw.
+    iter_open,
+    /// Duplicate a computed reference after converting an object key once.
+    dup_ref,
+    /// Validate every declaration before a script creates any bindings.
+    check_var,
+    check_function,
+    check_lexical,
+    declare_let,
+    declare_const,
+    init_lexical,
+    /// Remember resolution across a right-hand side that may create a global.
+    has_global,
+    resolved_write,
 };
 
 /// Calls and jumps cost one unit of fuel, even when a conditional jump falls through.
@@ -304,9 +330,10 @@ fn formatOf(op: Op) Format {
         .make_closure,
         => .u16,
         .make_regexp, .throw_const_assign, .rest_args, .declare_global, .define_global => .u16,
+        .check_var, .check_function, .check_lexical, .declare_let, .declare_const, .init_lexical, .has_global => .u16,
         .call, .call_method, .new, .super_call, .define_member_elem, .async_iter => .u8,
         .using_add, .using_dispose, .decorate => .u8,
-        .make_class, .define_member, .get_super, .reg_math => .u16_u8,
+        .make_class, .define_member, .reg_math => .u16_u8,
         .define_private_accessor, .set_home, .make_object => .u8,
         .set_fields, .new_private => .u16,
         .make_array => .u16,
@@ -325,7 +352,9 @@ pub fn effect(op: Op) Effect {
         },
         .hole_slot, .jump, .try_end, .debugger, .this_check => .{ .pop = 0, .push = 0 },
         .ref_this, .init_this, .init_new_target, .skip2 => .{ .pop = 0, .push = 0 },
-        .declare_global => .{ .pop = 0, .push = 0 },
+        .declare_global, .check_var, .check_function, .check_lexical, .declare_let, .declare_const => .{ .pop = 0, .push = 0 },
+        .has_global => .{ .pop = 0, .push = 1 },
+        .resolved_write => .{ .pop = 2, .push = 2 },
         .push_undefined,
         .push_hole,
         .push_null,
@@ -351,9 +380,9 @@ pub fn effect(op: Op) Effect {
             .push = 0,
         },
         .set_global, .jump_false, .jump_true, .throw, .ret => .{ .pop = 1, .push = 0 },
-        .define_global => .{ .pop = 1, .push = 0 },
+        .define_global, .init_lexical => .{ .pop = 1, .push = 0 },
         .dup => .{ .pop = 1, .push = 2 },
-        .dup2 => .{ .pop = 2, .push = 4 },
+        .dup2, .dup_ref => .{ .pop = 2, .push = 4 },
         .swap => .{ .pop = 2, .push = 2 },
         .rot3 => .{ .pop = 3, .push = 3 },
         .rot4 => .{ .pop = 4, .push = 4 },
@@ -388,6 +417,7 @@ pub fn effect(op: Op) Effect {
         .try_begin, .try_finally => .{ .pop = 0, .push = 0 },
         .finally_end => .{ .pop = 2, .push = 0 },
         .get_iter => .{ .pop = 1, .push = 2 },
+        .iter_open => .{ .pop = 2, .push = 2 },
         .iter_next => .{ .pop = 0, .push = 1 },
         .iter_close => .{ .pop = 2, .push = 0 },
         .for_in => .{ .pop = 1, .push = 1 },
@@ -399,7 +429,12 @@ pub fn effect(op: Op) Effect {
         .super_call => .{ .pop = 0, .push = 1, .dynamic = true },
         .super_call_spread, .super_done => .{ .pop = 1, .push = 1 },
         .get_private, .has_private => .{ .pop = 2, .push = 1 },
-        .get_super => .{ .pop = 1, .push = 1 },
+        .get_super, .define_public => .{ .pop = 3, .push = 1 },
+        .set_super => .{ .pop = 4, .push = 1 },
+        .delete_super => .{ .pop = 2, .push = 1 },
+        .super_base => .{ .pop = 0, .push = 1 },
+        .heritage => .{ .pop = 1, .push = 2 },
+        .name_property => .{ .pop = 2, .push = 2 },
         .define_private => .{ .pop = 3, .push = 1 },
         .iter_value, .iter_rest => .{ .pop = 0, .push = 1 },
         .to_object, .yield, .to_property_key => .{ .pop = 1, .push = 1 },

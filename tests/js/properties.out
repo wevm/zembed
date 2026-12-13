@@ -111,3 +111,6 @@
 {"status":1,"report":{"calls":[],"output":[{"text":"[\"a\",\"b\",\"T\"]","type":"text"}]}}
 //@ site-moved 50938a04a0231453
 {"status":1,"report":{"calls":[],"output":[{"text":"[\"a\",\"a\",\"a2\"]","type":"text"}]}}
+//@ sparse-length ebfdc530143ac476
+{"status":0,"report":{"calls":[{"id":1,"input":"1","tool":"wait"}],"output":[]}}
+{"status":1,"report":{"calls":[],"output":[{"text":"[4294967295,7,[\"0\",\"1000000\",\"4294967294\",\"length\",\"4294967295\"],false]","type":"text"},{"text":"[\"TypeError\",1000001,false,\"named\"]","type":"text"},{"text":"[1,2,false]","type":"text"}]}}

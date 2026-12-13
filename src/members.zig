@@ -18,6 +18,7 @@ const run_mod = @import("run.zig");
 const ops = @import("ops.zig");
 const builtins = @import("builtins.zig");
 const symbol = @import("symbol.zig");
+const isConstructor = @import("proxy.zig").isConstructor;
 
 const Op = bc.Op;
 const Value = heap_mod.Value;
@@ -33,7 +34,22 @@ fn constant(vm: *Vm, k: u16) Value {
 /// Returns true when it moved the pc itself.
 pub fn op(vm: *Vm, end: u32, o: Op, u: u16, extra: u8, next: u32) Error!bool {
     switch (o) {
+        .heritage => {
+            const h = vm.stack[end - 1];
+            if (h == .null) {
+                vm.land(end, .null);
+                return false;
+            }
+            if (!isConstructor(vm, h)) return vm.throwType("parent class must be constructor", .{});
+            const k = try vm.key("prototype");
+            return deliver(vm, try vm_mod.lookup(vm, h, k), h, k, end, next);
+        },
         .make_class => try makeClass(vm, end, constant(vm, u), extra & 1 != 0),
+        .name_property => {
+            const f = vm.stack[end - 1];
+            if (vm_mod.findOwn(vm, f.payload(), try vm.key("name")) == null)
+                try nameMethod(vm, f, try vm_mod.toKey(vm, vm.stack[end - 2]), 0);
+        },
         .define_member => {
             const k = constant(vm, u).payload();
             try defineMember(vm, vm.stack[end - 2], k, vm.stack[end - 1], extra);
@@ -53,7 +69,26 @@ pub fn op(vm: *Vm, end: u32, o: Op, u: u16, extra: u8, next: u32) Error!bool {
         .super_call => return superCall(vm, end, extra, next),
         .super_call_spread => return superSpread(vm, end, next),
         .super_done => return superDone(vm, end, next),
-        .get_super => return getSuper(vm, end, constant(vm, u).payload(), extra == 1, next),
+        .super_base => {
+            const home = vm.heap.obj(vm.frame().closure).value;
+            if (!home.isObject()) return vm.throwType("super is not available", .{});
+            const proto = vm.obj(home).proto;
+            vm.land(end, if (proto == 0) .null else Value.object(proto));
+        },
+        .get_super => return getSuper(vm, end, next),
+        .set_super => return ops.callSlow(vm, "superSet", vm.stack[end - 4 .. end], end - 4, next),
+        .delete_super => return vm.throwError(vm.realm.reference_error, "cannot delete super property"),
+        .define_public => {
+            const target = vm.stack[end - 3];
+            const k = try vm_mod.toKey(vm, vm.stack[end - 2]);
+            if (vm.obj(target).class != .plain or vm.obj(target).lock != 0 or
+                vm_mod.findOwn(vm, target.payload(), k) != null)
+            {
+                return ops.callSlow(vm, "publicField", vm.stack[end - 3 .. end], end - 3, next);
+            }
+            try vm_mod.setOwn(vm, target, k, vm.stack[end - 1], 0);
+            vm.sp = end - 2;
+        },
         .get_private => return getPrivate(vm, end, privateKey(vm, end), next),
         .set_private => return setPrivate(vm, end, privateKey(vm, end), next),
         .define_private_accessor => {
@@ -61,8 +96,15 @@ pub fn op(vm: *Vm, end: u32, o: Op, u: u16, extra: u8, next: u32) Error!bool {
             const flags = vm_mod.prop_private | vm_mod.prop_hidden;
             const f = vm.stack[end - 2];
             // A getter and setter pair defines one name in two halves.
-            if (extra == 0 and findOwnPrivate(vm, vm.stack[end - 3], k)) {
-                return vm.throwType("private method is already defined", .{});
+            const target = vm.stack[end - 3];
+            if (vm.obj(target).lock & heap_mod.lock_closed != 0)
+                return vm.throwType("object is not extensible", .{});
+            if (vm_mod.findPrivate(vm, target.payload(), k)) |i| {
+                const old = vm_mod.props(vm, target.payload())[i];
+                if (extra == 0 or old.flags & vm_mod.prop_accessor == 0 or
+                    (extra == 1 and vm.obj(old.value).value != .undefined) or
+                    (extra == 2 and vm.obj(old.value).a != 0))
+                    return vm.throwType("private method is already defined", .{});
             }
             switch (extra) {
                 0 => try vm_mod.setOwn(vm, vm.stack[end - 3], k, f, flags | vm_mod.prop_readonly),
@@ -75,6 +117,8 @@ pub fn op(vm: *Vm, end: u32, o: Op, u: u16, extra: u8, next: u32) Error!bool {
             const k = privateKey(vm, end);
             const flags = vm_mod.prop_private | vm_mod.prop_hidden;
             // PrivateFieldAdd (ECMA-262 7.3.31): a second definition on one object throws.
+            if (vm.obj(vm.stack[end - 3]).lock & heap_mod.lock_closed != 0)
+                return vm.throwType("object is not extensible", .{});
             if (findOwnPrivate(vm, vm.stack[end - 3], k)) {
                 return vm.throwType("private class field is already defined", .{});
             }
@@ -105,12 +149,11 @@ fn makeClass(vm: *Vm, end: u32, code: Value, has_heritage: bool) Error!void {
     var proto_parent: u32 = vm.realm.object;
     var ctor_parent: u32 = vm.realm.function;
     if (has_heritage) {
-        const h = vm.stack[end - 1];
+        const h = vm.stack[end - 2];
         if (h == .null) {
             proto_parent = 0;
         } else {
-            if (!isConstructor(vm, h)) return vm.throwType("parent class must be constructor", .{});
-            const p = try vm_mod.getProp(vm, h, try vm.key("prototype"));
+            const p = vm.stack[end - 1];
             if (p != .null and !p.isObject()) {
                 return vm.throwType("parent prototype must be an object or null", .{});
             }
@@ -125,18 +168,9 @@ fn makeClass(vm: *Vm, end: u32, code: Value, has_heritage: bool) Error!void {
     try vm_mod.setOwn(vm, ctor, try vm.key("prototype"), proto, hidden);
     vm.obj(ctor).proto = ctor_parent;
     vm.obj(ctor).value = proto;
-    const dst = end - @as(u32, @intFromBool(has_heritage));
+    const dst = end - 2 * @as(u32, @intFromBool(has_heritage));
     vm.stack[dst] = ctor;
     vm.land(dst + 1, proto);
-}
-
-/// Whether `v` can follow `extends` or `new`: a native, or a closure that constructs.
-pub fn isConstructor(vm: *Vm, v: Value) bool {
-    if (!v.isObject()) return false;
-    const o = vm.obj(v);
-    if (o.class == .native) return true;
-    if (o.class != .closure) return false;
-    return vm_mod.isConstructorCode(vm.heap.code(o.a).flags);
 }
 
 /// Defines a method, getter, or setter `fn` as `obj[k]`, with `obj` as its home object.
@@ -164,6 +198,10 @@ fn defineMember(vm: *Vm, obj: Value, k: u32, f: Value, kind: u8) Error!void {
     assert(obj.isObject());
     assert(f.isObject());
     const flags: u32 = if (kind & 4 != 0) 0 else vm_mod.prop_hidden;
+    if (vm_mod.findOwn(vm, obj.payload(), k)) |i| {
+        if (vm_mod.props(vm, obj.payload())[i].flags & vm_mod.prop_nonconfig != 0)
+            return vm.throwType("property is not configurable", .{});
+    }
     vm.obj(f).value = obj;
     switch (kind & 3) {
         0 => try vm_mod.setOwn(vm, obj, k, f, flags),
@@ -173,22 +211,39 @@ fn defineMember(vm: *Vm, obj: Value, k: u32, f: Value, kind: u8) Error!void {
     }
 }
 
-/// `super(args)`: constructs the parent class with this frame's `new.target`.
-fn superCall(vm: *Vm, end: u32, argc: u32, next: u32) Error!bool {
+const Constructor = struct { closure: Value, new_target: Value, this: Value };
+
+fn constructor(vm: *Vm) Constructor {
     const f = vm.frame();
-    const parent = vm.obj(Value.object(f.closure)).proto;
+    const closure = Value.object(f.closure);
+    if (vm.heap.code(f.code).flags & vm_mod.code_arrow == 0)
+        return .{ .closure = closure, .new_target = f.new_target, .this = f.this };
+    const context = vm.elements(Value.object(vm.obj(closure).d));
+    assert(context.len == 3);
+    assert(context[2].isObject());
+    return .{ .closure = context[0], .new_target = context[1], .this = context[2] };
+}
+
+/// `super(args)`: constructs the parent class with the lexical `new.target`.
+fn superCall(vm: *Vm, end: u32, argc: u32, next: u32) Error!bool {
+    const f = constructor(vm);
+    const parent = vm.obj(f.closure).proto;
     const at = end - argc;
     if (parent == 0 or !isConstructor(vm, Value.object(parent))) {
         return vm.throwType("parent class must be constructor", .{});
     }
     const p = Value.object(parent);
+    if (vm.obj(p).class == .proxy) {
+        const args = try ops.literalArray(vm, vm.stack[at..end]);
+        return ops.callSlow(vm, "proxyConstruct", &.{ p, args, f.new_target }, at, next);
+    }
     if (vm.obj(p).class == .native) {
         vm.from_super = true;
         defer vm.from_super = false;
         try builtins.callNative(vm, p, .undefined, at, at, argc, true, next);
         return true;
     }
-    try run_mod.construct(vm, p, f.new_target, at, at, argc, next);
+    try run_mod.construct(vm, p, f.new_target, null, at, at, argc, next);
     return true;
 }
 
@@ -216,10 +271,12 @@ fn superSpread(vm: *Vm, end: u32, next: u32) Error!bool {
 /// prototype `new.target` names, and runs the class's field initializer on it.
 fn superDone(vm: *Vm, end: u32, next: u32) Error!bool {
     const obj = vm.stack[end - 1];
-    const f = vm.frame();
-    if (f.this != .hole)
+    const f = constructor(vm);
+    const shared = vm.heap.code(vm.frame().code).flags & vm_mod.code_shared_this != 0;
+    const binding = if (shared) &vm.obj(f.this).value else &vm.frame().this;
+    if (binding.* != .hole)
         return vm.throwError(vm.realm.reference_error, "this can be initialized only once");
-    const closure = vm.obj(Value.object(f.closure));
+    const closure = vm.obj(f.closure);
     const parent = closure.proto;
     var proto: ?Value = null;
     if (parent != 0 and vm.heap.obj(parent).class == .native and obj.isObject()) {
@@ -228,9 +285,8 @@ fn superDone(vm: *Vm, end: u32, next: u32) Error!bool {
     if (proto) |p| {
         if (p.isObject()) vm.obj(obj).proto = p.payload();
     }
-    const fresh = vm.frame();
-    fresh.this = obj;
-    const init = vm.obj(Value.object(fresh.closure)).d;
+    binding.* = obj;
+    const init = closure.d;
     if (init == 0 or !obj.isObject()) return false;
     try run_mod.enter(vm, Value.object(init), obj, end, end, 0, vm_mod.flag_discard);
     vm.frames[vm.fp - 2].pc = next;
@@ -238,19 +294,13 @@ fn superDone(vm: *Vm, end: u32, next: u32) Error!bool {
 }
 
 /// `super.name`: reads `name` from the home object's prototype with `this` as the receiver.
-fn getSuper(vm: *Vm, end: u32, k: u32, method: bool, next: u32) Error!bool {
-    const f = vm.frame();
-    const home = vm.obj(Value.object(f.closure)).value;
-    if (!home.isObject()) return vm.throwType("super is not available", .{});
-    const proto = vm.obj(home).proto;
-    const this = vm.stack[end - 1];
-    if (proto == 0) {
-        var buf: [128]u8 = undefined;
-        return vm.throwType("cannot read property '{s}' of null", .{vm_mod.keyText(vm, k, &buf)});
-    }
-    const found = try vm_mod.lookup(vm, Value.object(proto), k);
-    const ret_sp: u32 = if (method) end else end - 1;
-    return deliver(vm, found, this, k, ret_sp, next);
+fn getSuper(vm: *Vm, end: u32, next: u32) Error!bool {
+    const base = vm.stack[end - 2];
+    if (base == .null) return vm.throwType("super base is null", .{});
+    const key = vm.stack[end - 3];
+    if (key.isObject()) return ops.callSlow(vm, "superGet", vm.stack[end - 3 .. end], end - 3, next);
+    const k = try vm_mod.toKey(vm, key);
+    return deliver(vm, try vm_mod.lookup(vm, base, k), vm.stack[end - 1], k, end - 3, next);
 }
 
 /// Places what a lookup found at stack index `ret_sp`: its value, or the result of calling its

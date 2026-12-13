@@ -391,6 +391,8 @@ Apply its writing rules, not its dictionary.
 ## Learned facts
 
 - **`jsdiff` hashes comments too.** After a comment edit, recompute the first 16 SHA-256 digits over the source that `caseOf` joins. Keep the recorded replies intact.
+- **An array in the test262 host inherits the test's setters.** Two Promise cases install a throwing setter on `Array.prototype[0]`. The host keeps output in a string so `$DONE` can report success without a call to that setter.
+
 - **Embedded JavaScript comments can change the realm image.** Function offsets enter the heap, and snapshots check the base image hash. To check compatibility, thaw a snapshot from the previous binary in the new one.
 - **A fleet can outgrow the `/proc/self/maps` scan buffer.** Each cell adds mappings. Cache the executable's image offset and parse only complete lines. Measure PSS, since RSS counts each mapping of the same pages.
 - **The lab and mutate steps read TLC graphs from `/tmp/zembed-graph-<config>.dot`.** They depend on the dump step in `build.zig`, so run them through `zig build`, not by hand, unless you pass the same graph.

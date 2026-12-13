@@ -38,15 +38,25 @@ pub fn executorResolved(vm: *Vm, p: Value) bool {
 }
 
 pub const table = [_]@import("builtins.zig").Native{
-    .{ .path = "__intrinsics.fulfill", .len = 2, .f = fulfill },
+    .{ .path = "__intrinsics.resolveThen", .len = 4, .f = resolveThen },
 };
 
-/// `__intrinsics.fulfill(p, v)`: fulfills pending promise `p` with `v` without reading `then`.
-fn fulfill(vm: *Vm, this: Value, args: []const Value) Error!Value {
-    _ = this;
-    assert(args.len == 2);
+/// Accessors and proxies require a JavaScript frame before the resolving call returns.
+pub fn needsLookup(vm: *Vm, v: Value) Error!bool {
+    if (!v.isObject()) return false;
+    return (try vm_mod.lookup(vm, v, try vm.key("then"))) != .value;
+}
+
+/// Finish a JavaScript lookup without reading the thenable's property a second time.
+fn resolveThen(vm: *Vm, _: Value, args: []const Value) Error!Value {
+    assert(args.len == 4);
     assert(isPromise(vm, args[0]));
-    if (vm.obj(args[0]).b == 0) try settle(vm, args[0], 1, args[1]);
+    if (vm.obj(args[0]).b != 0) return .undefined;
+    if (args[3] == .true) {
+        try reject(vm, args[0], args[2]);
+    } else if (vm_mod.isCallable(vm, args[2])) {
+        try enqueue(vm, args[1], args[2], args[0], 4);
+    } else try settle(vm, args[0], 1, args[1]);
     return .undefined;
 }
 
@@ -70,7 +80,6 @@ pub fn resolve(vm: *Vm, p: Value, v: Value) Error!void {
         return reject(vm, p, e);
     }
     if (v.isObject()) {
-        if (isPromise(vm, v)) return enqueue(vm, v, .undefined, p, 4);
         const then = switch (try vm_mod.lookup(vm, v, try vm.key("then"))) {
             .value => |t| t,
             .accessor => |a| blk: {
@@ -263,7 +272,7 @@ fn runJob(vm: *Vm) Error!vm_mod.Status {
             return run_mod.run(vm, 0);
         },
         4 => {
-            if (j[1] == .undefined) {
+            if (try @import("natives.zig").canAdopt(vm, j[0], j[1])) {
                 try addReaction(vm, j[0], .undefined, .undefined, j[2], 2);
                 vm.job_head += 1;
                 return .done;

@@ -417,3 +417,26 @@ delete obj[0]
 values.push(obj[0], obj[1], obj[65])
 obj[0] = 9
 text([...values, obj[0], obj[1], obj[65]].join())
+//@ collection-adder-close
+//= get,next,set,return,original,true,true,false
+const log = []
+class Derived extends Map {
+  get set() {
+    log.push('get')
+    return () => { log.push('set'); throw 'original' }
+  }
+}
+function* pairs() {
+  try { log.push('next'); yield [1, 2]; log.push('extra') }
+  finally { log.push('return'); throw 'close' }
+}
+try { new Derived(pairs()) } catch (e) { log.push(e) }
+const it = new Map().keys()
+it.next()
+try { it.next.call(new Set().values()) } catch (e) { log.push(e instanceof TypeError) }
+const registry = new FinalizationRegistry(() => {})
+const token = {}
+registry.register({}, 1, token)
+registry.register({}, 2, token)
+log.push(registry.unregister(token), registry.unregister(token))
+text(log.join())

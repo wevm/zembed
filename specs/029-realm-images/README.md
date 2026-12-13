@@ -36,11 +36,12 @@ functions that describe them.
 continuation nor the host's buffers. A fresh cell supplies its own clock, seed and budget.
 Only `Cell.start` runs or reuses the prelude and introduces source 2, the cell module.
 
-### Format version 8
+### Format version 9
 
 Let $R$ count the fields of `vm.Realm` in declaration order, $H=4(6+R)$ and $P$
 denote the used heap length in bytes. The header consists of little-endian 32-bit words.
 The writer emits fields individually, not the memory layout of a Zig structure.
+The `lexical` word names the script environment for global lexical bindings. It stays zero until a script declares one.
 
 ```text
 byte offset    0        4        8       12      16        20       24          H
@@ -147,7 +148,7 @@ Neither path validates an arbitrary object graph. The cell maps image setup fail
 - **Single base.** Both encodings originate from one partition. Removing framing and reversing compression must reproduce every heap byte, including the frozen boundary.
 - **Quiescence.** The image holds a callable prelude, not an active prelude frame, user module or outstanding job.
 - **Location independence.** Changing the heap address changes no stored reference. Changing the allocation layout requires agreement between writer and reader.
-- **Compatibility.** Snapshot restore checks the decoded base hash, not the image magic alone. Source edits can shift function positions even when version 8 still describes the layout.
+- **Compatibility.** Snapshot restore checks the decoded base hash, not the image magic alone. Source edits can shift function positions even when version 9 still describes the layout.
 - **Progress.** For finite valid inputs, each sequence consumes a token and each filter step advances by at least one header. Restore needs no JavaScript execution.
 
 ## Alternatives

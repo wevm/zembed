@@ -67,7 +67,7 @@ pub const table = [_]Native{
     .{ .path = "Generator.prototype.throw", .len = 1, .f = unreachableNative },
     .{ .path = "__intrinsics.constructWith", .len = 3, .f = unreachableNative },
     .{ .path = "__intrinsics.register", .len = 1, .f = registerFn },
-    .{ .path = "__intrinsics.isClosure", .len = 1, .f = isClosureFn },
+    .{ .path = "__intrinsics.closureKind", .len = 1, .f = closureKind },
     .{ .path = "__intrinsics.", .len = 0, .f = throwAccess },
     .{ .path = "%FunctionPrototype%", .len = 0, .f = functionPrototype },
     .{ .path = "Function.prototype.get fileName", .len = 0, .f = functionFileName },
@@ -115,6 +115,7 @@ fn functionPrototype(vm: *Vm, this: Value, args: []const Value) Error!Value {
     _ = this;
     _ = args;
     assert(vm.realm.function != 0);
+    if (vm.constructing) return vm.throwType("not a constructor", .{});
     return .undefined;
 }
 
@@ -210,20 +211,32 @@ pub fn plainNative(id: u32) bool {
 /// `ret_sp`. The caller's pc moves to `next` once the result is in place.
 pub fn callNative(vm: *Vm, callee: Value, this: Value, ret_sp: u32, args: u32, argc: u32, construct: bool, next: u32) Error!void {
     const id = vm.obj(callee).a;
+    if (construct and !proxy.isConstructor(vm, callee)) return vm.throwType("not a constructor", .{});
     if (special(id)) |s| switch (s) {
         .call, .apply, .bound => return redirect(vm, s, callee, this, ret_sp, args, argc, construct, next),
         .promise_ctor => return promiseConstructor(vm, ret_sp, args, argc, construct, next),
+        .resolve_fn, .reject_fn => {
+            if (construct) return vm.throwType("not a constructor", .{});
+            const box = vm.obj(callee).value;
+            const v = arg(vm.stack[args..][0..argc], 0);
+            if (s == .resolve_fn and vm.obj(box).b == 0 and v != vm.obj(box).value and
+                try promise.needsLookup(vm, v))
+            {
+                const target = try vm_mod.getProp(vm, Value.object(vm.realm.js), try vm.key("resolveThen"));
+                try slowCall(vm, target, vm.obj(box).value, ret_sp, args, argc, next);
+                vm.obj(box).b = 1;
+                return;
+            }
+        },
         .construct_with => return constructWith(vm, callee, ret_sp, args, argc, next),
         .gen_next, .gen_return, .gen_throw => {
             vm.current_native = callee;
             vm.in_native = true;
             defer vm.in_native = false;
-            if (construct) return vm.throwType("not a constructor", .{});
             const x = arg(vm.stack[args..][0..argc], 0);
             const at: generator.Return = .{ .sp = ret_sp, .next = next, .listed = true };
             return generator.resumeGen(vm, this, genMode(s), x, at, 0);
         },
-        else => {},
     };
     return invoke(vm, callee, this, ret_sp, args, argc, construct, next, false);
 }
@@ -258,7 +271,9 @@ pub fn invoke(
     if (vm.redirect != .undefined) {
         const target = vm.redirect;
         vm.redirect = .undefined;
-        return slowCall(vm, target, this, ret_sp, args, argc, next);
+        // A collection constructor passes its branded object to the population loop.
+        const receiver = if (result == .hole) this else result;
+        return slowCall(vm, target, receiver, ret_sp, args, argc, next);
     }
     vm.land(ret_sp, result);
     if (vm.fp > 0) vm.frame().pc = next;
@@ -368,13 +383,12 @@ fn callRewritten(vm: *Vm, saved: []const Value, ret_sp: u32, n: u32, construct: 
     };
 }
 
-/// `__intrinsics.isClosure(f)`: whether `f` is a function written in JavaScript, whose
-/// construction `Reflect.construct` leaves to the engine.
-fn isClosureFn(vm: *Vm, this: Value, args: []const Value) Error!Value {
+/// Reflect.construct distinguishes native (0), base (1), and derived (2) constructors.
+fn closureKind(vm: *Vm, this: Value, args: []const Value) Error!Value {
     _ = this;
     const f = arg(args, 0);
-    if (!f.isObject()) return .false;
-    return Value.boolean(vm.obj(f).class == .closure);
+    if (!f.isObject() or vm.obj(f).class != .closure) return Value.number(0);
+    return Value.number(if (vm.heap.code(vm.obj(f).a).flags & vm_mod.code_derived == 0) 1 else 2);
 }
 
 /// `__intrinsics.register(slow)`: adds the slow paths that `builtins.js` defines to the
@@ -413,11 +427,16 @@ fn redirect(vm: *Vm, s: Special, callee: Value, this: Value, ret_sp: u32, args: 
     var list: []const Value = if (argc > 1) vm.stack[args + 1 ..][0 .. argc - 1] else &.{};
     var bound_args: []const Value = &.{};
     if (s == .apply) {
+        const a = arg(vm.stack[args..][0..argc], 1);
+        if (a.isObject() and !vm_mod.denseArray(vm, a)) {
+            const f = try vm_mod.getProp(vm, Value.object(vm.realm.js), try vm.key("apply"));
+            return slowCall(vm, f, this, ret_sp, args, argc, next);
+        }
         // An error while reading the list names `apply` in its stack.
         vm.current_native = callee;
         vm.in_native = true;
         defer vm.in_native = false;
-        list = try applyList(vm, arg(vm.stack[args..][0..argc], 1));
+        list = try applyList(vm, a);
     } else if (s == .bound) {
         const data = vm.elements(vm.obj(callee).value);
         target = data[0];
@@ -454,6 +473,7 @@ fn redirect(vm: *Vm, s: Special, callee: Value, this: Value, ret_sp: u32, args: 
 fn constructWith(vm: *Vm, callee: Value, ret_sp: u32, args: u32, argc: u32, next: u32) Error!void {
     const target = arg(vm.stack[args..][0..argc], 0);
     const new_target = arg(vm.stack[args..][0..argc], 2);
+    const proto = arg(vm.stack[args..][0..argc], 3);
     assert(vm.fp > 0);
     const list = blk: {
         vm.current_native = callee;
@@ -472,7 +492,7 @@ fn constructWith(vm: *Vm, callee: Value, ret_sp: u32, args: u32, argc: u32, next
     vm.sp = ret_sp + 1 + n;
     const closure = target.isObject() and vm.obj(target).class == .closure;
     const done = if (closure)
-        run_mod.construct(vm, target, new_target, ret_sp, ret_sp + 1, n, next)
+        run_mod.construct(vm, target, new_target, proto, ret_sp, ret_sp + 1, n, next)
     else
         run_mod.call(vm, ret_sp, n, false, true, next);
     done catch |err| {
@@ -487,45 +507,13 @@ fn constructWith(vm: *Vm, callee: Value, ret_sp: u32, args: u32, argc: u32, next
 /// The most arguments a spread call passes.
 const max_args = 65535;
 
-/// The arguments `apply` spreads from `a`: none for null or undefined, an array's elements,
-/// or an array-like's indices below its length.
-/// Those it reads one by one go in the stack above its top, where nothing lives, and the
-/// caller moves them down before it allocates.
+/// Borrows the dense list. JavaScript reads other array-likes first, since each read may throw.
 fn applyList(vm: *Vm, a: Value) Error![]const Value {
     if (a.isNullish()) return &.{};
     if (!a.isObject()) return vm.throwType("not a object", .{});
-    if (vm_mod.denseArray(vm, a)) {
-        if (vm.elements(a).len > max_args) {
-            return vm.throwError(vm.realm.range_error, too_many_args);
-        }
-        return vm.elements(a);
-    }
-    const buf = vm.stack[vm.sp..vm.stack.len -| 16];
-    // Holes and attributed elements read through the property table and the prototype chain.
-    if (vm.obj(a).class == .array) {
-        if (vm.obj(a).b > max_args) {
-            return vm.throwError(vm.realm.range_error, too_many_args);
-        }
-        if (vm.obj(a).b > buf.len) {
-            return vm.throwError(vm.realm.range_error, "Maximum call stack size exceeded");
-        }
-        var i: u32 = 0;
-        while (i < vm.obj(a).b) : (i += 1) buf[i] = try vm_mod.readElement(vm, a, i);
-        return buf[0..vm.obj(a).b];
-    }
-    if (vm.obj(a).class == .proxy) return vm.throwType("proxy argument lists are not supported", .{});
-    const len = try vm_mod.toNumber(vm, try vm_mod.getProp(vm, a, try vm.key("length")));
-    if (len > max_args) return vm.throwError(vm.realm.range_error, too_many_args);
-    if (len > @as(f64, @floatFromInt(buf.len))) {
-        return vm.throwError(vm.realm.range_error, "Maximum call stack size exceeded");
-    }
-    const n: u32 = if (std.math.isNan(len) or len <= 0) 0 else @intFromFloat(len);
-    var i: u32 = 0;
-    while (i < n) : (i += 1) {
-        buf[i] = try vm_mod.getProp(vm, a, try vm_mod.numberString(vm, @floatFromInt(i)));
-    }
-    assert(i == n);
-    return buf[0..n];
+    assert(vm_mod.denseArray(vm, a));
+    if (vm.elements(a).len > max_args) return vm.throwError(vm.realm.range_error, too_many_args);
+    return vm.elements(a);
 }
 
 /// `new Promise(executor)`: runs the executor in a frame whose completion pushes the promise.
@@ -610,6 +598,7 @@ pub fn hasProperty(vm: *Vm, base: Value, k: u32) Error!bool {
     while (at != 0 and depth < 10_000) : (depth += 1) {
         // Virtual properties count: an array's `length`, a function's `name`, and the rest.
         if (try object.hasOwn(vm, Value.object(at), k)) return true;
+        if (vm.heap.obj(at).class == .typed and typed.numericKey(vm, k) != null) return false;
         at = vm.heap.obj(at).proto;
     }
     assert(depth < 10_000);
@@ -687,6 +676,8 @@ pub fn setup(vm: *Vm) Error!void {
     try exoticPrototypes(vm);
     r.iterator_proto = (try vm.newObject(r.object, .plain)).payload();
     vm.heap.obj(r.iterator).proto = r.iterator_proto;
+    r.map_iterator = (try vm.newObject(r.iterator_proto, .plain)).payload();
+    r.set_iterator = (try vm.newObject(r.iterator_proto, .plain)).payload();
     r.generator = (try vm.newObject(r.iterator_proto, .plain)).payload();
     r.result_done = try vm.key("done");
     r.result_value = try vm.key("value");
@@ -707,6 +698,7 @@ pub fn setup(vm: *Vm) Error!void {
     }
     const thrower = try newNative(vm, nativeId("__intrinsics."));
     r.thrower = thrower.payload();
+    vm.obj(thrower).lock = heap_mod.lock_closed | heap_mod.lock_sealed | heap_mod.lock_frozen;
     const strict = vm_mod.prop_hidden;
     inline for (.{ "caller", "arguments" }) |name| {
         try vm_mod.defineAccessor(vm, Value.object(r.function), try vm.key(name), thrower, thrower, strict);
@@ -756,6 +748,7 @@ fn iteratorSymbols(vm: *Vm) Error!void {
         .{ Value.object(r.promise), "Promise" },                       .{ Value.object(r.symbol), "Symbol" },
         .{ Value.object(r.bigint), "BigInt" },                         .{ Value.object(r.generator), "Generator" },
         .{ Value.object(r.iterator), "Array Iterator" },               .{ Value.object(r.iterator_proto), "Iterator" },
+        .{ Value.object(r.map_iterator), "Map Iterator" },             .{ Value.object(r.set_iterator), "Set Iterator" },
         .{ Value.object(r.async_generator), "AsyncGenerator" },        .{ Value.object(r.weakmap), "WeakMap" },
         .{ Value.object(r.weakset), "WeakSet" },                       .{ Value.object(r.weakref), "WeakRef" },
         .{ Value.object(r.registry), "FinalizationRegistry" },         .{ Value.object(r.disposable), "DisposableStack" },
@@ -773,15 +766,16 @@ fn iteratorSymbols(vm: *Vm) Error!void {
 pub fn root(vm: *Vm, name: []const u8) ?u32 {
     const r = vm.realm;
     const map = .{
-        .{ "Object", r.object },              .{ "Function", r.function },                     .{ "Array", r.array },
-        .{ "String", r.string },              .{ "Number", r.number },                         .{ "Boolean", r.boolean },
-        .{ "Promise", r.promise },            .{ "Map", r.map },                               .{ "Set", r.set },
-        .{ "RegExp", r.regexp },              .{ "Iterator", r.iterator_proto },               .{ "Date", r.date },
-        .{ "ArrayIterator", r.iterator },     .{ "Error", r.err },                             .{ "Symbol", r.symbol },
-        .{ "Generator", r.generator },        .{ "WeakMap", r.weakmap },                       .{ "WeakSet", r.weakset },
-        .{ "WeakRef", r.weakref },            .{ "FinalizationRegistry", r.registry },         .{ "DOMException", r.dom_exception },
-        .{ "DisposableStack", r.disposable }, .{ "AsyncDisposableStack", r.async_disposable }, .{ "BigInt", r.bigint },
-        .{ "ArrayBuffer", r.array_buffer },   .{ "DataView", r.data_view },                    .{ "TypedArray", r.typed_array },
+        .{ "Object", r.object },                         .{ "Function", r.function },          .{ "Array", r.array },
+        .{ "String", r.string },                         .{ "Number", r.number },              .{ "Boolean", r.boolean },
+        .{ "Promise", r.promise },                       .{ "Map", r.map },                    .{ "Set", r.set },
+        .{ "RegExp", r.regexp },                         .{ "Iterator", r.iterator_proto },    .{ "Date", r.date },
+        .{ "ArrayIterator", r.iterator },                .{ "Error", r.err },                  .{ "Symbol", r.symbol },
+        .{ "MapIterator", r.map_iterator },              .{ "SetIterator", r.set_iterator },   .{ "Generator", r.generator },
+        .{ "WeakMap", r.weakmap },                       .{ "WeakSet", r.weakset },            .{ "WeakRef", r.weakref },
+        .{ "FinalizationRegistry", r.registry },         .{ "DOMException", r.dom_exception }, .{ "DisposableStack", r.disposable },
+        .{ "AsyncDisposableStack", r.async_disposable }, .{ "BigInt", r.bigint },              .{ "ArrayBuffer", r.array_buffer },
+        .{ "DataView", r.data_view },                    .{ "TypedArray", r.typed_array },
     };
     inline for (typed.names, typed.proto_fields) |n, field| if (std.mem.eql(u8, name, n)) return @field(r, field);
     inline for (map) |entry| if (std.mem.eql(u8, name, entry[0])) return entry[1];

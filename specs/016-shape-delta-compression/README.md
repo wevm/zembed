@@ -104,7 +104,7 @@ Input exhaustion after the literals identifies that sequence, not the low token 
 ### Match selection
 
 The writer hashes each four-byte prefix into a table of recent positions. Each position links
-to the previous position in the same bucket. The snapshot writer tries at most 64 candidates
+to the previous position in the same bucket. The snapshot writer tries at most 68 candidates
 within the distance limit, newest first.
 
 The longest match wins, with the newest candidate winning ties. A mismatch just beyond the

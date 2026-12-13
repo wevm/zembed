@@ -1,5 +1,11 @@
 //@ arithmetic
 text(1 + 2, 7 / 2, 2 ** 10, -7 % 3, 0.1 + 0.2, 1 / 0, -1 / 0, 0 / 0)
+//@ native-construction-and-numbers
+let rejected = 0
+for (const method of [Math.abs, String.raw, Date.prototype.toLocaleString]) {
+  try { new method() } catch (e) { if (e instanceof TypeError) rejected++ }
+}
+text([rejected, new (Array.bind(null, 2))().length, 0e+5, Math.round(2 ** 52 + 1)].join(':'))
 //@ numeric-back-edges
 let a = 13, b = 5, i = 300, stop = 0
 while (i >= stop) {
@@ -175,6 +181,13 @@ text(log.join())
 //@ optional-chain
 const z = { f: null }
 text(z.f?.g, z.g?.(), z?.['f'], z.f ?? 'dflt')
+let reads = 0
+const key = { toString() { reads++; return 'n' } }
+const obj = { n: 4, read() { return this.n } }
+const old = obj[key]++
+const tag = parts => parts
+function site() { return tag`a${reads}` }
+text([old, reads, (obj?.read)?.(), site() === site(), delete obj?.n, 'n' in obj].join(':'))
 //@ labels-switch
 let t = ''
 switch (3) { case 1: t += '1'; case 3: t += '3'; case 4: t += '4'; break; default: t += 'd' }

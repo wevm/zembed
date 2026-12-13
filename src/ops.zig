@@ -156,6 +156,28 @@ pub fn op(vm: *Vm, end: u32, o: Op, u: u16, target: u32, next: u32) Error!bool {
         .get_args => vm.land(end, vm.frame().args),
         .get_global, .typeof_global => return getGlobal(vm, end, constant(vm, u), o == .typeof_global, next),
         .set_global => return setGlobal(vm, end, constant(vm, u), next),
+        .has_global => {
+            const k = constant(vm, u).payload();
+            const found = lexical(vm, k) != null or try builtins.hasProperty(vm, Value.object(vm.realm.global), k);
+            vm.land(end, if (found) .true else constant(vm, u));
+        },
+        .resolved_write => {
+            const ref = vm.stack[end - 2];
+            if (ref.isString()) return missingGlobal(vm, ref);
+            vm.stack[end - 2] = vm.stack[end - 1];
+        },
+        .check_var, .check_function, .check_lexical => try checkGlobal(vm, constant(vm, u).payload(), o),
+        .declare_let, .declare_const => {
+            if (vm.realm.lexical == 0) vm.realm.lexical = (try vm.newObject(0, .plain)).payload();
+            const flags: u32 = if (o == .declare_const) vm_mod.prop_readonly else 0;
+            try vm_mod.setOwn(vm, Value.object(vm.realm.lexical), constant(vm, u).payload(), .hole, flags);
+        },
+        .init_lexical => {
+            const p = lexical(vm, constant(vm, u).payload()) orelse return vm.throwType("missing binding", .{});
+            if (p.value != .hole) return vm.throwType("binding already initialized", .{});
+            p.value = vm.stack[end - 1];
+            vm.sp = end - 1;
+        },
         .declare_global => try declareGlobal(vm, constant(vm, u).payload()),
         .define_global => try defineGlobal(vm, end, constant(vm, u).payload()),
         .throw_const_assign => {
@@ -172,6 +194,10 @@ pub fn op(vm: *Vm, end: u32, o: Op, u: u16, target: u32, next: u32) Error!bool {
                 return callSlow(vm, "typedPut", &.{ base, Value.string(k), v }, end - 2, next);
             }
             if (vm_mod.findSetter(vm, base, k)) |acc| {
+                if (acc == .undefined) {
+                    vm.land(end - 2, v);
+                    return false;
+                }
                 if (vm_mod.isProxy(vm, acc)) return setThroughProxy(vm, acc, base, k, v, end - 2, next);
                 return members.callSetter(vm, acc, base, v, end - 2, next);
             }
@@ -181,16 +207,31 @@ pub fn op(vm: *Vm, end: u32, o: Op, u: u16, target: u32, next: u32) Error!bool {
         .set_elem => {
             const v = vm.stack[end - 1];
             const base = vm.stack[end - 3];
+            if (base.isNullish() and vm.stack[end - 2].isObject())
+                return vm.throwType("cannot set property", .{});
             if (try typedPutNeedsJs(vm, base, vm.stack[end - 2], v)) {
                 return callSlow(vm, "typedPut", &.{ base, vm.stack[end - 2], v }, end - 3, next);
             }
-            // Only a numeric key can skip the setter search: a dense array may still hold a named
-            // accessor.
-            const fast = base.isObject() and vm.obj(base).class == .array and vm.stack[end - 2].isNumber() and
-                (vm_mod.denseArray(vm, base) or presentElement(vm, base, vm.stack[end - 2]));
-            if (base.isObject() and !fast) {
+            // Append directly when no inherited setter can observe the next index.
+            const key = vm.stack[end - 2];
+            if (key.isNumber() and vm_mod.denseArray(vm, base)) {
+                const a = vm.obj(base);
+                if (a.lock == 0 and a.proto == vm.realm.array and
+                    key.asNumber() == @as(f64, @floatFromInt(a.b)) and vm_mod.plainAppend(vm))
+                {
+                    try vm.arrayPush(base, v);
+                    vm.land(end - 3, v);
+                    return false;
+                }
+            }
+            const fast = base.isObject() and key.isNumber() and presentElement(vm, base, key);
+            if (!fast) {
                 const k = try vm_mod.toKey(vm, vm.stack[end - 2]);
                 if (vm_mod.findSetter(vm, base, k)) |acc| {
+                    if (acc == .undefined) {
+                        vm.land(end - 3, v);
+                        return false;
+                    }
                     if (vm_mod.isProxy(vm, acc)) return setThroughProxy(vm, acc, base, k, v, end - 3, next);
                     return members.callSetter(vm, acc, base, v, end - 3, next);
                 }
@@ -205,8 +246,43 @@ pub fn op(vm: *Vm, end: u32, o: Op, u: u16, target: u32, next: u32) Error!bool {
     return false;
 }
 
+fn lexical(vm: *Vm, k: u32) ?*heap_mod.Prop {
+    const env = vm.realm.lexical;
+    if (env == 0) return null;
+    const i = vm_mod.findOwn(vm, env, k) orelse return null;
+    return &vm_mod.props(vm, env)[i];
+}
+
+/// GlobalDeclarationInstantiation validates the entire list before it mutates the realm.
+fn checkGlobal(vm: *Vm, k: u32, op_code: Op) Error!void {
+    const g = vm.realm.global;
+    const own = vm_mod.findOwn(vm, g, k);
+    const flags = if (own) |i| vm_mod.props(vm, g)[i].flags else 0;
+    const restricted = flags & vm_mod.prop_nonconfig != 0;
+    if (lexical(vm, k) != null or (op_code == .check_lexical and restricted)) {
+        return vm.throwError(vm.realm.syntax_error, "invalid redefinition of global identifier");
+    }
+    if (op_code == .check_lexical) return;
+    const fixed = vm_mod.prop_hidden | vm_mod.prop_readonly | vm_mod.prop_accessor;
+    if ((own == null and vm.heap.obj(g).lock & heap_mod.lock_closed != 0) or
+        (op_code == .check_function and restricted and flags & fixed != 0))
+    {
+        return vm.throwType("cannot declare global binding", .{});
+    }
+}
+
+/// Only indirect eval creates deletable global bindings.
+fn globalFlags(vm: *Vm) u32 {
+    return if (vm.heap.code(vm.frame().code).flags & vm_mod.code_eval != 0) 0 else vm_mod.prop_nonconfig;
+}
+
 /// A global read. An accessor runs its getter as `get_field` does, with the global as receiver.
 fn getGlobal(vm: *Vm, end: u32, name: Value, is_typeof: bool, next: u32) Error!bool {
+    if (lexical(vm, name.payload())) |p| {
+        if (p.value == .hole) return vm.throwError(vm.realm.reference_error, "uninitialized binding");
+        vm.land(end, p.value);
+        return false;
+    }
     const g = vm.realm.global;
     if (vm_mod.findOwn(vm, g, name.payload())) |i| {
         const p = vm_mod.props(vm, g)[i];
@@ -220,6 +296,10 @@ fn getGlobal(vm: *Vm, end: u32, name: Value, is_typeof: bool, next: u32) Error!b
         vm.land(end, .undefined);
         return false;
     }
+    return missingGlobal(vm, name);
+}
+
+fn missingGlobal(vm: *Vm, name: Value) Error {
     var buf: [128]u8 = undefined;
     var msg: [192]u8 = undefined;
     const text = std.fmt.bufPrint(&msg, "{s} is not defined", .{vm_mod.keyText(vm, name.payload(), &buf)}) catch "not defined";
@@ -229,6 +309,13 @@ fn getGlobal(vm: *Vm, end: u32, name: Value, is_typeof: bool, next: u32) Error!b
 /// A global write. A setter runs as `set_field` runs one, and its result is discarded, since
 /// `set_global` pops the value.
 fn setGlobal(vm: *Vm, end: u32, name: Value, next: u32) Error!bool {
+    if (lexical(vm, name.payload())) |p| {
+        if (p.value == .hole) return vm.throwError(vm.realm.reference_error, "uninitialized binding");
+        if (p.flags & vm_mod.prop_readonly != 0) return vm.throwType("assignment to constant", .{});
+        p.value = vm.stack[end - 1];
+        vm.sp = end - 1;
+        return false;
+    }
     const g = vm.realm.global;
     const found = vm_mod.findOwn(vm, g, name.payload());
     if (found) |i| {
@@ -242,11 +329,8 @@ fn setGlobal(vm: *Vm, end: u32, name: Value, next: u32) Error!bool {
             return true;
         }
     }
-    if (found == null) {
-        var buf: [128]u8 = undefined;
-        var msg: [192]u8 = undefined;
-        const text = std.fmt.bufPrint(&msg, "{s} is not defined", .{vm_mod.keyText(vm, name.payload(), &buf)}) catch "not defined";
-        return vm.throwError(vm.realm.reference_error, text);
+    if (found == null and vm.heap.code(vm.frame().code).flags & vm_mod.code_sloppy == 0) {
+        return missingGlobal(vm, name);
     }
     try vm_mod.setProp(vm, Value.object(g), name.payload(), vm.stack[end - 1]);
     vm.sp = end - 1;
@@ -254,44 +338,29 @@ fn setGlobal(vm: *Vm, end: u32, name: Value, next: u32) Error!bool {
 }
 
 /// CreateGlobalVarBinding (ECMA-262 9.1.1.4.17): an absent global becomes a
-/// non-configurable `undefined`, and a present one keeps its value. Each declaration checks
-/// its own name when it runs, where ECMA-262 16.1.7 checks every name
-/// of the script before they create any.
+/// new `undefined` property, and a present one keeps its value.
 fn declareGlobal(vm: *Vm, k: u32) Error!void {
     const g = Value.object(vm.realm.global);
     assert(g.isObject());
     if (vm_mod.findOwn(vm, g.payload(), k) != null) return;
-    if (vm.obj(g).lock & heap_mod.lock_closed != 0) {
-        var buf: [128]u8 = undefined;
-        return vm.throwType("cannot define variable '{s}'", .{vm_mod.keyText(vm, k, &buf)});
-    }
-    try vm_mod.setOwn(vm, g, k, .undefined, vm_mod.prop_nonconfig);
+    try vm_mod.setOwn(vm, g, k, .undefined, globalFlags(vm));
     assert(vm_mod.findOwn(vm, g.payload(), k) != null);
 }
 
-/// CanDeclareGlobalFunction and CreateGlobalFunctionBinding (ECMA-262 9.1.1.4.16 and
-/// 9.1.1.4.18): a configurable or absent global becomes a non-configurable data property, and
-/// a non-configurable one must already be a writable, enumerable data property. The value
-/// stays on the stack until the binding holds it, so a collection keeps it alive.
+/// CreateGlobalFunctionBinding preserves the attributes of a non-configurable property.
+/// No user code runs between the declaration checks and the hoisted initializers.
 fn defineGlobal(vm: *Vm, end: u32, k: u32) Error!void {
     const g = Value.object(vm.realm.global);
     assert(g.isObject());
-    var buf: [128]u8 = undefined;
     if (vm_mod.findOwn(vm, g.payload(), k)) |i| {
         const p = &vm_mod.props(vm, g.payload())[i];
-        const fixed = vm_mod.prop_hidden | vm_mod.prop_readonly | vm_mod.prop_accessor;
         if (p.flags & vm_mod.prop_nonconfig != 0) {
-            if (p.flags & fixed != 0) {
-                return vm.throwType("cannot define function '{s}'", .{vm_mod.keyText(vm, k, &buf)});
-            }
             p.value = vm.stack[end - 1];
             vm.sp = end - 1;
             return;
         }
-    } else if (vm.obj(g).lock & heap_mod.lock_closed != 0) {
-        return vm.throwType("cannot define function '{s}'", .{vm_mod.keyText(vm, k, &buf)});
     }
-    try vm_mod.setOwn(vm, g, k, vm.stack[end - 1], vm_mod.prop_nonconfig);
+    try vm_mod.setOwn(vm, g, k, vm.stack[end - 1], globalFlags(vm));
     vm.sp = end - 1;
     assert(vm_mod.findOwn(vm, g.payload(), k) != null);
 }
@@ -306,6 +375,7 @@ fn getField(vm: *Vm, end: u32, k: u32, method: bool, next: u32) Error!bool {
 fn getElem(vm: *Vm, end: u32, method: bool, next: u32) Error!bool {
     const base = vm.stack[end - 2];
     const k = vm.stack[end - 1];
+    if (base.isNullish() and k.isObject()) return vm.throwType("cannot read property", .{});
     const ret_sp = if (method) end - 1 else end - 2;
     const indexed = k.isNumber() and (base.isString() or base.isObject() and
         (presentElement(vm, base, k) or vm.obj(base).class == .typed));
@@ -326,7 +396,7 @@ fn presentElement(vm: *Vm, base: Value, k: Value) bool {
     const o = vm.obj(base);
     if (o.class != .array) return false;
     const x = k.asNumber();
-    if (!(x >= 0 and x < @as(f64, @floatFromInt(o.b)) and x == @trunc(x))) return false;
+    if (!(x >= 0 and x < @as(f64, @floatFromInt(o.buffered())) and x == @trunc(x))) return false;
     return vm.heap.raw(Value, o.a)[@intFromFloat(x)] != .hole;
 }
 
@@ -348,13 +418,16 @@ fn setThroughProxy(vm: *Vm, p: Value, base: Value, k: u32, v: Value, ret_sp: u32
 /// `delete`: `n` is 1 for a field (key from a constant) and 2 for an element.
 fn delete(vm: *Vm, end: u32, k: Value, n: u32, next: u32) Error!bool {
     const base = vm.stack[end - n];
+    if (base.isNullish()) return vm.throwType("Cannot convert undefined or null to object", .{});
+    const key = try vm_mod.toKey(vm, k);
     if (vm_mod.isProxy(vm, base)) {
-        const key = vm_mod.keyValue(vm, try vm_mod.toKey(vm, k));
-        return callSlow(vm, "proxyDelete", &.{ base, key }, end - n, next);
+        return callSlow(vm, "proxyDelete", &.{ base, vm_mod.keyValue(vm, key) }, end - n, next);
     }
+    if (base.isString() and (vm.heap.strIs(key, "length") or
+        (vm_mod.arrayIndex(vm, key) orelse std.math.maxInt(u32)) < vm.heap.strLen(base.payload())))
+        return vm.throwType("could not delete property", .{});
     if (base.isObject()) {
         const o = vm.obj(base);
-        const key = try vm_mod.toKey(vm, k);
         // An element of a typed array is not configurable away, and another numeric key names
         // nothing to delete.
         if (o.class == .typed) if (typed.numericKey(vm, key)) |x| {
@@ -371,7 +444,7 @@ fn delete(vm: *Vm, end: u32, k: Value, n: u32, next: u32) Error!bool {
         if (o.class == .array) {
             if (vm_mod.arrayIndex(vm, key)) |i| {
                 const elems = vm.heap.raw(Value, vm.obj(base).a);
-                if (i < vm.obj(base).b and elems[i] != .hole) {
+                if (i < o.buffered() and elems[i] != .hole) {
                     elems[i] = .hole;
                     vm.obj(base).bits |= heap_mod.holey;
                 }
@@ -428,6 +501,7 @@ fn values(vm: *Vm, end: u32, o: Op, u: u16, next: u32) Error!bool {
         },
         .to_property_key => {
             const v = vm.stack[end - 1];
+            if (v.isObject()) return callSlow(vm, "propertyKey", &.{v}, end - 1, next);
             if (!v.isString() and !v.isSymbol()) vm.stack[end - 1] = vm_mod.keyValue(vm, try vm_mod.toKey(vm, v));
         },
         .typeof => {
@@ -687,7 +761,7 @@ fn inOp(vm: *Vm, end: u32, next: u32) Error!bool {
     if (ki.isNumber() and vm.obj(base).class == .array) {
         const o = vm.obj(base);
         const x = ki.asNumber();
-        if (x >= 0 and x < @as(f64, @floatFromInt(o.b)) and x == @trunc(x)) {
+        if (x >= 0 and x < @as(f64, @floatFromInt(o.buffered())) and x == @trunc(x)) {
             const i: u32 = @intFromFloat(x);
             assert(i < o.b);
             if (vm.elements(base)[i] != .hole) {
@@ -742,7 +816,7 @@ fn instanceNeedsJs(vm: *Vm, v: Value, ctor: Value) Error!bool {
 }
 
 /// Calls slow path `name` of `builtins.js` with `args`, its result landing at `ret_sp`.
-fn callSlow(vm: *Vm, name: []const u8, args: []const Value, ret_sp: u32, next: u32) Error!bool {
+pub fn callSlow(vm: *Vm, name: []const u8, args: []const Value, ret_sp: u32, next: u32) Error!bool {
     const f = try vm_mod.getProp(vm, Value.object(vm.realm.js), try vm.key(name));
     assert(vm_mod.isCallable(vm, f));
     try run_mod.invoke(vm, f, .undefined, args, ret_sp, next, 0);
@@ -830,6 +904,9 @@ fn build(vm: *Vm, end: u32, o: Op, u: u16, next: u32) Error!bool {
         .make_closure => vm.land(end, try makeClosure(vm, constant(vm, u))),
         .make_regexp => vm.land(end, try builtins.newRegExp(vm, constant(vm, u), constant(vm, u + 1), constant(vm, u + 2))),
         .get_iter => return iter.start(vm, end, next),
+        .iter_open => if (protocol.isUser(vm, vm.stack[end - 2])) {
+            return protocol.settleOpening(vm, end, vm.stack[end - 2]);
+        },
         .get_iter_all => return iter.startProtocol(vm, end, next),
         .delegate => return protocol.delegate(vm, end, vm.frame().pc),
         .iter_close => if (protocol.isUser(vm, vm.stack[end - 2])) {
@@ -893,5 +970,23 @@ pub fn makeClosure(vm: *Vm, code_value: Value) Error!Value {
     o.a = code_at;
     o.b = caps;
     o.c = n;
+    const code_flags = vm.heap.code(code_at).flags;
+    if (code_flags & vm_mod.code_lexical_super != 0) {
+        const frame = vm.frame();
+        assert(frame.closure != 0);
+        assert(frame.code != 0);
+        const owner = vm.heap.obj(frame.closure);
+        const flags = vm.heap.code(frame.code).flags;
+        // Arrows inherit the home object, and may outlive the constructor that binds this.
+        o.value = owner.value;
+        if (code_flags & vm_mod.code_shared_this == 0) return fn_value;
+        if (flags & vm_mod.code_arrow != 0) o.d = owner.d;
+        if (flags & vm_mod.code_derived != 0) {
+            const context = try literalArray(vm, &.{
+                Value.object(frame.closure), frame.new_target, frame.this,
+            });
+            o.d = context.payload();
+        }
+    }
     return fn_value;
 }

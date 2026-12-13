@@ -152,7 +152,11 @@ pub const Lexer = struct {
                 in_class = false;
             } else if (ch == '/' and !in_class) break;
         }
-        while (lex.at < lex.src.len and isIdentPart(lex.src[lex.at])) lex.at += 1;
+        while (lex.at < lex.src.len) {
+            const n = lex.identUnit(false);
+            if (n == 0) break;
+            lex.at += n;
+        }
         assert(lex.at > start + 1);
         return .{ .kind = .regexp, .start = start, .end = lex.at, .newline = false };
     }
@@ -185,7 +189,10 @@ pub const Lexer = struct {
             } else if (c == '/' and lex.at + 1 < lex.src.len and lex.src[lex.at + 1] == '*') {
                 const end = std.mem.indexOfPos(u8, lex.src, lex.at + 2, "*/") orelse
                     return error.Unterminated;
-                if (std.mem.indexOfAny(u8, lex.src[lex.at..end], "\n\r") != null) newline = true;
+                const comment = lex.src[lex.at..end];
+                newline = newline or std.mem.indexOfAny(u8, comment, "\n\r") != null or
+                    std.mem.indexOf(u8, comment, "\u{2028}") != null or
+                    std.mem.indexOf(u8, comment, "\u{2029}") != null;
                 lex.at = @intCast(end + 2);
             } else if (c >= 0x80) {
                 const n = unicodeSpace(lex.src[lex.at..]);
@@ -200,7 +207,7 @@ pub const Lexer = struct {
     }
 
     /// The byte length of the line terminator that starts `s`, or 0: LF, CR, U+2028, U+2029.
-    fn lineTerminatorLen(s: []const u8) u32 {
+    pub fn lineTerminatorLen(s: []const u8) u32 {
         if (s[0] == '\n' or s[0] == '\r') return 1;
         const wide = s.len >= 3 and s[0] == 0xE2 and s[1] == 0x80 and
             (s[2] == 0xA8 or s[2] == 0xA9);
@@ -285,7 +292,7 @@ pub const Lexer = struct {
             if (lex.at >= s.len or !isDigit(s[lex.at])) return error.Invalid;
             while (lex.at < s.len and (isDigit(s[lex.at]) or s[lex.at] == '_')) lex.at += 1;
         }
-        if (lex.at < s.len and isIdentStart(s[lex.at])) return error.Invalid;
+        if (lex.at < s.len and (s[lex.at] == '\\' or lex.identUnit(true) != 0)) return error.Invalid;
         return .number;
     }
 
@@ -297,6 +304,7 @@ pub const Lexer = struct {
             lex.at += 1;
             if (c == quote) return;
             if (c == '\\') {
+                if (std.mem.startsWith(u8, lex.src[lex.at..], "\r\n")) lex.at += 1;
                 lex.at += 1;
             } else if (c == '\n' or c == '\r') return error.Unterminated;
         }

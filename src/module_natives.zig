@@ -103,7 +103,8 @@ fn closure(vm: *Vm, this: Value, args: []const Value) Error!Value {
     const n: u32 = if (k < 0) vm.heap.code(code_at).nslots else vm.heap.code(code_at).ncaps;
     const caps = try vm.heap.rawCell(.values, n * 8);
     const f = try vm.newObject(ops.closureProto(vm, vm.heap.code(code_at).flags), .closure);
-    const env = vm.elements(arg(args, 1));
+    // A module's declaration slots can skip indices, so boxes can live outside the buffer.
+    const env = arg(args, 1);
     const descs = vm.heap.raw(u32, vm.heap.code(code_at).caps);
     const out = vm.heap.raw(Value, caps)[0..n];
     for (out, 0..) |*cap, i| {
@@ -111,8 +112,10 @@ fn closure(vm: *Vm, this: Value, args: []const Value) Error!Value {
         const d: u32 = if (k < 0) @intCast(i) else descs[i];
         if (!(k < 0) and d != std.math.maxInt(u32)) assert(d & 1 == 0);
         const at = if (k < 0) d else d >> 1;
-        const ok = d != std.math.maxInt(u32) and at < env.len and isBox(vm, env[at]);
-        cap.* = if (ok) env[at] else .undefined;
+        cap.* = .undefined;
+        if (d == std.math.maxInt(u32) or at >= vm.obj(env).b) continue;
+        const box = try vm_mod.readElement(vm, env, at);
+        if (isBox(vm, box)) cap.* = box;
     }
     const o = vm.obj(f);
     o.a = code_at;

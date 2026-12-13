@@ -67,7 +67,7 @@ pub fn own(vm: *Vm, v: Value, k: u32) Error!?Own {
     };
     if (o.class == .array) {
         // A hole is no element, and an attributed element sits in the property table.
-        if (vm_mod.arrayIndex(vm, k)) |i| if (i < o.b and vm.elements(v)[i] != .hole) {
+        if (vm_mod.arrayIndex(vm, k)) |i| if (i < o.buffered() and vm.elements(v)[i] != .hole) {
             return .{ .value = vm.elements(v)[i], .flags = elementFlags(o.lock) };
         };
         if (vm.heap.strIs(k, "length")) {
@@ -106,7 +106,8 @@ fn virtual(vm: *Vm, v: Value, k: u32) Error!?Own {
             if (value == .undefined and is_proto) return null;
             // A constructor's own `prototype` now exists, writable and not configurable.
             if (is_proto) return own(vm, v, k);
-            return .{ .value = value, .flags = fixed };
+            const sealed = o.lock & heap_mod.lock_sealed != 0;
+            return .{ .value = value, .flags = if (sealed) fixed | vm_mod.prop_nonconfig else fixed };
         },
         .box => if (o.value.isString()) {
             const s = o.value.payload();
@@ -132,6 +133,10 @@ fn descriptor(vm: *Vm, this: Value, args: []const Value) Error!Value {
     const v = arg(args, 0);
     if (v.isNullish()) return vm.throwType("Cannot convert undefined or null to object", .{});
     const k = try vm_mod.toKey(vm, arg(args, 1));
+    if (v.isString()) {
+        const p = try own(vm, try vm_mod.box(vm, v), k) orelse return .undefined;
+        return fromOwn(vm, p);
+    }
     if (!v.isObject()) return .undefined;
     const p = try own(vm, v, k) orelse return .undefined;
     return fromOwn(vm, p);
@@ -206,7 +211,15 @@ fn defineProperty(vm: *Vm, this: Value, args: []const Value) Error!Value {
     if (!target.isObject()) return vm.throwType("not an object", .{});
     if (!try plainChain(vm, arg(args, 2))) return vm.slowPath("definePlain");
     const k = try vm_mod.toKey(vm, arg(args, 1));
-    const d = try readDesc(vm, arg(args, 2));
+    var d = try readDesc(vm, arg(args, 2));
+    if (typed.isTyped(vm, target) and d.value != null and try vm_mod.needsJs(vm, d.value.?)) {
+        if (typed.numericKey(vm, k)) |x| {
+            // Check the index and flags before JavaScript converts the value.
+            d.value = null;
+            try defineTyped(vm, target, x, d);
+            return vm.slowPath("defineTyped");
+        }
+    }
     try define(vm, target, k, d);
     return target;
 }
@@ -272,12 +285,7 @@ fn defineLength(vm: *Vm, target: Value, d: Desc) Error!void {
     assert(vm.obj(target).class == .array);
     // ArraySetLength converts the value before it validates the descriptor, so a bad length
     // throws its RangeError even on a descriptor that is refused.
-    const new_len: ?u32 = if (d.value) |v| blk: {
-        const n = try vm_mod.toNumber(vm, v);
-        // ToUint32 and ToNumber must agree, so the length must be a valid array index.
-        if (n < 0 or n != @trunc(n) or n > 4294967295) return vm.throwError(vm.realm.range_error, "invalid array length");
-        break :blk @intFromFloat(n);
-    } else null;
+    const new_len = if (d.value) |v| try vm_mod.arrayLength(vm, v) else null;
     const o = vm.obj(target);
     assert(o.class == .array);
     if (d.isAccessor() or d.configurable == true or d.enumerable == true) return refuse(vm);
@@ -311,9 +319,7 @@ fn ordinary(vm: *Vm, target: Value, k: u32, d: Desc, current: ?Own) Error!void {
     if (!configurable) flags |= vm_mod.prop_nonconfig;
     if (d.isAccessor()) {
         flags &= ~(vm_mod.prop_readonly | vm_mod.prop_accessor);
-        const getter: ?Value = d.get orelse if (was_accessor) vm.obj(old.value).value else .undefined;
-        const setter: ?Value = if (d.set) |s| (if (s == .undefined) null else s) else if (was_accessor and vm.obj(old.value).a != 0) Value.object(vm.obj(old.value).a) else null;
-        return vm_mod.defineAccessor(vm, target, k, getter orelse .undefined, setter, flags);
+        return vm_mod.defineAccessor(vm, target, k, d.get, d.set, flags);
     }
     if (was_accessor and d.value == null and d.writable == null) {
         return vm_mod.setOwn(vm, target, k, old.value, flags);
@@ -361,7 +367,7 @@ fn defineElement(vm: *Vm, target: Value, k: u32, d: Desc) Error!void {
     if (o.bits & heap_mod.indexed != 0 and vm_mod.findOwn(vm, target.payload(), k) != null) {
         return ordinary(vm, target, k, d, try own(vm, target, k));
     }
-    const present = i < o.b and vm.elements(target)[i] != .hole;
+    const present = i < o.buffered() and vm.elements(target)[i] != .hole;
     if (!present and o.lock & heap_mod.lock_closed != 0) return vm.throwType("object is not extensible", .{});
     if (i >= o.b and o.bits & heap_mod.length_readonly != 0) return refuse(vm);
     const old: ?Own = if (present) .{ .value = vm.elements(target)[i], .flags = elementFlags(o.lock) } else null;
@@ -373,12 +379,11 @@ fn defineElement(vm: *Vm, target: Value, k: u32, d: Desc) Error!void {
         const v = d.value orelse if (old) |cur| cur.value else .undefined;
         return vm_mod.setIndex(vm, target, i, v);
     }
-    // The element leaves the buffer: grow the array first, then hole its slot.
-    if (i >= o.b) try vm.setLength(target, i + 1);
+    // Publish the length and clear any buffer slot only once the descriptor fits.
     try ordinary(vm, target, k, d, old);
-    const fresh = vm.obj(target);
-    vm.elements(target)[i] = .hole;
-    fresh.bits |= heap_mod.indexed;
+    if (i >= o.b) vm.setLength(target, i + 1);
+    if (present) vm.elements(target)[i] = .hole;
+    o.bits |= heap_mod.indexed;
 }
 
 /// [[DefineOwnProperty]] of a typed array for a numeric key (ECMA-262 10.4.5.3): the element
@@ -397,6 +402,9 @@ fn setLock(vm: *Vm, args: []const Value, lock: u8, prop_flags: u32) Error!Value 
     const v = arg(args, 0);
     if (!v.isObject()) return v;
     // Sealing or freezing makes each element non-configurable, which a typed array refuses.
+    if (typed.isTyped(vm, v) and vm.obj(vm.obj(v).value).d & typed.buffer_resizable != 0) {
+        return vm.throwType("resizable typed array", .{});
+    }
     const elements = typed.isTyped(vm, v) and typed.length(vm, v) > 0;
     if (elements and prop_flags != 0) return vm.throwType("invalid descriptor flags", .{});
     for (vm_mod.props(vm, v.payload())) |*p| {
@@ -490,6 +498,7 @@ fn setProtoOf(vm: *Vm, v: Value, proto: Value) Error!void {
 fn getProto(vm: *Vm, this: Value, args: []const Value) Error!Value {
     _ = args;
     if (this.isNullish()) return vm.throwType("Cannot convert undefined or null to object", .{});
+    if (this.isObject() and vm.obj(this).class == .proxy) return vm.slowPath("getProto");
     return @import("natives.zig").protoOf(vm, this);
 }
 
@@ -497,6 +506,7 @@ fn setProto(vm: *Vm, this: Value, args: []const Value) Error!Value {
     const proto = arg(args, 0);
     if (this.isNullish()) return vm.throwType("Cannot convert undefined or null to object", .{});
     if (!this.isObject() or (!proto.isObject() and proto != .null)) return .undefined;
+    if (vm.obj(this).class == .proxy) return vm.slowPath("setProto");
     try setProtoOf(vm, this, proto);
     return .undefined;
 }
@@ -559,6 +569,7 @@ fn isPrototypeOf(vm: *Vm, this: Value, args: []const Value) Error!Value {
 }
 
 fn propertyIsEnumerable(vm: *Vm, this: Value, args: []const Value) Error!Value {
+    if (arg(args, 0).isObject()) return vm.slowPath("propertyIsEnumerable");
     const k = try vm_mod.toKey(vm, arg(args, 0));
     if (this.isNullish()) return vm.throwType("Cannot convert undefined or null to object", .{});
     if (!this.isObject()) return .false;

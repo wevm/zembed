@@ -54,6 +54,9 @@ fn setStack(vm: *Vm, this: Value, args: []const Value) Error!Value {
         return vm.throwType("Error.prototype.stack setter called on the home object", .{});
     }
     const k = try vm.key("stack");
+    if (vm.obj(this).class == .proxy or vm.obj(this).bits & heap_mod.has_accessor != 0) {
+        return vm.slowPath("setStack");
+    }
     if (vm_mod.findOwn(vm, this.payload(), k) == null) {
         if (vm.obj(this).lock & heap_mod.lock_closed != 0) {
             return vm.throwType("object is not extensible", .{});

@@ -1155,7 +1155,10 @@ fn prepareObject(vm: *Vm, v: Value, sink: *Sink) Error!?Value {
         return Value.string(try vm.heap.latin1(iso));
     }
     if (o.class == .box) assert(!o.value.isObject());
-    if (o.class == .box) return o.value;
+    if (o.class == .box) {
+        if (o.value.isNumber() or o.value.isString()) return null;
+        if (!o.value.isSymbol()) return o.value;
+    }
     return v;
 }
 
@@ -1426,7 +1429,7 @@ fn nextChild(
             if (options.gap != 0) newline(options, gap_str, depth, sink);
             // A hole reads through the prototype chain by a key string, which a direct walk
             // must not allocate.
-            raw = elements[i];
+            raw = if (i < elements.len) elements[i] else .hole;
             if (raw == .hole) {
                 if (sink.direct) {
                     sink.failed = true;

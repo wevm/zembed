@@ -112,8 +112,8 @@
 {"status":1,"report":{"calls":[],"output":[{"text":"3 | anonymous | 2 | function anonymous(a,b\n) {\nreturn a + b\n}","type":"text"},{"text":"[1,2,2] | 1 | undefined | true","type":"text"},{"text":"[3,6] | async function anonymous(\n) {\nreturn 1\n} | true","type":"text"},{"text":"3 | true | true","type":"text"},{"text":"undefined | 5","type":"text"}]}}
 //@ function-constructor-errors 6e08814fefe1652b
 {"status":1,"report":{"calls":[],"output":[{"text":"SyntaxError","type":"text"},{"text":"SyntaxError","type":"text"},{"text":"SyntaxError","type":"text"}]}}
-//@ eval-indirect 4a42ebe5f15965e1
-{"status":1,"report":{"calls":[],"output":[{"text":"2 | 6 | undefined | 42 | 7","type":"text"},{"text":"8 | function (n) { return n * 2 } | object | true","type":"text"},{"text":"SyntaxError","type":"text"},{"text":"TypeError","type":"text"}]}}
+//@ eval-indirect 8df486655ab492a3
+{"status":1,"report":{"calls":[],"output":[{"text":"2 | 6 | undefined | 42 | 7","type":"text"},{"text":"8 | function (n) { return n * 2 } | object | true","type":"text"},{"text":"SyntaxError","type":"text"},{"text":"TypeError","type":"text"},{"text":"12 | true","type":"text"},{"text":"12 | 7","type":"text"},{"text":"SyntaxError","type":"text"},{"text":"ReferenceError | 5","type":"text"}]}}
 //@ typeof-undeclared-nested 32fae574b4bab04e
 {"status":1,"report":{"calls":[],"output":[{"text":"undefined | undefined | undefined","type":"text"}]}}
 //@ regexp-property-escapes 21d26d750fe56f9f

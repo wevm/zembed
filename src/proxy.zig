@@ -23,7 +23,7 @@ pub const table = [_]builtins.Native{
     .{ .path = "__intrinsics.isProxy", .len = 1, .f = isProxyFn },
     .{ .path = "__intrinsics.isConstructor", .len = 1, .f = isConstructorFn },
     .{ .path = "__intrinsics.chainHasProxy", .len = 1, .f = chainHasProxy },
-    .{ .path = "__intrinsics.boundTarget", .len = 1, .f = boundTarget },
+    .{ .path = "__intrinsics.boundData", .len = 1, .f = boundData },
     .{ .path = "Function.prototype.@@hasInstance", .len = 1, .f = hasInstance },
 };
 
@@ -100,13 +100,32 @@ fn chainHasProxy(vm: *Vm, this: Value, args: []const Value) Error!Value {
     return Value.boolean(vm_mod.chainProxy(vm, arg(args, 0)) != null);
 }
 
-fn boundTarget(vm: *Vm, this: Value, args: []const Value) Error!Value {
+/// Only the realm's own methods may read the bound target, receiver and arguments.
+fn boundData(vm: *Vm, this: Value, args: []const Value) Error!Value {
     _ = this;
     const f = arg(args, 0);
     if (!f.isObject() or vm.obj(f).class != .native) return .undefined;
     if (builtins.special(vm.obj(f).a) != .bound) return .undefined;
-    return vm.elements(vm.obj(f).value)[0];
+    return vm.obj(f).value;
 }
+
+/// Classify native paths at compile time, outside the allocation path of every `new`.
+const constructors = blk: {
+    @setEvalBranchQuota(100_000);
+    var bits: [(builtins.table.len + 31) / 32]u32 = @splat(0);
+    for (builtins.table, 0..) |entry, id| {
+        const full = entry.path;
+        // Named intrinsic constructors such as `%GeneratorFunction` omit the closing `%`.
+        const named = full.len > 1 and full[0] == '%' and full[full.len - 1] != '%';
+        const path = if (named) full[1..] else full;
+        if (path.len > 0 and std.ascii.isUpper(path[0]) and
+            std.mem.indexOfScalar(u8, path, '.') == null)
+        {
+            bits[id / 32] |= @as(u32, 1) << (id % 32);
+        }
+    }
+    break :blk bits;
+};
 
 /// Whether `v` has a [[Construct]]: a closure of constructor code, a constructor native, a
 /// bound function of one, or a proxy of one.
@@ -128,12 +147,7 @@ pub fn isConstructor(vm: *Vm, v: Value) bool {
                     f = vm.elements(o.value)[0];
                     continue;
                 }
-                const full = builtins.table[o.a].path;
-                // A named intrinsic, such as `%GeneratorFunction`, constructs as a global does.
-                const named = full.len > 1 and full[0] == '%' and full[full.len - 1] != '%';
-                const path = if (named) full[1..] else full;
-                return path.len > 0 and std.ascii.isUpper(path[0]) and
-                    std.mem.indexOfScalar(u8, path, '.') == null;
+                return constructors[o.a / 32] & (@as(u32, 1) << @truncate(o.a)) != 0;
             },
             else => return false,
         }

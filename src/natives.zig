@@ -33,11 +33,11 @@ pub const table = [_]Native{
     .{ .path = "String", .len = 1, .f = stringCtor },
     .{ .path = "Number", .len = 1, .f = numberCtor },
     .{ .path = "Boolean", .len = 1, .f = booleanCtor },
-    .{ .path = "Map", .len = 0, .f = mapCtor },
-    .{ .path = "Set", .len = 0, .f = setCtor },
+    .{ .path = "Map", .len = 0, .f = collectionCtor },
+    .{ .path = "Set", .len = 0, .f = collectionCtor },
     .{ .path = "Iterator", .len = 0, .f = iteratorCtor },
-    .{ .path = "WeakMap", .len = 0, .f = weakMapCtor },
-    .{ .path = "WeakSet", .len = 0, .f = weakSetCtor },
+    .{ .path = "WeakMap", .len = 0, .f = collectionCtor },
+    .{ .path = "WeakSet", .len = 0, .f = collectionCtor },
     .{ .path = "WeakRef", .len = 1, .f = weakRefCtor },
     .{ .path = "FinalizationRegistry", .len = 1, .f = registryCtor },
     .{ .path = "Date", .len = 7, .f = dateCtor },
@@ -62,6 +62,7 @@ pub const table = [_]Native{
     .{ .path = "Proxy", .len = 2, .f = proxyCtor },
     .{ .path = "parseInt", .len = 2, .f = parseIntFn },
     .{ .path = "eval", .len = 1, .f = globalEval },
+    .{ .path = "%evalScript", .len = 1, .f = globalEval },
     .{ .path = "parseFloat", .len = 1, .f = parseFloatFn },
     .{ .path = "isNaN", .len = 1, .f = isNaNFn },
     .{ .path = "isFinite", .len = 1, .f = isFiniteFn },
@@ -80,7 +81,7 @@ pub const table = [_]Native{
     .{ .path = "Error.isError", .len = 1, .f = errorIsError },
     .{ .path = "Object.prototype.hasOwnProperty", .len = 1, .f = hasOwnProperty },
     .{ .path = "Object.prototype.toString", .len = 0, .f = objectToString },
-    .{ .path = "Object.prototype.valueOf", .len = 0, .f = identity },
+    .{ .path = "Object.prototype.valueOf", .len = 0, .f = objectValueOf },
     .{ .path = "Function.prototype.bind", .len = 1, .f = bind },
     .{ .path = "Function.prototype.toString", .len = 0, .f = functionToString },
     .{ .path = "Array.isArray", .len = 1, .f = arrayIsArray },
@@ -111,8 +112,6 @@ pub const table = [_]Native{
     .{ .path = "Number.isInteger", .len = 1, .f = numberIsInteger },
     .{ .path = "Number.isNaN", .len = 1, .f = numberIsNaN },
     .{ .path = "Number.isSafeInteger", .len = 1, .f = numberIsSafeInteger },
-    .{ .path = "Number.parseFloat", .len = 1, .f = parseFloatFn },
-    .{ .path = "Number.parseInt", .len = 2, .f = parseIntFn },
     .{ .path = "Number.prototype.toString", .len = 1, .f = numberToString },
     .{ .path = "Number.prototype.toFixed", .len = 1, .f = toFixed },
     .{ .path = "Number.prototype.toPrecision", .len = 1, .f = toPrecision },
@@ -160,13 +159,13 @@ pub const table = [_]Native{
     .{ .path = "Math.random", .len = 0, .f = random },
     .{ .path = "Map.prototype.get", .len = 1, .f = mapGet },
     .{ .path = "Map.prototype.set", .len = 2, .f = mapSet },
-    .{ .path = "Map.prototype.has", .len = 1, .f = collectionHas },
-    .{ .path = "Map.prototype.delete", .len = 1, .f = collectionDelete },
-    .{ .path = "Map.prototype.clear", .len = 0, .f = collectionClear },
-    .{ .path = "Map.prototype.get size", .len = 0, .f = collectionSize(.map) },
-    .{ .path = "Map.prototype.keys", .len = 0, .f = collectionKeys },
-    .{ .path = "Map.prototype.values", .len = 0, .f = collectionValues },
-    .{ .path = "Map.prototype.entries", .len = 0, .f = collectionEntries },
+    .{ .path = "Map.prototype.has", .len = 1, .f = Collection(.map).has },
+    .{ .path = "Map.prototype.delete", .len = 1, .f = Collection(.map).delete },
+    .{ .path = "Map.prototype.clear", .len = 0, .f = Collection(.map).clear },
+    .{ .path = "Map.prototype.get size", .len = 0, .f = Collection(.map).size },
+    .{ .path = "Map.prototype.keys", .len = 0, .f = Collection(.map).keys },
+    .{ .path = "Map.prototype.values", .len = 0, .f = Collection(.map).values },
+    .{ .path = "Map.prototype.entries", .len = 0, .f = Collection(.map).entries },
     .{ .path = "WeakMap.prototype.set", .len = 2, .f = weakMapSet },
     .{ .path = "WeakMap.prototype.get", .len = 1, .f = weakMapGet },
     .{ .path = "WeakMap.prototype.has", .len = 1, .f = weakHas(.weakmap) },
@@ -178,14 +177,16 @@ pub const table = [_]Native{
     .{ .path = "FinalizationRegistry.prototype.register", .len = 2, .f = registryRegister },
     .{ .path = "FinalizationRegistry.prototype.unregister", .len = 1, .f = registryUnregister },
     .{ .path = "Set.prototype.add", .len = 1, .f = setAdd },
-    .{ .path = "Set.prototype.has", .len = 1, .f = collectionHas },
-    .{ .path = "Set.prototype.delete", .len = 1, .f = collectionDelete },
-    .{ .path = "Set.prototype.clear", .len = 0, .f = collectionClear },
-    .{ .path = "Set.prototype.get size", .len = 0, .f = collectionSize(.set) },
-    .{ .path = "Set.prototype.keys", .len = 0, .f = collectionValues },
-    .{ .path = "Set.prototype.values", .len = 0, .f = collectionValues },
-    .{ .path = "Set.prototype.entries", .len = 0, .f = collectionEntries },
+    .{ .path = "Set.prototype.has", .len = 1, .f = Collection(.set).has },
+    .{ .path = "Set.prototype.delete", .len = 1, .f = Collection(.set).delete },
+    .{ .path = "Set.prototype.clear", .len = 0, .f = Collection(.set).clear },
+    .{ .path = "Set.prototype.get size", .len = 0, .f = Collection(.set).size },
+    .{ .path = "Set.prototype.keys", .len = 0, .f = Collection(.set).values },
+    .{ .path = "Set.prototype.values", .len = 0, .f = Collection(.set).values },
+    .{ .path = "Set.prototype.entries", .len = 0, .f = Collection(.set).entries },
     .{ .path = "ArrayIterator.prototype.next", .len = 0, .f = iteratorNext },
+    .{ .path = "MapIterator.prototype.next", .len = 0, .f = iteratorNext },
+    .{ .path = "SetIterator.prototype.next", .len = 0, .f = iteratorNext },
     .{ .path = "Promise.resolve", .len = 1, .f = promiseResolve },
     .{ .path = "Promise.reject", .len = 1, .f = promiseReject },
     .{ .path = "Promise.prototype.then", .len = 2, .f = promiseThen },
@@ -231,10 +232,10 @@ pub fn setupValues(vm: *Vm) Error!void {
     inline for (numbers) |c| try vm_mod.setOwn(vm, number_ctor, try vm.key(c[0]), Value.number(c[1]), hidden);
 }
 
-fn identity(vm: *Vm, this: Value, args: []const Value) Error!Value {
-    _ = vm;
+fn objectValueOf(vm: *Vm, this: Value, args: []const Value) Error!Value {
     _ = args;
-    return this;
+    if (this.isNullish()) return vm.throwType("not an object", .{});
+    return if (this.isObject()) this else vm_mod.box(vm, this);
 }
 
 fn str(vm: *Vm, text: []const u8) Error!Value {
@@ -252,6 +253,7 @@ fn requireObject(vm: *Vm, v: Value) Error!Value {
 
 fn objectCtor(vm: *Vm, this: Value, args: []const Value) Error!Value {
     _ = this;
+    if (vm.from_super) return vm.newObject(vm.realm.object, .plain);
     const v = arg(args, 0);
     if (v.isObject()) return v;
     if (v.isNullish()) return vm.newObject(vm.realm.object, .plain);
@@ -264,6 +266,9 @@ fn objectCtor(vm: *Vm, this: Value, args: []const Value) Error!Value {
 fn functionCtor(vm: *Vm, this: Value, args: []const Value) Error!Value {
     _ = this;
     const id = vm.obj(vm.current_native).a;
+    if (id == builtins.nativeId("Function")) {
+        for (args) |v| if (v.isObject()) return vm.slowPath("Function");
+    }
     const prefix = if (id == builtins.nativeId("%GeneratorFunction"))
         "function*"
     else if (id == builtins.nativeId("%AsyncFunction"))
@@ -283,7 +288,7 @@ fn functionCtor(vm: *Vm, this: Value, args: []const Value) Error!Value {
     return compileDynamic(vm, gpa, src.items, .{
         .is_async = std.mem.startsWith(u8, prefix, "async"),
         .params_close = params_close,
-        .sloppy_this = !useStrict(src.items[params_close + 4 ..]),
+        .sloppy_this = !compiler.useStrict(src.items[params_close + 4 ..]),
         .text = 0,
         .message = &.{},
     });
@@ -296,16 +301,17 @@ fn dynamicSource(vm: *Vm, gpa: std.mem.Allocator, src: *std.ArrayList(u8), prefi
     defer src.* = w.toArrayList();
     const out = &w.writer;
     out.print("{s} anonymous(", .{prefix}) catch return error.OutOfMemory;
+    var cursor: u32 = 0;
     var i: u32 = 0;
     while (i + 1 < args.len) : (i += 1) {
         if (i > 0) out.writeByte(',') catch return error.OutOfMemory;
-        const s = try vm_mod.toStr(vm, args[i]);
+        const s = try vm_mod.toStrNext(vm, args[i], &cursor);
         vm.heap.writeUtf8(s, out) catch return error.OutOfMemory;
     }
     const params_close: u32 = @intCast(out.end + 1);
     out.writeAll("\n) {\n") catch return error.OutOfMemory;
     if (args.len > 0) {
-        const body = try vm_mod.toStr(vm, args[args.len - 1]);
+        const body = try vm_mod.toStrNext(vm, args[args.len - 1], &cursor);
         vm.heap.writeUtf8(body, out) catch return error.OutOfMemory;
     }
     out.writeAll("\n}") catch return error.OutOfMemory;
@@ -313,14 +319,7 @@ fn dynamicSource(vm: *Vm, gpa: std.mem.Allocator, src: *std.ArrayList(u8), prefi
     return params_close;
 }
 
-/// Whether a function body starts with a `"use strict"` directive.
-fn useStrict(body: []const u8) bool {
-    const text = std.mem.trimStart(u8, body, " \t\r\n");
-    const strict = std.mem.startsWith(u8, text, "'use strict'") or std.mem.startsWith(u8, text, "\"use strict\"");
-    return strict;
-}
-
-/// `eval(x)` always runs indirectly. A string compiles as strict eval code, which
+/// `eval(x)` always runs indirectly. A string compiles as global code, which
 /// runs with the global object as `this` and returns its completion value. Anything else
 /// returns as it is.
 fn globalEval(vm: *Vm, this: Value, args: []const Value) Error!Value {
@@ -353,7 +352,10 @@ fn compileDynamic(vm: *Vm, gpa: std.mem.Allocator, src: []const u8, options: ?co
         dynamic.text = text;
         dynamic.message = &message;
         break :blk compiler.compileFunction(gpa, &vm.heap, bytes, 3, &diag, dynamic);
-    } else compiler.compileEval(gpa, &vm.heap, bytes, &diag, text, &message);
+    } else blk: {
+        const script = vm.obj(vm.current_native).a == builtins.nativeId("%evalScript");
+        break :blk compiler.compileEval(gpa, &vm.heap, bytes, &diag, text, &message, script);
+    };
     const code = compiled catch |err| switch (err) {
         error.NeedGc => return error.NeedGc,
         error.OutOfMemory => return vm.throwError(vm.realm.internal_error, "out of memory"),
@@ -370,12 +372,10 @@ fn compileDynamic(vm: *Vm, gpa: std.mem.Allocator, src: []const u8, options: ?co
 fn arrayCtor(vm: *Vm, this: Value, args: []const Value) Error!Value {
     _ = this;
     if (args.len == 1 and args[0].isNumber()) {
-        const n = args[0].asNumber();
-        if (n < 0 or n != @trunc(n) or n > 4294967295) return vm.throwError(vm.realm.range_error, "invalid array length");
-        if (n > 1 << 26) return vm.throwError(vm.realm.range_error, "invalid array length");
+        const n = try vm_mod.arrayLength(vm, args[0]);
         // `new Array(n)` has length n and no elements.
         const a = try vm.newArray(0);
-        try vm.setLength(a, @intFromFloat(n));
+        if (n > 0) vm.setLength(a, n);
         return a;
     }
     const a = try vm.newArray(@intCast(args.len));
@@ -400,7 +400,9 @@ fn stringCtor(vm: *Vm, this: Value, args: []const Value) Error!Value {
             break :blk Value.string(try vm_mod.numberString(vm, args[0].asNumber()));
         }
         if (args[0].isSymbol() and !vm.constructing) return Value.string(try symbol.text(vm, args[0]));
-        if (try vm_mod.needsJs(vm, args[0])) return vm.slowPath("String");
+        if (try vm_mod.needsJs(vm, args[0])) {
+            return vm.slowPath(if (vm.constructing) "stringObject" else "str");
+        }
         break :blk Value.string(try vm_mod.toStr(vm, args[0]));
     };
     return if (vm.constructing) vm_mod.box(vm, s) else s;
@@ -437,6 +439,7 @@ fn newErrorOf(vm: *Vm, proto: u32, args: []const Value) Error!Value {
 
 fn errorCtor(vm: *Vm, this: Value, args: []const Value) Error!Value {
     _ = this;
+    if (arg(args, 0).isObject() or arg(args, 1).isObject()) return vm.slowPath("Error");
     return newErrorOf(vm, vm.realm.err, args);
 }
 
@@ -616,7 +619,7 @@ fn objectNames(vm: *Vm, this: Value, args: []const Value) Error!Value {
     _ = this;
     const v = arg(args, 0);
     if (v.isNullish()) return vm.throwType("Cannot convert undefined or null to object", .{});
-    if (v.isString()) return stringKeys(vm, v.payload());
+    if (v.isString()) return iter.ownNames(vm, try vm_mod.box(vm, v));
     if (!v.isObject()) return vm.newArray(0);
     return iter.ownNames(vm, v);
 }
@@ -665,6 +668,7 @@ fn objectPairs(vm: *Vm, this: Value, args: []const Value, pairs: bool) Error!Val
 
 fn objectAssign(vm: *Vm, this: Value, args: []const Value) Error!Value {
     _ = this;
+    if (!arg(args, 0).isObject()) return vm.slowPath("assign");
     const target = try requireObject(vm, arg(args, 0));
     // A native sets data properties only: a setter on the target or its prototype, a getter on
     // a source, and a source's own `__proto__`, which names `Object.prototype`'s setter, take
@@ -687,18 +691,8 @@ fn objectAssign(vm: *Vm, this: Value, args: []const Value) Error!Value {
 
 fn objectFromEntries(vm: *Vm, this: Value, args: []const Value) Error!Value {
     _ = this;
-    if (try iter.needsProtocol(vm, arg(args, 0))) return vm.slowPath("fromEntries");
-    const list = try vm.newArray(0);
-    try iter.appendAll(vm, list, arg(args, 0));
-    const out = try vm.newObject(vm.realm.object, .plain);
-    var i: u32 = 0;
-    while (i < vm.obj(list).b) : (i += 1) {
-        const entry = vm.elements(list)[i];
-        const k = try vm_mod.toKey(vm, try vm_mod.getElem(vm, entry, num(0)));
-        const v = try vm_mod.getElem(vm, entry, num(1));
-        try vm_mod.setOwn(vm, out, k, v, 0);
-    }
-    return out;
+    _ = args;
+    return vm.slowPath("fromEntries");
 }
 
 fn objectGetPrototypeOf(vm: *Vm, this: Value, args: []const Value) Error!Value {
@@ -729,6 +723,7 @@ fn objectCreate(vm: *Vm, this: Value, args: []const Value) Error!Value {
 
 fn objectHasOwn(vm: *Vm, this: Value, args: []const Value) Error!Value {
     _ = this;
+    if (arg(args, 1).isObject()) return vm.slowPath("hasOwn");
     return hasOwnProperty(vm, arg(args, 0), args[@min(args.len, 1)..]);
 }
 
@@ -746,6 +741,7 @@ fn objectIs(vm: *Vm, this: Value, args: []const Value) Error!Value {
 }
 
 fn hasOwnProperty(vm: *Vm, this: Value, args: []const Value) Error!Value {
+    if (arg(args, 0).isObject()) return vm.slowPath("hasOwnProperty");
     if (this.isNullish()) return vm.throwType("Cannot convert undefined or null to object", .{});
     const k = try vm_mod.toKey(vm, arg(args, 0));
     if (this.isString()) {
@@ -756,7 +752,7 @@ fn hasOwnProperty(vm: *Vm, this: Value, args: []const Value) Error!Value {
     if (!this.isObject()) return .false;
     const o = vm.obj(this);
     if (o.class == .array) {
-        if (vm_mod.arrayIndex(vm, k)) |i| if (i < o.b and vm.elements(this)[i] != .hole) return .true;
+        if (vm_mod.arrayIndex(vm, k)) |i| if (i < o.buffered() and vm.elements(this)[i] != .hole) return .true;
         if (vm.heap.strIs(k, "length")) return .true;
     }
     // A function's `length` and `name`, a boxed string's units, and a typed array's elements
@@ -771,12 +767,8 @@ fn objectToString(vm: *Vm, this: Value, args: []const Value) Error!Value {
     _ = args;
     if (this == .undefined) return str(vm, "[object Undefined]");
     if (this == .null) return str(vm, "[object Null]");
-    if (this.isNumber()) return str(vm, "[object Number]");
-    if (this.isString()) return str(vm, "[object String]");
-    if (this.isSymbol()) return str(vm, "[object Symbol]");
-    if (this.isBigInt()) return str(vm, "[object BigInt]");
-    if (!this.isObject()) return str(vm, "[object Boolean]");
-    return Value.string(try vm_mod.objectTag(vm, this) orelse return vm.slowPath("objectToString"));
+    const v = if (this.isObject()) this else try vm_mod.box(vm, this);
+    return Value.string(try vm_mod.objectTag(vm, v) orelse return vm.slowPath("objectToString"));
 }
 
 fn bind(vm: *Vm, this: Value, args: []const Value) Error!Value {
@@ -842,33 +834,17 @@ fn arrayIsArray(vm: *Vm, this: Value, args: []const Value) Error!Value {
     return Value.boolean(v.isObject() and vm.obj(v).class == .array);
 }
 
-/// How a method changes an array, which decides the error a locked array gives, as
-/// The engine reports the first property operation that fails.
-const Mutation = enum { add, remove, write, shift };
-
 /// Whether `v` is a dense array whose prototype is the realm's `Array.prototype`. A subclass's
 /// instance takes the generic path, which reads its `Symbol.species`.
 fn realmArray(vm: *Vm, v: Value) bool {
     return vm_mod.denseArray(vm, v) and vm.obj(v).proto == vm.realm.array;
 }
 
-/// The dense array a mutating method works on, or null when `this` is anything else and the
-/// method runs `slow`, its generic path in `builtins.js`.
-fn thisArray(vm: *Vm, this: Value, comptime m: Mutation, comptime slow: []const u8) Error!?Value {
-    if (!realmArray(vm, this)) {
+/// Locked arrays need the generic path: a method can make no writes, or fail partway through.
+fn thisArray(vm: *Vm, this: Value, comptime slow: []const u8) Error!?Value {
+    if (!realmArray(vm, this) or vm.obj(this).lock != 0) {
         _ = try vm.slowPath(slow);
         return null;
-    }
-    const lock = vm.obj(this).lock;
-    const frozen = lock & heap_mod.lock_frozen != 0;
-    const sealed = lock & heap_mod.lock_sealed != 0;
-    switch (m) {
-        .add => if (lock & heap_mod.lock_closed != 0) return vm.throwType("object is not extensible", .{}),
-        .remove => if (sealed) return vm.throwType("could not delete property", .{}),
-        .write, .shift => {
-            if (frozen) return vm.throwType("'0' is read-only", .{});
-            if (m == .shift and sealed) return vm.throwType("could not delete property", .{});
-        },
     }
     return this;
 }
@@ -881,29 +857,13 @@ fn denseThis(vm: *Vm, this: Value, comptime slow: []const u8) Error!?Value {
     return null;
 }
 
-/// The array a method that only reads works on: an array itself, or a copy of an array-like
-/// object or string, which ECMA-262's generic methods read the same way.
-fn readArray(vm: *Vm, this: Value) Error!Value {
-    if (this.isObject() and vm.obj(this).class == .array) return this;
-    if (this.isNullish()) return vm.throwType("not an array", .{});
-    const len_v = try vm_mod.getProp(vm, this, try vm.key("length"));
-    const x = try vm_mod.toNumber(vm, len_v);
-    // ToLength: NaN and negatives are 0, and the rest truncate.
-    const len: f64 = if (std.math.isNan(x) or x <= 0) 0 else @trunc(x);
-    if (len > 1 << 24) return vm.throwError(vm.realm.range_error, "invalid array length");
-    const n: u32 = @intFromFloat(len);
-    const copy = try vm.newArray(n);
-    var i: u32 = 0;
-    while (i < n) : (i += 1) {
-        const v = try vm_mod.getElem(vm, this, Value.number(@floatFromInt(i)));
-        vm.elements(copy)[i] = v;
-    }
-    assert(vm.obj(copy).b == n);
-    return copy;
-}
-
 fn push(vm: *Vm, this: Value, args: []const Value) Error!Value {
-    const a = (try thisArray(vm, this, .add, "arrayPush")) orelse return .hole;
+    if (!vm_mod.plainAppend(vm)) return vm.slowPath("arrayPush");
+    const a = (try denseThis(vm, this, "arrayPush")) orelse return .hole;
+    if (vm.obj(a).lock & heap_mod.lock_closed != 0) {
+        if (args.len == 0) return vm.slowPath("arrayPush");
+        return vm.throwType("object is not extensible", .{});
+    }
     if (@import("builtin").mode != .small and args.len == 1) {
         try vm.arrayPush(a, args[0]);
         return num(@floatFromInt(vm.obj(a).b));
@@ -918,8 +878,12 @@ fn push(vm: *Vm, this: Value, args: []const Value) Error!Value {
 
 fn pop(vm: *Vm, this: Value, args: []const Value) Error!Value {
     _ = args;
-    const a = (try thisArray(vm, this, .remove, "arrayPop")) orelse return .hole;
+    const a = (try denseThis(vm, this, "arrayPop")) orelse return .hole;
     const o = vm.obj(a);
+    if (o.lock & heap_mod.lock_sealed != 0) {
+        if (o.b == 0) return vm.slowPath("arrayPop");
+        return vm.throwType("could not delete property", .{});
+    }
     if (o.b == 0) return .undefined;
     o.b -= 1;
     return vm.heap.raw(Value, o.a)[o.b];
@@ -927,7 +891,7 @@ fn pop(vm: *Vm, this: Value, args: []const Value) Error!Value {
 
 fn shift(vm: *Vm, this: Value, args: []const Value) Error!Value {
     _ = args;
-    const a = (try thisArray(vm, this, .shift, "arrayShift")) orelse return .hole;
+    const a = (try thisArray(vm, this, "arrayShift")) orelse return .hole;
     const o = vm.obj(a);
     if (o.b == 0) return .undefined;
     const elems = vm.heap.raw(Value, o.a)[0..o.b];
@@ -938,7 +902,8 @@ fn shift(vm: *Vm, this: Value, args: []const Value) Error!Value {
 }
 
 fn unshift(vm: *Vm, this: Value, args: []const Value) Error!Value {
-    const a = (try thisArray(vm, this, .add, "arrayUnshift")) orelse return .hole;
+    if (!vm_mod.plainAppend(vm)) return vm.slowPath("arrayUnshift");
+    const a = (try thisArray(vm, this, "arrayUnshift")) orelse return .hole;
     const n = vm.obj(a).b;
     const k: u32 = @intCast(args.len);
     try vm.reserve(a, n + k);
@@ -961,7 +926,13 @@ pub fn relIndex(vm: *Vm, v: Value, len: u32, default: u32) Error!u32 {
 }
 
 fn arraySlice(vm: *Vm, this: Value, args: []const Value) Error!Value {
-    const a = (try denseThis(vm, this, "arraySlice")) orelse return .hole;
+    return try denseSlice(vm, this, args) orelse vm.slowPath("arraySlice");
+}
+
+/// Fast dispatch can copy the slots only when no getter or conversion can run JavaScript.
+pub fn denseSlice(vm: *Vm, a: Value, args: []const Value) Error!?Value {
+    if (!realmArray(vm, a) or !plainSpecies(vm, a)) return null;
+    if (arg(args, 0).isObject() or arg(args, 1).isObject()) return null;
     const len = vm.obj(a).b;
     const from = try relIndex(vm, arg(args, 0), len, 0);
     const to = try relIndex(vm, arg(args, 1), len, len);
@@ -972,7 +943,12 @@ fn arraySlice(vm: *Vm, this: Value, args: []const Value) Error!Value {
 }
 
 fn splice(vm: *Vm, this: Value, args: []const Value) Error!Value {
-    const a = (try thisArray(vm, this, .shift, "arraySplice")) orelse return .hole;
+    // Small builds share the species algorithms in the realm image instead of linking two.
+    if (@import("builtin").mode == .small) return vm.slowPath("arraySplice");
+    const a = (try thisArray(vm, this, "arraySplice")) orelse return .hole;
+    if (!vm_mod.plainAppend(vm) or !plainSpecies(vm, a) or
+        arg(args, 0).isObject() or arg(args, 1).isObject())
+        return vm.slowPath("arraySplice");
     const len = vm.obj(a).b;
     const start = try relIndex(vm, arg(args, 0), len, 0);
     var count: u32 = if (args.len == 0) 0 else if (args.len == 1) len - start else blk: {
@@ -998,8 +974,7 @@ fn splice(vm: *Vm, this: Value, args: []const Value) Error!Value {
 
 /// Whether concat copies array `v`'s slots as they are, and fill writes them: a realm array
 /// without attributed elements. ECMA-262 reads and writes a hole through the prototype chain,
-/// so `concatPlain` also checks the prototypes for elements, and fill departs from ECMA-262
-/// when `Array.prototype` or `Object.prototype` holds one.
+/// so the caller also checks the prototypes for elements.
 fn slotCopy(vm: *Vm, v: Value) bool {
     if (!v.isObject()) return false;
     const o = vm.obj(v);
@@ -1021,14 +996,36 @@ fn concatPlain(vm: *Vm, this: Value, args: []const Value) Error!bool {
     // Not every hole sets the `holey` bit, so the check runs for every array.
     if (protoHasIndex(vm, vm.realm.array) or protoHasIndex(vm, vm.realm.object)) return false;
     if (vm.obj(Value.object(vm.realm.array)).proto != vm.realm.object) return false;
-    const c = try constructorOf(vm, this) orelse return false;
-    if (!isNativeAt(vm, c, "Array")) return false;
-    const species = try vm_mod.lookup(vm, c, vm.realm.sym_species);
-    if (species != .accessor) return false;
-    if (!isNativeAt(vm, vm.obj(species.accessor).value, "%Species.get @@species")) return false;
+    if (!plainSpecies(vm, this)) return false;
     const spread = try vm_mod.lookup(vm, this, vm.realm.sym_is_concat_spreadable);
     assert(vm.realm.sym_is_concat_spreadable != 0);
     return spread == .value and spread.value == .undefined;
+}
+
+/// ArraySpeciesCreate can allocate directly only for the realm's original species.
+fn plainSpecies(vm: *Vm, this: Value) bool {
+    assert(vm.obj(this).class == .array);
+    assert(vm.obj(this).proto == vm.realm.array);
+    if (vm.obj(this).count != 0) return false;
+    // Cache the slot, never its value. This avoids allocating a constructor key per slice.
+    const all = vm_mod.props(vm, vm.realm.array);
+    const slot = &vm.own_cache[vm_mod.ownSlot(vm.realm.array, @intCast(all.len))];
+    if (slot.* >= all.len or !vm.heap.strIs(all[slot.*].key, "constructor")) {
+        for (all, 0..) |p, i| {
+            if (vm.heap.strIs(p.key, "constructor")) {
+                slot.* = @intCast(i);
+                break;
+            }
+        } else return false;
+    }
+    const p = all[slot.*];
+    if (p.flags & (vm_mod.prop_private | vm_mod.prop_accessor) != 0) return false;
+    if (!isNativeAt(vm, p.value, "Array")) return false;
+    const at = p.value.payload();
+    const i = vm_mod.findOwn(vm, at, vm.realm.sym_species) orelse return false;
+    const species = vm_mod.props(vm, at)[i];
+    return species.flags & vm_mod.prop_accessor != 0 and
+        isNativeAt(vm, vm.obj(species.value).value, "%Species.get @@species");
 }
 
 /// Whether prototype object `at` has an own property whose key is an array index. An array,
@@ -1048,8 +1045,9 @@ fn protoHasIndex(vm: *Vm, at: u32) bool {
 }
 
 fn concat(vm: *Vm, this: Value, args: []const Value) Error!Value {
+    if (@import("builtin").mode == .small) return vm.slowPath("arrayConcat");
     if (!try concatPlain(vm, this, args)) return vm.slowPath("arrayConcat");
-    var total: u32 = vm.obj(this).b;
+    var total: u64 = vm.obj(this).b;
     var holey = vm.obj(this).bits & heap_mod.holey;
     for (args) |v| {
         const array = v.isObject();
@@ -1057,22 +1055,24 @@ fn concat(vm: *Vm, this: Value, args: []const Value) Error!Value {
         if (array) holey |= vm.obj(v).bits & heap_mod.holey;
         total += if (array) vm.obj(v).b else 1;
     }
-    const a = this;
-    const out = try vm.newArray(total);
-    vm.obj(out).bits |= holey;
+    if (total > std.math.maxInt(u32)) return vm.throwError(vm.realm.range_error, "invalid array length");
+    const out = try vm.newArray(if (holey == 0) @intCast(total) else 0);
+    if (holey != 0 and total > 0) vm.setLength(out, @intCast(total));
     var at: u32 = 0;
-    const first = vm.elements(a);
-    @memcpy(vm.elements(out)[0..first.len], first);
-    at += @intCast(first.len);
-    for (args) |v| {
-        if (v.isObject() and vm.obj(v).class == .array) {
-            const e = vm.elements(v);
-            @memcpy(vm.elements(out)[at..][0..e.len], e);
-            at += @intCast(e.len);
-        } else {
-            vm.elements(out)[at] = v;
+    for (0..args.len + 1) |i| {
+        const v = if (i == 0) this else args[i - 1];
+        if (!v.isObject()) {
+            try vm_mod.setIndex(vm, out, at, v);
             at += 1;
+            continue;
         }
+        const items = vm.elements(v);
+        if (holey == 0) {
+            @memcpy(vm.elements(out)[at..][0..items.len], items);
+        } else for (items, at..) |item, j| {
+            if (item != .hole) try vm_mod.setIndex(vm, out, @intCast(j), item);
+        }
+        at += vm.obj(v).b;
     }
     assert(at == total);
     return out;
@@ -1089,16 +1089,14 @@ fn join(vm: *Vm, this: Value, args: []const Value) Error!Value {
 }
 
 fn arrayToString(vm: *Vm, this: Value, args: []const Value) Error!Value {
+    _ = this;
     _ = args;
-    // %TypedArray%.prototype.toString is this function, and calls `join` as ECMA-262 does.
-    if (this.isObject() and vm.obj(this).class == .typed) return vm.slowPath("arrayToString");
-    if (!this.isObject() or vm.obj(this).class != .array) return objectToString(vm, this, &.{});
-    return Value.string(try vm_mod.joinArray(vm, this, try vm.key(",")));
+    return vm.slowPath("arrayToString");
 }
 
 fn reverse(vm: *Vm, this: Value, args: []const Value) Error!Value {
     _ = args;
-    const a = (try thisArray(vm, this, .write, "arrayReverse")) orelse return .hole;
+    const a = (try thisArray(vm, this, "arrayReverse")) orelse return .hole;
     std.mem.reverse(Value, vm.elements(a));
     return a;
 }
@@ -1106,6 +1104,8 @@ fn reverse(vm: *Vm, this: Value, args: []const Value) Error!Value {
 fn arrayIndexOf(vm: *Vm, this: Value, args: []const Value) Error!Value {
     const a = (try denseThis(vm, this, "arrayIndexOf")) orelse return .hole;
     const len = vm.obj(a).b;
+    if (len == 0) return num(-1);
+    if (arg(args, 1).isObject()) return vm.slowPath("arrayIndexOf");
     var i = try relIndex(vm, arg(args, 1), len, 0);
     while (i < len) : (i += 1) {
         if (vm_mod.strictEquals(vm, vm.elements(a)[i], arg(args, 0))) return num(@floatFromInt(i));
@@ -1118,6 +1118,7 @@ fn arrayLastIndexOf(vm: *Vm, this: Value, args: []const Value) Error!Value {
     const a = (try denseThis(vm, this, "arrayLastIndexOf")) orelse return .hole;
     const len: f64 = @floatFromInt(vm.obj(a).b);
     if (len == 0) return num(-1);
+    if (arg(args, 1).isObject()) return vm.slowPath("arrayLastIndexOf");
     const n: f64 = if (args.len > 1) blk: {
         const x = try vm_mod.toNumber(vm, args[1]);
         break :blk if (std.math.isNan(x)) 0 else @trunc(x);
@@ -1135,6 +1136,8 @@ fn arrayLastIndexOf(vm: *Vm, this: Value, args: []const Value) Error!Value {
 fn arrayIncludes(vm: *Vm, this: Value, args: []const Value) Error!Value {
     const a = (try denseThis(vm, this, "arrayIncludes")) orelse return .hole;
     const len = vm.obj(a).b;
+    if (len == 0) return .false;
+    if (arg(args, 1).isObject()) return vm.slowPath("arrayIncludes");
     var i = try relIndex(vm, arg(args, 1), len, 0);
     while (i < len) : (i += 1) {
         if (vm_mod.sameValueZero(vm, vm.elements(a)[i], arg(args, 0))) return .true;
@@ -1144,6 +1147,7 @@ fn arrayIncludes(vm: *Vm, this: Value, args: []const Value) Error!Value {
 
 fn arrayAt(vm: *Vm, this: Value, args: []const Value) Error!Value {
     const a = (try denseThis(vm, this, "arrayAt")) orelse return .hole;
+    if (arg(args, 0).isObject()) return vm.slowPath("arrayAt");
     const len: f64 = @floatFromInt(vm.obj(a).b);
     var x = @trunc(try vm_mod.toNumber(vm, arg(args, 0)));
     if (std.math.isNan(x)) x = 0;
@@ -1154,43 +1158,54 @@ fn arrayAt(vm: *Vm, this: Value, args: []const Value) Error!Value {
 
 fn fill(vm: *Vm, this: Value, args: []const Value) Error!Value {
     // A holey array without attributed elements fills its slots, as `new Array(n).fill(v)` does.
-    const unlocked_holey = slotCopy(vm, this) and vm.obj(this).lock == 0;
-    const a = if (unlocked_holey) this else (try thisArray(vm, this, .write, "arrayFill")) orelse return .hole;
+    if (!slotCopy(vm, this) or vm.obj(this).lock != 0 or !vm_mod.plainAppend(vm) or
+        arg(args, 1).isObject() or arg(args, 2).isObject()) return vm.slowPath("arrayFill");
+    const a = this;
     const len = vm.obj(a).b;
     const from = try relIndex(vm, arg(args, 1), len, 0);
     const to = try relIndex(vm, arg(args, 2), len, len);
-    if (to > from) @memset(vm.elements(a)[from..to], arg(args, 0));
+    if (to > from) {
+        if (from > vm.obj(a).c) return vm.slowPath("arrayFill");
+        try vm.reserve(a, to);
+        @memset(vm.elements(a)[from..to], arg(args, 0));
+    }
     vm_mod.settleHoles(vm, a);
     return a;
 }
 
-/// Whether `v` is an array with an accessor element, which only the JavaScript iterator calls.
-fn attributedArray(vm: *Vm, v: Value) bool {
-    return v.isObject() and vm.obj(v).class == .array and vm.obj(v).bits & heap_mod.has_accessor != 0;
+/// Both native iterator kinds check the live length at each step.
+fn nativeSource(vm: *Vm, v: Value) bool {
+    if (!v.isObject()) return false;
+    const o = vm.obj(v);
+    return o.class == .typed or (o.class == .array and o.bits & heap_mod.has_accessor == 0);
 }
 
 fn arrayKeys(vm: *Vm, this: Value, args: []const Value) Error!Value {
     _ = args;
-    if (attributedArray(vm, this)) return vm.slowPath("arrayKeys");
-    return iter.newIter(vm, try readArray(vm, this), 0);
+    if (!nativeSource(vm, this)) return vm.slowPath("arrayKeys");
+    return iter.newIter(vm, this, 0);
 }
 
 fn arrayValues(vm: *Vm, this: Value, args: []const Value) Error!Value {
     _ = args;
-    if (attributedArray(vm, this)) return vm.slowPath("arrayValues");
-    return iter.newIter(vm, try readArray(vm, this), 1);
+    if (!nativeSource(vm, this)) return vm.slowPath("arrayValues");
+    return iter.newIter(vm, this, 1);
 }
 
 fn arrayEntries(vm: *Vm, this: Value, args: []const Value) Error!Value {
     _ = args;
-    if (attributedArray(vm, this)) return vm.slowPath("arrayEntries");
-    return iter.newIter(vm, try readArray(vm, this), 2);
+    if (!nativeSource(vm, this)) return vm.slowPath("arrayEntries");
+    return iter.newIter(vm, this, 2);
 }
 
 fn flat(vm: *Vm, this: Value, args: []const Value) Error!Value {
+    if (@import("builtin").mode == .small) return vm.slowPath("arrayFlat");
     const a = (try denseThis(vm, this, "arrayFlat")) orelse return .hole;
     const depth_v = arg(args, 0);
-    var depth: u32 = if (depth_v == .undefined) 1 else @intFromFloat(@max(0, @min(32, @trunc(try vm_mod.toNumber(vm, depth_v)))));
+    if (!plainSpecies(vm, a) or depth_v.isObject()) return vm.slowPath("arrayFlat");
+    const d = if (depth_v == .undefined) 1 else @trunc(try vm_mod.toNumber(vm, depth_v));
+    if (d > 32) return vm.slowPath("arrayFlat");
+    var depth: u32 = if (d > 0) @intFromFloat(d) else 0;
     var current = a;
     while (depth > 0) : (depth -= 1) {
         const out = try vm.newArray(0);
@@ -1198,6 +1213,7 @@ fn flat(vm: *Vm, this: Value, args: []const Value) Error!Value {
         var i: u32 = 0;
         while (i < vm.obj(current).b) : (i += 1) {
             const e = vm.elements(current)[i];
+            if (vm_mod.isProxy(vm, e)) return vm.slowPath("arrayFlat");
             if (e.isObject() and vm.obj(e).class == .array) {
                 if (!vm_mod.denseArray(vm, e)) return vm.slowPath("arrayFlat");
                 nested = true;
@@ -1373,9 +1389,10 @@ fn apply(comptime m: MathOp, x: f64) f64 {
         .abs => @abs(x),
         .ceil => @ceil(x),
         .floor => @floor(x),
-        .round => if (std.math.isNan(x) or std.math.isInf(x)) x else if (x == 0) x else blk: {
-            const r = @floor(x + 0.5);
-            break :blk if (r == 0 and x < 0) -0.0 else r;
+        .round => blk: {
+            // Adding half first can round an odd integer up at the precision boundary.
+            const lower = @floor(x);
+            break :blk if (x - lower >= 0.5) @ceil(x) else lower;
         },
         .trunc => @trunc(x),
         .sign => if (std.math.isNan(x) or x == 0) x else if (x > 0) 1 else -1,
@@ -1468,47 +1485,62 @@ fn random(vm: *Vm, this: Value, args: []const Value) Error!Value {
     return num(@as(f64, @floatFromInt(bits)) / 9007199254740992.0);
 }
 
-fn newCollection(vm: *Vm, class: heap_mod.Class) Error!Value {
-    const c = try vm.newObject(if (class == .map) vm.realm.map else vm.realm.set, class);
-    return c;
-}
-
-fn mapCtor(vm: *Vm, this: Value, args: []const Value) Error!Value {
+fn collectionCtor(vm: *Vm, this: Value, args: []const Value) Error!Value {
     _ = this;
-    if (!vm.constructing) return vm.throwType("Map constructor requires 'new'", .{});
-    const src = arg(args, 0);
-    if (try iter.needsProtocol(vm, src)) return vm.slowPath("Map");
-    const m = try newCollection(vm, .map);
-    if (src.isNullish()) return m;
-    const list = try vm.newArray(0);
-    try iter.appendAll(vm, list, src);
-    var i: u32 = 0;
-    while (i < vm.obj(list).b) : (i += 1) {
-        const entry = vm.elements(list)[i];
-        if (!entry.isObject()) return vm.throwType("iterator value is not an entry object", .{});
-        try put(vm, m, try vm_mod.getElem(vm, entry, num(0)), try vm_mod.getElem(vm, entry, num(1)));
+    const id = vm.obj(vm.current_native).a;
+    const name = builtins.table[id].path;
+    const class: heap_mod.Class, var proto: u32, const adder: u32 = switch (id) {
+        builtins.nativeId("Map") => .{ .map, vm.realm.map, builtins.nativeId("Map.prototype.set") },
+        builtins.nativeId("Set") => .{ .set, vm.realm.set, builtins.nativeId("Set.prototype.add") },
+        builtins.nativeId("WeakMap") => .{ .weakmap, vm.realm.weakmap, builtins.nativeId("WeakMap.prototype.set") },
+        builtins.nativeId("WeakSet") => .{ .weakset, vm.realm.weakset, builtins.nativeId("WeakSet.prototype.add") },
+        else => unreachable,
+    };
+    if (!vm.constructing) {
+        if (class == .weakmap or class == .weakset) return vm.throwType("must be called with new", .{});
+        return vm.throwType("{s} constructor requires 'new'", .{name});
     }
-    return m;
+    // The adder lookup observes the subclass before the first iterator step.
+    if (vm.from_super) {
+        const p = try vm_mod.getProp(vm, vm.frame().new_target, try vm.key("prototype"));
+        if (p.isObject()) proto = p.payload();
+    }
+    assert(proto != 0);
+    const out = try vm.newObject(proto, class);
+    const src = arg(args, 0);
+    if (src.isNullish()) return out;
+    if (!try fillDense(vm, out, src, adder)) _ = try vm.slowPath(name);
+    return out;
 }
 
-fn setCtor(vm: *Vm, this: Value, args: []const Value) Error!Value {
-    _ = this;
-    if (!vm.constructing) return vm.throwType("Set constructor requires 'new'", .{});
-    const src = arg(args, 0);
-    if (try iter.needsProtocol(vm, src)) return vm.slowPath("Set");
-    const s = try newCollection(vm, .set);
-    if (src.isNullish()) return s;
-    const list = try vm.newArray(0);
-    try iter.appendAll(vm, list, src);
-    var i: u32 = 0;
-    while (i < vm.obj(list).b) : (i += 1) try put(vm, s, vm.elements(list)[i], .undefined);
-    return s;
+// Dense values and the original adder need no calls or intermediate array. Check the
+// entire input before insertion so an observable entry or a weak key error runs in order.
+fn fillDense(vm: *Vm, out: Value, src: Value, adder: u32) Error!bool {
+    if (!vm_mod.denseArray(vm, src)) return false;
+    const class = vm.obj(out).class;
+    const pairs = class == .map or class == .weakmap;
+    const weak = class == .weakmap or class == .weakset;
+    const method = try vm_mod.lookup(vm, out, try vm.key(if (pairs) "set" else "add"));
+    if (method != .value or !method.value.isObject()) return false;
+    const f = vm.obj(method.value);
+    if (f.class != .native or f.a != adder or !iter.iterable(vm, src)) return false;
+    if (vm.obj(src).b == 0) return true;
+    const items = vm.elements(src);
+    if (pairs or weak) for (items) |v| {
+        if (pairs and (!vm_mod.denseArray(vm, v) or vm.obj(v).b < 2)) return false;
+        if (weak and !canBeHeldWeakly(vm, if (pairs) vm.elements(v)[0] else v)) return false;
+    };
+    for (items) |v| {
+        if (pairs) {
+            const entry = vm.elements(v);
+            try put(vm, out, entry[0], entry[1]);
+        } else try put(vm, out, v, .undefined);
+    }
+    return true;
 }
 
 // A WeakMap or WeakSet holds its entries as ephemerons, which the collector clears once their
-// keys die (`gc.zig`). WeakRef and FinalizationRegistry hold their targets strongly:
-// `deref` keeps returning its target and a registry never calls its cleanup, whenever
-// collections run, so a snapshot and a thaw change nothing a program can observe.
+// keys die (`gc.zig`). WeakRef retains its target and registries never schedule cleanup jobs.
 
 /// Whether `v` can be a weak key: an object, or a symbol that `Symbol.for` did not register.
 fn canBeHeldWeakly(vm: *Vm, v: Value) bool {
@@ -1520,58 +1552,14 @@ fn canBeHeldWeakly(vm: *Vm, v: Value) bool {
     return true;
 }
 
-fn weakCtor(vm: *Vm, class: heap_mod.Class, proto: u32) Error!Value {
-    if (!vm.constructing) return vm.throwType("must be called with new", .{});
-    assert(proto != 0);
-    if (class != .weakmap and class != .weakset and class != .weakref) assert(class == .plain);
-    return vm.newObject(proto, class);
-}
-
-fn weakMapCtor(vm: *Vm, this: Value, args: []const Value) Error!Value {
-    _ = this;
-    if (!vm.constructing) return vm.throwType("must be called with new", .{});
-    const src = arg(args, 0);
-    if (try iter.needsProtocol(vm, src)) return vm.slowPath("WeakMap");
-    const m = try weakCtor(vm, .weakmap, vm.realm.weakmap);
-    if (src.isNullish()) return m;
-    const list = try vm.newArray(0);
-    try iter.appendAll(vm, list, src);
-    var i: u32 = 0;
-    while (i < vm.obj(list).b) : (i += 1) {
-        const entry = vm.elements(list)[i];
-        if (!entry.isObject()) return vm.throwType("iterator value is not an entry object", .{});
-        const k = try vm_mod.getElem(vm, entry, num(0));
-        if (!canBeHeldWeakly(vm, k)) return vm.throwType("invalid value used as WeakMap key", .{});
-        try put(vm, m, k, try vm_mod.getElem(vm, entry, num(1)));
-    }
-    return m;
-}
-
-fn weakSetCtor(vm: *Vm, this: Value, args: []const Value) Error!Value {
-    _ = this;
-    if (!vm.constructing) return vm.throwType("must be called with new", .{});
-    const src = arg(args, 0);
-    if (try iter.needsProtocol(vm, src)) return vm.slowPath("WeakSet");
-    const s = try weakCtor(vm, .weakset, vm.realm.weakset);
-    if (src.isNullish()) return s;
-    const list = try vm.newArray(0);
-    try iter.appendAll(vm, list, src);
-    var i: u32 = 0;
-    while (i < vm.obj(list).b) : (i += 1) {
-        const k = vm.elements(list)[i];
-        if (!canBeHeldWeakly(vm, k)) return vm.throwType("invalid value used as WeakSet key", .{});
-        try put(vm, s, k, .undefined);
-    }
-    return s;
-}
-
 fn thisWeak(vm: *Vm, this: Value, class: heap_mod.Class) Error!Value {
-    if (class != .weakmap and class != .weakset) assert(class == .weakref);
     if (this.isObject() and vm.obj(this).class == class) return this;
     return vm.throwType("{s} object expected", .{switch (class) {
         .weakmap => "WeakMap",
         .weakset => "WeakSet",
-        else => "WeakRef",
+        .weakref => "WeakRef",
+        .registry => "FinalizationRegistry",
+        else => unreachable,
     }});
 }
 
@@ -1618,7 +1606,7 @@ fn weakRefCtor(vm: *Vm, this: Value, args: []const Value) Error!Value {
     _ = this;
     if (!vm.constructing) return vm.throwType("must be called with new", .{});
     if (!canBeHeldWeakly(vm, arg(args, 0))) return vm.throwType("invalid target", .{});
-    const r = try weakCtor(vm, .weakref, vm.realm.weakref);
+    const r = try vm.newObject(vm.realm.weakref, .weakref);
     vm.obj(r).value = arg(args, 0);
     return r;
 }
@@ -1633,31 +1621,31 @@ fn registryCtor(vm: *Vm, this: Value, args: []const Value) Error!Value {
     _ = this;
     if (!vm.constructing) return vm.throwType("must be called with new", .{});
     if (!vm_mod.isCallable(vm, arg(args, 0))) return vm.throwType("cleanup must be callable", .{});
-    return weakCtor(vm, .plain, vm.realm.registry);
+    return vm.newObject(vm.realm.registry, .registry);
 }
 
 fn registryRegister(vm: *Vm, this: Value, args: []const Value) Error!Value {
-    _ = this;
+    _ = try thisWeak(vm, this, .registry);
     if (!canBeHeldWeakly(vm, arg(args, 0))) return vm.throwType("invalid target", .{});
     if (arg(args, 0) == arg(args, 1)) return vm.throwType("held value cannot be the target", .{});
+    // With no cleanup jobs, unregister observes only whether any cell has this token.
+    const token = arg(args, 2);
+    if (token != .undefined) {
+        if (!canBeHeldWeakly(vm, token)) return vm.throwType("invalid unregister token", .{});
+        try put(vm, this, token, .undefined);
+    }
     return .undefined;
 }
 
 fn registryUnregister(vm: *Vm, this: Value, args: []const Value) Error!Value {
-    _ = this;
+    _ = try thisWeak(vm, this, .registry);
     if (!canBeHeldWeakly(vm, arg(args, 0))) return vm.throwType("invalid unregister token", .{});
-    return .false;
+    return removeEntry(vm, this, arg(args, 0));
 }
 
-fn thisCollection(vm: *Vm, this: Value, class: ?heap_mod.Class) Error!Value {
-    if (this.isObject()) {
-        const c = vm.obj(this).class;
-        if ((class == null and (c == .map or c == .set)) or (class != null and c == class.?)) return this;
-    }
-    // A method both prototypes share names its own by the path of the native that runs.
-    const id = vm.obj(vm.current_native).a;
-    const is_set = std.mem.startsWith(u8, builtins.table[id].path, "Set.");
-    return vm.throwType("{s} object expected", .{if (is_set) "Set" else "Map"});
+fn thisCollection(vm: *Vm, this: Value, class: heap_mod.Class) Error!Value {
+    if (this.isObject() and vm.obj(this).class == class) return this;
+    return vm.throwType("{s} object expected", .{if (class == .set) "Set" else "Map"});
 }
 
 /// The entry index of key `k` in collection `c`.
@@ -1751,7 +1739,7 @@ fn probe(vm: *Vm, c: Value, k: Value, vacant: ?*?*u32) ?u32 {
         while (index[at] != 0 and probes < index.len) : (probes += 1) {
             const i = index[at] - 1;
             const live = i < fresh.b and entries[i * 2] != .hole;
-            if (live and vm_mod.sameValueZero(vm, entries[i * 2], k)) return i;
+            if (live and (entries[i * 2] == k or vm_mod.sameValueZero(vm, entries[i * 2], k))) return i;
             at = (at + 1) & mask;
         }
         if (vacant) |slot| {
@@ -1815,15 +1803,6 @@ fn setAdd(vm: *Vm, this: Value, args: []const Value) Error!Value {
     return s;
 }
 
-fn collectionHas(vm: *Vm, this: Value, args: []const Value) Error!Value {
-    const c = try thisCollection(vm, this, null);
-    return Value.boolean(find(vm, c, arg(args, 0)) != null);
-}
-
-fn collectionDelete(vm: *Vm, this: Value, args: []const Value) Error!Value {
-    return removeEntry(vm, try thisCollection(vm, this, null), arg(args, 0));
-}
-
 /// Deletes key `k` from collection `c`, leaving a hole that iteration skips.
 fn removeEntry(vm: *Vm, c: Value, k: Value) Error!Value {
     const i = find(vm, c, k) orelse return .false;
@@ -1834,41 +1813,47 @@ fn removeEntry(vm: *Vm, c: Value, k: Value) Error!Value {
     return .true;
 }
 
-fn collectionClear(vm: *Vm, this: Value, args: []const Value) Error!Value {
-    _ = args;
-    const c = try thisCollection(vm, this, null);
-    const o = vm.obj(c);
-    if (o.a != 0) for (vm.heap.raw(Value, o.a)[0 .. o.b * 2]) |*e| {
-        e.* = .hole;
-    };
-    o.c = 0;
-    return .undefined;
-}
-
-fn collectionSize(comptime class: heap_mod.Class) builtins.Fn {
+fn Collection(comptime class: heap_mod.Class) type {
     return struct {
-        fn f(vm: *Vm, this: Value, args: []const Value) Error!Value {
+        fn has(vm: *Vm, this: Value, args: []const Value) Error!Value {
+            const c = try thisCollection(vm, this, class);
+            return Value.boolean(find(vm, c, arg(args, 0)) != null);
+        }
+
+        fn delete(vm: *Vm, this: Value, args: []const Value) Error!Value {
+            return removeEntry(vm, try thisCollection(vm, this, class), arg(args, 0));
+        }
+
+        fn clear(vm: *Vm, this: Value, args: []const Value) Error!Value {
+            _ = args;
+            const o = vm.obj(try thisCollection(vm, this, class));
+            if (o.a != 0) @memset(vm.heap.raw(Value, o.a)[0 .. o.b * 2], .hole);
+            o.c = 0;
+            return .undefined;
+        }
+
+        fn size(vm: *Vm, this: Value, args: []const Value) Error!Value {
             _ = args;
             const c = try thisCollection(vm, this, class);
             assert(vm.obj(c).c <= vm.obj(c).b);
             return num(@floatFromInt(vm.obj(c).c));
         }
-    }.f;
-}
 
-fn collectionKeys(vm: *Vm, this: Value, args: []const Value) Error!Value {
-    _ = args;
-    return iter.newIter(vm, try thisCollection(vm, this, null), 0);
-}
+        fn keys(vm: *Vm, this: Value, args: []const Value) Error!Value {
+            _ = args;
+            return iter.newIter(vm, try thisCollection(vm, this, class), 0);
+        }
 
-fn collectionValues(vm: *Vm, this: Value, args: []const Value) Error!Value {
-    _ = args;
-    return iter.newIter(vm, try thisCollection(vm, this, null), 1);
-}
+        fn values(vm: *Vm, this: Value, args: []const Value) Error!Value {
+            _ = args;
+            return iter.newIter(vm, try thisCollection(vm, this, class), 1);
+        }
 
-fn collectionEntries(vm: *Vm, this: Value, args: []const Value) Error!Value {
-    _ = args;
-    return iter.newIter(vm, try thisCollection(vm, this, null), 2);
+        fn entries(vm: *Vm, this: Value, args: []const Value) Error!Value {
+            _ = args;
+            return iter.newIter(vm, try thisCollection(vm, this, class), 2);
+        }
+    };
 }
 
 /// `Iterator`, an abstract class: only `super(...)` of a class that extends it constructs one.
@@ -1883,7 +1868,15 @@ fn iteratorCtor(vm: *Vm, this: Value, args: []const Value) Error!Value {
 
 fn iteratorNext(vm: *Vm, this: Value, args: []const Value) Error!Value {
     _ = args;
-    if (!this.isObject() or vm.obj(this).class != .iter) return vm.throwType("not an iterator", .{});
+    const brand = switch (vm.obj(vm.current_native).a) {
+        builtins.nativeId("MapIterator.prototype.next") => vm.realm.map_iterator,
+        builtins.nativeId("SetIterator.prototype.next") => vm.realm.set_iterator,
+        else => vm.realm.iterator,
+    };
+    if (brand == vm.realm.iterator and (!this.isObject() or vm.obj(this).class != .iter))
+        return vm.slowPath("arrayNext");
+    if (!this.isObject() or vm.obj(this).class != .iter or vm.obj(this).a != brand)
+        return vm.throwType("not an iterator", .{});
     var position = Value.number(0);
     // A collection retries this native from the start, so the cursor moves back with it.
     const saved = .{ vm.obj(this).b, vm.obj(this).value };
@@ -1926,6 +1919,13 @@ fn promiseSpecies(vm: *Vm, p: Value) Error!bool {
     return isNativeAt(vm, vm.obj(found.accessor).value, "%Species.get @@species");
 }
 
+/// Adoption can skip the unused derived promise only when neither `then` nor species runs JS.
+pub fn canAdopt(vm: *Vm, p: Value, then: Value) Error!bool {
+    if (!promise.isPromise(vm, p)) return false;
+    if (!isNativeAt(vm, then, "Promise.prototype.then")) return false;
+    return promiseSpecies(vm, p);
+}
+
 /// PromiseResolve(%Promise%, x). Another constructor, or a promise whose `constructor` is not
 /// the native Promise, takes the slow path `promiseResolve`.
 fn promiseResolve(vm: *Vm, this: Value, args: []const Value) Error!Value {
@@ -1936,6 +1936,7 @@ fn promiseResolve(vm: *Vm, this: Value, args: []const Value) Error!Value {
         if (!isNativeAt(vm, c, "Promise")) return vm.slowPath("promiseResolve");
         return x;
     }
+    if (try promise.needsLookup(vm, x)) return vm.slowPath("promiseResolve");
     return promise.toPromise(vm, x);
 }
 
@@ -2000,6 +2001,7 @@ fn dateCtor(vm: *Vm, this: Value, args: []const Value) Error!Value {
     if (args.len == 1) {
         const v = args[0];
         if (v.isObject() and vm.obj(v).class == .date) return newDate(vm, vm.obj(v).value.asNumber());
+        if (v.isObject()) return vm.slowPath("dateFromObject");
         if (v.isString()) return newDate(vm, date.parse(vm_mod.input(vm, v.payload())));
         const t = try vm_mod.toNumber(vm, v);
         return newDate(vm, if (std.math.isFinite(t) and @abs(t) <= 8.64e15) @trunc(t) + 0 else std.math.nan(f64));
@@ -2062,9 +2064,9 @@ fn dateToISOString(vm: *Vm, this: Value, args: []const Value) Error!Value {
 }
 
 fn dateToJSON(vm: *Vm, this: Value, args: []const Value) Error!Value {
-    const t = try thisDate(vm, this);
-    if (!std.math.isFinite(t)) return .null;
-    return dateToISOString(vm, this, args);
+    _ = this;
+    _ = args;
+    return vm.slowPath("dateJSON");
 }
 
 const DateForm = enum { full, date, time, utc };
@@ -2110,12 +2112,13 @@ fn dateGetter(comptime field: Field) builtins.Fn {
 
 /// `setFullYear` and the rest: each replaces up to `max` fields from `first`, in the order
 /// year, month, day, hours, minutes, seconds, milliseconds. Local time is UTC here.
-fn dateSetter(comptime first: u8, comptime max: u8) builtins.Fn {
+fn dateSetter(comptime first: u8, comptime max: u8, comptime slow: []const u8) builtins.Fn {
     return struct {
         fn f(vm: *Vm, this: Value, args: []const Value) Error!Value {
             var t = try thisDate(vm, this);
             var values: [max]f64 = undefined;
             const n: u8 = @intCast(@max(1, @min(args.len, max)));
+            for (args[0..@min(args.len, max)]) |a| if (a.isObject()) return vm.slowPath(slow);
             for (values[0..n], 0..) |*v, i| v.* = try vm_mod.toNumber(vm, arg(args, @intCast(i)));
             if (std.math.isNan(t)) {
                 if (first != 0) return num(t);
@@ -2142,7 +2145,7 @@ fn dateSetters() [14]Native {
     const maxes = [_]u8{ 3, 2, 1, 4, 3, 2, 1 };
     var out: [14]Native = undefined;
     inline for (names, 0..) |name, i| {
-        const f = dateSetter(firsts[i], maxes[i]);
+        const f = dateSetter(firsts[i], maxes[i], "set" ++ name);
         out[i * 2] = .{ .path = "Date.prototype.set" ++ name, .len = maxes[i], .f = f };
         out[i * 2 + 1] = .{ .path = "Date.prototype.setUTC" ++ name, .len = maxes[i], .f = f };
     }
@@ -2307,7 +2310,10 @@ const SortCompare = struct {
                     const math: bc.Op = @fromBackingInt(c.bytes[at + 2]);
                     stack[sp] = switch (math) {
                         .add => left + right,
-                        .sub, .mul, .div, .mod => ops.numeric(math, left, right),
+                        .sub => left - right,
+                        .mul => left * right,
+                        .div => left / right,
+                        .mod => ops.numeric(.mod, left, right),
                         else => return null,
                     };
                     sp += 1;

@@ -33,7 +33,7 @@ const Class = heap_mod.Class;
 /// changed nothing, and the run loop converts `Vm.need_value` in JavaScript and runs it again.
 pub const Error = error{ NeedGc, Throw, NeedJs };
 
-/// The most elements an array holds, so its element cell's byte size fits in a `u32`.
+/// The most elements an array buffers, so its element cell's byte size fits in a `u32`.
 pub const max_elements: u32 = 1 << 28;
 
 /// Why `run` returned.
@@ -71,6 +71,13 @@ pub const code_arguments: u16 = 256;
 /// A function from a Function constructor without `"use strict"`: a nullish `this` binds
 /// the global object and a primitive one its box, as in sloppy code.
 pub const code_sloppy_this: u16 = 1024;
+/// An arrow needs the enclosing method's home object.
+pub const code_lexical_super: u16 = 2048;
+/// A derived constructor shares its receiver box, or an arrow inherits its super call.
+pub const code_shared_this: u16 = 4096;
+pub const code_global_this: u16 = 8192;
+pub const code_sloppy: u16 = 16384;
+pub const code_eval: u16 = 32768;
 
 /// A run that stopped on its fuel: a host call whose frames start above `floor` and whose
 /// result goes to stack index `base`, or the job queue.
@@ -125,6 +132,8 @@ pub const HandlerKind = enum(u8) { catch_, finally, iter };
 /// The object offsets of the realm's prototypes and constructors.
 pub const Realm = struct {
     global: u32 = 0,
+    /// The declarative part of the global environment, separate from object properties.
+    lexical: u32 = 0,
     object: u32 = 0,
     function: u32 = 0,
     array: u32 = 0,
@@ -152,9 +161,10 @@ pub const Realm = struct {
     weakref: u32 = 0,
     registry: u32 = 0,
     regexp: u32 = 0,
-    /// The prototype of the engine's own iterators, of arrays, strings, Maps, and Sets, whose
-    /// own prototype is `iterator_proto`.
+    /// The native iterator prototypes inherit from `iterator_proto`.
     iterator: u32 = 0,
+    map_iterator: u32 = 0,
+    set_iterator: u32 = 0,
     /// %IteratorPrototype%: `Iterator.prototype`, which holds the iterator helpers.
     iterator_proto: u32 = 0,
     /// %AsyncGeneratorPrototype%, whose own prototype is `async_iterator`.
@@ -338,7 +348,7 @@ pub const Vm = struct {
     /// The JavaScript function a native asked to run in its place (`slowPath`), or undefined.
     redirect: Value = .undefined,
     /// The object an instruction that failed with `NeedJs` must convert, and the hint: 0 for
-    /// number, 1 for string. Read before anything allocates.
+    /// number, 1 for string, 2 for ArraySetLength. Read before anything allocates.
     need_value: Value = .undefined,
     need_hint: u8 = 0,
     /// How many `joinArray` calls are converting arrays nested in each other.
@@ -461,7 +471,7 @@ pub const Vm = struct {
     pub fn elements(vm: *Vm, array: Value) []Value {
         const o = vm.obj(array);
         assert(o.class == .array);
-        return vm.heap.raw(Value, o.a)[0..o.b];
+        return vm.heap.raw(Value, o.a)[0..o.buffered()];
     }
 
     /// Makes room for array `a` to hold `n` elements. Allocates before it changes `a`.
@@ -474,10 +484,10 @@ pub const Vm = struct {
         assert(cap >= n);
         const elems = try vm.heap.rawCell(.values, cap * 8);
         const fresh = vm.obj(a);
-        const old = vm.heap.raw(Value, fresh.a)[0..fresh.b];
+        const old = vm.elements(a);
         const into = vm.heap.raw(Value, elems);
         @memcpy(into[0..old.len], old);
-        for (into[old.len..cap]) |*e| e.* = .undefined;
+        @memset(into[old.len..cap], .hole);
         fresh.a = elems;
         fresh.c = cap;
     }
@@ -492,16 +502,12 @@ pub const Vm = struct {
 
     /// Grows array `a` to length `n` with holes, as an assignment past its end or to its
     /// `length` does.
-    pub fn setLength(vm: *Vm, a: Value, n: u32) Error!void {
-        const before = vm.obj(a).b;
-        assert(n >= before);
-        try vm.reserve(a, n);
+    pub fn setLength(vm: *Vm, a: Value, n: u32) void {
         const o = vm.obj(a);
+        assert(n > o.b);
         const elems = vm.heap.raw(Value, o.a);
-        if (n > before) {
-            for (elems[before..n]) |*e| e.* = .hole;
-            o.bits |= heap_mod.holey;
-        }
+        @memset(elems[o.buffered()..@min(n, o.c)], .hole);
+        o.bits |= heap_mod.holey;
         o.b = n;
     }
 
@@ -761,7 +767,7 @@ pub fn defineAccessor(vm: *Vm, target: Value, k: u32, getter: ?Value, setter: ?V
     assert(target.isObject());
     if (getter == null) assert(setter != null);
     var get: Value = getter orelse .undefined;
-    var set: u32 = if (setter) |s| s.payload() else 0;
+    var set: u32 = if (setter) |s| (if (s == .undefined) 0 else s.payload()) else 0;
     // A private accessor's other half is a private property, which `findOwn` skips.
     const is_private = flags & prop_private != 0;
     const existing = if (is_private) findPrivate(vm, target.payload(), k) else findOwn(vm, target.payload(), k);
@@ -784,23 +790,29 @@ pub fn defineAccessor(vm: *Vm, target: Value, k: u32, getter: ?Value, setter: ?V
     vm.obj(target).bits |= heap_mod.has_accessor;
 }
 
-/// The accessor object that `base[k] = v` would call, own or inherited, if any. Only objects
-/// flagged `has_accessor` are searched, and an own data property stops the walk. An inherited
-/// data property in front of an inherited accessor does not, which no cell has needed.
+/// The accessor or proxy that handles a write. An inherited typed array returns undefined
+/// for an absent numeric key: the write succeeds without a property on the receiver.
 pub fn findSetter(vm: *Vm, base: Value, k: u32) ?Value {
-    if (!base.isObject()) return null;
-    var at = base.payload();
+    const first = if (base.isObject()) base.payload() else protoOf(vm, base) orelse return null;
+    var at = first;
     var depth: u32 = 0;
     while (at != 0 and depth < 10_000) : (depth += 1) {
         const o = vm.heap.obj(at);
         // A proxy decides the assignment with its `set` trap, which the caller runs.
         if (o.class == .proxy) return Value.object(at);
-        if (o.class == .typed and typed.numericKey(vm, k) != null) return null;
-        // An element in an array's buffer is a data property, which stops the walk.
-        if (o.class == .array) if (arrayIndex(vm, k)) |i| {
-            if (i < o.b and vm.heap.raw(Value, o.a)[i] != .hole) return null;
+        if (o.class == .typed) if (typed.numericKey(vm, k)) |x| {
+            if (at != first and typed.validIndex(vm, Value.object(at), x) == null)
+                return .undefined;
+            return null;
         };
-        if (o.bits & heap_mod.has_accessor != 0 or at == base.payload()) {
+        // Array length and buffered elements are own data properties.
+        if (o.class == .array) {
+            if (vm.heap.strIs(k, "length")) return null;
+            if (arrayIndex(vm, k)) |i| {
+                if (i < o.buffered() and vm.heap.raw(Value, o.a)[i] != .hole) return null;
+            }
+        }
+        if (o.bits & heap_mod.has_accessor != 0 or at == first) {
             if (findOwn(vm, at, k)) |i| {
                 const p = props(vm, at)[i];
                 return if (p.flags & prop_accessor != 0) p.value else null;
@@ -837,6 +849,7 @@ pub fn setOwn(vm: *Vm, target: Value, k: u32, v: Value, flags: u32) Error!void {
         fresh.cap = cap;
     }
     const fresh = vm.heap.obj(at);
+    if (at == vm.realm.object and arrayIndex(vm, k) != null) fresh.bits |= heap_mod.indexed;
     fresh.count += 1;
     assert(fresh.count <= fresh.cap);
     props(vm, at)[fresh.count - 1] = .{ .key = k, .flags = flags, .value = v };
@@ -987,7 +1000,7 @@ fn ownSpecial(vm: *Vm, base: Value, k: u32) Error!?Value {
             if (arrayIndex(vm, k)) |i| {
                 // A hole reads the property table, which holds attributed elements, and then
                 // the prototype chain.
-                if (i < o.b and vm.heap.raw(Value, o.a)[i] != .hole) return vm.heap.raw(Value, o.a)[i];
+                if (i < o.buffered() and vm.heap.raw(Value, o.a)[i] != .hole) return vm.heap.raw(Value, o.a)[i];
                 return null;
             }
             if (vm.heap.strIs(k, "length")) return Value.number(@floatFromInt(o.b));
@@ -1097,7 +1110,12 @@ fn primitiveNeedsJs(vm: *Vm, v: Value) Error!bool {
     // that is not callable.
     switch (try lookup(vm, v, vm.realm.sym_to_primitive)) {
         .accessor, .proxy => return true,
-        .value => |f| if (!f.isNullish() and !(f.isObject() and vm.obj(f).class == .native)) return true,
+        .value => |f| {
+            // Without the exotic method a Symbol wrapper uses the hint's ordinary method order.
+            if (f.isNullish()) {
+                if (vm.obj(v).class == .box and vm.obj(v).value.isSymbol()) return true;
+            } else if (!f.isObject() or vm.obj(f).class != .native) return true;
+        },
     }
     const names = [_][]const u8{ "valueOf", "toString" };
     // With neither method callable, OrdinaryToPrimitive throws, which the run loop does.
@@ -1107,6 +1125,15 @@ fn primitiveNeedsJs(vm: *Vm, v: Value) Error!bool {
             .accessor, .proxy => return true,
             .value => |f| {
                 if (f.isObject() and vm.obj(f).class == .closure) return true;
+                if (f.isObject() and vm.obj(f).class == .native and
+                    vm.obj(f).a == @import("builtins.zig").nativeId("Function.prototype.toString") and
+                    !isCallable(vm, v)) return true;
+                if (f.isObject() and vm.obj(f).class == .native and vm.obj(v).class != .box) {
+                    const id = vm.obj(f).a;
+                    const builtins = @import("builtins.zig");
+                    if (id == builtins.nativeId("String.prototype.valueOf") or
+                        id == builtins.nativeId("String.prototype.toString")) return true;
+                }
                 if (try tagNeedsJs(vm, v, f)) return true;
                 callable = callable or isCallable(vm, f);
             },
@@ -1141,12 +1168,19 @@ pub fn conversionError(vm: *Vm) void {
 /// The primitive a pending instruction converted object `v` to, or `NeedJs` with `v` and
 /// `hint` recorded, so the run loop converts it and runs the instruction again.
 fn convertedOr(vm: *Vm, v: Value, hint: u8) Error!Value {
+    var cursor: u32 = 0;
+    return convertedNext(vm, v, hint, &cursor);
+}
+
+fn convertedNext(vm: *Vm, v: Value, hint: u8, cursor: *u32) Error!Value {
     assert(v.isObject());
     if (vm.realm.converted != 0) {
         const groups = vm.elements(Value.object(vm.realm.converted));
-        var i: usize = 0;
+        var i = cursor.*;
         while (i + 4 <= groups.len) : (i += 4) {
-            if (groups[i + 2] == v) return groups[i + 3];
+            if (groups[i + 2] != v or groups[i].asNumber() != @as(f64, @floatFromInt(vm.fp))) continue;
+            cursor.* = i + 4;
+            return groups[i + 3];
         }
     }
     vm.need_value = v;
@@ -1222,7 +1256,7 @@ pub fn setProp(vm: *Vm, base: Value, k: u32, v: Value) Error!void {
                 var buf: [128]u8 = undefined;
                 return vm.throwType("'{s}' is read-only", .{keyText(vm, k, &buf)});
             }
-            const present = i < o.b and vm.heap.raw(Value, o.a)[i] != .hole;
+            const present = i < o.buffered() and vm.heap.raw(Value, o.a)[i] != .hole;
             if (!present and o.lock & heap_mod.lock_closed != 0) {
                 return vm.throwType("object is not extensible", .{});
             }
@@ -1236,9 +1270,10 @@ pub fn setProp(vm: *Vm, base: Value, k: u32, v: Value) Error!void {
             return setIndex(vm, base, i, v);
         };
         if (vm.heap.strIs(k, "length")) {
-            const n = try toNumber(vm, v);
-            if (n < 0 or n != @trunc(n) or n > 4294967295) return vm.throwError(vm.realm.range_error, "invalid array length");
-            return setArrayLength(vm, base, @intFromFloat(n));
+            if (o.lock & heap_mod.lock_frozen != 0 or o.bits & heap_mod.length_readonly != 0) {
+                return vm.throwType("'length' is read-only", .{});
+            }
+            return setArrayLength(vm, base, try arrayLength(vm, v));
         }
     }
     // A boxed string's `length` and indices are read-only (ECMA-262 10.4.3, String exotic).
@@ -1269,6 +1304,10 @@ pub fn setProp(vm: *Vm, base: Value, k: u32, v: Value) Error!void {
         p.value = v;
         return;
     }
+    // A lazy own prototype shadows GeneratorFunction.prototype's read-only property.
+    if (o.class == .closure and vm.heap.strIs(k, "prototype") and hasPrototype(vm.heap.code(o.a).flags)) {
+        return setOwn(vm, base, k, v, prop_hidden | prop_nonconfig);
+    }
     if (inheritedReadonly(vm, o.proto, k)) {
         var buf: [128]u8 = undefined;
         return vm.throwType("'{s}' is read-only", .{keyText(vm, k, &buf)});
@@ -1286,7 +1325,7 @@ fn inheritedReadonly(vm: *Vm, start: u32, k: u32) bool {
         const o = vm.heap.obj(at);
         if (o.class == .proxy) return false;
         if (o.class == .array) if (arrayIndex(vm, k)) |i| {
-            if (i < o.b and vm.heap.raw(Value, o.a)[i] != .hole) return o.lock & heap_mod.lock_frozen != 0;
+            if (i < o.buffered() and vm.heap.raw(Value, o.a)[i] != .hole) return o.lock & heap_mod.lock_frozen != 0;
         };
         if (findOwn(vm, at, k)) |i| return props(vm, at)[i].flags & prop_readonly != 0;
         at = o.proto;
@@ -1300,8 +1339,21 @@ fn inheritedReadonly(vm: *Vm, start: u32, k: u32) bool {
 pub fn setIndex(vm: *Vm, a: Value, i: u32, v: Value) Error!void {
     assert(v != .hole);
     const o = vm.obj(a);
+    assert(i < std.math.maxInt(u32));
+    // A distant write costs one property, never a buffer proportional to the gap. Publish
+    // the new length only after the property fits, since a collection retries the write.
+    if (i >= o.c) {
+        if (i >= o.c * 2 or i >= max_elements or sparseBuffer(vm, a)) {
+            const key = try numberString(vm, @floatFromInt(i));
+            try setOwn(vm, a, key, v, 0);
+            o.bits |= heap_mod.indexed;
+            if (i >= o.b) vm.setLength(a, i + 1);
+            return;
+        }
+        try vm.reserve(a, i + 1);
+    }
     if (i < o.b) {
-        const elems = vm.heap.raw(Value, o.a)[0..o.b];
+        const elems = vm.elements(a);
         const filled_last = elems[i] == .hole and i == o.b - 1;
         elems[i] = v;
         // A loop that fills `new Array(n)` ends at its last slot, so one scan there returns the
@@ -1310,23 +1362,40 @@ pub fn setIndex(vm: *Vm, a: Value, i: u32, v: Value) Error!void {
         if (filled_last) settleHoles(vm, a);
         return;
     }
-    if (i > (1 << 26) and i > o.b * 2) return vm.throwError(vm.realm.range_error, "sparse arrays are not supported");
-    const appends = i == o.b and o.bits & heap_mod.holey == 0;
-    try vm.setLength(a, i + 1);
-    vm.heap.raw(Value, vm.obj(a).a)[i] = v;
-    // An append leaves no hole, so the array keeps its dense fast paths.
-    if (appends) vm.obj(a).bits &= ~heap_mod.holey;
-    assert(vm.obj(a).b == i + 1);
+    // An append leaves no gap to clear and preserves the existing hole flag.
+    if (i > o.b) vm.setLength(a, i);
+    vm.heap.raw(Value, o.a)[i] = v;
+    o.b = i + 1;
+    assert(o.b <= o.c);
+}
+
+/// A write at each power of two would double the buffer on every write. Grow only
+/// when at least a quarter of the old capacity holds values.
+fn sparseBuffer(vm: *Vm, a: Value) bool {
+    const o = vm.obj(a);
+    assert(o.c >= 4);
+    if (o.bits & heap_mod.holey == 0) return o.b < o.c / 4;
+    const slots = vm.elements(a);
+    return slots.len - std.mem.countScalar(Value, slots, .hole) < o.c / 4;
 }
 
 /// Clears array `a`'s `holey` bit when no slot below its length holds a hole any more.
 pub fn settleHoles(vm: *Vm, a: Value) void {
     const o = vm.obj(a);
     assert(o.class == .array);
-    if (o.bits & heap_mod.holey == 0) return;
-    const elems = vm.heap.raw(Value, o.a)[0..o.b];
+    if (o.bits & heap_mod.holey == 0 or o.b > o.c) return;
+    const elems = vm.elements(a);
     if (std.mem.indexOfScalar(Value, elems, .hole) == null) o.bits &= ~heap_mod.holey;
     if (o.bits & heap_mod.holey != 0) assert(o.b > 0);
+}
+
+/// ArraySetLength converts objects twice before it reads the current length descriptor.
+pub fn arrayLength(vm: *Vm, v: Value) Error!u32 {
+    const n = try toNumber(vm, if (v.isObject()) try convertedOr(vm, v, 2) else v);
+    if (n < 0 or n != @trunc(n) or n > 4294967295) {
+        return vm.throwError(vm.realm.range_error, "invalid array length");
+    }
+    return @intFromFloat(n);
 }
 
 /// ArraySetLength (ECMA-262 10.4.2.4) for a valid length `n`: growing adds holes, and
@@ -1335,10 +1404,10 @@ pub fn settleHoles(vm: *Vm, a: Value) void {
 pub fn setArrayLength(vm: *Vm, a: Value, n: u32) Error!void {
     const o = vm.obj(a);
     assert(o.class == .array);
-    if (n == o.b) return;
     if (o.lock & heap_mod.lock_frozen != 0 or o.bits & heap_mod.length_readonly != 0) {
         return vm.throwType("'length' is read-only", .{});
     }
+    if (n == o.b) return;
     if (n > o.b) return vm.setLength(a, n);
     const keep = lastFixedElement(vm, a, n);
     try deleteIndexedFrom(vm, a, keep);
@@ -1353,9 +1422,12 @@ fn lastFixedElement(vm: *Vm, a: Value, n: u32) u32 {
     const o = vm.obj(a);
     var keep = n;
     if (o.lock & heap_mod.lock_sealed != 0) {
-        const elems = vm.heap.raw(Value, o.a)[0..o.b];
-        var i: u32 = o.b;
-        while (i > n) : (i -= 1) if (elems[i - 1] != .hole) return i;
+        const elems = vm.elements(a);
+        var i: u32 = o.buffered();
+        while (i > n) : (i -= 1) if (elems[i - 1] != .hole) {
+            keep = i;
+            break;
+        };
     }
     if (o.bits & heap_mod.indexed == 0) return keep;
     for (props(vm, a.payload())) |p| {
@@ -1379,6 +1451,15 @@ fn deleteIndexedFrom(vm: *Vm, a: Value, from: u32) Error!void {
     assert(j == 0);
 }
 
+/// An append can invoke an inherited setter even on a dense array. Object.prototype keeps
+/// the indexed flag after deletion, which only sends subsequent writes to ordinary lookup.
+pub fn plainAppend(vm: *Vm) bool {
+    const a = vm.heap.obj(vm.realm.array);
+    const o = vm.heap.obj(vm.realm.object);
+    return a.proto == vm.realm.object and o.proto == 0 and a.b == 0 and
+        (a.bits | o.bits) & heap_mod.indexed == 0;
+}
+
 /// Whether `v` is an array whose elements all sit in its element buffer as writable,
 /// enumerable, configurable data, with a writable length: the arrays natives read directly.
 pub fn denseArray(vm: *Vm, v: Value) bool {
@@ -1393,7 +1474,7 @@ pub fn readElement(vm: *Vm, a: Value, i: u32) Error!Value {
     const o = vm.obj(a);
     assert(o.class == .array);
     assert(i < o.b);
-    const v = vm.heap.raw(Value, o.a)[i];
+    const v = if (i < o.c) vm.heap.raw(Value, o.a)[i] else Value.hole;
     if (v != .hole) return v;
     return getProp(vm, a, try numberString(vm, @floatFromInt(i)));
 }
@@ -1403,7 +1484,7 @@ pub fn getElem(vm: *Vm, base: Value, k: Value) Error!Value {
     if (k.isNumber() and base.isObject() and vm.obj(base).class == .array) {
         const x = k.asNumber();
         const o = vm.obj(base);
-        if (x >= 0 and x == @trunc(x) and x < @as(f64, @floatFromInt(o.b))) {
+        if (x >= 0 and x == @trunc(x) and x < @as(f64, @floatFromInt(o.buffered()))) {
             const v = vm.heap.raw(Value, o.a)[@intFromFloat(x)];
             if (v != .hole) return v;
         }
@@ -1421,11 +1502,10 @@ pub fn setElem(vm: *Vm, base: Value, k: Value, v: Value) Error!void {
     if (k.isNumber() and base.isObject() and vm.obj(base).class == .array and vm.obj(base).lock == 0) {
         const x = k.asNumber();
         const o = vm.obj(base);
-        // An existing element, or the next one of a dense array, takes the write at once.
-        if (x >= 0 and x == @trunc(x) and x <= @as(f64, @floatFromInt(o.b))) {
+        // Only a present element can skip the inherited property checks.
+        if (x >= 0 and x == @trunc(x) and x < @as(f64, @floatFromInt(o.buffered()))) {
             const i: u32 = @intFromFloat(x);
-            const present = i < o.b and vm.heap.raw(Value, o.a)[i] != .hole;
-            if (present or (i == o.b and o.bits & heap_mod.not_dense == 0)) return setIndex(vm, base, i, v);
+            if (vm.heap.raw(Value, o.a)[i] != .hole) return setIndex(vm, base, i, v);
         }
     }
     if (k.isNumber() and typed.isTyped(vm, base)) {
@@ -1435,10 +1515,16 @@ pub fn setElem(vm: *Vm, base: Value, k: Value, v: Value) Error!void {
     return setProp(vm, base, try toKey(vm, k), v);
 }
 
-/// ToPropertyKey: the string a value names as a key.
+/// ToPropertyKey preserves symbols, including those returned by a conversion hook.
 pub fn toKey(vm: *Vm, k: Value) Error!u32 {
-    if (k.isString() or k.isSymbol()) return k.payload();
-    return toStr(vm, k);
+    if (!k.isObject()) return if (k.isSymbol()) k.payload() else toStr(vm, k);
+    if (!try primitiveNeedsJs(vm, k)) {
+        const o = vm.obj(k);
+        if (o.class == .box and o.value.isSymbol()) return o.value.payload();
+        return objectString(vm, k);
+    }
+    const key = try convertedOr(vm, k, 1);
+    return if (key.isSymbol()) key.payload() else toStr(vm, key);
 }
 
 pub fn typeName(vm: *Vm, v: Value) []const u8 {
@@ -1521,11 +1607,17 @@ pub fn numberString(vm: *Vm, x: f64) Error!u32 {
     return vm.heap.latin1(number.toString(x, &buf));
 }
 
-/// ToString. Objects convert by class, without calling their own `toString`.
+/// ToString on a single operand.
 pub fn toStr(vm: *Vm, value: Value) Error!u32 {
+    var cursor: u32 = 0;
+    return toStrNext(vm, value, &cursor);
+}
+
+/// Convert an argument list in order. Two positions may call the same object's method twice.
+pub fn toStrNext(vm: *Vm, value: Value, cursor: *u32) Error!u32 {
     if (value.isString()) return value.payload();
     // An object whose conversion runs JavaScript converts through the run loop (`NeedJs`).
-    const v = if (try primitiveNeedsJs(vm, value)) try convertedOr(vm, value, 1) else value;
+    const v = if (try primitiveNeedsJs(vm, value)) try convertedNext(vm, value, 1, cursor) else value;
     if (v.isNumber()) return numberString(vm, v.asNumber());
     return switch (v.tag().?) {
         .undefined, .hole => vm.key("undefined"),
@@ -1557,10 +1649,12 @@ fn objectString(vm: *Vm, v: Value) Error!u32 {
         const slash = try vm.key("/");
         return vm.heap.concat(try vm.heap.concat(try vm.heap.concat(slash, source), slash), flags);
     }
+    // A String subclass keeps its StringData even with a distinct prototype.
+    if (o.class == .box and o.value.isString()) return o.value.payload();
     const r = vm.realm;
     const boxed_proto = v.payload() == r.number or v.payload() == r.string or v.payload() == r.boolean;
     if (boxed_proto or o.proto == r.number or o.proto == r.string or o.proto == r.boolean or
-        o.proto == r.symbol)
+        o.proto == r.symbol or o.proto == r.bigint)
     {
         if (o.class == .box) {
             if (o.value.isSymbol()) return vm.throwType("cannot convert symbol to string", .{});
@@ -1707,7 +1801,8 @@ pub fn joinArray(vm: *Vm, a: Value, sep: u32) Error!u32 {
     defer vm.join_depth -= 1;
     const n = vm.obj(a).b;
     if (n == 0) return vm.key("");
-    if (try joinNarrow(vm, a, sep)) |s| return s;
+    if (n > max_elements) return vm.throwError(vm.realm.range_error, "invalid string length");
+    if (n <= vm.obj(a).c) if (try joinNarrow(vm, a, sep)) |s| return s;
     // Each element's string first, then one result string: joining by concatenation copied
     // every prefix, and a native cannot collect, so 20,000 short strings needed gigabytes.
     // No collection runs inside a native, so the offsets stay valid until the copy.
@@ -1717,8 +1812,7 @@ pub fn joinArray(vm: *Vm, a: Value, sep: u32) Error!u32 {
     var i: u32 = 0;
     while (i < n) : (i += 1) {
         // A hole reads its attributed element or the prototype chain, which is absent most often.
-        const slot = vm.elements(a)[i];
-        const e = if (slot == .hole) try readElement(vm, a, i) else slot;
+        const e = try readElement(vm, a, i);
         const part = if (e.isNullish() or e == a) try vm.key("") else try toStr(vm, e);
         vm.heap.raw(u32, parts_cell)[i] = part;
         total += vm.heap.strLen(part);

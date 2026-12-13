@@ -438,7 +438,7 @@ fn evaluate(vm: *Vm, n: Node, a: Value, b: Value) ?Value {
             if (!a.isObject() or !b.isNumber()) return null;
             const o = vm.obj(a);
             const i = b.asNumber();
-            if (o.class != .array or !(i >= 0 and i < @as(f64, @floatFromInt(o.b)) and @trunc(i) == i)) return null;
+            if (o.class != .array or !(i >= 0 and i < @as(f64, @floatFromInt(o.buffered())) and @trunc(i) == i)) return null;
             const v = vm.heap.raw(Value, o.a)[@intFromFloat(i)];
             return if (v == .hole) null else v;
         },

@@ -123,11 +123,12 @@ pub fn build(b: *std.Build) void {
     // The cell for JavaScript hosts, wasm32-wasi since the cell reads the clock through libc.
     const cell_wasm_target = b.resolveTargetQuery(.{ .cpu_arch = .wasm32, .os_tag = .wasi });
     const wasm_backend = jsCellModule(b, cell_wasm_target, .ReleaseSmall, realm_image);
-    const cell_wasm = cellWasm(b, wasm_opt, wasm_backend, .plain);
-    const typed_wasm = cellWasm(b, wasm_opt, wasm_backend, .typed);
+    const pack = devTool(b, "pack", "tools/pack.zig", &.{.{ .name = "js", .module = js_host }});
+    const cell_wasm = cellWasm(b, wasm_opt, wasm_backend, pack, .plain);
+    const typed_wasm = cellWasm(b, wasm_opt, wasm_backend, pack, .typed);
     const latency = b.addSystemCommand(&.{ "node", "--no-warnings" });
     latency.addFileArg(b.path("bench/compilation.mjs"));
-    latency.addFileArg(cellWasm(b, wasm_opt, wasm_backend, .timed));
+    latency.addFileArg(cellWasm(b, wasm_opt, wasm_backend, pack, .timed));
     latency.has_side_effects = true;
     b.step("type-latency", "Measure type erasure inside the Wasm compiler").dependOn(&latency.step);
     const typed_step = b.step("wasm-ts", "Build the cell with both JavaScript and TypeScript");
@@ -255,7 +256,7 @@ pub fn build(b: *std.Build) void {
         const unicode_run = b.addRunArtifact(devTool(b, "unicode", "tools/unicode.zig", &.{}));
         unicode_run.setCwd(b.path("."));
         unicode_run.has_side_effects = true;
-        unicode_run.addArgs(&.{ ucd, "src/unicode.bin" });
+        unicode_run.addArgs(&.{ ucd, "src/unicode.bin", "src/mappings.bin" });
         b.step("unicode", "Write src/unicode.bin from the UCD files in -Ducd=DIR").dependOn(&unicode_run.step);
     } else b.step("unicode", "Write src/unicode.bin from the UCD files in -Ducd=DIR").dependOn(&b.addFail("the unicode step needs -Ducd=DIR").step);
 
@@ -573,6 +574,7 @@ fn cellWasm(
     b: *std.Build,
     wasm_opt: []const u8,
     backend: *std.Build.Module,
+    pack: *std.Build.Step.Compile,
     mode: enum { plain, typed, timed },
 ) std.Build.LazyPath {
     const cell_wasm = b.addExecutable(.{
@@ -588,6 +590,10 @@ fn cellWasm(
     features.addOption(bool, "typescript", mode != .plain);
     features.addOption(bool, "timed", mode == .timed);
     cell_wasm.root_module.addOptions("features", features);
+    cell_wasm.root_module.addImport("js", backend.import_table.get("js").?);
+    const stack = 16 << 20;
+    cell_wasm.stack_size = stack;
+    features.addOption(u32, "data_start", stack);
     cell_wasm.root_module.single_threaded = true;
     cell_wasm.root_module.strip = true;
     cell_wasm.root_module.unwind_tables = .none;
@@ -598,11 +604,14 @@ fn cellWasm(
     const run = b.addSystemCommand(&.{
         wasm_opt,                            "-Oz",                             "--converge",              "--strip-debug",       "--strip-producers",
         "--enable-bulk-memory-opt",          "--enable-call-indirect-overlong", "--enable-extended-const", "--enable-multivalue", "--enable-mutable-globals",
-        "--enable-nontrapping-float-to-int", "--enable-sign-ext",
+        "--enable-nontrapping-float-to-int", "--enable-sign-ext",               "--reorder-functions",
     });
     run.addArtifactArg(cell_wasm);
     run.addArg("-o");
-    return run.addOutputFileArg("zembed-cell.wasm");
+    const packed_module = b.addRunArtifact(pack);
+    packed_module.addArg(b.fmt("{d}", .{stack}));
+    packed_module.addFileArg(run.addOutputFileArg("zembed-cell.wasm"));
+    return packed_module.addOutputFileArg("zembed-cell.wasm");
 }
 
 /// One packet's verdict table for `modelCheck`.

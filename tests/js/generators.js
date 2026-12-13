@@ -111,3 +111,15 @@ numbers.prototype.next = () => ({ value: 41 })
 const shadow = read()
 delete numbers.prototype.next
 show([first, shadow, read()])
+//@ generator-target-close
+const log = []
+const source = {
+  [Symbol.iterator]() { return this },
+  get next() { log.push('next'); return () => { log.push('step'); return {} } },
+  get return() { log.push('return'); return () => null }
+}
+function* assign() { const target = {}; [target[yield 'key']] = source }
+const it = assign()
+log.push(it.next().value)
+try { it.return(1) } catch (e) { log.push(e.name) }
+show(log)

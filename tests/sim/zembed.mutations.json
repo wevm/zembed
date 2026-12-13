@@ -17,8 +17,8 @@
     {
       "id": "delta_sign",
       "breaks": "a thawed cell's heap above the realm equals the one written",
-      "find": "@bitCast(a +% b);",
-      "replace": "@bitCast(a -% b);"
+      "find": "a.* +%= b;",
+      "replace": "a.* -%= b;"
     },
     {
       "id": "realm_runs_dropped",

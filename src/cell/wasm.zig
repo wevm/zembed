@@ -35,6 +35,13 @@ pub const time_compile = @import("features").timed;
 
 const gpa = std.heap.wasm_allocator;
 
+// The packer makes this the start function and removes its export. It runs before
+// any host can access the module, with the same linear memory as the linked cell.
+export fn zcc_unpack() void {
+    const data: [*]u8 = @ptrFromInt(@import("features").data_start);
+    @import("js").lz.unpack(data);
+}
+
 comptime {
     // A `u32` length is the pointer-sized integer of wasm32, so the exports keep their signature.
     std.debug.assert(@bitSizeOf(*u8) == 32);

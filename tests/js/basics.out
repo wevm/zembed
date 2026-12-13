@@ -1,6 +1,9 @@
 # quickjs-ng's replies at a71d444b, recorded by jsdiff and frozen (tools/jsdiff.zig).
+# ECMA-262: native-construction-and-numbers.
 //@ arithmetic 8f80ae577beaa7b7
 {"status":1,"report":{"calls":[],"output":[{"text":"3","type":"text"}]}}
+//@ native-construction-and-numbers 1710d1a7f8a6bd02
+{"status":1,"report":{"calls":[],"output":[{"text":"3:2:0:4503599627370497","type":"text"}]}}
 //@ numeric-back-edges f1f67fe9d7cc3e4d
 {"status":1,"report":{"calls":[],"output":[{"text":"-269:-52:-1:-Infinity:0.09999999999999995:1:7","type":"text"},{"text":"406230.75:3100.75:-0.25:407116.75","type":"text"},{"text":"-171644417","type":"text"}]}}
 //@ register-field-guards 48298726eacdc877
@@ -67,8 +70,8 @@
 {"status":1,"report":{"calls":[],"output":[{"text":"2","type":"text"}]}}
 //@ promise-order abc3fb2552d2a405
 {"status":1,"report":{"calls":[],"output":[{"text":"a,b,c","type":"text"}]}}
-//@ optional-chain f9f5f20c02583f85
-{"status":1,"report":{"calls":[],"output":[{"text":"undefined","type":"text"}]}}
+//@ optional-chain abe84abd4b1dd3d0
+{"status":1,"report":{"calls":[],"output":[{"text":"undefined","type":"text"},{"text":"4:1:5:true:true:false","type":"text"}]}}
 //@ labels-switch d27d0c705417f7bd
 {"status":1,"report":{"calls":[],"output":[{"text":"34","type":"text"}]}}
 //@ syntax-error 04086d98120ed27b

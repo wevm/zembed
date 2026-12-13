@@ -321,6 +321,20 @@ fn fast(vm: *Vm, entry: []const u8, floor: u32, back_edges: *u6) Exit {
             if (v == .hole) return .step;
             stack[sp] = v;
             next = advance(bytes, &pc, op);
+            // A captured callee and a numeric argument share one register window. Leave
+            // the call itself to dispatch, which can still pause before spending its fuel.
+            if (threaded and next == .get_loc and bytes.ptr[pc + 3] == @backingInt(Op.push_i8)) {
+                const input = stack[base + u16At(bytes, pc + 1)];
+                if (input.isNumber()) {
+                    const imm: i8 = @bitCast(bytes.ptr[pc + 4]);
+                    const bin: Op = @fromBackingInt(bytes.ptr[pc + 5]);
+                    if (simple(bin, input.asNumber(), @floatFromInt(imm))) |value| {
+                        stack[sp + 1] = value;
+                        pc += 6;
+                        next = @fromBackingInt(bytes.ptr[pc]);
+                    }
+                }
+            }
             continue :sw next;
         },
         .set_box, .set_cap, .init_box => |op| {
@@ -366,6 +380,13 @@ fn fast(vm: *Vm, entry: []const u8, floor: u32, back_edges: *u6) Exit {
         .dup => |op| {
             const sp = registerEnd(bytes, base, pc);
             stack[sp] = stack[sp - 1];
+            next = advance(bytes, &pc, op);
+            continue :sw next;
+        },
+        .dup_ref => |op| {
+            const sp = registerEnd(bytes, base, pc);
+            if (stack[sp - 1].isObject()) return .step;
+            stack[sp..][0..2].* = stack[sp - 2 ..][0..2].*;
             next = advance(bytes, &pc, op);
             continue :sw next;
         },
@@ -551,6 +572,13 @@ fn fast(vm: *Vm, entry: []const u8, floor: u32, back_edges: *u6) Exit {
             };
             assert(!bc.polls(op));
             assert(index.isNumber());
+            // A for-in list still matches a plain object's unchanged property order.
+            const owner_value = vm.obj(stack[sp - 2]).value;
+            if (owner_value.isObject()) {
+                const i: u32 = @intFromFloat(index.asNumber());
+                const props = vm_mod.props(vm, owner_value.payload());
+                if (i >= props.len or !v.isString() or props[i].key != v.payload()) return .step;
+            }
             stack[sp - 1] = Value.number(index.asNumber() + 1);
             stack[sp] = v;
             next = advance(bytes, &pc, op);
@@ -638,6 +666,18 @@ fn fast(vm: *Vm, entry: []const u8, floor: u32, back_edges: *u6) Exit {
             if (!threaded or callee != last) {
                 const o = vm.obj(callee);
                 if (o.class == .native) {
+                    // A primitive has no thenable lookup. Keep the promise allocation and fuel.
+                    if (threaded and op == .call_method and o.a == builtins.nativeId("Promise.resolve") and
+                        argc == 1 and !stack[args].isObject() and this.isObject() and
+                        vm.obj(this).class == .native and vm.obj(this).a == builtins.nativeId("Promise") and
+                        vm.fuel != 0 and vm.realm.converted == 0 and vm.heap.inject == 0 and
+                        !vm.heap.inject_hold and !vm.in_native and vm.redirect == .undefined)
+                    {
+                        stack[ret_sp] = promise.toPromise(vm, stack[args]) catch return .step;
+                        vm.fuel -= 1;
+                        next = advance(bytes, &pc, op);
+                        continue :sw next;
+                    }
                     // CreateDataProperty ignores inherited setters. A hole in the destination
                     // may be filled, but an attributed index needs the full descriptor path.
                     if (o.a == builtins.nativeId("__intrinsics.createData") and argc == 3 and
@@ -650,7 +690,7 @@ fn fast(vm: *Vm, entry: []const u8, floor: u32, back_edges: *u6) Exit {
                         const x = stack[args + 1].asNumber();
                         if (array.class == .array and array.lock == 0 and
                             array.bits & (heap_mod.indexed | heap_mod.length_readonly) == 0 and
-                            x >= 0 and x <= @as(f64, @floatFromInt(array.b)) and x == @trunc(x))
+                            x >= 0 and x <= @as(f64, @floatFromInt(array.buffered())) and x == @trunc(x))
                         {
                             const i: u32 = @intFromFloat(x);
                             // Filling the last hole restores dense methods and their fuel cost.
@@ -680,6 +720,19 @@ fn fast(vm: *Vm, entry: []const u8, floor: u32, back_edges: *u6) Exit {
                             continue :sw next;
                         }
                     }
+                    if (threaded and op == .call_method and o.a == builtins.nativeId("Array.prototype.slice") and
+                        vm.fuel != 0 and vm.realm.converted == 0 and vm.heap.inject == 0 and
+                        !vm.heap.inject_hold and !vm.in_native and vm.redirect == .undefined)
+                    {
+                        for (stack[args..][0..@min(argc, 2)]) |v| {
+                            if (!v.isNumber() and v != .undefined) return .step;
+                        }
+                        const result = @import("natives.zig").denseSlice(vm, this, stack[args..sp]) catch return .step;
+                        stack[ret_sp] = result orelse return .step;
+                        vm.fuel -= 1;
+                        next = advance(bytes, &pc, op);
+                        continue :sw next;
+                    }
                     if (op == .call_method and vm.fuel != 0 and vm.realm.converted == 0 and
                         !vm.heap.inject_hold and !vm.in_native and vm.redirect == .undefined and
                         (o.a == builtins.nativeId("Array.prototype.push") or o.a == builtins.nativeId("Array.prototype.pop")))
@@ -693,9 +746,14 @@ fn fast(vm: *Vm, entry: []const u8, floor: u32, back_edges: *u6) Exit {
                                     array.b -= 1;
                                     stack[fn_at - 1] = vm.heap.raw(Value, array.a)[array.b];
                                 } else {
-                                    if (argc > array.c - array.b) return .step;
+                                    if (argc == 0 or argc > array.c - array.b) return .step;
+                                    if (!vm_mod.plainAppend(vm)) return .step;
                                     const items = vm.heap.raw(Value, array.a);
-                                    @memcpy(items[array.b..][0..argc], stack[fn_at + 1 .. sp]);
+                                    if (argc == 1) {
+                                        items[array.b] = stack[args];
+                                    } else {
+                                        @memcpy(items[array.b..][0..argc], stack[args..sp]);
+                                    }
                                     array.b += argc;
                                     stack[fn_at - 1] = Value.number(@floatFromInt(array.b));
                                 }
@@ -796,6 +854,21 @@ fn fast(vm: *Vm, entry: []const u8, floor: u32, back_edges: *u6) Exit {
             if (args + c.nslots + c.stack + 16 >= vm.stack.len) return .step;
             if (vm.fuel == 0) return .out_of_fuel;
             vm.fuel -= 1;
+            // A guard that returns an argument needs neither locals nor a call frame.
+            var start: u32 = 0;
+            if (threaded) if (guard) |g| {
+                const offset = args + @as(u32, @intFromBool(callee != stack[fn_at]));
+                if (g.slot < argc and vm.fuel >= g.cost and stack[offset + g.slot].isNumber()) {
+                    if (simple(g.op, stack[offset + g.slot].asNumber(), g.limit).? == .true) {
+                        vm.fuel -= g.cost;
+                        stack[ret_sp] = if (g.result < argc) stack[offset + g.result] else .undefined;
+                        next = advance(bytes, &pc, op);
+                        continue :sw next;
+                    }
+                    vm.fuel -= 1;
+                    start = g.body;
+                }
+            };
             if (callee != stack[fn_at]) {
                 @memmove(stack[args..][0..argc], stack[args + 1 .. sp]);
                 stack[ret_sp] = this;
@@ -805,20 +878,6 @@ fn fast(vm: *Vm, entry: []const u8, floor: u32, back_edges: *u6) Exit {
             while (i < c.nslots) : (i += 1) {
                 stack[args + i] = if (i < c.nparams) .undefined else .hole;
             }
-            var start: u32 = 0;
-            if (threaded) if (guard) |g| {
-                const v = stack[args + g.slot];
-                if (v.isNumber() and vm.fuel >= g.cost) {
-                    if (simple(g.op, v.asNumber(), g.limit).? == .true) {
-                        vm.fuel -= g.cost;
-                        stack[ret_sp] = stack[args + g.result];
-                        next = advance(bytes, &pc, op);
-                        continue :sw next;
-                    }
-                    vm.fuel -= 1;
-                    start = g.body;
-                }
-            };
             f.pc = pc + bc.size(op);
             vm.frames[vm.fp] = .{
                 .closure = callee.payload(),
@@ -1044,7 +1103,7 @@ inline fn i32At(bytes: []const u8, at: u32) i32 {
 /// `this`, or throws on entry.
 const inline_call_excluded: u16 = vm_mod.code_async | vm_mod.code_rest | vm_mod.code_class |
     vm_mod.code_generator | vm_mod.code_async_gen | vm_mod.code_arguments |
-    vm_mod.code_sloppy_this;
+    vm_mod.code_sloppy_this | vm_mod.code_global_this;
 
 /// `toBool`, with the booleans a comparison leaves tested before the call.
 inline fn truthy(vm: *Vm, v: Value) bool {
@@ -1143,7 +1202,13 @@ fn step(vm: *Vm, bytes: []const u8, pc: u32) Error!void {
             vm.sp = end + 1;
         },
         .pop => vm.sp = end - 1,
-        .dup2 => {
+        .dup2, .dup_ref => {
+            // Primitive indices keep the dense element path. GetValue rejects a nullish base
+            // before any observable key conversion, and PutValue reuses the converted key.
+            const key = vm.stack[end - 1];
+            if (op == .dup_ref and key.isObject() and !vm.stack[end - 2].isNullish()) {
+                vm.stack[end - 1] = vm_mod.keyValue(vm, try vm_mod.toKey(vm, key));
+            }
             vm.stack[end..][0..2].* = vm.stack[end - 2 ..][0..2].*;
             vm.sp = end + 2;
         },
@@ -1183,6 +1248,9 @@ fn step(vm: *Vm, bytes: []const u8, pc: u32) Error!void {
         },
         .finally_end => return finallyEnd(vm, end, next),
         .make_class, .define_member, .define_member_elem, .set_fields, .super_call => {
+            if (try members.op(vm, end, op, u, extra, next)) return;
+        },
+        .heritage, .super_base, .set_super, .delete_super, .define_public, .name_property => {
             if (try members.op(vm, end, op, u, extra, next)) return;
         },
         .super_call_spread, .super_done, .get_super, .get_private, .set_private => {
@@ -1388,7 +1456,10 @@ fn paddedNumber(vm: *Vm, f: *Frame, bytes: []const u8, pc: u32, x: f64) ?Value {
     const front = id == builtins.nativeId("String.prototype.padStart");
     if (!front and id != builtins.nativeId("String.prototype.padEnd")) return null;
     var buf: [40]u8 = undefined;
-    const digits = @import("number.zig").toString(x, &buf);
+    const digits = if (@abs(x) <= 0x1p53 and x == @trunc(x))
+        std.fmt.bufPrint(&buf, "{d}", .{@as(i64, @intFromFloat(x))}) catch unreachable
+    else
+        @import("number.zig").toString(x, &buf);
     const n: u32 = @intCast(@max(digits.len, b[4]));
     const out = vm.heap.newString(n, false) catch return null;
     const s = vm.heap.narrow(out);
@@ -1442,6 +1513,7 @@ fn protoData(vm: *Vm, base: Value, key: Value, found: *Found) ?Value {
 fn globalData(vm: *Vm, key: Value) callconv(heap_mod.hot) ?Value {
     assert(key.isString());
     assert(vm.realm.global != 0);
+    if (vm.realm.lexical != 0) return null;
     const all = vm_mod.props(vm, vm.realm.global);
     const guess = vm.own_cache[vm_mod.ownSlot(key.payload(), @intCast(all.len))];
     if (guess >= all.len) return null;
@@ -1474,11 +1546,11 @@ fn elementSlot(vm: *Vm, base: Value, k: Value) callconv(heap_mod.hot) ?*Value {
     const o = vm.obj(base);
     if (o.class != .array) return null;
     const x = k.asNumber();
-    if (!(x >= 0 and x < @as(f64, @floatFromInt(o.b)))) return null;
+    if (!(x >= 0 and x < @as(f64, @floatFromInt(o.buffered())))) return null;
     const i: u32 = @intFromFloat(x);
     if (@as(f64, @floatFromInt(i)) != x) return null;
     assert(i < o.c);
-    // The element buffer holds `o.c` values, and `i` is below the length `o.b`, at most `o.c`.
+    // Both the logical length and the allocated capacity cover this slot.
     const elems: [*]Value = @ptrCast(@alignCast(&vm.heap.bytes[o.a + 16]));
     const s = &elems[i];
     if (s.* == .hole) return null;
@@ -1582,7 +1654,7 @@ pub fn call(vm: *Vm, fn_at: u32, argc: u32, has_this: bool, is_new: bool, next: 
         return builtins.callNative(vm, callee, this, ret_sp, fn_at + 1, argc, is_new, next);
     }
     if (o.class == .proxy) return callProxy(vm, callee, this, ret_sp, fn_at + 1, argc, is_new, next);
-    if (is_new) return construct(vm, callee, callee, ret_sp, fn_at + 1, argc, next);
+    if (is_new) return construct(vm, callee, callee, null, ret_sp, fn_at + 1, argc, next);
     try enter(vm, callee, this, ret_sp, fn_at + 1, argc, 0);
     const caller = &vm.frames[vm.fp - 2];
     const pc = caller.pc;
@@ -1615,7 +1687,7 @@ fn callProxy(vm: *Vm, p: Value, this: Value, ret_sp: u32, args: u32, argc: u32, 
 /// `new callee(args)` for a closure, with `new_target` naming the prototype of a base class's
 /// object. The `argc` arguments start at stack index `args`, and the result lands at `ret_sp`.
 /// It allocates before it pushes a frame, so a collection can run the instruction again.
-pub fn construct(vm: *Vm, callee: Value, new_target: Value, ret_sp: u32, args: u32, argc: u32, next: u32) Error!void {
+pub fn construct(vm: *Vm, callee: Value, new_target: Value, prototype: ?Value, ret_sp: u32, args: u32, argc: u32, next: u32) Error!void {
     const flags = vm.heap.code(vm.obj(callee).a).flags;
     if (!vm_mod.isConstructorCode(flags)) {
         if (flags & vm_mod.code_named == 0) return vm.throwType("not a constructor", .{});
@@ -1625,9 +1697,11 @@ pub fn construct(vm: *Vm, callee: Value, new_target: Value, ret_sp: u32, args: u
         return vm.throwType("{s} is not a constructor", .{w.buffered()});
     }
     const derived = flags & vm_mod.code_derived != 0;
-    var this: Value = .hole;
-    if (!derived) {
-        const proto = try vm_mod.getProp(vm, new_target, try vm.key("prototype"));
+    var this: Value = undefined;
+    if (derived) {
+        this = if (flags & vm_mod.code_shared_this != 0) try ops.newBox(vm, .hole) else .hole;
+    } else {
+        const proto = prototype orelse try vm_mod.getProp(vm, new_target, try vm.key("prototype"));
         const parent = if (proto.isObject()) proto.payload() else vm.realm.object;
         this = try vm.newObject(parent, .plain);
     }
@@ -1721,7 +1795,9 @@ pub fn enter(vm: *Vm, callee: Value, this: Value, ret_sp: u32, args: u32, argc: 
     // A dynamic function in sloppy mode binds a nullish `this` to the global object and a
     // primitive one to its box (ECMA-262 10.2.1.2, OrdinaryCallBindThis).
     const sloppy = c.flags & vm_mod.code_sloppy_this != 0 and !this.isObject() and this != .hole;
-    const bound_this: Value = if (!sloppy) this else if (this.isNullish())
+    const bound_this: Value = if (c.flags & vm_mod.code_global_this != 0)
+        Value.object(vm.realm.global)
+    else if (!sloppy) this else if (this.isNullish())
         Value.object(vm.realm.global)
     else
         try vm_mod.box(vm, this);
@@ -1828,11 +1904,15 @@ pub fn doReturn(vm: *Vm, value: Value) Error!void {
     // A constructor's result is the object it returned, or else its `this`.
     if (f.flags & vm_mod.flag_construct != 0 and !value.isObject()) {
         const derived = f.code != 0 and vm.heap.code(f.code).flags & vm_mod.code_derived != 0;
+        // Constructor result checks occur outside the body's catch clauses.
+        vm.nh = f.handlers;
         if (derived and value != .undefined) {
             return vm.throwType("derived class constructor must return an object or undefined", .{});
         }
-        if (f.this == .hole) return vm.throwError(vm.realm.reference_error, "this is not initialized");
-        return finishFrame(vm, f.this);
+        const shared = derived and vm.heap.code(f.code).flags & vm_mod.code_shared_this != 0;
+        const receiver = if (shared) vm.obj(f.this).value else f.this;
+        if (receiver == .hole) return vm.throwError(vm.realm.reference_error, "this is not initialized");
+        return finishFrame(vm, receiver);
     }
     finishFrame(vm, value);
 }

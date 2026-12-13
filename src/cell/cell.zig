@@ -422,7 +422,7 @@ pub const Cell = struct {
             .handlers = handlers,
             .marks = marks,
             .regexp = regexp,
-            .template = try realmHeap(),
+            .template = try realmHeap(memory),
         };
         js.restore(engine, cell.all, realm_image.bytes, mapped orelse cell.all.template) catch return error.OutOfMemory;
         assert(engine.pinned == engine.heap.top);
@@ -495,7 +495,7 @@ pub const Cell = struct {
     }
 
     /// The single-threaded Wasm instance owns its decoded template for its lifetime.
-    fn realmHeap() Error![]const u8 {
+    fn realmHeap(memory: []u8) Error![]const u8 {
         if (js.storedHeap(realm_image.bytes)) |stored| return stored;
         if (!is_wasm) return error.OutOfMemory;
         const Image = struct {
@@ -505,7 +505,8 @@ pub const Cell = struct {
         if (@hasDecl(realm_image, "source")) {
             js.lz.decompress(realm_image.source, &Prelude.decoded) catch return error.OutOfMemory;
         }
-        const bytes = js.decodeImage(pages, realm_image.bytes) catch return error.OutOfMemory;
+        const bytes = js.realm.decode(pages, realm_image.bytes[js.image_header..], memory) catch
+            return error.OutOfMemory;
         Image.decoded = bytes;
         return bytes;
     }

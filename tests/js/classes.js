@@ -246,3 +246,16 @@ let h; h = (function () {}).name
 let { i = (function () {})() ?? function () {} } = {}
 const o = { j: (() => 2), k: function () {}.call.name }
 text(JSON.stringify([a, b, c, d, e.name, f.name, g.name, h, i.name, o.j.name, o.k]))
+//@ lexical-super-reference
+class Base {
+  get count() { return this.n }
+  set count(value) { this.n = value }
+}
+class Child extends Base {
+  #start = 4
+  constructor() { (() => () => super())()(); this.n = this.#start }
+  increment() { return () => super['count']++ }
+}
+const child = new Child()
+const increment = child.increment()
+p(increment.call({ n: 10 }), child.n)

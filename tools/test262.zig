@@ -2,8 +2,7 @@
 //!
 //! The tests run are djs's active set: every test that `tests/test262.toml` at earendil-works/djs
 //! `21eda41a` does not skip (MIT or Apache-2.0, notice in `LICENSE-djs`), at the test262 commit
-//! djs pins, `7ab7fafa0003f73fc85c1b95d88094d33f7eb8bd`. djs fails 42 of them
-//! (`tests/test262/expected-failures.txt` there). The skip rules below are a copy of that file's.
+//! djs pins, `7ab7fafa0003f73fc85c1b95d88094d33f7eb8bd`. The skip rules below copy that file.
 //!
 //! Each test runs in a fresh realm restored from the realm image, as a Code Mode cell starts, in
 //! strict script code, or as a module for `flags: [module]`. The harness files go first, then
@@ -59,26 +58,29 @@ const fuel: u64 = 200_000_000;
 
 const host_prelude =
     \\(function () {
-    \\  const out = []
+    \\  let out = ''
+    \\  const log = line => { out += (out ? '\n' : '') + line }
+    \\  const buffer = ArrayBuffer.prototype
+    \\  const detached = Object.getOwnPropertyDescriptor(buffer, 'detached').get
+    \\  const transfer = buffer.transfer
     \\  const hidden = (k, v) => Object.defineProperty(globalThis, k, { value: v, configurable: true })
-    \\  hidden('__t262_log', () => out.join('\n'))
+    \\  hidden('__t262_log', () => out)
     \\  hidden('__t262_name', (e) => {
     \\    if (e !== null && (typeof e === 'object' || typeof e === 'function')) {
     \\      try { return String(e.constructor && e.constructor.name) + '\n' + String(e) } catch { return 'Object\n?' }
     \\    }
     \\    return 'value\n' + String(e)
     \\  })
-    \\  hidden('__t262_watch', (p) => p.then(() => out.push('#ok'), (e) => out.push('#err ' + __t262_name(e))))
+    \\  hidden('__t262_watch', (p) => p.then(() => log('#ok'), (e) => log('#err ' + __t262_name(e))))
     \\  Object.defineProperty(globalThis, 'print', {
-    \\    value: (...a) => { out.push(a.join(' ')) }, writable: true, configurable: true,
+    \\    value: (...a) => { log(a.join(' ')) }, writable: true, configurable: true,
     \\  })
     \\  Object.defineProperty(globalThis, '$262', {
     \\    value: {
     \\      global: globalThis,
     \\      gc() {},
     \\      agent: {},
-    \\      detachArrayBuffer(b) { ArrayBuffer.prototype.transfer.call(b) },
-    \\      evalScript(s) { return (0, globalThis.eval)(s) },
+    \\      detachArrayBuffer(b) { if (!detached.call(b)) transfer.call(b, 0) },
     \\    },
     \\    writable: true, configurable: true,
     \\  })
@@ -153,8 +155,10 @@ const Options = struct {
 fn drive(io: std.Io, arena: std.mem.Allocator, options: Options) !bool {
     const implied = try impliedFeatures(io, arena, options.root);
     const all = try activeTests(io, arena, options, implied);
+    if (options.only.len == 0) try checkSelection(all.items);
     // A shard keeps every Nth test, and an update needs the whole run.
-    if (options.update) assert(options.shard_count == 1);
+    if (options.update and (options.shard_count != 1 or options.only.len != 0))
+        return error.PartialUpdate;
     var tests: std.ArrayList([]const u8) = .empty;
     for (all.items, 0..) |path, index| {
         if (index % options.shard_count == options.shard_index) try tests.append(arena, path);
@@ -175,6 +179,18 @@ fn drive(io: std.Io, arena: std.mem.Allocator, options: Options) !bool {
         return true;
     }
     return compare(io, arena, options, tests.items, results);
+}
+
+/// Pin all 39,365 sorted paths before sharding. Equal counts can hide a missing test.
+fn checkSelection(paths: []const []const u8) !void {
+    var hash = std.crypto.hash.sha2.Sha256.init(.{});
+    for (paths) |path| {
+        hash.update(path);
+        hash.update("\n");
+    }
+    const digest = std.fmt.bytesToHex(hash.finalResult(), .lower);
+    const expected = "314ef29e1eef6a8d40fa946f01e531fa3633f88ade6715f29de20dac2eb5f88d";
+    if (!std.mem.eql(u8, &digest, expected)) return error.ActiveTestsChanged;
 }
 
 /// The first error line of a test that ran past its wall-clock limit.
@@ -355,7 +371,10 @@ fn lessThan(_: void, a: []const u8, b: []const u8) bool {
 fn runWorkers(io: std.Io, arena: std.mem.Allocator, options: Options, tests: []const []const u8) ![]const []const u8 {
     const results = try arena.alloc([]const u8, tests.len);
     @memset(results, "not run");
-    std.Io.Dir.cwd().createDirPath(io, work_dir) catch {};
+    // Parallel shards must never read another run's result files.
+    const work_dir = try arena.print("/tmp/zembed-test262-{d}", .{std.c.getpid()});
+    try std.Io.Dir.cwd().createDir(io, work_dir, .default_dir);
+    defer std.Io.Dir.cwd().deleteTree(io, work_dir) catch {};
     const shares = try arena.alloc(Share, options.jobs);
     const per = (tests.len + options.jobs - 1) / options.jobs;
     var live: u32 = 0;
@@ -387,7 +406,6 @@ fn runWorkers(io: std.Io, arena: std.mem.Allocator, options: Options, tests: []c
     return results;
 }
 
-const work_dir = "/tmp/zembed-test262";
 const tick_ms = 100;
 /// Polls without progress before a worker's test counts as timed out: 20 s.
 const stall_ticks = 200;
@@ -534,13 +552,35 @@ fn runTest(
     const loader: js.module.Loader = .{ .ctx = &files, .resolve = Files.resolve, .load = Files.load };
     js.module.setLoader(vm, &loader);
     if (js.evaluate(vm, a, host_prelude, .script, 1) != .value) return "host prelude failed";
+    try installScript(vm);
     vm.fuel = fuel;
     if (!module) return judge(a, vm, meta, module, js.evaluate(vm, a, src.items, .script, 2));
     if (harness_len > 0 and js.evaluate(vm, a, src.items[0..harness_len], .script, 2) != .value) {
         return "harness failed";
     }
+    // Loading combines parsing and linking. Check the entry alone before a negative link test.
+    if (std.mem.eql(u8, meta.negative_phase, "parse") or
+        std.mem.eql(u8, meta.negative_phase, "resolution"))
+    {
+        var diag: js.compiler.Diagnostic = .{};
+        var entries: std.ArrayList(u8) = .empty;
+        var message: [256]u8 = undefined;
+        const len: u32 = @intCast(text.len);
+        const cell_text = try vm.heap.rawCell(.bytes, len);
+        vm.heap.header(cell_text).len = len;
+        @memcpy(vm.heap.raw(u8, cell_text)[0..len], text);
+        _ = js.compiler.compileModule(a, &vm.heap, text, cell_text, path, &diag, &entries, &message) catch |err| switch (err) {
+            error.Syntax => return judge(a, vm, meta, module, .{ .syntax = diag }),
+            else => return err,
+        };
+        if (std.mem.eql(u8, meta.negative_phase, "parse")) return "expected parse error";
+    }
     const loaded = js.module.load(vm, a, &loader, path);
-    if (loaded != .value) return judge(a, vm, meta, module, loaded);
+    if (loaded == .threw and std.mem.eql(u8, meta.negative_phase, "resolution")) {
+        const t = try nameOf(a, vm, loaded.threw);
+        return if (std.mem.eql(u8, firstLine(t), meta.negative_type)) "" else restLine(t);
+    }
+    if (loaded != .value) return judge(a, vm, .{}, module, loaded);
     const key = try utf8(a, vm, loaded.value);
     return judge(a, vm, meta, module, js.module.evaluate(vm, a, key));
 }
@@ -576,14 +616,16 @@ const Files = struct {
 /// Decides a test's result from how its source ended and what it printed.
 fn judge(a: std.mem.Allocator, vm: *Vm, meta: Meta, module: bool, outcome: js.Outcome) ![]const u8 {
     const negative = meta.negative_type.len > 0;
+    const runtime = negative and std.mem.eql(u8, meta.negative_phase, "runtime");
     switch (outcome) {
         .syntax => |d| {
-            if (negative and std.mem.eql(u8, d.name, meta.negative_type) and !std.mem.eql(u8, meta.negative_phase, "runtime")) return "";
+            if (std.mem.eql(u8, meta.negative_phase, "parse") and
+                std.mem.eql(u8, d.name, meta.negative_type)) return "";
             return a.print("{s}: {s}", .{ d.name, d.message });
         },
         .threw => |e| {
             const t = try nameOf(a, vm, e);
-            if (negative and std.mem.eql(u8, firstLine(t), meta.negative_type)) return "";
+            if (runtime and std.mem.eql(u8, firstLine(t), meta.negative_type)) return "";
             return restLine(t);
         },
         .out_of_fuel => return "ran out of fuel",
@@ -606,7 +648,7 @@ fn judge(a: std.mem.Allocator, vm: *Vm, meta: Meta, module: bool, outcome: js.Ou
     if (module) {
         if (std.mem.indexOf(u8, log, "#err ")) |at| {
             const t = log[at + 5 ..];
-            if (negative and std.mem.eql(u8, firstLine(t), meta.negative_type)) return "";
+            if (runtime and std.mem.eql(u8, firstLine(t), meta.negative_type)) return "";
             return restLine(t);
         }
     }
@@ -625,6 +667,12 @@ fn firstLine(t: []const u8) []const u8 {
 fn restLine(t: []const u8) []const u8 {
     const nl = std.mem.indexOfScalar(u8, t, '\n') orelse return t;
     return t[nl + 1 ..];
+}
+
+fn installScript(vm: *Vm) !void {
+    const host = try global(vm, "$262");
+    const f = try js.builtins.newNative(vm, js.builtins.nativeId("%evalScript"));
+    try js.vm.setOwn(vm, host, try vm.key("evalScript"), f, 0);
 }
 
 fn global(vm: *Vm, name: []const u8) !Value {
@@ -664,6 +712,7 @@ fn script(io: std.Io, arena: std.mem.Allocator, path: []const u8) !void {
     c.vm.sources[2] = .{ .name = path, .text = text };
     c.vm.sources[1] = .{ .name = "<host>", .text = host_prelude };
     _ = js.evaluate(c.vm, arena, host_prelude, .script, 1);
+    try installScript(c.vm);
     c.vm.fuel = fuel;
     const r = try judge(arena, c.vm, .{}, false, js.evaluate(c.vm, arena, text, .script, 2));
     std.debug.print("{s}\nprinted: {s}\n", .{ if (r.len == 0) "pass" else r, try printed(arena, c.vm) });
