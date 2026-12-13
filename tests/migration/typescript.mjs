@@ -82,6 +82,12 @@ const cases = [
   [`const v: Array<Array<number>>=[[42]]; text(v[0][0] >> 1)`, '21'],
   [`type A = ${'A<'.repeat(255)}number${'>'.repeat(255)};text(42)`, '42'],
   [`const n=1; text(${'n<'.repeat(180)}n${'>'.repeat(180)})`, '1'],
+  [`const n=1; text(${'n<'.repeat(180)}n);`, 'true'],
+  [`const n=1; text(${'n<'.repeat(180)}n > 0)`, 'true'],
+  [`const n=1, f=42; text(${'n<'.repeat(180)}f<T>)`, 'true'],
+  [`const n=1, f=<T>(x:T)=>x; const x=n<n<n; text(f<Array<number>>(41)+x)`, '42'],
+  [`const f=<T>(x:T)=>x; text(f<')'>(20)+f<{a:N;b:N}>(22))`, '42'],
+  [`const f=<T>(x:T)=>x; text(1 < f</* ) */ number>(42))`, 'true'],
   [`let n=0; const k=Symbol(); class C { declare [++n]; [k]:number=42;
     #id<T>(x:T){return x} get(){return this.#id<number>(this[k])} } text(new C().get()+n)`, '42'],
 ]
@@ -105,7 +111,7 @@ for (const source of [
 }
 
 for (const run of [request => native(request)[0], wasm]) {
-  const nested = `text(${'n<'.repeat(180)}n)`
+  const nested = `text(${'n<'.repeat(180)}n /* no closer */)`
   assert.match(run({ language: 'ts', source: nested }).report.error, /type syntax too complex/)
   const source = 'const x: number = 1; throw Error(42)'
   assert.match(run({ language: 'ts', source }).report.error, /<cell>:1:27\)/)

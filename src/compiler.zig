@@ -333,6 +333,8 @@ pub const Compiler = struct {
     arm_start: ?u32 = null,
     // Lookahead restores the lexer but never refunds its work.
     type_work: u32 = 0,
+    // Half-open source interval where no `<` can start type arguments, even after rewind.
+    comparisons: if (typescript) struct { start: u32 = 0, end: u32 = 0 } else struct {} = .{},
     /// Whether this compiles a script, whose top-level `var` and function declarations
     /// become properties of the global object.
     is_script: bool = false,
@@ -1404,6 +1406,7 @@ const Ts = struct {
 
     /// Commit at calls, tags and expression boundaries, never before a right operand.
     fn callTypes(p: Parser) Error!void {
+        if (comparison(p)) return;
         const saved = p.save();
         const call_follows = typeArguments(p) catch |err| switch (err) {
             error.Syntax => false,
@@ -1413,6 +1416,50 @@ const Ts = struct {
             p.restore(saved);
             p.forget(saved);
         }
+    }
+
+    /// In `a < b < c`, one scan rules out every opener instead of probing each suffix.
+    /// Stop at anything that could quote a delimiter or nest it. Each `>` can close
+    /// at most one `<`. Keep the first possible match and everything after it.
+    fn comparison(p: Parser) bool {
+        const c = p.c;
+        const start = c.tok.start;
+        if (start >= c.comparisons.start and start < c.comparisons.end) return true;
+        const src = c.lex.src;
+        var at = c.tok.end;
+        const limit = at +| (max_depth * 4);
+        var depth: u32 = 1;
+        var closed = false;
+        while (at < src.len) : (at += 1) {
+            if (at == limit) return false;
+            switch (src[at]) {
+                ';', ')', ']', '}' => break,
+                '(', '[', '{', '/', '\'', '"', '`' => return false,
+                '<' => depth += 1,
+                '>' => {
+                    depth -= 1;
+                    if (depth == 0) return false;
+                    closed = true;
+                },
+                else => {},
+            }
+        }
+        var end = at;
+        if (closed) {
+            var right: u32 = 0;
+            while (at > start) {
+                at -= 1;
+                if (src[at] == '>') right += 1;
+                if (src[at] == '<' and right > 0) {
+                    right -= 1;
+                    end = at;
+                }
+            }
+        }
+        assert(start < end);
+        assert(end <= src.len);
+        c.comparisons = .{ .start = start, .end = end };
+        return true;
     }
 
     fn typeArguments(p: Parser) Error!bool {
