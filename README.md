@@ -37,6 +37,9 @@ Use [`zembed`](examples/evaluate.zig) to call JavaScript functions from Zig. Use
 
 ## Concepts
 
+The [engine specs](specs/README.md) explain the design behind these concepts. Start with
+[how two functions share a register stack](specs/005-register-stack/README.md).
+
 In Code Mode, an agent writes one script to combine several tool calls. In these examples, the host answers `tools.*` calls with sample data. The script sends only the result back through `text()`.
 
 ### Execution as data
