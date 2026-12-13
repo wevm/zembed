@@ -3,7 +3,19 @@
  * @module
  */
 import * as Errors from '../Errors.js'
-import type { Call, Cell, create as runtime, Json, Runtime, Sandbox, State } from '../Runtime.js'
+import type {
+  Call,
+  Cell,
+  create as runtime,
+  exec,
+  Json,
+  Runtime,
+  Sandbox,
+  Session,
+  spawn,
+  State,
+} from '../Runtime.js'
+import * as Driver from './Driver.js'
 import * as Policy from './Policy.js'
 import * as Report from './Report.js'
 import * as Wasm from './Wasm.js'
@@ -68,49 +80,70 @@ function recoverCalls(wasm: Wasm.Exports, options: { handle: number; pending: Ma
   return Report.read(pending, { code: 0, json: readReport(wasm, handle) }).pending
 }
 
+function busy(): never {
+  throw new Errors.HostError('busy', 'The runtime or session is busy.')
+}
+
+type Owner = {
+  close(): void
+  exclusive<T>(operation: () => T): T
+  live(): number
+  wasm: Wasm.Exports
+}
+
+function report(
+  owner: Owner,
+  options: { code: number; pending: Map<number, Call>; recover: boolean },
+): State {
+  const { code, pending, recover } = options
+  if (code === -1) throw new Errors.HostError('session-unavailable', 'Restore a checkpoint.')
+  const handle = owner.live()
+  const json = code === 3 ? '' : readReport(owner.wasm, handle)
+  const stop = Report.read(pending, { code, json })
+  if (stop.status !== 'waiting') return stop
+
+  // The first wait after a paused thaw can include calls from before the snapshot.
+  const calls = recover ? recoverCalls(owner.wasm, { handle, pending }) : stop.pending
+  if (calls.length) return { ...stop, pending: calls }
+  owner.close()
+  const error = { message: 'The cell waits without a pending call.' }
+  return { error, events: stop.events, pending: [], status: 'failed' }
+}
+
 function open(
-  wasm: Wasm.Exports,
+  owner: Owner,
   options: {
-    handle: number
+    finish?: () => void
     first: () => number
     restored?: 'waiting' | 'paused'
-    policies: Map<number, Sandbox>
-    sandbox: Sandbox
   },
 ): Cell {
-  let handle = options.handle
-  if (!handle) throw new Errors.HostError('out-of-memory', 'Cannot open the cell.')
-  if (wasm.zcc_bind) {
-    options.policies.set(handle >>> 0, options.sandbox)
-    wasm.zcc_bind(handle)
-  }
+  const { exclusive, wasm } = owner
+  let handle = owner.live()
   const pending = new Map<number, Call>()
   let recover = options.restored === 'paused'
 
   function live() {
     if (!handle) throw new Errors.HostError('closed', 'Cell is closed.')
-    return handle
+    return owner.live()
   }
 
   function close() {
-    options.policies.delete(handle >>> 0)
-    if (handle) wasm.zcc_close(handle)
+    if (handle) owner.close()
     handle = 0
     pending.clear()
   }
 
   function step(operation: () => number): State {
     try {
-      const code = operation()
-      const json = code === 3 ? '' : readReport(wasm, handle)
-      const stop = Report.read(pending, { code, json })
-      if (stop.status !== 'waiting') return stop
-      // The first wait after a paused thaw can include calls from before the snapshot.
-      const calls = recover ? recoverCalls(wasm, { handle, pending }) : stop.pending
-      recover = false
-      if (calls.length) return { ...stop, pending: calls }
-      const error = { message: 'The cell waits without a pending call.' }
-      return { error, events: stop.events, pending: [], status: 'failed' }
+      const stop = report(owner, { code: operation(), pending, recover })
+      if (stop.status === 'waiting') recover = false
+      // A terminal session turn no longer owns the handle, even before its caller closes it.
+      if (options.finish && (stop.status === 'done' || stop.status === 'failed')) {
+        handle = 0
+        options.finish()
+      }
+      return stop
     } catch (error) {
       close()
       throw error
@@ -122,10 +155,10 @@ function open(
   if (options.restored === 'waiting') state = { ...state, events: [] }
 
   function settle(id: number, reply: { value: Json; failed: number }) {
-    const bytes = encoder.encode(serialize(reply.value))
     live()
     if (state.status !== 'waiting' || !pending.has(id))
       throw new Errors.HostError('unknown-call', 'No such pending call.')
+    const bytes = encoder.encode(serialize(reply.value))
     pending.delete(id)
     const use = (ptr: number, len: number) => wasm.zcc_resolve(handle, id, ptr, len, reply.failed)
     state = step(() => argument(wasm, { bytes, use }))
@@ -133,114 +166,268 @@ function open(
   }
 
   return {
-    close,
-    proceed() {
-      live()
-      if (state.status !== 'paused') throw new Errors.HostError('not-paused', 'Cell is not paused.')
-      return (state = step(() => wasm.zcc_proceed(handle)))
-    },
-    reject: (options) => settle(options.id, { failed: 1, value: options.message }),
-    resolve: (options) => settle(options.id, { failed: 0, value: options.value }),
-    snapshot: () => snapshot(wasm, live()),
+    close: () => exclusive(close),
+    proceed: () =>
+      exclusive(() => {
+        live()
+        if (state.status !== 'paused')
+          throw new Errors.HostError('not-paused', 'Cell is not paused.')
+        return (state = step(() => wasm.zcc_proceed(handle)))
+      }),
+    reject: (options) => exclusive(() => settle(options.id, { failed: 1, value: options.message })),
+    resolve: (options) => exclusive(() => settle(options.id, { failed: 0, value: options.value })),
+    snapshot: () => exclusive(() => snapshot(wasm, live())),
     get state() {
       return state
     },
   }
 }
 
-/** Bind the reactor to the cell methods. No view survives a wasm allocation. */
-export async function create(
-  options: runtime.Options,
-): Promise<Pick<Runtime, 'start' | 'restore'>> {
+function syntax(wasm: Wasm.Exports, options: spawn.Options) {
+  if (typeof options.source !== 'string') throw new TypeError('Expected cell source.')
+  const start = options.language === 'ts' ? wasm.zcc_start_ts : wasm.zcc_start
+  if (!start)
+    throw new Errors.HostError('unsupported-language', 'TypeScript requires the TypeScript module.')
+  return start
+}
+
+function resumed(phase: number) {
+  return {
+    first: () => (phase === 2 ? 3 : 0),
+    restored: phase === 2 ? ('paused' as const) : ('waiting' as const),
+  }
+}
+
+function turn(owner: Owner, options: { input: spawn.Options; finish: () => void }) {
+  const { input, finish } = options
+  const handle = owner.live()
+  syntax(owner.wasm, input)
+  const checks = BigInt(limit(input.limits?.maxChecks ?? maxChecks))
+  const slice = BigInt(limit(input.limits?.slice ?? 0))
+  const typed = Number(input.language === 'ts')
+  return open(owner, {
+    finish,
+    first: () =>
+      argument(owner.wasm, {
+        bytes: encoder.encode(input.source),
+        use: (ptr, len) => owner.wasm.zcc_turn(handle, ptr, len, typed, checks, slice),
+      }),
+  })
+}
+
+function session(owner: Owner, options: { defaults: runtime.Options; phase?: number }): Session {
+  const { exclusive, wasm } = owner
+  const { defaults, phase } = options
+  let current: Cell | undefined
+  let driving = false
+  function finish() {
+    current = undefined
+  }
+  if (phase === 2 || phase === 3) current = open(owner, { ...resumed(phase), finish })
+
+  function manual() {
+    if (driving) busy()
+    return owner.live()
+  }
+
+  function prepare(input: exec.Options) {
+    manual()
+    if (current) busy()
+    const turn = { ...input, limits: { ...input.limits } }
+    if ('memoryBytes' in turn.limits || 'sandbox' in turn)
+      throw new Errors.HostError('invalid-policy', 'Session policy fixes memory and sandbox.')
+    return Policy.resolve(defaults, turn)
+  }
+
+  function spawn(input: spawn.Options) {
+    const cell = turn(owner, { finish, input })
+    if (cell.state.status === 'paused' || cell.state.status === 'waiting') current = cell
+    return cell
+  }
+
+  return {
+    close: () =>
+      exclusive(() => {
+        if (driving) busy()
+        owner.close()
+        finish()
+      }),
+    get current() {
+      manual()
+      return current
+    },
+    async exec(input) {
+      const turn = exclusive(() => prepare(input))
+      driving = true
+      try {
+        return await Driver.run((input) => exclusive(() => spawn(input)), turn)
+      } finally {
+        driving = false
+      }
+    },
+    snapshot: () => exclusive(() => snapshot(wasm, manual())),
+    spawn: (input) => exclusive(() => spawn(prepare(input))),
+  }
+}
+
+async function reactor(defaults: runtime.Options) {
   const policies = new Map<number, Sandbox>()
-  const wasm = await Wasm.load(options, policies)
-  const defaults = options
+  const wasm = await Wasm.load(defaults, policies)
+  let entered = false
+  function exclusive<T>(operation: () => T): T {
+    if (entered) busy()
+    entered = true
+    try {
+      return operation()
+    } finally {
+      entered = false
+    }
+  }
+
+  function bind(handle: number, sandbox: Sandbox): Owner {
+    if (!handle) throw new Errors.HostError('out-of-memory', 'Cannot open the cell.')
+    if (wasm.zcc_bind) {
+      policies.set(handle >>> 0, sandbox)
+      wasm.zcc_bind(handle)
+    }
+    return {
+      close() {
+        if (!handle) return
+        policies.delete(handle >>> 0)
+        wasm.zcc_close(handle)
+        handle = 0
+      },
+      exclusive,
+      live() {
+        if (!handle) throw new Errors.HostError('closed', 'Cell is closed.')
+        return handle
+      },
+      wasm,
+    }
+  }
+
   function validate(sandbox: Sandbox) {
     const lib = wasm.zcc_lib?.() ?? 0
     if ((lib < 2 && (sandbox.env || sandbox.fs)) || (lib === 0 && Object.keys(sandbox).length))
       throw new Errors.HostError('invalid-policy', 'Sandbox requires a compatible library.')
   }
-  validate(options.sandbox ?? {})
-  return {
-    restore(options) {
-      const bytes = options.snapshot
-      // Raw portable snapshots never grant access to this runtime's host providers.
-      const { sandbox = {}, limits = {} } = Policy.resolve(defaults, {
-        sandbox: options.sandbox ?? {},
-        limits: options.limits ?? {},
-        source: '',
-      })
-      validate(sandbox)
-      // The cell snapshot starts with the slice and then cellrun.Phase, not Cell.State.
-      const phase = bytes[8]
-      if (phase !== 2 && phase !== 3)
-        throw new Errors.HostError('invalid-snapshot', 'Invalid cell snapshot.')
-      const handle = argument(wasm, {
-        bytes,
-        use: (ptr, len) => {
-          // Restrict the scheduler header on the private copy, never the caller's checkpoint.
-          const slice = BigInt(limit(limits.slice ?? 0))
-          if (slice) {
-            const header = new DataView(wasm.memory.buffer, ptr, len)
-            const saved = header.getBigUint64(0, true)
-            if (!saved || saved > slice) header.setBigUint64(0, slice, true)
-          }
-          return wasm.zcc_thaw(
-            limit(limits.memoryBytes ?? memoryBytes, 0xffffffff),
-            BigInt(limit(limits.maxChecks ?? 0)),
-            ptr,
-            len,
-          )
-        },
-      })
-      if (!handle) throw new Errors.HostError('invalid-snapshot', 'Cannot restore the snapshot.')
-      return open(wasm, {
-        policies,
-        sandbox,
-        handle,
-        first: () => (phase === 2 ? 3 : 0),
-        restored: phase === 2 ? 'paused' : 'waiting',
-      })
-    },
-    start(options) {
-      const { language = 'js', limits = {}, source, storageBytes = 1 << 20, stored = {} } = options
-      const sandbox = options.sandbox ?? {}
-      validate(sandbox)
-      if (typeof source !== 'string') throw new TypeError('Expected cell source.')
-      const start = language === 'ts' ? wasm.zcc_start_ts : wasm.zcc_start
-      if (!start)
-        throw new Errors.HostError(
-          'unsupported-language',
-          'TypeScript requires the TypeScript module.',
-        )
-      const context = JSON.stringify({
-        all_tools: options.allTools,
-        ordered: true,
-        room: limit(storageBytes, 0xffffffff),
-        stored: Object.entries(stored).map((entry) => ({
-          key: entry[0],
-          value: serialize(entry[1]),
-        })),
-      })
-      const handle = wasm.zcc_open_sliced(
+  validate(defaults.sandbox ?? {})
+  return { bind, defaults, exclusive, validate, wasm }
+}
+
+type Reactor = Awaited<ReturnType<typeof reactor>>
+
+function restore(
+  host: Reactor,
+  options: Parameters<Runtime['restore']>[0] & { persistent: boolean },
+) {
+  const { bind, defaults, validate, wasm } = host
+  const { persistent } = options
+  const bytes = options.snapshot
+  // Raw portable snapshots never grant access to this runtime's host providers.
+  const { sandbox = {}, limits = {} } = Policy.resolve(defaults, {
+    sandbox: options.sandbox ?? {},
+    limits: options.limits ?? {},
+    source: '',
+  })
+  validate(sandbox)
+  // The cell snapshot starts with the slice and then cellrun.Phase, not Cell.State.
+  const phase = (bytes[8] ?? 0) - (persistent ? 128 : 0)
+  if (phase !== 2 && phase !== 3 && !(persistent && phase === 4))
+    throw new Errors.HostError('invalid-snapshot', 'Invalid cell snapshot.')
+  const handle = argument(wasm, {
+    bytes,
+    use: (ptr, len) => {
+      // Restrict the scheduler header on the private copy, never the caller's checkpoint.
+      const slice = BigInt(limit(limits.slice ?? 0))
+      if (slice) {
+        const header = new DataView(wasm.memory.buffer, ptr, len)
+        const saved = header.getBigUint64(0, true)
+        if (!saved || saved > slice) header.setBigUint64(0, slice, true)
+      }
+      const thaw = persistent ? wasm.zcc_session_thaw : wasm.zcc_thaw
+      return thaw(
         limit(limits.memoryBytes ?? memoryBytes, 0xffffffff),
-        BigInt(limit(limits.maxChecks ?? maxChecks)),
-        BigInt(limit(limits.slice ?? 0)),
+        BigInt(limit(limits.maxChecks ?? 0)),
+        ptr,
+        len,
       )
-      return open(wasm, {
-        policies,
-        sandbox,
-        handle,
-        first: () =>
-          argument(wasm, {
-            bytes: encoder.encode(context),
-            use: (ptr, len) =>
-              argument(wasm, {
-                bytes: encoder.encode(source),
-                use: (src, size) => start(handle, ptr, len, src, size),
-              }),
-          }),
-      })
     },
+  })
+  if (!handle) throw new Errors.HostError('invalid-snapshot', 'Cannot restore the snapshot.')
+  return { owner: bind(handle, sandbox), phase, defaults: { ...defaults, limits, sandbox } }
+}
+
+function allocate(host: Reactor, options: spawn.Options) {
+  const { bind, defaults, validate, wasm } = host
+  const { limits = {}, sandbox = {}, storageBytes = 1 << 20, stored = {} } = options
+  validate(sandbox)
+  const context = JSON.stringify({
+    all_tools: options.allTools,
+    ordered: true,
+    room: limit(storageBytes, 0xffffffff),
+    stored: Object.entries(stored).map((entry) => ({
+      key: entry[0],
+      value: serialize(entry[1]),
+    })),
+  })
+  const handle = wasm.zcc_open_sliced(
+    limit(limits.memoryBytes ?? memoryBytes, 0xffffffff),
+    BigInt(limit(limits.maxChecks ?? maxChecks)),
+    BigInt(limit(limits.slice ?? 0)),
+  )
+  return { context, owner: bind(handle, sandbox), defaults: { ...defaults, limits, sandbox } }
+}
+
+/** Bind the reactor to the cell methods. No view survives a wasm allocation. */
+export async function create(defaults: runtime.Options): Promise<Omit<Runtime, 'exec'>> {
+  const host = await reactor(defaults)
+  const { exclusive, wasm } = host
+  return {
+    restore: (input) =>
+      exclusive(() => {
+        const { owner, phase } = restore(host, { ...input, persistent: false })
+        return open(owner, resumed(phase))
+      }),
+    sessions: {
+      open: (input = {}) =>
+        exclusive(() => {
+          const setup = allocate(host, Policy.resolve(defaults, { ...input, source: '' }))
+          const { owner, context } = setup
+          try {
+            const code = argument(wasm, {
+              bytes: encoder.encode(context),
+              use: (ptr, len) => wasm.zcc_session_init(owner.live(), ptr, len),
+            })
+            if (code !== 1)
+              throw new Errors.HostError('session-unavailable', 'Cannot initialize the session.')
+            return session(owner, setup)
+          } catch (error) {
+            owner.close()
+            throw error
+          }
+        }),
+      restore: (input) =>
+        exclusive(() => {
+          const setup = restore(host, { ...input, persistent: true })
+          return session(setup.owner, setup)
+        }),
+    },
+    spawn: (options) =>
+      exclusive(() => {
+        const start = syntax(wasm, options)
+        const { context, owner } = allocate(host, options)
+        return open(owner, {
+          first: () =>
+            argument(wasm, {
+              bytes: encoder.encode(context),
+              use: (ptr, len) =>
+                argument(wasm, {
+                  bytes: encoder.encode(options.source),
+                  use: (src, size) => start(owner.live(), ptr, len, src, size),
+                }),
+            }),
+        })
+      }),
   }
 }

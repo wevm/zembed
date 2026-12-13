@@ -36,14 +36,16 @@ Set tools, limits and built-in grants on `Runtime.create`. Each run inherits tho
 import { Runtime } from 'zembed'
 
 const runtime = await Runtime.create({
-  lib: ['node'],
   limits: { maxChecks: 1000 },
-  sandbox: {},
   tools: { greet: (name) => `Hello, ${name}!` },
 })
-const result = await runtime.run({ source: `text(await tools.greet('Ada'))` })
+const result = await runtime.exec({ source: `text(await tools.greet('Ada'))` })
 console.log(result.output) // [{ type: 'text', text: 'Hello, Ada!' }]
 ```
+
+`exec` replaces `run` and drives execution to a result. `spawn` replaces `start` and returns a handle for manual `proceed`, `resolve` and `reject` calls. Neither method grants access to host resources by default.
+
+`result.stored` contains only the current call's writes. Merge them into the host's existing values to retain unchanged entries.
 
 ## Installation
 
@@ -61,12 +63,49 @@ cargo add --git https://github.com/wevm/zembed zembed
 ```
 
 On `wasm32-unknown-unknown`, install [`WasmHost`](bindings/rust/examples/cell.rs) with two clocks and a seed source before a cell starts.
-Drive timers through `Runtime::start` and `Cell::resolve`. On this target `Runtime::run` returns `Error::Timer` for pending timers.
+Drive timers through `Runtime::spawn` and `Cell::resolve`. On this target `Runtime::exec` returns `Error::Timer` for pending timers.
 
 ## Concepts
 
 The [specs](specs/) explain how zembed works, from the [register stack](specs/005-register-stack/)
 to the [job queue](specs/011-promises/). Below are some worth highlighting.
+
+### Persistent sessions
+
+`runtime.exec` and `runtime.spawn` start fresh realms. A session accepts successive scripts with top-level `await` in one realm, including after restore. See the [TypeScript](bindings/ts/examples/basic.ts), [Zig](examples/sdk.zig) and [Rust](bindings/rust/examples/session.rs) examples.
+
+```ts
+// Save a closure, then call it from fresh source after restore.
+import { Runtime } from 'zembed'
+
+const runtime = await Runtime.create()
+const session = runtime.sessions.open()
+await session.exec({ source: 'let n = await Promise.resolve(41); const next = () => ++n' })
+const snapshot = session.snapshot()
+session.close()
+const restored = runtime.sessions.restore({ snapshot })
+try {
+  console.log((await restored.exec({ source: 'text(next())' })).output) // 42
+} finally {
+  restored.close()
+}
+```
+
+Only an idle session accepts fresh source. After a pause or wait, resume `session.current` and settle journaled calls without repeating their effects. Save grants, limits and host inputs alongside the checkpoint. Restore with the same or narrower policy.
+
+```zig
+    // Settle the original echo call without dispatching it again.
+    var session = try runtime.sessions().restore(bytes.written());
+    defer session.deinit();
+    var turn = session.current() orelse return error.Unexpected;
+    defer turn.deinit();
+    if (turn.state().events.len != 0 or turn.state().pending.len != 1) return error.Unexpected;
+    const call = turn.state().pending[0];
+    if (!std.mem.eql(u8, call.input, "41")) return error.Unexpected;
+    try turn.resolve(.{ .id = call.id, .value = call.input });
+```
+
+Each turn starts with fresh fuel and shares the session's fixed heap and storage allowance. Budget separately for compiler scratch, reports, snapshot copies and host data. A throw preserves earlier mutations. After exhaustion or abandonment, restore a prior checkpoint explicitly.
 
 ### Execution as data
 

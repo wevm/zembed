@@ -4,4 +4,15 @@
  */
 export * as Errors from './Errors.js'
 export * as Runtime from './Runtime.js'
-export type { Call, Cell, CellEvent, Json, Limits, Output, Result, State, Tool } from './Runtime.js'
+export type {
+  Call,
+  Cell,
+  CellEvent,
+  Json,
+  Limits,
+  Output,
+  Result,
+  Session,
+  State,
+  Tool,
+} from './Runtime.js'

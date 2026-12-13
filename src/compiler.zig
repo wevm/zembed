@@ -51,7 +51,17 @@ pub const max_depth = 256;
 
 pub const Error = error{ OutOfMemory, NeedGc, Syntax };
 
-pub const Kind = enum { module, script, typescript_module };
+pub const Kind = enum {
+    module,
+    script,
+    typescript_module,
+    async_script,
+    typescript_async_script,
+
+    pub fn isScript(kind: Kind) bool {
+        return kind != .module and kind != .typescript_module;
+    }
+};
 
 const typescript = blk: {
     const root = @import("root");
@@ -2079,16 +2089,23 @@ pub fn compile(
         .arena = .init(gpa),
         .source = source,
         .image_import = image_import,
-        .is_module = kind != .script,
-        .typed = kind == .typescript_module,
+        .is_module = !kind.isScript(),
+        .typed = kind == .typescript_module or kind == .typescript_async_script,
         .type_work = if (typescript) @as(u32, @intCast(src.len)) *| 16 +| 256 else 0,
-        .is_script = kind == .script,
+        .is_script = kind.isScript(),
     };
     defer c.arena.deinit();
     const p: Parser = .{ .c = &c };
     try p.advance();
     if (!typescript and c.typed) return c.fail(0, "TypeScript unavailable");
-    const top = try openTop(&c, c.is_module);
+    // A turn's closures can outlive the host's input and their source slot. Retain one
+    // copy on the heap with the code, as for dynamic functions and linked modules.
+    if (c.is_script and kind != .script) {
+        c.text_cell = try heap.rawCell(.bytes, @intCast(src.len));
+        heap.header(c.text_cell).len = @intCast(src.len);
+        @memcpy(heap.raw(u8, c.text_cell)[0..src.len], src);
+    }
+    const top = try openTop(&c, kind != .script);
     while (c.tok.kind != .eof) try statement(p);
     try c.emit(.push_undefined);
     try c.emit(.ret);

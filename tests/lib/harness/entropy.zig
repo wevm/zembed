@@ -8,7 +8,7 @@ pub fn main(init: std.process.Init) !void {
     var io = init.io;
     var runtime = sdk.Runtime.init(init.gpa, .{ .sandbox = .{ .context = &io, .bytes = fill } });
     defer runtime.deinit();
-    var result = try runtime.run(io, .{ .source = args[1] });
+    var result = try runtime.exec(io, .{ .source = args[1] });
     defer result.deinit();
     if (result.status != .done or result.output.len != 1) return error.Unexpected;
     try std.Io.File.stdout().writeStreamingAll(io, result.output[0].text);

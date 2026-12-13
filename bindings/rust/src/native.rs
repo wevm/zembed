@@ -77,18 +77,29 @@ unsafe extern "C" {
         ctx: *mut c_void,
         callback: unsafe extern "C" fn(*mut c_void, *const u8, u32, *mut u8, u32) -> u32,
     );
-    fn zembed_start(
+    fn zembed_spawn(
         cell: *mut c_void,
         state: *mut i32,
         language: u32,
         context: Bytes,
         source: Bytes,
     ) -> i32;
+    fn zembed_session(cell: *mut c_void, context: Bytes) -> i32;
+    fn zembed_turn(
+        cell: *mut c_void,
+        state: *mut i32,
+        language: u32,
+        source: Bytes,
+        max_checks: u64,
+        slice: u64,
+    ) -> i32;
+    fn zembed_idle(cell: *const c_void) -> i32;
     fn zembed_restore(
         out: *mut *mut c_void,
         state: *mut i32,
         limits: Limits,
         snapshot: Bytes,
+        session: u32,
     ) -> i32;
     fn zembed_settle(cell: *mut c_void, state: *mut i32, id: u32, value: Bytes, failed: u32)
     -> i32;
@@ -177,14 +188,11 @@ impl Handle {
         }
     }
 
-    pub(crate) fn start(
+    pub(crate) fn open(
         spare: Option<Self>,
-        source: &str,
-        language: Language,
         limits: Limits,
-        context: &str,
         #[cfg(feature = "web")] host: Sandbox,
-    ) -> Result<(Self, Status), Error> {
+    ) -> Result<Self, Error> {
         #[cfg(all(target_arch = "wasm32", target_os = "unknown"))]
         HOST.get().ok_or(Error::Open)?;
         let mut ptr = spare.as_ref().map_or(ptr::null_mut(), |s| s.0);
@@ -192,17 +200,62 @@ impl Handle {
         if unsafe { zembed_open(&raw mut ptr, limits) } != 0 {
             return Err(Error::Open);
         }
-        let handle = Self::bind(
+        Ok(Self::bind(
             ptr,
             spare,
             #[cfg(feature = "web")]
             host,
-        );
+        ))
+    }
+
+    pub(crate) fn init_session(&mut self, context: &str) -> Result<(), Error> {
+        // SAFETY: The fresh handle exclusively consumes the borrowed context during this call.
+        if unsafe { zembed_session(self.0, context.as_bytes().into()) } != 0 {
+            return Err(Error::SessionUnavailable);
+        }
+        Ok(())
+    }
+
+    pub(crate) fn idle(&self) -> bool {
+        // SAFETY: The handle remains live and the shared borrow excludes writes.
+        unsafe { zembed_idle(self.0) == 1 }
+    }
+
+    pub(crate) fn turn(
+        &mut self,
+        source: &str,
+        language: Language,
+        limits: Limits,
+    ) -> Result<Status, Error> {
+        let mut code = -1;
+        // SAFETY: The exclusive cell compiles the borrowed source and writes one status on success.
+        let rc = unsafe {
+            zembed_turn(
+                self.0,
+                &raw mut code,
+                u32::from(language == Language::Ts),
+                source.as_bytes().into(),
+                limits.max_checks,
+                limits.slice,
+            )
+        };
+        if rc != 0 {
+            return Err(Error::SessionUnavailable);
+        }
+        status(code)
+    }
+
+    pub(crate) fn spawn(
+        &mut self,
+        source: &str,
+        language: Language,
+        context: &str,
+    ) -> Result<Status, Error> {
         let mut code = -1;
         // SAFETY: The cell copies the source and consumes the context before returning.
         let rc = unsafe {
-            zembed_start(
-                ptr,
+            zembed_spawn(
+                self.0,
                 &raw mut code,
                 u32::from(language == Language::Ts),
                 context.as_bytes().into(),
@@ -212,12 +265,13 @@ impl Handle {
         if rc != 0 {
             return Err(Error::Open);
         }
-        Ok((handle, status(code)?))
+        status(code)
     }
 
     pub(crate) fn restore(
         snapshot: &[u8],
         limits: Limits,
+        session: bool,
         #[cfg(feature = "web")] host: Sandbox,
     ) -> Result<(Self, Status), Error> {
         #[cfg(all(target_arch = "wasm32", target_os = "unknown"))]
@@ -225,7 +279,16 @@ impl Handle {
         let mut ptr = ptr::null_mut();
         let mut code = -1;
         // SAFETY: Cell.thaw copies source and engine data into its own buffers.
-        if unsafe { zembed_restore(&raw mut ptr, &raw mut code, limits, snapshot.into()) } != 0 {
+        if unsafe {
+            zembed_restore(
+                &raw mut ptr,
+                &raw mut code,
+                limits,
+                snapshot.into(),
+                session.into(),
+            )
+        } != 0
+        {
             return Err(Error::Restore);
         }
         Ok((

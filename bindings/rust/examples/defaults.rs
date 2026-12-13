@@ -5,7 +5,7 @@ use std::{
     pin::pin,
     task::{Context, Poll, Waker},
 };
-use zembed::{Limits, Output, RunOptions, Runtime, RuntimeOptions, StartOptions, Status, Tool};
+use zembed::{ExecOptions, Limits, Output, Runtime, RuntimeOptions, SpawnOptions, Status, Tool};
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let echo: Tool<'static> = Box::new(|_, value| Box::pin(async move { Ok(value) }));
@@ -26,8 +26,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         },
         ..Default::default()
     });
-    let mut run = pin!(runtime.run(RunOptions {
-        start: StartOptions {
+    let mut run = pin!(runtime.exec(ExecOptions {
+        spawn: SpawnOptions {
             #[cfg(feature = "node")]
             sandbox: zembed::Grants {
                 env: Some(vec!["LABEL".into()]),
