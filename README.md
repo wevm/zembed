@@ -64,34 +64,32 @@ The host restores snapshot $S$ and supplies input $I$, such as a tool result. At
 ```
 
 <details>
-<summary>Example: branching a simulation</summary>
+<summary>Example: compare three timeout settings against the same traffic</summary>
 
-A reservoir model simulates a million hours of rainfall and demand. Three release policies must start with exactly the same water level and history.
+An agent needs to predict how many requests each timeout would cut short. The host returns a fixed sample from each replica.
 
 ```js
-// Run the common history before asking the host for a policy.
-let water = 500
-for (let hour = 0; hour < 1_000_000; hour++) {
-  const rain = Math.random() * 10
-  water = Math.max(0, Math.min(1000, water + rain - 5))
-}
-const release = await tools.chooseRelease()
-text(Math.max(0, water - release))
+// Read both replicas once, before the host chooses a timeout.
+const east = await tools.latencies({ region: 'east' }) // [80, 250, 900]
+const west = await tools.latencies({ region: 'west' }) // [120, 400, 650]
+const samples = east.concat(west)
+const timeout = await tools.timeoutMs()
+text(samples.filter(ms => ms > timeout).length)
 ```
 
-The host saves one snapshot at `chooseRelease` and restores it three times. Each copy receives a different answer to the same pending call.
+The host saves one snapshot at `timeoutMs` and restores it three times. Each copy receives a different answer to the same pending call.
 
 ```text
-           1,000,000 hours
+           six requests
                   |
                snapshot
               /   |    \
-             0    10    25    release
+            250  500   1000   timeout (ms)
              |    |     |
-             A    B     C     outcomes
+             3    2     0     requests over the limit
 ```
 
-**Why it matters.** Each branch inherits the same history and random state. The application runs the expensive part once and needs no custom serializer for the model.
+**Why it matters.** All three comparisons use the same traffic, even if new requests arrive. No branch queries the replicas again.
 
 </details>
 
@@ -116,24 +114,27 @@ The host can limit a turn to a slice of work. When the slice ends, the cell can 
 ```
 
 <details>
-<summary>Example: outliving a serverless request</summary>
+<summary>Example: count server errors across log files</summary>
 
-Suppose a risk calculation takes ten minutes, but the platform limits requests to 30 seconds. The calculation never reaches an `await`.
+An agent scans logs for 5xx responses after a deployment. One large file can exhaust a worker's slice.
 
 ```js
-// Count losses across a million trials without a checkpoint in the script.
-let losses = 0
-for (let trial = 0; trial < 1_000_000; trial++) {
-  let balance = 10
-  for (let day = 0; day < 365; day++) balance += Math.random() < 0.5 ? -1 : 1
-  if (balance < 0) losses++
+// The host returns one HTTP status and path per line.
+const files = await tools.listLogs({ deploy: 'v42' })
+const errors = {}
+for (const file of files) {
+  const log = await tools.readLog({ file })
+  for (const line of log.split('\n')) {
+    const [status, path] = line.split(' ')
+    if (status.startsWith('5')) errors[path] = (errors[path] || 0) + 1
+  }
 }
-text(losses)
+text(errors)
 ```
 
-The host runs short slices and checks its deadline between them. It leaves time to save the cell and enqueue the next request. A slice limits work, not elapsed seconds.
+For example, `api.log` contains `503 /cart` and `200 /pay`. `worker.log` contains `502 /cart`. The cell returns `{"/cart":2}`.
 
-**Why it matters.** The next request can resume partway through a trial. The script needs no separate protocol to save the day, balance and loss count.
+**Why it matters.** The inner loop has no `await`. A new worker can resume mid-file without fetching the log again or counting a line twice.
 
 </details>
 
@@ -154,11 +155,23 @@ A native process and a WebAssembly instance use different memory addresses. A [s
 Both hosts need a compatible snapshot format and the same [initial realm](#shared-realms). The receiving host supplies its own buffers and clock.
 
 <details>
-<summary>Example: moving a calculation between native and WebAssembly</summary>
+<summary>Example: hand off a pull request review</summary>
 
-A native worker starts a batch calculation. A WASI worker takes over while the script still holds a generator, a partial sum and a pending exception handler.
+A native worker lists changed files. A WASI worker takes over while the cell waits for the first diff.
 
-The [migration test](tests/migration/check.mjs) runs the [same program](tests/migration/main.zig) in both directions. Each source process exits before the destination starts. The test compares the result with an uninterrupted run.
+```js
+// Fetch diffs only for database migrations.
+const files = await tools.changedFiles({ pr: 42 }) // ['README.md', 'db/042.sql']
+for (const path of files) {
+  if (!path.endsWith('.sql')) continue
+  const diff = await tools.diff({ pr: 42, path })
+  if (/^\+.*DROP COLUMN/im.test(diff)) text(path)
+}
+```
+
+For `+ALTER TABLE users DROP COLUMN fax`, the new worker emits `db/042.sql`.
+
+The [migration test](tests/migration/check.mjs) checks both directions with a [separate program](tests/migration/main.zig). Each source process exits before the destination starts. The test compares the result with an uninterrupted run.
 
 **Why it matters.** The destination needs the snapshot bytes and a compatible engine. It has no access to the original process or its call stack.
 
@@ -181,14 +194,17 @@ The host sets a total work budget in **fuel** and a slice for each turn. A short
 An optimized loop charges for the calls and branches it takes. The [fuel model](spec/cellrun/Fuel.lean) proves that splitting the same work across slices preserves its total cost.
 
 <details>
-<summary>Example: metering customer code</summary>
+<summary>Example: find failed CI jobs that may pass on retry</summary>
 
-A platform lets customers filter events with regular expressions. One large event needs six fuel units for a match, but the scheduler allows four per turn.
+An agent checks failed jobs for network errors. Suppose one long log needs six fuel units for a match, but the scheduler allows four per turn.
 
 ```js
-// Match customer events, including messages longer than a typical slice can cover.
-const events = await tools.events()
-text(events.filter(event => /timeout|connection refused/i.test(event.message)).length)
+// Return only the IDs of jobs with a network error.
+const jobs = await tools.failedJobs({ run: 81 }) // [12, 15]
+for (const id of jobs) {
+  const log = await tools.jobLog({ id })
+  if (/connection refused|network timeout/i.test(log)) text(id)
+}
 ```
 
 Restarting the match each turn could prevent progress. Instead, zembed finishes the match and [charges the overdraft](src/cell/cellrun.zig) against the remaining budget.
@@ -223,16 +239,18 @@ Every cell starts with a JavaScript environment, or **realm**. The [initial imag
 Snapshots use the same starting point. Within the initial image, zembed writes only the 16-byte blocks that differ. It stores new heap objects separately.
 
 <details>
-<summary>Example: hosting 10,000 independent plugins</summary>
+<summary>Example: deduplicate alerts per repository</summary>
 
-Each customer runs a plugin with its own event counter. Most plugins spend their time waiting for the next event.
+Each repository has a cell that routes build failures to its maintainers. Both `api` and `web` can report a failure for build 42.
 
 ```js
-// Each cell keeps its own counter across host calls.
-let deliveries = 0
-while (true) {
-  const event = await tools.nextEvent()
-  await tools.deliver({ event, sequence: ++deliveries })
+// Send one alert per build in this batch, even if several jobs fail.
+const builds = new Set()
+const failures = await tools.failedBuilds() // [42, 42, 43]
+for (const build of failures) {
+  if (builds.has(build)) continue
+  builds.add(build)
+  await tools.notifyMaintainers({ build })
 }
 ```
 
@@ -243,7 +261,7 @@ The [Linux fleet benchmark](bench/README.md#memory-across-cells) gives each cell
 | Waiting on host calls | 5,583 MiB | 591 MiB |
 | After recycling | 5,591 MiB | 552 MiB |
 
-**Why it matters.** The host can keep thousands of independent cells in memory. It can also release a waiting cell without writing a full copy of the builtins to storage.
+**Why it matters.** The cells share the builtin `Set` implementation. An alert for build 42 in `api` cannot suppress the alert in `web`.
 
 </details>
 
@@ -271,21 +289,19 @@ The [snapshot encoder](src/snapshot.zig) groups allocations by layout. It stores
 The diagram illustrates the pattern with field values. The encoder works on heap words without inspecting JavaScript property names.
 
 <details>
-<summary>Example: checkpointing a data pipeline</summary>
+<summary>Example: look up failed requests in an archive</summary>
 
-A pipeline builds an index of fixed-width records. The host saves the index while the script waits for a batch of record IDs to look up.
+An agent needs the traces for failed requests. The archive stores one 64-byte entry per request in ID order, starting at zero.
 
 ```js
-// Keep the index live across the request for the next batch.
-const records = []
-for (let id = 0; id < 20_000; id++) {
-  records.push({ id, offset: id * 64, active: true })
-}
-const ids = await tools.fetchBatch()
-text(ids.map(id => records[id].offset).join(','))
+// Keep only the byte ranges the archive needs to read.
+const ids = await tools.failedRequestIds({ run: 81 }) // [1000, 1001, 1002]
+const ranges = ids.map(id => ({ id, offset: id * 64, length: 64 }))
+const archive = await tools.locateArchive({ run: 81 })
+text(await tools.readRanges({ archive, ranges }))
 ```
 
-**Why it matters.** The index stays in ordinary JavaScript objects. The pipeline needs no separate binary format to exploit the regular spacing of its records.
+**Why it matters.** While `locateArchive` waits, the snapshot holds three ranges with offsets 64000, 64064 and 64128. The encoder can exploit that spacing without a custom format.
 
 </details>
 
@@ -310,26 +326,24 @@ How does the next worker recover an object that the optimizer never built? For s
 For variable costs, the [trace](src/trace.zig) holds one iteration back until the next passes its checks and fits the fuel budget. The snapshot keeps the program state and leaves the trace behind.
 
 <details>
-<summary>Example: accelerating a one-off script</summary>
+<summary>Example: validate a configuration change before a rollout</summary>
 
-An agent writes a script to validate a dataset. The script runs once, but its inner loop checks 50,000 records.
+An agent proposes a longer staging timeout. It checks each service's limit before it saves the change.
 
 ```js
-// The schema benchmark generates a mix of valid and invalid rows.
-const between = (lo, hi) => x => x >= lo && x < hi
-const rules = { age: between(18, 65), name: s => s.length > 1 }
-const keys = Object.keys(rules)
-let valid = 0
-for (let i = 0; i < 50000; i++) {
-  const row = { age: i % 100, name: i % 5 ? 'Ada' : '' }
-  if (keys.every(k => rules[k](row[k]))) valid++
-}
-text(valid)
+// A single incompatible service blocks the change.
+const current = await tools.readTimeout({ env: 'staging' }) // 1500
+const limits = await tools.serviceLimits({ env: 'staging' }) // [5000, 2500]
+const ms = current * 2
+if (limits.length && limits.every(limit => ms <= limit)) {
+  await tools.saveTimeout({ env: 'staging', ms })
+  text(await tools.readTimeout({ env: 'staging' }))
+} else text('Blocked')
 ```
 
 The [predicate fast path](src/array_loop.zig) checks the actual `every` method and callback instructions. If a check fails, ordinary JavaScript takes over.
 
-**Why it matters.** Repetition within a single run can justify specialization. The [schema benchmark](bench/workloads.zig) counts 19,000 valid rows in [12 ms](#performance), including startup and compilation.
+**Why it matters.** The 2,500 ms limit blocks the 3,000 ms draft. In a large fleet, one rollout can run the same predicate thousands of times. A later worker needs the draft and limits, not the optimized code.
 
 </details>
 
@@ -354,19 +368,20 @@ The [simulator](tests/sim/zjs.zig) checks a **snapshot fixed point**. It restore
 The proofs cover the models. For example, Lean proves when one ordinary iteration suffices to reconstruct a record. The implementation must still recognize an eligible loop correctly.
 
 <details>
-<summary>Example: replacing a worker during payment reconciliation</summary>
+<summary>Example: reconcile a payout after a worker restart</summary>
 
-A script compares ledger entries with bank settlements. The worker saves the cell while it waits for a bank statement. A replacement worker must resume with the same balance, pending call and fuel.
+An agent checks a payout against the ledger after refunds. The worker saves the cell while it waits for the bank.
 
 ```js
-// Compare the ledger total with the bank's answer in cents.
-const entries = await tools.ledger()
-const balance = entries.reduce((sum, entry) => sum + entry.cents, 0)
-const statement = await tools.statement()
-text(balance - statement.cents)
+// Report only the discrepancy in cents.
+const payout = 'p_42'
+const entries = await tools.ledger({ payout }) // [5000, -700, 200]
+const expected = entries.reduce((sum, cents) => sum + cents, 0)
+const settled = await tools.settlement({ payout }) // 4400
+text(expected - settled) // 100
 ```
 
-The host can compare the snapshot bytes before it supplies the statement. It can also compare the final report and remaining fuel with an uninterrupted run.
+The host can compare the snapshot bytes before it supplies the settlement amount. It can also compare the final report and remaining fuel with an uninterrupted run.
 
 **Why it matters.** A correct balance alone cannot reveal a reset budget. The host still owns external effects and must prevent duplicate payments independently of the snapshot.
 
