@@ -1,8 +1,10 @@
-# modules
+# 012. Modules
 
 The evaluation of ES module graphs in the zembed engine: which bodies run, in which order, and how each evaluation's promise settles.
 
-`src/modules.js` is the code, and `Modules.tla` is its model. The engine is not a pure core, so the lab drives the whole engine with modules (`tests/labs/modules_lab.zig`) and reads what the bodies logged, the job queue's length, and the promises the host kept.
+[Implementation](../../src/modules.js) · [Model](Modules.tla) · [Lab](../../tests/labs/modules_lab.zig)
+
+The lab drives the whole engine with modules. It reads the module log, the job queue length and the promises the host kept.
 
 Status: approved by jxom on {{date:2026-12-09}}, with the design choices below as written. A machine checks each law, and a change to a law reopens its spec, code, and mutations.
 

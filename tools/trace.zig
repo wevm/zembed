@@ -1,4 +1,4 @@
-//! Traceability for one packet: every law in `DESIGN.md` names an invariant or property that
+//! Traceability for one packet: every law in `README.md` names an invariant or property that
 //! the TLA+ spec defines, a spec mutation config, a code mutation in `mutations.json`, and a test
 //! that exists in the named Zig file. Every invariant and property in the design config is
 //! cited by some law. fx's `traceability.ts` (tests/tla/drivers at 1ed36ddd) in Zig.
@@ -40,7 +40,7 @@ pub fn main(init: std.process.Init) !void {
             );
         }
     }.f;
-    const design = try read(arena, io, dir, "DESIGN.md");
+    const design = try read(arena, io, dir, "README.md");
     const mutations = if (model_only) "" else try read(arena, io, dir, "mutations.json");
     const check = try read(arena, io, dir, "check.tsv");
     // The model: the spec named in check.tsv's first row.
@@ -182,7 +182,7 @@ pub fn main(init: std.process.Init) !void {
             );
         }
     }
-    if (laws == 0) problems += say("DESIGN.md", "has no laws", "");
+    if (laws == 0) problems += say("README.md", "has no laws", "");
 
     // Every invariant and property the design config checks is cited by a law, or is TypeOK.
     const design_cfg = try read(

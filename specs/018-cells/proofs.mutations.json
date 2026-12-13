@@ -1,6 +1,6 @@
 {
-  "about": "Planted bugs in spec/cellrun/Fuel.lean, each a model of a fuel bug the proof must reject. tools/mutate.zig applies one at a time to a copy and requires spec/cellrun/proofs_check.sh to fail.",
-  "file": "spec/cellrun/Fuel.lean",
+  "about": "Planted bugs in specs/018-cells/Fuel.lean, each a model of a fuel bug the proof must reject. tools/mutate.zig applies one at a time to a copy and requires specs/018-cells/proofs_check.sh to fail.",
+  "file": "specs/018-cells/Fuel.lean",
   "code": [
     {
       "id": "match_overdraft_extra",

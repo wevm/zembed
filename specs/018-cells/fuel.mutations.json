@@ -1,5 +1,5 @@
 {
-  "about": "Planted fuel bugs in src/cell/cellrun.zig that the fuel lab (tests/labs/fuel_lab.zig) must catch against the executable Lean model of spec/cellrun/Fuel.lean. tools/mutate.zig applies one at a time to a copy and requires tests/labs/fuel_check.sh to fail.",
+  "about": "Planted fuel bugs in src/cell/cellrun.zig that the fuel lab (tests/labs/fuel_lab.zig) must catch against the executable Lean model of specs/018-cells/Fuel.lean. tools/mutate.zig applies one at a time to a copy and requires tests/labs/fuel_check.sh to fail.",
   "file": "src/cell/cellrun.zig",
   "code": [
     {

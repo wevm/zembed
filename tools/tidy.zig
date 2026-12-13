@@ -49,7 +49,7 @@ pub fn main(init: std.process.Init) !void {
         }
     }
     var docs: std.ArrayList([]const u8) = .empty;
-    for ([_][]const u8{ "AGENTS.md", "README.md", "CHANGELOG.md", "bench/README.md", "spec" }) |root| try collect(
+    for ([_][]const u8{ "AGENTS.md", "README.md", "CHANGELOG.md", "bench/README.md", "specs" }) |root| try collect(
         arena,
         io,
         root,

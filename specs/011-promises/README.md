@@ -1,8 +1,10 @@
-# jobs
+# 011. Promises and the job queue
 
 Promises and the job queue of the zembed engine: how a promise settles, how its reactions wait and queue, and how a checkpoint runs the queue.
 
-`src/promise.zig` is the code, and `Jobs.tla` is its model. The engine is not a pure core, so the lab drives the whole engine (`tests/labs/jobs_lab.zig`) and reads each promise's own fields, the queue's length, and what the reactions logged.
+[Implementation](../../src/promise.zig) · [Model](Jobs.tla) · [Lab](../../tests/labs/jobs_lab.zig)
+
+The lab drives the whole engine. It reads each promise's fields, the queue length and the reaction log.
 
 Status: approved by jxom on {{date:2026-12-08}}, with the design choices below as written. A machine checks each law, and a change to a law reopens its spec, code, and mutations.
 

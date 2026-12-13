@@ -1,5 +1,5 @@
 {
-  "about": "Planted bugs in src/modules.js, one per law of spec/modules/DESIGN.md. Each must be caught by the lab, and by the jsmod case in its `check`. tools/mutate.zig applies one at a time to a copy and requires a failure.",
+  "about": "Planted bugs in src/modules.js, one per law of specs/012-modules/README.md. Each must be caught by the lab, and by the jsmod case in its `check`. tools/mutate.zig applies one at a time to a copy and requires a failure.",
   "file": "src/modules.js",
   "code": [
     {

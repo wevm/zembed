@@ -1,5 +1,5 @@
 {
-  "about": "Planted bugs in src/promise.zig, one per law of spec/jobs/DESIGN.md. Each must be caught by the lab, and by the jsdiff case in its `check`. tools/mutate.zig applies one at a time to a copy and requires a failure.",
+  "about": "Planted bugs in src/promise.zig, one per law of specs/011-promises/README.md. Each must be caught by the lab, and by the jsdiff case in its `check`. tools/mutate.zig applies one at a time to a copy and requires a failure.",
   "file": "src/promise.zig",
   "code": [
     {

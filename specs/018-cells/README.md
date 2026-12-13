@@ -1,8 +1,10 @@
-# cellrun
+# 018. Cells
 
 The run protocol of a Code Mode cell on the zembed engine: how a run gets its fuel, when a run that spent it pauses or fails, what a paused cell continues, and which host calls each stop allows.
 
-`src/cell/cellrun.zig` is the pure `step`, and `Cellrun.tla` is its model. `src/cell/cell.zig` reports each engine call's outcome to it and carries out its plan. `tests/sim/zjs.zig` runs real cells under it.
+[Protocol](../../src/cell/cellrun.zig) · [Model](Cellrun.tla) · [Fuel proof](Fuel.lean) · [Simulation](../../tests/sim/zjs.zig)
+
+The [cell](../../src/cell/cell.zig) reports each engine call's outcome to `step` and carries out its plan. The simulation runs real cells under this protocol.
 
 Status: approved by jxom on {{date:2026-12-08}}, with the design choices below as written. A machine checks each law, and a change to a law reopens its spec, code, and mutations.
 

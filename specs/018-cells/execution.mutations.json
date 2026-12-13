@@ -1,6 +1,6 @@
 {
   "about": "Each change breaks a distinct execution or snapshot law in Execution.lean.",
-  "file": "spec/cellrun/Execution.lean",
+  "file": "specs/018-cells/Execution.lean",
   "code": [
     {
       "id": "alias_realms",
