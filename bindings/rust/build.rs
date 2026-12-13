@@ -7,6 +7,11 @@ use std::{
 };
 
 fn main() -> io::Result<()> {
+    // A dependent crate's build script owns its image even outside its workspace.
+    if cfg!(feature = "external-image") {
+        let root = std::fs::canonicalize("../..")?;
+        return writeln!(io::stdout(), "cargo:root={}", root.display());
+    }
     let mut zig = Command::new("zig");
     zig.current_dir("../..").args(["build", "rust"]);
     if env::var("TARGET").as_deref() == Ok("wasm32-unknown-unknown") {

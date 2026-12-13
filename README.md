@@ -243,7 +243,11 @@ echo '{"id":"a","source":"text(ledger.add(7))"}' | zig-out/bin/zembed-cell
 
 For Rust, set `ZEMBED_IMAGE_SCRIPTS` to absolute paths separated by the platform path separator and `ZEMBED_IMAGE_CONTRACT` to the host contract ID. For TypeScript, build `zig build wasm` with the same flags and pass the compiled module to `Runtime.create`.
 
+For a Rust library that owns the image, enable `external-image` on `zembed`. This skips the default link step. The library's `build.rs` must run `zig build rust` in `DEP_ZEMBED_ROOT` with the image flags and link the resulting static library. Only one crate can supply the image per binary.
+
 Keep setup synchronous and deterministic. Setup shares 10 million fuel units and a 16 MiB heap, with at most 4 MiB per script. The builder rejects queued jobs, clock reads and calls to `Math.random`. Supply time, entropy and session data at run time.
+
+To serve bundled modules, assign an async function to `globalThis.__zembedImport` during setup. The builder removes the global and keeps the function. A cell's `import(specifier, options)` calls it with those arguments. The function must return a promise for the module namespace. The cell never reads module files.
 
 Change the contract ID when tool semantics change. Restore requires matching script bytes, order, contract and base heap. Keep the matching build for outstanding snapshots. `zig build test-image` runs the [ledger](examples/image.js) across native and Wasm [processes](examples/image.zig).
 

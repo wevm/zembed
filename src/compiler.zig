@@ -328,6 +328,7 @@ pub const Compiler = struct {
     /// The first module an `import` declaration names. A cell can load no module, so after a
     /// clean parse the source fails at module load.
     import_name: ?[]const u8 = null,
+    image_import: bool = false,
     is_module: bool = false,
     typed: bool = false,
     // A return annotation at the start of a ternary arm competes with its colon.
@@ -2066,6 +2067,7 @@ pub fn compile(
     src: []const u8,
     kind: Kind,
     source: u32,
+    image_import: bool,
     diag: *Diagnostic,
 ) Error!u32 {
     var c: Compiler = .{
@@ -2076,6 +2078,7 @@ pub fn compile(
         .diag = diag,
         .arena = .init(gpa),
         .source = source,
+        .image_import = image_import,
         .is_module = kind != .script,
         .typed = kind == .typescript_module,
         .type_work = if (typescript) @as(u32, @intCast(src.len)) *| 16 +| 256 else 0,
@@ -2655,7 +2658,7 @@ fn moduleItem(p: Parser, item: bool) Error!void {
     const c = p.c;
     const is_import = same(p.text(), "import");
     if (is_import and importAhead(p)) {
-        if (modules) return expressionStatement(p);
+        if (modules or c.image_import) return expressionStatement(p);
         return c.fail(c.tok.start, "unsupported syntax");
     }
     const allowed = c.is_module and (item or (!modules and c.scope.parent == null));
@@ -5172,7 +5175,7 @@ fn identPrimary(p: Parser) Error!Target {
     if (t.kind == .ident and c.reservedName(s)) {
         if (std.mem.eql(u8, s, "import")) {
             if (modules and c.is_module and nextIs(p, ".")) return importMeta(p);
-            if (modules and nextIs(p, "(")) return importCall(p);
+            if ((modules or c.image_import) and nextIs(p, "(")) return importCall(p);
             return c.fail(t.start, "unsupported syntax");
         }
         return p.unexpectedInExpression();

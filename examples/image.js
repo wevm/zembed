@@ -9,4 +9,8 @@
       return this.add(amount)
     },
   }
+  globalThis.__zembedImport = async id => {
+    if (id !== 'ledger') throw new TypeError('Unknown module')
+    return { default: ledger }
+  }
 })()

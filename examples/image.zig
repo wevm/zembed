@@ -11,7 +11,7 @@ pub fn main(init: std.process.Init) !void {
     if (std.mem.eql(u8, args[1], "save")) {
         var first = try cell.Cell.open(.{ .slice = 1001 });
         defer first.close();
-        const source = "ledger.add(7); text(String(await ledger.settle()))";
+        const source = "ledger.add(7); text(String(await (await import('ledger')).default.settle()))";
         if (first.start(cell.empty_context, source) != .waiting) return error.MissingCall;
         if (std.mem.indexOf(u8, first.report(), "\"input\":\"12\"") == null) return error.WrongBalance;
         try first.snapshot(out);

@@ -121,6 +121,14 @@ fn install(engine: *js.vm.Vm, io: std.Io, gpa: std.mem.Allocator, inputs: []cons
         if (Clock.read) return error.ClockDuringSetup;
         if (engine.random_state != seed) return error.RandomDuringSetup;
     }
+    const global = js.heap.Value.object(engine.realm.global);
+    const loader = try engine.key("__zembedImport");
+    if (js.vm.findOwn(engine, global.payload(), loader) != null) {
+        const callback = try js.vm.getProp(engine, global, loader);
+        if (!js.vm.isCallable(engine, callback)) return error.InvalidImportHook;
+        engine.realm.modules = callback.payload();
+        js.vm.deleteOwn(engine, global.payload(), loader);
+    }
     // The existing snapshot base hash covers the private prelude closure. Bind even
     // bytecode-equivalent scripts and host contract changes without storing their source.
     const stamp = std.fmt.bytesToHex(identity.finalResult(), .lower);

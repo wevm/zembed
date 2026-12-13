@@ -224,9 +224,8 @@ fn text(vm: *Vm, v: Value, buf: []u8) Error![]const u8 {
 }
 
 /// The `import_call` instruction: `[specifier, options, referrer] -> [promise]`, which
-/// `modules.js` serves. Only a build with modules compiles it.
+/// `modules.js` or the custom image's closed set of modules serves.
 pub fn importCall(vm: *Vm, end: u32, next: u32) Error!bool {
-    if (!compiler.modules) unreachable;
     if (vm.realm.modules == 0) return vm.throwType("modules are not enabled", .{});
     const args = [_]Value{
         Value.number(3),
@@ -235,6 +234,7 @@ pub fn importCall(vm: *Vm, end: u32, next: u32) Error!bool {
         vm.stack[end - 1],
     };
     const f = Value.object(vm.realm.modules);
-    try @import("run.zig").invoke(vm, f, .undefined, &args, end - 3, next, 0);
+    const input = if (compiler.modules) &args else args[1..3];
+    try @import("run.zig").invoke(vm, f, .undefined, input, end - 3, next, 0);
     return true;
 }

@@ -169,13 +169,26 @@ pub fn encode(arena: std.mem.Allocator, data: []u8, w: *Writer) !void {
     try w.writeInt(u32, frozen, .little);
     var group = Group{ .columns = @splat(Writer.Allocating.init(arena)) };
     at = 16;
+    var start = at;
     var prev: Kind = .string;
     while (at < data.len) {
         const h = ptr(heap.Header, data, at);
-        const k = kinds[at / 16];
+        // Host scripts can exceed the compact columns. Preserve those blocks verbatim.
+        const kind = kinds[at / 16];
+        const compact = switch (kind) {
+            .lines, .values => h.len / 8 <= 255,
+            .string, .symbol => h.len <= 255 and (h.flags == 0 or h.flags == 2),
+            .raw => h.size - 16 <= 65535,
+            .instructions => h.len <= 65535,
+            else => true,
+        };
+        const k = if (compact) kind else .other;
         const strings_end = (prev == .string or prev == .symbol) and k != .symbol and k != .string;
-        if (at == frozen or (k == .code and prev != .code) or strings_end)
+        const full = at - start + h.size + count * 4 > limit;
+        if (at != start and (full or at == frozen or (k == .code and prev != .code) or strings_end)) {
             try group.flush(arena, w, at, limit);
+            start = at;
+        }
         try group.append(k, h.*, data[at + 16 .. at + h.size]);
         prev = k;
         at += h.size;

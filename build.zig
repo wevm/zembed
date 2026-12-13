@@ -245,7 +245,12 @@ pub fn build(b: *std.Build) void {
         image_test.step.dependOn(&reject.step);
     }
     image_test.addFileArg(b.path("tests/migration/image.mjs"));
-    const setup = [_]std.Build.LazyPath{b.path("examples/image.js")};
+    // A retained function with more than 255 source positions needs a wide line table.
+    var wide: std.ArrayList(u8) = .empty;
+    wide.appendSlice(b.allocator, "globalThis.wide = x => {\n") catch @panic("OOM");
+    for (0..300) |_| wide.appendSlice(b.allocator, "x++;\n") catch @panic("OOM");
+    wide.appendSlice(b.allocator, "return x; };") catch @panic("OOM");
+    const setup = [_]std.Build.LazyPath{ b.path("examples/image.js"), invalid.add("wide.js", wide.items) };
     const ledger = buildImages(b, jsimage, &setup, "ledger-1");
     const changed = buildImages(b, jsimage, &setup, "ledger-2");
     for ([_]*std.Build.Module{ ledger.stored, ledger.compressed, changed.stored }, 0..) |image, i| {

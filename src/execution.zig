@@ -57,6 +57,7 @@ pub fn compile(
             src,
             kind,
             source,
+            engine.realm.modules != 0,
             &diag,
         ) catch |err| switch (err) {
             error.Syntax => return .{ .syntax = diag },
