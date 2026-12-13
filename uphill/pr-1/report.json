@@ -7,7 +7,7 @@
       "title": "Cells",
       "subject": "zembed",
       "description": "Cells on each JavaScript engine: startup, CPU on fixed workloads, memory, nested calls, snapshots, and the wasm a page loads.",
-      "score": 98,
+      "score": 96,
       "rounds": 8,
       "metrics": [
         {
@@ -16,7 +16,7 @@
           "description": "Start a cell process at once. Restore the realm from its image and touch no memory a cell does not use.",
           "kind": "time",
           "unit": "ns",
-          "value": 1088500,
+          "value": 1166000,
           "item": null,
           "score": 99,
           "target": 2000000,
@@ -33,7 +33,7 @@
           "description": "Keep a later cell in an open process cheap. Reuse the process's buffers instead of rebuilding them.",
           "kind": "time",
           "unit": "ns",
-          "value": 24000,
+          "value": 33000,
           "item": null,
           "score": 100,
           "target": 500000,
@@ -50,9 +50,9 @@
           "description": "Hand a nested call to the host and resume on its answer without delay.",
           "kind": "time",
           "unit": "ns",
-          "value": 18300,
+          "value": 25700,
           "item": null,
-          "score": 100,
+          "score": 99,
           "target": 50000,
           "default": 50000,
           "note": null,
@@ -67,7 +67,7 @@
           "description": "Run a numeric loop at the speed of the best engine. Keep dispatch and number arithmetic off the slow path.",
           "kind": "time",
           "unit": "ns",
-          "value": 32933000,
+          "value": 46002500,
           "item": null,
           "score": 100,
           "target": 250000000,
@@ -84,9 +84,9 @@
           "description": "Call a function at the speed of the best engine. Keep frames in the host's buffers and allocate none per call.",
           "kind": "time",
           "unit": "ns",
-          "value": 5203000,
+          "value": 8311000,
           "item": null,
-          "score": 100,
+          "score": 96,
           "target": 11000000,
           "default": 11000000,
           "note": null,
@@ -101,9 +101,9 @@
           "description": "Parse and stringify JSON at the speed of the best engine.",
           "kind": "time",
           "unit": "ns",
-          "value": 17653500,
+          "value": 27233000,
           "item": null,
-          "score": 100,
+          "score": 99,
           "target": 45000000,
           "default": 45000000,
           "note": null,
@@ -118,9 +118,9 @@
           "description": "Match and replace at the speed of the best engine. Build each result string once, never by repeated concatenation.",
           "kind": "time",
           "unit": "ns",
-          "value": 7225500,
+          "value": 11278500,
           "item": null,
-          "score": 99,
+          "score": 91,
           "target": 12000000,
           "default": 12000000,
           "note": null,
@@ -135,9 +135,9 @@
           "description": "Join, split, and search strings at the speed of the best engine. Build each result string once.",
           "kind": "time",
           "unit": "ns",
-          "value": 12065000,
+          "value": 18948000,
           "item": null,
-          "score": 99,
+          "score": 93,
           "target": 21000000,
           "default": 21000000,
           "note": null,
@@ -152,7 +152,7 @@
           "description": "Fill a Map and sort its objects at the speed of the best engine. Find a key by its hash, never by a scan.",
           "kind": "time",
           "unit": "ns",
-          "value": 114175500,
+          "value": 177058000,
           "item": null,
           "score": 100,
           "target": 370000000,
@@ -169,9 +169,9 @@
           "description": "Settle and await promises at the speed of the best engine.",
           "kind": "time",
           "unit": "ns",
-          "value": 6378500,
+          "value": 11092000,
           "item": null,
-          "score": 100,
+          "score": 97,
           "target": 15000000,
           "default": 15000000,
           "note": null,
@@ -186,7 +186,7 @@
           "description": "Keep an empty cell's memory small. Reserve the heap and buffers without touching them.",
           "kind": "size",
           "unit": "B",
-          "value": 2146304,
+          "value": 2150400,
           "item": null,
           "score": 98,
           "target": 3500000,
@@ -203,7 +203,7 @@
           "description": "Keep a large heap compact. Lay out each object and Map entry in as few bytes as the best engine.",
           "kind": "size",
           "unit": "B",
-          "value": 24428544,
+          "value": 24432640,
           "item": null,
           "score": 95,
           "target": 30000000,
@@ -237,9 +237,9 @@
           "description": "Thaw a snapshot and continue the cell at once.",
           "kind": "time",
           "unit": "ns",
-          "value": 3737500,
+          "value": 4646500,
           "item": null,
-          "score": 100,
+          "score": 99,
           "target": 8000000,
           "default": 8000000,
           "note": null,
@@ -295,7 +295,7 @@
               "name": "build.zig",
               "value": false,
               "target": null,
-              "note": "line 65: build has 379 lines"
+              "note": "line 65: build has 386 lines"
             },
             {
               "name": "src/array_loop.zig",
@@ -391,7 +391,7 @@
               "name": "tools/trace.zig",
               "value": false,
               "target": null,
-              "note": "line 22: main has 197 lines"
+              "note": "line 22: main has 198 lines"
             },
             {
               "name": "bench/budget.zig",
@@ -811,7 +811,7 @@
               "name": "src/cell/cellrun.zig",
               "value": false,
               "target": null,
-              "note": "line 7: 103 columns; line 117: 101 columns"
+              "note": "line 7: 107 columns; line 117: 101 columns"
             },
             {
               "name": "src/cell/main.zig",
@@ -1015,7 +1015,7 @@
               "name": "tests/labs/fuel_lab.zig",
               "value": false,
               "target": null,
-              "note": "line 46: 128 columns; line 66: 102 columns; line 121: 132 columns; line 125: 142 columns; line 134: 136 columns"
+              "note": "line 2: 102 columns; line 46: 128 columns; line 66: 102 columns; line 121: 132 columns; line 125: 142 columns (and 1 more)"
             },
             {
               "name": "tests/migration/main.zig",
@@ -1075,7 +1075,7 @@
               "name": "tools/trace.zig",
               "value": false,
               "target": null,
-              "note": "line 17: 120 columns; line 151: 102 columns; line 176: 134 columns"
+              "note": "line 17: 120 columns; line 152: 102 columns; line 177: 134 columns"
             },
             {
               "name": "bench/cell_snap.zig",
@@ -2207,13 +2207,13 @@
               "name": "specs/005-register-stack/README.md",
               "value": false,
               "target": null,
-              "note": "line 26: 30 words (limit 25): \"It puts the function in slot 10 and the argument in slot 11. The interpreter se…\""
+              "note": "line 36: 30 words (limit 25): \"It puts the function in slot 10 and the argument in slot 11. The interpreter se…\""
             },
             {
               "name": "specs/011-promises/README.md",
               "value": false,
               "target": null,
-              "note": "line 3: 26 words (limit 25): \"Promises and the job queue of the zembed engine: how a promise settles, how its…\" (and 2 more)"
+              "note": "line 47: 32 words (limit 25): \"Two witnesses show the design config is not vacuous: a reaction registered on a…\" (and 1 more)"
             },
             {
               "name": "specs/012-modules/README.md",
@@ -2225,7 +2225,7 @@
               "name": "specs/018-cells/README.md",
               "value": false,
               "target": null,
-              "note": "line 3: 39 words (limit 25): \"The run protocol of a Code Mode cell on the zembed engine: how a run gets its f…\" (and 2 more)"
+              "note": "line 49: 29 words (limit 25): \"Three witnesses show the design configs are not vacuous: a thawed cell ends don…\""
             },
             {
               "name": "README.md",
@@ -2279,7 +2279,7 @@
               "name": "specs/012-modules/README.md",
               "value": false,
               "target": null,
-              "note": "line 25: 70 words (limit 50): \"The world is N linked modules, each importing up to D others in order, over eve…\" (and 1 more)"
+              "note": "line 35: 70 words (limit 50): \"The world is N linked modules, each importing up to D others in order, over eve…\" (and 1 more)"
             },
             {
               "name": "specs/018-cells/README.md",
@@ -2405,13 +2405,13 @@
               "name": "specs/012-modules/README.md",
               "value": false,
               "target": null,
-              "note": "line 36: \"is settled\" may be passive voice"
+              "note": "line 46: \"is settled\" may be passive voice"
             },
             {
               "name": "specs/018-cells/README.md",
               "value": false,
               "target": null,
-              "note": "line 13: \"is done\" may be passive voice (and 6 more)"
+              "note": "line 13: \"is done\" may be passive voice (and 4 more)"
             },
             {
               "name": "README.md",
@@ -2477,7 +2477,7 @@
               "name": "specs/012-modules/README.md",
               "value": false,
               "target": null,
-              "note": "line 13: \"Evaluate\" is wordy or unneeded (and 4 more)"
+              "note": "line 13: \"Evaluate\" is wordy or unneeded (and 3 more)"
             },
             {
               "name": "specs/018-cells/README.md",
@@ -2537,13 +2537,13 @@
               "name": "specs/005-register-stack/README.md",
               "value": false,
               "target": null,
-              "note": "line 67: \"few\" is a weasel word"
+              "note": "line 77: \"few\" is a weasel word"
             },
             {
               "name": "specs/011-promises/README.md",
               "value": false,
               "target": null,
-              "note": "line 48: \"few\" is a weasel word"
+              "note": "line 56: \"few\" is a weasel word"
             },
             {
               "name": "bench/README.md",
@@ -2663,7 +2663,7 @@
               "name": "specs/005-register-stack/README.md",
               "value": false,
               "target": null,
-              "note": "line 49: Conversational verb: \"tells\" (and 1 more)"
+              "note": "line 59: Conversational verb: \"tells\" (and 1 more)"
             },
             {
               "name": "specs/012-modules/README.md",
@@ -2675,7 +2675,7 @@
               "name": "specs/018-cells/README.md",
               "value": false,
               "target": null,
-              "note": "line 3: Conversational verb: \"gets\" (and 2 more)"
+              "note": "line 14: Conversational verb: \"gets\" (and 1 more)"
             },
             {
               "name": "README.md",
@@ -4477,7 +4477,7 @@
               "name": "tools/trace.zig",
               "value": false,
               "target": null,
-              "note": "line 58: usize; line 59: usize; line 287: usize"
+              "note": "line 59: usize; line 60: usize; line 288: usize"
             },
             {
               "name": "tools/unicode.zig",
@@ -4825,7 +4825,7 @@
               "name": "tools/trace.zig",
               "value": 0,
               "target": null,
-              "note": "0 assertions in 8 functions: main (0, line 22), f (0, line 34), isUnreachable (0, line 221)"
+              "note": "0 assertions in 8 functions: main (0, line 22), f (0, line 34), isUnreachable (0, line 222)"
             },
             {
               "name": "tools/jsgen.zig",
@@ -4909,7 +4909,7 @@
               "name": "build.zig",
               "value": 0.4166666666666667,
               "target": null,
-              "note": "5 assertions in 12 functions: build (0, line 65), jsCellModule (0, line 446), cellWasm (0, line 464)"
+              "note": "5 assertions in 12 functions: build (0, line 65), jsCellModule (0, line 453), cellWasm (0, line 471)"
             },
             {
               "name": "src/members.zig",
@@ -5641,7 +5641,7 @@
           "description": "Start each commit header with a conventional type, such as `feat:` or `fix:`, and a subject (commitlint `type-enum`, `type-case`, `type-empty`, and `subject-empty`).",
           "kind": "check",
           "unit": null,
-          "value": 0.9411764705882353,
+          "value": 0.9444444444444444,
           "item": null,
           "score": 94,
           "target": null,
@@ -5656,6 +5656,12 @@
               "value": false,
               "target": null,
               "note": "subject may not be empty: Update LICENSE-MIT (and 1 more)"
+            },
+            {
+              "name": "eaf68c0",
+              "value": true,
+              "target": null,
+              "note": null
             },
             {
               "name": "14e604d",
@@ -5771,6 +5777,12 @@
           "weight": 1,
           "rollup": null,
           "items": [
+            {
+              "name": "eaf68c0",
+              "value": true,
+              "target": null,
+              "note": null
+            },
             {
               "name": "14e604d",
               "value": true,
@@ -5892,6 +5904,12 @@
           "rollup": null,
           "items": [
             {
+              "name": "eaf68c0",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
               "name": "14e604d",
               "value": true,
               "target": null,
@@ -6012,6 +6030,12 @@
           "rollup": null,
           "items": [
             {
+              "name": "eaf68c0",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
               "name": "14e604d",
               "value": true,
               "target": null,
@@ -6121,9 +6145,9 @@
           "description": "Put a blank line before the body and the footer, and wrap them at 100 characters (commitlint `body-leading-blank`, `body-max-line-length`, and the matching footer rules).",
           "kind": "check",
           "unit": null,
-          "value": 0.17647058823529413,
+          "value": 0.16666666666666666,
           "item": null,
-          "score": 18,
+          "score": 17,
           "target": null,
           "default": null,
           "note": null,
@@ -6131,6 +6155,12 @@
           "weight": 1,
           "rollup": null,
           "items": [
+            {
+              "name": "eaf68c0",
+              "value": false,
+              "target": null,
+              "note": "footer must have leading blank line: docs: group spec evidence by kind and illustrate each chapter in ASCII"
+            },
             {
               "name": "14e604d",
               "value": false,
@@ -6252,6 +6282,12 @@
           "rollup": null,
           "items": [
             {
+              "name": "eaf68c0",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
               "name": "14e604d",
               "value": true,
               "target": null,
@@ -6371,6 +6407,12 @@
           "weight": 1,
           "rollup": null,
           "items": [
+            {
+              "name": "eaf68c0",
+              "value": true,
+              "target": null,
+              "note": null
+            },
             {
               "name": "14e604d",
               "value": true,
@@ -8925,6 +8967,16 @@
       "category": "commits",
       "subject": null,
       "metric": "message-body",
+      "item": "eaf68c0",
+      "items": 1,
+      "value": false,
+      "target": true,
+      "gain": 1
+    },
+    {
+      "category": "commits",
+      "subject": null,
+      "metric": "message-body",
       "item": "14e604d",
       "items": 1,
       "value": false,
@@ -9662,12 +9714,12 @@
     }
   ],
   "comparison": {
-    "reference": "origin/main (7012784)",
+    "reference": "origin/main (4fec362)",
     "scores": [
       {
         "category": "cells",
         "subject": "zembed",
-        "score": 98,
+        "score": 97,
         "error": null
       },
       {
@@ -10775,19 +10827,19 @@
         "metric": "cell-start",
         "item": null,
         "change": "within noise",
-        "before": 1099500,
-        "after": 1088500,
+        "before": 1172500,
+        "after": 1166000,
         "pairs": 8,
-        "agree": 4
+        "agree": 5
       },
       {
         "category": "cells",
         "subject": "zembed",
         "metric": "idle-rss",
         "item": null,
-        "change": "within noise",
-        "before": 2125824,
-        "after": 2146304,
+        "change": "worse",
+        "before": 1994752,
+        "after": 2150400,
         "pairs": 8,
         "agree": 8
       },
@@ -10797,10 +10849,10 @@
         "metric": "cpu-loop",
         "item": null,
         "change": "within noise",
-        "before": 33230500,
-        "after": 32933000,
+        "before": 45901500,
+        "after": 46002500,
         "pairs": 8,
-        "agree": 6
+        "agree": 5
       },
       {
         "category": "cells",
@@ -10808,8 +10860,8 @@
         "metric": "cpu-calls",
         "item": null,
         "change": "within noise",
-        "before": 5185000,
-        "after": 5203000,
+        "before": 8385500,
+        "after": 8311000,
         "pairs": 8,
         "agree": 4
       },
@@ -10819,8 +10871,8 @@
         "metric": "cpu-json",
         "item": null,
         "change": "within noise",
-        "before": 17785500,
-        "after": 17653500,
+        "before": 27245000,
+        "after": 27233000,
         "pairs": 8,
         "agree": 5
       },
@@ -10830,10 +10882,10 @@
         "metric": "cpu-regexp",
         "item": null,
         "change": "within noise",
-        "before": 7187000,
-        "after": 7225500,
+        "before": 11212500,
+        "after": 11278500,
         "pairs": 8,
-        "agree": 5
+        "agree": 4
       },
       {
         "category": "cells",
@@ -10841,21 +10893,21 @@
         "metric": "cpu-strings",
         "item": null,
         "change": "within noise",
-        "before": 12236000,
-        "after": 12065000,
+        "before": 18977500,
+        "after": 18948000,
         "pairs": 8,
-        "agree": 5
+        "agree": 4
       },
       {
         "category": "cells",
         "subject": "zembed",
         "metric": "cpu-objects",
         "item": null,
-        "change": "better",
-        "before": 121118000,
-        "after": 114175500,
+        "change": "within noise",
+        "before": 175725000,
+        "after": 177058000,
         "pairs": 8,
-        "agree": 7
+        "agree": 6
       },
       {
         "category": "cells",
@@ -10863,10 +10915,10 @@
         "metric": "work-rss",
         "item": null,
         "change": "within noise",
-        "before": 24453120,
-        "after": 24428544,
+        "before": 24457216,
+        "after": 24432640,
         "pairs": 8,
-        "agree": 7
+        "agree": 8
       },
       {
         "category": "cells",
@@ -10874,10 +10926,10 @@
         "metric": "cpu-promises",
         "item": null,
         "change": "within noise",
-        "before": 6461500,
-        "after": 6378500,
+        "before": 11163500,
+        "after": 11092000,
         "pairs": 8,
-        "agree": 5
+        "agree": 6
       },
       {
         "category": "cells",
@@ -10885,10 +10937,10 @@
         "metric": "warm-cell",
         "item": null,
         "change": "within noise",
-        "before": 24000,
-        "after": 24000,
+        "before": 33500,
+        "after": 33000,
         "pairs": 8,
-        "agree": 1
+        "agree": 2
       },
       {
         "category": "cells",
@@ -10896,8 +10948,8 @@
         "metric": "tool-call",
         "item": null,
         "change": "within noise",
-        "before": 18550,
-        "after": 18300,
+        "before": 25300,
+        "after": 25700,
         "pairs": 8,
         "agree": 5
       },
@@ -10907,10 +10959,10 @@
         "metric": "thaw",
         "item": null,
         "change": "within noise",
-        "before": 3481000,
-        "after": 3737500,
+        "before": 4679000,
+        "after": 4646500,
         "pairs": 8,
-        "agree": 4
+        "agree": 3
       }
     ]
   }
