@@ -13,30 +13,39 @@
 
 ## Overview
 
-In the [proposed `Os` API](specs/README.md#proposed-os-contracts), an agent’s tools and programs share one filesystem. When a tool edits `config.json`, both `cat` and a JavaScript validator read the new file. The host chooses which programs can run and sets permissions and a budget for the whole job.
+Zembed runs an agent’s tools and programs in one workspace, natively or in WebAssembly. The host chooses the programs, grants permissions and sets a budget that each job shares with its children.
 
-**JavaScript is the first runtime.** The current SDK runs JavaScript and TypeScript in [cells](specs/018-cells/) on native hosts and WebAssembly. The host can pause a cell mid-loop, save it and resume it in another process.
+Start with [file tools](specs/034-volume/) alone or add [JavaScript and TypeScript](specs/018-cells/), the psh shell or Python. They read and write the same files. By default, the workspace has no access to host files, commands or the network.
 
 ## Quick Prompt
 
 ```txt
-Read https://github.com/wevm/zembed#readme. Show how to run a cell with one tool and a work limit.
+Use https://github.com/wevm/zembed#readme to run a shell command and read its output file with Os.
 ```
 
 ## Usage
 
 ```ts
-// Run a cell with one tool.
-import { Runtime } from 'zembed'
+// Give the shell and the file tools one private workspace.
+import { Os } from 'zembed'
+import { psh } from 'zembed/programs'
+import { files } from 'zembed/tools'
 
-const runtime = await Runtime.create({
-  lib: ['node'],
-  limits: { maxChecks: 1000 },
-  sandbox: {},
-  tools: { greet: (name) => `Hello, ${name}!` },
+const os = await Os.create({
+  files: { '/work/names.txt': 'Zoe\nAda\n' },
+  programs: [psh()],
+  tools: [files()],
 })
-const result = await runtime.run({ source: `text(await tools.greet('Ada'))` })
-console.log(result.output) // [{ type: 'text', text: 'Hello, Ada!' }]
+
+try {
+  const result = await os.exec({ language: 'psh', source: 'sort names.txt > sorted.txt' })
+  if (result.status !== 'exited' || result.code !== 0) throw new Error(result.stderr)
+
+  const { text } = await os.files.read({ path: 'sorted.txt' })
+  console.log(text) // "Ada\nZoe\n"
+} finally {
+  await os.close()
+}
 ```
 
 ## Installation
@@ -56,4 +65,4 @@ cargo add --git https://github.com/wevm/zembed zembed
 
 ---
 
-[OS design](specs/033-kernel/) · [JavaScript setup](docs/javascript.md) · [Benchmarks](bench/README.md) · [Specs](specs/) · [Contributing](AGENTS.md) · [djs](https://github.com/earendil-works/djs) · [MIT](LICENSE-MIT) or [Apache-2.0](LICENSE-APACHE)
+[OS design](specs/033-kernel/) · [Benchmarks](bench/README.md) · [Specs](specs/) · [Contributing](AGENTS.md) · [djs](https://github.com/earendil-works/djs) · [MIT](LICENSE-MIT) or [Apache-2.0](LICENSE-APACHE)
