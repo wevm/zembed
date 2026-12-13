@@ -16,7 +16,7 @@
           "description": "Start a cell process at once. Restore the realm from its image and touch no memory a cell does not use.",
           "kind": "time",
           "unit": "ns",
-          "value": 790000,
+          "value": 922000,
           "item": null,
           "score": 100,
           "target": 2000000,
@@ -50,7 +50,7 @@
           "description": "Hand a nested call to the host and resume on its answer without delay.",
           "kind": "time",
           "unit": "ns",
-          "value": 27500,
+          "value": 29800,
           "item": null,
           "score": 99,
           "target": 50000,
@@ -67,7 +67,7 @@
           "description": "Run a numeric loop at the speed of the best engine. Keep dispatch and number arithmetic off the slow path.",
           "kind": "time",
           "unit": "ns",
-          "value": 721000,
+          "value": 765000,
           "item": null,
           "score": 100,
           "target": 250000000,
@@ -84,7 +84,7 @@
           "description": "Call a function at the speed of the best engine. Keep frames in the host's buffers and allocate none per call.",
           "kind": "time",
           "unit": "ns",
-          "value": 5050000,
+          "value": 5057000,
           "item": null,
           "score": 100,
           "target": 11000000,
@@ -101,7 +101,7 @@
           "description": "Parse and stringify JSON at the speed of the best engine.",
           "kind": "time",
           "unit": "ns",
-          "value": 18225000,
+          "value": 18667000,
           "item": null,
           "score": 100,
           "target": 45000000,
@@ -118,7 +118,7 @@
           "description": "Match and replace at the speed of the best engine. Build each result string once, never by repeated concatenation.",
           "kind": "time",
           "unit": "ns",
-          "value": 7611000,
+          "value": 7700000,
           "item": null,
           "score": 98,
           "target": 12000000,
@@ -135,7 +135,7 @@
           "description": "Join, split, and search strings at the speed of the best engine. Build each result string once.",
           "kind": "time",
           "unit": "ns",
-          "value": 12450000,
+          "value": 12141000,
           "item": null,
           "score": 99,
           "target": 21000000,
@@ -152,7 +152,7 @@
           "description": "Fill a Map and sort its objects at the speed of the best engine. Find a key by its hash, never by a scan.",
           "kind": "time",
           "unit": "ns",
-          "value": 133597000,
+          "value": 134881000,
           "item": null,
           "score": 100,
           "target": 370000000,
@@ -169,7 +169,7 @@
           "description": "Settle and await promises at the speed of the best engine.",
           "kind": "time",
           "unit": "ns",
-          "value": 6055000,
+          "value": 6324000,
           "item": null,
           "score": 100,
           "target": 15000000,
@@ -186,7 +186,7 @@
           "description": "Keep an empty cell's memory small. Reserve the heap and buffers without touching them.",
           "kind": "size",
           "unit": "B",
-          "value": 2093056,
+          "value": 2027520,
           "item": null,
           "score": 99,
           "target": 3500000,
@@ -203,7 +203,7 @@
           "description": "Keep a large heap compact. Lay out each object and Map entry in as few bytes as the best engine.",
           "kind": "size",
           "unit": "B",
-          "value": 24358912,
+          "value": 24031232,
           "item": null,
           "score": 95,
           "target": 30000000,
@@ -237,7 +237,7 @@
           "description": "Thaw a snapshot and continue the cell at once.",
           "kind": "time",
           "unit": "ns",
-          "value": 3215000,
+          "value": 3330000,
           "item": null,
           "score": 100,
           "target": 8000000,
@@ -254,7 +254,7 @@
           "description": "Keep the cell's wasm small. Link only the builtins a cell uses, and build with `wasm-opt -Oz`.",
           "kind": "size",
           "unit": "B",
-          "value": 401603,
+          "value": 401728,
           "item": null,
           "score": 71,
           "target": 275000,
@@ -1699,7 +1699,7 @@
               "name": "src/heap.zig",
               "value": false,
               "target": null,
-              "note": "line 726: usize"
+              "note": "line 746: usize"
             },
             {
               "name": "src/lz.zig",
@@ -2575,7 +2575,7 @@
               "name": "src/cell/main.zig",
               "value": 0.5555555555555556,
               "target": null,
-              "note": "5 assertions in 9 functions: lockStderr (0, line 49), unlockStderr (0, line 64), main (0, line 75)"
+              "note": "5 assertions in 9 functions: lockStderr (0, line 50), unlockStderr (0, line 65), main (0, line 76)"
             },
             {
               "name": "src/members.zig",
@@ -2680,16 +2680,16 @@
               "note": "20 assertions in 25 functions: isUser (0, line 55), directYield (0, line 62), advanceGenerator (0, line 82)"
             },
             {
+              "name": "src/heap.zig",
+              "value": 0.8461538461538461,
+              "target": null,
+              "note": "44 assertions in 52 functions: tagged (0, line 28), boolean (0, line 48), isBigInt (0, line 74)"
+            },
+            {
               "name": "src/sum.zig",
               "value": 0.8571428571428571,
               "target": null,
               "note": "6 assertions in 7 functions: plus (0, line 55), subtract (0, line 65), result (0, line 76)"
-            },
-            {
-              "name": "src/heap.zig",
-              "value": 0.88,
-              "target": null,
-              "note": "44 assertions in 50 functions: tagged (0, line 28), boolean (0, line 48), isBigInt (0, line 74)"
             },
             {
               "name": "tools/unicode.zig",
@@ -2809,7 +2809,7 @@
               "name": "src/number.zig",
               "value": 2.0232558139534884,
               "target": null,
-              "note": "87 assertions in 43 functions: normalized (0, line 46), isSpace (0, line 596), digitValue (0, line 605)"
+              "note": "87 assertions in 43 functions: normalized (0, line 46), isSpace (0, line 604), digitValue (0, line 613)"
             },
             {
               "name": "src/libm.zig",
@@ -4586,13 +4586,13 @@
               "name": "src/cell/main.zig",
               "value": false,
               "target": null,
-              "note": "line 75: main has 157 lines"
+              "note": "line 76: main has 157 lines"
             },
             {
               "name": "src/gc.zig",
               "value": false,
               "target": null,
-              "note": "line 387: objectFields has 83 lines"
+              "note": "line 395: objectFields has 83 lines"
             },
             {
               "name": "src/json.zig",
@@ -5244,9 +5244,9 @@
           "description": "Keep each line to 100 columns or fewer.",
           "kind": "check",
           "unit": null,
-          "value": 0.6637168141592921,
+          "value": 0.672566371681416,
           "item": null,
-          "score": 66,
+          "score": 67,
           "target": null,
           "default": null,
           "note": null,
@@ -5313,12 +5313,6 @@
               "value": false,
               "target": null,
               "note": "line 7: 107 columns"
-            },
-            {
-              "name": "src/cell/main.zig",
-              "value": false,
-              "target": null,
-              "note": "line 25: 102 columns"
             },
             {
               "name": "src/cell/wasm.zig",
@@ -5420,7 +5414,7 @@
               "name": "src/strings.zig",
               "value": false,
               "target": null,
-              "note": "line 99: 116 columns; line 171: 102 columns; line 191: 129 columns; line 280: 121 columns; line 352: 149 columns (and 22 more)"
+              "note": "line 99: 116 columns; line 171: 102 columns; line 191: 129 columns; line 284: 121 columns; line 356: 149 columns (and 22 more)"
             },
             {
               "name": "src/symbol.zig",
@@ -5676,6 +5670,12 @@
             },
             {
               "name": "src/bigint.zig",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "src/cell/main.zig",
               "value": true,
               "target": null,
               "note": null
@@ -13548,6 +13548,24 @@
               "note": "subject may not be empty: Update LICENSE-MIT (and 1 more)"
             },
             {
+              "name": "8fa59ee",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "e3a03e3",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "e86e503",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
               "name": "f9bc401",
               "value": true,
               "target": null,
@@ -13813,24 +13831,6 @@
             },
             {
               "name": "92dd1f8",
-              "value": true,
-              "target": null,
-              "note": null
-            },
-            {
-              "name": "635e1ed",
-              "value": true,
-              "target": null,
-              "note": null
-            },
-            {
-              "name": "aa276d5",
-              "value": true,
-              "target": null,
-              "note": null
-            },
-            {
-              "name": "d08760c",
               "value": true,
               "target": null,
               "note": null
@@ -13854,6 +13854,24 @@
           "rollup": null,
           "items": [
             {
+              "name": "8fa59ee",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "e3a03e3",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "e86e503",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
               "name": "f9bc401",
               "value": true,
               "target": null,
@@ -14131,24 +14149,6 @@
             },
             {
               "name": "92dd1f8",
-              "value": true,
-              "target": null,
-              "note": null
-            },
-            {
-              "name": "635e1ed",
-              "value": true,
-              "target": null,
-              "note": null
-            },
-            {
-              "name": "aa276d5",
-              "value": true,
-              "target": null,
-              "note": null
-            },
-            {
-              "name": "d08760c",
               "value": true,
               "target": null,
               "note": null
@@ -14172,6 +14172,24 @@
           "rollup": null,
           "items": [
             {
+              "name": "8fa59ee",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "e3a03e3",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "e86e503",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
               "name": "f9bc401",
               "value": true,
               "target": null,
@@ -14449,24 +14467,6 @@
             },
             {
               "name": "92dd1f8",
-              "value": true,
-              "target": null,
-              "note": null
-            },
-            {
-              "name": "635e1ed",
-              "value": true,
-              "target": null,
-              "note": null
-            },
-            {
-              "name": "aa276d5",
-              "value": true,
-              "target": null,
-              "note": null
-            },
-            {
-              "name": "d08760c",
               "value": true,
               "target": null,
               "note": null
@@ -14490,6 +14490,24 @@
           "rollup": null,
           "items": [
             {
+              "name": "8fa59ee",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "e3a03e3",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "e86e503",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
               "name": "f9bc401",
               "value": true,
               "target": null,
@@ -14770,24 +14788,6 @@
               "value": true,
               "target": null,
               "note": null
-            },
-            {
-              "name": "635e1ed",
-              "value": true,
-              "target": null,
-              "note": null
-            },
-            {
-              "name": "aa276d5",
-              "value": true,
-              "target": null,
-              "note": null
-            },
-            {
-              "name": "d08760c",
-              "value": true,
-              "target": null,
-              "note": null
             }
           ]
         },
@@ -14797,9 +14797,9 @@
           "description": "Put a blank line before the body and the footer, and wrap them at 100 characters (commitlint `body-leading-blank`, `body-max-line-length`, and the matching footer rules).",
           "kind": "check",
           "unit": null,
-          "value": 0.12,
+          "value": 0.14,
           "item": null,
-          "score": 12,
+          "score": 14,
           "target": null,
           "default": null,
           "note": null,
@@ -14807,6 +14807,18 @@
           "weight": 1,
           "rollup": null,
           "items": [
+            {
+              "name": "8fa59ee",
+              "value": false,
+              "target": null,
+              "note": "footer must have leading blank line: perf(engine): reduce array writes and trace leaf cells without a stack entry"
+            },
+            {
+              "name": "e3a03e3",
+              "value": false,
+              "target": null,
+              "note": "footer must have leading blank line: fix(cell): trim macOS release I/O and exercise computed super in type parity"
+            },
             {
               "name": "f9bc401",
               "value": false,
@@ -15054,22 +15066,10 @@
               "note": "footer must have leading blank line: docs: show register offsets from each frame base"
             },
             {
-              "name": "635e1ed",
-              "value": false,
+              "name": "e86e503",
+              "value": true,
               "target": null,
-              "note": "footer must have leading blank line: docs: remove the Concepts examples and execution invariants section"
-            },
-            {
-              "name": "aa276d5",
-              "value": false,
-              "target": null,
-              "note": "footer must have leading blank line: docs: diagram the caller and callee register windows"
-            },
-            {
-              "name": "d08760c",
-              "value": false,
-              "target": null,
-              "note": "footer must have leading blank line: docs: explain frame-relative register windows with a build budget"
+              "note": null
             },
             {
               "name": "880a649",
@@ -15126,6 +15126,24 @@
           "rollup": null,
           "items": [
             {
+              "name": "8fa59ee",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "e3a03e3",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "e86e503",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
               "name": "f9bc401",
               "value": true,
               "target": null,
@@ -15406,24 +15424,6 @@
               "value": true,
               "target": null,
               "note": null
-            },
-            {
-              "name": "635e1ed",
-              "value": true,
-              "target": null,
-              "note": null
-            },
-            {
-              "name": "aa276d5",
-              "value": true,
-              "target": null,
-              "note": null
-            },
-            {
-              "name": "d08760c",
-              "value": true,
-              "target": null,
-              "note": null
             }
           ]
         },
@@ -15443,6 +15443,24 @@
           "weight": 1,
           "rollup": null,
           "items": [
+            {
+              "name": "8fa59ee",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "e3a03e3",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "e86e503",
+              "value": true,
+              "target": null,
+              "note": null
+            },
             {
               "name": "f9bc401",
               "value": true,
@@ -15709,24 +15727,6 @@
             },
             {
               "name": "92dd1f8",
-              "value": true,
-              "target": null,
-              "note": null
-            },
-            {
-              "name": "635e1ed",
-              "value": true,
-              "target": null,
-              "note": null
-            },
-            {
-              "name": "aa276d5",
-              "value": true,
-              "target": null,
-              "note": null
-            },
-            {
-              "name": "d08760c",
               "value": true,
               "target": null,
               "note": null
@@ -15761,6 +15761,12 @@
           "weight": 1,
           "rollup": null,
           "items": [
+            {
+              "name": "e3a03e3",
+              "value": true,
+              "target": null,
+              "note": null
+            },
             {
               "name": "5b4543f",
               "value": true,
@@ -17693,7 +17699,7 @@
               "name": "src/heap.zig",
               "value": false,
               "target": null,
-              "note": "source scanner: shows 46 of its 50 functions: `number`, `boolean`, `string`, `object`, `symbol`, `bigint`, `isBigInt` and 39 more"
+              "note": "source scanner: shows 48 of its 52 functions: `number`, `boolean`, `string`, `object`, `symbol`, `bigint`, `isBigInt` and 41 more"
             },
             {
               "name": "src/promise.zig",
@@ -19678,7 +19684,7 @@
       "subject": null,
       "metric": "message-body",
       "item": null,
-      "items": 44,
+      "items": 43,
       "value": false,
       "target": true,
       "gain": 10
@@ -19758,7 +19764,7 @@
       "subject": null,
       "metric": "line-length",
       "item": null,
-      "items": 38,
+      "items": 37,
       "value": false,
       "target": true,
       "gain": 1
@@ -19799,7 +19805,7 @@
       "metric": "wasm-size",
       "item": null,
       "items": 1,
-      "value": 401603,
+      "value": 401728,
       "target": 275000,
       "gain": 1
     },
@@ -19891,7 +19897,7 @@
       "item": null,
       "change": "new",
       "before": null,
-      "after": 401603
+      "after": 401728
     },
     {
       "category": "correctness",
