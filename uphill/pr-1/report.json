@@ -16,9 +16,9 @@
           "description": "Start a cell process at once. Restore the realm from its image and touch no memory a cell does not use.",
           "kind": "time",
           "unit": "ns",
-          "value": 872000,
+          "value": 1088500,
           "item": null,
-          "score": 100,
+          "score": 99,
           "target": 2000000,
           "default": 2000000,
           "note": null,
@@ -33,7 +33,7 @@
           "description": "Keep a later cell in an open process cheap. Reuse the process's buffers instead of rebuilding them.",
           "kind": "time",
           "unit": "ns",
-          "value": 37500,
+          "value": 24000,
           "item": null,
           "score": 100,
           "target": 500000,
@@ -50,7 +50,7 @@
           "description": "Hand a nested call to the host and resume on its answer without delay.",
           "kind": "time",
           "unit": "ns",
-          "value": 24050,
+          "value": 18300,
           "item": null,
           "score": 100,
           "target": 50000,
@@ -67,7 +67,7 @@
           "description": "Run a numeric loop at the speed of the best engine. Keep dispatch and number arithmetic off the slow path.",
           "kind": "time",
           "unit": "ns",
-          "value": 35690500,
+          "value": 32933000,
           "item": null,
           "score": 100,
           "target": 250000000,
@@ -84,9 +84,9 @@
           "description": "Call a function at the speed of the best engine. Keep frames in the host's buffers and allocate none per call.",
           "kind": "time",
           "unit": "ns",
-          "value": 5609000,
+          "value": 5203000,
           "item": null,
-          "score": 99,
+          "score": 100,
           "target": 11000000,
           "default": 11000000,
           "note": null,
@@ -101,7 +101,7 @@
           "description": "Parse and stringify JSON at the speed of the best engine.",
           "kind": "time",
           "unit": "ns",
-          "value": 19853500,
+          "value": 17653500,
           "item": null,
           "score": 100,
           "target": 45000000,
@@ -118,9 +118,9 @@
           "description": "Match and replace at the speed of the best engine. Build each result string once, never by repeated concatenation.",
           "kind": "time",
           "unit": "ns",
-          "value": 7756000,
+          "value": 7225500,
           "item": null,
-          "score": 98,
+          "score": 99,
           "target": 12000000,
           "default": 12000000,
           "note": null,
@@ -135,7 +135,7 @@
           "description": "Join, split, and search strings at the speed of the best engine. Build each result string once.",
           "kind": "time",
           "unit": "ns",
-          "value": 12837000,
+          "value": 12065000,
           "item": null,
           "score": 99,
           "target": 21000000,
@@ -152,7 +152,7 @@
           "description": "Fill a Map and sort its objects at the speed of the best engine. Find a key by its hash, never by a scan.",
           "kind": "time",
           "unit": "ns",
-          "value": 130813000,
+          "value": 114175500,
           "item": null,
           "score": 100,
           "target": 370000000,
@@ -169,7 +169,7 @@
           "description": "Settle and await promises at the speed of the best engine.",
           "kind": "time",
           "unit": "ns",
-          "value": 6967000,
+          "value": 6378500,
           "item": null,
           "score": 100,
           "target": 15000000,
@@ -186,7 +186,7 @@
           "description": "Keep an empty cell's memory small. Reserve the heap and buffers without touching them.",
           "kind": "size",
           "unit": "B",
-          "value": 2232320,
+          "value": 2146304,
           "item": null,
           "score": 98,
           "target": 3500000,
@@ -203,7 +203,7 @@
           "description": "Keep a large heap compact. Lay out each object and Map entry in as few bytes as the best engine.",
           "kind": "size",
           "unit": "B",
-          "value": 24551424,
+          "value": 24428544,
           "item": null,
           "score": 95,
           "target": 30000000,
@@ -237,7 +237,7 @@
           "description": "Thaw a snapshot and continue the cell at once.",
           "kind": "time",
           "unit": "ns",
-          "value": 3494000,
+          "value": 3737500,
           "item": null,
           "score": 100,
           "target": 8000000,
@@ -254,7 +254,7 @@
           "description": "Keep the cell's wasm small. Link only the builtins a cell uses, and build with `wasm-opt -Oz`.",
           "kind": "size",
           "unit": "B",
-          "value": 401647,
+          "value": 401652,
           "item": null,
           "score": 71,
           "target": 275000,
@@ -295,7 +295,7 @@
               "name": "build.zig",
               "value": false,
               "target": null,
-              "note": "line 64: build has 379 lines"
+              "note": "line 65: build has 379 lines"
             },
             {
               "name": "src/array_loop.zig",
@@ -307,7 +307,7 @@
               "name": "src/cell/main.zig",
               "value": false,
               "target": null,
-              "note": "line 28: main has 150 lines"
+              "note": "line 35: main has 150 lines"
             },
             {
               "name": "src/gc.zig",
@@ -367,7 +367,7 @@
               "name": "tests/sim/zjs.zig",
               "value": false,
               "target": null,
-              "note": "line 294: runSeed has 75 lines"
+              "note": "line 312: runSeed has 75 lines"
             },
             {
               "name": "tools/graph.zig",
@@ -769,7 +769,7 @@
               "name": "build.zig",
               "value": false,
               "target": null,
-              "note": "line 28: 119 columns; line 68: 123 columns; line 69: 129 columns; line 72: 137 columns; line 73: 156 columns (and 86 more)"
+              "note": "line 28: 119 columns; line 69: 123 columns; line 70: 129 columns; line 73: 137 columns; line 74: 156 columns (and 86 more)"
             },
             {
               "name": "examples/evaluate.zig",
@@ -811,7 +811,7 @@
               "name": "src/cell/cellrun.zig",
               "value": false,
               "target": null,
-              "note": "line 117: 101 columns"
+              "note": "line 7: 103 columns; line 117: 101 columns"
             },
             {
               "name": "src/cell/main.zig",
@@ -1027,7 +1027,7 @@
               "name": "tests/sim/zjs.zig",
               "value": false,
               "target": null,
-              "note": "line 4: 126 columns; line 74: 120 columns; line 130: 129 columns; line 212: 102 columns; line 259: 125 columns (and 20 more)"
+              "note": "line 4: 126 columns; line 74: 120 columns; line 131: 129 columns; line 230: 102 columns; line 277: 125 columns (and 20 more)"
             },
             {
               "name": "tools/jsdiff.zig",
@@ -1069,7 +1069,7 @@
               "name": "tools/tidy.zig",
               "value": false,
               "target": null,
-              "note": "line 20: 115 columns; line 52: 114 columns; line 128: 108 columns; line 129: 116 columns; line 130: 102 columns (and 4 more)"
+              "note": "line 20: 115 columns; line 52: 115 columns; line 128: 108 columns; line 129: 116 columns; line 130: 102 columns (and 4 more)"
             },
             {
               "name": "tools/trace.zig",
@@ -1219,7 +1219,7 @@
               "name": "build.zig",
               "value": false,
               "target": null,
-              "note": "line 195: test262 over djs's active set, against tests/test2"
+              "note": "line 196: test262 over djs's active set, against tests/test2"
             },
             {
               "name": "src/bigint.zig",
@@ -2178,7 +2178,7 @@
       "title": "Documentation",
       "subject": null,
       "description": null,
-      "score": 75,
+      "score": 77,
       "rounds": 1,
       "metrics": [
         {
@@ -2204,28 +2204,28 @@
               "note": "line 100: 27 words (limit 25): \"Uphill runs the same command 5 times in CI, scores each row against the best en…\""
             },
             {
-              "name": "spec/cellrun/DESIGN.md",
-              "value": false,
-              "target": null,
-              "note": "line 3: 39 words (limit 25): \"The run protocol of a Code Mode cell on the zembed engine: how a run gets its f…\" (and 2 more)"
-            },
-            {
-              "name": "spec/jobs/DESIGN.md",
-              "value": false,
-              "target": null,
-              "note": "line 3: 26 words (limit 25): \"Promises and the job queue of the zembed engine: how a promise settles, how its…\" (and 3 more)"
-            },
-            {
-              "name": "spec/modules/DESIGN.md",
-              "value": false,
-              "target": null,
-              "note": "line 5: 32 words (limit 25): \"The engine is not a pure core, so the lab drives the whole engine with modules …\" (and 5 more)"
-            },
-            {
               "name": "specs/005-register-stack/README.md",
               "value": false,
               "target": null,
-              "note": "line 109: 33 words (limit 25): \"The checks above do not establish that the Zig encoder and decoder agree at pre…\""
+              "note": "line 26: 30 words (limit 25): \"It puts the function in slot 10 and the argument in slot 11. The interpreter se…\""
+            },
+            {
+              "name": "specs/011-promises/README.md",
+              "value": false,
+              "target": null,
+              "note": "line 3: 26 words (limit 25): \"Promises and the job queue of the zembed engine: how a promise settles, how its…\" (and 2 more)"
+            },
+            {
+              "name": "specs/012-modules/README.md",
+              "value": false,
+              "target": null,
+              "note": "line 13: 27 words (limit 25): \"A module already evaluated hands the call to its cycle root, and a second call …\" (and 4 more)"
+            },
+            {
+              "name": "specs/018-cells/README.md",
+              "value": false,
+              "target": null,
+              "note": "line 3: 39 words (limit 25): \"The run protocol of a Code Mode cell on the zembed engine: how a run gets its f…\" (and 2 more)"
             },
             {
               "name": "README.md",
@@ -2253,9 +2253,9 @@
           "description": "Keep each paragraph to about 40 words, and never more than 50.",
           "kind": "check",
           "unit": null,
-          "value": 0.375,
+          "value": 0.5,
           "item": null,
-          "score": 38,
+          "score": 50,
           "target": null,
           "default": null,
           "note": null,
@@ -2270,31 +2270,31 @@
               "note": "line 100: 54 words (limit 50): \"Uphill runs the same command 5 times in CI, scores each row against the best en…\""
             },
             {
-              "name": "spec/cellrun/DESIGN.md",
+              "name": "specs/011-promises/README.md",
               "value": false,
               "target": null,
-              "note": "line 11: 57 words (limit 50): \"Runs. A run is one engine call: the cell's module, the prelude's  …  for a sett…\" (and 3 more)"
+              "note": "line 13: 64 words (limit 50): \"Settling. A promise settles once, as fulfilled or rejected. A pair of resolve a…\" (and 2 more)"
             },
             {
-              "name": "spec/jobs/DESIGN.md",
+              "name": "specs/012-modules/README.md",
               "value": false,
               "target": null,
-              "note": "line 11: 64 words (limit 50): \"Settling. A promise settles once, as fulfilled or rejected. A pair of resolve a…\" (and 2 more)"
+              "note": "line 25: 70 words (limit 50): \"The world is N linked modules, each importing up to D others in order, over eve…\" (and 1 more)"
             },
             {
-              "name": "spec/modules/DESIGN.md",
+              "name": "specs/018-cells/README.md",
               "value": false,
               "target": null,
-              "note": "line 23: 70 words (limit 50): \"The world is N linked modules, each importing up to D others in order, over eve…\" (and 1 more)"
-            },
-            {
-              "name": "specs/005-register-stack/README.md",
-              "value": false,
-              "target": null,
-              "note": "line 54: 51 words (limit 50): \"At runtime,  …  adds the frame base to the bound for the current bytecode offse…\""
+              "note": "line 13: 57 words (limit 50): \"Runs. A run is one engine call: the cell's module, the prelude's  …  for a sett…\" (and 3 more)"
             },
             {
               "name": "README.md",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "specs/005-register-stack/README.md",
               "value": true,
               "target": null,
               "note": null
@@ -2342,25 +2342,25 @@
               "note": null
             },
             {
-              "name": "spec/cellrun/DESIGN.md",
-              "value": true,
-              "target": null,
-              "note": null
-            },
-            {
-              "name": "spec/jobs/DESIGN.md",
-              "value": true,
-              "target": null,
-              "note": null
-            },
-            {
-              "name": "spec/modules/DESIGN.md",
-              "value": true,
-              "target": null,
-              "note": null
-            },
-            {
               "name": "specs/005-register-stack/README.md",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "specs/011-promises/README.md",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "specs/012-modules/README.md",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "specs/018-cells/README.md",
               "value": true,
               "target": null,
               "note": null
@@ -2396,22 +2396,22 @@
           "rollup": null,
           "items": [
             {
-              "name": "spec/cellrun/DESIGN.md",
+              "name": "specs/011-promises/README.md",
               "value": false,
               "target": null,
-              "note": "line 11: \"is done\" may be passive voice (and 6 more)"
+              "note": "line 13: \"was resolved\" may be passive voice (and 5 more)"
             },
             {
-              "name": "spec/jobs/DESIGN.md",
+              "name": "specs/012-modules/README.md",
               "value": false,
               "target": null,
-              "note": "line 11: \"was resolved\" may be passive voice (and 5 more)"
+              "note": "line 36: \"is settled\" may be passive voice"
             },
             {
-              "name": "spec/modules/DESIGN.md",
+              "name": "specs/018-cells/README.md",
               "value": false,
               "target": null,
-              "note": "line 34: \"is settled\" may be passive voice"
+              "note": "line 13: \"is done\" may be passive voice (and 6 more)"
             },
             {
               "name": "README.md",
@@ -2451,9 +2451,9 @@
           "description": "Use the short word instead of a wordy phrase, such as \"to\" for \"in order to\" (write-good `tooWordy`).",
           "kind": "check",
           "unit": null,
-          "value": 0.375,
+          "value": 0.5,
           "item": null,
-          "score": 38,
+          "score": 50,
           "target": null,
           "default": null,
           "note": null,
@@ -2462,34 +2462,28 @@
           "rollup": null,
           "items": [
             {
-              "name": "spec/cellrun/DESIGN.md",
-              "value": false,
-              "target": null,
-              "note": "line 12: \"therefore\" is wordy or unneeded"
-            },
-            {
-              "name": "spec/jobs/DESIGN.md",
-              "value": false,
-              "target": null,
-              "note": "line 11: \"it was\" is wordy or unneeded (and 1 more)"
-            },
-            {
-              "name": "spec/modules/DESIGN.md",
-              "value": false,
-              "target": null,
-              "note": "line 11: \"Evaluate\" is wordy or unneeded (and 4 more)"
-            },
-            {
               "name": "specs/005-register-stack/README.md",
               "value": false,
               "target": null,
-              "note": "line 66: \"maximum\" is wordy or unneeded (and 1 more)"
+              "note": "line 3: \"it is\" is wordy or unneeded (and 1 more)"
             },
             {
-              "name": "specs/README.md",
+              "name": "specs/011-promises/README.md",
               "value": false,
               "target": null,
-              "note": "line 8: \"evaluate\" is wordy or unneeded (and 2 more)"
+              "note": "line 13: \"it was\" is wordy or unneeded (and 1 more)"
+            },
+            {
+              "name": "specs/012-modules/README.md",
+              "value": false,
+              "target": null,
+              "note": "line 13: \"Evaluate\" is wordy or unneeded (and 4 more)"
+            },
+            {
+              "name": "specs/018-cells/README.md",
+              "value": false,
+              "target": null,
+              "note": "line 14: \"therefore\" is wordy or unneeded"
             },
             {
               "name": "README.md",
@@ -2499,6 +2493,12 @@
             },
             {
               "name": "bench/README.md",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "specs/README.md",
               "value": true,
               "target": null,
               "note": null
@@ -2534,16 +2534,16 @@
               "note": "line 43: \"several\" is a weasel word (and 1 more)"
             },
             {
-              "name": "spec/jobs/DESIGN.md",
-              "value": false,
-              "target": null,
-              "note": "line 46: \"few\" is a weasel word"
-            },
-            {
               "name": "specs/005-register-stack/README.md",
               "value": false,
               "target": null,
-              "note": "line 76: \"few\" is a weasel word"
+              "note": "line 67: \"few\" is a weasel word"
+            },
+            {
+              "name": "specs/011-promises/README.md",
+              "value": false,
+              "target": null,
+              "note": "line 48: \"few\" is a weasel word"
             },
             {
               "name": "bench/README.md",
@@ -2552,13 +2552,13 @@
               "note": null
             },
             {
-              "name": "spec/cellrun/DESIGN.md",
+              "name": "specs/012-modules/README.md",
               "value": true,
               "target": null,
               "note": null
             },
             {
-              "name": "spec/modules/DESIGN.md",
+              "name": "specs/018-cells/README.md",
               "value": true,
               "target": null,
               "note": null
@@ -2606,25 +2606,25 @@
               "note": null
             },
             {
-              "name": "spec/cellrun/DESIGN.md",
-              "value": true,
-              "target": null,
-              "note": null
-            },
-            {
-              "name": "spec/jobs/DESIGN.md",
-              "value": true,
-              "target": null,
-              "note": null
-            },
-            {
-              "name": "spec/modules/DESIGN.md",
-              "value": true,
-              "target": null,
-              "note": null
-            },
-            {
               "name": "specs/005-register-stack/README.md",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "specs/011-promises/README.md",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "specs/012-modules/README.md",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "specs/018-cells/README.md",
               "value": true,
               "target": null,
               "note": null
@@ -2660,22 +2660,22 @@
           "rollup": null,
           "items": [
             {
-              "name": "spec/cellrun/DESIGN.md",
+              "name": "specs/005-register-stack/README.md",
+              "value": false,
+              "target": null,
+              "note": "line 49: Conversational verb: \"tells\" (and 1 more)"
+            },
+            {
+              "name": "specs/012-modules/README.md",
+              "value": false,
+              "target": null,
+              "note": "line 13: Conversational verb: \"hands\" (and 1 more)"
+            },
+            {
+              "name": "specs/018-cells/README.md",
               "value": false,
               "target": null,
               "note": "line 3: Conversational verb: \"gets\" (and 2 more)"
-            },
-            {
-              "name": "spec/modules/DESIGN.md",
-              "value": false,
-              "target": null,
-              "note": "line 11: Conversational verb: \"hands\" (and 1 more)"
-            },
-            {
-              "name": "specs/template.md",
-              "value": false,
-              "target": null,
-              "note": "line 15: Conversational verb: \"Give\" (and 1 more)"
             },
             {
               "name": "README.md",
@@ -2690,19 +2690,19 @@
               "note": null
             },
             {
-              "name": "spec/jobs/DESIGN.md",
-              "value": true,
-              "target": null,
-              "note": null
-            },
-            {
-              "name": "specs/005-register-stack/README.md",
+              "name": "specs/011-promises/README.md",
               "value": true,
               "target": null,
               "note": null
             },
             {
               "name": "specs/README.md",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "specs/template.md",
               "value": true,
               "target": null,
               "note": null
@@ -2738,25 +2738,25 @@
               "note": null
             },
             {
-              "name": "spec/cellrun/DESIGN.md",
-              "value": true,
-              "target": null,
-              "note": null
-            },
-            {
-              "name": "spec/jobs/DESIGN.md",
-              "value": true,
-              "target": null,
-              "note": null
-            },
-            {
-              "name": "spec/modules/DESIGN.md",
-              "value": true,
-              "target": null,
-              "note": null
-            },
-            {
               "name": "specs/005-register-stack/README.md",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "specs/011-promises/README.md",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "specs/012-modules/README.md",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "specs/018-cells/README.md",
               "value": true,
               "target": null,
               "note": null
@@ -2804,25 +2804,25 @@
               "note": null
             },
             {
-              "name": "spec/cellrun/DESIGN.md",
-              "value": true,
-              "target": null,
-              "note": null
-            },
-            {
-              "name": "spec/jobs/DESIGN.md",
-              "value": true,
-              "target": null,
-              "note": null
-            },
-            {
-              "name": "spec/modules/DESIGN.md",
-              "value": true,
-              "target": null,
-              "note": null
-            },
-            {
               "name": "specs/005-register-stack/README.md",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "specs/011-promises/README.md",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "specs/012-modules/README.md",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "specs/018-cells/README.md",
               "value": true,
               "target": null,
               "note": null
@@ -2870,25 +2870,25 @@
               "note": null
             },
             {
-              "name": "spec/cellrun/DESIGN.md",
-              "value": true,
-              "target": null,
-              "note": null
-            },
-            {
-              "name": "spec/jobs/DESIGN.md",
-              "value": true,
-              "target": null,
-              "note": null
-            },
-            {
-              "name": "spec/modules/DESIGN.md",
-              "value": true,
-              "target": null,
-              "note": null
-            },
-            {
               "name": "specs/005-register-stack/README.md",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "specs/011-promises/README.md",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "specs/012-modules/README.md",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "specs/018-cells/README.md",
               "value": true,
               "target": null,
               "note": null
@@ -2936,25 +2936,25 @@
               "note": null
             },
             {
-              "name": "spec/cellrun/DESIGN.md",
-              "value": true,
-              "target": null,
-              "note": null
-            },
-            {
-              "name": "spec/jobs/DESIGN.md",
-              "value": true,
-              "target": null,
-              "note": null
-            },
-            {
-              "name": "spec/modules/DESIGN.md",
-              "value": true,
-              "target": null,
-              "note": null
-            },
-            {
               "name": "specs/005-register-stack/README.md",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "specs/011-promises/README.md",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "specs/012-modules/README.md",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "specs/018-cells/README.md",
               "value": true,
               "target": null,
               "note": null
@@ -3002,25 +3002,25 @@
               "note": null
             },
             {
-              "name": "spec/cellrun/DESIGN.md",
-              "value": true,
-              "target": null,
-              "note": null
-            },
-            {
-              "name": "spec/jobs/DESIGN.md",
-              "value": true,
-              "target": null,
-              "note": null
-            },
-            {
-              "name": "spec/modules/DESIGN.md",
-              "value": true,
-              "target": null,
-              "note": null
-            },
-            {
               "name": "specs/005-register-stack/README.md",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "specs/011-promises/README.md",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "specs/012-modules/README.md",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "specs/018-cells/README.md",
               "value": true,
               "target": null,
               "note": null
@@ -4429,7 +4429,7 @@
               "name": "tests/sim/zjs.zig",
               "value": false,
               "target": null,
-              "note": "line 552: usize; line 553: usize"
+              "note": "line 570: usize; line 571: usize"
             },
             {
               "name": "tools/conventions.zig",
@@ -4909,7 +4909,7 @@
               "name": "build.zig",
               "value": 0.4166666666666667,
               "target": null,
-              "note": "5 assertions in 12 functions: build (0, line 64), jsCellModule (0, line 445), cellWasm (0, line 463)"
+              "note": "5 assertions in 12 functions: build (0, line 65), jsCellModule (0, line 446), cellWasm (0, line 464)"
             },
             {
               "name": "src/members.zig",
@@ -5017,7 +5017,7 @@
               "name": "src/cell/main.zig",
               "value": 0.7142857142857143,
               "target": null,
-              "note": "5 assertions in 7 functions: main (0, line 28), fresh (0, line 180), retire (0, line 191)"
+              "note": "5 assertions in 7 functions: main (0, line 35), fresh (0, line 187), retire (0, line 198)"
             },
             {
               "name": "src/sum.zig",
@@ -5632,7 +5632,7 @@
       "title": "Commits",
       "subject": null,
       "description": null,
-      "score": 89,
+      "score": 90,
       "rounds": 1,
       "metrics": [
         {
@@ -5641,9 +5641,9 @@
           "description": "Start each commit header with a conventional type, such as `feat:` or `fix:`, and a subject (commitlint `type-enum`, `type-case`, `type-empty`, and `subject-empty`).",
           "kind": "check",
           "unit": null,
-          "value": 0.9230769230769231,
+          "value": 0.9411764705882353,
           "item": null,
-          "score": 92,
+          "score": 94,
           "target": null,
           "default": null,
           "note": null,
@@ -5656,6 +5656,30 @@
               "value": false,
               "target": null,
               "note": "subject may not be empty: Update LICENSE-MIT (and 1 more)"
+            },
+            {
+              "name": "14e604d",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "7012784",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "7dbf773",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "5b4543f",
+              "value": true,
+              "target": null,
+              "note": null
             },
             {
               "name": "8e5da96",
@@ -5747,6 +5771,30 @@
           "weight": 1,
           "rollup": null,
           "items": [
+            {
+              "name": "14e604d",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "7012784",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "7dbf773",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "5b4543f",
+              "value": true,
+              "target": null,
+              "note": null
+            },
             {
               "name": "8e5da96",
               "value": true,
@@ -5844,6 +5892,30 @@
           "rollup": null,
           "items": [
             {
+              "name": "14e604d",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "7012784",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "7dbf773",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "5b4543f",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
               "name": "8e5da96",
               "value": true,
               "target": null,
@@ -5940,6 +6012,30 @@
           "rollup": null,
           "items": [
             {
+              "name": "14e604d",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "7012784",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "7dbf773",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "5b4543f",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
               "name": "8e5da96",
               "value": true,
               "target": null,
@@ -6025,9 +6121,9 @@
           "description": "Put a blank line before the body and the footer, and wrap them at 100 characters (commitlint `body-leading-blank`, `body-max-line-length`, and the matching footer rules).",
           "kind": "check",
           "unit": null,
-          "value": 0.23076923076923078,
+          "value": 0.17647058823529413,
           "item": null,
-          "score": 23,
+          "score": 18,
           "target": null,
           "default": null,
           "note": null,
@@ -6035,6 +6131,30 @@
           "weight": 1,
           "rollup": null,
           "items": [
+            {
+              "name": "14e604d",
+              "value": false,
+              "target": null,
+              "note": "footer must have leading blank line: docs: bring the proof packets into specs and illustrate the register stack"
+            },
+            {
+              "name": "7012784",
+              "value": false,
+              "target": null,
+              "note": "footer must have leading blank line: docs: remove the prelaunch snapshot note"
+            },
+            {
+              "name": "7dbf773",
+              "value": false,
+              "target": null,
+              "note": "footer must have leading blank line: build(cell): use compact safety diagnostics on stripped Linux cells"
+            },
+            {
+              "name": "5b4543f",
+              "value": false,
+              "target": null,
+              "note": "footer must have leading blank line: fix(engine): retain the adopted promise across await retries"
+            },
             {
               "name": "8e5da96",
               "value": false,
@@ -6132,6 +6252,30 @@
           "rollup": null,
           "items": [
             {
+              "name": "14e604d",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "7012784",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "7dbf773",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "5b4543f",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
               "name": "8e5da96",
               "value": true,
               "target": null,
@@ -6228,6 +6372,30 @@
           "rollup": null,
           "items": [
             {
+              "name": "14e604d",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "7012784",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "7dbf773",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "5b4543f",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
               "name": "8e5da96",
               "value": true,
               "target": null,
@@ -6313,16 +6481,23 @@
           "description": "Add or edit a test source file in each `fix:` commit.",
           "kind": "check",
           "unit": null,
-          "value": null,
+          "value": 1,
           "item": null,
-          "score": null,
+          "score": 100,
           "target": null,
           "default": null,
-          "note": "no fix: commits in the last 50",
+          "note": null,
           "better": "lower",
           "weight": 1,
           "rollup": null,
-          "items": []
+          "items": [
+            {
+              "name": "5b4543f",
+              "value": true,
+              "target": null,
+              "note": null
+            }
+          ]
         },
         {
           "name": "changeset-sentences",
@@ -8182,115 +8357,85 @@
       "metric": "wasm-size",
       "item": null,
       "items": 1,
-      "value": 401647,
+      "value": 401652,
       "target": 275000,
       "gain": 1
     },
     {
-      "category": "commits",
+      "category": "documentation",
       "subject": null,
-      "metric": "commit-type",
-      "item": "28efdf5",
+      "metric": "paragraph-words",
+      "item": "bench/README.md",
       "items": 1,
       "value": false,
       "target": true,
       "gain": 1
     },
     {
-      "category": "commits",
+      "category": "documentation",
       "subject": null,
-      "metric": "message-body",
-      "item": "8e5da96",
+      "metric": "paragraph-words",
+      "item": "specs/011-promises/README.md",
       "items": 1,
       "value": false,
       "target": true,
       "gain": 1
     },
     {
-      "category": "commits",
+      "category": "documentation",
       "subject": null,
-      "metric": "message-body",
-      "item": "9c8c451",
+      "metric": "paragraph-words",
+      "item": "specs/012-modules/README.md",
       "items": 1,
       "value": false,
       "target": true,
       "gain": 1
     },
     {
-      "category": "commits",
+      "category": "documentation",
       "subject": null,
-      "metric": "message-body",
-      "item": "3a00777",
+      "metric": "paragraph-words",
+      "item": "specs/018-cells/README.md",
       "items": 1,
       "value": false,
       "target": true,
       "gain": 1
     },
     {
-      "category": "commits",
+      "category": "documentation",
       "subject": null,
-      "metric": "message-body",
-      "item": "407532b",
+      "metric": "wordy-words",
+      "item": "specs/005-register-stack/README.md",
       "items": 1,
       "value": false,
       "target": true,
       "gain": 1
     },
     {
-      "category": "commits",
+      "category": "documentation",
       "subject": null,
-      "metric": "message-body",
-      "item": "92dd1f8",
+      "metric": "wordy-words",
+      "item": "specs/011-promises/README.md",
       "items": 1,
       "value": false,
       "target": true,
       "gain": 1
     },
     {
-      "category": "commits",
+      "category": "documentation",
       "subject": null,
-      "metric": "message-body",
-      "item": "635e1ed",
+      "metric": "wordy-words",
+      "item": "specs/012-modules/README.md",
       "items": 1,
       "value": false,
       "target": true,
       "gain": 1
     },
     {
-      "category": "commits",
+      "category": "documentation",
       "subject": null,
-      "metric": "message-body",
-      "item": "aa276d5",
-      "items": 1,
-      "value": false,
-      "target": true,
-      "gain": 1
-    },
-    {
-      "category": "commits",
-      "subject": null,
-      "metric": "message-body",
-      "item": "d08760c",
-      "items": 1,
-      "value": false,
-      "target": true,
-      "gain": 1
-    },
-    {
-      "category": "commits",
-      "subject": null,
-      "metric": "message-body",
-      "item": "a1e16b8",
-      "items": 1,
-      "value": false,
-      "target": true,
-      "gain": 1
-    },
-    {
-      "category": "commits",
-      "subject": null,
-      "metric": "message-body",
-      "item": "a008fae",
+      "metric": "wordy-words",
+      "item": "specs/018-cells/README.md",
       "items": 1,
       "value": false,
       "target": true,
@@ -8310,36 +8455,6 @@
       "category": "documentation",
       "subject": null,
       "metric": "sentence-words",
-      "item": "spec/cellrun/DESIGN.md",
-      "items": 1,
-      "value": false,
-      "target": true,
-      "gain": 1
-    },
-    {
-      "category": "documentation",
-      "subject": null,
-      "metric": "sentence-words",
-      "item": "spec/jobs/DESIGN.md",
-      "items": 1,
-      "value": false,
-      "target": true,
-      "gain": 1
-    },
-    {
-      "category": "documentation",
-      "subject": null,
-      "metric": "sentence-words",
-      "item": "spec/modules/DESIGN.md",
-      "items": 1,
-      "value": false,
-      "target": true,
-      "gain": 1
-    },
-    {
-      "category": "documentation",
-      "subject": null,
-      "metric": "sentence-words",
       "item": "specs/005-register-stack/README.md",
       "items": 1,
       "value": false,
@@ -8349,8 +8464,8 @@
     {
       "category": "documentation",
       "subject": null,
-      "metric": "paragraph-words",
-      "item": "bench/README.md",
+      "metric": "sentence-words",
+      "item": "specs/011-promises/README.md",
       "items": 1,
       "value": false,
       "target": true,
@@ -8359,8 +8474,8 @@
     {
       "category": "documentation",
       "subject": null,
-      "metric": "paragraph-words",
-      "item": "spec/cellrun/DESIGN.md",
+      "metric": "sentence-words",
+      "item": "specs/012-modules/README.md",
       "items": 1,
       "value": false,
       "target": true,
@@ -8369,28 +8484,8 @@
     {
       "category": "documentation",
       "subject": null,
-      "metric": "paragraph-words",
-      "item": "spec/jobs/DESIGN.md",
-      "items": 1,
-      "value": false,
-      "target": true,
-      "gain": 1
-    },
-    {
-      "category": "documentation",
-      "subject": null,
-      "metric": "paragraph-words",
-      "item": "spec/modules/DESIGN.md",
-      "items": 1,
-      "value": false,
-      "target": true,
-      "gain": 1
-    },
-    {
-      "category": "documentation",
-      "subject": null,
-      "metric": "paragraph-words",
-      "item": "specs/005-register-stack/README.md",
+      "metric": "sentence-words",
+      "item": "specs/018-cells/README.md",
       "items": 1,
       "value": false,
       "target": true,
@@ -8400,7 +8495,7 @@
       "category": "documentation",
       "subject": null,
       "metric": "passive-voice",
-      "item": "spec/cellrun/DESIGN.md",
+      "item": "specs/011-promises/README.md",
       "items": 1,
       "value": false,
       "target": true,
@@ -8410,7 +8505,7 @@
       "category": "documentation",
       "subject": null,
       "metric": "passive-voice",
-      "item": "spec/jobs/DESIGN.md",
+      "item": "specs/012-modules/README.md",
       "items": 1,
       "value": false,
       "target": true,
@@ -8420,57 +8515,7 @@
       "category": "documentation",
       "subject": null,
       "metric": "passive-voice",
-      "item": "spec/modules/DESIGN.md",
-      "items": 1,
-      "value": false,
-      "target": true,
-      "gain": 1
-    },
-    {
-      "category": "documentation",
-      "subject": null,
-      "metric": "wordy-words",
-      "item": "spec/cellrun/DESIGN.md",
-      "items": 1,
-      "value": false,
-      "target": true,
-      "gain": 1
-    },
-    {
-      "category": "documentation",
-      "subject": null,
-      "metric": "wordy-words",
-      "item": "spec/jobs/DESIGN.md",
-      "items": 1,
-      "value": false,
-      "target": true,
-      "gain": 1
-    },
-    {
-      "category": "documentation",
-      "subject": null,
-      "metric": "wordy-words",
-      "item": "spec/modules/DESIGN.md",
-      "items": 1,
-      "value": false,
-      "target": true,
-      "gain": 1
-    },
-    {
-      "category": "documentation",
-      "subject": null,
-      "metric": "wordy-words",
-      "item": "specs/005-register-stack/README.md",
-      "items": 1,
-      "value": false,
-      "target": true,
-      "gain": 1
-    },
-    {
-      "category": "documentation",
-      "subject": null,
-      "metric": "wordy-words",
-      "item": "specs/README.md",
+      "item": "specs/018-cells/README.md",
       "items": 1,
       "value": false,
       "target": true,
@@ -8490,7 +8535,7 @@
       "category": "documentation",
       "subject": null,
       "metric": "weasel-words",
-      "item": "spec/jobs/DESIGN.md",
+      "item": "specs/005-register-stack/README.md",
       "items": 1,
       "value": false,
       "target": true,
@@ -8500,7 +8545,7 @@
       "category": "documentation",
       "subject": null,
       "metric": "weasel-words",
-      "item": "specs/005-register-stack/README.md",
+      "item": "specs/011-promises/README.md",
       "items": 1,
       "value": false,
       "target": true,
@@ -8520,7 +8565,7 @@
       "category": "documentation",
       "subject": null,
       "metric": "conversational-verbs",
-      "item": "spec/cellrun/DESIGN.md",
+      "item": "specs/005-register-stack/README.md",
       "items": 1,
       "value": false,
       "target": true,
@@ -8530,7 +8575,7 @@
       "category": "documentation",
       "subject": null,
       "metric": "conversational-verbs",
-      "item": "spec/modules/DESIGN.md",
+      "item": "specs/012-modules/README.md",
       "items": 1,
       "value": false,
       "target": true,
@@ -8540,7 +8585,7 @@
       "category": "documentation",
       "subject": null,
       "metric": "conversational-verbs",
-      "item": "specs/template.md",
+      "item": "specs/018-cells/README.md",
       "items": 1,
       "value": false,
       "target": true,
@@ -8861,6 +8906,156 @@
       "subject": null,
       "metric": "module-cycle",
       "item": "src/zembed.zig",
+      "items": 1,
+      "value": false,
+      "target": true,
+      "gain": 1
+    },
+    {
+      "category": "commits",
+      "subject": null,
+      "metric": "commit-type",
+      "item": "28efdf5",
+      "items": 1,
+      "value": false,
+      "target": true,
+      "gain": 1
+    },
+    {
+      "category": "commits",
+      "subject": null,
+      "metric": "message-body",
+      "item": "14e604d",
+      "items": 1,
+      "value": false,
+      "target": true,
+      "gain": 1
+    },
+    {
+      "category": "commits",
+      "subject": null,
+      "metric": "message-body",
+      "item": "7012784",
+      "items": 1,
+      "value": false,
+      "target": true,
+      "gain": 1
+    },
+    {
+      "category": "commits",
+      "subject": null,
+      "metric": "message-body",
+      "item": "7dbf773",
+      "items": 1,
+      "value": false,
+      "target": true,
+      "gain": 1
+    },
+    {
+      "category": "commits",
+      "subject": null,
+      "metric": "message-body",
+      "item": "5b4543f",
+      "items": 1,
+      "value": false,
+      "target": true,
+      "gain": 1
+    },
+    {
+      "category": "commits",
+      "subject": null,
+      "metric": "message-body",
+      "item": "8e5da96",
+      "items": 1,
+      "value": false,
+      "target": true,
+      "gain": 1
+    },
+    {
+      "category": "commits",
+      "subject": null,
+      "metric": "message-body",
+      "item": "9c8c451",
+      "items": 1,
+      "value": false,
+      "target": true,
+      "gain": 1
+    },
+    {
+      "category": "commits",
+      "subject": null,
+      "metric": "message-body",
+      "item": "3a00777",
+      "items": 1,
+      "value": false,
+      "target": true,
+      "gain": 1
+    },
+    {
+      "category": "commits",
+      "subject": null,
+      "metric": "message-body",
+      "item": "407532b",
+      "items": 1,
+      "value": false,
+      "target": true,
+      "gain": 1
+    },
+    {
+      "category": "commits",
+      "subject": null,
+      "metric": "message-body",
+      "item": "92dd1f8",
+      "items": 1,
+      "value": false,
+      "target": true,
+      "gain": 1
+    },
+    {
+      "category": "commits",
+      "subject": null,
+      "metric": "message-body",
+      "item": "635e1ed",
+      "items": 1,
+      "value": false,
+      "target": true,
+      "gain": 1
+    },
+    {
+      "category": "commits",
+      "subject": null,
+      "metric": "message-body",
+      "item": "aa276d5",
+      "items": 1,
+      "value": false,
+      "target": true,
+      "gain": 1
+    },
+    {
+      "category": "commits",
+      "subject": null,
+      "metric": "message-body",
+      "item": "d08760c",
+      "items": 1,
+      "value": false,
+      "target": true,
+      "gain": 1
+    },
+    {
+      "category": "commits",
+      "subject": null,
+      "metric": "message-body",
+      "item": "a1e16b8",
+      "items": 1,
+      "value": false,
+      "target": true,
+      "gain": 1
+    },
+    {
+      "category": "commits",
+      "subject": null,
+      "metric": "message-body",
+      "item": "a008fae",
       "items": 1,
       "value": false,
       "target": true,
@@ -9467,7 +9662,7 @@
     }
   ],
   "comparison": {
-    "reference": "origin/main (c84b93f)",
+    "reference": "origin/main (7012784)",
     "scores": [
       {
         "category": "cells",
@@ -9532,6 +9727,33 @@
         "category": "documentation",
         "subject": null,
         "metric": "sentence-words",
+        "item": "specs/011-promises/README.md",
+        "change": "new",
+        "before": null,
+        "after": false
+      },
+      {
+        "category": "documentation",
+        "subject": null,
+        "metric": "sentence-words",
+        "item": "specs/012-modules/README.md",
+        "change": "new",
+        "before": null,
+        "after": false
+      },
+      {
+        "category": "documentation",
+        "subject": null,
+        "metric": "sentence-words",
+        "item": "specs/018-cells/README.md",
+        "change": "new",
+        "before": null,
+        "after": false
+      },
+      {
+        "category": "documentation",
+        "subject": null,
+        "metric": "sentence-words",
         "item": "specs/README.md",
         "change": "new",
         "before": null,
@@ -9553,6 +9775,33 @@
         "item": "specs/005-register-stack/README.md",
         "change": "new",
         "before": null,
+        "after": true
+      },
+      {
+        "category": "documentation",
+        "subject": null,
+        "metric": "paragraph-words",
+        "item": "specs/011-promises/README.md",
+        "change": "new",
+        "before": null,
+        "after": false
+      },
+      {
+        "category": "documentation",
+        "subject": null,
+        "metric": "paragraph-words",
+        "item": "specs/012-modules/README.md",
+        "change": "new",
+        "before": null,
+        "after": false
+      },
+      {
+        "category": "documentation",
+        "subject": null,
+        "metric": "paragraph-words",
+        "item": "specs/018-cells/README.md",
+        "change": "new",
+        "before": null,
         "after": false
       },
       {
@@ -9586,6 +9835,33 @@
         "category": "documentation",
         "subject": null,
         "metric": "paragraph-sentences",
+        "item": "specs/011-promises/README.md",
+        "change": "new",
+        "before": null,
+        "after": true
+      },
+      {
+        "category": "documentation",
+        "subject": null,
+        "metric": "paragraph-sentences",
+        "item": "specs/012-modules/README.md",
+        "change": "new",
+        "before": null,
+        "after": true
+      },
+      {
+        "category": "documentation",
+        "subject": null,
+        "metric": "paragraph-sentences",
+        "item": "specs/018-cells/README.md",
+        "change": "new",
+        "before": null,
+        "after": true
+      },
+      {
+        "category": "documentation",
+        "subject": null,
+        "metric": "paragraph-sentences",
         "item": "specs/README.md",
         "change": "new",
         "before": null,
@@ -9613,6 +9889,33 @@
         "category": "documentation",
         "subject": null,
         "metric": "passive-voice",
+        "item": "specs/011-promises/README.md",
+        "change": "new",
+        "before": null,
+        "after": false
+      },
+      {
+        "category": "documentation",
+        "subject": null,
+        "metric": "passive-voice",
+        "item": "specs/012-modules/README.md",
+        "change": "new",
+        "before": null,
+        "after": false
+      },
+      {
+        "category": "documentation",
+        "subject": null,
+        "metric": "passive-voice",
+        "item": "specs/018-cells/README.md",
+        "change": "new",
+        "before": null,
+        "after": false
+      },
+      {
+        "category": "documentation",
+        "subject": null,
+        "metric": "passive-voice",
         "item": "specs/README.md",
         "change": "new",
         "before": null,
@@ -9640,10 +9943,37 @@
         "category": "documentation",
         "subject": null,
         "metric": "wordy-words",
-        "item": "specs/README.md",
+        "item": "specs/011-promises/README.md",
         "change": "new",
         "before": null,
         "after": false
+      },
+      {
+        "category": "documentation",
+        "subject": null,
+        "metric": "wordy-words",
+        "item": "specs/012-modules/README.md",
+        "change": "new",
+        "before": null,
+        "after": false
+      },
+      {
+        "category": "documentation",
+        "subject": null,
+        "metric": "wordy-words",
+        "item": "specs/018-cells/README.md",
+        "change": "new",
+        "before": null,
+        "after": false
+      },
+      {
+        "category": "documentation",
+        "subject": null,
+        "metric": "wordy-words",
+        "item": "specs/README.md",
+        "change": "new",
+        "before": null,
+        "after": true
       },
       {
         "category": "documentation",
@@ -9667,6 +9997,33 @@
         "category": "documentation",
         "subject": null,
         "metric": "weasel-words",
+        "item": "specs/011-promises/README.md",
+        "change": "new",
+        "before": null,
+        "after": false
+      },
+      {
+        "category": "documentation",
+        "subject": null,
+        "metric": "weasel-words",
+        "item": "specs/012-modules/README.md",
+        "change": "new",
+        "before": null,
+        "after": true
+      },
+      {
+        "category": "documentation",
+        "subject": null,
+        "metric": "weasel-words",
+        "item": "specs/018-cells/README.md",
+        "change": "new",
+        "before": null,
+        "after": true
+      },
+      {
+        "category": "documentation",
+        "subject": null,
+        "metric": "weasel-words",
         "item": "specs/README.md",
         "change": "new",
         "before": null,
@@ -9694,6 +10051,33 @@
         "category": "documentation",
         "subject": null,
         "metric": "second-person",
+        "item": "specs/011-promises/README.md",
+        "change": "new",
+        "before": null,
+        "after": true
+      },
+      {
+        "category": "documentation",
+        "subject": null,
+        "metric": "second-person",
+        "item": "specs/012-modules/README.md",
+        "change": "new",
+        "before": null,
+        "after": true
+      },
+      {
+        "category": "documentation",
+        "subject": null,
+        "metric": "second-person",
+        "item": "specs/018-cells/README.md",
+        "change": "new",
+        "before": null,
+        "after": true
+      },
+      {
+        "category": "documentation",
+        "subject": null,
+        "metric": "second-person",
         "item": "specs/README.md",
         "change": "new",
         "before": null,
@@ -9715,13 +10099,13 @@
         "item": "specs/005-register-stack/README.md",
         "change": "new",
         "before": null,
-        "after": true
+        "after": false
       },
       {
         "category": "documentation",
         "subject": null,
         "metric": "conversational-verbs",
-        "item": "specs/README.md",
+        "item": "specs/011-promises/README.md",
         "change": "new",
         "before": null,
         "after": true
@@ -9730,7 +10114,7 @@
         "category": "documentation",
         "subject": null,
         "metric": "conversational-verbs",
-        "item": "specs/template.md",
+        "item": "specs/012-modules/README.md",
         "change": "new",
         "before": null,
         "after": false
@@ -9738,8 +10122,62 @@
       {
         "category": "documentation",
         "subject": null,
+        "metric": "conversational-verbs",
+        "item": "specs/018-cells/README.md",
+        "change": "new",
+        "before": null,
+        "after": false
+      },
+      {
+        "category": "documentation",
+        "subject": null,
+        "metric": "conversational-verbs",
+        "item": "specs/README.md",
+        "change": "new",
+        "before": null,
+        "after": true
+      },
+      {
+        "category": "documentation",
+        "subject": null,
+        "metric": "conversational-verbs",
+        "item": "specs/template.md",
+        "change": "new",
+        "before": null,
+        "after": true
+      },
+      {
+        "category": "documentation",
+        "subject": null,
         "metric": "verb-tenses",
         "item": "specs/005-register-stack/README.md",
+        "change": "new",
+        "before": null,
+        "after": true
+      },
+      {
+        "category": "documentation",
+        "subject": null,
+        "metric": "verb-tenses",
+        "item": "specs/011-promises/README.md",
+        "change": "new",
+        "before": null,
+        "after": true
+      },
+      {
+        "category": "documentation",
+        "subject": null,
+        "metric": "verb-tenses",
+        "item": "specs/012-modules/README.md",
+        "change": "new",
+        "before": null,
+        "after": true
+      },
+      {
+        "category": "documentation",
+        "subject": null,
+        "metric": "verb-tenses",
+        "item": "specs/018-cells/README.md",
         "change": "new",
         "before": null,
         "after": true
@@ -9775,6 +10213,33 @@
         "category": "documentation",
         "subject": null,
         "metric": "latin-abbreviations",
+        "item": "specs/011-promises/README.md",
+        "change": "new",
+        "before": null,
+        "after": true
+      },
+      {
+        "category": "documentation",
+        "subject": null,
+        "metric": "latin-abbreviations",
+        "item": "specs/012-modules/README.md",
+        "change": "new",
+        "before": null,
+        "after": true
+      },
+      {
+        "category": "documentation",
+        "subject": null,
+        "metric": "latin-abbreviations",
+        "item": "specs/018-cells/README.md",
+        "change": "new",
+        "before": null,
+        "after": true
+      },
+      {
+        "category": "documentation",
+        "subject": null,
+        "metric": "latin-abbreviations",
         "item": "specs/README.md",
         "change": "new",
         "before": null,
@@ -9802,6 +10267,33 @@
         "category": "documentation",
         "subject": null,
         "metric": "semicolons",
+        "item": "specs/011-promises/README.md",
+        "change": "new",
+        "before": null,
+        "after": true
+      },
+      {
+        "category": "documentation",
+        "subject": null,
+        "metric": "semicolons",
+        "item": "specs/012-modules/README.md",
+        "change": "new",
+        "before": null,
+        "after": true
+      },
+      {
+        "category": "documentation",
+        "subject": null,
+        "metric": "semicolons",
+        "item": "specs/018-cells/README.md",
+        "change": "new",
+        "before": null,
+        "after": true
+      },
+      {
+        "category": "documentation",
+        "subject": null,
+        "metric": "semicolons",
         "item": "specs/README.md",
         "change": "new",
         "before": null,
@@ -9829,6 +10321,33 @@
         "category": "documentation",
         "subject": null,
         "metric": "em-dashes",
+        "item": "specs/011-promises/README.md",
+        "change": "new",
+        "before": null,
+        "after": true
+      },
+      {
+        "category": "documentation",
+        "subject": null,
+        "metric": "em-dashes",
+        "item": "specs/012-modules/README.md",
+        "change": "new",
+        "before": null,
+        "after": true
+      },
+      {
+        "category": "documentation",
+        "subject": null,
+        "metric": "em-dashes",
+        "item": "specs/018-cells/README.md",
+        "change": "new",
+        "before": null,
+        "after": true
+      },
+      {
+        "category": "documentation",
+        "subject": null,
+        "metric": "em-dashes",
         "item": "specs/README.md",
         "change": "new",
         "before": null,
@@ -9856,6 +10375,33 @@
         "category": "documentation",
         "subject": null,
         "metric": "emoji",
+        "item": "specs/011-promises/README.md",
+        "change": "new",
+        "before": null,
+        "after": true
+      },
+      {
+        "category": "documentation",
+        "subject": null,
+        "metric": "emoji",
+        "item": "specs/012-modules/README.md",
+        "change": "new",
+        "before": null,
+        "after": true
+      },
+      {
+        "category": "documentation",
+        "subject": null,
+        "metric": "emoji",
+        "item": "specs/018-cells/README.md",
+        "change": "new",
+        "before": null,
+        "after": true
+      },
+      {
+        "category": "documentation",
+        "subject": null,
+        "metric": "emoji",
         "item": "specs/README.md",
         "change": "new",
         "before": null,
@@ -9869,6 +10415,357 @@
         "change": "new",
         "before": null,
         "after": true
+      },
+      {
+        "category": "documentation",
+        "subject": null,
+        "metric": "sentence-words",
+        "item": "spec/cellrun/DESIGN.md",
+        "change": "gone",
+        "before": false,
+        "after": null
+      },
+      {
+        "category": "documentation",
+        "subject": null,
+        "metric": "sentence-words",
+        "item": "spec/jobs/DESIGN.md",
+        "change": "gone",
+        "before": false,
+        "after": null
+      },
+      {
+        "category": "documentation",
+        "subject": null,
+        "metric": "sentence-words",
+        "item": "spec/modules/DESIGN.md",
+        "change": "gone",
+        "before": false,
+        "after": null
+      },
+      {
+        "category": "documentation",
+        "subject": null,
+        "metric": "paragraph-words",
+        "item": "spec/cellrun/DESIGN.md",
+        "change": "gone",
+        "before": false,
+        "after": null
+      },
+      {
+        "category": "documentation",
+        "subject": null,
+        "metric": "paragraph-words",
+        "item": "spec/jobs/DESIGN.md",
+        "change": "gone",
+        "before": false,
+        "after": null
+      },
+      {
+        "category": "documentation",
+        "subject": null,
+        "metric": "paragraph-words",
+        "item": "spec/modules/DESIGN.md",
+        "change": "gone",
+        "before": false,
+        "after": null
+      },
+      {
+        "category": "documentation",
+        "subject": null,
+        "metric": "paragraph-sentences",
+        "item": "spec/cellrun/DESIGN.md",
+        "change": "gone",
+        "before": true,
+        "after": null
+      },
+      {
+        "category": "documentation",
+        "subject": null,
+        "metric": "paragraph-sentences",
+        "item": "spec/jobs/DESIGN.md",
+        "change": "gone",
+        "before": true,
+        "after": null
+      },
+      {
+        "category": "documentation",
+        "subject": null,
+        "metric": "paragraph-sentences",
+        "item": "spec/modules/DESIGN.md",
+        "change": "gone",
+        "before": true,
+        "after": null
+      },
+      {
+        "category": "documentation",
+        "subject": null,
+        "metric": "passive-voice",
+        "item": "spec/cellrun/DESIGN.md",
+        "change": "gone",
+        "before": false,
+        "after": null
+      },
+      {
+        "category": "documentation",
+        "subject": null,
+        "metric": "passive-voice",
+        "item": "spec/jobs/DESIGN.md",
+        "change": "gone",
+        "before": false,
+        "after": null
+      },
+      {
+        "category": "documentation",
+        "subject": null,
+        "metric": "passive-voice",
+        "item": "spec/modules/DESIGN.md",
+        "change": "gone",
+        "before": false,
+        "after": null
+      },
+      {
+        "category": "documentation",
+        "subject": null,
+        "metric": "wordy-words",
+        "item": "spec/cellrun/DESIGN.md",
+        "change": "gone",
+        "before": false,
+        "after": null
+      },
+      {
+        "category": "documentation",
+        "subject": null,
+        "metric": "wordy-words",
+        "item": "spec/jobs/DESIGN.md",
+        "change": "gone",
+        "before": false,
+        "after": null
+      },
+      {
+        "category": "documentation",
+        "subject": null,
+        "metric": "wordy-words",
+        "item": "spec/modules/DESIGN.md",
+        "change": "gone",
+        "before": false,
+        "after": null
+      },
+      {
+        "category": "documentation",
+        "subject": null,
+        "metric": "weasel-words",
+        "item": "spec/cellrun/DESIGN.md",
+        "change": "gone",
+        "before": true,
+        "after": null
+      },
+      {
+        "category": "documentation",
+        "subject": null,
+        "metric": "weasel-words",
+        "item": "spec/jobs/DESIGN.md",
+        "change": "gone",
+        "before": false,
+        "after": null
+      },
+      {
+        "category": "documentation",
+        "subject": null,
+        "metric": "weasel-words",
+        "item": "spec/modules/DESIGN.md",
+        "change": "gone",
+        "before": true,
+        "after": null
+      },
+      {
+        "category": "documentation",
+        "subject": null,
+        "metric": "second-person",
+        "item": "spec/cellrun/DESIGN.md",
+        "change": "gone",
+        "before": true,
+        "after": null
+      },
+      {
+        "category": "documentation",
+        "subject": null,
+        "metric": "second-person",
+        "item": "spec/jobs/DESIGN.md",
+        "change": "gone",
+        "before": true,
+        "after": null
+      },
+      {
+        "category": "documentation",
+        "subject": null,
+        "metric": "second-person",
+        "item": "spec/modules/DESIGN.md",
+        "change": "gone",
+        "before": true,
+        "after": null
+      },
+      {
+        "category": "documentation",
+        "subject": null,
+        "metric": "conversational-verbs",
+        "item": "spec/cellrun/DESIGN.md",
+        "change": "gone",
+        "before": false,
+        "after": null
+      },
+      {
+        "category": "documentation",
+        "subject": null,
+        "metric": "conversational-verbs",
+        "item": "spec/jobs/DESIGN.md",
+        "change": "gone",
+        "before": true,
+        "after": null
+      },
+      {
+        "category": "documentation",
+        "subject": null,
+        "metric": "conversational-verbs",
+        "item": "spec/modules/DESIGN.md",
+        "change": "gone",
+        "before": false,
+        "after": null
+      },
+      {
+        "category": "documentation",
+        "subject": null,
+        "metric": "verb-tenses",
+        "item": "spec/cellrun/DESIGN.md",
+        "change": "gone",
+        "before": true,
+        "after": null
+      },
+      {
+        "category": "documentation",
+        "subject": null,
+        "metric": "verb-tenses",
+        "item": "spec/jobs/DESIGN.md",
+        "change": "gone",
+        "before": true,
+        "after": null
+      },
+      {
+        "category": "documentation",
+        "subject": null,
+        "metric": "verb-tenses",
+        "item": "spec/modules/DESIGN.md",
+        "change": "gone",
+        "before": true,
+        "after": null
+      },
+      {
+        "category": "documentation",
+        "subject": null,
+        "metric": "latin-abbreviations",
+        "item": "spec/cellrun/DESIGN.md",
+        "change": "gone",
+        "before": true,
+        "after": null
+      },
+      {
+        "category": "documentation",
+        "subject": null,
+        "metric": "latin-abbreviations",
+        "item": "spec/jobs/DESIGN.md",
+        "change": "gone",
+        "before": true,
+        "after": null
+      },
+      {
+        "category": "documentation",
+        "subject": null,
+        "metric": "latin-abbreviations",
+        "item": "spec/modules/DESIGN.md",
+        "change": "gone",
+        "before": true,
+        "after": null
+      },
+      {
+        "category": "documentation",
+        "subject": null,
+        "metric": "semicolons",
+        "item": "spec/cellrun/DESIGN.md",
+        "change": "gone",
+        "before": true,
+        "after": null
+      },
+      {
+        "category": "documentation",
+        "subject": null,
+        "metric": "semicolons",
+        "item": "spec/jobs/DESIGN.md",
+        "change": "gone",
+        "before": true,
+        "after": null
+      },
+      {
+        "category": "documentation",
+        "subject": null,
+        "metric": "semicolons",
+        "item": "spec/modules/DESIGN.md",
+        "change": "gone",
+        "before": true,
+        "after": null
+      },
+      {
+        "category": "documentation",
+        "subject": null,
+        "metric": "em-dashes",
+        "item": "spec/cellrun/DESIGN.md",
+        "change": "gone",
+        "before": true,
+        "after": null
+      },
+      {
+        "category": "documentation",
+        "subject": null,
+        "metric": "em-dashes",
+        "item": "spec/jobs/DESIGN.md",
+        "change": "gone",
+        "before": true,
+        "after": null
+      },
+      {
+        "category": "documentation",
+        "subject": null,
+        "metric": "em-dashes",
+        "item": "spec/modules/DESIGN.md",
+        "change": "gone",
+        "before": true,
+        "after": null
+      },
+      {
+        "category": "documentation",
+        "subject": null,
+        "metric": "emoji",
+        "item": "spec/cellrun/DESIGN.md",
+        "change": "gone",
+        "before": true,
+        "after": null
+      },
+      {
+        "category": "documentation",
+        "subject": null,
+        "metric": "emoji",
+        "item": "spec/jobs/DESIGN.md",
+        "change": "gone",
+        "before": true,
+        "after": null
+      },
+      {
+        "category": "documentation",
+        "subject": null,
+        "metric": "emoji",
+        "item": "spec/modules/DESIGN.md",
+        "change": "gone",
+        "before": true,
+        "after": null
       }
     ],
     "timings": [
@@ -9878,8 +10775,8 @@
         "metric": "cell-start",
         "item": null,
         "change": "within noise",
-        "before": 887500,
-        "after": 872000,
+        "before": 1099500,
+        "after": 1088500,
         "pairs": 8,
         "agree": 4
       },
@@ -9888,9 +10785,9 @@
         "subject": "zembed",
         "metric": "idle-rss",
         "item": null,
-        "change": "worse",
-        "before": 2109440,
-        "after": 2232320,
+        "change": "within noise",
+        "before": 2125824,
+        "after": 2146304,
         "pairs": 8,
         "agree": 8
       },
@@ -9900,10 +10797,10 @@
         "metric": "cpu-loop",
         "item": null,
         "change": "within noise",
-        "before": 35555500,
-        "after": 35690500,
+        "before": 33230500,
+        "after": 32933000,
         "pairs": 8,
-        "agree": 5
+        "agree": 6
       },
       {
         "category": "cells",
@@ -9911,10 +10808,10 @@
         "metric": "cpu-calls",
         "item": null,
         "change": "within noise",
-        "before": 5651500,
-        "after": 5609000,
+        "before": 5185000,
+        "after": 5203000,
         "pairs": 8,
-        "agree": 6
+        "agree": 4
       },
       {
         "category": "cells",
@@ -9922,10 +10819,10 @@
         "metric": "cpu-json",
         "item": null,
         "change": "within noise",
-        "before": 19943000,
-        "after": 19853500,
+        "before": 17785500,
+        "after": 17653500,
         "pairs": 8,
-        "agree": 3
+        "agree": 5
       },
       {
         "category": "cells",
@@ -9933,8 +10830,8 @@
         "metric": "cpu-regexp",
         "item": null,
         "change": "within noise",
-        "before": 7776500,
-        "after": 7756000,
+        "before": 7187000,
+        "after": 7225500,
         "pairs": 8,
         "agree": 5
       },
@@ -9944,21 +10841,21 @@
         "metric": "cpu-strings",
         "item": null,
         "change": "within noise",
-        "before": 12782500,
-        "after": 12837000,
+        "before": 12236000,
+        "after": 12065000,
         "pairs": 8,
-        "agree": 4
+        "agree": 5
       },
       {
         "category": "cells",
         "subject": "zembed",
         "metric": "cpu-objects",
         "item": null,
-        "change": "within noise",
-        "before": 131018500,
-        "after": 130813000,
+        "change": "better",
+        "before": 121118000,
+        "after": 114175500,
         "pairs": 8,
-        "agree": 6
+        "agree": 7
       },
       {
         "category": "cells",
@@ -9966,8 +10863,8 @@
         "metric": "work-rss",
         "item": null,
         "change": "within noise",
-        "before": 24391680,
-        "after": 24551424,
+        "before": 24453120,
+        "after": 24428544,
         "pairs": 8,
         "agree": 7
       },
@@ -9977,8 +10874,8 @@
         "metric": "cpu-promises",
         "item": null,
         "change": "within noise",
-        "before": 6991500,
-        "after": 6967000,
+        "before": 6461500,
+        "after": 6378500,
         "pairs": 8,
         "agree": 5
       },
@@ -9988,10 +10885,10 @@
         "metric": "warm-cell",
         "item": null,
         "change": "within noise",
-        "before": 38000,
-        "after": 37500,
+        "before": 24000,
+        "after": 24000,
         "pairs": 8,
-        "agree": 2
+        "agree": 1
       },
       {
         "category": "cells",
@@ -9999,10 +10896,10 @@
         "metric": "tool-call",
         "item": null,
         "change": "within noise",
-        "before": 28550,
-        "after": 24050,
+        "before": 18550,
+        "after": 18300,
         "pairs": 8,
-        "agree": 6
+        "agree": 5
       },
       {
         "category": "cells",
@@ -10010,10 +10907,10 @@
         "metric": "thaw",
         "item": null,
         "change": "within noise",
-        "before": 3532000,
-        "after": 3494000,
+        "before": 3481000,
+        "after": 3737500,
         "pairs": 8,
-        "agree": 6
+        "agree": 4
       }
     ]
   }
