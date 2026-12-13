@@ -311,6 +311,20 @@ Each function call has a **frame**. Its registers are numbered slots for argumen
 
 The [compiler](src/registers.zig) records where each instruction's window ends relative to that base. For an ordinary function call, the first argument already sits where the callee's window starts.
 
+When `remaining(500, 30)` calls `cost(30)`, both frames use the same stack. Each frame counts register 0 from its own base:
+
+```text
+                            Stack during cost(30)
+                            +---------------------+
+remaining base A --> A + 0  | budget  = 500       | remaining register 0
+                     A + 1  | minutes = 30        | remaining register 1
+                            |         ...         |
+                            | cost (then 240)     | return slot
+                            +---------------------+
+     cost base B --> B + 0  | minutes = 30        | cost register 0
+                            +---------------------+
+```
+
 <details>
 <summary>Example: check how much of a build budget remains</summary>
 
@@ -327,12 +341,6 @@ function remaining(budget, minutes) {
 const budget = await tools.budgetCents({ project: 'api' }) // 500
 const minutes = await tools.buildMinutes({ project: 'api' }) // 30
 text(remaining(budget, minutes)) // 260
-```
-
-```text
-                     Register 0       Register 1
- Caller: remaining   budget = 500     minutes = 30
- Callee: cost        minutes = 30
 ```
 
 **Why it matters.** If the cell pauses inside `cost`, the caller still holds 500 for the subtraction. When `cost` returns, the interpreter puts 240 in the caller's result slot. `remaining` subtracts 240 from 500 and returns 260.
