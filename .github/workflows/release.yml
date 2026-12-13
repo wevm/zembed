@@ -43,10 +43,11 @@ jobs:
             git checkout --detach "$tag"
             echo "publish=$tag" >> "$GITHUB_OUTPUT"
           else
-            # A verified push can fall behind main while it waits for the release lock.
-            head=$(git ls-remote --exit-code origin refs/heads/main)
-            if [[ ${head%%[[:space:]]*} != "$GITHUB_SHA" ]]; then
-              echo 'Skip release: main advanced.'
+            # Metadata pushes have no release of their own. Keep the verified checkout.
+            git fetch --no-tags origin refs/heads/main
+            inputs=$(node .github/changes.ts HEAD FETCH_HEAD)
+            if [[ $inputs != changed=false ]] || ! git merge-base --is-ancestor HEAD FETCH_HEAD; then
+              echo 'Skip release: main has different inputs or history.'
               exit 0
             fi
             node bindings/ts/scripts/release.ts --write
