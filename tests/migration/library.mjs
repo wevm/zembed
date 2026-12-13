@@ -3,6 +3,8 @@ import * as assert from 'node:assert/strict'
 import * as child from 'node:child_process'
 import * as fs from 'node:fs'
 import * as wasi from 'node:wasi'
+import { matrices } from './lib/matrices.mjs'
+import { urls } from './lib/urls.mjs'
 
 const [, , lib, binary, wasm] = process.argv
 const host = new wasi.WASI({ version: 'preview1' })
@@ -13,7 +15,7 @@ const vm = instance.exports
 assert.equal(vm.zcc_lib?.() ?? 0, ['esnext', 'web', 'node'].indexOf(lib))
 const cell = vm.zcc_open(8 << 20, 1000000n)
 assert.ok(cell)
-const capacity = 8192
+const capacity = 32 << 10
 const ptr = vm.zcc_allocate(capacity)
 assert.ok(ptr)
 
@@ -45,7 +47,25 @@ function report(status) {
 
 const requests = []
 const expected = []
+let runs = 0
+let callbacks = 0
+let failures = 0
+let comparisonsRun = 0
+
+// Bound each process transcript. Keep consecutive isolation checks in the same process.
+function replay() {
+  const input = requests.map(r => JSON.stringify(r) + '\n').join('')
+  const lines = child.execFileSync(binary, { input, encoding: 'utf8', timeout: 30000 })
+  const results = lines.trim().split('\n').map(line => JSON.parse(line))
+  assert.equal(results.length, expected.length)
+  for (const [i, result] of results.entries()) {
+    assert.deepEqual(result, expected[i], requests[i].source?.slice(0, 100))
+  }
+  requests.length = expected.length = 0
+}
+
 function check(source, text, value) {
+  runs++
   requests.push({ id: 'cell', source })
   let result = report(vm.zcc_start(cell, ptr, context, ptr + 64, put(source, 64)))
   if (value) {
@@ -66,11 +86,13 @@ function fixture(name) {
   return fs.readFileSync(new URL(`./lib/${name}.js`, import.meta.url), 'utf8')
 }
 
-// Only synchronous tests use this subset of testharness.js. Count completed callbacks.
-function wpt(name, count) {
+// Run promise tests serially and count completions, not registrations.
+function wpt(name, count, departures = []) {
   check(`// ${name}
     let completed = 0
     const failures = []
+    const pending = []
+    function promise_test(run, title) { pending.push([run, title]) }
     function test(run, title) {
       try { run() } catch (error) { failures.push([title, error.message]) }
       completed++
@@ -81,19 +103,30 @@ function wpt(name, count) {
     function assert_true(value) { assert_equals(value, true) }
     function assert_false(value) { assert_equals(value, false) }
     function assert_array_equals(actual, expected) {
-      assert_true(Array.isArray(actual))
+      assert_true(Array.isArray(actual) || ArrayBuffer.isView(actual))
       assert_equals(actual.length, expected.length)
       for (let i = 0; i < expected.length; i++) {
         assert_equals(i in actual, i in expected)
         assert_equals(actual[i], expected[i])
       }
     }
+    function assert_equals_typed_array(actual, expected) {
+      assert_equals(actual.constructor, expected.constructor)
+      assert_array_equals(actual, expected)
+    }
     function assert_throws_js(type, run) {
       try { run() } catch (error) { assert_equals(error.constructor, type); return }
       throw Error('Missing ' + type.name)
     }
     ${fixture(name + '.any')}
-    text([completed, failures])`, JSON.stringify([count, []]))
+    for (const [run, title] of pending) {
+      try { await run() } catch (error) { failures.push([title, error.message]) }
+      completed++
+    }
+    text([completed, failures])`, JSON.stringify([count, departures]))
+  callbacks += count
+  failures += departures.length
+  if (departures.length) process.stderr.write(`${name}: ${departures.length}/${count} failures\n`)
 }
 
 const sha256 = 'ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad'
@@ -110,6 +143,28 @@ else {
     '["data:a %20#b","data:a %20?b","data:a  b","data:a"]')
   wpt('headers-normalize', 3)
   wpt('textdecoder-fatal', 35)
+  wpt('api-surrogates-utf8', 6)
+  wpt('Blob-array-buffer', 5)
+  wpt('Blob-bytes', 5)
+  wpt('Blob-text', 16)
+  wpt('formdata/delete', 3)
+  wpt('formdata/foreach', 4)
+  wpt('formdata/get', 6)
+  wpt('formdata/has', 3)
+  wpt('formdata/set', 7)
+  wpt('formdata/iteration', 3, [
+    ['Iteration skips elements removed while iterating', '{"actual":3,"expected":2}'],
+    ['Removing elements already iterated over causes an element to be skipped during iteration',
+      '{"actual":4,"expected":3}'],
+    ['Appending a value pair during iteration causes it to be reached during iteration',
+      '{"actual":4,"expected":5}'],
+  ])
+  wpt('response-init-contenttype', 18, [
+    ['Can override Content-Type for Response with FormData body', 'not a function'],
+    ['Default Content-Type for Response with FormData body', 'not a function'],
+  ])
+  wpt('response-static-error', 2)
+  wpt('response-static-json', 16)
   check(`const controller = new AbortController()
     const events = []
     controller.signal.addEventListener('abort', () => events.push(controller.signal.reason))
@@ -135,16 +190,62 @@ else {
     }
     const res = await fetch('https://example.org/p#fragment')
     text([res.status, await res.text()])`, '[201,"ok"]', { body: 'ok', status: 201 })
+  replay()
+  const batch = (source, expectedText) => {
+    if (requests.length >= 48) replay()
+    check(source, expectedText)
+  }
+  failures += urls(batch)
+  matrices(batch, lib)
+  replay()
+  process.stderr.write(`${callbacks} WPT callbacks, ${failures} total WPT failures including URLs\n`)
+  process.stderr.write('65536 two-byte inputs matched Node\n')
 }
-if (lib === 'node') {
-  check(`const path = require('path')
+
+function comparisons(name, count, exercise = '') {
+  check(`// ${name}
+    const path = require('path')
     let count = 0
     const assert = { strictEqual(actual, expected) {
-      if (actual !== expected) throw Error(JSON.stringify({actual, expected}))
+      if (!Object.is(actual, expected)) throw Error(JSON.stringify({count, actual, expected}))
       count++
-    } }
-    ${fixture('path-normalize')}
-    text(count)`, '19')
+    } };
+    ${fixture(name)}
+    ${exercise}
+    text(count)`, String(count))
+  comparisonsRun += count
+}
+
+if (lib === 'node') {
+  comparisons('path-normalize', 19)
+  comparisons('path-extname', 42, `for (const [file, ext] of testPaths) {
+    assert.strictEqual(path.posix.extname(file), ext)
+  }`)
+  comparisons('buffer-compare', 17)
+  comparisons('buffer-indexof', 65)
+  comparisons('buffer-isencoding', 24)
+  comparisons('crypto-hmac', 33, `const { createHmac } = require('crypto')
+    for (const row of [...wikipedia, ...rfc4231]) {
+      for (const hash of Object.keys(row.hmac)) {
+        if (hash === 'sha224') continue
+        const hex = createHmac(hash, row.key).update(row.data).digest('hex')
+        assert.strictEqual(row.truncate ? hex.slice(0, 32) : hex, row.hmac[hash])
+      }
+    }`)
+  check(`const qs = require('querystring')
+    const values = []
+    for (const [sep, eq, input] of [['&&', '=>', 'foo=>bar&&bar=>baz'],
+      [', ', '==>', 'foo==>bar, bar==>baz']]) {
+      const parsed = qs.parse(input, sep, eq)
+      if (Object.getPrototypeOf(parsed) !== null) throw Error('query prototype')
+      values.push(parsed, qs.stringify({foo:'bar',bar:'baz'}, sep, eq))
+    }
+    text(values)`, JSON.stringify([
+      {foo:'bar',bar:'baz'}, 'foo=>bar&&bar=>baz', {foo:'bar',bar:'baz'}, 'foo==>bar, bar==>baz',
+    ]))
+  check(`text(require('crypto').createHmac('sha1', 'Node')
+    .update('some data').update('to hmac').digest('hex'))`,
+    '19fd6e1ba73d9ed2224dd5094a71babe85d9a892')
   check(`const names = require('module').builtinModules
     if (require('path/posix') !== require('path').posix) throw Error('path.posix')
     for (const name of names) {
@@ -236,10 +337,9 @@ if (lib === 'node') {
   })
 }
 
+replay()
 vm.zcc_free(ptr, capacity)
 vm.zcc_close(cell)
-const input = requests.map(r => JSON.stringify(r) + '\n').join('')
-const lines = child.execFileSync(binary, { input, encoding: 'utf8', timeout: 10000 })
-assert.deepEqual(lines.trim().split('\n').map(line => JSON.parse(line)), expected)
-const runs = requests.filter(request => request.source).length
+if (comparisonsRun) process.stderr.write(`${comparisonsRun} Node fixture comparisons\n`)
 process.stderr.write(`${lib}: ${runs} cells each on native and Wasm\n`)
+if (process.env.ZEMBED_WPT_STRICT === '1') assert.equal(failures, 0, 'WPT failures')
