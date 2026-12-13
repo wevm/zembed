@@ -93,6 +93,25 @@ jobs:
           path: |
             .agents/uphill/uphill.yaml
             .agents/uphill/uphill.baseline.yaml
+  # A fixed reference catches cumulative drift. Both releases run on the same CPU.
+  sessions:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: ./.github/actions/tools
+        with:
+          cache: sessions
+      - uses: actions/checkout@v4
+        with:
+          path: reference
+          ref: 70127847dfbd54e400569898edb430450827efd6
+      - name: Build the reference cell
+        working-directory: reference
+        run: '"$ZIG" build -Doptimize=ReleaseSafe'
+      - name: Compare process CPU and peak RSS
+        run: |
+          "$ZIG" build bench -- --rounds 12 --session-baseline "$PWD/reference/zig-out/bin/zembed-cell"
   # Each proof packet's TLC verdict rows and lab walks, the planted bugs the labs and the
   # simulation catch, the Lean proof with its planted bugs and the fuel lab, and test262 in
   # shards. Linux runners have 2 vCPUs, so each job holds what measured under 4 minutes there.

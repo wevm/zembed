@@ -42,9 +42,11 @@ const Graph = struct {
                 bc.readU16(bytes, pc + 1)
             else
                 bytes[pc + 1];
-            const inputs = count + effect.pop + @as(u32, @intFromBool(op == .make_class and bytes[pc + 3] != 0));
+            const inputs = count + effect.pop +
+                @as(u32, @intFromBool(op == .make_class and bytes[pc + 3] != 0));
             if (before < inputs) return error.InvalidCode;
-            const after = before - inputs + effect.push + @as(u32, @intFromBool(op == .get_super and bytes[pc + 3] != 0));
+            const after = before - inputs + effect.push +
+                @as(u32, @intFromBool(op == .get_super and bytes[pc + 3] != 0));
             if (bc.format(op) == .i32) {
                 const depth = switch (op) {
                     .try_begin => before + 1,

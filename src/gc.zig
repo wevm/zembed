@@ -137,7 +137,8 @@ fn roots(ctx: *Ctx) void {
         ref(ctx, &f.promise);
         ref(ctx, &f.derived);
     }
-    inline for (@typeInfo(vm_mod.Realm).@"struct".field_names) |name| ref(ctx, &@field(vm.realm, name));
+    inline for (@typeInfo(vm_mod.Realm).@"struct".field_names) |name|
+        ref(ctx, &@field(vm.realm, name));
     ref(ctx, &vm.jobs);
     ref(ctx, &vm.pending_derived);
     value(ctx, &vm.exception);
@@ -278,7 +279,7 @@ fn clearDead(ctx: *Ctx) void {
 /// Whether Map or Set `o` holds enough deleted entries to compact: at least 16, and at least
 /// as many as live ones, so a collection pays for each compaction with the deletes before it.
 fn sparse(o: *const heap_mod.Object) bool {
-    assert(o.class == .map or o.class == .set);
+    if (o.class != .map) assert(o.class == .set);
     assert(o.c <= o.b);
     return o.a != 0 and o.b - o.c >= 16 and o.b - o.c >= o.c;
 }
@@ -441,7 +442,13 @@ fn objectFields(ctx: *Ctx, at: u32) void {
                 const h = &ctx.vm.heap;
                 const values = h.raw(Value, o.a);
                 const meta = h.raw(u32, o.b);
-                liveness.prune(h, values[1].payload(), meta[0], values[5..][0..meta[1]], ctx.vm.marks[ctx.top..]);
+                liveness.prune(
+                    h,
+                    values[1].payload(),
+                    meta[0],
+                    values[5..][0..meta[1]],
+                    ctx.vm.marks[ctx.top..],
+                );
             }
             ref(ctx, &o.a);
             ref(ctx, &o.b);
@@ -493,7 +500,8 @@ fn entriesFit(vm: *Vm, o: *const heap_mod.Object) bool {
     if (o.a == 0) return o.b == 0;
     if (o.a % 16 != 0 or o.a < 16 or o.a >= heap.top) return false;
     const h = heap.header(o.a);
-    if (h.kind != .raw or h.flags != @backingInt(heap_mod.RawKind.values) or h.size < 16) return false;
+    if (h.kind != .raw or h.flags != @backingInt(heap_mod.RawKind.values) or h.size < 16)
+        return false;
     return @as(u64, o.b) * 16 <= h.size - 16;
 }
 

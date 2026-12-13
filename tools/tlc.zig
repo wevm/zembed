@@ -40,8 +40,8 @@ pub fn main(init: std.process.Init) !void {
     ) and args.len >= 8) args[6] else null;
     const dirs = if (dump != null) args[7..] else if (only != null) args[5..] else args[3..];
     std.debug.assert(dirs.len > 0);
-    var failures: usize = 0;
-    var rows: usize = 0;
+    var failures: u32 = 0;
+    var rows: u32 = 0;
     for (dirs) |dir_path| {
         const table_path = try std.fs.path.join(gpa, &.{ dir_path, "check.tsv" });
         defer gpa.free(table_path);
@@ -85,7 +85,7 @@ const Verdict = struct { ok: bool, found: []const u8 };
 fn keep(found: []const u8) []const u8 {
     const S = struct {
         var storage: [16][128]u8 = undefined;
-        var next: usize = 0;
+        var next: u32 = 0;
     };
     const slot = &S.storage[S.next % S.storage.len];
     S.next += 1;
@@ -159,8 +159,11 @@ fn runOne(gpa: std.mem.Allocator, io: std.Io, setup: Setup, row: Row) !Verdict {
     });
     defer gpa.free(result.stdout);
     defer gpa.free(result.stderr);
-    const out = result.stdout;
-    const passed = result.term.success() and std.mem.indexOf(
+    return verdictFor(result.stdout, result.term.success(), expect);
+}
+
+fn verdictFor(out: []const u8, success: bool, expect: []const u8) Verdict {
+    const passed = success and std.mem.indexOf(
         u8,
         out,
         "No error has been found",
@@ -185,8 +188,8 @@ fn isTemporal(out: []const u8) bool {
 /// The name of the invariant or property TLC reports as violated, borrowed from `out`.
 fn violated(out: []const u8) ?[]const u8 {
     for ([_][]const u8{ "Error: Temporal property ", "Invariant ", "Action property " }) |prefix| {
-        var at: usize = 0;
-        while (std.mem.indexOfPos(u8, out, at, prefix)) |start| : (at = start + 1) {
+        var at: u32 = 0;
+        while (std.mem.indexOfPos(u8, out, at, prefix)) |start| : (at = @intCast(start + 1)) {
             const rest = out[start + prefix.len ..];
             const end = std.mem.indexOf(
                 u8,

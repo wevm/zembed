@@ -189,16 +189,12 @@ pub fn exec(
     assert(at <= start);
     // On a Latin-1 subject, a position whose byte cannot start a match is skipped without an
     // attempt. Skip only positions where the first test must fail.
-    assert(lead == null or !header.flags.sticky);
+    if (lead != null) assert(!header.flags.sticky);
     const first: ?First = if (subject.is_wide) null else lead;
     while (true) {
         if (first) |f| {
             const bytes = subject.narrow;
-            // A word-start match cannot start after a word byte, where its `\b` fails.
-            while (at < subject.len and (!f.set.isSet(bytes[at]) or
-                (f.word_start and at > 0 and isWord(bytes[at - 1], false)))) at += 1;
-            // Every match starts with a character, so none starts at the end.
-            if (at >= subject.len) return .no_match;
+            at = nextCandidate(f, bytes, at) orelse return .no_match;
             if (f.span) |span| {
                 // The matcher spends a step on the repetition and one on the match.
                 if (steps.* < 2) return .out_of_steps;
@@ -229,6 +225,17 @@ pub fn exec(
         if (header.flags.sticky or at >= subject.len) return .no_match;
         at = subject.advance(at);
     }
+}
+
+// A word-start match cannot start after a word byte. A lead always consumes a character.
+fn nextCandidate(first: First, bytes: []const u8, start: u32) ?u32 {
+    var at = start;
+    while (at < bytes.len) : (at += 1) {
+        if (!first.set.isSet(bytes[at])) continue;
+        if (first.word_start and at > 0 and isWord(bytes[at - 1], false)) continue;
+        return at;
+    }
+    return null;
 }
 
 /// The Latin-1 bytes that can start a match.
@@ -306,7 +313,7 @@ fn firstOf(set: FirstSet, boundary: bool) First {
         const b = it.next() orelse break;
         words = isWord(@intCast(b), false);
     }
-    assert(!words or boundary);
+    if (words) assert(boundary);
     return .{ .set = set, .word_start = words };
 }
 
@@ -540,7 +547,7 @@ const Run = struct {
 
     fn last(run: Run) u32 {
         assert(run.len >= 1);
-        assert(run.step == 1 or run.step == 2);
+        if (run.step != 1) assert(run.step == 2);
         return run.start + (run.len - 1) * run.step;
     }
 };
@@ -561,7 +568,7 @@ fn canonicalize(c: u32, unicode: bool) u32 {
         return c;
     }
     const table = foldTable(unicode);
-    assert(c <= 0x10FFFF or !unicode);
+    if (c > 0x10FFFF) assert(!unicode);
     var low: u32 = 0;
     var high: u32 = @intCast(table.len);
     while (low < high) {
@@ -754,7 +761,7 @@ fn foldRanges(gpa: std.mem.Allocator, list: *RangeList) error{OutOfMemory}!void 
     defer other.deinit(gpa);
     try appendNoncanonical(gpa, &other, true);
     try subtractRanges(gpa, list, other.items);
-    assert(list.items.len == 0 or list.items[list.items.len - 1][1] <= 0x10FFFF);
+    if (list.items.len != 0) assert(list.items[list.items.len - 1][1] <= 0x10FFFF);
 }
 
 /// A class of the `v` flag: code points, and strings of other lengths sorted by `stringLess`
@@ -1294,7 +1301,7 @@ const Parser = struct {
     }
 
     fn openLook(p: *Parser, frame: *Frame, behind: bool, skip: u32) CompileError!void {
-        assert(skip == 3 or skip == 4);
+        if (skip != 3) assert(skip == 4);
         const negative = p.peek(skip - 1) == '!';
         p.i += skip;
         frame.kind = if (behind) kind_behind else kind_ahead;
@@ -1677,7 +1684,7 @@ const Parser = struct {
     }
 
     fn addAtom(p: *Parser, list: *RangeList, a: Atom) CompileError!void {
-        assert(a.set == 0 or a.c == 0);
+        if (a.set != 0) assert(a.c == 0);
         assert(a.c <= 0x10FFFF);
         if (a.set == 0) return list.append(p.gpa, .{ a.c, a.c });
         if (a.set == 'p') return list.appendSlice(p.gpa, p.prop.items);
@@ -1698,7 +1705,7 @@ const Parser = struct {
 
     /// Emits a class of sorted, merged ranges as they are.
     fn writeClass(p: *Parser, ranges: []const Range, mode: u8) CompileError!void {
-        assert(ranges.len == 0 or ranges[ranges.len - 1][1] <= 0x10FFFF);
+        if (ranges.len != 0) assert(ranges[ranges.len - 1][1] <= 0x10FFFF);
         assert(mode & ~(mode_backward | mode_icase) == 0);
         if (ranges.len > max_ranges) return p.fail("too many ranges");
         var head: [4]u8 = .{ op_class, mode, 0, 0 };
@@ -1836,7 +1843,7 @@ const Parser = struct {
 
     /// Consumes the `&&` or `--` before the next operand of an intersection or subtraction.
     fn setOperator(p: *Parser, op: u8) CompileError!void {
-        assert(op == 1 or op == 2);
+        if (op != 1) assert(op == 2);
         const ok = if (op == 1)
             p.peek(0) == '&' and p.peek(1) == '&' and p.peek(2) != '&'
         else
@@ -2294,7 +2301,7 @@ const Subject = struct {
                 .pairs = unicode,
             },
         };
-        assert(!subject.pairs or subject.is_wide);
+        if (subject.pairs) assert(subject.is_wide);
         assert(subject.len < none);
         return subject;
     }
@@ -2464,7 +2471,7 @@ fn disjoint(code: []const u8, a: u32, b: u32) bool {
 
 fn atomLen(code: []const u8, pc: u32) u32 {
     const op = code[pc];
-    assert(op == op_char or op == op_any or op == op_dot or op == op_class);
+    if (op != op_char and op != op_any and op != op_dot) assert(op == op_class);
     assert(pc + 2 <= code.len);
     return switch (op) {
         op_char => 6,
@@ -2631,7 +2638,7 @@ const Vm = struct {
     }
 
     fn undo(vm: *Vm, record: Record) void {
-        assert(record.tag == tag_cap or record.tag == tag_reg);
+        if (record.tag != tag_cap) assert(record.tag == tag_reg);
         if (record.tag == tag_cap) {
             assert(record.a < vm.caps.len);
             vm.caps[record.a] = @bitCast(record.b);
@@ -2682,7 +2689,7 @@ const Vm = struct {
             op_star => return vm.star(),
             else => unreachable,
         }
-        assert(vm.pc != pc or code[pc] == op_goto);
+        if (vm.pc == pc) assert(code[pc] == op_goto);
         return flow_next;
     }
 
@@ -2972,7 +2979,8 @@ const Vm = struct {
         }
         if (greedy) {
             const keep = code[pc + 1] & star_keeps != 0;
-            if (pos != bound and !keep) try vm.push(.{ .tag = tag_greedy, .a = pc, .b = pos, .c = bound });
+            if (pos != bound and !keep)
+                try vm.push(.{ .tag = tag_greedy, .a = pc, .b = pos, .c = bound });
         } else if (count < max) {
             try vm.push(.{ .tag = tag_lazy, .a = pc, .b = pos, .c = count });
         }

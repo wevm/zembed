@@ -1,4 +1,4 @@
-//! Promises, the job queue, and the activations that hold suspended async frames. A promise
+//! Promises, the job queue, and async resumption. A promise
 //! keeps its state in `b` (0 pending, 1 fulfilled, 2 rejected), its result in `value`, and its
 //! reactions in the raw cell `a`, `c` of them, four values each: the fulfill handler, the reject
 //! handler, the derived promise or activation, and the kind (0 for `then`, 1 for `await`).
@@ -21,7 +21,7 @@ const gc = @import("gc.zig");
 const Value = heap_mod.Value;
 const Vm = vm_mod.Vm;
 const Error = vm_mod.Error;
-const Frame = vm_mod.Frame;
+const frames = @import("activation.zig");
 
 pub fn create(vm: *Vm) Error!Value {
     const p = try vm.newObject(vm.realm.promise, .promise);
@@ -75,7 +75,8 @@ pub fn resolve(vm: *Vm, p: Value, v: Value) Error!void {
             .value => |t| t,
             .accessor => |a| blk: {
                 const g = vm.obj(a).value;
-                if (g != .undefined and vm.obj(g).class != .native) return enqueue(vm, v, .undefined, p, 5);
+                if (g != .undefined and vm.obj(g).class != .native)
+                    return enqueue(vm, v, .undefined, p, 5);
                 break :blk try vm_mod.getProp(vm, v, try vm.key("then"));
             },
             .proxy => return enqueue(vm, v, .undefined, p, 5),
@@ -92,6 +93,9 @@ pub fn reject(vm: *Vm, p: Value, reason: Value) Error!void {
 
 /// Sets `p`'s state and queues its reactions. Allocates every job before it changes `p`.
 fn settle(vm: *Vm, p: Value, state: u32, v: Value) Error!void {
+    assert(isPromise(vm, p));
+    assert(state >= 1);
+    assert(state <= 2);
     const o = vm.obj(p);
     assert(o.b == 0);
     const n = o.c;
@@ -110,17 +114,33 @@ fn settle(vm: *Vm, p: Value, state: u32, v: Value) Error!void {
 }
 
 /// Registers a reaction on promise `p`, or queues it when `p` has settled.
-pub fn addReaction(vm: *Vm, p: Value, on_ok: Value, on_err: Value, target: Value, kind: u32) Error!void {
+pub fn addReaction(
+    vm: *Vm,
+    p: Value,
+    on_ok: Value,
+    on_err: Value,
+    target: Value,
+    kind: u32,
+) Error!void {
     const o = vm.obj(p);
     if (o.b != 0) {
         const state = o.b;
-        return enqueue(vm, reactionHandler(on_ok, on_err, state, kind), o.value, target, reactionTag(state, kind));
+        return enqueue(
+            vm,
+            reactionHandler(on_ok, on_err, state, kind),
+            o.value,
+            target,
+            reactionTag(state, kind),
+        );
     }
     const cap: u32 = if (o.a == 0) 0 else (vm.heap.header(o.a).size - 16) / 32;
     if (o.c == cap) {
         const cell = try vm.heap.rawCell(.values, @max(2, cap * 2) * 32);
         const fresh = vm.obj(p);
-        if (fresh.a != 0) @memcpy(vm.heap.raw(Value, cell)[0 .. fresh.c * 4], vm.heap.raw(Value, fresh.a)[0 .. fresh.c * 4]);
+        if (fresh.a != 0) @memcpy(
+            vm.heap.raw(Value, cell)[0 .. fresh.c * 4],
+            vm.heap.raw(Value, fresh.a)[0 .. fresh.c * 4],
+        );
         fresh.a = cell;
     }
     const fresh = vm.obj(p);
@@ -131,25 +151,31 @@ pub fn addReaction(vm: *Vm, p: Value, on_ok: Value, on_err: Value, target: Value
 
 /// The job tag for a reaction of `kind` (0 `then`, 1 `await`, 2 adoption) to `state`.
 fn reactionTag(state: u32, kind: u32) u32 {
-    assert(state == 1 or state == 2);
+    assert(state >= 1);
+    assert(state <= 2);
     assert(kind <= 2);
     return if (kind == 1) state + 1 else state - 1;
 }
 
 fn reactionHandler(on_ok: Value, on_err: Value, state: u32, kind: u32) Value {
-    assert(state == 1 or state == 2);
+    assert(state >= 1);
+    assert(state <= 2);
     if (kind != 0) return .undefined;
     return if (state == 1) on_ok else on_err;
 }
 
 fn reserveJobs(vm: *Vm, n: u32) Error!void {
+    assert(vm.job_head <= vm.job_len);
     const used = vm.job_len - vm.job_head;
     const cap: u32 = if (vm.jobs == 0) 0 else (vm.heap.header(vm.jobs).size - 16) / 32;
     if (vm.job_len + n <= cap) return;
     const fresh_cap = @max(16, (used + n) * 2);
     const cell = try vm.heap.rawCell(.values, fresh_cap * 32);
     if (used > 0) {
-        @memcpy(vm.heap.raw(Value, cell)[0 .. used * 4], vm.heap.raw(Value, vm.jobs)[vm.job_head * 4 .. vm.job_len * 4]);
+        @memcpy(
+            vm.heap.raw(Value, cell)[0 .. used * 4],
+            vm.heap.raw(Value, vm.jobs)[vm.job_head * 4 .. vm.job_len * 4],
+        );
     }
     vm.jobs = cell;
     vm.job_head = 0;
@@ -158,6 +184,8 @@ fn reserveJobs(vm: *Vm, n: u32) Error!void {
 }
 
 fn pushJob(vm: *Vm, handler: Value, arg: Value, target: Value, tag: u32) void {
+    assert(tag <= 5);
+    assert(vm.jobs != 0);
     const j = vm.heap.raw(Value, vm.jobs)[vm.job_len * 4 ..][0..4];
     j.* = .{ handler, arg, target, Value.number(@floatFromInt(tag)) };
     vm.job_len += 1;
@@ -168,84 +196,9 @@ pub fn enqueue(vm: *Vm, handler: Value, arg: Value, target: Value, tag: u32) Err
     pushJob(vm, handler, arg, target, tag);
 }
 
-/// Save registers below the resume destination. Delegation keeps both iterator registers.
-pub fn suspendFrame(vm: *Vm, f: *const Frame, pc: u32, end: u32) Error!Value {
-    assert(end <= vm.sp);
-    assert(end >= f.base);
-    const n = end - f.base;
-    const nh = vm.nh - f.handlers;
-    const values = try vm.heap.rawCell(.values, (5 + n) * 8);
-    const meta = try vm.heap.rawCell(.bytes, (4 + nh * 3) * 4);
-    const act = try vm.newObject(0, .activation);
-    const vs = vm.heap.raw(Value, values);
-    vs[0] = Value.object(f.closure);
-    vs[1] = Value.object(f.code);
-    vs[2] = f.this;
-    vs[3] = f.rest;
-    vs[4] = if (f.promise == 0) .undefined else Value.object(f.promise);
-    @memcpy(vs[5..][0..n], vm.stack[f.base..][0..n]);
-    const m = vm.heap.raw(u32, meta);
-    m[0] = pc;
-    m[1] = n;
-    m[2] = nh;
-    m[3] = 0;
-    var i: u32 = 0;
-    while (i < nh) : (i += 1) {
-        const h = vm.handlers[f.handlers + i];
-        m[4 + i * 3] = @backingInt(h.kind);
-        m[5 + i * 3] = h.pc;
-        m[6 + i * 3] = h.sp - f.base;
-    }
-    const o = vm.obj(act);
-    o.a = values;
-    o.b = meta;
-    return act;
-}
-
-/// A different caller can resume the activation. Reserve its largest register window,
-/// including the same scratch space as run.enter, even when few locals survived the pause.
-pub fn fits(vm: *Vm, base: u32, values: []const Value, saved: u32) bool {
-    const code = vm.heap.code(values[1].payload());
-    assert(base <= vm.stack.len);
-    assert(saved >= code.nslots);
-    return @max(saved + 64, code.nslots + code.stack + 16) < vm.stack.len - base;
-}
-
-/// Pushes a frame from `activation` at the top of the stack, ready to step, with `flags` and
-/// `derived` (a generator frame's generator object).
-pub fn resumeFrame(vm: *Vm, activation: Value, flags: u8, derived: u32) Error!void {
-    const o = vm.obj(activation);
-    const vs = vm.heap.raw(Value, o.a);
-    const m = vm.heap.raw(u32, o.b);
-    const n = m[1];
-    const nh = m[2];
-    if (vm.fp >= vm.frames.len or !fits(vm, vm.sp, vs, n) or vm.nh + nh > vm.handlers.len) {
-        return vm.throwError(vm.realm.range_error, "Maximum call stack size exceeded");
-    }
-    const base = vm.sp;
-    @memcpy(vm.stack[base..][0..n], vs[5..][0..n]);
-    vm.sp = base + n;
-    vm.frames[vm.fp] = .{
-        .closure = vs[0].payload(),
-        .code = vs[1].payload(),
-        .pc = m[0],
-        .base = base,
-        .ret_sp = base,
-        .this = vs[2],
-        .rest = vs[3],
-        .promise = if (vs[4] == .undefined) 0 else vs[4].payload(),
-        .derived = derived,
-        .handlers = vm.nh,
-        .via = vm.via,
-        .flags = flags,
-    };
-    vm.fp += 1;
-    var i: u32 = 0;
-    while (i < nh) : (i += 1) {
-        vm.handlers[vm.nh] = .{ .kind = @fromBackingInt(@as(u8, @intCast(m[4 + i * 3]))), .pc = m[5 + i * 3], .sp = base + m[6 + i * 3] };
-        vm.nh += 1;
-    }
-}
+pub const suspendFrame = frames.suspendFrame;
+pub const resumeFrame = frames.resumeFrame;
+pub const fits = frames.fits;
 
 /// Runs queued jobs until none is left. Returns early when the fuel runs out or `exit()` runs.
 pub fn runJobs(vm: *Vm) vm_mod.Status {
@@ -299,7 +252,7 @@ fn runJob(vm: *Vm) Error!vm_mod.Status {
             return callJob(vm, j[0], .undefined, &.{j[1]}, j[2]);
         },
         2, 3 => {
-            try resumeFrame(vm, j[2], vm_mod.flag_resumed, 0);
+            try frames.resumeFrame(vm, j[2], vm_mod.flag_resumed, 0);
             vm.job_head += 1;
             if (tag == 2) {
                 vm.land(vm.sp, j[1]);
@@ -315,24 +268,30 @@ fn runJob(vm: *Vm) Error!vm_mod.Status {
                 vm.job_head += 1;
                 return .done;
             }
-            const fns = try @import("builtins.zig").resolvingFunctions(vm, j[2]);
-            const f = try vm_mod.getProp(vm, Value.object(vm.realm.js), try vm.key("thenableJob"));
-            assert(vm_mod.isCallable(vm, f));
-            const call_args = [_]Value{ j[0], fns[0], fns[1], j[2], j[1] };
-            return callJob(vm, f, .undefined, &call_args, .undefined);
+            return thenableJob(vm, &j, true);
         },
-        5 => {
-            const fns = try @import("builtins.zig").resolvingFunctions(vm, j[2]);
-            const f = try vm_mod.getProp(vm, Value.object(vm.realm.js), try vm.key("thenableJob"));
-            assert(vm_mod.isCallable(vm, f));
-            return callJob(vm, f, .undefined, &.{ j[0], fns[0], fns[1], j[2] }, .undefined);
-        },
+        5 => return thenableJob(vm, &j, false),
         else => unreachable,
     }
 }
 
+// Tag 4 supplies an already resolved method. Tag 5 defers the lookup to JavaScript.
+fn thenableJob(vm: *Vm, job: *const [4]Value, has_method: bool) Error!vm_mod.Status {
+    const fns = try @import("builtins.zig").resolvingFunctions(vm, job[2]);
+    const f = try vm_mod.getProp(vm, Value.object(vm.realm.js), try vm.key("thenableJob"));
+    assert(vm_mod.isCallable(vm, f));
+    const args = [_]Value{ job[0], fns[0], fns[1], job[2], job[1] };
+    return callJob(vm, f, .undefined, args[0..if (has_method) @as(u32, 5) else 4], .undefined);
+}
+
 /// Calls `handler` as a job whose completion settles `derived` (when it is a promise).
-fn callJob(vm: *Vm, handler: Value, this: Value, args: []const Value, derived: Value) Error!vm_mod.Status {
+fn callJob(
+    vm: *Vm,
+    handler: Value,
+    this: Value,
+    args: []const Value,
+    derived: Value,
+) Error!vm_mod.Status {
     const o = vm.obj(handler);
     // A native other than a resolving function may redirect to a JavaScript path, as `String`
     // does for an object, and a special one, such as a bound function, needs the call path
@@ -355,7 +314,13 @@ fn callJob(vm: *Vm, handler: Value, this: Value, args: []const Value, derived: V
 }
 
 /// `callJob` for a handler `invokeNative` or a frame can run.
-fn callDirect(vm: *Vm, handler: Value, this: Value, args: []const Value, derived: Value) Error!vm_mod.Status {
+fn callDirect(
+    vm: *Vm,
+    handler: Value,
+    this: Value,
+    args: []const Value,
+    derived: Value,
+) Error!vm_mod.Status {
     const o = vm.obj(handler);
     if (o.class == .native) {
         // Only a resolving function reaches here, and a second call of one changes nothing, so
@@ -379,7 +344,15 @@ fn callDirect(vm: *Vm, handler: Value, this: Value, args: []const Value, derived
     @memcpy(vm.stack[base + 1 ..][0..args.len], args);
     vm.sp = base + 1 + @as(u32, @intCast(args.len));
     vm.pending_derived = if (derived.isObject()) derived.payload() else 0;
-    run_mod.enter(vm, handler, this, base, base + 1, @intCast(args.len), vm_mod.flag_job) catch |err| {
+    run_mod.enter(
+        vm,
+        handler,
+        this,
+        base,
+        base + 1,
+        @intCast(args.len),
+        vm_mod.flag_job,
+    ) catch |err| {
         vm.sp = base;
         return err;
     };

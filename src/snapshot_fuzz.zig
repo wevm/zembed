@@ -106,7 +106,7 @@ const Find = enum { tag, null_object, class, collection_count, inline_cap, props
 /// the first object. A size that overflows the walk cannot pass the writer, which asserts each
 /// header, so `deltaDecode`'s check meets it only through `fuzzOne`'s edits.
 fn plant(heap: []u8, find: Find) !void {
-    var at: usize = 16;
+    var at: u32 = 16;
     while (at < heap.len) {
         const kind = heap[at];
         const size = std.mem.readInt(u32, heap[at + 4 ..][0..4], .little);
@@ -235,13 +235,23 @@ test "fuzz: an edited snapshot with a fresh checksum is refused or reads as a so
         var w: std.Io.Writer.Allocating = .init(gpa);
         defer w.deinit();
         try js.snapshot.write(&space.vm, gpa, &w.writer, &.{});
-        try testing.expectError(error.BadSnapshot, js.snapshot.read(&space.vm, space.buffers, w.written()));
+        try testing.expectError(
+            error.BadSnapshot,
+            js.snapshot.read(&space.vm, space.buffers, w.written()),
+        );
     }
     // The edits the fuzzer found, each refused: a value with no known tag, an object value
     // that names no cell, an object class past the last, a Set with more live entries than
     // entries, and a property table that runs past its cell, inline or not. Each goes into the
     // read heap, which a new snapshot then carries.
-    const finds = [_]Find{ .tag, .null_object, .class, .collection_count, .inline_cap, .props_count };
+    const finds = [_]Find{
+        .tag,
+        .null_object,
+        .class,
+        .collection_count,
+        .inline_cap,
+        .props_count,
+    };
     for (finds) |find| {
         try js.snapshot.read(&space.vm, space.buffers, snapshot);
         try plant(space.vm.heap.bytes[0..space.vm.heap.top], find);
@@ -268,7 +278,10 @@ test "fuzz: an edited snapshot with a fresh checksum is refused or reads as a so
     var interior: std.Io.Writer.Allocating = .init(gpa);
     defer interior.deinit();
     try js.snapshot.write(&space.vm, gpa, &interior.writer, &.{});
-    try testing.expectError(error.BadSnapshot, js.snapshot.read(&space.vm, space.buffers, interior.written()));
+    try testing.expectError(
+        error.BadSnapshot,
+        js.snapshot.read(&space.vm, space.buffers, interior.written()),
+    );
     // The corpus edits the header, the scalars, the frames, and the heap.
     try testing.fuzz(Context{ .space = &space, .edited = edited }, fuzzOne, .{ .corpus = &.{
         entry(8, 0, 0xff),

@@ -1,4 +1,4 @@
-//! Traceability for one packet: every law in `DESIGN.md` names an invariant or property that
+//! Traceability for one packet: every law in `README.md` names an invariant or property that
 //! the TLA+ spec defines, a spec mutation config, a code mutation in `mutations.json`, and a test
 //! that exists in the named Zig file. Every invariant and property in the design config is
 //! cited by some law. fx's `traceability.ts` (tests/tla/drivers at 1ed36ddd) in Zig.
@@ -14,8 +14,8 @@
 //!
 //! The test is an integration test (`AGENTS.md`, Testing): `sim:NAME` in `tests/sim`, which the
 //! `sim` step runs, `jsdiff:NAME`, a case of the file `tests/js/` names by the part of NAME
-//! before its first `-`, or `jsmod:NAME`, a module graph in `tests/js/modules.txt`. The law's code mutation names it in
-//! its `check`, so `zig build mutate` plants the bug and that test catches it. A law whose bug
+//! before its first `-`, or `jsmod:NAME`, a graph in `tests/js/modules.txt`. The mutation's
+//! `check` names that test. `zig build mutants` requires it to catch the bug. A law whose bug
 //! no host can reach names `lab:NAME`, and its mutation states why in `unreachable`.
 const std = @import("std");
 
@@ -40,9 +40,10 @@ pub fn main(init: std.process.Init) !void {
             );
         }
     }.f;
-    const design = try read(arena, io, dir, "DESIGN.md");
-    const mutations = if (model_only) "" else try read(arena, io, dir, "mutations.json");
-    const check = try read(arena, io, dir, "check.tsv");
+    const design = try read(arena, io, dir, "README.md");
+    const model = try std.fs.path.join(arena, &.{ dir, "tla" });
+    const mutations = if (model_only) "" else try read(arena, io, model, "mutations.json");
+    const check = try read(arena, io, model, "check.tsv");
     // The model: the spec named in check.tsv's first row.
     const spec_name = blk: {
         var lines = std.mem.splitScalar(u8, check, '\n');
@@ -53,10 +54,10 @@ pub fn main(init: std.process.Init) !void {
         }
         return error.EmptyCheckTable;
     };
-    const tla = try read(arena, io, dir, try arena.print("{s}.tla", .{spec_name}));
+    const tla = try read(arena, io, model, try arena.print("{s}.tla", .{spec_name}));
 
-    var problems: usize = 0;
-    var laws: usize = 0;
+    var problems: u32 = 0;
+    var laws: u32 = 0;
     var cited: std.ArrayList([]const u8) = .empty;
     var lines = std.mem.splitScalar(u8, design, '\n');
     while (lines.next()) |line| {
@@ -148,7 +149,11 @@ pub fn main(init: std.process.Init) !void {
         // Where the test is defined, and what the mutation's check must hold to run it.
         const where: struct { file: []const u8, holds: []const u8, runs: []const u8 } =
             if (std.mem.eql(u8, kind, "sim"))
-                .{ .file = try arena.print("tests/sim/{s}.zig", .{name}), .holds = "", .runs = "sim" }
+                .{
+                    .file = try arena.print("tests/sim/{s}.zig", .{name}),
+                    .holds = "",
+                    .runs = "sim",
+                }
             else if (std.mem.eql(u8, kind, "jsdiff"))
                 .{
                     .file = try arena.print(
@@ -173,7 +178,8 @@ pub fn main(init: std.process.Init) !void {
             problems += say(law, "test file {s} does not exist", where.file);
             continue;
         };
-        if (std.mem.indexOf(u8, source, where.holds) == null) problems += say(law, "names test {s}, which does not exist", test_name);
+        if (std.mem.indexOf(u8, source, where.holds) == null)
+            problems += say(law, "names test {s}, which does not exist", test_name);
         if (code_mut) |m| {
             if (!checkRuns(arena, mutations, m, where.runs)) problems += say(
                 law,
@@ -182,13 +188,13 @@ pub fn main(init: std.process.Init) !void {
             );
         }
     }
-    if (laws == 0) problems += say("DESIGN.md", "has no laws", "");
+    if (laws == 0) problems += say("README.md", "has no laws", "");
 
     // Every invariant and property the design config checks is cited by a law, or is TypeOK.
     const design_cfg = try read(
         arena,
         io,
-        dir,
+        model,
         try arena.print(
             "{s}.cfg",
             .{std.ascii.lowerString(try arena.alloc(u8, spec_name.len), spec_name)},
@@ -284,7 +290,7 @@ fn dashed(arena: std.mem.Allocator, name: []const u8) []const u8 {
     return out;
 }
 
-fn say(law: []const u8, comptime message: []const u8, arg: []const u8) usize {
+fn say(law: []const u8, comptime message: []const u8, arg: []const u8) u32 {
     if (comptime std.mem.indexOf(u8, message, "{s}") != null) {
         std.debug.print("{s}: " ++ message ++ "\n", .{ law, arg });
     } else {

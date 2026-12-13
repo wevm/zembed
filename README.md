@@ -1,9 +1,14 @@
-<h1 align="center">zembed</h1>
+<h1 align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset=".github/assets/zembed-white.svg">
+    <img alt="zembed" src=".github/assets/zembed.svg" width="240">
+  </picture>
+</h1>
 
 <p align="center">A resumable JavaScript engine for Code Mode.</p>
 
 <p align="center">
-  <a href="https://wevm.github.io/zembed/uphill/main/"><img alt="Uphill score" src="https://img.shields.io/endpoint?url=https%3A%2F%2Fwevm.github.io%2Fzembed%2Fuphill%2Fmain%2Fbadge.json"></a>
+  <a href="https://wevm.github.io/zembed/uphill/main/"><img alt="Uphill score" src="https://wevm.github.io/zembed/uphill/main/badges/score.svg"></a>
 </p>
 
 <p align="center">
@@ -12,7 +17,7 @@
 
 ## Overview
 
-Run agent-written JavaScript inside your app. Pause mid-loop, save the execution state, and resume in another process without starting over.
+Run agent-written JavaScript inside an app. Pause mid-loop, save the execution state, and resume in another process without starting over.
 
 zembed runs each script in a **cell**. The host controls its memory, execution budget and I/O.
 
@@ -51,7 +56,10 @@ Cells accept annotations, aliases, interfaces, tuples, generics, overloads, pred
 
 ## Concepts
 
-In Code Mode, an agent writes one script to combine several tool calls. In these examples, the host answers `tools.*` calls with sample data. The script sends only the result back through `text()`.
+The [specs](specs/) explain how zembed works, from the [register stack](specs/005-register-stack/)
+to the [job queue](specs/011-promises/).
+
+In Code Mode, an agent combines tool calls in one script. In these examples, the host answers `tools.*` calls with sample data. The script sends only the result back through `text()`.
 
 ### Execution as data
 
@@ -178,7 +186,7 @@ The host sets a total work budget in **fuel** and a slice for each turn. A short
                      snapshot
 ```
 
-An optimized loop charges for the calls and branches it takes. The [fuel model](spec/cellrun/Fuel.lean) proves that splitting the same work across slices preserves its total cost.
+An optimized loop charges for the calls and branches it takes. The [fuel model](specs/018-cells/lean/Fuel.lean) proves that splitting the same work across slices preserves its total cost.
 
 <details>
 <summary>Example: flag teams over their travel budgets</summary>
@@ -270,7 +278,7 @@ const shipped = new Set(await tools.shippedIds({ ids: rows.map(row => row.id) })
 text(rows.filter(row => !shipped.has(row.id)))
 ```
 
-At `shippedIds`, the snapshot holds many `{ id, due }` pairs. Consecutive order IDs and repeated ship dates produce small or zero differences.
+At `shippedIds`, the snapshot holds `{ id, due }` pairs. Consecutive order IDs and repeated ship dates produce small or zero differences.
 
 </details>
 
@@ -407,4 +415,4 @@ Run `zig build bench` for zembed alone. The [benchmark guide](bench/README.md) l
 
 ---
 
-[Benchmarks](bench/README.md) · [Proofs](spec/) · [Contributing](AGENTS.md) · [djs](src/LICENSE-djs) · [MIT](LICENSE-MIT) or [Apache-2.0](LICENSE-APACHE)
+[Benchmarks](bench/README.md) · [Specs](specs/) · [Contributing](AGENTS.md) · [djs](src/LICENSE-djs) · [MIT](LICENSE-MIT) or [Apache-2.0](LICENSE-APACHE)

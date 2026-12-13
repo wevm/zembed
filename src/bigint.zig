@@ -3,8 +3,8 @@
 //! quadratic radix conversion. Limbs are `u32` so every product fits a `u64`, which wasm has.
 //!
 //! A BigInt lives in a raw bytes cell. Its header's `len` counts the bytes of the limbs in use,
-//! with no high zero limb, and its `pad` byte is 1 for a negative value. Zero has no limbs and is never
-//! negative. A magnitude of 2^`max_bits` or more throws "BigInt is too large".
+//! with no high zero limb. Its `pad` byte marks negative values. Zero has no limbs or sign.
+//! A magnitude of 2^`max_bits` or more throws "BigInt is too large".
 //!
 //! The functions over limb slices take every buffer from their caller and allocate nothing. A
 //! VM operation allocates its result and scratch cells first, then computes, so a collection
@@ -35,8 +35,8 @@ pub fn bitLen(m: []const u32) u64 {
 
 /// Compares two trimmed magnitudes.
 pub fn cmpMag(a: []const u32, b: []const u32) std.math.Order {
-    assert(a.len == 0 or a[a.len - 1] != 0);
-    assert(b.len == 0 or b[b.len - 1] != 0);
+    if (a.len != 0) assert(a[a.len - 1] != 0);
+    if (b.len != 0) assert(b[b.len - 1] != 0);
     if (a.len != b.len) return std.math.order(a.len, b.len);
     var i = a.len;
     while (i > 0) {
@@ -118,7 +118,10 @@ pub fn divMag(q: []u32, r: []u32, a: []const u32, b: []const u32, un: []u32, vn:
     const n = b.len;
     assert(n >= 2);
     assert(m >= n);
-    assert(q.len >= m - n + 1 and r.len >= n and un.len >= m + 1 and vn.len >= n);
+    assert(q.len >= m - n + 1);
+    assert(r.len >= n);
+    assert(un.len >= m + 1);
+    assert(vn.len >= n);
     const s: u5 = @intCast(@clz(b[n - 1]));
     shlInto(vn[0..n], b, s);
     un[m] = if (s == 0) 0 else a[m - 1] >> @intCast(@as(u6, 32) - s);
@@ -196,7 +199,10 @@ pub fn shrMag(out: []u32, m: []const u32, bits: u64) struct { len: u32, lost: bo
     if (s != 0) lost = lost or (m[whole] & ((@as(u32, 1) << s) - 1)) != 0;
     const n = m.len - whole;
     for (0..n) |i| {
-        const hi: u32 = if (s == 0 or whole + i + 1 >= m.len) 0 else m[whole + i + 1] << @intCast(@as(u6, 32) - s);
+        const hi: u32 = if (s == 0 or whole + i + 1 >= m.len)
+            0
+        else
+            m[whole + i + 1] << @intCast(@as(u6, 32) - s);
         out[i] = (m[whole + i] >> s) | hi;
     }
     return .{ .len = trimmed(out[0..n]), .lost = lost };
@@ -228,7 +234,14 @@ pub const BitOp = enum { band, bor, bxor };
 
 /// `out = a op b` over two's complement, as ECMA-262's BigInt::bitwiseOp defines it, and
 /// returns the length and sign. `out` holds `max(a.len, b.len) + 1` limbs.
-pub fn bitwise(out: []u32, op: BitOp, a: []const u32, a_neg: bool, b: []const u32, b_neg: bool) struct { len: u32, neg: bool } {
+pub fn bitwise(
+    out: []u32,
+    op: BitOp,
+    a: []const u32,
+    a_neg: bool,
+    b: []const u32,
+    b_neg: bool,
+) struct { len: u32, neg: bool } {
     const n = @max(a.len, b.len) + 1;
     assert(out.len >= n);
     var ba = a_neg;
@@ -304,7 +317,8 @@ pub fn toF64(mag: []const u32) f64 {
 /// The magnitude of an integral double into `out`, which holds 33 limbs, and its length.
 pub fn fromF64(out: []u32, x: f64) u32 {
     assert(out.len >= 33);
-    assert(x == @trunc(x) and !std.math.isInf(x));
+    assert(x == @trunc(x));
+    assert(!std.math.isInf(x));
     const a = @abs(x);
     if (a < 1) return 0;
     const bits: u64 = @bitCast(a);
@@ -327,9 +341,9 @@ const digit_chars = "0123456789abcdefghijklmnopqrstuvwxyz";
 
 /// The most digits a magnitude of `bits` bits writes in `radix`, as an upper bound.
 pub fn maxDigits(bits: u64, radix: u8) u64 {
-    assert(radix >= 2 and radix <= 36);
-    // log2(radix) is at least the floor of it, so `bits / floor(log2(radix)) + 1` bounds the
-    // count from above.
+    assert(radix >= 2);
+    assert(radix <= 36);
+    // Rounding the bits per digit down makes the digit count an upper bound.
     const per: u64 = std.math.log2_int(u8, radix);
     return bits / per + 1;
 }
@@ -337,7 +351,8 @@ pub fn maxDigits(bits: u64, radix: u8) u64 {
 /// Writes the digits of `work`, a copy of a trimmed magnitude that this destroys, in `radix`,
 /// at the end of `buf`, and returns them. Zero writes "0".
 pub fn toDigits(buf: []u8, work: []u32, radix: u8) []u8 {
-    assert(radix >= 2 and radix <= 36);
+    assert(radix >= 2);
+    assert(radix <= 36);
     var len = trimmed(work);
     var at = buf.len;
     if (len == 0) {
@@ -355,7 +370,8 @@ pub fn toDigits(buf: []u8, work: []u32, radix: u8) []u8 {
             var k: u6 = 0;
             while (k < w) : (k += 1) {
                 const i = bit + k;
-                if (i < total) d |= ((work[@intCast(i / 32)] >> @intCast(i % 32)) & 1) << @intCast(k);
+                if (i < total)
+                    d |= ((work[@intCast(i / 32)] >> @intCast(i % 32)) & 1) << @intCast(k);
             }
             at -= 1;
             buf[at] = digit_chars[d];
@@ -536,7 +552,8 @@ pub fn fromNumber(vm: *Vm, x: f64) Error!Value {
     if (std.math.isNan(x) or std.math.isInf(x)) {
         return vm.throwError(vm.realm.range_error, "cannot convert NaN or Infinity to BigInt");
     }
-    if (x != @trunc(x)) return vm.throwError(vm.realm.range_error, "cannot convert to BigInt: not an integer");
+    if (x != @trunc(x))
+        return vm.throwError(vm.realm.range_error, "cannot convert to BigInt: not an integer");
     const at = try cell(vm, 33);
     const n = fromF64(room(vm, at), x);
     return seal(vm, at, n, x < 0);
@@ -590,7 +607,21 @@ pub fn digits(vm: *Vm, text: []const u16, radix: u8, neg: bool) Error!?Value {
 
 fn isSpace(u: u16) bool {
     return switch (u) {
-        0x09, 0x0A, 0x0B, 0x0C, 0x0D, 0x20, 0xA0, 0x1680, 0x2028, 0x2029, 0x202F, 0x205F, 0x3000, 0xFEFF => true,
+        0x09,
+        0x0A,
+        0x0B,
+        0x0C,
+        0x0D,
+        0x20,
+        0xA0,
+        0x1680,
+        0x2028,
+        0x2029,
+        0x202F,
+        0x205F,
+        0x3000,
+        0xFEFF,
+        => true,
         0x2000...0x200A => true,
         else => false,
     };
@@ -757,7 +788,8 @@ fn power(vm: *Vm, a: Value, b: Value) Error!Value {
     if (base.len == 0) return fromInt(vm, 0);
     const odd = eb[0] & 1 == 1;
     if (base.len == 1 and base[0] == 1) return fromInt(vm, if (isNeg(vm, a) and odd) -1 else 1);
-    if (eb.len > 1 or eb[0] > max_bits) return vm.throwError(vm.realm.range_error, "BigInt is too large");
+    if (eb.len > 1 or eb[0] > max_bits)
+        return vm.throwError(vm.realm.range_error, "BigInt is too large");
     const e: u64 = eb[0];
     const blen = bitLen(base);
     if ((blen - 1) * e >= max_bits) return tooLarge(vm);
@@ -817,7 +849,12 @@ fn shift(vm: *Vm, a: Value, b: Value, right: bool) Error!Value {
         return seal(vm, at, shlMag(room(vm, at), limbs(vm, a), s), isNeg(vm, a));
     }
     const m = limbs(vm, a).len;
-    const s: u64 = if (count.len > 2) std.math.maxInt(u64) else if (count.len == 2) (@as(u64, count[1]) << 32) | count[0] else if (count.len == 1) count[0] else 0;
+    const s: u64 = switch (count.len) {
+        0 => 0,
+        1 => count[0],
+        2 => (@as(u64, count[1]) << 32) | count[0],
+        else => std.math.maxInt(u64),
+    };
     const at = try cell(vm, m + 1);
     try charge(vm, m / 64 + 1);
     const r = shrMag(room(vm, at), limbs(vm, a), s);
@@ -844,7 +881,7 @@ pub fn asBits(vm: *Vm, v: Value, n: u64, signed: bool) Error!Value {
     try charge(vm, len_limbs / 64 + 1);
     const out = room(vm, at);
     var len = lowBits(out, limbs(vm, v), isNeg(vm, v), n);
-    // asIntN: a set bit `n - 1` makes the value negative, `low - 2^n`.
+    // In asIntN, a set bit `n - 1` makes the value negative, `low - 2^n`.
     const top_set = len > 0 and bitLen(out[0..len]) == n;
     if (!signed or !top_set) return seal(vm, at, len, false);
     // 2^n - low in place: the two's complement of the low `n` bits.
@@ -889,7 +926,10 @@ fn fromPrimitive(vm: *Vm, p: Value, message: []const u8) Error!Value {
     if (p.isBigInt()) return p;
     if (p.isString()) {
         const units = try vm_mod.stringUnits(vm, p.payload());
-        return try parse(vm, units) orelse vm.throwError(vm.realm.syntax_error, "invalid BigInt literal");
+        return try parse(vm, units) orelse vm.throwError(
+            vm.realm.syntax_error,
+            "invalid BigInt literal",
+        );
     }
     if (p == .true or p == .false) return fromInt(vm, @intFromBool(p == .true));
     return vm.throwType("{s}", .{message});
@@ -916,20 +956,23 @@ pub fn toBigInt(vm: *Vm, v: Value) Error!Value {
 fn bitCount(vm: *Vm, v: Value) Error!u64 {
     const x = if (v == .undefined) 0 else try vm_mod.toNumber(vm, v);
     const t = if (std.math.isNan(x)) 0 else @trunc(x);
-    if (t < 0 or t > 9007199254740991) return vm.throwError(vm.realm.range_error, "invalid array index");
+    if (t < 0 or t > 9007199254740991)
+        return vm.throwError(vm.realm.range_error, "invalid array index");
     return @intFromFloat(t);
 }
 
 fn asIntN(vm: *Vm, this: Value, args: []const Value) Error!Value {
     _ = this;
-    if (try vm_mod.needsJs(vm, arg(args, 0)) or try vm_mod.needsJs(vm, arg(args, 1))) return vm.slowPath("asIntN");
+    if (try vm_mod.needsJs(vm, arg(args, 0)) or try vm_mod.needsJs(vm, arg(args, 1)))
+        return vm.slowPath("asIntN");
     const n = try bitCount(vm, arg(args, 0));
     return asBits(vm, try toBigInt(vm, arg(args, 1)), n, true);
 }
 
 fn asUintN(vm: *Vm, this: Value, args: []const Value) Error!Value {
     _ = this;
-    if (try vm_mod.needsJs(vm, arg(args, 0)) or try vm_mod.needsJs(vm, arg(args, 1))) return vm.slowPath("asUintN");
+    if (try vm_mod.needsJs(vm, arg(args, 0)) or try vm_mod.needsJs(vm, arg(args, 1)))
+        return vm.slowPath("asUintN");
     const n = try bitCount(vm, arg(args, 0));
     return asBits(vm, try toBigInt(vm, arg(args, 1)), n, false);
 }
@@ -937,7 +980,8 @@ fn asUintN(vm: *Vm, this: Value, args: []const Value) Error!Value {
 /// thisBigIntValue: a BigInt or a BigInt object's value.
 fn thisValue(vm: *Vm, this: Value) Error!Value {
     if (this.isBigInt()) return this;
-    if (this.isObject() and vm.obj(this).class == .box and vm.obj(this).value.isBigInt()) return vm.obj(this).value;
+    if (this.isObject() and vm.obj(this).class == .box and vm.obj(this).value.isBigInt())
+        return vm.obj(this).value;
     return vm.throwType("not a BigInt", .{});
 }
 
@@ -946,7 +990,10 @@ fn toStringFn(vm: *Vm, this: Value, args: []const Value) Error!Value {
     const r = arg(args, 0);
     const radix: f64 = if (r == .undefined) 10 else @trunc(try vm_mod.toNumber(vm, r));
     if (!(radix >= 2 and radix <= 36)) {
-        return vm.throwError(vm.realm.range_error, "toString() radix argument must be between 2 and 36");
+        return vm.throwError(
+            vm.realm.range_error,
+            "toString() radix argument must be between 2 and 36",
+        );
     }
     return Value.string(try toString(vm, v, @intFromFloat(radix)));
 }

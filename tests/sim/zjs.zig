@@ -338,24 +338,7 @@ fn runSeed(gpa: std.mem.Allocator, seed: u64, corpus: []const []const u8, trace:
     if (trace) for (reference.lines.items) |line| std.debug.print("  ref {s}\n", .{line});
     var k: u32 = 0;
     while (k < schedules) : (k += 1) {
-        const plan: Plan = .{
-            .budget = budget,
-            .slice = switch (rng.uintLessThan(u32, 4)) {
-                0 => 1 + rng.uintLessThan(u64, 8),
-                1 => 1 + rng.uintLessThan(u64, 200),
-                2 => 1 + rng.uintLessThan(u64, 5_000),
-                else => 1 + rng.uintLessThan(u64, 100_000),
-            },
-            .thaw_odds = rng.uintLessThan(u32, 9),
-            .gc_odds = rng.uintLessThan(u32, 5),
-            // Half the schedules run on a small heap, which collects at other steps.
-            .memory = if (rng.boolean()) default_memory else (1 + rng.uintLessThan(u64, 8)) << 20,
-            // A quarter of the schedules fail allocations at random, which reaches each
-            // collect-and-retry path that a full heap reaches only by chance.
-            // Odds from 1 to 1024 in 4096, spread evenly over their logarithm, since a retry
-            // meets no injected failure and so every rate finishes.
-            .inject_odds = if (rng.uintLessThan(u32, 4) == 0) @as(u32, 1) << rng.uintLessThan(u5, 11) else 0,
-        };
+        const plan = schedule(rng, budget);
         const got = try run(arena, source, plan, rng);
         if (trace) std.debug.print(
             "  schedule {d}: slice {d}, thaw {d}/8, gc {d}/8, heap {d}, inject {d}/4096, {d} pauses\n",
@@ -588,10 +571,10 @@ fn readCorpus(io: std.Io, arena: std.mem.Allocator, out: *std.ArrayList([]const 
         const text = try dir.readFileAlloc(io, name, arena, .limited(16 << 20));
         var lines = std.mem.splitScalar(u8, text, '\n');
         var header: ?[]const u8 = null;
-        var start: usize = 0;
-        var at: usize = 0;
+        var start: u32 = 0;
+        var at: u32 = 0;
         while (lines.next()) |line| {
-            const next = at + line.len + 1;
+            const next = at + @as(u32, @intCast(line.len)) + 1;
             defer at = next;
             if (!std.mem.startsWith(u8, line, "//@ ")) continue;
             if (header) |h| try out.append(arena, try caseOf(arena, h, text[start..at]));
@@ -616,4 +599,25 @@ fn caseOf(arena: std.mem.Allocator, header: []const u8, body: []const u8) ![]con
     const out = try std.mem.concat(arena, u8, &.{ joined, "; ", body });
     assert(out.len > body.len);
     return out;
+}
+
+fn schedule(rng: std.Random, budget: u64) Plan {
+    return .{
+        .budget = budget,
+        .slice = switch (rng.uintLessThan(u32, 4)) {
+            0 => 1 + rng.uintLessThan(u64, 8),
+            1 => 1 + rng.uintLessThan(u64, 200),
+            2 => 1 + rng.uintLessThan(u64, 5_000),
+            else => 1 + rng.uintLessThan(u64, 100_000),
+        },
+        .thaw_odds = rng.uintLessThan(u32, 9),
+        .gc_odds = rng.uintLessThan(u32, 5),
+        // Half the schedules run on a small heap, which collects at other steps.
+        .memory = if (rng.boolean()) default_memory else (1 + rng.uintLessThan(u64, 8)) << 20,
+        // A quarter of the schedules fail allocations at random, which reaches each
+        // collect-and-retry path that a full heap reaches only by chance.
+        // Odds from 1 to 1024 in 4096, spread evenly over their logarithm, since a retry
+        // meets no injected failure and so every rate finishes.
+        .inject_odds = if (rng.uintLessThan(u32, 4) == 0) @as(u32, 1) << rng.uintLessThan(u5, 11) else 0,
+    };
 }

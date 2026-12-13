@@ -808,7 +808,7 @@ fn build(vm: *Vm, end: u32, o: Op, u: u16, next: u32) Error!bool {
             if (u >= names.len) return vm.throwType("invalid decorator step", .{});
             return callSlow(vm, names[u], &.{vm.stack[end - 1]}, end - 1, next);
         },
-        .import_call => return @import("module.zig").importCall(vm, end, next),
+        .import_call => return @import("module_natives.zig").importCall(vm, end, next),
         .using_new => vm.land(end, try vm.newArray(0)),
         .using_add => {
             const args = [_]Value{ vm.stack[end - 2], vm.stack[end - 1], Value.boolean(u == 1) };
@@ -887,7 +887,7 @@ pub fn makeClosure(vm: *Vm, code_value: Value) Error!Value {
     while (i < n) : (i += 1) {
         const d = descs[i];
         out[i] = if (d == std.math.maxInt(u32)) .undefined else if (d & 1 != 0) capBox(vm, @intCast(d >> 1)) else slot(vm, @intCast(d >> 1)).*;
-        assert(out[i] == .undefined or out[i].isObject());
+        if (out[i] != .undefined) assert(out[i].isObject());
     }
     const o = vm.obj(fn_value);
     o.a = code_at;

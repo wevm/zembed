@@ -296,7 +296,8 @@ fn relative(vm: *Vm, v: Value, len: u32, default: u32) Error!u32 {
     const x = try toInteger(vm, v);
     const n: i64 = len;
     const r = if (x < 0) @max(0, n + x) else @min(x, n);
-    assert(r >= 0 and r <= n);
+    assert(r >= 0);
+    assert(r <= n);
     return @intCast(r);
 }
 

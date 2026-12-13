@@ -1,5 +1,5 @@
 //! Native and WASI hosts for a loop and a pending call. The process exits after each command,
-//! so a resume can use only the bytes from stdin. The fuel law comes from `spec/cellrun` C2.
+//! so a resume can use only the bytes from stdin. The fuel law comes from `specs/018-cells` C2.
 const std = @import("std");
 const backend = @import("backend");
 const Cell = backend.Cell;
@@ -100,29 +100,30 @@ pub fn main(init: std.process.Init) !void {
         const pause = aggregate or exchange or capture or std.mem.eql(u8, args[1], "pause");
         const wait = std.mem.eql(u8, args[1], "wait");
         if (!pause and !wait and !std.mem.eql(u8, args[1], "run")) return error.InvalidCommand;
-        const slice: u64 = if (aggregate) 89003 else if (exchange) 70001 else if (capture) 50003 else if (pause) 15006 else 0;
+        const slice: u64 = if (aggregate)
+            89003
+        else if (exchange)
+            70001
+        else if (capture)
+            50003
+        else if (pause)
+            15006
+        else
+            0;
         var cell = try Cell.open(.{ .seed = 1, .slice = slice });
         defer cell.close();
         const state = cell.start(backend.empty_context, source);
         if (pause) {
             if (state != .paused or cell.vm.fp < 2) return error.NotInLoop;
-            const expected = if (aggregate) "aggregate" else if (exchange) "reconcile" else if (capture) "fold" else "sum";
-            const heap = &cell.vm.heap;
-            for (cell.vm.frames[0..cell.vm.fp]) |frame| {
-                if (!heap.strIs(heap.code(frame.code).name, expected)) continue;
-                if (std.mem.eql(u8, expected, "sum")) {
-                    const code = heap.code(frame.code);
-                    const names = heap.raw(@TypeOf(cell.vm.stack[0]), code.names);
-                    for (names[0..code.nslots], 0..) |name, index| {
-                        if (!name.isString() or !heap.strIs(name.payload(), "n")) continue;
-                        const partial = cell.vm.stack[frame.base + index];
-                        if (!partial.isNumber()) return error.WrongBinding;
-                        if (partial.asNumber() != 5000 * 5001 / 2) return error.WrongIteration;
-                        break;
-                    } else return error.MissingBinding;
-                }
-                break;
-            } else return error.WrongLoop;
+            const expected = if (aggregate)
+                "aggregate"
+            else if (exchange)
+                "reconcile"
+            else if (capture)
+                "fold"
+            else
+                "sum";
+            try checkLoop(&cell, expected);
             try cell.snapshot(out);
         } else {
             if (state != .waiting) return error.UnexpectedStop;
@@ -144,7 +145,10 @@ fn roots(out: *std.Io.Writer) !void {
     // may reach a neighboring allocation in the host's pool.
     const limits: backend.Limits = .{ .memory_bytes = (4 << 20) + 17, .seed = 1 };
     const size = try Cell.memoryRequired(limits);
-    const gpa = if (@import("builtin").cpu.arch.isWasm()) std.heap.wasm_allocator else std.heap.page_allocator;
+    const gpa = if (@import("builtin").cpu.arch.isWasm())
+        std.heap.wasm_allocator
+    else
+        std.heap.page_allocator;
     const block = try gpa.alignedAlloc(u8, .@"16", size + 32);
     defer gpa.free(block);
     @memset(block, 0xa5);
@@ -173,7 +177,8 @@ fn roots(out: *std.Io.Writer) !void {
     if (cell.start(backend.empty_context, script) != .waiting) return error.UnexpectedStop;
     try cell.snapshot(out);
     try cell.recycle();
-    if (cell.start(backend.empty_context, "if ('tag' in []) throw Error()") != .done) return error.Leak;
+    if (cell.start(backend.empty_context, "if ('tag' in []) throw Error()") != .done)
+        return error.Leak;
     if (!std.mem.allEqual(u8, block[0..16], 0xa5)) return error.Underflow;
     if (!std.mem.allEqual(u8, block[16 + size ..], 0xa5)) return error.Overflow;
 }
@@ -220,4 +225,23 @@ fn result(cell: *Cell, out: *std.Io.Writer) !void {
     if (!std.mem.eql(u8, expected, cell.report())) return error.WrongReport;
     const left = cell.vm.fuel +| cell.vm.fuel_overdraft;
     try out.print("{s} fuel={d}\n", .{ cell.report(), left });
+}
+
+fn checkLoop(cell: *Cell, expected: []const u8) !void {
+    const heap = &cell.vm.heap;
+    for (cell.vm.frames[0..cell.vm.fp]) |frame| {
+        if (!heap.strIs(heap.code(frame.code).name, expected)) continue;
+        if (std.mem.eql(u8, expected, "sum")) {
+            const code = heap.code(frame.code);
+            const names = heap.raw(@TypeOf(cell.vm.stack[0]), code.names);
+            for (names[0..code.nslots], 0..) |name, index| {
+                if (!name.isString() or !heap.strIs(name.payload(), "n")) continue;
+                const partial = cell.vm.stack[frame.base + index];
+                if (!partial.isNumber()) return error.WrongBinding;
+                if (partial.asNumber() != 5000 * 5001 / 2) return error.WrongIteration;
+                break;
+            } else return error.MissingBinding;
+        }
+        break;
+    } else return error.WrongLoop;
 }

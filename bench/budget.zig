@@ -13,9 +13,21 @@ pub fn main(init: std.process.Init) !void {
         std.debug.print("usage: budget BUDGETS (NAME PATH)...\n", .{});
         std.process.exit(2);
     }
-    const text = try std.Io.Dir.cwd().readFileAllocOptions(io, args[1], arena, .limited(1 << 16), .of(u8), 0);
+    const text = try std.Io.Dir.cwd().readFileAllocOptions(
+        io,
+        args[1],
+        arena,
+        .limited(1 << 16),
+        .of(u8),
+        0,
+    );
     var diagnostics: std.zon.parse.Diagnostics = undefined;
-    const budgets = try std.zon.parse.fromSlice(Budgets, .{ .gpa = init.gpa, .arena = arena, .source = text, .diagnostics = &diagnostics });
+    const budgets = try std.zon.parse.fromSlice(Budgets, .{
+        .gpa = init.gpa,
+        .arena = arena,
+        .source = text,
+        .diagnostics = &diagnostics,
+    });
     var over: u32 = 0;
     var i: u32 = 2;
     while (i < args.len) : (i += 2) {
