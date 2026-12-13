@@ -16,9 +16,9 @@
           "description": "Start a cell process at once. Restore the realm from its image and touch no memory a cell does not use.",
           "kind": "time",
           "unit": "ns",
-          "value": 896000,
+          "value": 1056000,
           "item": null,
-          "score": 100,
+          "score": 99,
           "target": 2000000,
           "default": 2000000,
           "note": null,
@@ -33,7 +33,7 @@
           "description": "Keep a later cell in an open process cheap. Reuse the process's buffers instead of rebuilding them.",
           "kind": "time",
           "unit": "ns",
-          "value": 36000,
+          "value": 23000,
           "item": null,
           "score": 100,
           "target": 500000,
@@ -50,7 +50,7 @@
           "description": "Hand a nested call to the host and resume on its answer without delay.",
           "kind": "time",
           "unit": "ns",
-          "value": 22800,
+          "value": 18200,
           "item": null,
           "score": 100,
           "target": 50000,
@@ -67,7 +67,7 @@
           "description": "Run a numeric loop at the speed of the best engine. Keep dispatch and number arithmetic off the slow path.",
           "kind": "time",
           "unit": "ns",
-          "value": 40770000,
+          "value": 33139000,
           "item": null,
           "score": 100,
           "target": 250000000,
@@ -84,9 +84,9 @@
           "description": "Call a function at the speed of the best engine. Keep frames in the host's buffers and allocate none per call.",
           "kind": "time",
           "unit": "ns",
-          "value": 5656000,
+          "value": 4764000,
           "item": null,
-          "score": 99,
+          "score": 100,
           "target": 11000000,
           "default": 11000000,
           "note": null,
@@ -101,7 +101,7 @@
           "description": "Parse and stringify JSON at the speed of the best engine.",
           "kind": "time",
           "unit": "ns",
-          "value": 19655000,
+          "value": 17427000,
           "item": null,
           "score": 100,
           "target": 45000000,
@@ -118,9 +118,9 @@
           "description": "Match and replace at the speed of the best engine. Build each result string once, never by repeated concatenation.",
           "kind": "time",
           "unit": "ns",
-          "value": 7793000,
+          "value": 6732000,
           "item": null,
-          "score": 98,
+          "score": 99,
           "target": 12000000,
           "default": 12000000,
           "note": null,
@@ -135,9 +135,9 @@
           "description": "Join, split, and search strings at the speed of the best engine. Build each result string once.",
           "kind": "time",
           "unit": "ns",
-          "value": 13125000,
+          "value": 11921000,
           "item": null,
-          "score": 98,
+          "score": 99,
           "target": 21000000,
           "default": 21000000,
           "note": null,
@@ -152,7 +152,7 @@
           "description": "Fill a Map and sort its objects at the speed of the best engine. Find a key by its hash, never by a scan.",
           "kind": "time",
           "unit": "ns",
-          "value": 130405000,
+          "value": 113367000,
           "item": null,
           "score": 100,
           "target": 370000000,
@@ -169,7 +169,7 @@
           "description": "Settle and await promises at the speed of the best engine.",
           "kind": "time",
           "unit": "ns",
-          "value": 7107000,
+          "value": 6076000,
           "item": null,
           "score": 100,
           "target": 15000000,
@@ -186,9 +186,9 @@
           "description": "Keep an empty cell's memory small. Reserve the heap and buffers without touching them.",
           "kind": "size",
           "unit": "B",
-          "value": 2162688,
+          "value": 2027520,
           "item": null,
-          "score": 98,
+          "score": 99,
           "target": 3500000,
           "default": 3500000,
           "note": null,
@@ -203,7 +203,7 @@
           "description": "Keep a large heap compact. Lay out each object and Map entry in as few bytes as the best engine.",
           "kind": "size",
           "unit": "B",
-          "value": 24489984,
+          "value": 24449024,
           "item": null,
           "score": 95,
           "target": 30000000,
@@ -220,7 +220,7 @@
           "description": "Write a small snapshot. Leave garbage out and encode the heap as compactly as the best engine.",
           "kind": "size",
           "unit": "B",
-          "value": 298168,
+          "value": 298415,
           "item": null,
           "score": 99,
           "target": 600000,
@@ -237,7 +237,7 @@
           "description": "Thaw a snapshot and continue the cell at once.",
           "kind": "time",
           "unit": "ns",
-          "value": 3497000,
+          "value": 3595000,
           "item": null,
           "score": 100,
           "target": 8000000,
@@ -254,7 +254,7 @@
           "description": "Keep the cell's wasm small. Link only the builtins a cell uses, and build with `wasm-opt -Oz`.",
           "kind": "size",
           "unit": "B",
-          "value": 401736,
+          "value": 401647,
           "item": null,
           "score": 71,
           "target": 275000,
@@ -295,7 +295,7 @@
               "name": "build.zig",
               "value": false,
               "target": null,
-              "note": "line 64: build has 380 lines"
+              "note": "line 64: build has 379 lines"
             },
             {
               "name": "src/array_loop.zig",
@@ -805,7 +805,7 @@
               "name": "src/cell/cell.zig",
               "value": false,
               "target": null,
-              "note": "line 95: 111 columns; line 314: 237 columns; line 406: 109 columns; line 408: 140 columns; line 410: 150 columns (and 22 more)"
+              "note": "line 93: 111 columns; line 312: 212 columns; line 403: 109 columns; line 405: 140 columns; line 407: 150 columns (and 19 more)"
             },
             {
               "name": "src/cell/cellrun.zig",
@@ -1045,7 +1045,7 @@
               "name": "tools/jsimage.zig",
               "value": false,
               "target": null,
-              "note": "line 20: 102 columns; line 37: 144 columns; line 39: 111 columns"
+              "note": "line 36: 144 columns"
             },
             {
               "name": "tools/jsmod.zig",
@@ -1219,7 +1219,7 @@
               "name": "build.zig",
               "value": false,
               "target": null,
-              "note": "line 196: test262 over djs's active set, against tests/test2"
+              "note": "line 195: test262 over djs's active set, against tests/test2"
             },
             {
               "name": "src/bigint.zig",
@@ -4087,7 +4087,7 @@
               "name": "src/cell/cell.zig",
               "value": false,
               "target": null,
-              "note": "line 54: usize; line 113: usize; line 114: usize; line 126: usize; line 127: usize (and 19 more)"
+              "note": "line 52: usize; line 111: usize; line 112: usize; line 124: usize; line 125: usize (and 19 more)"
             },
             {
               "name": "src/heap.zig",
@@ -4675,7 +4675,7 @@
               "name": "build.zig",
               "value": 0.4166666666666667,
               "target": null,
-              "note": "5 assertions in 12 functions: build (0, line 64), jsCellModule (0, line 446), cellWasm (0, line 464)"
+              "note": "5 assertions in 12 functions: build (0, line 64), jsCellModule (0, line 445), cellWasm (0, line 463)"
             },
             {
               "name": "src/members.zig",
@@ -4720,12 +4720,6 @@
               "note": "11 assertions in 22 functions: unit (0, line 32), codePoint (0, line 43), encodeFn (0, line 80)"
             },
             {
-              "name": "src/cell/cell.zig",
-              "value": 0.5208333333333334,
-              "target": null,
-              "note": "25 assertions in 48 functions: drawSeed (0, line 61), release (0, line 111), mapRealm (0, line 158)"
-            },
-            {
               "name": "src/bigint.zig",
               "value": 0.5384615384615384,
               "target": null,
@@ -4736,6 +4730,12 @@
               "value": 0.5714285714285714,
               "target": null,
               "note": "8 assertions in 14 functions: domExceptionCtor (0, line 124), throwInvalid (0, line 135), getField (0, line 142)"
+            },
+            {
+              "name": "src/cell/cell.zig",
+              "value": 0.5833333333333334,
+              "target": null,
+              "note": "28 assertions in 48 functions: drawSeed (0, line 59), release (0, line 109), mapRealm (0, line 156)"
             },
             {
               "name": "src/builtins.zig",
@@ -4867,7 +4867,7 @@
               "name": "tools/jsimage.zig",
               "value": 1,
               "target": null,
-              "note": "1 assertions in 1 functions: main (1, line 15)"
+              "note": "1 assertions in 1 functions: main (1, line 14)"
             },
             {
               "name": "src/lz.zig",
@@ -5418,6 +5418,12 @@
           "rollup": null,
           "items": [
             {
+              "name": "9c8c451",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
               "name": "3a00777",
               "value": true,
               "target": null,
@@ -5489,6 +5495,12 @@
           "weight": 1,
           "rollup": null,
           "items": [
+            {
+              "name": "9c8c451",
+              "value": true,
+              "target": null,
+              "note": null
+            },
             {
               "name": "3a00777",
               "value": true,
@@ -5562,6 +5574,12 @@
           "rollup": null,
           "items": [
             {
+              "name": "9c8c451",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
               "name": "3a00777",
               "value": true,
               "target": null,
@@ -5634,6 +5652,12 @@
           "rollup": null,
           "items": [
             {
+              "name": "9c8c451",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
               "name": "3a00777",
               "value": true,
               "target": null,
@@ -5695,9 +5719,9 @@
           "description": "Put a blank line before the body and the footer, and wrap them at 100 characters (commitlint `body-leading-blank`, `body-max-line-length`, and the matching footer rules).",
           "kind": "check",
           "unit": null,
-          "value": 0.1111111111111111,
+          "value": 0.1,
           "item": null,
-          "score": 11,
+          "score": 10,
           "target": null,
           "default": null,
           "note": null,
@@ -5705,6 +5729,12 @@
           "weight": 1,
           "rollup": null,
           "items": [
+            {
+              "name": "9c8c451",
+              "value": false,
+              "target": null,
+              "note": "footer must have leading blank line: perf(cell): reuse prepared modules across changes to session state"
+            },
             {
               "name": "3a00777",
               "value": false,
@@ -5778,6 +5808,12 @@
           "rollup": null,
           "items": [
             {
+              "name": "9c8c451",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
               "name": "3a00777",
               "value": true,
               "target": null,
@@ -5849,6 +5885,12 @@
           "weight": 1,
           "rollup": null,
           "items": [
+            {
+              "name": "9c8c451",
+              "value": true,
+              "target": null,
+              "note": null
+            },
             {
               "name": "3a00777",
               "value": true,
@@ -7968,6 +8010,16 @@
       "category": "commits",
       "subject": null,
       "metric": "message-body",
+      "item": "9c8c451",
+      "items": 1,
+      "value": false,
+      "target": true,
+      "gain": 1
+    },
+    {
+      "category": "commits",
+      "subject": null,
+      "metric": "message-body",
       "item": "3a00777",
       "items": 1,
       "value": false,
@@ -8050,7 +8102,7 @@
       "metric": "wasm-size",
       "item": null,
       "items": 1,
-      "value": 401736,
+      "value": 401647,
       "target": 275000,
       "gain": 1
     },
