@@ -16,7 +16,7 @@
           "description": "Start a cell process at once. Restore the realm from its image and touch no memory a cell does not use.",
           "kind": "time",
           "unit": "ns",
-          "value": 918000,
+          "value": 771000,
           "item": null,
           "score": 100,
           "target": 2000000,
@@ -33,7 +33,7 @@
           "description": "Keep a later cell in an open process cheap. Reuse the process's buffers instead of rebuilding them.",
           "kind": "time",
           "unit": "ns",
-          "value": 37000,
+          "value": 38000,
           "item": null,
           "score": 100,
           "target": 500000,
@@ -50,9 +50,9 @@
           "description": "Hand a nested call to the host and resume on its answer without delay.",
           "kind": "time",
           "unit": "ns",
-          "value": 26800,
+          "value": 31200,
           "item": null,
-          "score": 99,
+          "score": 98,
           "target": 50000,
           "default": 50000,
           "note": null,
@@ -67,7 +67,7 @@
           "description": "Run a numeric loop at the speed of the best engine. Keep dispatch and number arithmetic off the slow path.",
           "kind": "time",
           "unit": "ns",
-          "value": 764000,
+          "value": 705000,
           "item": null,
           "score": 100,
           "target": 250000000,
@@ -84,7 +84,7 @@
           "description": "Call a function at the speed of the best engine. Keep frames in the host's buffers and allocate none per call.",
           "kind": "time",
           "unit": "ns",
-          "value": 5298000,
+          "value": 5227000,
           "item": null,
           "score": 100,
           "target": 11000000,
@@ -101,7 +101,7 @@
           "description": "Parse and stringify JSON at the speed of the best engine.",
           "kind": "time",
           "unit": "ns",
-          "value": 18452000,
+          "value": 17924000,
           "item": null,
           "score": 100,
           "target": 45000000,
@@ -118,7 +118,7 @@
           "description": "Match and replace at the speed of the best engine. Build each result string once, never by repeated concatenation.",
           "kind": "time",
           "unit": "ns",
-          "value": 7911000,
+          "value": 7689000,
           "item": null,
           "score": 98,
           "target": 12000000,
@@ -135,7 +135,7 @@
           "description": "Join, split, and search strings at the speed of the best engine. Build each result string once.",
           "kind": "time",
           "unit": "ns",
-          "value": 12164000,
+          "value": 11842000,
           "item": null,
           "score": 99,
           "target": 21000000,
@@ -152,7 +152,7 @@
           "description": "Fill a Map and sort its objects at the speed of the best engine. Find a key by its hash, never by a scan.",
           "kind": "time",
           "unit": "ns",
-          "value": 136230000,
+          "value": 133592000,
           "item": null,
           "score": 100,
           "target": 370000000,
@@ -169,9 +169,9 @@
           "description": "Settle and await promises at the speed of the best engine.",
           "kind": "time",
           "unit": "ns",
-          "value": 7435000,
+          "value": 6823000,
           "item": null,
-          "score": 99,
+          "score": 100,
           "target": 15000000,
           "default": 15000000,
           "note": null,
@@ -186,7 +186,7 @@
           "description": "Keep an empty cell's memory small. Reserve the heap and buffers without touching them.",
           "kind": "size",
           "unit": "B",
-          "value": 2117632,
+          "value": 2125824,
           "item": null,
           "score": 99,
           "target": 3500000,
@@ -203,7 +203,7 @@
           "description": "Keep a large heap compact. Lay out each object and Map entry in as few bytes as the best engine.",
           "kind": "size",
           "unit": "B",
-          "value": 24399872,
+          "value": 24408064,
           "item": null,
           "score": 95,
           "target": 30000000,
@@ -237,7 +237,7 @@
           "description": "Thaw a snapshot and continue the cell at once.",
           "kind": "time",
           "unit": "ns",
-          "value": 3509000,
+          "value": 3282000,
           "item": null,
           "score": 100,
           "target": 8000000,
@@ -13195,7 +13195,7 @@
           "description": "Start each commit header with a conventional type, such as `feat:` or `fix:`, and a subject (commitlint `type-enum`, `type-case`, `type-empty`, and `subject-empty`).",
           "kind": "check",
           "unit": null,
-          "value": 0.9591836734693877,
+          "value": 0.96,
           "item": null,
           "score": 96,
           "target": null,
@@ -13216,6 +13216,12 @@
               "value": false,
               "target": null,
               "note": "subject may not be empty: Update LICENSE-MIT (and 1 more)"
+            },
+            {
+              "name": "b98eac2",
+              "value": true,
+              "target": null,
+              "note": null
             },
             {
               "name": "1659324",
@@ -13517,6 +13523,12 @@
           "weight": 1,
           "rollup": null,
           "items": [
+            {
+              "name": "b98eac2",
+              "value": true,
+              "target": null,
+              "note": null
+            },
             {
               "name": "1659324",
               "value": true,
@@ -13830,6 +13842,12 @@
           "rollup": null,
           "items": [
             {
+              "name": "b98eac2",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
               "name": "1659324",
               "value": true,
               "target": null,
@@ -14142,6 +14160,12 @@
           "rollup": null,
           "items": [
             {
+              "name": "b98eac2",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
               "name": "1659324",
               "value": true,
               "target": null,
@@ -14443,7 +14467,7 @@
           "description": "Put a blank line before the body and the footer, and wrap them at 100 characters (commitlint `body-leading-blank`, `body-max-line-length`, and the matching footer rules).",
           "kind": "check",
           "unit": null,
-          "value": 0.14285714285714285,
+          "value": 0.14,
           "item": null,
           "score": 14,
           "target": null,
@@ -14453,6 +14477,12 @@
           "weight": 1,
           "rollup": null,
           "items": [
+            {
+              "name": "b98eac2",
+              "value": false,
+              "target": null,
+              "note": "footer must have leading blank line: ci: cancel superseded main checks and serialize SDK releases (#3)"
+            },
             {
               "name": "1659324",
               "value": false,
@@ -14766,6 +14796,12 @@
           "rollup": null,
           "items": [
             {
+              "name": "b98eac2",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
               "name": "1659324",
               "value": true,
               "target": null,
@@ -15077,6 +15113,12 @@
           "weight": 1,
           "rollup": null,
           "items": [
+            {
+              "name": "b98eac2",
+              "value": true,
+              "target": null,
+              "note": null
+            },
             {
               "name": "1659324",
               "value": true,
@@ -19150,7 +19192,7 @@
       "subject": null,
       "metric": "message-body",
       "item": null,
-      "items": 42,
+      "items": 43,
       "value": false,
       "target": true,
       "gain": 10
