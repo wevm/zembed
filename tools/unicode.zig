@@ -19,7 +19,7 @@ const Range = [2]u32;
 const Set = std.ArrayList(Range);
 
 const max_cp: u32 = 0x10FFFF;
-const magic = "zjsu";
+const magic = "zembedu";
 
 const kind_leaf: u8 = 1;
 const kind_group: u8 = 2;
@@ -118,7 +118,7 @@ pub fn main(init: std.process.Init) !void {
     try out.appendSlice(gen.gpa, &len);
     try out.appendSlice(gen.gpa, gen.directory.items);
     try out.appendSlice(gen.gpa, gen.data.items);
-    assert(out.items.len > 8);
+    assert(out.items.len > magic.len + len.len);
     try std.Io.Dir.cwd().writeFile(gen.io, .{ .sub_path = args[2], .data = out.items });
     std.debug.print("unicode: {d} bytes, directory {d}, data {d}\n", .{
         out.items.len, gen.directory.items.len, gen.data.items.len,

@@ -357,7 +357,7 @@ fn save(vm: *Vm, ret_sp: u32, buf: *[max_saved]Value) Error![]const Value {
 
 /// Dispatches a call whose stack the caller rewrote from `saved`. A dispatch that needs a
 /// collection puts the old slots back, since the run loop then runs the original instruction
-/// again: without them it called the rewritten `this` (`zig build sim -Dsim=zjs`, seed 7).
+/// again: without them it called the rewritten `this` (`zig build sim -Dseed=7`).
 fn callRewritten(vm: *Vm, saved: []const Value, ret_sp: u32, n: u32, construct: bool, next: u32) Error!void {
     run_mod.call(vm, ret_sp + 1, n, true, construct, next) catch |err| {
         if (err == error.NeedGc or err == error.NeedJs) {

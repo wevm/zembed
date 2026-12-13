@@ -197,7 +197,7 @@ from registers and the async queue. It is not a memory measurement.
 | Async delegation | [Async cases](../../tests/js/async.js) and [replies](../../tests/js/async.out) | `async-yield-star` checks a throwing `done` getter and iterator cleanup. |
 | Portable suspension | [Migration workload](../../tests/migration/main.zig) and [comparison](../../tests/migration/check.mjs) | `counter` retains a handler and `ledger` exchanges values. The comparison checks reports and remaining fuel across native and WASI runs. |
 
-The [test262 baseline](../../tests/test262/zjs-failures.txt) records gaps in generator
+The [test262 baseline](../../tests/test262/zembed-failures.txt) records gaps in generator
 prototypes and synchronous `yield*` accessor handling. The bounded [job model](../011-promises/README.md)
 does not model the generator method table or the async request queue.
 

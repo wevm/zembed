@@ -57,7 +57,7 @@ pub const Kind = enum { module, script, typescript_module };
 
 const typescript = blk: {
     const root = @import("root");
-    break :blk !@hasDecl(root, "zjs_typescript") or root.zjs_typescript;
+    break :blk !@hasDecl(root, "zembed_typescript") or root.zembed_typescript;
 };
 
 /// Where and why compilation failed. `at` is a byte offset into the source.
@@ -150,11 +150,11 @@ const Utf16Context = struct {
 const none = std.math.maxInt(u32);
 
 /// Whether this build compiles ES modules for a linker. A host that loads modules declares
-/// `pub const zjs_modules = true` in its root, and a Code Mode cell does not, so the cell's
+/// `pub const zembed_modules = true` in its root, and a Code Mode cell does not, so the cell's
 /// wasm carries none of it.
 pub const modules = blk: {
     const root = @import("root");
-    break :blk @hasDecl(root, "zjs_modules") and root.zjs_modules;
+    break :blk @hasDecl(root, "zembed_modules") and root.zembed_modules;
 };
 
 /// The import and export entries of a module (ECMA-262 16.2.1.6, ParseModule).
@@ -190,7 +190,7 @@ fn isEnv(decl: Decl) bool {
     return kind_ok and isEnvName(decl.name);
 }
 
-/// A module request: the specifier and the `type` attribute, or an attribute zjs does not
+/// A module request: the specifier and the `type` attribute, or an attribute zembed does not
 /// serve, which fails at load.
 const Request = struct { specifier: []const u16, type: ?[]const u16, unsupported: bool };
 /// `name` null imports the namespace.

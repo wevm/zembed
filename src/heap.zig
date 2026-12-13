@@ -313,7 +313,7 @@ pub const Heap = struct {
     limit: u32,
     /// The state of a test's seeded failures, 0 for none: with it, an ordinary allocation
     /// fails with `NeedGc` `inject_odds` times in 4096 though the heap has room, so a
-    /// simulation reaches every collect-and-retry path (`tests/sim/zjs.zig`). A cell never sets it.
+    /// simulation reaches every collect-and-retry path (`tests/sim/zembed.zig`). A cell never sets it.
     inject: u64 = 0,
     inject_odds: u32 = 0,
     /// Injected failures left before `inject` stops. Each one costs a full collection, so a cell

@@ -1,7 +1,7 @@
 //! Mechanical rules that review should not have to catch. Run from the repository root.
 //!
 //! 1. Engine layering: a file directly under `src` imports only `std`, `builtin`, `root` (the
-//!    `zjs_modules` flag), and other files directly under `src`. The engine never reaches the
+//!    `zembed_modules` flag), and other files directly under `src`. The engine never reaches the
 //!    cell or a host.
 //! 2. Engine purity: no file directly under `src` uses `std.Io`, a clock, entropy, a process,
 //!    or the page allocator. The host supplies every buffer and every effect (AGENTS.md, Layers).

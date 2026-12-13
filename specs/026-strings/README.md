@@ -226,7 +226,7 @@ comparisons when many starts survive. These are derived costs.
 | Units and iteration | [Built-ins](../../tests/js/builtins.js) and [replies](../../tests/js/builtins.out) | `string-unicode` records 14 units, 13 iterator items and point 128512 at index 12. `string-methods` checks split, padding and reversed substring bounds. |
 | Lone surrogate repair | [Object cases](../../tests/js/objects.js) and [replies](../../tests/js/objects.out) | `b1-3` checks a lone high surrogate between letters, a well-formed control and the repaired text. |
 | Byte scans | [Built-ins](../../tests/js/builtins.js) | `find-lanes` varies offsets and repeated patterns. `split-byte` includes adjacent separators and limits. `case-unchanged` compares mapped values, not allocation counts. |
-| Retry and restore | [Simulation](../../tests/sim/zjs.zig) | Compares completion bytes across schedules with collection and snapshot restore. It skips some memory failures. The [strings mutation](../../tests/sim/zjs_strings.mutations.json) targets regular expression fuel, not text representation. |
+| Retry and restore | [Simulation](../../tests/sim/zembed.zig) | Compares completion bytes across schedules with collection and snapshot restore. It skips some memory failures. The [strings mutation](../../tests/sim/zembed_strings.mutations.json) targets regular expression fuel, not text representation. |
 | Workload cost | [Cell metrics](../../bench/cells.zig) | `cpu-strings` combines 50,000 padded numbers, join, split, case conversion and search. It expects `1400:349999:349993`. The timing does not isolate vector search or reuse. |
 
 The [differential runner](../../tools/jsdiff.zig) checks recorded replies, not internal widths

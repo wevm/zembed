@@ -78,11 +78,11 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { name: Simulation, args: mutate -Dpackets=sim-zjs -j3, shard: 0/5 }
-          - { name: Simulation, args: mutate -Dpackets=sim-zjs -j3, shard: 1/5 }
-          - { name: Simulation, args: mutate -Dpackets=sim-zjs -j3, shard: 2/5 }
-          - { name: Simulation, args: mutate -Dpackets=sim-zjs -j3, shard: 3/5 }
-          - { name: Simulation, args: mutate -Dpackets=sim-zjs -j3, shard: 4/5 }
+          - { name: Simulation, args: mutate -Dpackets=sim-zembed -j3, shard: 0/5 }
+          - { name: Simulation, args: mutate -Dpackets=sim-zembed -j3, shard: 1/5 }
+          - { name: Simulation, args: mutate -Dpackets=sim-zembed -j3, shard: 2/5 }
+          - { name: Simulation, args: mutate -Dpackets=sim-zembed -j3, shard: 3/5 }
+          - { name: Simulation, args: mutate -Dpackets=sim-zembed -j3, shard: 4/5 }
           - { name: Cell integration, args: mutants -Dpackets=cellrun, shard: 0/7 }
           - { name: Cell integration, args: mutants -Dpackets=cellrun, shard: 1/7 }
           - { name: Cell integration, args: mutants -Dpackets=cellrun, shard: 2/7 }

@@ -19,8 +19,8 @@ const assert = std.debug.assert;
 const js = @import("modules");
 const graph = @import("graph");
 
-/// The lab loads modules through zjs's linker (`src/compiler.zig`, `modules`).
-pub const zjs_modules = true;
+/// The lab loads modules through zembed's linker (`src/compiler.zig`, `modules`).
+pub const zembed_modules = true;
 
 const Value = js.heap.Value;
 const Vm = js.vm.Vm;

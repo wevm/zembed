@@ -139,7 +139,7 @@ dispatch speedup.
 | Portable continuation | [Lean `Register.resume`](../018-cells/lean/Execution.lean) | Proves a switch after any prefix of modeled binary operations given the same state. It does not prove frame handoff in Zig. |
 | Budget slicing | [Lean `sliced_matches_unsliced`](../018-cells/lean/Fuel.lean) | Assumes the same finite step sequence and a positive slice. It does not establish the cost of a native shortcut. |
 | Guard invalidation | [Differential runner](../../tools/jsdiff.zig), [case](../../tests/js/basics.js) and [reply](../../tests/js/basics.out) | `register-leaf-guards` changes a returned parameter and replaces an inherited method with a getter. The final result records 409 getter reads. |
-| Retry accounting | [Shared simulation](../../tests/sim/zjs.zig) | `retryFuel` forces collection during a global match. `recycledCalls` compares single-poll slices with whole runs. Seeded schedules do not cover every interruption. |
+| Retry accounting | [Shared simulation](../../tests/sim/zembed.zig) | `retryFuel` forces collection during a global match. `recycledCalls` compares single-poll slices with whole runs. Seeded schedules do not cover every interruption. |
 | Host transfer | [Migration workload](../../tests/migration/main.zig) and [comparison](../../tests/migration/check.mjs) | `pause` checks the sum after 5,000 iterations. Each host resumes two branches from the other's snapshot and compares output and fuel with uninterrupted execution. |
 
 The [bounded cell model](../018-cells/README.md) checks the protocol around engine outcomes.

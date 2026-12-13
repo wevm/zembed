@@ -3,7 +3,7 @@
 //! Callback methods (`map`, `filter`, `from`, and the rest) are JavaScript in `builtins.js`, as
 //! Array's are. The immutable ArrayBuffer proposal governs copies and writes:
 //! `sliceToImmutable` and `slice` accept an immutable source, and assigning an element of an
-//! immutable view throws in strict code. A NaN stored in a float array has the bits of zjs's
+//! immutable view throws in strict code. A NaN stored in a float array has the bits of zembed's
 //! one canonical NaN, since values are NaN-boxed. ECMA-262
 //! leaves those bits to the implementation.
 //!

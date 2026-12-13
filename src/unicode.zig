@@ -7,7 +7,7 @@
 //! binary property, or property of strings. A lone name with an empty value, such as
 //! `\\p{Lu=}`, reads as `\\p{Lu}`.
 //!
-//! The blob is `zjsu`, a little-endian u32 directory length, the directory, then the data.
+//! The blob is `zembedu`, a little-endian u32 directory length, the directory, then the data.
 //! A directory entry is a kind byte, its comma-separated names with a NUL, then varint fields.
 //! A set is a varint count of ranges, each the gap from the end of the one before plus 1 and
 //! its length minus 1. The leaves of General_Category partition the code points, so a union of
@@ -48,13 +48,14 @@ const max_fields = 3;
 /// The most links an earlier-property chain has, past the 53 binary properties.
 const max_chain = 64;
 
-comptime {
-    assert(std.mem.eql(u8, blob[0..4], "zjsu"));
-    @setEvalBranchQuota(10_000);
-    assert(8 + std.mem.readInt(u32, blob[4..8], .little) < blob.len);
-}
+const magic = "zembedu";
+const dir_start = magic.len + @sizeOf(u32);
+const dir_end: u32 = dir_start + std.mem.readInt(u32, blob[magic.len..dir_start], .little);
 
-const dir_end: u32 = 8 + std.mem.readInt(u32, blob[4..8], .little);
+comptime {
+    assert(std.mem.eql(u8, blob[0..magic.len], magic));
+    assert(dir_end < blob.len);
+}
 
 /// A directory entry, and the index of its kind among the entries before it.
 const Entry = struct {
@@ -65,7 +66,7 @@ const Entry = struct {
 };
 
 const Dir = struct {
-    at: u32 = 8,
+    at: u32 = dir_start,
     counts: [8]u32 = @splat(0),
 
     fn next(d: *Dir) ?Entry {

@@ -142,14 +142,14 @@ poll. A single indivisible operation can consume the entire remaining budget.
 | Aggregate debit | [Lean `Match.replay`](../018-cells/lean/Execution.lean) | Proved for fitting lists of charges and a bounded initial diagnostic counter. It assumes the same matches. |
 | Protocol | [TLA+ rows](../018-cells/tla/check.tsv) and [lab](../../tests/labs/cellrun_lab.zig) | Model-checked at (budget, slice) pairs $(4,2)$, $(4,0)$ and $(3,1)$ with up to two settlements and crashes. The lab walks $(3,1)$ with one of each. |
 | Protocol against Lean | [Fuel lab](../../tests/labs/fuel_lab.zig) | Exhaustively tested through five steps over polls and match costs 1 to 3, budgets 0 to 6 and slices 0 to 4. The lab models the engine. |
-| Real retry | [Simulation `retryFuel`](../../tests/sim/zjs.zig) and [mutations](../../tests/sim/zjs_run.mutations.json) | Forces collection during a global match. Refunding only the poll leaves a different balance. |
+| Real retry | [Simulation `retryFuel`](../../tests/sim/zembed.zig) and [mutations](../../tests/sim/zembed_run.mutations.json) | Forces collection during a global match. Refunding only the poll leaves a different balance. |
 
 ```sh
 # Check the models, walk the protocol and exercise the engine.
 zig build proofs -Dlean="$(command -v lean)"
 zig build spec lab mutate -Dpackets=cellrun -Dtla2tools="$JAR"
 zig build sim
-zig build mutate -Dpackets=sim-zjs
+zig build mutate -Dpackets=sim-zembed
 ```
 
 ## References

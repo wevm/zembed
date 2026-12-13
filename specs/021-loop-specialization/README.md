@@ -196,7 +196,7 @@ These estimates exclude heap growth from real records.
 | --- | --- | --- |
 | Fixed charge | [Lean `Register.batch`](../018-cells/lean/Execution.lean) and [mutation `extra_iteration`](../018-cells/lean/execution.mutations.json) | Proved for positive constant cost and arbitrary natural counts and fuel. It assumes the decoder chose the correct cost and trip count. |
 | Numeric order and guards | [Cases](../../tests/js/basics.js) and [replies](../../tests/js/basics.out) | `numeric-back-edges` covers descending updates and masks. `register-field-guards` changes key order, inserts a getter and exercises inheritance and conversion. `register-string-length` includes a nonstring. |
-| Whole-prefix accounting | [Simulation `loopFuel`](../../tests/sim/zjs.zig) | Compares reports and fuel across slices 1, 0 and 503 for insertions, deletions, balanced stack operations and an array pipeline. It also covers scaled sums, squares on both sides of the exactness bound and a getter that changes the next element. |
+| Whole-prefix accounting | [Simulation `loopFuel`](../../tests/sim/zembed.zig) | Compares reports and fuel across slices 1, 0 and 503 for insertions, deletions, balanced stack operations and an array pipeline. It also covers scaled sums, squares on both sides of the exactness bound and a getter that changes the next element. |
 | Workload cost | [Session workloads](../../bench/sessions.zig) and [driver](../../bench/cells.zig) | `session-numeric` and `session-objects` measure whole processes. Reuse of a prepared module also affects repeated runs. The timings do not isolate decoding. |
 
 ```sh

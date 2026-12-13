@@ -3,7 +3,7 @@
 //! and returns each key's source synchronously, so the engine does no I/O. The records live
 //! in the realm, so a snapshot carries a loaded graph.
 //!
-//! Only a build whose root declares `zjs_modules` serves modules (`compiler.modules`).
+//! Only a build whose root declares `zembed_modules` serves modules (`compiler.modules`).
 //! `import()` loads, links, and evaluates synchronously through the same loader.
 
 const std = @import("std");

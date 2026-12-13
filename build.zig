@@ -259,9 +259,9 @@ pub fn build(b: *std.Build) void {
         b.step("unicode", "Write src/unicode.bin from the UCD files in -Ducd=DIR").dependOn(&unicode_run.step);
     } else b.step("unicode", "Write src/unicode.bin from the UCD files in -Ducd=DIR").dependOn(&b.addFail("the unicode step needs -Ducd=DIR").step);
 
-    // Run test262 over djs's active set, against tests/test262/zjs-failures.txt, and ES module graphs
+    // Run test262 over djs's active set, against tests/test262/zembed-failures.txt, and ES module graphs
     // against their recorded output (tools/jsmod.zig). Both load modules through the engine's
-    // linker, which their roots turn on with `zjs_modules`.
+    // linker, which their roots turn on with `zembed_modules`.
     {
         const t262_exe = hostTool(b, "test262", "tools/test262.zig", &.{ .{ .name = "js", .module = host_js }, .{ .name = "cell", .module = host_cell } });
         t262_exe.root_module.link_libc = true;
@@ -269,8 +269,8 @@ pub fn build(b: *std.Build) void {
         t262_run.setCwd(b.path("."));
         t262_run.has_side_effects = true;
         t262_run.addArg(b.option([]const u8, "test262", "Path to a test262 checkout at djs's pinned commit") orelse "vendor/test262");
-        t262_run.addArg("tests/test262/zjs-failures.txt");
-        if (b.option(bool, "test262-update", "Rewrite tests/test262/zjs-failures.txt") orelse false) t262_run.addArg("--update");
+        t262_run.addArg("tests/test262/zembed-failures.txt");
+        if (b.option(bool, "test262-update", "Rewrite tests/test262/zembed-failures.txt") orelse false) t262_run.addArg("--update");
         if (b.option([]const u8, "test262-only", "Run the test262 tests under one path prefix")) |p| t262_run.addArgs(&.{ "--only", p });
         if (b.option([]const u8, "test262-shard", "Run only part I of N of the tests, as I/N")) |s| t262_run.addArgs(&.{ "--shard", s });
         b.step("test262", "Run test262 on the engine over djs's active set").dependOn(&t262_run.step);
@@ -418,9 +418,9 @@ pub fn build(b: *std.Build) void {
         _ = plantAll(b, .{ .step = proofs, .exe = mutate_exe, .table = "specs/018-cells/lean/fuel.mutations.json", .name = "fuel-cellrun", .check = &.{ "tests/labs/fuel_check.sh", b.graph.zig_exe, lean_exe }, .after = &.{}, .shard = mutate_shard });
     } else proofs.dependOn(&b.addFail("the proofs step needs -Dlean=PATH to Lean 4").step);
 
-    // The deterministic simulation (tests/sim/zjs.zig) over seeds `-Dseed` to `-Dseed + -Dseeds`.
+    // The deterministic simulation (tests/sim/zembed.zig) over seeds `-Dseed` to `-Dseed + -Dseeds`.
     // A seed alone replays one run with its trace. Without either, it runs `gate_seeds`, or `seeds`
-    // with `-Dfull`. Its planted bugs join `mutate` as `sim-zjs`.
+    // with `-Dfull`. Its planted bugs join `mutate` as `sim-zembed`.
     const sim_step = b.step("sim", "Run the deterministic simulation over a range of seeds");
     const sim_seed = b.option(u64, "seed", "First simulation seed (default 0)");
     const sim_seeds = b.option(u64, "seeds", "Seeds to run (default the simulation's, or 1 with -Dseed)");
@@ -433,17 +433,17 @@ pub fn build(b: *std.Build) void {
     // failing seed about twice over.
     const Sim = struct { seeds: u64, gate_seeds: u64, mutate_seeds: u64, tables: []const []const u8 };
     const sim: Sim = .{ .seeds = 4000, .gate_seeds = 400, .mutate_seeds = 200, .tables = &.{
-        "tests/sim/zjs",
-        "specs/018-cells/dst/zjs_cell",
-        "tests/sim/zjs_engine",
-        "tests/sim/zjs_strings",
-        "tests/sim/zjs_run",
-        "tests/sim/zjs_gc",
+        "tests/sim/zembed",
+        "specs/018-cells/dst/zembed_cell",
+        "tests/sim/zembed_engine",
+        "tests/sim/zembed_strings",
+        "tests/sim/zembed_run",
+        "tests/sim/zembed_gc",
     } };
     {
         const sim_cell = jsCellModule(b, b.graph.host, sim_mode, realm_stored);
         sim_cell.link_libc = true;
-        const exe = b.addExecutable(.{ .name = "zjs_sim", .root_module = b.createModule(.{ .root_source_file = b.path("tests/sim/zjs.zig"), .target = b.graph.host, .optimize = sim_mode, .imports = &.{
+        const exe = b.addExecutable(.{ .name = "zembed_sim", .root_module = b.createModule(.{ .root_source_file = b.path("tests/sim/zembed.zig"), .target = b.graph.host, .optimize = sim_mode, .imports = &.{
             .{ .name = "js", .module = sim_cell.import_table.get("js").? },
             .{ .name = "cell", .module = sim_cell },
             .{ .name = "jsgen", .module = b.createModule(.{ .root_source_file = b.path("tools/jsgen.zig"), .target = b.graph.host, .optimize = sim_mode }) },
@@ -473,8 +473,8 @@ pub fn build(b: *std.Build) void {
             start += size;
         }
         var offset: u32 = 0;
-        if (selected(only_packets, "sim-zjs")) for (sim.tables, 0..) |table, index| {
-            const sim_check: []const []const u8 = &.{ "tests/sim/zjs_check.sh", b.graph.zig_exe, "0", b.fmt("{d}", .{sim.mutate_seeds}) };
+        if (selected(only_packets, "sim-zembed")) for (sim.tables, 0..) |table, index| {
+            const sim_check: []const []const u8 = &.{ "tests/sim/zembed_check.sh", b.graph.zig_exe, "0", b.fmt("{d}", .{sim.mutate_seeds}) };
             offset += plantAll(b, .{ .step = mutate, .exe = mutate_exe, .table = b.fmt("{s}.mutations.json", .{table}), .name = b.fmt("sim-{s}", .{std.fs.path.basename(table)}), .check = sim_check, .after = &.{}, .shard = mutate_shard, .clean = index == 0, .offset = offset });
             // The first table's clean run occupies a slot before the next table's bugs.
             if (index == 0) offset += 1;
@@ -517,7 +517,7 @@ pub fn build(b: *std.Build) void {
     const bench = b.addRunArtifact(runner);
     const smoke = parallel(b.addRunArtifact(runner));
     for ([_]*std.Build.Step.Run{ cell_metrics_run, bench, smoke }) |run| {
-        run.addArg("--zjs");
+        run.addArg("--zembed");
         run.addArtifactArg(diff_zembed);
         run.addArg("--snap");
         run.addArtifactArg(snap);
@@ -683,7 +683,7 @@ const Planted = struct {
     exe: *std.Build.Step.Compile,
     /// A `mutations.json`, from the repository root.
     table: []const u8,
-    /// The table's name in step names, such as `jobs` or `sim-zjs`.
+    /// The table's name in step names, such as `jobs` or `sim-zembed`.
     name: []const u8,
     check: []const []const u8,
     after: []const *std.Build.Step,

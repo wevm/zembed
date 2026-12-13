@@ -140,7 +140,7 @@ Frame-relative register windows now describe ordinary execution even when no bat
 | Current method | [Lean `Lookup.hit`](../018-cells/lean/Execution.lean) and [mutations](../018-cells/lean/execution.mutations.json) | Proved for ordinary empty links and a current data slot. `shadowed_method` removes the emptiness check. This does not prove the Zig guards. |
 | Mutation at a call site | [Case `register-leaf-guards`](../../tests/js/basics.js) and [reply](../../tests/js/basics.out) | Replaces a closure, changes an inherited method and installs a getter whose read count affects the report. |
 | Cross-tier continuation | [Workload](../../tests/migration/main.zig) and [comparison](../../tests/migration/check.mjs) | Differential (2 hosts), native and WASI. Compares reports and remaining fuel in both directions, with two restores per checkpoint. |
-| Slice sensitivity | [Simulation `loopFuel`](../../tests/sim/zjs.zig) | Compares one-unit, unsliced and 503-unit runs. Equal output does not establish which blocks ran or why a guard missed. |
+| Slice sensitivity | [Simulation `loopFuel`](../../tests/sim/zembed.zig) | Compares one-unit, unsliced and 503-unit runs. Equal output does not establish which blocks ran or why a guard missed. |
 
 ```sh
 # Check the models and compare ordinary and eligible native paths.

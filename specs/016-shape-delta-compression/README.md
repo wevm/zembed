@@ -168,9 +168,9 @@ The transform preserves length and the packed result need not shrink.
   prove cancellation and reconstruction for arbitrary lists, initial tables and hash functions.
   [The stale-base mutation](../018-cells/lean/execution.mutations.json) retains encoded words.
   The proof excludes Zig layout, vector loads and LZ77.
-- **Simulation.** The [shared runner](../../tests/sim/zjs.zig) checks immediate byte identity
+- **Simulation.** The [shared runner](../../tests/sim/zembed.zig) checks immediate byte identity
   after thaw and compares continued execution with an unsliced run. The
-  [`delta_sign` mutation](../../tests/sim/zjs.mutations.json) subtracts during expansion.
+  [`delta_sign` mutation](../../tests/sim/zembed.mutations.json) subtracts during expansion.
 - **Malformed records.** The [snapshot fuzzer](../../src/snapshot_fuzz.zig) edits records and
   refreshes the checksum. This exercises the integrated decoder, not every possible distance,
   extension count or overlap boundary.
@@ -183,7 +183,7 @@ The transform preserves length and the packed result need not shrink.
 # Check the word model and integrated reader, then measure the whole cell.
 zig build proofs -Dlean="$(command -v lean)"
 zig build sim
-zig build mutate -Dpackets=sim-zjs
+zig build mutate -Dpackets=sim-zembed
 zig build fuzz-snapshot --fuzz=10K
 zig build cell-metrics
 ```

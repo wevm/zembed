@@ -164,7 +164,7 @@ p(r, { ...{ a: 1 } })
 //@ regexp-empty-unicode-advance
 p('\u{1F600}'.match(/(?:)/gu).length, '\u{1F600}'.split(/(?:)/u).length, [...'a\u{1F600}'.matchAll(/(?:)/gu)].map((m) => m.index), '\u{1F600}'.replace(/(?:)/gu, '-').length)
 //@ array-concat-overflow
-// zjs's heap cannot hold 2^29 elements and throws, where quickjs-ng builds them: the cell must
+// zembed's heap cannot hold 2^29 elements and throws, where quickjs-ng builds them: the cell must
 // survive either way, which a panic on the size overflow did not.
 let survived
 try {
@@ -321,7 +321,7 @@ p(Function('return typeof notDeclared')(), Function({ toString: () => 'return 5'
 //@ function-constructor-errors
 // Source that does not parse fails, and so do parameters that close the function early.
 // quickjs-ng compiles the joined text, so it accepts parameters and a body that close each
-// other, such as '/*' and '*/){', where djs and zjs follow ECMA-262 and reject them.
+// other, such as '/*' and '*/){', where djs and zembed follow ECMA-262 and reject them.
 for (const src of [['a', 'return a +'], ['a){', ''], ['a', 'b', '}']]) {
   try { Function(...src); p('compiled', src) } catch (e) { p(e.name) }
 }
@@ -329,7 +329,7 @@ for (const src of [['a', 'return a +'], ['a){', ''], ['a', 'b', '}']]) {
 // eval compiles its argument as strict code of the global scope and returns its completion.
 p(eval('1 + 1'), eval('let a = 2; a * 3'), typeof a, eval(42), eval('if (true) { 7 } else { 8 }'))
 const twice = eval('(function (n) { return n * 2 })')
-// eval is always indirect in djs and zjs, where quickjs-ng's `eval('this')` in a module is
+// eval is always indirect in djs and zembed, where quickjs-ng's `eval('this')` in a module is
 // direct and reads undefined, so the case reads `this` through an indirect call only.
 p(twice(4), String(twice), (0, eval)('typeof globalThis'), (0, eval)('this') === globalThis)
 try { eval('1 +') } catch (e) { p(e.name) }

@@ -170,8 +170,8 @@ owned native storage with an entry. This policy does not imply a speedup for eve
 | Claim | Evidence | Scope |
 | --- | --- | --- |
 | Language isolation | [Native and Wasm checks](../../tests/migration/typescript.mjs) | Five native starts with identical bytes switch from JavaScript to TypeScript and back. They report `false`, `false`, `42`, `42`, `false`. |
-| Fresh execution | [Simulation `recycledCalls`](../../tests/sim/zjs.zig) | Four starts each with slice 1 and no slicing check prototype isolation, three settlements per start and equal remaining fuel. Changing stored input from 1 to 9 changes the expected result from 7632 to 7640. |
-| Hit path sensitivity | [Cell mutations](../018-cells/dst/zjs_cell.mutations.json) and [simulation check](../../tests/sim/zjs_check.sh) | `stale_context` substitutes empty input specifically on a hit. The simulation must reject that change. |
+| Fresh execution | [Simulation `recycledCalls`](../../tests/sim/zembed.zig) | Four starts each with slice 1 and no slicing check prototype isolation, three settlements per start and equal remaining fuel. Changing stored input from 1 to 9 changes the expected result from 7632 to 7640. |
+| Hit path sensitivity | [Cell mutations](../018-cells/dst/zembed_cell.mutations.json) and [simulation check](../../tests/sim/zembed_check.sh) | `stale_context` substitutes empty input specifically on a hit. The simulation must reject that change. |
 | Protocol after setup | [Lean fuel model](../018-cells/lean/Fuel.lean) and [TLA+ configuration](../018-cells/tla/cellrun.cfg) | Lean proves slicing equivalence for a common step list. The bounded model checks budget 4, slice 2, at most one settlement and one crash. Neither establishes the saved setup charge. |
 | Repeated requests | [Session driver](../../bench/sessions.zig) | `session-warm` checks 100 identical stores. `session-store` and `session-store-long` check counters across 100 and 1,000 starts. Measurements include the process protocol, not just preparation. |
 
@@ -182,7 +182,7 @@ field. Neither the protocol model nor the session timings establish clock repair
 ```sh
 # Exercise reuse and require the planted context error to fail.
 zig build sim
-zig build mutate -Dpackets=sim-zjs
+zig build mutate -Dpackets=sim-zembed
 # Check the downstream fuel model and bounded protocol.
 zig build proofs -Dlean="$(command -v lean)"
 zig build spec lab -Dpackets=cellrun -Dtla2tools="$JAR" -Djava="$(command -v java)"

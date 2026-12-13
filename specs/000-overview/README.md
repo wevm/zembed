@@ -114,7 +114,7 @@ Three proposed extensions differ from the shipped design:
 | --- | --- | --- |
 | Fuel slicing | [Lean model](../018-cells/lean/Fuel.lean) and [fuel lab](../../tests/labs/fuel_lab.zig) | The proof concerns model steps. The finite comparison connects those steps to the protocol, not every instruction. |
 | Protocol transitions | [Jobs](../011-promises/README.md), [modules](../012-modules/README.md) and [cells](../018-cells/README.md) | TLA+ checks bounded models. Labs compare implementation transitions on the resulting graphs. |
-| Scheduling | [Simulation](../../tests/sim/zjs.zig) | Three schedules per seed vary slices, collection and restore. Memory exhaustion can exclude comparisons under faults. |
+| Scheduling | [Simulation](../../tests/sim/zembed.zig) | Three schedules per seed vary slices, collection and restore. Memory exhaustion can exclude comparisons under faults. |
 | Portability | [Migration comparison](../../tests/migration/check.mjs) | Native and WASI processes exchange snapshots in both directions. Two branches resume from the same input. This tests selected workloads, not arbitrary versions. |
 | Language results | [Cell runner](../../tools/jsdiff.zig) and [module runner](../../tools/jsmod.zig) | Differential checks use recorded replies. Agreement on a corpus does not establish full language conformance. |
 

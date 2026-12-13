@@ -25,10 +25,10 @@ zig build wasm                     # zig-out/bin/zembed-cell.wasm, through wasm-
 zig build budget                   # the sizes of zembed-cell and the wasm against bench/budgets.zon
 zig build spec lab -Dtla2tools=$JAR -Djava=$(which java)   # TLC verdict tables and the lab walks
 zig build mutate -Dtla2tools=$JAR  # plant each recorded bug and require its check to catch it
-zig build mutate -Dpackets=sim-zjs -Dmutate-shard=0/4      # one shard of the sim's planted bugs
+zig build mutate -Dpackets=sim-zembed -Dmutate-shard=0/4      # one shard of the sim's planted bugs
 zig build mutants                  # plant each packet's bugs in a copy of the tree against their integration checks
 zig build proofs -Dlean=$(which lean)   # the Lean proof, its planted bugs, and the fuel lab
-zig build test262 -Dtest262=PATH   # test262 over djs's active set, against tests/test262/zjs-failures.txt
+zig build test262 -Dtest262=PATH   # test262 over djs's active set, against tests/test262/zembed-failures.txt
 zig build fuzz-snapshot --fuzz=10K # search the snapshot reader past its checksum
 zig build unicode -Ducd=DIR        # src/unicode.bin from the Unicode 17.0.0 database files in DIR
 zig build cell-metrics -Dcell-metrics-djs=PATH -Dcell-metrics-ibex=PATH   # metric lines for Uphill and bench/README.md
@@ -46,13 +46,13 @@ uphill                             # cell-metrics 5 times and the packs, scored 
 
 Do not say the work is ready, done, or complete until every item holds:
 
-1. `zig build verify` passes on the exact tree you are reporting, and so do `spec lab mutate -Dpackets=...` for every packet whose module, spec, or checks the change touches, and `mutate -Dpackets=sim-zjs` for a change to the engine or the cell.
+1. `zig build verify` passes on the exact tree you are reporting, and so do `spec lab mutate -Dpackets=...` for every packet whose module, spec, or checks the change touches, and `mutate -Dpackets=sim-zembed` for a change to the engine or the cell.
 2. You ran the freshly built `zig-out/bin/zembed-cell` or an example on the changed path and recorded its output.
 3. Every new check has a planted bug that it catches, and you saw it fail.
 4. The commit body records what the change establishes, the commands, the numbers, and answers to the review questions below.
 5. Any difference from an oracle is stated in the code that makes it, in the commit body, and, for a recorded reply, in `tests/js/departures.txt`.
 6. Sizes still meet `bench/budgets.zon`, or the entry explains why a budget moved.
-7. A change that can move test262 runs `zig build test262` and updates `tests/test262/zjs-failures.txt` only for intended changes.
+7. A change that can move test262 runs `zig build test262` and updates `tests/test262/zembed-failures.txt` only for intended changes.
 8. A user-facing feature has an example in `examples/`, which `zig build examples` runs, and a README section whose `zig` block is lines copied whole from it, which `zig build tidy` checks.
 
 ## Review questions
@@ -69,14 +69,14 @@ Pick every row the change touches. The checks in a row are the minimum, not the 
 
 | Change | Checks that must pass | Evidence to record |
 | --- | --- | --- |
-| The engine (`src/*.zig`, `builtins.js`, `modules.js`) | `jsdiff`, `jsmod`, `sim`, `mutate -Dpackets=sim-zjs`, `test262`, `budget` | cases and seeds run, test262 count, sizes |
+| The engine (`src/*.zig`, `builtins.js`, `modules.js`) | `jsdiff`, `jsmod`, `sim`, `mutate -Dpackets=sim-zembed`, `test262`, `budget` | cases and seeds run, test262 count, sizes |
 | Promises and the job queue (`promise.zig`) | the row above, and `spec lab mutate -Dpackets=jobs` | TLC rows, states and edges walked, mutations caught |
 | Module evaluation (`module.zig`, `modules.js`) | the engine row, and `spec lab mutate -Dpackets=modules` | the same |
 | The run protocol (`src/cell/cellrun.zig`) | `spec lab mutate -Dpackets=cellrun`, `proofs`, `sim` | the same, and the fuel lab's cases |
-| The cell (`src/cell`) | `examples`, `jsdiff`, `sim`, `mutate -Dpackets=sim-zjs` | the command and its output |
+| The cell (`src/cell`) | `examples`, `jsdiff`, `sim`, `mutate -Dpackets=sim-zembed` | the command and its output |
 | Public host APIs or their bridges | [Host parity](#host-apis), [TypeScript](bindings/ts/AGENTS.md) and [Rust](bindings/rust/AGENTS.md) checks plus the Zig SDK examples | Shared cases, example output and any host differences |
 | Uphill metrics or pins | `uphill rules --write`, then `uphill check` | The generated diff and any skipped metrics |
-| The snapshot format (`snapshot.zig`) | `sim`, `fuzz-snapshot --fuzz=10K`, `mutate -Dpackets=sim-zjs` | inputs searched, failures |
+| The snapshot format (`snapshot.zig`) | `sim`, `fuzz-snapshot --fuzz=10K`, `mutate -Dpackets=sim-zembed` | inputs searched, failures |
 | A parser of outside bytes | its fuzz target with a committed corpus | inputs searched, the oracle |
 | Anything that can change size or speed | `budget`, `cell-metrics` on Linux | the bench table |
 | Markdown | `tidy` | none |
@@ -140,7 +140,7 @@ Keep each packet with its numbered spec. The build maps `jobs` to `011-promises`
 
 Keep the chapter in `README.md`. Put models and lab mutations in `tla/`, proofs and their checks in `lean/`, and simulation cases in `dst/`. Link shared runners under `tests/`. Use ASCII for layouts and Mermaid for flows.
 
-1. **`README.md` with numbered laws.** One law per line in the form `- **C1. Statement.** Inv `Name`. Mutation `spec:x`, `code:y`. Test `sim:zjs`.`, which `tools/trace.zig` parses. The test is an integration test: `sim:NAME`, `jsdiff:NAME`, or `jsmod:NAME`. A law whose bug no host can reach names `lab:NAME`. jxom approves the laws.
+1. **`README.md` with numbered laws.** One law per line in the form `- **C1. Statement.** Inv `Name`. Mutation `spec:x`, `code:y`. Test `sim:zembed`.`, which `tools/trace.zig` parses. The test is an integration test: `sim:NAME`, `jsdiff:NAME`, or `jsmod:NAME`. A law whose bug no host can reach names `lab:NAME`. jxom approves the laws.
 2. **A TLA+ spec** (`<Packet>.tla`) whose invariants are named after the laws, with configs and expected TLC verdicts in `check.tsv`. A `-` verdict must pass. An invariant name must be the one violated. A row at large bounds ends in `deep`, so only `-Dfull` checks it. Witness configs assert a reachable state, so a vacuous spec fails.
 3. **Spec mutations.** For each law, a `<packet>-mutation-<name>.cfg` that TLC must reject by that law's invariant.
 4. **The code**, with each rule commented by the law it serves.
@@ -154,11 +154,11 @@ Use these evidence words and no others: proved, model-checked (bounds), compile-
 
 ## Simulation
 
-`tests/sim/zjs.zig` is a deterministic simulation of cells on the engine, one seed per run. Even seeds generate a cell with `tools/jsgen.zig`, and odd seeds take a case of `tests/js`. Each seed runs a reference, then repeats it under schedules that draw fuel slices, snapshot and thaw at pauses and waits, force collections with the heap verified, shrink the heap, and fail allocations at random though the heap has room (`Heap.inject`).
+`tests/sim/zembed.zig` is a deterministic simulation of cells on the engine, one seed per run. Even seeds generate a cell with `tools/jsgen.zig`, and odd seeds take a case of `tests/js`. Each seed runs a reference, then repeats it under schedules that draw fuel slices, snapshot and thaw at pauses and waits, force collections with the heap verified, shrink the heap, and fail allocations at random though the heap has room (`Heap.inject`).
 
-- **Every check is a property, not an expected output.** Equal runs, equal fuel, the snapshot fixed point, a verified heap, no phantom budget, slices that pause, and refusals at the wrong phase. The `//!` comment of `tests/sim/zjs.zig` lists them.
+- **Every check is a property, not an expected output.** Equal runs, equal fuel, the snapshot fixed point, a verified heap, no phantom budget, slices that pause, and refusals at the wrong phase. The `//!` comment of `tests/sim/zembed.zig` lists them.
 - **A failure replays from its seed and commit.** `zig build sim -Dseed=N` prints the trace. CI also runs seeds drawn from the commit hash, as TigerBeetle's VOPR does, and a seed that ever fails joins the gate seeds.
-- **Planted bugs keep the sim honest.** Each `tests/sim/` or `specs/<packet>/dst/` table plants bugs in one file, and `tests/sim/zjs_check.sh` must fail on each within `mutate_seeds` seeds.
+- **Planted bugs keep the sim honest.** Each `tests/sim/` or `specs/<packet>/dst/` table plants bugs in one file, and `tests/sim/zembed_check.sh` must fail on each within `mutate_seeds` seeds.
 
 ## Zig rules
 
@@ -390,6 +390,7 @@ Apply its writing rules, not its dictionary.
 
 ## Learned facts
 
+- **`jsdiff` hashes comments too.** After a comment edit, recompute the first 16 SHA-256 digits over the source that `caseOf` joins. Keep the recorded replies intact.
 - **Embedded JavaScript comments can change the realm image.** Function offsets enter the heap, and snapshots check the base image hash. To check compatibility, thaw a snapshot from the previous binary in the new one.
 - **A fleet can outgrow the `/proc/self/maps` scan buffer.** Each cell adds mappings. Cache the executable's image offset and parse only complete lines. Measure PSS, since RSS counts each mapping of the same pages.
 - **The lab and mutate steps read TLC graphs from `/tmp/zembed-graph-<config>.dot`.** They depend on the dump step in `build.zig`, so run them through `zig build`, not by hand, unless you pass the same graph.
@@ -397,7 +398,7 @@ Apply its writing rules, not its dictionary.
 - **`zig build` caches its configuration without the environment.** A changed `WASM_OPT` or `TLA2TOOLS_JAR` has no effect until the command line changes, so CI passes `-Dwasm-opt=` and `-Dtla2tools=`. `ZC_SCENARIO_UPDATE=1` wrote no golden until the command line changed.
 - **std zeroes a 256 KiB thread-local signal stack in every thread.** `std.options.signal_stack_size` reserves it for the segfault handler, and TLS setup clears the whole area, so each thread costs 256 KB of RSS unless the root sets it to null, as `zembed-cell` does.
 - **`@min` with a comptime bound narrows its result type.** `@min(n, 128 << 10)` is a `u18`, so a later `size << 3` drops the top bits without a safety check. Give the result an explicit width (`const size: usize = @min(...)`) before shifting it, as `writeZstd` in `src/host/net.zig` does.
-- **The sim check scripts build the engine by hand.** `tests/sim/zjs_check.sh` call `zig build-exe` with one `-M` per module, so a module the engine or the hand newly imports goes into each script too. Without `cells`, the control build exited 3 and `mutate` printed `the unpatched src/engine.zig does not pass its own checks`.
+- **The sim check scripts build the engine by hand.** `tests/sim/zembed_check.sh` call `zig build-exe` with one `-M` per module, so a module the engine or the hand newly imports goes into each script too. Without `cells`, the control build exited 3 and `mutate` printed `the unpatched src/engine.zig does not pass its own checks`.
 - **A mutant that does not compile fails its check like a caught one.** Sim check scripts exit 3 when the build fails, and `tools/mutate.zig` counts that as missed.
 - **`zig build --fuzz` exits 0 when a fuzz test fails.** It prints `failed with error.X` and saves the input to `.zig-cache/f/crash`, so a script that runs it checks the output, not the exit code. A planted bug in `a parser` was found in 1,090 runs and the command still exited 0.
 - **The fuzzer searches only the first fuzz test in a test binary.** A binary with three fuzz tests ran 958,507 inputs on the first and none on the others, so `zig build fuzz` builds one binary per test with a name filter.
@@ -408,12 +409,12 @@ Apply its writing rules, not its dictionary.
 - **TLC writes a `_TTrace_` spec beside the module for every violation.** Rows of one spec that run at once share its directory and a file name made of the second, so `tools/tlc.zig` passes `-noGenerateSpecTE`.
 - **Each type `std.json` parses or writes is its own code in a wasm module.** A typed parse of Gemini's nested server message added 8.5 KB to `a wasm module`, a `std.json.Value` parse 18 KB more, and two identical anonymous structs count twice. Writers of fixed shapes print with `std.json.fmt` for the strings, and a long text written twice, as `a ++ b`, is stored twice.
 - **`mutate` passes where `mutants` fails.** `zig build mutate` requires each code mutation to fail the lab, and `zig build mutants` requires its integration `check`. A change that moved a scenario off the mutated line passed `mutate` and failed `mutants (queue)` on main, so a change to a packet runs both.
-- **A jsdiff case that redeclares a binding of its file's header runs on neither engine.** Both report the same SyntaxError, which jsdiff counts as a match, so `primitive-conversion-natives` passed with its fix removed until its `p` became `pv`. A new case is checked to end with status 1 on zjs.
+- **A jsdiff case that redeclares a binding of its file's header runs on neither engine.** Both report the same SyntaxError, which jsdiff counts as a match, so `primitive-conversion-natives` passed with its fix removed until its `p` became `pv`. A new case is checked to end with status 1 on zembed.
 - **Run one `zig build test262` at a time per machine.** Two runs share `/tmp/zembed-test262` and can pair one worker's results with another worker's test names.
-- **A new case in `tests/js` shifts the schedules of later cases.** Run `zig build mutate -Dpackets=sim-zjs` after a corpus edit. Force critical schedules in the sim, as `retryFuel` does for a collection during a match.
+- **A new case in `tests/js` shifts the schedules of later cases.** Run `zig build mutate -Dpackets=sim-zembed` after a corpus edit. Force critical schedules in the sim, as `retryFuel` does for a collection during a match.
 - **A day of builds fills an orb's 64 GB disk.** The main checkout's `.zig-cache` reached 31 GB, and the compiler then failed with `DWARF TODO: 'NoSpaceLeft'`, which reads like a compiler bug. Check `df -h /` when a build fails that way, and clear old `.zig-cache/o` entries.
-- **A zjs collection keeps what its count no longer covers.** Shrinking an array lowered its length and left the removed values in its elements cell, and a Map delete left a hole that no insert reused, so both pinned memory until `gc.zig` cleared array tails and compacted sparse collections. Code that lowers a count past live values leaves them to the collector.
+- **A zembed collection keeps what its count no longer covers.** Shrinking an array lowered its length and left the removed values in its elements cell, and a Map delete left a hole that no insert reused, so both pinned memory until `gc.zig` cleared array tails and compacted sparse collections. Code that lowers a count past live values leaves them to the collector.
 - **Lean prints deprecation warnings, and the proofs step fails on any output.** Lean 4.36.0 deprecated `if_pos` and `if_neg`, so `Fuel.lean` uses `ite_eq_left` and `ite_eq_right`. Pin Lean in `tools/ci/install.sh` and fix warnings in the same change as a bump.
-- **A Debug zjs sim runs 400 seeds in 4 minutes, and a ReleaseSafe one in 79 s with its build.** The `sim` step builds ReleaseSafe whatever the command line's mode. `tests/sim/zjs_check.sh` builds the image tool Debug and the sim ReleaseSafe: its clean run took 85 s, against 205 s with a Debug sim.
+- **A Debug zembed sim runs 400 seeds in 4 minutes, and a ReleaseSafe one in 79 s with its build.** The `sim` step builds ReleaseSafe whatever the command line's mode. `tests/sim/zembed_check.sh` builds the image tool Debug and the sim ReleaseSafe: its clean run took 85 s, against 205 s with a Debug sim.
 - **A lookahead that fails keeps its diagnostic unless it calls `Parser.forget`.** The first diagnostic wins, so a skip that misread `/\d/` as an escape reported its error in place of the real one.
 - **Recorded replies came through glibc's libm.** quickjs-ng called the platform's libm, and glibc's `cbrt`, `atan`, `asin`, and `acos` are not correctly rounded, so jsdiff allows 1 ulp in a case whose every `Math.` call is one of them. The engine's fdlibm computes the same on every platform, so jsdiff runs on macOS too.

@@ -292,7 +292,7 @@ pub fn callSetter(vm: *Vm, acc: Value, base: Value, v: Value, ret_sp: u32, next:
     const setter = vm.obj(acc).a;
     if (setter == 0) return vm.throwType("no setter for property", .{});
     // The assignment's result replaces the receiver. A call that needs a collection runs the
-    // instruction again, which reads the receiver there (`zig build sim -Dsim=zjs`, seed 1047).
+    // instruction again, which reads the receiver there (`zig build sim -Dseed=1047`).
     const receiver = vm.stack[ret_sp];
     vm.stack[ret_sp] = v;
     const flags = vm_mod.flag_discard;

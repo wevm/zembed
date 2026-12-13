@@ -166,7 +166,7 @@ attempt. The bound concerns storage and extra work, not a measured speedup.
 | Exchange charge | [Lean `Trace.exchange`](../018-cells/lean/Execution.lean) and [mutations](../018-cells/lean/execution.mutations.json) | Proved for natural producer and consumer costs plus one call. `free_next` drops the call. `stale_record` omits the last construction in the exit model. |
 | Identity | [Case `register-literal-escape`](../../tests/js/basics.js) and [reply](../../tests/js/basics.out) | Compares fresh objects, reverses the store and comparison for arrays, and invokes an escaped closure after the loop. |
 | Side exits and resume | [Migration source](../../tests/migration/main.zig) and [runner](../../tests/migration/check.mjs) | `aggregate` encounters a getter at row 713 and a string at 897. `exchange` sends numeric feedback. Native and WASI restores compare the full report and remaining fuel. |
-| Variable cost | [Simulation `loopFuel`](../../tests/sim/zjs.zig) and [workloads](../../bench/workloads.zig) | The simulation varies slice size around `every` and a generator. `app-schema` and `app-generator` check answers and measure whole processes, not trace admission. |
+| Variable cost | [Simulation `loopFuel`](../../tests/sim/zembed.zig) and [workloads](../../bench/workloads.zig) | The simulation varies slice size around `every` and a generator. `app-schema` and `app-generator` check answers and measure whole processes, not trace admission. |
 
 ```sh
 # Check the model, live continuations and workload answers.
