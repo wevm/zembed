@@ -534,6 +534,9 @@ pub fn parse(vm: *Vm, s: u32) Error!Value {
         .items = vm.heap.raw(Value, o.a)[0..o.c],
     };
     defer o.b = p.used;
+    if (!small and p.narrow and p.len >= 1024) {
+        if (try integerArray(vm, vm.heap.narrow(s))) |array| return array;
+    }
     const cache = &vm.json_tokens;
     if (!small and p.len >= 1024 and !vm.gc_retry and vm.heap.inject == 0) {
         const same = cache.epoch == vm.collections and cache.source != 0 and
@@ -612,6 +615,40 @@ pub fn parse(vm: *Vm, s: u32) Error!Value {
             return p.fail(p.tok.start, msg);
         }
     }
+}
+
+// Count compact integer arrays before allocation. The result needs neither a copy of
+// each token nor a growing stack of pending values. Leave diagnostics to the full parser.
+fn integerArray(vm: *Vm, bytes: []const u8) Error!?Value {
+    assert(bytes.len >= 1024);
+    const end = bytes.len - 1;
+    if (bytes[0] != '[' or bytes[end] != ']') return null;
+    var count: u32 = 0;
+    var pos: u32 = 1;
+    while (true) {
+        pos += @intFromBool(bytes[pos] == '-');
+        const digits = pos;
+        while (isDigit(bytes[pos])) pos += 1;
+        if (digits == pos or pos - digits > 15) return null;
+        if (bytes[digits] == '0' and pos != digits + 1) return null;
+        count += 1;
+        if (pos == end) break;
+        if (bytes[pos] != ',') return null;
+        pos += 1;
+    }
+    const array = try vm.newArray(count);
+    pos = 1;
+    for (vm.elements(array)) |*item| {
+        const negative = bytes[pos] == '-';
+        pos += @intFromBool(negative);
+        var n: u64 = 0;
+        while (isDigit(bytes[pos])) : (pos += 1) n = n * 10 + (bytes[pos] - '0');
+        const x: f64 = @floatFromInt(n);
+        item.* = Value.number(if (negative) -x else x);
+        pos += 1;
+    }
+    assert(pos == bytes.len);
+    return array;
 }
 
 /// Decode a compact record of small integers straight from a host buffer. Validate

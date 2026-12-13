@@ -387,6 +387,12 @@ Each instruction names its operands through a fixed window in its frame. Native 
 
 ### Performance
 
+On 2026-12-13, 20 numeric cells took 0.824 ms of CPU, down from 8.069 ms at `8792526`.
+The [Code Mode results](bench/README.md#code-mode-sessions) cover 16 alternating pairs on one Linux x86-64 core.
+Writing a snapshot of 20,000 objects took 19.10 ms instead of 21.27 ms, including startup and object creation.
+
+#### Four-engine comparison on 2026-12-12
+
 zembed recorded the lowest median elapsed time and peak resident memory on all 26 [local workloads](bench/README.md). The result held in separate runs of eight and 16 rounds. The suite compares zembed with djs, Ibex and QuickJS. The design tables above cover QuickJS-NG instead.
 
 These figures come from the 16-round run on one Linux x86-64 core. Each sample includes process startup, compilation, execution and exit. Peak RSS includes the engine and allocator.
