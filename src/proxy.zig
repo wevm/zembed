@@ -153,12 +153,14 @@ fn hasInstance(vm: *Vm, this: Value, args: []const Value) Error!Value {
     if (!vm_mod.isCallable(vm, this)) return .false;
     const o = vm.obj(this);
     const bound = o.class == .native and builtins.special(o.a) == .bound;
-    if (o.class == .proxy or bound or vm_mod.chainProxy(vm, v) != null) return vm.slowPath("hasInstance");
+    if (o.class == .proxy or bound or vm_mod.chainProxy(vm, v) != null)
+        return vm.slowPath("hasInstance");
     if (!v.isObject()) return .false;
     const proto = switch (try vm_mod.lookup(vm, this, try vm.key("prototype"))) {
         .value => |p| p,
         .accessor, .proxy => return vm.slowPath("hasInstance"),
     };
-    if (!proto.isObject()) return vm.throwType("operand 'prototype' property is not an object", .{});
+    if (!proto.isObject())
+        return vm.throwType("operand 'prototype' property is not an object", .{});
     return Value.boolean(vm_mod.protoChainHas(vm, v, proto.payload()));
 }

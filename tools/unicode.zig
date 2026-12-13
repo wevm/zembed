@@ -173,7 +173,7 @@ fn normalize(set: *Set) void {
             return a[0] < b[0];
         }
     }.less);
-    var out: usize = 0;
+    var out: u32 = 0;
     for (set.items) |range| {
         if (out > 0 and range[0] <= set.items[out - 1][1] +| 1) {
             set.items[out - 1][1] = @max(set.items[out - 1][1], range[1]);
@@ -407,7 +407,7 @@ fn xor(gen: *Gen, a: Set, b: Set) !Set {
     std.mem.sortUnstable(u32, points.items, {}, std.sort.asc(u32));
     var out: Set = .empty;
     var open: ?u32 = null;
-    var i: usize = 0;
+    var i: u32 = 0;
     while (i < points.items.len) {
         const point = points.items[i];
         var count: u32 = 0;

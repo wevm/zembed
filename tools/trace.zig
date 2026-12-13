@@ -14,8 +14,8 @@
 //!
 //! The test is an integration test (`AGENTS.md`, Testing): `sim:NAME` in `tests/sim`, which the
 //! `sim` step runs, `jsdiff:NAME`, a case of the file `tests/js/` names by the part of NAME
-//! before its first `-`, or `jsmod:NAME`, a module graph in `tests/js/modules.txt`. The law's code mutation names it in
-//! its `check`, so `zig build mutate` plants the bug and that test catches it. A law whose bug
+//! before its first `-`, or `jsmod:NAME`, a graph in `tests/js/modules.txt`. The mutation's
+//! `check` names that test. `zig build mutants` requires it to catch the bug. A law whose bug
 //! no host can reach names `lab:NAME`, and its mutation states why in `unreachable`.
 const std = @import("std");
 
@@ -55,8 +55,8 @@ pub fn main(init: std.process.Init) !void {
     };
     const tla = try read(arena, io, dir, try arena.print("{s}.tla", .{spec_name}));
 
-    var problems: usize = 0;
-    var laws: usize = 0;
+    var problems: u32 = 0;
+    var laws: u32 = 0;
     var cited: std.ArrayList([]const u8) = .empty;
     var lines = std.mem.splitScalar(u8, design, '\n');
     while (lines.next()) |line| {
@@ -148,7 +148,11 @@ pub fn main(init: std.process.Init) !void {
         // Where the test is defined, and what the mutation's check must hold to run it.
         const where: struct { file: []const u8, holds: []const u8, runs: []const u8 } =
             if (std.mem.eql(u8, kind, "sim"))
-                .{ .file = try arena.print("tests/sim/{s}.zig", .{name}), .holds = "", .runs = "sim" }
+                .{
+                    .file = try arena.print("tests/sim/{s}.zig", .{name}),
+                    .holds = "",
+                    .runs = "sim",
+                }
             else if (std.mem.eql(u8, kind, "jsdiff"))
                 .{
                     .file = try arena.print(
@@ -173,7 +177,8 @@ pub fn main(init: std.process.Init) !void {
             problems += say(law, "test file {s} does not exist", where.file);
             continue;
         };
-        if (std.mem.indexOf(u8, source, where.holds) == null) problems += say(law, "names test {s}, which does not exist", test_name);
+        if (std.mem.indexOf(u8, source, where.holds) == null)
+            problems += say(law, "names test {s}, which does not exist", test_name);
         if (code_mut) |m| {
             if (!checkRuns(arena, mutations, m, where.runs)) problems += say(
                 law,
@@ -284,7 +289,7 @@ fn dashed(arena: std.mem.Allocator, name: []const u8) []const u8 {
     return out;
 }
 
-fn say(law: []const u8, comptime message: []const u8, arg: []const u8) usize {
+fn say(law: []const u8, comptime message: []const u8, arg: []const u8) u32 {
     if (comptime std.mem.indexOf(u8, message, "{s}") != null) {
         std.debug.print("{s}: " ++ message ++ "\n", .{ law, arg });
     } else {

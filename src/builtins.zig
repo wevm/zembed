@@ -75,7 +75,7 @@ pub const table = [_]Native{
     .{ .path = "Function.prototype.get columnNumber", .len = 0, .f = functionPosition(true) },
 } ++ bigint.table ++ lib.table ++ strings.table ++ json.table ++ uri.table ++ symbol.table ++ object.table ++
     errors.table ++ web.table ++ sum.table ++ proxy.table ++ promise.table ++ typed.table ++
-    @import("module.zig").table ++ [_]Native{
+    @import("module_natives.zig").table ++ [_]Native{
     .{ .path = "__intrinsics.cellCall", .len = 3, .f = cellCall },
     .{ .path = "__intrinsics.cellSettle", .len = 3, .f = cellSettle },
 };

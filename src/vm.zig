@@ -384,7 +384,7 @@ pub const Vm = struct {
     /// Throws `value`. Natives return the error this returns.
     pub fn throwValue(vm: *Vm, value: Value) Error {
         vm.exception = value;
-        assert(vm.fp > 0 or true);
+        assert(vm.fp <= vm.frames.len);
         return error.Throw;
     }
 
@@ -753,7 +753,7 @@ pub fn findPrivate(vm: *Vm, at: u32, k: u32) ?u32 {
 /// Defines own accessor `k` of `target`, keeping the other half of an accessor already there.
 pub fn defineAccessor(vm: *Vm, target: Value, k: u32, getter: ?Value, setter: ?Value, flags: u32) Error!void {
     assert(target.isObject());
-    assert(getter != null or setter != null);
+    if (getter == null) assert(setter != null);
     var get: Value = getter orelse .undefined;
     var set: u32 = if (setter) |s| s.payload() else 0;
     // A private accessor's other half is a private property, which `findOwn` skips.
@@ -1205,13 +1205,7 @@ pub fn keyText(vm: *Vm, k: u32, buf: []u8) []const u8 {
 
 /// `base[k] = v` for a string key.
 pub fn setProp(vm: *Vm, base: Value, k: u32, v: Value) Error!void {
-    if (!base.isObject()) {
-        var buf: [128]u8 = undefined;
-        if (base.isNullish()) {
-            return vm.throwType("cannot set property '{s}' of {s}", .{ keyText(vm, k, &buf), if (base == .null) "null" else "undefined" });
-        }
-        return vm.throwType("cannot create property '{s}' on {s}", .{ keyText(vm, k, &buf), typeName(vm, base) });
-    }
+    if (!base.isObject()) return primitiveSetError(vm, base, k);
     const o = vm.obj(base);
     if (o.class == .typed) if (typed.numericKey(vm, k)) |x| return typed.setNumeric(vm, base, x, v);
     if (o.class == .array) {
@@ -1326,7 +1320,7 @@ pub fn settleHoles(vm: *Vm, a: Value) void {
     if (o.bits & heap_mod.holey == 0) return;
     const elems = vm.heap.raw(Value, o.a)[0..o.b];
     if (std.mem.indexOfScalar(Value, elems, .hole) == null) o.bits &= ~heap_mod.holey;
-    assert(o.bits & heap_mod.holey == 0 or o.b > 0);
+    if (o.bits & heap_mod.holey != 0) assert(o.b > 0);
 }
 
 /// ArraySetLength (ECMA-262 10.4.2.4) for a valid length `n`: growing adds holes, and
@@ -1493,7 +1487,7 @@ pub fn toNumber(vm: *Vm, value: Value) Error!f64 {
     const prim = if (try primitiveNeedsJs(vm, value)) try convertedOr(vm, value, 0) else value;
     // A boxed primitive converts as its primitive does.
     const v = if (prim.isObject() and vm.obj(prim).class == .box) vm.obj(prim).value else prim;
-    assert(!v.isObject() or vm.obj(v).class != .box);
+    if (v.isObject()) assert(vm.obj(v).class != .box);
     if (v.isNumber()) return v.asNumber();
     return switch (v.tag().?) {
         .undefined, .hole => std.math.nan(f64),
@@ -1842,8 +1836,20 @@ pub fn looseEquals(vm: *Vm, left: Value, right: Value) Error!bool {
     if (a.isSymbol() or b.isSymbol()) return a == b;
     const x = if (a.isObject()) Value.string(try toStr(vm, a)) else a;
     const y = if (b.isObject()) Value.string(try toStr(vm, b)) else b;
-    assert(!x.isObject() and !y.isObject());
+    assert(!x.isObject());
+    assert(!y.isObject());
     if (x.isString() and y.isString()) return vm.heap.strEql(x.payload(), y.payload());
     if (x.isBigInt() or y.isBigInt()) return looseBigInt(vm, x, y);
     return try toNumber(vm, x) == try toNumber(vm, y);
+}
+
+fn primitiveSetError(vm: *Vm, base: Value, k: u32) Error {
+    assert(!base.isObject());
+    var buf: [128]u8 = undefined;
+    const name = keyText(vm, k, &buf);
+    if (base.isNullish()) {
+        const kind = if (base == .null) "null" else "undefined";
+        return vm.throwType("cannot set property '{s}' of {s}", .{ name, kind });
+    }
+    return vm.throwType("cannot create property '{s}' on {s}", .{ name, typeName(vm, base) });
 }

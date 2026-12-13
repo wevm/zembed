@@ -80,7 +80,8 @@ pub const Lexer = struct {
         if (lex.at != before) lex.mark = lex.at;
         const start = lex.at;
         if (start < lex.src.len and isIdentStart(lex.src[start])) lex.mark = start;
-        if (start >= lex.src.len) return .{ .kind = .eof, .start = start, .end = start, .newline = newline };
+        if (start >= lex.src.len)
+            return .{ .kind = .eof, .start = start, .end = start, .newline = newline };
         const c = lex.src[start];
         var token: Token = .{ .kind = .punct, .start = start, .end = start, .newline = newline };
         if (isIdentStart(c)) {
@@ -95,14 +96,17 @@ pub const Lexer = struct {
             }
             _ = lex.ident();
             token.kind = .private_name;
-        } else if (isDigit(c) or (c == '.' and start + 1 < lex.src.len and isDigit(lex.src[start + 1]))) {
+        } else if (isDigit(c) or
+            (c == '.' and start + 1 < lex.src.len and isDigit(lex.src[start + 1])))
+        {
             token.kind = lex.number() catch return lex.fail(start, "invalid number literal");
         } else if (c == '"' or c == '\'') {
             lex.string(c) catch return lex.fail(start, "unexpected end of string");
             token.kind = .string;
         } else if (c == '`') {
             lex.at += 1;
-            token.kind = (lex.templateChunk() catch return lex.fail(start, "unexpected end of string"));
+            token.kind = lex.templateChunk() catch
+                return lex.fail(start, "unexpected end of string");
             token.kind = if (token.kind == .template_full) .template_full else .template_head;
         } else {
             lex.at += punctLen(lex.src[start..]);
@@ -176,7 +180,8 @@ pub const Lexer = struct {
                 }
             } else if (c == '#' and lex.at == 0 and lex.src.len > 1 and lex.src[1] == '!') {
                 // A hashbang comment ends at the first line terminator (ECMA-262 12.5).
-                while (lex.at < lex.src.len and lineTerminatorLen(lex.src[lex.at..]) == 0) lex.at += 1;
+                while (lex.at < lex.src.len and lineTerminatorLen(lex.src[lex.at..]) == 0)
+                    lex.at += 1;
             } else if (c == '/' and lex.at + 1 < lex.src.len and lex.src[lex.at + 1] == '*') {
                 const end = std.mem.indexOfPos(u8, lex.src, lex.at + 2, "*/") orelse
                     return error.Unterminated;
@@ -197,7 +202,8 @@ pub const Lexer = struct {
     /// The byte length of the line terminator that starts `s`, or 0: LF, CR, U+2028, U+2029.
     fn lineTerminatorLen(s: []const u8) u32 {
         if (s[0] == '\n' or s[0] == '\r') return 1;
-        const wide = s.len >= 3 and s[0] == 0xE2 and s[1] == 0x80 and (s[2] == 0xA8 or s[2] == 0xA9);
+        const wide = s.len >= 3 and s[0] == 0xE2 and s[1] == 0x80 and
+            (s[2] == 0xA8 or s[2] == 0xA9);
         return if (wide) 3 else 0;
     }
 
@@ -254,7 +260,9 @@ pub const Lexer = struct {
             if (base == 'x' or base == 'o' or base == 'b') {
                 lex.at += 2;
                 const digits_start = lex.at;
-                while (lex.at < s.len and (std.ascii.isAlphanumeric(s[lex.at]) or s[lex.at] == '_')) {
+                while (lex.at < s.len and
+                    (std.ascii.isAlphanumeric(s[lex.at]) or s[lex.at] == '_'))
+                {
                     lex.at += 1;
                 }
                 if (lex.at == digits_start) return error.Invalid;
@@ -376,7 +384,7 @@ fn isDigitOrSep(c: u8) bool {
 
 /// The digits of decimal literal `text` before its `.`, exponent, or BigInt suffix.
 fn integerPart(text: []const u8) []const u8 {
-    var end: usize = 0;
+    var end: u32 = 0;
     while (end < text.len and isDigitOrSep(text[end])) end += 1;
     return text[0..end];
 }

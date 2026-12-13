@@ -1,7 +1,7 @@
 //! `zembed-cell`: runs cells in their own process, on the zembed engine (`cell.zig`). It reads
 //! one JSON request per line on stdin, `{"id":...,"source":...,"context":...}` to start a cell,
-//! `{"id":...,"call":N,"value":...,"failed":false}` to settle a nested call, and `{"drop":id}`, and writes
-//! one line per cell operation on stdout: `{"status":N,"report":...}`, the operation's
+//! `{"id":...,"call":N,"value":...,"failed":false}` to settle a nested call, and `{"drop":id}`.
+//! It writes one line per cell operation on stdout: `{"status":N,"report":...}`, the operation's
 //! completion. The host times the cell. End of input ends the process.
 //!
 //! A start or resolve with `"snapshot":true` adds `"snapshot":"<base64>"` to a waiting cell's

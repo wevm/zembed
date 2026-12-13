@@ -154,7 +154,7 @@ fn drive(io: std.Io, arena: std.mem.Allocator, options: Options) !bool {
     const implied = try impliedFeatures(io, arena, options.root);
     const all = try activeTests(io, arena, options, implied);
     // A shard keeps every Nth test, and an update needs the whole run.
-    assert(!options.update or options.shard_count == 1);
+    if (options.update) assert(options.shard_count == 1);
     var tests: std.ArrayList([]const u8) = .empty;
     for (all.items, 0..) |path, index| {
         if (index % options.shard_count == options.shard_index) try tests.append(arena, path);

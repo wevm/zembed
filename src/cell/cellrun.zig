@@ -114,7 +114,9 @@ pub fn step(state: *State, event: Event) Plan {
     // C4: a refused event changes nothing.
     if (plan == .refused) assert(std.meta.eql(before, state.*));
     // C6: an ended cell stays ended.
-    if (before.phase == .done or before.phase == .failed) assert(plan == .refused or plan == .write);
+    if (before.phase == .done or before.phase == .failed) {
+        if (plan != .refused) assert(plan == .write);
+    }
     return plan;
 }
 

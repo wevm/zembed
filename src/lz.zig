@@ -79,7 +79,12 @@ comptime {
 /// compresses in bounded memory.
 pub const CompressError = std.mem.Allocator.Error || std.Io.Writer.Error;
 
-pub fn compress(gpa: std.mem.Allocator, src: []const u8, w: *std.Io.Writer, comptime chain_depth: u32) CompressError!void {
+pub fn compress(
+    gpa: std.mem.Allocator,
+    src: []const u8,
+    w: *std.Io.Writer,
+    comptime chain_depth: u32,
+) CompressError!void {
     const bits = bitsFor(src.len);
     const head = try gpa.alloc(u32, @as(usize, 1) << bits);
     defer gpa.free(head);

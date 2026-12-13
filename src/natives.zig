@@ -826,7 +826,7 @@ fn asyncStateFn(vm: *Vm, this: Value, args: []const Value) Error!Value {
         vm.obj(gen).d = args[1].payload();
     }
     const d = vm.obj(gen).d;
-    assert(args.len < 2 or d != 0);
+    if (args.len >= 2) assert(d != 0);
     return if (d == 0) .undefined else Value.object(d);
 }
 
@@ -1053,7 +1053,7 @@ fn concat(vm: *Vm, this: Value, args: []const Value) Error!Value {
     var holey = vm.obj(this).bits & heap_mod.holey;
     for (args) |v| {
         const array = v.isObject();
-        assert(!array or vm.obj(v).class == .array);
+        if (array) assert(vm.obj(v).class == .array);
         if (array) holey |= vm.obj(v).bits & heap_mod.holey;
         total += if (array) vm.obj(v).b else 1;
     }
@@ -1523,7 +1523,7 @@ fn canBeHeldWeakly(vm: *Vm, v: Value) bool {
 fn weakCtor(vm: *Vm, class: heap_mod.Class, proto: u32) Error!Value {
     if (!vm.constructing) return vm.throwType("must be called with new", .{});
     assert(proto != 0);
-    assert(class == .weakmap or class == .weakset or class == .weakref or class == .plain);
+    if (class != .weakmap and class != .weakset and class != .weakref) assert(class == .plain);
     return vm.newObject(proto, class);
 }
 
@@ -1566,7 +1566,7 @@ fn weakSetCtor(vm: *Vm, this: Value, args: []const Value) Error!Value {
 }
 
 fn thisWeak(vm: *Vm, this: Value, class: heap_mod.Class) Error!Value {
-    assert(class == .weakmap or class == .weakset or class == .weakref);
+    if (class != .weakmap and class != .weakset) assert(class == .weakref);
     if (this.isObject() and vm.obj(this).class == class) return this;
     return vm.throwType("{s} object expected", .{switch (class) {
         .weakmap => "WeakMap",

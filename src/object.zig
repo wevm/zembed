@@ -471,7 +471,7 @@ fn setPrototypeOf(vm: *Vm, this: Value, args: []const Value) Error!Value {
 /// Sets the prototype of object `v` to `proto`, an object or null (ECMA-262 OrdinarySetPrototypeOf).
 fn setProtoOf(vm: *Vm, v: Value, proto: Value) Error!void {
     assert(v.isObject());
-    assert(proto.isObject() or proto == .null);
+    if (!proto.isObject()) assert(proto == .null);
     const p: u32 = if (proto.isObject()) proto.payload() else 0;
     if (vm.obj(v).proto == p) return;
     if (v.payload() == vm.realm.object) {

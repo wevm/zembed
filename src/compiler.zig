@@ -482,7 +482,7 @@ pub const Compiler = struct {
         // `object_rest` counts its constant keys in the low byte (`objectPattern`).
         const counted: u16 = if (op == .object_rest) operand & 0xff else operand;
         const pops: u32 = e.pop + if (e.dynamic) @as(u32, counted) else 0;
-        assert(c.func.depth >= pops or op == .make_array);
+        if (c.func.depth < pops) assert(op == .make_array);
         c.func.depth = c.func.depth - @min(pops, c.func.depth) + e.push;
         c.func.max_depth = @max(c.func.max_depth, c.func.depth);
     }
@@ -1290,7 +1290,7 @@ const Parser = struct {
     /// Drops the diagnostic a failed lookahead from `s` set, so a later error reports itself.
     fn forget(p: Parser, s: Saved) void {
         if (s.diag_clear) p.c.diag.* = .{};
-        assert(!s.diag_clear or p.c.diag.message.len == 0);
+        if (s.diag_clear) assert(p.c.diag.message.len == 0);
     }
 
     /// Ends a statement: a semicolon, or automatic insertion before a newline, `}`, or the end.
@@ -1388,7 +1388,7 @@ const Parser = struct {
     /// `if`, `while`, `for`, or `with`, or a block, which follows `)`, `{`, `}`, `;`, `=>`,
     /// `else`, `do`, `try`, or `finally`, or starts the skipped tokens.
     fn opensStatement(p: Parser, prev: ?Token, open: u8) bool {
-        assert(open == '(' or open == '[' or open == '{');
+        if (open != '(' and open != '[') assert(open == '{');
         if (open == '[') return false;
         const t = prev orelse return open == '{';
         assert(t.end >= t.start);
@@ -4873,7 +4873,7 @@ fn functionBody(p: Parser, f: *Func) Error!void {
         try f.code.append(c.alloc(), @backingInt(Op.ret));
     }
     assert(c.scope == f.body.?);
-    assert(!f.is_generator or f.code.items[f.code.items.len - 1] == @backingInt(Op.ret));
+    if (f.is_generator) assert(f.code.items[f.code.items.len - 1] == @backingInt(Op.ret));
 }
 
 /// A class statement declares its `let` binding after the body parses, so a redefinition
@@ -5052,7 +5052,8 @@ const DecElem = struct {
     fn flags(e: DecElem) u8 {
         const private: u8 = if (e.key == .private) 16 else 0;
         const static: u8 = if (e.is_static) 8 else 0;
-        assert(e.kind >= 1 and e.kind <= 5);
+        assert(e.kind >= 1);
+        assert(e.kind <= 5);
         return e.kind | static | private;
     }
 };
@@ -5430,7 +5431,7 @@ fn memberPrefix(p: Parser, m: *Member) Error!void {
     }
     if (m.kind == 0 and try p.eat("*")) m.is_generator = true;
     assert(m.kind <= 2);
-    assert(!m.is_generator or m.kind == 0);
+    if (m.is_generator) assert(m.kind == 0);
 }
 
 /// `[key]() { ... }` with the evaluated key on the stack: defines the method under it. A
@@ -5634,7 +5635,7 @@ fn fieldRecord(
     kind: u8,
 ) Error![]const u8 {
     const decs = m.decs orelse return "";
-    assert(kind == 4 or kind == 5);
+    if (kind != 4) assert(kind == 5);
     const name = try c.alloc().print("%rec{d}", .{c.func.decls.items.len});
     const d = try c.declare(ctx.scope, name, .@"const", c.tok.start);
     try ctx.decorated.append(c.alloc(), .{

@@ -42,7 +42,7 @@ fn getStack(vm: *Vm, this: Value, args: []const Value) Error!Value {
     if (!this.isObject()) return vm.throwType("not an object", .{});
     const o = vm.obj(this);
     if (o.class != .err) return .undefined;
-    assert(o.value == .undefined or o.value.isString());
+    if (o.value != .undefined) assert(o.value.isString());
     return o.value;
 }
 
@@ -71,7 +71,10 @@ fn captureStackTrace(vm: *Vm, this: Value, args: []const Value) Error!Value {
     const target = arg(args, 0);
     if (!target.isObject()) return vm.throwType("not an object", .{});
     const filter = arg(args, 1);
-    const after: u32 = if (filter.isObject() and vm.obj(filter).class == .closure) filter.payload() else 0;
+    const after: u32 = if (filter.isObject() and vm.obj(filter).class == .closure)
+        filter.payload()
+    else
+        0;
     const stack = try vm.stackTrace(.{ .after = after });
     const flags = vm_mod.prop_hidden;
     try vm_mod.setOwn(vm, target, try vm.key("stack"), Value.string(stack), flags);

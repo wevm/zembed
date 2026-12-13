@@ -199,7 +199,8 @@ pub fn main(init: std.process.Init) !void {
     defer std.Io.Dir.cwd().deleteTree(io, dir) catch {};
 
     var lines: std.Io.Writer.Allocating = .init(arena);
-    var ctx: Ctx = .{ .io = io, .arena = arena, .dir = dir, .rounds = rounds, .out = &lines.writer };
+    const writer = &lines.writer;
+    var ctx: Ctx = .{ .io = io, .arena = arena, .dir = dir, .rounds = rounds, .out = writer };
     if (bench) {
         const result = try benchmark(&ctx, engines.items, snap, baseline, filter);
         try printTable(io, lines.written());
@@ -620,7 +621,7 @@ fn runCell(
     r: *std.Io.Reader,
     w: *std.Io.Writer,
     source: []const u8,
-    n: usize,
+    n: u64,
 ) ![]const u8 {
     try w.print("{{\"id\":\"c{d}\",\"source\":{f}}}\n", .{ n, std.json.fmt(source, .{}) });
     try w.flush();
@@ -640,7 +641,7 @@ fn runCell(
         );
         try w.flush();
         // Each settlement answers with one reply, and only the last can be final.
-        var k: usize = 1;
+        var k: u32 = 1;
         while (k < calls.len) : (k += 1) _ = try r.takeDelimiter('\n') orelse return error.Closed;
     }
     return error.Stuck;

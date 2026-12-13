@@ -470,7 +470,15 @@ pub const Heap = struct {
         assert(at % 16 == 0);
         assert(at + size <= heap.limit);
         @memset(heap.bytes[at + 16 + len .. at + size], 0);
-        heap.header(at).* = .{ .kind = .string, .flags = 0, .mark = 0, .pad = 0, .size = size, .forward = 0, .len = len };
+        heap.header(at).* = .{
+            .kind = .string,
+            .flags = 0,
+            .mark = 0,
+            .pad = 0,
+            .size = size,
+            .forward = 0,
+            .len = len,
+        };
         heap.top += size;
         return at;
     }
@@ -545,7 +553,11 @@ pub const Heap = struct {
                 heap.wideUnits(at)[i + 1] = @intCast(0xDC00 + (c & 0x3FF));
                 i += 2;
             } else {
-                if (is_wide) heap.wideUnits(at)[i] = @intCast(cp) else heap.narrow(at)[i] = @intCast(cp);
+                if (is_wide) {
+                    heap.wideUnits(at)[i] = @intCast(cp);
+                } else {
+                    heap.narrow(at)[i] = @intCast(cp);
+                }
                 i += 1;
             }
         }
@@ -565,7 +577,11 @@ pub const Heap = struct {
         if (n != hb.len) return false;
         if ((ha.flags | hb.flags) & symbol_flag != 0) return false;
         if ((ha.flags | hb.flags) & wide == 0) {
-            return std.mem.eql(u8, heap.region(a)[a + 16 ..][0..n], heap.region(b)[b + 16 ..][0..n]);
+            return std.mem.eql(
+                u8,
+                heap.region(a)[a + 16 ..][0..n],
+                heap.region(b)[b + 16 ..][0..n],
+            );
         }
         var i: u32 = 0;
         while (i < n) : (i += 1) if (heap.unit(a, i) != heap.unit(b, i)) return false;
