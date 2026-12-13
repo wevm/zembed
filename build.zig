@@ -305,6 +305,7 @@ pub fn build(b: *std.Build) void {
     library_test.addArg(@tagName(lib));
     library_test.addArtifactArg(zembed_cell);
     library_test.addFileArg(cell_wasm);
+    hosts.dependOn(&library_test.step);
     b.step("test-lib", "Check the selected library on native and Wasm").dependOn(&library_test.step);
     const wasm_fleet = parallel(b.addSystemCommand(&.{ "node", "--no-warnings" }));
     wasm_fleet.addFileArg(b.path("tests/migration/fleet.mjs"));
