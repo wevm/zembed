@@ -83,4 +83,4 @@ packs:
   - { pack: wevm/uphill/packs/tigerstyle@ef989147759bc4e0fe867560588bdd5f997115ac, install: true } # main
   - { pack: wevm/uphill/packs/git@ef989147759bc4e0fe867560588bdd5f997115ac, install: true } # main
   - { pack: wevm/uphill/packs/writing-docs@ef989147759bc4e0fe867560588bdd5f997115ac, install: true } # main
-  - { pack: wevm/uphill/packs/deslop@ef989147759bc4e0fe867560588bdd5f997115ac, install: true } # main
+  - { pack: wevm/uphill/packs/deslop@a70548c6661b0cda189a37cc7208735c6f2cc4d2, install: true } # main
