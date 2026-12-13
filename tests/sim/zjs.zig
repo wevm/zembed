@@ -116,6 +116,7 @@ pub fn main(init: std.process.Init) !void {
     };
     try retryFuel();
     try retryClassCall();
+    try retryAwait();
     try loopFuel();
     try recycledCalls();
     for (first..first + seeds) |seed| {
@@ -191,6 +192,23 @@ fn recycledCalls() !void {
             if (remaining != fuel) return error.Diverged;
         }
     }
+}
+
+/// A collection between thenable adoption and frame suspension must not repeat `then`.
+fn retryAwait() Failure!void {
+    var cell = Cell.open(.{ .seed = 1 }) catch return error.OutOfMemory;
+    defer cell.close();
+    cell.vm.heap.inject = 1993;
+    cell.vm.heap.inject_odds = 512;
+    cell.vm.heap.inject_left = 64;
+    const source =
+        \\let calls = 0
+        \\const t = { then(resolve) { calls++; resolve() } }
+        \\for (let i = 0; i < 32; i++) await t
+        \\text(calls)
+    ;
+    if (cell.start(cell_mod.empty_context, source) != .done) return error.Diverged;
+    if (std.mem.indexOf(u8, cell.report(), "\"text\":\"32\"") == null) return error.Diverged;
 }
 
 /// A class call enters the frame for its error stack. Force a collection while the
