@@ -162,6 +162,8 @@ export type Runtime = {
 export declare namespace start {
   /** Initial cell inputs. */
   type Options = {
+    /** JSON metadata for ALL_TOOLS, independent of the compiled source. @default [] */
+    allTools?: Json
     /** Source syntax. TypeScript requires the typed wasm module. @default 'js' */
     language?: 'js' | 'ts'
     /** Heap and instruction limits. */

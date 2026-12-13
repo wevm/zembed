@@ -15,8 +15,9 @@ console.log(result.output) // [{ type: 'text', text: 'Hello, Ada!' }]
 // Save a waiting cell and answer its original call without dispatching it twice.
 const typed = await Runtime.create({ typescript: true })
 const cell = typed.start({
+  allTools: ['lookup'],
   language: 'ts',
-  source: `const n: number = await tools.lookup(); text(n)`,
+  source: `const n: number = await tools[ALL_TOOLS[0]](); text(n)`,
 })
 const snapshot = cell.snapshot()
 cell.close()

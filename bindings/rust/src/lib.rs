@@ -54,6 +54,8 @@ pub struct StartOptions<'a> {
     pub limits: Limits,
     /// Initial values for `load`.
     pub stored: Stored,
+    /// JSON metadata exposed as `ALL_TOOLS` without changing the compiled source.
+    pub all_tools: Option<&'a serde_json::value::RawValue>,
     /// Room for new writes, in the prelude's units of key and JSON string length.
     pub storage_bytes: u32,
 }
@@ -65,6 +67,7 @@ impl Default for StartOptions<'_> {
             language: Language::Js,
             limits: Limits::default(),
             stored: Stored::new(),
+            all_tools: None,
             storage_bytes: 1 << 20,
         }
     }
@@ -243,17 +246,51 @@ impl Runtime {
     /// # Errors
     /// Returns an error on allocation or report decoding failure.
     pub fn start(&self, options: StartOptions<'_>) -> Result<Cell, Error> {
-        let stored: Vec<_> = options
-            .stored
-            .into_iter()
-            .map(|(key, value)| json!({"key": key, "value": value.to_string()}))
-            .collect();
-        let context = json!({"stored": stored, "room": options.storage_bytes, "ordered": true});
+        self.start_reusing(options, None)
+    }
+
+    /// Discard a previous cell and reuse its allocation when the limits match.
+    ///
+    /// # Errors
+    /// Returns an error on allocation or report decoding failure.
+    pub fn start_reusing(
+        &self,
+        options: StartOptions<'_>,
+        previous: Option<Cell>,
+    ) -> Result<Cell, Error> {
+        #[derive(serde::Serialize)]
+        struct Entry {
+            key: String,
+            value: String,
+        }
+        #[derive(serde::Serialize)]
+        struct Context<'a> {
+            stored: Vec<Entry>,
+            room: u32,
+            ordered: bool,
+            #[serde(skip_serializing_if = "Option::is_none")]
+            all_tools: Option<&'a serde_json::value::RawValue>,
+        }
+        let context = serde_json::to_string(&Context {
+            stored: options
+                .stored
+                .into_iter()
+                .map(|(key, value)| Entry {
+                    key,
+                    value: value.to_string(),
+                })
+                .collect(),
+            room: options.storage_bytes,
+            ordered: true,
+            all_tools: options.all_tools,
+        })
+        .map_err(|_| Error::InvalidReport)?;
         let (handle, status) = native::Handle::start(
+            previous.map(|cell| cell.handle),
             options.source,
             options.language,
             options.limits,
-            &context.to_string(),
+            &context,
         )?;
         Cell::new(handle, status, false)
     }
@@ -306,12 +343,17 @@ impl Cell {
         &self.state
     }
 
+    /// Move the current effects to the host. Pending calls remain available for settlement.
+    pub fn drain_events(&mut self) -> std::vec::Drain<'_, Event> {
+        self.state.events.drain(..)
+    }
+
     /// Fulfill a tool promise or fire a timer.
     ///
     /// # Errors
     /// Returns an error for an unknown call or invalid report.
     pub fn resolve(&mut self, id: u32, value: impl Into<Value>) -> Result<&State, Error> {
-        self.settle(id, &value.into(), false)
+        self.settle(id, &value.into().to_string(), false)
     }
 
     /// Reject a tool promise with an error inside the cell.
@@ -319,10 +361,23 @@ impl Cell {
     /// # Errors
     /// Returns an error for an unknown call or invalid report.
     pub fn reject(&mut self, id: u32, reason: impl Into<Value>) -> Result<&State, Error> {
-        self.settle(id, &reason.into(), true)
+        self.settle(id, &reason.into().to_string(), true)
     }
 
-    fn settle(&mut self, id: u32, value: &Value, failed: bool) -> Result<&State, Error> {
+    /// Settle a call from validated JSON without decoding and encoding it again.
+    ///
+    /// # Errors
+    /// Returns an error for an unknown call or invalid report.
+    pub fn settle_json(
+        &mut self,
+        id: u32,
+        value: &serde_json::value::RawValue,
+        failed: bool,
+    ) -> Result<&State, Error> {
+        self.settle(id, value.get(), failed)
+    }
+
+    fn settle(&mut self, id: u32, value: &str, failed: bool) -> Result<&State, Error> {
         if self.state.status != Status::Waiting {
             return Err(Error::UnknownCall);
         }
@@ -332,7 +387,7 @@ impl Cell {
             .iter()
             .position(|call| call.id() == id)
             .ok_or(Error::UnknownCall)?;
-        let status = self.handle.settle(id, &value.to_string(), failed)?;
+        let status = self.handle.settle(id, value, failed)?;
         self.state.pending.remove(index);
         self.update(status)
     }
@@ -368,12 +423,14 @@ impl Cell {
         }
         // Never permit a second settlement after a report failed to decode.
         self.state.status = Status::Failed;
-        let (events, error) = report::decode(self.handle.report(false)?)?;
+        let mut events = std::mem::take(&mut self.state.events);
+        let error = report::decode(self.handle.report(false)?, &mut events)?;
         if status != Status::Waiting {
             self.state.pending.clear();
         } else if self.recover_pending {
             // A pause inside a settlement can hide other calls from before the snapshot.
-            let (waiting, _) = report::decode(self.handle.report(true)?)?;
+            let mut waiting = Vec::new();
+            report::decode(self.handle.report(true)?, &mut waiting)?;
             self.state.pending = waiting
                 .into_iter()
                 .filter_map(|event| match event {

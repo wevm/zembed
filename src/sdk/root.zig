@@ -58,6 +58,8 @@ pub const State = struct {
 
 pub const Options = struct {
     source: []const u8,
+    /// JSON metadata for ALL_TOOLS, independent of the compiled source.
+    all_tools: []const u8 = "[]",
     language: Language = .js,
     limits: Limits = .{},
     stored: []const Stored = &.{},
@@ -92,11 +94,11 @@ pub const Runtime = struct {
             if (!std.unicode.utf8ValidateSlice(entry.key)) return error.InvalidJson;
             if (!try std.json.validate(gpa, entry.value)) return error.InvalidJson;
         }
-        const context = try std.json.Stringify.valueAlloc(gpa, .{
-            .ordered = true,
-            .room = options.storage_bytes,
-            .stored = options.stored,
-        }, .{});
+        if (!try std.json.validate(gpa, options.all_tools)) return error.InvalidJson;
+        const context = try gpa.print(
+            "{{\"ordered\":true,\"room\":{d},\"stored\":{f},\"all_tools\":{s}}}",
+            .{ options.storage_bytes, std.json.fmt(options.stored, .{}), options.all_tools },
+        );
         defer gpa.free(context);
         var cell = Cell.init(runtime, try backend.Cell.open(options.limits));
         errdefer cell.deinit();

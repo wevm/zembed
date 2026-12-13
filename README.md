@@ -65,6 +65,10 @@ to the [job queue](specs/011-promises/).
 
 In Code Mode, an agent combines tool calls in one script. In these examples, the host answers `tools.*` calls with sample data. The script sends only the result back through `text()`.
 
+Pass `allTools` (`all_tools` in Zig and Rust) to expose JSON metadata as `ALL_TOOLS` without changing the source. The [TypeScript](bindings/ts/examples/basic.ts), [Zig](examples/sdk.zig) and [Rust](bindings/rust/examples/cell.rs) examples call `tools[ALL_TOOLS[0]]()` from a cell.
+
+Rust hosts can pass a spent cell to `runtime.start_reusing(options, Some(cell))` to reuse its buffers with matching limits. `cell.drain_events()` moves events without removing pending calls. `cell.settle_json()` accepts a borrowed `RawValue`.
+
 ### Execution as data
 
 Most applications store the result of a computation. A zembed [snapshot](src/snapshot.zig) stores the computation itself, including its variables, call frames, pending work and remaining budget.

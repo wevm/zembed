@@ -19,6 +19,86 @@ fn start(source: &str) -> StartOptions<'_> {
 }
 
 #[test]
+fn reuse_discards_guest_state_and_preserves_order() -> Result<(), Error> {
+    let runtime = Runtime::new();
+    let prior = runtime.start(start("globalThis.x=7; store('n',9); await tools.left(3)"))?;
+    assert_eq!(prior.state().status, Status::Waiting);
+    let mut next = runtime.start_reusing(
+        start("store('n',typeof x+typeof load('n')); text(await tools.right(4))"),
+        Some(prior),
+    )?;
+    let call = Call::Tool {
+        id: 1,
+        tool: "right".into(),
+        input: json!(4),
+    };
+    assert_eq!(next.state().pending, std::slice::from_ref(&call));
+    assert_eq!(
+        next.state().events,
+        [
+            Event::Store {
+                key: "n".into(),
+                value: json!("undefinedundefined")
+            },
+            Event::Call(call),
+        ]
+    );
+    assert_eq!(
+        next.resolve(1, 42)?.events,
+        [Event::Output(Output::Text("42".into()))]
+    );
+    let limited = runtime.start_reusing(
+        StartOptions {
+            limits: Limits {
+                slice: 1,
+                ..Default::default()
+            },
+            ..start("for (let i=0;i<100;i++) text(i)")
+        },
+        Some(next),
+    )?;
+    assert_eq!(limited.state().status, Status::Paused);
+    Ok(())
+}
+
+#[test]
+fn drain_single_effects_across_reuse() -> Result<(), Box<dyn std::error::Error>> {
+    let runtime = Runtime::new();
+    let mut previous = None;
+    for label in ["é", "😃"] {
+        let tools = serde_json::value::to_raw_value(&json!([label]))?;
+        let mut cell = runtime.start_reusing(
+            StartOptions {
+                all_tools: Some(&tools),
+                ..start(r#"store('k', await tools['a"b']({label: ALL_TOOLS[0]}))"#)
+            },
+            previous,
+        )?;
+        let events: Vec<_> = cell.drain_events().collect();
+        assert_eq!(
+            events,
+            [Event::Call(Call::Tool {
+                id: 1,
+                tool: "a\"b".into(),
+                input: json!({"label":label})
+            })]
+        );
+        assert_eq!(cell.state().events, []);
+        let reply = serde_json::value::to_raw_value(&json!([label, null]))?;
+        assert_eq!(cell.settle_json(1, &reply, false)?.status, Status::Done);
+        assert_eq!(
+            cell.state().events,
+            [Event::Store {
+                key: "k".into(),
+                value: json!([label, null])
+            }]
+        );
+        previous = Some(cell);
+    }
+    Ok(())
+}
+
+#[test]
 fn wait_restore_and_reject() -> Result<(), Error> {
     let runtime = Runtime::new();
     let mut cell = runtime.start(StartOptions {
