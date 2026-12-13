@@ -1,6 +1,6 @@
 {
   "version": 1,
-  "score": 92,
+  "score": 90,
   "categories": [
     {
       "name": "cells",
@@ -16,7 +16,7 @@
           "description": "Start a cell process at once. Restore the realm from its image and touch no memory a cell does not use.",
           "kind": "time",
           "unit": "ns",
-          "value": 1343000,
+          "value": 1314000,
           "item": null,
           "score": 98,
           "target": 2000000,
@@ -33,7 +33,7 @@
           "description": "Keep a later cell in an open process cheap. Reuse the process's buffers instead of rebuilding them.",
           "kind": "time",
           "unit": "ns",
-          "value": 39000,
+          "value": 37000,
           "item": null,
           "score": 100,
           "target": 500000,
@@ -50,7 +50,7 @@
           "description": "Hand a nested call to the host and resume on its answer without delay.",
           "kind": "time",
           "unit": "ns",
-          "value": 28200,
+          "value": 25500,
           "item": null,
           "score": 99,
           "target": 50000,
@@ -67,7 +67,7 @@
           "description": "Run a numeric loop at the speed of the best engine. Keep dispatch and number arithmetic off the slow path.",
           "kind": "time",
           "unit": "ns",
-          "value": 45750000,
+          "value": 1234000,
           "item": null,
           "score": 100,
           "target": 250000000,
@@ -84,9 +84,9 @@
           "description": "Call a function at the speed of the best engine. Keep frames in the host's buffers and allocate none per call.",
           "kind": "time",
           "unit": "ns",
-          "value": 10453000,
+          "value": 8790000,
           "item": null,
-          "score": 91,
+          "score": 95,
           "target": 11000000,
           "default": 11000000,
           "note": null,
@@ -101,9 +101,9 @@
           "description": "Parse and stringify JSON at the speed of the best engine.",
           "kind": "time",
           "unit": "ns",
-          "value": 27859000,
+          "value": 26535000,
           "item": null,
-          "score": 98,
+          "score": 99,
           "target": 45000000,
           "default": 45000000,
           "note": null,
@@ -118,9 +118,9 @@
           "description": "Match and replace at the speed of the best engine. Build each result string once, never by repeated concatenation.",
           "kind": "time",
           "unit": "ns",
-          "value": 12027000,
+          "value": 11490000,
           "item": null,
-          "score": 89,
+          "score": 91,
           "target": 12000000,
           "default": 12000000,
           "note": null,
@@ -135,9 +135,9 @@
           "description": "Join, split, and search strings at the speed of the best engine. Build each result string once.",
           "kind": "time",
           "unit": "ns",
-          "value": 21022000,
+          "value": 19979000,
           "item": null,
-          "score": 89,
+          "score": 91,
           "target": 21000000,
           "default": 21000000,
           "note": null,
@@ -152,7 +152,7 @@
           "description": "Fill a Map and sort its objects at the speed of the best engine. Find a key by its hash, never by a scan.",
           "kind": "time",
           "unit": "ns",
-          "value": 176511000,
+          "value": 170144000,
           "item": null,
           "score": 100,
           "target": 370000000,
@@ -169,9 +169,9 @@
           "description": "Settle and await promises at the speed of the best engine.",
           "kind": "time",
           "unit": "ns",
-          "value": 11409000,
+          "value": 11013000,
           "item": null,
-          "score": 96,
+          "score": 97,
           "target": 15000000,
           "default": 15000000,
           "note": null,
@@ -186,7 +186,7 @@
           "description": "Keep an empty cell's memory small. Reserve the heap and buffers without touching them.",
           "kind": "size",
           "unit": "B",
-          "value": 2015232,
+          "value": 2134016,
           "item": null,
           "score": 99,
           "target": 3500000,
@@ -203,7 +203,7 @@
           "description": "Keep a large heap compact. Lay out each object and Map entry in as few bytes as the best engine.",
           "kind": "size",
           "unit": "B",
-          "value": 24453120,
+          "value": 24416256,
           "item": null,
           "score": 95,
           "target": 30000000,
@@ -237,9 +237,9 @@
           "description": "Thaw a snapshot and continue the cell at once.",
           "kind": "time",
           "unit": "ns",
-          "value": 5574000,
+          "value": 5258000,
           "item": null,
-          "score": 97,
+          "score": 98,
           "target": 8000000,
           "default": 8000000,
           "note": null,
@@ -281,9 +281,9 @@
           "description": "Keep each function to 70 physical lines or fewer, including its signature.",
           "kind": "check",
           "unit": null,
-          "value": 0.8421052631578947,
+          "value": 0.8289473684210527,
           "item": null,
-          "score": 84,
+          "score": 83,
           "target": null,
           "default": null,
           "note": null,
@@ -295,7 +295,7 @@
               "name": "build.zig",
               "value": false,
               "target": null,
-              "note": "line 64: build has 379 lines"
+              "note": "line 65: build has 386 lines"
             },
             {
               "name": "src/array_loop.zig",
@@ -319,13 +319,19 @@
               "name": "src/json.zig",
               "value": false,
               "target": null,
-              "note": "line 524: parse has 92 lines"
+              "note": "line 524: parse has 95 lines"
             },
             {
               "name": "src/loop.zig",
               "value": false,
               "target": null,
-              "note": "line 99: run has 75 lines; line 280: reduce has 97 lines; line 724: load has 87 lines; line 987: feedback has 96 lines; line 1235: call has 89 lines (and 1 more)"
+              "note": "line 99: run has 77 lines; line 344: reduce has 111 lines; line 826: load has 91 lines; line 1093: feedback has 96 lines; line 1346: call has 89 lines (and 1 more)"
+            },
+            {
+              "name": "src/lz.zig",
+              "value": false,
+              "target": null,
+              "note": "line 82: compress has 75 lines"
             },
             {
               "name": "src/natives.zig",
@@ -361,7 +367,7 @@
               "name": "tools/trace.zig",
               "value": false,
               "target": null,
-              "note": "line 22: main has 202 lines"
+              "note": "line 22: main has 203 lines"
             },
             {
               "name": "bench/budget.zig",
@@ -497,12 +503,6 @@
             },
             {
               "name": "src/liveness.zig",
-              "value": true,
-              "target": null,
-              "note": null
-            },
-            {
-              "name": "src/lz.zig",
               "value": true,
               "target": null,
               "note": null
@@ -767,9 +767,9 @@
           "description": "Keep each line to 100 columns or fewer.",
           "kind": "check",
           "unit": null,
-          "value": 0.7307692307692307,
+          "value": 0.7051282051282052,
           "item": null,
-          "score": 73,
+          "score": 71,
           "target": null,
           "default": null,
           "note": null,
@@ -781,7 +781,7 @@
               "name": "build.zig",
               "value": false,
               "target": null,
-              "note": "line 28: 119 columns; line 68: 123 columns; line 69: 129 columns; line 72: 137 columns; line 73: 156 columns (and 87 more)"
+              "note": "line 28: 119 columns; line 69: 123 columns; line 70: 129 columns; line 73: 137 columns; line 74: 156 columns (and 87 more)"
             },
             {
               "name": "examples/evaluate.zig",
@@ -808,6 +808,12 @@
               "note": "line 93: 111 columns; line 312: 212 columns; line 403: 109 columns; line 405: 140 columns; line 407: 150 columns (and 19 more)"
             },
             {
+              "name": "src/cell/cellrun.zig",
+              "value": false,
+              "target": null,
+              "note": "line 7: 107 columns"
+            },
+            {
               "name": "src/compiler.zig",
               "value": false,
               "target": null,
@@ -823,7 +829,7 @@
               "name": "src/loop.zig",
               "value": false,
               "target": null,
-              "note": "line 99: 103 columns; line 193: 104 columns; line 403: 159 columns; line 415: 102 columns; line 430: 108 columns (and 45 more)"
+              "note": "line 99: 103 columns; line 257: 104 columns; line 505: 159 columns; line 517: 102 columns; line 532: 108 columns (and 45 more)"
             },
             {
               "name": "src/natives.zig",
@@ -880,10 +886,16 @@
               "note": "line 77: 105 columns; line 565: 140 columns; line 592: 105 columns; line 754: 110 columns; line 761: 112 columns (and 20 more)"
             },
             {
+              "name": "tests/labs/fuel_lab.zig",
+              "value": false,
+              "target": null,
+              "note": "line 2: 102 columns"
+            },
+            {
               "name": "tests/sim/zjs.zig",
               "value": false,
               "target": null,
-              "note": "line 4: 126 columns; line 74: 120 columns; line 131: 129 columns; line 230: 102 columns; line 277: 125 columns (and 20 more)"
+              "note": "line 4: 126 columns; line 74: 120 columns; line 131: 129 columns; line 230: 102 columns; line 293: 125 columns (and 20 more)"
             },
             {
               "name": "tools/jsgen.zig",
@@ -901,7 +913,7 @@
               "name": "tools/tidy.zig",
               "value": false,
               "target": null,
-              "note": "line 20: 115 columns; line 52: 114 columns; line 128: 108 columns; line 129: 116 columns; line 130: 102 columns (and 4 more)"
+              "note": "line 21: 115 columns; line 53: 115 columns; line 59: 108 columns; line 133: 108 columns; line 134: 116 columns (and 6 more)"
             },
             {
               "name": "bench/budget.zig",
@@ -959,12 +971,6 @@
             },
             {
               "name": "src/bytecode.zig",
-              "value": true,
-              "target": null,
-              "note": null
-            },
-            {
-              "name": "src/cell/cellrun.zig",
               "value": true,
               "target": null,
               "note": null
@@ -1163,12 +1169,6 @@
             },
             {
               "name": "tests/labs/cellrun_lab.zig",
-              "value": true,
-              "target": null,
-              "note": null
-            },
-            {
-              "name": "tests/labs/fuel_lab.zig",
               "value": true,
               "target": null,
               "note": null
@@ -2274,7 +2274,7 @@
       "title": "Documentation",
       "subject": null,
       "description": null,
-      "score": 100,
+      "score": 85,
       "rounds": 1,
       "metrics": [
         {
@@ -2283,9 +2283,9 @@
           "description": "Keep each sentence in a paragraph to 25 words or fewer.",
           "kind": "check",
           "unit": null,
-          "value": 1,
+          "value": 0.8333333333333334,
           "item": null,
-          "score": 100,
+          "score": 83,
           "target": null,
           "default": null,
           "note": null,
@@ -2293,6 +2293,42 @@
           "weight": 1,
           "rollup": null,
           "items": [
+            {
+              "name": "specs/006-function-calls/README.md",
+              "value": false,
+              "target": null,
+              "note": "line 11: 26 words (limit 25): \"Copying them all into a second region would make the cost of entry depend on th…\""
+            },
+            {
+              "name": "specs/025-numbers/README.md",
+              "value": false,
+              "target": null,
+              "note": "line 8: 26 words (limit 25): \"Its shortest decimal spelling must read back to the same value, but a request f…\""
+            },
+            {
+              "name": "specs/026-strings/README.md",
+              "value": false,
+              "target": null,
+              "note": "line 37: 27 words (limit 25): \"Wide storage need not contain a unit above 255. A result can inherit width from…\""
+            },
+            {
+              "name": "specs/028-json/README.md",
+              "value": false,
+              "target": null,
+              "note": "line 168: 27 words (limit 25): \"Outside wasm it first tries a compact object of 6 to 256 bytes with up to eight…\""
+            },
+            {
+              "name": "specs/030-restore-validation/README.md",
+              "value": false,
+              "target": null,
+              "note": "line 55: 32 words (limit 25): \"The first walk starts at offset 16. Each header must name a known kind and a si…\" (and 1 more)"
+            },
+            {
+              "name": "specs/031-prepared-modules/README.md",
+              "value": false,
+              "target": null,
+              "note": "line 57: 33 words (limit 25): \"…  requires all of the following for a repeat: native execution, cell-owned sto…\" (and 1 more)"
+            },
             {
               "name": "README.md",
               "value": true,
@@ -2306,19 +2342,169 @@
               "note": null
             },
             {
-              "name": "spec/cellrun/DESIGN.md",
+              "name": "specs/000-overview/README.md",
               "value": true,
               "target": null,
               "note": null
             },
             {
-              "name": "spec/jobs/DESIGN.md",
+              "name": "specs/001-values/README.md",
               "value": true,
               "target": null,
               "note": null
             },
             {
-              "name": "spec/modules/DESIGN.md",
+              "name": "specs/002-heap/README.md",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "specs/003-compiler/README.md",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "specs/004-bytecode/README.md",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "specs/005-register-stack/README.md",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "specs/007-garbage-collection/README.md",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "specs/008-shared-realms/README.md",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "specs/009-objects/README.md",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "specs/010-generators/README.md",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "specs/011-promises/README.md",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "specs/012-modules/README.md",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "specs/013-fuel/README.md",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "specs/014-transient-tiering/README.md",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "specs/015-snapshots/README.md",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "specs/016-shape-delta-compression/README.md",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "specs/017-embedding/README.md",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "specs/018-cells/README.md",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "specs/019-dispatch/README.md",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "specs/020-instruction-retry/README.md",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "specs/021-loop-specialization/README.md",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "specs/022-reconstructive-execution/README.md",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "specs/023-arrays-and-collections/README.md",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "specs/024-binary-data/README.md",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "specs/027-regular-expressions/README.md",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "specs/029-realm-images/README.md",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "specs/README.md",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "specs/template.md",
               "value": true,
               "target": null,
               "note": null
@@ -2354,19 +2540,205 @@
               "note": null
             },
             {
-              "name": "spec/cellrun/DESIGN.md",
+              "name": "specs/000-overview/README.md",
               "value": true,
               "target": null,
               "note": null
             },
             {
-              "name": "spec/jobs/DESIGN.md",
+              "name": "specs/001-values/README.md",
               "value": true,
               "target": null,
               "note": null
             },
             {
-              "name": "spec/modules/DESIGN.md",
+              "name": "specs/002-heap/README.md",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "specs/003-compiler/README.md",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "specs/004-bytecode/README.md",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "specs/005-register-stack/README.md",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "specs/006-function-calls/README.md",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "specs/007-garbage-collection/README.md",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "specs/008-shared-realms/README.md",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "specs/009-objects/README.md",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "specs/010-generators/README.md",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "specs/011-promises/README.md",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "specs/012-modules/README.md",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "specs/013-fuel/README.md",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "specs/014-transient-tiering/README.md",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "specs/015-snapshots/README.md",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "specs/016-shape-delta-compression/README.md",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "specs/017-embedding/README.md",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "specs/018-cells/README.md",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "specs/019-dispatch/README.md",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "specs/020-instruction-retry/README.md",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "specs/021-loop-specialization/README.md",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "specs/022-reconstructive-execution/README.md",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "specs/023-arrays-and-collections/README.md",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "specs/024-binary-data/README.md",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "specs/025-numbers/README.md",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "specs/026-strings/README.md",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "specs/027-regular-expressions/README.md",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "specs/028-json/README.md",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "specs/029-realm-images/README.md",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "specs/030-restore-validation/README.md",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "specs/031-prepared-modules/README.md",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "specs/README.md",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "specs/template.md",
               "value": true,
               "target": null,
               "note": null
@@ -2402,19 +2774,205 @@
               "note": null
             },
             {
-              "name": "spec/cellrun/DESIGN.md",
+              "name": "specs/000-overview/README.md",
               "value": true,
               "target": null,
               "note": null
             },
             {
-              "name": "spec/jobs/DESIGN.md",
+              "name": "specs/001-values/README.md",
               "value": true,
               "target": null,
               "note": null
             },
             {
-              "name": "spec/modules/DESIGN.md",
+              "name": "specs/002-heap/README.md",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "specs/003-compiler/README.md",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "specs/004-bytecode/README.md",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "specs/005-register-stack/README.md",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "specs/006-function-calls/README.md",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "specs/007-garbage-collection/README.md",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "specs/008-shared-realms/README.md",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "specs/009-objects/README.md",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "specs/010-generators/README.md",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "specs/011-promises/README.md",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "specs/012-modules/README.md",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "specs/013-fuel/README.md",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "specs/014-transient-tiering/README.md",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "specs/015-snapshots/README.md",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "specs/016-shape-delta-compression/README.md",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "specs/017-embedding/README.md",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "specs/018-cells/README.md",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "specs/019-dispatch/README.md",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "specs/020-instruction-retry/README.md",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "specs/021-loop-specialization/README.md",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "specs/022-reconstructive-execution/README.md",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "specs/023-arrays-and-collections/README.md",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "specs/024-binary-data/README.md",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "specs/025-numbers/README.md",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "specs/026-strings/README.md",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "specs/027-regular-expressions/README.md",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "specs/028-json/README.md",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "specs/029-realm-images/README.md",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "specs/030-restore-validation/README.md",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "specs/031-prepared-modules/README.md",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "specs/README.md",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "specs/template.md",
               "value": true,
               "target": null,
               "note": null
@@ -2427,9 +2985,9 @@
           "description": "Use the active voice. Avoid passive phrases such as \"is processed\" (write-good `passive`).",
           "kind": "check",
           "unit": null,
-          "value": 1,
+          "value": 0.7777777777777778,
           "item": null,
-          "score": 100,
+          "score": 78,
           "target": null,
           "default": null,
           "note": null,
@@ -2437,6 +2995,54 @@
           "weight": 1,
           "rollup": null,
           "items": [
+            {
+              "name": "specs/000-overview/README.md",
+              "value": false,
+              "target": null,
+              "note": "line 59: \"is deferred\" may be passive voice (and 1 more)"
+            },
+            {
+              "name": "specs/007-garbage-collection/README.md",
+              "value": false,
+              "target": null,
+              "note": "line 113: \"are tagged\" may be passive voice (and 2 more)"
+            },
+            {
+              "name": "specs/020-instruction-retry/README.md",
+              "value": false,
+              "target": null,
+              "note": "line 61: \"is set\" may be passive voice"
+            },
+            {
+              "name": "specs/024-binary-data/README.md",
+              "value": false,
+              "target": null,
+              "note": "line 160: \"are derived\" may be passive voice"
+            },
+            {
+              "name": "specs/025-numbers/README.md",
+              "value": false,
+              "target": null,
+              "note": "line 148: \"is set\" may be passive voice (and 2 more)"
+            },
+            {
+              "name": "specs/026-strings/README.md",
+              "value": false,
+              "target": null,
+              "note": "line 206: \"are derived\" may be passive voice"
+            },
+            {
+              "name": "specs/028-json/README.md",
+              "value": false,
+              "target": null,
+              "note": "line 193: \"are derived\" may be passive voice"
+            },
+            {
+              "name": "specs/029-realm-images/README.md",
+              "value": false,
+              "target": null,
+              "note": "line 106: \"be produced\" may be passive voice (and 1 more)"
+            },
             {
               "name": "README.md",
               "value": true,
@@ -2450,19 +3056,157 @@
               "note": null
             },
             {
-              "name": "spec/cellrun/DESIGN.md",
+              "name": "specs/001-values/README.md",
               "value": true,
               "target": null,
               "note": null
             },
             {
-              "name": "spec/jobs/DESIGN.md",
+              "name": "specs/002-heap/README.md",
               "value": true,
               "target": null,
               "note": null
             },
             {
-              "name": "spec/modules/DESIGN.md",
+              "name": "specs/003-compiler/README.md",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "specs/004-bytecode/README.md",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "specs/005-register-stack/README.md",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "specs/006-function-calls/README.md",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "specs/008-shared-realms/README.md",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "specs/009-objects/README.md",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "specs/010-generators/README.md",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "specs/011-promises/README.md",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "specs/012-modules/README.md",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "specs/013-fuel/README.md",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "specs/014-transient-tiering/README.md",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "specs/015-snapshots/README.md",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "specs/016-shape-delta-compression/README.md",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "specs/017-embedding/README.md",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "specs/018-cells/README.md",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "specs/019-dispatch/README.md",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "specs/021-loop-specialization/README.md",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "specs/022-reconstructive-execution/README.md",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "specs/023-arrays-and-collections/README.md",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "specs/027-regular-expressions/README.md",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "specs/030-restore-validation/README.md",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "specs/031-prepared-modules/README.md",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "specs/README.md",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "specs/template.md",
               "value": true,
               "target": null,
               "note": null
@@ -2475,9 +3219,9 @@
           "description": "Use the short word instead of a wordy phrase, such as \"to\" for \"in order to\" (write-good `tooWordy`).",
           "kind": "check",
           "unit": null,
-          "value": 1,
+          "value": 0.1388888888888889,
           "item": null,
-          "score": 100,
+          "score": 14,
           "target": null,
           "default": null,
           "note": null,
@@ -2486,31 +3230,217 @@
           "rollup": null,
           "items": [
             {
+              "name": "bench/README.md",
+              "value": false,
+              "target": null,
+              "note": "line 54: \"evaluate\" is wordy or unneeded"
+            },
+            {
+              "name": "specs/000-overview/README.md",
+              "value": false,
+              "target": null,
+              "note": "line 90: \"sufficient\" is wordy or unneeded (and 1 more)"
+            },
+            {
+              "name": "specs/001-values/README.md",
+              "value": false,
+              "target": null,
+              "note": "line 59: \"magnitude\" is wordy or unneeded (and 6 more)"
+            },
+            {
+              "name": "specs/002-heap/README.md",
+              "value": false,
+              "target": null,
+              "note": "line 61: \"multiple\" is wordy or unneeded (and 2 more)"
+            },
+            {
+              "name": "specs/003-compiler/README.md",
+              "value": false,
+              "target": null,
+              "note": "line 8: \"retain\" is wordy or unneeded (and 2 more)"
+            },
+            {
+              "name": "specs/004-bytecode/README.md",
+              "value": false,
+              "target": null,
+              "note": "line 103: \"It is\" is wordy or unneeded (and 1 more)"
+            },
+            {
+              "name": "specs/005-register-stack/README.md",
+              "value": false,
+              "target": null,
+              "note": "line 60: \"subsequent\" is wordy or unneeded (and 4 more)"
+            },
+            {
+              "name": "specs/007-garbage-collection/README.md",
+              "value": false,
+              "target": null,
+              "note": "line 75: \"apparent\" is wordy or unneeded (and 6 more)"
+            },
+            {
+              "name": "specs/008-shared-realms/README.md",
+              "value": false,
+              "target": null,
+              "note": "line 9: \"acquire\" is wordy or unneeded (and 2 more)"
+            },
+            {
+              "name": "specs/009-objects/README.md",
+              "value": false,
+              "target": null,
+              "note": "line 82: \"Retain\" is wordy or unneeded"
+            },
+            {
+              "name": "specs/010-generators/README.md",
+              "value": false,
+              "target": null,
+              "note": "line 8: \"retain\" is wordy or unneeded (and 10 more)"
+            },
+            {
+              "name": "specs/012-modules/README.md",
+              "value": false,
+              "target": null,
+              "note": "line 7: \"therefore\" is wordy or unneeded (and 2 more)"
+            },
+            {
+              "name": "specs/013-fuel/README.md",
+              "value": false,
+              "target": null,
+              "note": "line 34: \"maximum\" is wordy or unneeded (and 5 more)"
+            },
+            {
+              "name": "specs/014-transient-tiering/README.md",
+              "value": false,
+              "target": null,
+              "note": "line 105: \"designate\" is wordy or unneeded"
+            },
+            {
+              "name": "specs/015-snapshots/README.md",
+              "value": false,
+              "target": null,
+              "note": "line 12: \"therefore\" is wordy or unneeded"
+            },
+            {
+              "name": "specs/016-shape-delta-compression/README.md",
+              "value": false,
+              "target": null,
+              "note": "line 32: \"therefore\" is wordy or unneeded (and 5 more)"
+            },
+            {
+              "name": "specs/017-embedding/README.md",
+              "value": false,
+              "target": null,
+              "note": "line 20: \"exclusively\" is wordy or unneeded (and 2 more)"
+            },
+            {
+              "name": "specs/018-cells/README.md",
+              "value": false,
+              "target": null,
+              "note": "line 23: \"Retain\" is wordy or unneeded (and 6 more)"
+            },
+            {
+              "name": "specs/019-dispatch/README.md",
+              "value": false,
+              "target": null,
+              "note": "line 8: \"allocate\" is wordy or unneeded (and 3 more)"
+            },
+            {
+              "name": "specs/020-instruction-retry/README.md",
+              "value": false,
+              "target": null,
+              "note": "line 17: \"retain\" is wordy or unneeded (and 10 more)"
+            },
+            {
+              "name": "specs/021-loop-specialization/README.md",
+              "value": false,
+              "target": null,
+              "note": "line 66: \"magnitude\" is wordy or unneeded (and 3 more)"
+            },
+            {
+              "name": "specs/022-reconstructive-execution/README.md",
+              "value": false,
+              "target": null,
+              "note": "line 58: \"previously\" is wordy or unneeded (and 2 more)"
+            },
+            {
+              "name": "specs/023-arrays-and-collections/README.md",
+              "value": false,
+              "target": null,
+              "note": "line 3: \"retain\" is wordy or unneeded (and 4 more)"
+            },
+            {
+              "name": "specs/024-binary-data/README.md",
+              "value": false,
+              "target": null,
+              "note": "line 36: \"maximum\" is wordy or unneeded (and 8 more)"
+            },
+            {
+              "name": "specs/025-numbers/README.md",
+              "value": false,
+              "target": null,
+              "note": "line 11: \"retain\" is wordy or unneeded (and 23 more)"
+            },
+            {
+              "name": "specs/026-strings/README.md",
+              "value": false,
+              "target": null,
+              "note": "line 36: \"terminate\" is wordy or unneeded (and 6 more)"
+            },
+            {
+              "name": "specs/027-regular-expressions/README.md",
+              "value": false,
+              "target": null,
+              "note": "line 54: \"equivalent\" is wordy or unneeded (and 6 more)"
+            },
+            {
+              "name": "specs/028-json/README.md",
+              "value": false,
+              "target": null,
+              "note": "line 25: \"therefore\" is wordy or unneeded (and 4 more)"
+            },
+            {
+              "name": "specs/029-realm-images/README.md",
+              "value": false,
+              "target": null,
+              "note": "line 14: \"Equivalent\" is wordy or unneeded"
+            },
+            {
+              "name": "specs/030-restore-validation/README.md",
+              "value": false,
+              "target": null,
+              "note": "line 46: \"multiple\" is wordy or unneeded (and 7 more)"
+            },
+            {
+              "name": "specs/031-prepared-modules/README.md",
+              "value": false,
+              "target": null,
+              "note": "line 23: \"It is\" is wordy or unneeded (and 4 more)"
+            },
+            {
               "name": "README.md",
               "value": true,
               "target": null,
               "note": null
             },
             {
-              "name": "bench/README.md",
+              "name": "specs/006-function-calls/README.md",
               "value": true,
               "target": null,
               "note": null
             },
             {
-              "name": "spec/cellrun/DESIGN.md",
+              "name": "specs/011-promises/README.md",
               "value": true,
               "target": null,
               "note": null
             },
             {
-              "name": "spec/jobs/DESIGN.md",
+              "name": "specs/README.md",
               "value": true,
               "target": null,
               "note": null
             },
             {
-              "name": "spec/modules/DESIGN.md",
+              "name": "specs/template.md",
               "value": true,
               "target": null,
               "note": null
@@ -2523,9 +3453,9 @@
           "description": "Avoid weasel words such as \"very\" (write-good `weasel`).",
           "kind": "check",
           "unit": null,
-          "value": 1,
+          "value": 0.6666666666666666,
           "item": null,
-          "score": 100,
+          "score": 67,
           "target": null,
           "default": null,
           "note": null,
@@ -2533,6 +3463,78 @@
           "weight": 1,
           "rollup": null,
           "items": [
+            {
+              "name": "specs/001-values/README.md",
+              "value": false,
+              "target": null,
+              "note": "line 11: \"many\" is a weasel word (and 1 more)"
+            },
+            {
+              "name": "specs/004-bytecode/README.md",
+              "value": false,
+              "target": null,
+              "note": "line 46: \"many\" is a weasel word"
+            },
+            {
+              "name": "specs/007-garbage-collection/README.md",
+              "value": false,
+              "target": null,
+              "note": "line 147: \"many\" is a weasel word (and 1 more)"
+            },
+            {
+              "name": "specs/010-generators/README.md",
+              "value": false,
+              "target": null,
+              "note": "line 70: \"few\" is a weasel word"
+            },
+            {
+              "name": "specs/017-embedding/README.md",
+              "value": false,
+              "target": null,
+              "note": "line 11: \"several\" is a weasel word (and 1 more)"
+            },
+            {
+              "name": "specs/019-dispatch/README.md",
+              "value": false,
+              "target": null,
+              "note": "line 46: \"several\" is a weasel word (and 1 more)"
+            },
+            {
+              "name": "specs/020-instruction-retry/README.md",
+              "value": false,
+              "target": null,
+              "note": "line 7: \"several\" is a weasel word (and 1 more)"
+            },
+            {
+              "name": "specs/023-arrays-and-collections/README.md",
+              "value": false,
+              "target": null,
+              "note": "line 7: \"many\" is a weasel word (and 2 more)"
+            },
+            {
+              "name": "specs/024-binary-data/README.md",
+              "value": false,
+              "target": null,
+              "note": "line 7: \"Several\" is a weasel word"
+            },
+            {
+              "name": "specs/026-strings/README.md",
+              "value": false,
+              "target": null,
+              "note": "line 50: \"is a number\" is a weasel word (and 2 more)"
+            },
+            {
+              "name": "specs/027-regular-expressions/README.md",
+              "value": false,
+              "target": null,
+              "note": "line 156: \"many\" is a weasel word"
+            },
+            {
+              "name": "specs/028-json/README.md",
+              "value": false,
+              "target": null,
+              "note": "line 193: \"many\" is a weasel word"
+            },
             {
               "name": "README.md",
               "value": true,
@@ -2546,19 +3548,133 @@
               "note": null
             },
             {
-              "name": "spec/cellrun/DESIGN.md",
+              "name": "specs/000-overview/README.md",
               "value": true,
               "target": null,
               "note": null
             },
             {
-              "name": "spec/jobs/DESIGN.md",
+              "name": "specs/002-heap/README.md",
               "value": true,
               "target": null,
               "note": null
             },
             {
-              "name": "spec/modules/DESIGN.md",
+              "name": "specs/003-compiler/README.md",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "specs/005-register-stack/README.md",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "specs/006-function-calls/README.md",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "specs/008-shared-realms/README.md",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "specs/009-objects/README.md",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "specs/011-promises/README.md",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "specs/012-modules/README.md",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "specs/013-fuel/README.md",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "specs/014-transient-tiering/README.md",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "specs/015-snapshots/README.md",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "specs/016-shape-delta-compression/README.md",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "specs/018-cells/README.md",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "specs/021-loop-specialization/README.md",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "specs/022-reconstructive-execution/README.md",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "specs/025-numbers/README.md",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "specs/029-realm-images/README.md",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "specs/030-restore-validation/README.md",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "specs/031-prepared-modules/README.md",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "specs/README.md",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "specs/template.md",
               "value": true,
               "target": null,
               "note": null
@@ -2594,19 +3710,205 @@
               "note": null
             },
             {
-              "name": "spec/cellrun/DESIGN.md",
+              "name": "specs/000-overview/README.md",
               "value": true,
               "target": null,
               "note": null
             },
             {
-              "name": "spec/jobs/DESIGN.md",
+              "name": "specs/001-values/README.md",
               "value": true,
               "target": null,
               "note": null
             },
             {
-              "name": "spec/modules/DESIGN.md",
+              "name": "specs/002-heap/README.md",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "specs/003-compiler/README.md",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "specs/004-bytecode/README.md",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "specs/005-register-stack/README.md",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "specs/006-function-calls/README.md",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "specs/007-garbage-collection/README.md",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "specs/008-shared-realms/README.md",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "specs/009-objects/README.md",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "specs/010-generators/README.md",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "specs/011-promises/README.md",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "specs/012-modules/README.md",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "specs/013-fuel/README.md",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "specs/014-transient-tiering/README.md",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "specs/015-snapshots/README.md",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "specs/016-shape-delta-compression/README.md",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "specs/017-embedding/README.md",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "specs/018-cells/README.md",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "specs/019-dispatch/README.md",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "specs/020-instruction-retry/README.md",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "specs/021-loop-specialization/README.md",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "specs/022-reconstructive-execution/README.md",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "specs/023-arrays-and-collections/README.md",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "specs/024-binary-data/README.md",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "specs/025-numbers/README.md",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "specs/026-strings/README.md",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "specs/027-regular-expressions/README.md",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "specs/028-json/README.md",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "specs/029-realm-images/README.md",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "specs/030-restore-validation/README.md",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "specs/031-prepared-modules/README.md",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "specs/README.md",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "specs/template.md",
               "value": true,
               "target": null,
               "note": null
@@ -2619,9 +3921,9 @@
           "description": "Use precise verbs such as \"returns\" or \"reports\", not get, give, hand, know, say, see, or tell.",
           "kind": "check",
           "unit": null,
-          "value": 1,
+          "value": 0.7777777777777778,
           "item": null,
-          "score": 100,
+          "score": 78,
           "target": null,
           "default": null,
           "note": null,
@@ -2629,6 +3931,54 @@
           "weight": 1,
           "rollup": null,
           "items": [
+            {
+              "name": "specs/000-overview/README.md",
+              "value": false,
+              "target": null,
+              "note": "line 8: Conversational verb: \"gives\" (and 1 more)"
+            },
+            {
+              "name": "specs/002-heap/README.md",
+              "value": false,
+              "target": null,
+              "note": "line 47: Conversational verb: \"gives\""
+            },
+            {
+              "name": "specs/004-bytecode/README.md",
+              "value": false,
+              "target": null,
+              "note": "line 7: Conversational verb: \"knows\""
+            },
+            {
+              "name": "specs/014-transient-tiering/README.md",
+              "value": false,
+              "target": null,
+              "note": "line 98: Conversational verb: \"hand\""
+            },
+            {
+              "name": "specs/019-dispatch/README.md",
+              "value": false,
+              "target": null,
+              "note": "line 106: Conversational verb: \"hands\""
+            },
+            {
+              "name": "specs/020-instruction-retry/README.md",
+              "value": false,
+              "target": null,
+              "note": "line 13: Conversational verb: \"give\""
+            },
+            {
+              "name": "specs/027-regular-expressions/README.md",
+              "value": false,
+              "target": null,
+              "note": "line 13: Conversational verb: \"gives\""
+            },
+            {
+              "name": "specs/029-realm-images/README.md",
+              "value": false,
+              "target": null,
+              "note": "line 67: Conversational verb: \"knows\""
+            },
             {
               "name": "README.md",
               "value": true,
@@ -2642,19 +3992,157 @@
               "note": null
             },
             {
-              "name": "spec/cellrun/DESIGN.md",
+              "name": "specs/001-values/README.md",
               "value": true,
               "target": null,
               "note": null
             },
             {
-              "name": "spec/jobs/DESIGN.md",
+              "name": "specs/003-compiler/README.md",
               "value": true,
               "target": null,
               "note": null
             },
             {
-              "name": "spec/modules/DESIGN.md",
+              "name": "specs/005-register-stack/README.md",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "specs/006-function-calls/README.md",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "specs/007-garbage-collection/README.md",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "specs/008-shared-realms/README.md",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "specs/009-objects/README.md",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "specs/010-generators/README.md",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "specs/011-promises/README.md",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "specs/012-modules/README.md",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "specs/013-fuel/README.md",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "specs/015-snapshots/README.md",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "specs/016-shape-delta-compression/README.md",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "specs/017-embedding/README.md",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "specs/018-cells/README.md",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "specs/021-loop-specialization/README.md",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "specs/022-reconstructive-execution/README.md",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "specs/023-arrays-and-collections/README.md",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "specs/024-binary-data/README.md",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "specs/025-numbers/README.md",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "specs/026-strings/README.md",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "specs/028-json/README.md",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "specs/030-restore-validation/README.md",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "specs/031-prepared-modules/README.md",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "specs/README.md",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "specs/template.md",
               "value": true,
               "target": null,
               "note": null
@@ -2667,9 +4155,9 @@
           "description": "Use the imperative, simple present, simple past, or simple future. Do not use a progressive or perfect form.",
           "kind": "check",
           "unit": null,
-          "value": 1,
+          "value": 0.9722222222222222,
           "item": null,
-          "score": 100,
+          "score": 97,
           "target": null,
           "default": null,
           "note": null,
@@ -2677,6 +4165,12 @@
           "weight": 1,
           "rollup": null,
           "items": [
+            {
+              "name": "specs/014-transient-tiering/README.md",
+              "value": false,
+              "target": null,
+              "note": "line 43: Possible perfect: \"have changed\""
+            },
             {
               "name": "README.md",
               "value": true,
@@ -2690,19 +4184,199 @@
               "note": null
             },
             {
-              "name": "spec/cellrun/DESIGN.md",
+              "name": "specs/000-overview/README.md",
               "value": true,
               "target": null,
               "note": null
             },
             {
-              "name": "spec/jobs/DESIGN.md",
+              "name": "specs/001-values/README.md",
               "value": true,
               "target": null,
               "note": null
             },
             {
-              "name": "spec/modules/DESIGN.md",
+              "name": "specs/002-heap/README.md",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "specs/003-compiler/README.md",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "specs/004-bytecode/README.md",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "specs/005-register-stack/README.md",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "specs/006-function-calls/README.md",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "specs/007-garbage-collection/README.md",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "specs/008-shared-realms/README.md",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "specs/009-objects/README.md",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "specs/010-generators/README.md",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "specs/011-promises/README.md",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "specs/012-modules/README.md",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "specs/013-fuel/README.md",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "specs/015-snapshots/README.md",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "specs/016-shape-delta-compression/README.md",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "specs/017-embedding/README.md",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "specs/018-cells/README.md",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "specs/019-dispatch/README.md",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "specs/020-instruction-retry/README.md",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "specs/021-loop-specialization/README.md",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "specs/022-reconstructive-execution/README.md",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "specs/023-arrays-and-collections/README.md",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "specs/024-binary-data/README.md",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "specs/025-numbers/README.md",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "specs/026-strings/README.md",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "specs/027-regular-expressions/README.md",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "specs/028-json/README.md",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "specs/029-realm-images/README.md",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "specs/030-restore-validation/README.md",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "specs/031-prepared-modules/README.md",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "specs/README.md",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "specs/template.md",
               "value": true,
               "target": null,
               "note": null
@@ -2738,19 +4412,205 @@
               "note": null
             },
             {
-              "name": "spec/cellrun/DESIGN.md",
+              "name": "specs/000-overview/README.md",
               "value": true,
               "target": null,
               "note": null
             },
             {
-              "name": "spec/jobs/DESIGN.md",
+              "name": "specs/001-values/README.md",
               "value": true,
               "target": null,
               "note": null
             },
             {
-              "name": "spec/modules/DESIGN.md",
+              "name": "specs/002-heap/README.md",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "specs/003-compiler/README.md",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "specs/004-bytecode/README.md",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "specs/005-register-stack/README.md",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "specs/006-function-calls/README.md",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "specs/007-garbage-collection/README.md",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "specs/008-shared-realms/README.md",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "specs/009-objects/README.md",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "specs/010-generators/README.md",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "specs/011-promises/README.md",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "specs/012-modules/README.md",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "specs/013-fuel/README.md",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "specs/014-transient-tiering/README.md",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "specs/015-snapshots/README.md",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "specs/016-shape-delta-compression/README.md",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "specs/017-embedding/README.md",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "specs/018-cells/README.md",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "specs/019-dispatch/README.md",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "specs/020-instruction-retry/README.md",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "specs/021-loop-specialization/README.md",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "specs/022-reconstructive-execution/README.md",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "specs/023-arrays-and-collections/README.md",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "specs/024-binary-data/README.md",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "specs/025-numbers/README.md",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "specs/026-strings/README.md",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "specs/027-regular-expressions/README.md",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "specs/028-json/README.md",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "specs/029-realm-images/README.md",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "specs/030-restore-validation/README.md",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "specs/031-prepared-modules/README.md",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "specs/README.md",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "specs/template.md",
               "value": true,
               "target": null,
               "note": null
@@ -2786,19 +4646,205 @@
               "note": null
             },
             {
-              "name": "spec/cellrun/DESIGN.md",
+              "name": "specs/000-overview/README.md",
               "value": true,
               "target": null,
               "note": null
             },
             {
-              "name": "spec/jobs/DESIGN.md",
+              "name": "specs/001-values/README.md",
               "value": true,
               "target": null,
               "note": null
             },
             {
-              "name": "spec/modules/DESIGN.md",
+              "name": "specs/002-heap/README.md",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "specs/003-compiler/README.md",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "specs/004-bytecode/README.md",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "specs/005-register-stack/README.md",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "specs/006-function-calls/README.md",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "specs/007-garbage-collection/README.md",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "specs/008-shared-realms/README.md",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "specs/009-objects/README.md",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "specs/010-generators/README.md",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "specs/011-promises/README.md",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "specs/012-modules/README.md",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "specs/013-fuel/README.md",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "specs/014-transient-tiering/README.md",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "specs/015-snapshots/README.md",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "specs/016-shape-delta-compression/README.md",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "specs/017-embedding/README.md",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "specs/018-cells/README.md",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "specs/019-dispatch/README.md",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "specs/020-instruction-retry/README.md",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "specs/021-loop-specialization/README.md",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "specs/022-reconstructive-execution/README.md",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "specs/023-arrays-and-collections/README.md",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "specs/024-binary-data/README.md",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "specs/025-numbers/README.md",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "specs/026-strings/README.md",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "specs/027-regular-expressions/README.md",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "specs/028-json/README.md",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "specs/029-realm-images/README.md",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "specs/030-restore-validation/README.md",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "specs/031-prepared-modules/README.md",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "specs/README.md",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "specs/template.md",
               "value": true,
               "target": null,
               "note": null
@@ -2834,19 +4880,205 @@
               "note": null
             },
             {
-              "name": "spec/cellrun/DESIGN.md",
+              "name": "specs/000-overview/README.md",
               "value": true,
               "target": null,
               "note": null
             },
             {
-              "name": "spec/jobs/DESIGN.md",
+              "name": "specs/001-values/README.md",
               "value": true,
               "target": null,
               "note": null
             },
             {
-              "name": "spec/modules/DESIGN.md",
+              "name": "specs/002-heap/README.md",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "specs/003-compiler/README.md",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "specs/004-bytecode/README.md",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "specs/005-register-stack/README.md",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "specs/006-function-calls/README.md",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "specs/007-garbage-collection/README.md",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "specs/008-shared-realms/README.md",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "specs/009-objects/README.md",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "specs/010-generators/README.md",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "specs/011-promises/README.md",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "specs/012-modules/README.md",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "specs/013-fuel/README.md",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "specs/014-transient-tiering/README.md",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "specs/015-snapshots/README.md",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "specs/016-shape-delta-compression/README.md",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "specs/017-embedding/README.md",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "specs/018-cells/README.md",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "specs/019-dispatch/README.md",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "specs/020-instruction-retry/README.md",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "specs/021-loop-specialization/README.md",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "specs/022-reconstructive-execution/README.md",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "specs/023-arrays-and-collections/README.md",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "specs/024-binary-data/README.md",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "specs/025-numbers/README.md",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "specs/026-strings/README.md",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "specs/027-regular-expressions/README.md",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "specs/028-json/README.md",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "specs/029-realm-images/README.md",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "specs/030-restore-validation/README.md",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "specs/031-prepared-modules/README.md",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "specs/README.md",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "specs/template.md",
               "value": true,
               "target": null,
               "note": null
@@ -4273,7 +6505,7 @@
               "name": "tools/tidy.zig",
               "value": false,
               "target": null,
-              "note": "line 40: usize; line 41: usize; line 114: usize; line 115: usize; line 121: usize (and 13 more)"
+              "note": "line 41: usize; line 42: usize; line 119: usize; line 120: usize; line 126: usize (and 13 more)"
             },
             {
               "name": "bench/budget.zig",
@@ -4723,13 +6955,13 @@
               "name": "tools/tidy.zig",
               "value": 0,
               "target": null,
-              "note": "0 assertions in 9 functions: main (0, line 37), collect (0, line 92), checkZig (0, line 114)"
+              "note": "0 assertions in 10 functions: main (0, line 38), collect (0, line 97), checkZig (0, line 119)"
             },
             {
               "name": "tools/trace.zig",
               "value": 0,
               "target": null,
-              "note": "0 assertions in 8 functions: main (0, line 22), f (0, line 34), isUnreachable (0, line 226)"
+              "note": "0 assertions in 8 functions: main (0, line 22), f (0, line 34), isUnreachable (0, line 227)"
             },
             {
               "name": "tools/jsgen.zig",
@@ -4813,7 +7045,7 @@
               "name": "build.zig",
               "value": 0.4166666666666667,
               "target": null,
-              "note": "5 assertions in 12 functions: build (0, line 64), jsCellModule (0, line 445), cellWasm (0, line 463)"
+              "note": "5 assertions in 12 functions: build (0, line 65), jsCellModule (0, line 453), cellWasm (0, line 471)"
             },
             {
               "name": "src/module_natives.zig",
@@ -4852,12 +7084,6 @@
               "note": "44 assertions in 92 functions: thisString (0, line 88), num (0, line 93), valueOf (0, line 97)"
             },
             {
-              "name": "src/loop.zig",
-              "value": 0.4838709677419355,
-              "target": null,
-              "note": "15 assertions in 31 functions: field (0, line 26), load (0, line 41), foldCounter (0, line 177)"
-            },
-            {
               "name": "bench/cell_snap.zig",
               "value": 0.5,
               "target": null,
@@ -4874,6 +7100,12 @@
               "value": 0.5714285714285714,
               "target": null,
               "note": "8 assertions in 14 functions: domExceptionCtor (0, line 124), throwInvalid (0, line 135), getField (0, line 147)"
+            },
+            {
+              "name": "src/loop.zig",
+              "value": 0.5757575757575758,
+              "target": null,
+              "note": "19 assertions in 33 functions: field (0, line 26), load (0, line 41), foldCounter (0, line 241)"
             },
             {
               "name": "src/cell/cell.zig",
@@ -5023,7 +7255,7 @@
               "name": "src/lz.zig",
               "value": 1.3333333333333333,
               "target": null,
-              "note": "12 assertions in 9 functions: compress (0, line 82), readCount (0, line 152), bitsFor (1, line 40)"
+              "note": "12 assertions in 9 functions: compress (0, line 82), readCount (0, line 174), bitsFor (1, line 40)"
             },
             {
               "name": "src/peephole.zig",
@@ -5051,9 +7283,9 @@
             },
             {
               "name": "src/json.zig",
-              "value": 1.75,
+              "value": 1.7540983606557377,
               "target": null,
-              "note": "105 assertions in 60 functions: record (0, line 81), isLow (0, line 282), isDigit (0, line 286)"
+              "note": "107 assertions in 61 functions: record (0, line 81), isLow (0, line 282), isDigit (0, line 286)"
             },
             {
               "name": "src/cell/cellrun.zig",
@@ -5584,7 +7816,7 @@
       "title": "Commits",
       "subject": null,
       "description": null,
-      "score": 92,
+      "score": 91,
       "rounds": 1,
       "metrics": [
         {
@@ -5593,9 +7825,9 @@
           "description": "Start each commit header with a conventional type, such as `feat:` or `fix:`, and a subject (commitlint `type-enum`, `type-case`, `type-empty`, and `subject-empty`).",
           "kind": "check",
           "unit": null,
-          "value": 0.9523809523809523,
+          "value": 0.96,
           "item": null,
-          "score": 95,
+          "score": 96,
           "target": null,
           "default": null,
           "note": null,
@@ -5608,6 +7840,30 @@
               "value": false,
               "target": null,
               "note": "subject may not be empty: Update LICENSE-MIT (and 1 more)"
+            },
+            {
+              "name": "6d47cdd",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "97352cf",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "e4d37e8",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "b6f02dd",
+              "value": true,
+              "target": null,
+              "note": null
             },
             {
               "name": "8792526",
@@ -5747,6 +8003,30 @@
           "weight": 1,
           "rollup": null,
           "items": [
+            {
+              "name": "6d47cdd",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "97352cf",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "e4d37e8",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "b6f02dd",
+              "value": true,
+              "target": null,
+              "note": null
+            },
             {
               "name": "8792526",
               "value": true,
@@ -5892,6 +8172,30 @@
           "rollup": null,
           "items": [
             {
+              "name": "6d47cdd",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "97352cf",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "e4d37e8",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "b6f02dd",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
               "name": "8792526",
               "value": true,
               "target": null,
@@ -6036,6 +8340,30 @@
           "rollup": null,
           "items": [
             {
+              "name": "6d47cdd",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "97352cf",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "e4d37e8",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "b6f02dd",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
               "name": "8792526",
               "value": true,
               "target": null,
@@ -6169,9 +8497,9 @@
           "description": "Put a blank line before the body and the footer, and wrap them at 100 characters (commitlint `body-leading-blank`, `body-max-line-length`, and the matching footer rules).",
           "kind": "check",
           "unit": null,
-          "value": 0.2857142857142857,
+          "value": 0.24,
           "item": null,
-          "score": 29,
+          "score": 24,
           "target": null,
           "default": null,
           "note": null,
@@ -6179,6 +8507,30 @@
           "weight": 1,
           "rollup": null,
           "items": [
+            {
+              "name": "6d47cdd",
+              "value": false,
+              "target": null,
+              "note": "footer must have leading blank line: docs(bench): refresh Code Mode and snapshot measurements"
+            },
+            {
+              "name": "97352cf",
+              "value": false,
+              "target": null,
+              "note": "footer must have leading blank line: perf(engine): batch snapshot hash links in groups of eight"
+            },
+            {
+              "name": "e4d37e8",
+              "value": false,
+              "target": null,
+              "note": "footer must have leading blank line: perf(engine): fold exact series and accelerate byte and JSON array sums"
+            },
+            {
+              "name": "b6f02dd",
+              "value": false,
+              "target": null,
+              "note": "footer must have leading blank line: docs(spec): publish 32 numbered engine specifications (#1)"
+            },
             {
               "name": "8792526",
               "value": false,
@@ -6324,6 +8676,30 @@
           "rollup": null,
           "items": [
             {
+              "name": "6d47cdd",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "97352cf",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "e4d37e8",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "b6f02dd",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
               "name": "8792526",
               "value": true,
               "target": null,
@@ -6468,6 +8844,24 @@
           "rollup": null,
           "items": [
             {
+              "name": "6d47cdd",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "e4d37e8",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "b6f02dd",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
               "name": "8792526",
               "value": true,
               "target": null,
@@ -6592,6 +8986,12 @@
               "value": true,
               "target": null,
               "note": null
+            },
+            {
+              "name": "97352cf",
+              "value": null,
+              "target": null,
+              "note": "no known verb form for the opening word: batch"
             }
           ]
         },
@@ -8482,20 +10882,30 @@
       "subject": null,
       "metric": "message-body",
       "item": null,
-      "items": 15,
+      "items": 19,
       "value": false,
       "target": true,
       "gain": 8
+    },
+    {
+      "category": "documentation",
+      "subject": null,
+      "metric": "wordy-words",
+      "item": null,
+      "items": 31,
+      "value": false,
+      "target": true,
+      "gain": 7
     },
     {
       "category": "style",
       "subject": null,
       "metric": "line-length",
       "item": null,
-      "items": 21,
+      "items": 23,
       "value": false,
       "target": true,
-      "gain": 5
+      "gain": 6
     },
     {
       "category": "correctness",
@@ -8512,10 +10922,50 @@
       "subject": null,
       "metric": "function-length",
       "item": null,
+      "items": 13,
+      "value": false,
+      "target": true,
+      "gain": 3
+    },
+    {
+      "category": "documentation",
+      "subject": null,
+      "metric": "weasel-words",
+      "item": null,
       "items": 12,
       "value": false,
       "target": true,
       "gain": 3
+    },
+    {
+      "category": "documentation",
+      "subject": null,
+      "metric": "passive-voice",
+      "item": null,
+      "items": 8,
+      "value": false,
+      "target": true,
+      "gain": 2
+    },
+    {
+      "category": "documentation",
+      "subject": null,
+      "metric": "conversational-verbs",
+      "item": null,
+      "items": 8,
+      "value": false,
+      "target": true,
+      "gain": 2
+    },
+    {
+      "category": "documentation",
+      "subject": null,
+      "metric": "sentence-words",
+      "item": null,
+      "items": 6,
+      "value": false,
+      "target": true,
+      "gain": 1
     },
     {
       "category": "cells",
@@ -8533,16 +10983,6 @@
       "metric": "shallow-module",
       "item": null,
       "items": 3,
-      "value": false,
-      "target": true,
-      "gain": 1
-    },
-    {
-      "category": "commits",
-      "subject": null,
-      "metric": "commit-type",
-      "item": "28efdf5",
-      "items": 1,
       "value": false,
       "target": true,
       "gain": 1
