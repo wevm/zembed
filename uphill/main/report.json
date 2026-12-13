@@ -16,7 +16,7 @@
           "description": "Start a cell process at once. Restore the realm from its image and touch no memory a cell does not use.",
           "kind": "time",
           "unit": "ns",
-          "value": 819000,
+          "value": 896000,
           "item": null,
           "score": 100,
           "target": 2000000,
@@ -33,7 +33,7 @@
           "description": "Keep a later cell in an open process cheap. Reuse the process's buffers instead of rebuilding them.",
           "kind": "time",
           "unit": "ns",
-          "value": 59000,
+          "value": 36000,
           "item": null,
           "score": 100,
           "target": 500000,
@@ -50,9 +50,9 @@
           "description": "Hand a nested call to the host and resume on its answer without delay.",
           "kind": "time",
           "unit": "ns",
-          "value": 36000,
+          "value": 22800,
           "item": null,
-          "score": 97,
+          "score": 100,
           "target": 50000,
           "default": 50000,
           "note": null,
@@ -67,7 +67,7 @@
           "description": "Run a numeric loop at the speed of the best engine. Keep dispatch and number arithmetic off the slow path.",
           "kind": "time",
           "unit": "ns",
-          "value": 34169000,
+          "value": 40770000,
           "item": null,
           "score": 100,
           "target": 250000000,
@@ -84,7 +84,7 @@
           "description": "Call a function at the speed of the best engine. Keep frames in the host's buffers and allocate none per call.",
           "kind": "time",
           "unit": "ns",
-          "value": 5576000,
+          "value": 5656000,
           "item": null,
           "score": 99,
           "target": 11000000,
@@ -101,7 +101,7 @@
           "description": "Parse and stringify JSON at the speed of the best engine.",
           "kind": "time",
           "unit": "ns",
-          "value": 19678000,
+          "value": 19655000,
           "item": null,
           "score": 100,
           "target": 45000000,
@@ -118,7 +118,7 @@
           "description": "Match and replace at the speed of the best engine. Build each result string once, never by repeated concatenation.",
           "kind": "time",
           "unit": "ns",
-          "value": 7547000,
+          "value": 7793000,
           "item": null,
           "score": 98,
           "target": 12000000,
@@ -135,7 +135,7 @@
           "description": "Join, split, and search strings at the speed of the best engine. Build each result string once.",
           "kind": "time",
           "unit": "ns",
-          "value": 12935000,
+          "value": 13125000,
           "item": null,
           "score": 98,
           "target": 21000000,
@@ -152,7 +152,7 @@
           "description": "Fill a Map and sort its objects at the speed of the best engine. Find a key by its hash, never by a scan.",
           "kind": "time",
           "unit": "ns",
-          "value": 129079000,
+          "value": 130405000,
           "item": null,
           "score": 100,
           "target": 370000000,
@@ -169,7 +169,7 @@
           "description": "Settle and await promises at the speed of the best engine.",
           "kind": "time",
           "unit": "ns",
-          "value": 6881000,
+          "value": 7107000,
           "item": null,
           "score": 100,
           "target": 15000000,
@@ -186,7 +186,7 @@
           "description": "Keep an empty cell's memory small. Reserve the heap and buffers without touching them.",
           "kind": "size",
           "unit": "B",
-          "value": 2150400,
+          "value": 2162688,
           "item": null,
           "score": 98,
           "target": 3500000,
@@ -203,7 +203,7 @@
           "description": "Keep a large heap compact. Lay out each object and Map entry in as few bytes as the best engine.",
           "kind": "size",
           "unit": "B",
-          "value": 24432640,
+          "value": 24489984,
           "item": null,
           "score": 95,
           "target": 30000000,
@@ -220,7 +220,7 @@
           "description": "Write a small snapshot. Leave garbage out and encode the heap as compactly as the best engine.",
           "kind": "size",
           "unit": "B",
-          "value": 296473,
+          "value": 298168,
           "item": null,
           "score": 99,
           "target": 600000,
@@ -237,7 +237,7 @@
           "description": "Thaw a snapshot and continue the cell at once.",
           "kind": "time",
           "unit": "ns",
-          "value": 3427000,
+          "value": 3497000,
           "item": null,
           "score": 100,
           "target": 8000000,
@@ -254,9 +254,9 @@
           "description": "Keep the cell's wasm small. Link only the builtins a cell uses, and build with `wasm-opt -Oz`.",
           "kind": "size",
           "unit": "B",
-          "value": 398175,
+          "value": 401736,
           "item": null,
-          "score": 72,
+          "score": 71,
           "target": 275000,
           "default": 275000,
           "note": null,
@@ -295,7 +295,7 @@
               "name": "build.zig",
               "value": false,
               "target": null,
-              "note": "line 64: build has 377 lines"
+              "note": "line 64: build has 380 lines"
             },
             {
               "name": "src/array_loop.zig",
@@ -325,7 +325,7 @@
               "name": "src/loop.zig",
               "value": false,
               "target": null,
-              "note": "line 73: run has 73 lines; line 195: reduce has 107 lines; line 557: load has 84 lines; line 795: feedback has 96 lines; line 1042: call has 89 lines (and 1 more)"
+              "note": "line 99: run has 75 lines; line 280: reduce has 97 lines; line 724: load has 87 lines; line 987: feedback has 96 lines; line 1235: call has 89 lines (and 1 more)"
             },
             {
               "name": "src/natives.zig",
@@ -349,7 +349,7 @@
               "name": "src/run.zig",
               "value": false,
               "target": null,
-              "note": "line 33: run has 83 lines; line 155: fast has 758 lines; line 1071: step has 126 lines"
+              "note": "line 33: run has 83 lines; line 155: fast has 789 lines; line 1096: step has 126 lines"
             },
             {
               "name": "src/strings.zig",
@@ -367,7 +367,7 @@
               "name": "tests/sim/zjs.zig",
               "value": false,
               "target": null,
-              "note": "line 249: runSeed has 75 lines"
+              "note": "line 294: runSeed has 75 lines"
             },
             {
               "name": "tools/graph.zig",
@@ -793,7 +793,7 @@
               "name": "src/builtins.zig",
               "value": false,
               "target": null,
-              "note": "line 76: 109 columns; line 127: 105 columns; line 151: 109 columns; line 185: 130 columns; line 188: 107 columns (and 42 more)"
+              "note": "line 76: 109 columns; line 89: 113 columns; line 98: 114 columns; line 149: 105 columns; line 173: 109 columns (and 44 more)"
             },
             {
               "name": "src/bytecode.zig",
@@ -805,7 +805,7 @@
               "name": "src/cell/cell.zig",
               "value": false,
               "target": null,
-              "note": "line 85: 111 columns; line 331: 109 columns; line 333: 140 columns; line 335: 150 columns; line 337: 102 columns (and 13 more)"
+              "note": "line 95: 111 columns; line 314: 237 columns; line 406: 109 columns; line 408: 140 columns; line 410: 150 columns (and 22 more)"
             },
             {
               "name": "src/cell/cellrun.zig",
@@ -853,7 +853,7 @@
               "name": "src/json.zig",
               "value": false,
               "target": null,
-              "note": "line 177: 114 columns; line 535: 109 columns; line 536: 105 columns; line 584: 111 columns; line 635: 101 columns (and 3 more)"
+              "note": "line 177: 114 columns; line 535: 109 columns; line 536: 105 columns; line 584: 111 columns; line 611: 104 columns (and 5 more)"
             },
             {
               "name": "src/lexer.zig",
@@ -865,7 +865,7 @@
               "name": "src/loop.zig",
               "value": false,
               "target": null,
-              "note": "line 26: 101 columns; line 73: 103 columns; line 328: 159 columns; line 340: 102 columns; line 355: 108 columns (and 45 more)"
+              "note": "line 99: 103 columns; line 193: 104 columns; line 403: 159 columns; line 415: 102 columns; line 430: 108 columns (and 45 more)"
             },
             {
               "name": "src/lz.zig",
@@ -949,7 +949,7 @@
               "name": "src/run.zig",
               "value": false,
               "target": null,
-              "note": "line 41: 101 columns; line 127: 101 columns; line 139: 121 columns; line 240: 112 columns; line 242: 105 columns (and 41 more)"
+              "note": "line 41: 101 columns; line 127: 101 columns; line 139: 121 columns; line 240: 112 columns; line 242: 105 columns (and 43 more)"
             },
             {
               "name": "src/snapshot.zig",
@@ -1027,7 +1027,7 @@
               "name": "tests/sim/zjs.zig",
               "value": false,
               "target": null,
-              "note": "line 4: 126 columns; line 74: 120 columns; line 129: 129 columns; line 167: 102 columns; line 214: 125 columns (and 20 more)"
+              "note": "line 4: 126 columns; line 74: 120 columns; line 130: 129 columns; line 212: 102 columns; line 259: 125 columns (and 20 more)"
             },
             {
               "name": "tools/jsdiff.zig",
@@ -1045,7 +1045,7 @@
               "name": "tools/jsimage.zig",
               "value": false,
               "target": null,
-              "note": "line 37: 144 columns"
+              "note": "line 20: 102 columns; line 37: 144 columns; line 39: 111 columns"
             },
             {
               "name": "tools/jsmod.zig",
@@ -1219,7 +1219,7 @@
               "name": "build.zig",
               "value": false,
               "target": null,
-              "note": "line 193: test262 over djs's active set, against tests/test2"
+              "note": "line 196: test262 over djs's active set, against tests/test2"
             },
             {
               "name": "src/bigint.zig",
@@ -4087,7 +4087,7 @@
               "name": "src/cell/cell.zig",
               "value": false,
               "target": null,
-              "note": "line 44: usize; line 103: usize; line 104: usize; line 116: usize; line 117: usize (and 19 more)"
+              "note": "line 54: usize; line 113: usize; line 114: usize; line 126: usize; line 127: usize (and 19 more)"
             },
             {
               "name": "src/heap.zig",
@@ -4195,7 +4195,7 @@
               "name": "tests/sim/zjs.zig",
               "value": false,
               "target": null,
-              "note": "line 507: usize; line 508: usize"
+              "note": "line 552: usize; line 553: usize"
             },
             {
               "name": "tools/conventions.zig",
@@ -4618,12 +4618,6 @@
               "note": "22 assertions in 122 functions: size (0, line 54), isBig (0, line 63), kindProto (0, line 83)"
             },
             {
-              "name": "src/loop.zig",
-              "value": 0.24,
-              "target": null,
-              "note": "6 assertions in 25 functions: field (0, line 25), load (0, line 35), appendRecord (0, line 149)"
-            },
-            {
               "name": "src/object.zig",
               "value": 0.24324324324324328,
               "target": null,
@@ -4681,7 +4675,7 @@
               "name": "build.zig",
               "value": 0.4166666666666667,
               "target": null,
-              "note": "5 assertions in 12 functions: build (0, line 64), jsCellModule (0, line 443), cellWasm (0, line 461)"
+              "note": "5 assertions in 12 functions: build (0, line 64), jsCellModule (0, line 446), cellWasm (0, line 464)"
             },
             {
               "name": "src/members.zig",
@@ -4708,6 +4702,12 @@
               "note": "43 assertions in 91 functions: thisString (0, line 88), num (0, line 93), valueOf (0, line 97)"
             },
             {
+              "name": "src/loop.zig",
+              "value": 0.4838709677419355,
+              "target": null,
+              "note": "15 assertions in 31 functions: field (0, line 26), load (0, line 41), foldCounter (0, line 177)"
+            },
+            {
               "name": "bench/cell_snap.zig",
               "value": 0.5,
               "target": null,
@@ -4721,9 +4721,9 @@
             },
             {
               "name": "src/cell/cell.zig",
-              "value": 0.5116279069767442,
+              "value": 0.5208333333333334,
               "target": null,
-              "note": "22 assertions in 43 functions: drawSeed (0, line 51), release (0, line 101), mapRealm (0, line 148)"
+              "note": "25 assertions in 48 functions: drawSeed (0, line 61), release (0, line 111), mapRealm (0, line 158)"
             },
             {
               "name": "src/bigint.zig",
@@ -4739,9 +4739,9 @@
             },
             {
               "name": "src/builtins.zig",
-              "value": 0.6428571428571429,
+              "value": 0.6136363636363636,
               "target": null,
-              "note": "27 assertions in 42 functions: unreachableNative (0, line 52), throwAccess (0, line 81), functionPosition (0, line 115)"
+              "note": "27 assertions in 44 functions: unreachableNative (0, line 52), cellCall (0, line 85), cellSettle (0, line 96)"
             },
             {
               "name": "src/cell/wasm.zig",
@@ -4846,6 +4846,12 @@
               "note": "21 assertions in 22 functions: at (0, line 98), slot (0, line 151), decode (0, line 206)"
             },
             {
+              "name": "src/run.zig",
+              "value": 0.981132075471698,
+              "target": null,
+              "note": "52 assertions in 53 functions: registerEnd (0, line 945), simple (0, line 1000), truthy (0, line 1041)"
+            },
+            {
               "name": "bench/budget.zig",
               "value": 1,
               "target": null,
@@ -4856,12 +4862,6 @@
               "value": 1,
               "target": null,
               "note": "8 assertions in 8 functions: setup (1, line 32), getStack (1, line 40), setStack (1, line 49)"
-            },
-            {
-              "name": "src/run.zig",
-              "value": 1,
-              "target": null,
-              "note": "53 assertions in 53 functions: registerEnd (0, line 914), simple (0, line 969), truthy (0, line 1010)"
             },
             {
               "name": "tools/jsimage.zig",
@@ -4901,9 +4901,9 @@
             },
             {
               "name": "src/json.zig",
-              "value": 1.7796610169491525,
+              "value": 1.75,
               "target": null,
-              "note": "105 assertions in 59 functions: record (0, line 81), isLow (0, line 278), isDigit (0, line 282)"
+              "note": "105 assertions in 60 functions: record (0, line 81), isLow (0, line 278), isDigit (0, line 282)"
             },
             {
               "name": "src/cell/cellrun.zig",
@@ -4981,7 +4981,7 @@
               "name": "src/json.zig",
               "value": false,
               "target": null,
-              "note": "line 257: unexpected: assert(p.tok.kind == .ident or p.tok.kind == .char); line 546: parse: assert(!p.narrow or p.bytes.len == p.len); line 838: unit: assert(!s.write or s.out != 0); line 874: ascii: assert(s.failed or s.len == before + text.len); line 893: stringifyFn: assert(keys == .undefined or vm.obj(keys).class == .array) (and 13 more)"
+              "note": "line 257: unexpected: assert(p.tok.kind == .ident or p.tok.kind == .char); line 546: parse: assert(!p.narrow or p.bytes.len == p.len); line 876: unit: assert(!s.write or s.out != 0); line 912: ascii: assert(s.failed or s.len == before + text.len); line 931: stringifyFn: assert(keys == .undefined or vm.obj(keys).class == .array) (and 13 more)"
             },
             {
               "name": "src/libm.zig",
@@ -5035,7 +5035,7 @@
               "name": "src/run.zig",
               "value": false,
               "target": null,
-              "note": "line 1062: slot: assert(f.base + i < vm.sp + 1 or true); line 1231: ownData: assert(key.isString() or key.isSymbol()); line 1290: inherited: assert(key == 0 or vm.heap.strEql(key, entry.payload())); line 1358: protoData: assert(key.isString() or key.isSymbol())"
+              "note": "line 1256: ownData: assert(key.isString() or key.isSymbol()); line 1325: inherited: assert(key == 0 or vm.heap.strEql(key, entry.payload())); line 1393: protoData: assert(key.isString() or key.isSymbol())"
             },
             {
               "name": "src/snapshot.zig",
@@ -5418,6 +5418,12 @@
           "rollup": null,
           "items": [
             {
+              "name": "3a00777",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
               "name": "407532b",
               "value": true,
               "target": null,
@@ -5483,6 +5489,12 @@
           "weight": 1,
           "rollup": null,
           "items": [
+            {
+              "name": "3a00777",
+              "value": true,
+              "target": null,
+              "note": null
+            },
             {
               "name": "407532b",
               "value": true,
@@ -5550,6 +5562,12 @@
           "rollup": null,
           "items": [
             {
+              "name": "3a00777",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
               "name": "407532b",
               "value": true,
               "target": null,
@@ -5616,6 +5634,12 @@
           "rollup": null,
           "items": [
             {
+              "name": "3a00777",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
               "name": "407532b",
               "value": true,
               "target": null,
@@ -5671,9 +5695,9 @@
           "description": "Put a blank line before the body and the footer, and wrap them at 100 characters (commitlint `body-leading-blank`, `body-max-line-length`, and the matching footer rules).",
           "kind": "check",
           "unit": null,
-          "value": 0.125,
+          "value": 0.1111111111111111,
           "item": null,
-          "score": 13,
+          "score": 11,
           "target": null,
           "default": null,
           "note": null,
@@ -5681,6 +5705,12 @@
           "weight": 1,
           "rollup": null,
           "items": [
+            {
+              "name": "3a00777",
+              "value": false,
+              "target": null,
+              "note": "footer must have leading blank line: perf(cell): reuse compiled modules and accelerate loops and tool waits"
+            },
             {
               "name": "407532b",
               "value": false,
@@ -5748,6 +5778,12 @@
           "rollup": null,
           "items": [
             {
+              "name": "3a00777",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
               "name": "407532b",
               "value": true,
               "target": null,
@@ -5813,6 +5849,12 @@
           "weight": 1,
           "rollup": null,
           "items": [
+            {
+              "name": "3a00777",
+              "value": true,
+              "target": null,
+              "note": null
+            },
             {
               "name": "407532b",
               "value": true,
@@ -7926,11 +7968,21 @@
       "category": "commits",
       "subject": null,
       "metric": "message-body",
+      "item": "3a00777",
+      "items": 1,
+      "value": false,
+      "target": true,
+      "gain": 1
+    },
+    {
+      "category": "commits",
+      "subject": null,
+      "metric": "message-body",
       "item": "407532b",
       "items": 1,
       "value": false,
       "target": true,
-      "gain": 2
+      "gain": 1
     },
     {
       "category": "commits",
@@ -7940,7 +7992,7 @@
       "items": 1,
       "value": false,
       "target": true,
-      "gain": 2
+      "gain": 1
     },
     {
       "category": "commits",
@@ -7950,7 +8002,7 @@
       "items": 1,
       "value": false,
       "target": true,
-      "gain": 2
+      "gain": 1
     },
     {
       "category": "commits",
@@ -7960,7 +8012,7 @@
       "items": 1,
       "value": false,
       "target": true,
-      "gain": 2
+      "gain": 1
     },
     {
       "category": "commits",
@@ -7970,7 +8022,7 @@
       "items": 1,
       "value": false,
       "target": true,
-      "gain": 2
+      "gain": 1
     },
     {
       "category": "commits",
@@ -7980,7 +8032,7 @@
       "items": 1,
       "value": false,
       "target": true,
-      "gain": 2
+      "gain": 1
     },
     {
       "category": "commits",
@@ -7990,7 +8042,7 @@
       "items": 1,
       "value": false,
       "target": true,
-      "gain": 2
+      "gain": 1
     },
     {
       "category": "cells",
@@ -7998,7 +8050,7 @@
       "metric": "wasm-size",
       "item": null,
       "items": 1,
-      "value": 398175,
+      "value": 401736,
       "target": 275000,
       "gain": 1
     },
