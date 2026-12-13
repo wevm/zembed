@@ -62,7 +62,43 @@ Apply ==
 Next ==
     \/ owners # {} /\ (Begin \/ Suspend \/ Stop \/ Fork \/ Apply)
     \/ (\E i \in 1..2 : Restore(i)) \/ Late \/ Edit \/ Review \/ UNCHANGED vars
-Spec == Init /\ [][Next]_vars
+
+\* A second walk cuts the first job without Suspend. Its only poll costs one unit.
+\* The old driver can pause between saving intent and entering the dispatcher.
+VARIABLES charged, saved, intent, sent, logged
+progress == <<charged, saved, intent, sent, logged>>
+all == <<vars, progress>>
+Clean == charged = 0 /\ saved = None /\ intent = FALSE /\ sent = FALSE /\ logged = {}
+Spec == Init /\ Clean /\ [][Next /\ UNCHANGED progress]_all
+Admit ==
+    /\ seq = 0 /\ Begin /\ charged' = 1
+    /\ UNCHANGED <<saved, intent, sent, logged>>
+SaveIntent ==
+    /\ owners = {0} /\ stage # None /\ ~intent /\ Advance
+    /\ intent' = TRUE /\ saved' = IF Bug = "gap" THEN None ELSE stage
+    /\ Stable /\ UNCHANGED <<root, stage, lease, fork, fault, charged, sent, logged>>
+Dispatch ==
+    /\ intent /\ ~sent /\ (owners = {0} \/ Bug = "dispatch")
+    /\ sent' = TRUE /\ fault' = IF owners = {0} THEN fault ELSE "dispatch"
+    /\ UNCHANGED <<head, lease, fork, charged, saved, intent, logged>>
+\* A provider can return proof after the old worker loses authority.
+Record ==
+    /\ sent /\ logged = {} /\ receipt = "" /\ logged' = owners
+    /\ UNCHANGED <<vars, charged, saved, intent, sent>>
+Takeover(i) ==
+    /\ owners = {0} /\ stage # None /\ Advance
+    /\ ticket' = seq /\ owners' = {i} /\ stage' = saved
+    /\ charged' = IF Bug = "refund" THEN 0 ELSE charged
+    /\ Stable /\ UNCHANGED <<root, fork, fault, saved, intent, sent, logged>>
+Recover ==
+    /\ ticket # None /\ receipt = ""
+    /\ IF intent /\ logged = {} /\ Bug # "guess" THEN Finish(root, "uncertain")
+       ELSE IF stage = None THEN Finish(root, "interrupted")
+       ELSE Finish(stage, "exit7")
+    /\ UNCHANGED <<fault, progress>>
+Cut == Admit \/ SaveIntent \/ Dispatch \/ Record \/ (\E i \in 1..2 : Takeover(i))
+       \/ Recover \/ (Late /\ UNCHANGED progress) \/ UNCHANGED all
+Recovery == Init /\ Clean /\ [][Cut]_all
 
 Visible == root = history[Len(history)] /\ rev = Len(history)
 Paired == receipt = expected
@@ -72,6 +108,14 @@ Fresh == fault # "stale"
 NoFalseConflict == (stage = None /\ review # None /\ base = Len(history)) => Matches
 Exclusive == Cardinality(owners) <= 1
 Fenced == fault # "old"
+Checkpointed == intent => saved # None /\ (owners = {0} => saved = stage)
+Authorized == fault # "dispatch"
+Debited == seq > 0 => charged = 1
+Evidence == receipt # "" =>
+    IF logged # {} THEN receipt = "exit7" /\ root = saved
+    ELSE root = 0 /\ receipt = (IF intent THEN "uncertain" ELSE "interrupted")
 NoTransfer == ~(owners = {2} /\ receipt = "exit7" /\ rev = 2 /\ stage = None /\ ticket = 1)
 NoABA == ~(base = 1 /\ review # None /\ history = <<0, 1, 0>> /\ stage = None)
+NoLostReply == ~(sent /\ receipt = "uncertain")
+NoReconcile == ~(logged = {2} /\ receipt = "exit7" /\ root = 1)
 =============================================================================

@@ -142,6 +142,7 @@ jobs:
         run: |
           node tests/sdk/parity.ts
           node specs/034-volume/dst/worker.ts
+          node specs/036-handoff/dst/head.ts
 
       - name: Test package
         working-directory: bindings/ts

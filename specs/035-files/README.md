@@ -56,8 +56,16 @@ from replacement. Append selects EOF and writes the suffix together. A seek neve
 ### Space and lifetime
 
 Start with 4 KiB copy-on-write blocks. A root selects the inode map and block versions.
-Copy only touched paths and blocks. Sparse gaps read as zero. Truncation clears the unused
-tail before regrowth. A range read stops at EOF.
+Copy only touched paths and blocks. Truncation clears the unused tail before regrowth.
+A range read stops at EOF.
+
+The immutable file map binds length, data references and sparse ranges together. Only an
+explicit sparse range supplies zeros without data. A missing range, short block or digest
+mismatch fails validation. Never treat lost data as a hole.
+
+Persist the blocks and map before any [head change](../036-handoff/README.md#the-durable-head)
+that references them. A crash can leave unreachable blocks. It cannot expose a new length
+with an old map, even in a checkpoint.
 
 Use checked arithmetic for lengths, offsets and indices. Validate each Wasm buffer by checking
 the offset against capacity, then the length against remaining space. Reacquire memory after

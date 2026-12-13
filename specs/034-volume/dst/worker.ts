@@ -17,14 +17,19 @@ const source = `
   text(await tools.commitIfVersion({ version, data: data.replace('A', 'X') }))`
 const peers = ['before', 'delivery', 'commit', 'revert'] as const
 const cuts = ['intent', 'write', 'receipt'] as const
-const count = peers.length * cuts.length * 2
+const hosts = [true, false]
+const plans = [
+  ...hosts.flatMap(native =>
+    cuts.flatMap(cut => peers.map(peer => ({ cut, native, peer }))),
+  ),
+  // The first edit would succeed at the current version. Only the epoch can stop it.
+  ...hosts.map(native => ({ cut: 'takeover', native, peer: 'before' }) as const),
+]
 
 function schedule(seed: number) {
-  assert.ok(Number.isInteger(seed) && seed >= 0 && seed < count)
-  const cut = cuts[Math.floor(seed / peers.length) % cuts.length]
-  const peer = peers[seed % peers.length]
-  assert.ok(cut && peer)
-  return { cut, native: seed < count / 2, peer }
+  const plan = plans[seed]
+  assert.ok(plan)
+  return plan
 }
 
 type Observation = { data: string; version: number }
@@ -78,9 +83,13 @@ async function interrupt(file: string, plan: Schedule) {
   const db = new DatabaseSync(file)
   db.exec(`CREATE TABLE volume(data TEXT, version INTEGER);
            INSERT INTO volume VALUES ('A', 1);
+           CREATE TABLE owner(epoch INTEGER);
+           INSERT INTO owner VALUES (1);
            CREATE TABLE intent(snapshot BLOB, input TEXT, reply TEXT);
            CREATE TABLE dispatch(id INTEGER);`)
   const peer = new DatabaseSync(file)
+  const epoch = db.prepare('SELECT epoch FROM owner').get()?.epoch
+  assert.equal(epoch, 1)
   const append = peer.prepare("UPDATE volume SET data=data||'B', version=version+1")
   if (plan.peer === 'before') append.run()
 
@@ -90,12 +99,14 @@ async function interrupt(file: string, plan: Schedule) {
   const edit = await prepare({ data: view.data, version: view.version }, plan.native)
   if (plan.peer === 'commit' || plan.peer === 'revert') append.run()
   if (plan.peer === 'revert') peer.exec("UPDATE volume SET data='A', version=version+1")
-  peer.close()
 
   const intent = db.prepare('INSERT INTO intent VALUES (?, ?, NULL)')
   intent.run(edit.snapshot, JSON.stringify(edit.input))
-  if (plan.cut !== 'intent') {
-    db.exec('INSERT INTO dispatch VALUES (2)')
+  if (plan.cut === 'takeover') peer.exec('UPDATE owner SET epoch=epoch+1')
+  peer.close()
+
+  const dispatch = db.prepare('INSERT INTO dispatch SELECT 2 FROM owner WHERE epoch=?')
+  if (plan.cut !== 'intent' && dispatch.run(epoch).changes === 1) {
     const update = db.prepare('UPDATE volume SET data=?, version=version+1 WHERE version=?')
     const result = update.run(edit.input.data, edit.input.version)
     if (plan.cut === 'receipt') {
@@ -156,11 +167,12 @@ async function check(seed: number) {
       const status = plan.peer === 'before' ? 'committed' : 'conflict'
       assert.equal(reply, plan.cut === 'receipt' ? status : 'uncertain:2')
       const dispatches = db.prepare('SELECT id FROM dispatch').all().map(row => row.id)
-      assert.deepEqual(dispatches, plan.cut === 'intent' ? [] : [2])
+      const sent = plan.cut === 'write' || plan.cut === 'receipt'
+      assert.deepEqual(dispatches, sent ? [2] : [])
 
       // A revert restores A but advances twice. Only a fresh read can publish XB at v3.
       const row = db.prepare('SELECT data, version FROM volume').get()
-      const published = plan.peer === 'before' && plan.cut !== 'intent'
+      const published = plan.peer === 'before' && sent
       const expected = plan.peer === 'revert' ? ['A', 3] : ['AB', 2]
       assert.deepEqual([row?.data, row?.version], published ? ['XB', 3] : expected)
     } finally {
@@ -177,6 +189,6 @@ const [, , seed, file] = process.argv
 if (file) await interrupt(file, schedule(Number(seed)))
 else if (seed !== undefined) await check(Number(seed))
 else {
-  for (let i = 0; i < count; i++) await check(i)
-  process.stdout.write(`Volume: ${count} crash schedules across native and Wasm cells.\n`)
+  for (const i of plans.keys()) await check(i)
+  process.stdout.write(`Volume: ${plans.length} crash schedules across native and Wasm cells.\n`)
 }

@@ -86,7 +86,9 @@ Refuse an unsupported execution mode before that program can cause effects.
 | Streaming | Support incremental reads and writes. An adapter that needs all input up front accepts only finite input within its cap. |
 | [Handoff](../036-handoff/README.md) | Save and restore all live state at the requested boundary. A local wake alone cannot do this. |
 
-An adapter may run without handoff support. In that case `suspend()` refuses while it is live.
+An adapter without handoff support may run in memory. A persistent owner needs
+[automatic checkpoints](../036-handoff/README.md#automatic-checkpoints) even without `suspend()`.
+Reject a nonportable program before it starts, including a child that a shell launches later.
 A synchronous file API needs immediate answers or a way to park that preserves the call stack.
 Never block the Wasm driver on its own event loop.
 

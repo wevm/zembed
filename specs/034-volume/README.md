@@ -82,6 +82,14 @@ After a cut, recover the recorded outcome or report `uncertain` for an unresolve
 Even an intent without proof of dispatch cannot justify a retry. A late answer may reconcile
 the journal but cannot wake a replacement caller. Cancellation never retracts a live commit.
 
+To resolve a lost reply, the provider can commit an effect receipt with the version-checked
+change. Match the binding, job, effect ID, operation and exact input before accepting it.
+A trailing `B` cannot prove which caller appended it. Never infer success from current bytes.
+
+On [takeover](../036-handoff/README.md#planned-handoff-and-crash-takeover), the worker must
+reject new dispatches from the old owner. A manifest version checks file freshness alone.
+It cannot prevent a stale driver from submitting the first append at a still-current version.
+
 Nanocode owns `/w`, approvals, transfer streams, prefix writes, routing, Code Mode and replay.
 Keep its model schemas, read-first checks and matching rules. Its worker must carry the original
 version through the prepared edit. Its public handle alone lacks this guarantee.
@@ -147,6 +155,11 @@ zig build spec trace -Dpackets=volume -Dtla2tools="$TLA2TOOLS_JAR"
 The [seeded host](dst/worker.ts) checks the existing cell protocol and a SQLite driver,
 not `Os` or Nanocode. Seeds 0 through 11 start native and recover on Wasm. Seeds 12 through
 23 reverse the hosts. Each group crosses four peer timings with three `SIGKILL` points.
+
+Seeds 24 and 25 change the owner on a second SQLite connection between intent and dispatch,
+once in each direction. The original revision still matches. Both reject the stale dispatch,
+preserve `AB` and report `uncertain:2`. The test cell prints that value. A durable job must
+stop with the corresponding status.
 
 Seed 5 catches a missing revision guard. Seed 0 catches a guessed result. Seed 16 catches a
 second dispatch. Each run checks the pending call, terminal output, dispatch log, bytes and
