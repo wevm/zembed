@@ -1,46 +1,93 @@
 name: release
 on:
-  push:
-    tags: ['v*']
+  workflow_call:
 jobs:
-  # A tag `vX.Y.Z` must match `.version` in build.zig.zon, as ghostty checks its tag. The release
-  # holds `zembed-cell` for four targets, `zembed-cell.wasm`, and SHA256SUMS, and its notes show
-  # the `zig fetch` line a consumer runs.
   release:
     runs-on: ubuntu-24.04
-    timeout-minutes: 15
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: wevm/actions/vendor/pnpm/action-setup/viem-wagmi@6b4fb98f9c9354b9cad7356d3b096dd3065093a2 # v1.0.5
+        with:
+          package_json_file: bindings/ts/package.json
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - run: pnpm --dir bindings/ts install --frozen-lockfile
+      - name: Plan the SDK release from commits
+        id: plan
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          node bindings/ts/scripts/version.ts
+          tag=$(git tag --sort=-version:refname | awk '/^v[0-9]+\.[0-9]+\.[0-9]+$/ && !n++')
+          if [[ -n "$tag" ]] && ! gh release view "$tag" >/dev/null; then
+            # Resume a run interrupted between pushing its tag and creating the release.
+            if [[ $(git rev-parse "$tag^") != "$GITHUB_SHA" ]]; then
+              echo "::error::Rerun the unfinished release for $tag before this push."
+              exit 1
+            fi
+            git checkout --detach "$tag"
+            echo "publish=$tag" >> "$GITHUB_OUTPUT"
+          else
+            node bindings/ts/scripts/release.ts --write
+          fi
+          awk '/^## / && ++n == 2 { exit } n == 1 && !/^## /' CHANGELOG.md > "$RUNNER_TEMP/notes.md"
       - uses: ./.github/actions/tools
+        if: steps.plan.outputs.publish
         with:
           cache: release
-      - name: Check the tag against build.zig.zon
-        run: |
-          version=$(sed -n 's/^ *\.version = "\(.*\)",$/\1/p' build.zig.zon)
-          [ "v$version" = "$GITHUB_REF_NAME" ] || { echo "tag $GITHUB_REF_NAME, build.zig.zon $version" >&2; exit 1; }
-      - name: Build
+      - name: Build release assets
+        if: steps.plan.outputs.publish
+        env:
+          TAG: ${{ steps.plan.outputs.publish }}
         run: |
           mkdir -p dist
           for target in x86_64-linux-musl aarch64-linux-musl x86_64-macos aarch64-macos; do
             "$ZIG" build install -Doptimize=ReleaseSafe -Dtarget="$target" -Dcpu=baseline -p "out/$target"
-            tar -czf "dist/zembed-cell-$GITHUB_REF_NAME-$target.tar.gz" -C "out/$target/bin" zembed-cell
+            tar -czf "dist/zembed-cell-$TAG-$target.tar.gz" -C "out/$target/bin" zembed-cell
           done
-          "$ZIG" build wasm -Dwasm-opt="$WASM_OPT" -p out/wasm
-          cp out/wasm/bin/zembed-cell.wasm "dist/zembed-cell-$GITHUB_REF_NAME.wasm"
+          "$ZIG" build wasm wasm-ts -Dwasm-opt="$WASM_OPT"
+          for module in zembed-cell zembed-cell-ts; do
+            cp "zig-out/bin/$module.wasm" "dist/$module-$TAG.wasm"
+          done
           (cd dist && sha256sum * > SHA256SUMS)
-      - name: Publish
+      - name: Pin the versioned SDKs without writing to main
+        if: steps.plan.outputs.publish
+        env:
+          TAG: ${{ steps.plan.outputs.publish }}
+        run: |
+          if git tag --points-at HEAD | grep -Fxq "$TAG"; then exit 0; fi
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          git add CHANGELOG.md README.md Cargo.lock bindings/rust/Cargo.toml bindings/ts/package.json build.zig.zon
+          git commit -m "chore: release $TAG"
+          git tag "$TAG"
+          git push origin "refs/tags/$TAG"
+      - name: Publish TypeScript to npm
+        if: steps.plan.outputs.publish
+        working-directory: bindings/ts
+        run: |
+          pnpm build:wasm
+          trap 'node_modules/.bin/zile publish:post' EXIT
+          node_modules/.bin/zile publish:prepare
+          npm pack --json > "$RUNNER_TEMP/pack.json"
+          version=$(jq -r .version package.json)
+          if npm view zembed versions --json | jq -e --arg v "$version" 'index($v) != null'; then
+            test "$(npm view "zembed@$version" dist.integrity)" = "$(jq -r '.[0].integrity' "$RUNNER_TEMP/pack.json")"
+          else
+            npm publish "zembed-$version.tgz" --access public
+          fi
+      - name: Publish the shared GitHub release
+        if: steps.plan.outputs.publish
         env:
           GH_TOKEN: ${{ github.token }}
+          TAG: ${{ steps.plan.outputs.publish }}
         run: |
-          cat > notes.md <<NOTES
-          Add this release to a build.zig.zon:
-
-          \`\`\`sh
-          zig fetch --save https://github.com/$GITHUB_REPOSITORY/archive/refs/tags/$GITHUB_REF_NAME.tar.gz
-          \`\`\`
-
-          See CHANGELOG.md for the changes.
-          NOTES
-          gh release create "$GITHUB_REF_NAME" dist/* --title "$GITHUB_REF_NAME" --notes-file notes.md
+          gh release create "$TAG" dist/* --verify-tag --title "$TAG" \
+            --notes-file "$RUNNER_TEMP/notes.md"
 permissions:
   contents: write
+  id-token: write

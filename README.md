@@ -12,7 +12,7 @@
 </p>
 
 <p align="center">
-  <a href="#overview">Overview</a> · <a href="#quick-prompt">Quick Prompt</a> · <a href="#usage">Usage</a> · <a href="#concepts">Concepts</a> · <a href="#comparison">Comparison</a>
+  <a href="#overview">Overview</a> · <a href="#quick-prompt">Quick Prompt</a> · <a href="#usage">Usage</a> · <a href="#installation">Installation</a> · <a href="#concepts">Concepts</a> · <a href="#comparison">Comparison</a>
 </p>
 
 ## Overview
@@ -29,80 +29,34 @@ Read https://github.com/wevm/zembed#readme, then show me how to run JavaScript i
 
 ## Usage
 
-The [TypeScript](bindings/ts/examples/basic.ts), [Rust](bindings/rust/examples/cell.rs) and [Zig](examples/sdk.zig) SDKs share one cell API. `runtime.run` drives a cell through tool calls, timers and CPU slices. The host supplies the tools and decides which writes to keep.
+Pass a script and its tools to `runtime.run`. The cell can call only the tools the host supplies.
 
 ```ts
-// Run a typed guest on the TypeScript host.
+// Run a cell with one tool.
 import { Runtime } from 'zembed'
 
-const runtime = await Runtime.create({ typescript: true })
+const runtime = await Runtime.create()
 const result = await runtime.run({
-  language: 'ts',
-  source: `
-    const greeting: string = await tools.greet(load('name'))
-    store('greeting', greeting)
-    text(greeting)
-  `,
-  stored: { name: 'Ada' },
+  source: `text(await tools.greet('Ada'))`,
   tools: { greet: (name) => `Hello, ${name}!` },
 })
-console.log(JSON.stringify(result))
+console.log(result.output) // [{ type: 'text', text: 'Hello, Ada!' }]
 ```
 
-### Build the hosts
+## Installation
 
-The Zig SDK uses the `sdk` module. Rust links the native cell through Cargo with Zig 0.17.1 on `PATH`. TypeScript loads WebAssembly and accepts a precompiled module through `Runtime.create({ module })`.
+The [TypeScript](bindings/ts/examples/basic.ts), [Zig](examples/sdk.zig) and [Rust](bindings/rust/examples/cell.rs) SDKs share one [release](https://github.com/wevm/zembed/releases). Zig and Rust require Zig 0.17.1 on `PATH`.
 
 ```sh
-# Run the native examples from the repository root.
-zig build examples
-cargo run --example cell
+# TypeScript (npm, from the first release).
+npm install zembed
 
-# Build both wasm variants with Binaryen and run the package example on Node 24.
-zig build wasm wasm-ts
-pnpm --dir bindings/ts install --frozen-lockfile
-pnpm --dir bindings/ts build
-pnpm --dir bindings/ts example
+# Zig. Import the dependency's `sdk` module in build.zig.
+zig fetch --save git+https://github.com/wevm/zembed.git
+
+# Rust.
+cargo add --git https://github.com/wevm/zembed zembed
 ```
-
-For direct access, Zig exposes the [`zembed`](examples/evaluate.zig) engine and the [low-level cell](examples/cell.zig). Other hosts can load the [WASI reactor](src/cell/wasm.zig) or exchange JSON lines with the [`zembed-cell`](src/cell/main.zig) process.
-
-### Control execution
-
-Use `runtime.start` for manual dispatch. Inspect `state.events` for new effects and `state.pending` for outstanding calls. At a wait, `resolve` or `reject` settles one call by ID. At a CPU pause, `proceed` spends another slice from the same budget.
-
-```ts
-// Save a waiting cell and answer its original call without dispatching it twice.
-const cell = runtime.start({ source: `text(await tools.lookup())` })
-const snapshot = cell.snapshot()
-cell.close()
-const restored = runtime.restore({ snapshot })
-try {
-  const call = restored.state.pending[0]
-  if (!call) throw new Error('Expected a pending call.')
-  console.log(JSON.stringify(restored.resolve({ id: call.id, value: 42 })))
-} finally {
-  restored.close()
-}
-```
-
-Transfer snapshots between SDKs from the same revision. After restore from a CPU pause, outstanding calls reappear at the next wait. Keep a separate record of external effects. Restore never executes a host tool.
-
-`run` permits 256 outstanding calls and 16 MiB of output. It returns `failed` for guest errors and stops on host cancellation. Manual hosts choose when to cancel or save a cell.
-
-### Erasable TypeScript
-
-`Cell.start` runs JavaScript. The [cell example](examples/cell.zig) opts into TypeScript for the initial module. The compiler erases types without checking values. A snapshot resumes compiled code with no second parse.
-
-```zig
-    // `tools.lookup` is a nested call: the promise waits until the host resolves call 1.
-    const source = "const n: number = await tools.lookup({ key: 'answer' }); text(`answer: ${n}`)";
-    const state = cell.startWithLanguage(cell_mod.empty_context, source, .ts);
-```
-
-Set `"language":"ts"` on a `zembed-cell` start request. `zig build wasm-ts` builds `zembed-cell-ts.wasm` with both `zcc_start_ts` and `zcc_start`. Both take the same arguments. The smaller `zig build wasm` artifact supports JavaScript alone.
-
-Cells accept annotations, aliases, interfaces, tuples, generics, overloads, predicates, class modifiers, `as`, `satisfies`, `!`, angle casts and type-only imports and exports. Types include function, mapped, conditional and template literal types. Runtime enums, namespaces, parameter properties and JSX fall outside the subset. Dynamic code stays JavaScript.
 
 ## Concepts
 

@@ -1,20 +1,25 @@
 {
   "scripts": {
-    "build": "pnpm build:wasm && tsc -p tsconfig.build.json && node scripts/wasm.ts dist",
-    "build:wasm": "node scripts/wasm.ts src",
+    "build": "pnpm build:wasm && zile publish:prepare && zile publish:post",
+    "build:wasm": "node scripts/wasm.ts",
     "check": "vp check",
     "check:types": "tsc",
-    "example": "node examples/basic.ts",
+    "dev": "zile dev",
+    "example": "node --import ./scripts/resolve.ts examples/basic.ts",
+    "release:plan": "node scripts/release.ts",
     "test": "vp test",
     "test:coverage": "vp test --run --coverage"
   },
   "devDependencies": {
     "@types/node": "catalog:",
     "@vitest/coverage-v8": "catalog:",
+    "en-inflectors": "catalog:",
     "typescript": "catalog:",
-    "vite-plus": "catalog:"
+    "vite-plus": "catalog:",
+    "zile": "catalog:"
   },
   "packageManager": "pnpm@12.18.0",
+  "[!start-pkg]": "",
   "name": "zembed",
   "version": "0.0.0",
   "license": "MIT OR Apache-2.0",
@@ -26,15 +31,18 @@
   },
   "type": "module",
   "sideEffects": false,
-  "main": "./dist/index.js",
-  "types": "./dist/index.d.ts",
+  "main": "./src/index.ts",
   "files": [
-    "dist"
+    "dist",
+    "src",
+    "!src/**/*.test-d.ts",
+    "!src/**/*.test.ts",
+    "!src/**/*.wasm"
   ],
   "exports": {
-    ".": "./dist/index.js",
-    "./zembed-cell.wasm": "./dist/internal/zembed-cell.wasm",
-    "./zembed-cell-ts.wasm": "./dist/internal/zembed-cell-ts.wasm"
+    ".": "./src/index.ts",
+    "./zembed-cell.wasm": "./src/internal/zembed-cell.wasm",
+    "./zembed-cell-ts.wasm": "./src/internal/zembed-cell-ts.wasm"
   },
   "engines": {
     "node": ">=23.6"

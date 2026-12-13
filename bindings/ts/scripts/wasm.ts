@@ -4,7 +4,7 @@
  */
 import * as Fs from 'node:fs/promises'
 
-const destination = new URL(`../${process.argv[2]}/internal/`, import.meta.url)
+const destination = new URL('../src/internal/', import.meta.url)
 await Fs.mkdir(destination, { recursive: true })
 await Promise.all(
   ['zembed-cell.wasm', 'zembed-cell-ts.wasm'].map((name) =>

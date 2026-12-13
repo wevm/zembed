@@ -293,6 +293,7 @@ Citation keys:
 
 ## Host APIs
 
+- **One release.** Each verified push to `main` releases all three SDKs. Write imperative subjects for the generated release notes. Mark a breaking change with `!` before the colon, as in `feat(cell)!: remove an option`. This bumps the minor version and resets the patch. Other pushes bump the patch. Only the tag carries the version commit.
 - **One contract.** Mirror the Zig, TypeScript and Rust APIs in the same change. Match defaults, limits, status codes, events, errors and snapshot behavior. Use each language's casing. Document language constraints in both affected modules and the commit body.
 - **One engine.** Keep execution, fuel, snapshot validation and call state in Zig. Bindings translate the wire format and drive the host. Never dispatch an outstanding call again on restore.
 - **One comparison.** Drive the public APIs with the same cell sources, limits and host replies. Compare each stop, output, pending call and stored value. Name any normalization and explain why it preserves the contract. Test snapshot transfer across hosts, not just round trips on one host.
@@ -363,7 +364,7 @@ Apply its writing rules, not its dictionary.
 ### Documents
 
 - Headings use sentence case. Numbered specs follow `specs/template.md`. Define the engine contract independently of test cases. Headings in `AGENTS.md` are short labels. No questions or gerunds.
-- `README.md` follows this order: Overview, Quick Prompt, Usage, Concepts, Walkthrough. Open with what zembed is and why an application embeds it. Keep feature mechanics in the walkthrough. Describe only what ships today. Copy each `zig` block verbatim from a program in `examples/`.
+- `README.md` opens with Overview, Quick Prompt, Usage, Installation and Concepts. Keep Usage to one `runtime.run` example. Put one install command per SDK in Installation. Copy each `zig` block verbatim from a program in `examples/`.
 - Keep a paragraph to one topic. In a record, at most six sentences. In a guide or README, two or three sentences and at most 50 words.
 - Use bullets for enumerable content, tables for comparisons and mappings, and a numbered list for steps. Start each item of a list of topics with a bold label.
 - Check facts against the code. Update docs and doc comments in the same change as the behavior, and run each example.
