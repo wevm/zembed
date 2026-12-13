@@ -7,7 +7,7 @@
       "title": "Cells",
       "subject": null,
       "description": "Cells on each JavaScript engine: startup, CPU on fixed workloads, memory, nested calls, snapshots, and the wasm a page loads.",
-      "score": 96,
+      "score": 97,
       "rounds": 5,
       "metrics": [
         {
@@ -16,7 +16,7 @@
           "description": "Start a cell process at once. Restore the realm from its image and touch no memory a cell does not use.",
           "kind": "time",
           "unit": "ns",
-          "value": 1314000,
+          "value": 1279000,
           "item": null,
           "score": 98,
           "target": 2000000,
@@ -50,7 +50,7 @@
           "description": "Hand a nested call to the host and resume on its answer without delay.",
           "kind": "time",
           "unit": "ns",
-          "value": 25000,
+          "value": 26200,
           "item": null,
           "score": 99,
           "target": 50000,
@@ -67,7 +67,7 @@
           "description": "Run a numeric loop at the speed of the best engine. Keep dispatch and number arithmetic off the slow path.",
           "kind": "time",
           "unit": "ns",
-          "value": 1239000,
+          "value": 1189000,
           "item": null,
           "score": 100,
           "target": 250000000,
@@ -84,9 +84,9 @@
           "description": "Call a function at the speed of the best engine. Keep frames in the host's buffers and allocate none per call.",
           "kind": "time",
           "unit": "ns",
-          "value": 8286000,
+          "value": 8056000,
           "item": null,
-          "score": 96,
+          "score": 97,
           "target": 11000000,
           "default": 11000000,
           "note": null,
@@ -101,7 +101,7 @@
           "description": "Parse and stringify JSON at the speed of the best engine.",
           "kind": "time",
           "unit": "ns",
-          "value": 25962000,
+          "value": 25839000,
           "item": null,
           "score": 99,
           "target": 45000000,
@@ -118,7 +118,7 @@
           "description": "Match and replace at the speed of the best engine. Build each result string once, never by repeated concatenation.",
           "kind": "time",
           "unit": "ns",
-          "value": 11574000,
+          "value": 11544000,
           "item": null,
           "score": 91,
           "target": 12000000,
@@ -135,9 +135,9 @@
           "description": "Join, split, and search strings at the speed of the best engine. Build each result string once.",
           "kind": "time",
           "unit": "ns",
-          "value": 19064000,
+          "value": 18633000,
           "item": null,
-          "score": 92,
+          "score": 93,
           "target": 21000000,
           "default": 21000000,
           "note": null,
@@ -152,7 +152,7 @@
           "description": "Fill a Map and sort its objects at the speed of the best engine. Find a key by its hash, never by a scan.",
           "kind": "time",
           "unit": "ns",
-          "value": 179546000,
+          "value": 180948000,
           "item": null,
           "score": 100,
           "target": 370000000,
@@ -169,9 +169,9 @@
           "description": "Settle and await promises at the speed of the best engine.",
           "kind": "time",
           "unit": "ns",
-          "value": 9194000,
+          "value": 8946000,
           "item": null,
-          "score": 98,
+          "score": 99,
           "target": 15000000,
           "default": 15000000,
           "note": null,
@@ -186,7 +186,7 @@
           "description": "Keep an empty cell's memory small. Reserve the heap and buffers without touching them.",
           "kind": "size",
           "unit": "B",
-          "value": 1761280,
+          "value": 2060288,
           "item": null,
           "score": 99,
           "target": 3500000,
@@ -203,7 +203,7 @@
           "description": "Keep a large heap compact. Lay out each object and Map entry in as few bytes as the best engine.",
           "kind": "size",
           "unit": "B",
-          "value": 23830528,
+          "value": 23900160,
           "item": null,
           "score": 95,
           "target": 30000000,
@@ -237,7 +237,7 @@
           "description": "Thaw a snapshot and continue the cell at once.",
           "kind": "time",
           "unit": "ns",
-          "value": 4887000,
+          "value": 4827000,
           "item": null,
           "score": 99,
           "target": 8000000,
@@ -254,7 +254,7 @@
           "description": "Keep the cell's wasm small. Link only the builtins a cell uses, and build with `wasm-opt -Oz`.",
           "kind": "size",
           "unit": "B",
-          "value": 401728,
+          "value": 401765,
           "item": null,
           "score": 71,
           "target": 275000,
@@ -272,7 +272,7 @@
       "title": "Correctness",
       "subject": null,
       "description": null,
-      "score": 86,
+      "score": 85,
       "rounds": 1,
       "metrics": [
         {
@@ -281,7 +281,7 @@
           "description": "Keep each file parseable without syntax recovery.",
           "kind": "check",
           "unit": null,
-          "value": 0.9734513274336283,
+          "value": 0.9736842105263158,
           "item": null,
           "score": 97,
           "target": null,
@@ -509,6 +509,12 @@
             },
             {
               "name": "examples/evaluate.zig",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "examples/image.zig",
               "value": true,
               "target": null,
               "note": null
@@ -1192,6 +1198,12 @@
               "note": null
             },
             {
+              "name": "examples/image.zig",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
               "name": "examples/sdk.zig",
               "value": true,
               "target": null,
@@ -1673,7 +1685,7 @@
           "description": "Use explicitly sized integers in Rust and Zig, such as `u32`, not `usize`.",
           "kind": "check",
           "unit": null,
-          "value": 0.8369565217391305,
+          "value": 0.8387096774193549,
           "item": null,
           "score": 84,
           "target": null,
@@ -1871,6 +1883,12 @@
             },
             {
               "name": "examples/evaluate.zig",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "examples/image.zig",
               "value": true,
               "target": null,
               "note": null
@@ -2386,6 +2404,12 @@
               "note": "0 assertions in 1 functions: main (0, line 6)"
             },
             {
+              "name": "examples/image.zig",
+              "value": 0,
+              "target": null,
+              "note": "0 assertions in 1 functions: main (0, line 5)"
+            },
+            {
               "name": "examples/sdk.zig",
               "value": 0,
               "target": null,
@@ -2494,16 +2518,16 @@
               "note": "4 assertions in 13 functions: symbolCtor (0, line 104), symbolFor (0, line 112), keyFor (0, line 124)"
             },
             {
+              "name": "build.zig",
+              "value": 0.3333333333333333,
+              "target": null,
+              "note": "4 assertions in 12 functions: buildImages (0, line 67), build (0, line 90), jsCellModule (0, line 611)"
+            },
+            {
               "name": "tools/tlc.zig",
               "value": 0.3333333333333333,
               "target": null,
               "note": "2 assertions in 6 functions: keep (0, line 85), verdictFor (0, line 165), isTemporal (0, line 183)"
-            },
-            {
-              "name": "build.zig",
-              "value": 0.3636363636363637,
-              "target": null,
-              "note": "4 assertions in 11 functions: build (0, line 65), jsCellModule (0, line 556), cellWasm (0, line 574)"
             },
             {
               "name": "src/snapshot_fuzz.zig",
@@ -2725,7 +2749,7 @@
               "name": "tools/jsimage.zig",
               "value": 1,
               "target": null,
-              "note": "1 assertions in 1 functions: main (1, line 14)"
+              "note": "3 assertions in 3 functions: now (0, line 91), main (1, line 14), install (2, line 84)"
             },
             {
               "name": "src/promise.zig",
@@ -2837,7 +2861,7 @@
           "description": "Check one condition in each assertion: `assert(a); assert(b);`, not `assert(a and b)`.",
           "kind": "check",
           "unit": null,
-          "value": 0.9896907216494846,
+          "value": 0.9897959183673469,
           "item": null,
           "score": 99,
           "target": null,
@@ -3035,6 +3059,12 @@
             },
             {
               "name": "examples/evaluate.zig",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "examples/image.zig",
               "value": true,
               "target": null,
               "note": null
@@ -4346,9 +4376,9 @@
           "description": "Keep the original error. Do not discard it with `map_err(|_| ...)`.",
           "kind": "check",
           "unit": null,
-          "value": 0.2,
+          "value": 0,
           "item": null,
-          "score": 20,
+          "score": 0,
           "target": null,
           "default": null,
           "note": null,
@@ -4356,6 +4386,12 @@
           "weight": 1,
           "rollup": null,
           "items": [
+            {
+              "name": "bindings/rust/build.rs",
+              "value": false,
+              "target": null,
+              "note": "line 43: `map_err(|_|...` wildcard pattern discards the original error (clippy::map_err_ignore)"
+            },
             {
               "name": "bindings/rust/src/lib.rs",
               "value": false,
@@ -4379,12 +4415,6 @@
               "value": false,
               "target": null,
               "note": "line 248: `map_err(|_|...` wildcard pattern discards the original error (clippy::map_err_ignore)"
-            },
-            {
-              "name": "bindings/rust/build.rs",
-              "value": true,
-              "target": null,
-              "note": null
             }
           ]
         },
@@ -4548,7 +4578,7 @@
           "description": "Keep each function to 70 physical lines or fewer, including its signature.",
           "kind": "check",
           "unit": null,
-          "value": 0.8181818181818182,
+          "value": 0.8198198198198198,
           "item": null,
           "score": 82,
           "target": null,
@@ -4580,7 +4610,7 @@
               "name": "build.zig",
               "value": false,
               "target": null,
-              "note": "line 65: build has 489 lines"
+              "note": "line 90: build has 519 lines"
             },
             {
               "name": "src/array_loop.zig",
@@ -4854,6 +4884,12 @@
             },
             {
               "name": "examples/evaluate.zig",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "examples/image.zig",
               "value": true,
               "target": null,
               "note": null
@@ -5244,9 +5280,9 @@
           "description": "Keep each line to 100 columns or fewer.",
           "kind": "check",
           "unit": null,
-          "value": 0.6637168141592921,
+          "value": 0.6491228070175439,
           "item": null,
-          "score": 66,
+          "score": 65,
           "target": null,
           "default": null,
           "note": null,
@@ -5282,13 +5318,19 @@
               "name": "build.zig",
               "value": false,
               "target": null,
-              "note": "line 28: 119 columns; line 69: 123 columns; line 70: 129 columns; line 73: 137 columns; line 74: 156 columns (and 87 more)"
+              "note": "line 28: 119 columns; line 67: 128 columns; line 94: 123 columns; line 95: 129 columns; line 98: 137 columns (and 88 more)"
             },
             {
               "name": "examples/evaluate.zig",
               "value": false,
               "target": null,
               "note": "line 25: 146 columns; line 29: 109 columns"
+            },
+            {
+              "name": "examples/image.zig",
+              "value": false,
+              "target": null,
+              "note": "line 16: 103 columns; line 24: 104 columns"
             },
             {
               "name": "src/array_loop.zig",
@@ -5463,6 +5505,12 @@
               "value": false,
               "target": null,
               "note": "line 13: 173 columns; line 162: 102 columns; line 184: 101 columns; line 210: 108 columns; line 216: 115 columns (and 36 more)"
+            },
+            {
+              "name": "tools/jsimage.zig",
+              "value": false,
+              "target": null,
+              "note": "line 19: 107 columns; line 84: 103 columns"
             },
             {
               "name": "tools/test262.zig",
@@ -5897,12 +5945,6 @@
               "note": null
             },
             {
-              "name": "tools/jsimage.zig",
-              "value": true,
-              "target": null,
-              "note": null
-            },
-            {
               "name": "tools/jsmod.zig",
               "value": true,
               "target": null,
@@ -6150,6 +6192,12 @@
             },
             {
               "name": "examples/evaluate.zig",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "examples/image.zig",
               "value": true,
               "target": null,
               "note": null
@@ -13548,6 +13596,12 @@
               "note": "subject may not be empty: Update LICENSE-MIT (and 1 more)"
             },
             {
+              "name": "4387486",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
               "name": "6b20398",
               "value": true,
               "target": null,
@@ -13825,12 +13879,6 @@
             },
             {
               "name": "9c8c451",
-              "value": true,
-              "target": null,
-              "note": null
-            },
-            {
-              "name": "3a00777",
               "value": true,
               "target": null,
               "note": null
@@ -13854,6 +13902,12 @@
           "rollup": null,
           "items": [
             {
+              "name": "4387486",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
               "name": "6b20398",
               "value": true,
               "target": null,
@@ -14143,12 +14197,6 @@
             },
             {
               "name": "9c8c451",
-              "value": true,
-              "target": null,
-              "note": null
-            },
-            {
-              "name": "3a00777",
               "value": true,
               "target": null,
               "note": null
@@ -14172,6 +14220,12 @@
           "rollup": null,
           "items": [
             {
+              "name": "4387486",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
               "name": "6b20398",
               "value": true,
               "target": null,
@@ -14461,12 +14515,6 @@
             },
             {
               "name": "9c8c451",
-              "value": true,
-              "target": null,
-              "note": null
-            },
-            {
-              "name": "3a00777",
               "value": true,
               "target": null,
               "note": null
@@ -14490,6 +14538,12 @@
           "rollup": null,
           "items": [
             {
+              "name": "4387486",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
               "name": "6b20398",
               "value": true,
               "target": null,
@@ -14782,12 +14836,6 @@
               "value": true,
               "target": null,
               "note": null
-            },
-            {
-              "name": "3a00777",
-              "value": true,
-              "target": null,
-              "note": null
             }
           ]
         },
@@ -14807,6 +14855,12 @@
           "weight": 1,
           "rollup": null,
           "items": [
+            {
+              "name": "4387486",
+              "value": false,
+              "target": null,
+              "note": "footer must have leading blank line: feat(cell): build custom JavaScript images for native and Wasm cells"
+            },
             {
               "name": "6b20398",
               "value": false,
@@ -15060,12 +15114,6 @@
               "note": "footer must have leading blank line: perf(cell): reuse prepared modules across changes to session state"
             },
             {
-              "name": "3a00777",
-              "value": false,
-              "target": null,
-              "note": "footer must have leading blank line: perf(cell): reuse compiled modules and accelerate loops and tool waits"
-            },
-            {
               "name": "e86e503",
               "value": true,
               "target": null,
@@ -15125,6 +15173,12 @@
           "weight": 1,
           "rollup": null,
           "items": [
+            {
+              "name": "4387486",
+              "value": true,
+              "target": null,
+              "note": null
+            },
             {
               "name": "6b20398",
               "value": true,
@@ -15418,12 +15472,6 @@
               "value": true,
               "target": null,
               "note": null
-            },
-            {
-              "name": "3a00777",
-              "value": true,
-              "target": null,
-              "note": null
             }
           ]
         },
@@ -15443,6 +15491,12 @@
           "weight": 1,
           "rollup": null,
           "items": [
+            {
+              "name": "4387486",
+              "value": true,
+              "target": null,
+              "note": null
+            },
             {
               "name": "6b20398",
               "value": true,
@@ -15721,12 +15775,6 @@
             },
             {
               "name": "9c8c451",
-              "value": true,
-              "target": null,
-              "note": null
-            },
-            {
-              "name": "3a00777",
               "value": true,
               "target": null,
               "note": null
@@ -16292,6 +16340,12 @@
               "note": "source scanner: build-defined Zig import zembed"
             },
             {
+              "name": "examples/image.zig",
+              "value": null,
+              "target": null,
+              "note": "source scanner: build-defined Zig import cell"
+            },
+            {
               "name": "examples/sdk.zig",
               "value": null,
               "target": null,
@@ -16569,6 +16623,12 @@
             },
             {
               "name": "examples/evaluate.zig",
+              "value": true,
+              "target": null,
+              "note": "source scanner"
+            },
+            {
+              "name": "examples/image.zig",
               "value": true,
               "target": null,
               "note": "source scanner"
@@ -17186,6 +17246,12 @@
               "note": "source scanner"
             },
             {
+              "name": "examples/image.zig",
+              "value": true,
+              "target": null,
+              "note": "source scanner"
+            },
+            {
               "name": "examples/sdk.zig",
               "value": true,
               "target": null,
@@ -17679,7 +17745,7 @@
           "description": "Give each module a narrow interface. Show seven functions or fewer, or hide more than the module shows.",
           "kind": "check",
           "unit": null,
-          "value": 0.9540229885057471,
+          "value": 0.9545454545454546,
           "item": null,
           "score": 95,
           "target": null,
@@ -17835,6 +17901,12 @@
             },
             {
               "name": "examples/evaluate.zig",
+              "value": true,
+              "target": null,
+              "note": "source scanner"
+            },
+            {
+              "name": "examples/image.zig",
               "value": true,
               "target": null,
               "note": "source scanner"
@@ -19714,7 +19786,7 @@
       "subject": null,
       "metric": "assertion-density",
       "item": null,
-      "items": 87,
+      "items": 88,
       "value": 0,
       "target": 2,
       "gain": 4
@@ -19764,7 +19836,7 @@
       "subject": null,
       "metric": "line-length",
       "item": null,
-      "items": 38,
+      "items": 40,
       "value": false,
       "target": true,
       "gain": 1
@@ -19805,8 +19877,18 @@
       "metric": "wasm-size",
       "item": null,
       "items": 1,
-      "value": 401728,
+      "value": 401765,
       "target": 275000,
+      "gain": 1
+    },
+    {
+      "category": "correctness",
+      "subject": null,
+      "metric": "swallowed-errors",
+      "item": "bindings/rust/build.rs",
+      "items": 1,
+      "value": false,
+      "target": true,
       "gain": 1
     },
     {
@@ -19897,7 +19979,7 @@
       "item": null,
       "change": "new",
       "before": null,
-      "after": 401728
+      "after": 401765
     },
     {
       "category": "correctness",
