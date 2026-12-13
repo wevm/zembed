@@ -1,6 +1,6 @@
 {
   "version": 1,
-  "score": 92,
+  "score": 94,
   "categories": [
     {
       "name": "cells",
@@ -16,7 +16,7 @@
           "description": "Start a cell process at once. Restore the realm from its image and touch no memory a cell does not use.",
           "kind": "time",
           "unit": "ns",
-          "value": 831000,
+          "value": 863000,
           "item": null,
           "score": 100,
           "target": 2000000,
@@ -33,7 +33,7 @@
           "description": "Keep a later cell in an open process cheap. Reuse the process's buffers instead of rebuilding them.",
           "kind": "time",
           "unit": "ns",
-          "value": 39000,
+          "value": 38000,
           "item": null,
           "score": 100,
           "target": 500000,
@@ -50,7 +50,7 @@
           "description": "Hand a nested call to the host and resume on its answer without delay.",
           "kind": "time",
           "unit": "ns",
-          "value": 28400,
+          "value": 27900,
           "item": null,
           "score": 99,
           "target": 50000,
@@ -67,7 +67,7 @@
           "description": "Run a numeric loop at the speed of the best engine. Keep dispatch and number arithmetic off the slow path.",
           "kind": "time",
           "unit": "ns",
-          "value": 755000,
+          "value": 745000,
           "item": null,
           "score": 100,
           "target": 250000000,
@@ -84,7 +84,7 @@
           "description": "Call a function at the speed of the best engine. Keep frames in the host's buffers and allocate none per call.",
           "kind": "time",
           "unit": "ns",
-          "value": 5268000,
+          "value": 5239000,
           "item": null,
           "score": 100,
           "target": 11000000,
@@ -101,7 +101,7 @@
           "description": "Parse and stringify JSON at the speed of the best engine.",
           "kind": "time",
           "unit": "ns",
-          "value": 18244000,
+          "value": 18350000,
           "item": null,
           "score": 100,
           "target": 45000000,
@@ -118,7 +118,7 @@
           "description": "Match and replace at the speed of the best engine. Build each result string once, never by repeated concatenation.",
           "kind": "time",
           "unit": "ns",
-          "value": 7583000,
+          "value": 7661000,
           "item": null,
           "score": 98,
           "target": 12000000,
@@ -135,7 +135,7 @@
           "description": "Join, split, and search strings at the speed of the best engine. Build each result string once.",
           "kind": "time",
           "unit": "ns",
-          "value": 12019000,
+          "value": 12138000,
           "item": null,
           "score": 99,
           "target": 21000000,
@@ -152,7 +152,7 @@
           "description": "Fill a Map and sort its objects at the speed of the best engine. Find a key by its hash, never by a scan.",
           "kind": "time",
           "unit": "ns",
-          "value": 134153000,
+          "value": 135351000,
           "item": null,
           "score": 100,
           "target": 370000000,
@@ -169,7 +169,7 @@
           "description": "Settle and await promises at the speed of the best engine.",
           "kind": "time",
           "unit": "ns",
-          "value": 6583000,
+          "value": 6897000,
           "item": null,
           "score": 100,
           "target": 15000000,
@@ -186,7 +186,7 @@
           "description": "Keep an empty cell's memory small. Reserve the heap and buffers without touching them.",
           "kind": "size",
           "unit": "B",
-          "value": 2072576,
+          "value": 2068480,
           "item": null,
           "score": 99,
           "target": 3500000,
@@ -203,7 +203,7 @@
           "description": "Keep a large heap compact. Lay out each object and Map entry in as few bytes as the best engine.",
           "kind": "size",
           "unit": "B",
-          "value": 24506368,
+          "value": 24489984,
           "item": null,
           "score": 95,
           "target": 30000000,
@@ -237,7 +237,7 @@
           "description": "Thaw a snapshot and continue the cell at once.",
           "kind": "time",
           "unit": "ns",
-          "value": 3401000,
+          "value": 3420000,
           "item": null,
           "score": 100,
           "target": 8000000,
@@ -254,7 +254,7 @@
           "description": "Keep the cell's wasm small. Link only the builtins a cell uses, and build with `wasm-opt -Oz`.",
           "kind": "size",
           "unit": "B",
-          "value": 402609,
+          "value": 402624,
           "item": null,
           "score": 71,
           "target": 275000,
@@ -272,7 +272,7 @@
       "title": "Correctness",
       "subject": null,
       "description": null,
-      "score": 81,
+      "score": 87,
       "rounds": 1,
       "metrics": [
         {
@@ -1675,13 +1675,13 @@
               "name": "src/typed.zig",
               "value": false,
               "target": null,
-              "note": "line 463: usize; line 953: usize; line 953: usize; line 967: usize; line 967: usize"
+              "note": "line 465: usize; line 955: usize; line 955: usize; line 969: usize; line 969: usize"
             },
             {
               "name": "src/vm.zig",
               "value": false,
               "target": null,
-              "note": "line 239: usize; line 1141: usize"
+              "note": "line 239: usize; line 1143: usize"
             },
             {
               "name": "tests/labs/cellrun_lab.zig",
@@ -2476,12 +2476,6 @@
               "note": "5 assertions in 11 functions: isProxyFn (0, line 93), chainHasProxy (0, line 98), boundTarget (0, line 103)"
             },
             {
-              "name": "bench/cells.zig",
-              "value": 0.4666666666666667,
-              "target": null,
-              "note": "14 assertions in 30 functions: main (0, line 149), validateEngines (0, line 241), lifecycle (0, line 248)"
-            },
-            {
               "name": "src/strings.zig",
               "value": 0.4782608695652174,
               "target": null,
@@ -2492,6 +2486,12 @@
               "value": 0.5,
               "target": null,
               "note": "1 assertions in 2 functions: fail (0, line 45), main (1, line 14)"
+            },
+            {
+              "name": "bench/cells.zig",
+              "value": 0.5,
+              "target": null,
+              "note": "16 assertions in 32 functions: main (0, line 149), validateEngines (0, line 250), lifecycle (0, line 257)"
             },
             {
               "name": "src/cell/wasm.zig",
@@ -2519,9 +2519,9 @@
             },
             {
               "name": "src/loop.zig",
-              "value": 0.5757575757575758,
+              "value": 0.6,
               "target": null,
-              "note": "19 assertions in 33 functions: field (0, line 26), load (0, line 41), foldCounter (0, line 241)"
+              "note": "21 assertions in 35 functions: field (0, line 26), load (0, line 41), foldCounter (0, line 241)"
             },
             {
               "name": "src/builtins.zig",
@@ -2557,7 +2557,7 @@
               "name": "src/vm.zig",
               "value": 0.6804123711340206,
               "target": null,
-              "note": "66 assertions in 97 functions: throwError (0, line 392), throwType (0, line 397), newError (0, line 403)"
+              "note": "66 assertions in 97 functions: throwError (0, line 394), throwType (0, line 399), newError (0, line 405)"
             },
             {
               "name": "src/cell/main.zig",
@@ -3761,9 +3761,9 @@
           "description": "Fix every finding of clippy's default and pedantic lints.",
           "kind": "check",
           "unit": null,
-          "value": null,
+          "value": 1,
           "item": null,
-          "score": null,
+          "score": 100,
           "target": null,
           "default": null,
           "note": null,
@@ -3773,51 +3773,51 @@
           "items": [
             {
               "name": "bindings/rust/build.rs",
-              "value": null,
+              "value": true,
               "target": null,
-              "note": "cargo clippy did not complete: error: failed to run custom build command for `zembed v0.0.0 (/home/runner/work/zembed/zembed/bindings/rust)`"
+              "note": null
             },
             {
               "name": "bindings/rust/examples/cell.rs",
-              "value": null,
+              "value": true,
               "target": null,
-              "note": "cargo clippy did not complete: error: failed to run custom build command for `zembed v0.0.0 (/home/runner/work/zembed/zembed/bindings/rust)`"
+              "note": null
             },
             {
               "name": "bindings/rust/examples/parity.rs",
-              "value": null,
+              "value": true,
               "target": null,
-              "note": "cargo clippy did not complete: error: failed to run custom build command for `zembed v0.0.0 (/home/runner/work/zembed/zembed/bindings/rust)`"
+              "note": null
             },
             {
               "name": "bindings/rust/src/lib.rs",
-              "value": null,
+              "value": true,
               "target": null,
-              "note": "cargo clippy did not complete: error: failed to run custom build command for `zembed v0.0.0 (/home/runner/work/zembed/zembed/bindings/rust)`"
+              "note": null
             },
             {
               "name": "bindings/rust/src/native.rs",
-              "value": null,
+              "value": true,
               "target": null,
-              "note": "cargo clippy did not complete: error: failed to run custom build command for `zembed v0.0.0 (/home/runner/work/zembed/zembed/bindings/rust)`"
+              "note": null
             },
             {
               "name": "bindings/rust/src/report.rs",
-              "value": null,
+              "value": true,
               "target": null,
-              "note": "cargo clippy did not complete: error: failed to run custom build command for `zembed v0.0.0 (/home/runner/work/zembed/zembed/bindings/rust)`"
+              "note": null
             },
             {
               "name": "bindings/rust/src/run.rs",
-              "value": null,
+              "value": true,
               "target": null,
-              "note": "cargo clippy did not complete: error: failed to run custom build command for `zembed v0.0.0 (/home/runner/work/zembed/zembed/bindings/rust)`"
+              "note": null
             },
             {
               "name": "bindings/rust/tests/runtime.rs",
-              "value": null,
+              "value": true,
               "target": null,
-              "note": "cargo clippy did not complete: error: failed to run custom build command for `zembed v0.0.0 (/home/runner/work/zembed/zembed/bindings/rust)`"
+              "note": null
             }
           ]
         },
@@ -3827,9 +3827,9 @@
           "description": "Finish each function. Leave no `todo!` or `unimplemented!` in the code.",
           "kind": "check",
           "unit": null,
-          "value": null,
+          "value": 1,
           "item": null,
-          "score": null,
+          "score": 100,
           "target": null,
           "default": null,
           "note": null,
@@ -3839,33 +3839,33 @@
           "items": [
             {
               "name": "bindings/rust/build.rs",
-              "value": null,
+              "value": true,
               "target": null,
-              "note": "cargo clippy did not complete: error: failed to run custom build command for `zembed v0.0.0 (/home/runner/work/zembed/zembed/bindings/rust)`"
+              "note": null
             },
             {
               "name": "bindings/rust/src/lib.rs",
-              "value": null,
+              "value": true,
               "target": null,
-              "note": "cargo clippy did not complete: error: failed to run custom build command for `zembed v0.0.0 (/home/runner/work/zembed/zembed/bindings/rust)`"
+              "note": null
             },
             {
               "name": "bindings/rust/src/native.rs",
-              "value": null,
+              "value": true,
               "target": null,
-              "note": "cargo clippy did not complete: error: failed to run custom build command for `zembed v0.0.0 (/home/runner/work/zembed/zembed/bindings/rust)`"
+              "note": null
             },
             {
               "name": "bindings/rust/src/report.rs",
-              "value": null,
+              "value": true,
               "target": null,
-              "note": "cargo clippy did not complete: error: failed to run custom build command for `zembed v0.0.0 (/home/runner/work/zembed/zembed/bindings/rust)`"
+              "note": null
             },
             {
               "name": "bindings/rust/src/run.rs",
-              "value": null,
+              "value": true,
               "target": null,
-              "note": "cargo clippy did not complete: error: failed to run custom build command for `zembed v0.0.0 (/home/runner/work/zembed/zembed/bindings/rust)`"
+              "note": null
             }
           ]
         },
@@ -3875,9 +3875,9 @@
           "description": "Encode invariants in types instead of `unwrap`, `expect`, slicing, or `panic!`. Use `get`, pattern matching, and `let` chains.",
           "kind": "check",
           "unit": null,
-          "value": null,
+          "value": 1,
           "item": null,
-          "score": null,
+          "score": 100,
           "target": null,
           "default": null,
           "note": null,
@@ -3887,33 +3887,33 @@
           "items": [
             {
               "name": "bindings/rust/build.rs",
-              "value": null,
+              "value": true,
               "target": null,
-              "note": "cargo clippy did not complete: error: failed to run custom build command for `zembed v0.0.0 (/home/runner/work/zembed/zembed/bindings/rust)`"
+              "note": null
             },
             {
               "name": "bindings/rust/src/lib.rs",
-              "value": null,
+              "value": true,
               "target": null,
-              "note": "cargo clippy did not complete: error: failed to run custom build command for `zembed v0.0.0 (/home/runner/work/zembed/zembed/bindings/rust)`"
+              "note": null
             },
             {
               "name": "bindings/rust/src/native.rs",
-              "value": null,
+              "value": true,
               "target": null,
-              "note": "cargo clippy did not complete: error: failed to run custom build command for `zembed v0.0.0 (/home/runner/work/zembed/zembed/bindings/rust)`"
+              "note": null
             },
             {
               "name": "bindings/rust/src/report.rs",
-              "value": null,
+              "value": true,
               "target": null,
-              "note": "cargo clippy did not complete: error: failed to run custom build command for `zembed v0.0.0 (/home/runner/work/zembed/zembed/bindings/rust)`"
+              "note": null
             },
             {
               "name": "bindings/rust/src/run.rs",
-              "value": null,
+              "value": true,
               "target": null,
-              "note": "cargo clippy did not complete: error: failed to run custom build command for `zembed v0.0.0 (/home/runner/work/zembed/zembed/bindings/rust)`"
+              "note": null
             }
           ]
         },
@@ -3923,9 +3923,9 @@
           "description": "Suppress a lint with `#[expect(lint, reason = \"...\")]`, never `#[allow]`.",
           "kind": "check",
           "unit": null,
-          "value": null,
+          "value": 1,
           "item": null,
-          "score": null,
+          "score": 100,
           "target": null,
           "default": null,
           "note": null,
@@ -3935,33 +3935,33 @@
           "items": [
             {
               "name": "bindings/rust/build.rs",
-              "value": null,
+              "value": true,
               "target": null,
-              "note": "cargo clippy did not complete: error: failed to run custom build command for `zembed v0.0.0 (/home/runner/work/zembed/zembed/bindings/rust)`"
+              "note": null
             },
             {
               "name": "bindings/rust/src/lib.rs",
-              "value": null,
+              "value": true,
               "target": null,
-              "note": "cargo clippy did not complete: error: failed to run custom build command for `zembed v0.0.0 (/home/runner/work/zembed/zembed/bindings/rust)`"
+              "note": null
             },
             {
               "name": "bindings/rust/src/native.rs",
-              "value": null,
+              "value": true,
               "target": null,
-              "note": "cargo clippy did not complete: error: failed to run custom build command for `zembed v0.0.0 (/home/runner/work/zembed/zembed/bindings/rust)`"
+              "note": null
             },
             {
               "name": "bindings/rust/src/report.rs",
-              "value": null,
+              "value": true,
               "target": null,
-              "note": "cargo clippy did not complete: error: failed to run custom build command for `zembed v0.0.0 (/home/runner/work/zembed/zembed/bindings/rust)`"
+              "note": null
             },
             {
               "name": "bindings/rust/src/run.rs",
-              "value": null,
+              "value": true,
               "target": null,
-              "note": "cargo clippy did not complete: error: failed to run custom build command for `zembed v0.0.0 (/home/runner/work/zembed/zembed/bindings/rust)`"
+              "note": null
             }
           ]
         },
@@ -3971,9 +3971,9 @@
           "description": "Write no `unsafe` code. If an exception is necessary, document each block with `// SAFETY:`.",
           "kind": "check",
           "unit": null,
-          "value": null,
+          "value": 1,
           "item": null,
-          "score": null,
+          "score": 100,
           "target": null,
           "default": null,
           "note": null,
@@ -3983,33 +3983,33 @@
           "items": [
             {
               "name": "bindings/rust/build.rs",
-              "value": null,
+              "value": true,
               "target": null,
-              "note": "cargo clippy did not complete: error: failed to run custom build command for `zembed v0.0.0 (/home/runner/work/zembed/zembed/bindings/rust)`"
+              "note": null
             },
             {
               "name": "bindings/rust/src/lib.rs",
-              "value": null,
+              "value": true,
               "target": null,
-              "note": "cargo clippy did not complete: error: failed to run custom build command for `zembed v0.0.0 (/home/runner/work/zembed/zembed/bindings/rust)`"
+              "note": null
             },
             {
               "name": "bindings/rust/src/native.rs",
-              "value": null,
+              "value": true,
               "target": null,
-              "note": "cargo clippy did not complete: error: failed to run custom build command for `zembed v0.0.0 (/home/runner/work/zembed/zembed/bindings/rust)`"
+              "note": null
             },
             {
               "name": "bindings/rust/src/report.rs",
-              "value": null,
+              "value": true,
               "target": null,
-              "note": "cargo clippy did not complete: error: failed to run custom build command for `zembed v0.0.0 (/home/runner/work/zembed/zembed/bindings/rust)`"
+              "note": null
             },
             {
               "name": "bindings/rust/src/run.rs",
-              "value": null,
+              "value": true,
               "target": null,
-              "note": "cargo clippy did not complete: error: failed to run custom build command for `zembed v0.0.0 (/home/runner/work/zembed/zembed/bindings/rust)`"
+              "note": null
             }
           ]
         },
@@ -4019,9 +4019,9 @@
           "description": "Mark `#[inline(always)]` only with a measured reason in an `#[expect(clippy::inline_always, reason = \"...\")]`.",
           "kind": "check",
           "unit": null,
-          "value": null,
+          "value": 1,
           "item": null,
-          "score": null,
+          "score": 100,
           "target": null,
           "default": null,
           "note": null,
@@ -4031,33 +4031,33 @@
           "items": [
             {
               "name": "bindings/rust/build.rs",
-              "value": null,
+              "value": true,
               "target": null,
-              "note": "cargo clippy did not complete: error: failed to run custom build command for `zembed v0.0.0 (/home/runner/work/zembed/zembed/bindings/rust)`"
+              "note": null
             },
             {
               "name": "bindings/rust/src/lib.rs",
-              "value": null,
+              "value": true,
               "target": null,
-              "note": "cargo clippy did not complete: error: failed to run custom build command for `zembed v0.0.0 (/home/runner/work/zembed/zembed/bindings/rust)`"
+              "note": null
             },
             {
               "name": "bindings/rust/src/native.rs",
-              "value": null,
+              "value": true,
               "target": null,
-              "note": "cargo clippy did not complete: error: failed to run custom build command for `zembed v0.0.0 (/home/runner/work/zembed/zembed/bindings/rust)`"
+              "note": null
             },
             {
               "name": "bindings/rust/src/report.rs",
-              "value": null,
+              "value": true,
               "target": null,
-              "note": "cargo clippy did not complete: error: failed to run custom build command for `zembed v0.0.0 (/home/runner/work/zembed/zembed/bindings/rust)`"
+              "note": null
             },
             {
               "name": "bindings/rust/src/run.rs",
-              "value": null,
+              "value": true,
               "target": null,
-              "note": "cargo clippy did not complete: error: failed to run custom build command for `zembed v0.0.0 (/home/runner/work/zembed/zembed/bindings/rust)`"
+              "note": null
             }
           ]
         },
@@ -4067,9 +4067,9 @@
           "description": "Never iterate a hash map to produce output. Use a `Vec`, a `BTreeMap`, or the declared order.",
           "kind": "check",
           "unit": null,
-          "value": null,
+          "value": 1,
           "item": null,
-          "score": null,
+          "score": 100,
           "target": null,
           "default": null,
           "note": null,
@@ -4079,33 +4079,33 @@
           "items": [
             {
               "name": "bindings/rust/build.rs",
-              "value": null,
+              "value": true,
               "target": null,
-              "note": "cargo clippy did not complete: error: failed to run custom build command for `zembed v0.0.0 (/home/runner/work/zembed/zembed/bindings/rust)`"
+              "note": null
             },
             {
               "name": "bindings/rust/src/lib.rs",
-              "value": null,
+              "value": true,
               "target": null,
-              "note": "cargo clippy did not complete: error: failed to run custom build command for `zembed v0.0.0 (/home/runner/work/zembed/zembed/bindings/rust)`"
+              "note": null
             },
             {
               "name": "bindings/rust/src/native.rs",
-              "value": null,
+              "value": true,
               "target": null,
-              "note": "cargo clippy did not complete: error: failed to run custom build command for `zembed v0.0.0 (/home/runner/work/zembed/zembed/bindings/rust)`"
+              "note": null
             },
             {
               "name": "bindings/rust/src/report.rs",
-              "value": null,
+              "value": true,
               "target": null,
-              "note": "cargo clippy did not complete: error: failed to run custom build command for `zembed v0.0.0 (/home/runner/work/zembed/zembed/bindings/rust)`"
+              "note": null
             },
             {
               "name": "bindings/rust/src/run.rs",
-              "value": null,
+              "value": true,
               "target": null,
-              "note": "cargo clippy did not complete: error: failed to run custom build command for `zembed v0.0.0 (/home/runner/work/zembed/zembed/bindings/rust)`"
+              "note": null
             }
           ]
         },
@@ -4115,9 +4115,9 @@
           "description": "Do not build `Rc<RefCell<_>>` graphs or wrap mutexes and buffers in `Rc`.",
           "kind": "check",
           "unit": null,
-          "value": null,
+          "value": 1,
           "item": null,
-          "score": null,
+          "score": 100,
           "target": null,
           "default": null,
           "note": null,
@@ -4127,33 +4127,33 @@
           "items": [
             {
               "name": "bindings/rust/build.rs",
-              "value": null,
+              "value": true,
               "target": null,
-              "note": "cargo clippy did not complete: error: failed to run custom build command for `zembed v0.0.0 (/home/runner/work/zembed/zembed/bindings/rust)`"
+              "note": null
             },
             {
               "name": "bindings/rust/src/lib.rs",
-              "value": null,
+              "value": true,
               "target": null,
-              "note": "cargo clippy did not complete: error: failed to run custom build command for `zembed v0.0.0 (/home/runner/work/zembed/zembed/bindings/rust)`"
+              "note": null
+            },
+            {
+              "name": "bindings/rust/src/report.rs",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "bindings/rust/src/run.rs",
+              "value": true,
+              "target": null,
+              "note": null
             },
             {
               "name": "bindings/rust/src/native.rs",
               "value": null,
               "target": null,
               "note": "the Rust grammar could not parse this file"
-            },
-            {
-              "name": "bindings/rust/src/report.rs",
-              "value": null,
-              "target": null,
-              "note": "cargo clippy did not complete: error: failed to run custom build command for `zembed v0.0.0 (/home/runner/work/zembed/zembed/bindings/rust)`"
-            },
-            {
-              "name": "bindings/rust/src/run.rs",
-              "value": null,
-              "target": null,
-              "note": "cargo clippy did not complete: error: failed to run custom build command for `zembed v0.0.0 (/home/runner/work/zembed/zembed/bindings/rust)`"
             }
           ]
         },
@@ -4214,9 +4214,9 @@
           "description": "Keep the original error. Do not discard it with `map_err(|_| ...)`.",
           "kind": "check",
           "unit": null,
-          "value": null,
+          "value": 0.4,
           "item": null,
-          "score": null,
+          "score": 40,
           "target": null,
           "default": null,
           "note": null,
@@ -4225,34 +4225,34 @@
           "rollup": null,
           "items": [
             {
-              "name": "bindings/rust/build.rs",
-              "value": null,
-              "target": null,
-              "note": "cargo clippy did not complete: error: failed to run custom build command for `zembed v0.0.0 (/home/runner/work/zembed/zembed/bindings/rust)`"
-            },
-            {
-              "name": "bindings/rust/src/lib.rs",
-              "value": null,
-              "target": null,
-              "note": "cargo clippy did not complete: error: failed to run custom build command for `zembed v0.0.0 (/home/runner/work/zembed/zembed/bindings/rust)`"
-            },
-            {
               "name": "bindings/rust/src/native.rs",
-              "value": null,
+              "value": false,
               "target": null,
-              "note": "cargo clippy did not complete: error: failed to run custom build command for `zembed v0.0.0 (/home/runner/work/zembed/zembed/bindings/rust)`"
+              "note": "line 146: `map_err(|_|...` wildcard pattern discards the original error (clippy::map_err_ignore)"
             },
             {
               "name": "bindings/rust/src/report.rs",
-              "value": null,
+              "value": false,
               "target": null,
-              "note": "cargo clippy did not complete: error: failed to run custom build command for `zembed v0.0.0 (/home/runner/work/zembed/zembed/bindings/rust)`"
+              "note": "line 17: `map_err(|_|...` wildcard pattern discards the original error (clippy::map_err_ignore) (and 2 more)"
             },
             {
               "name": "bindings/rust/src/run.rs",
-              "value": null,
+              "value": false,
               "target": null,
-              "note": "cargo clippy did not complete: error: failed to run custom build command for `zembed v0.0.0 (/home/runner/work/zembed/zembed/bindings/rust)`"
+              "note": "line 237: `map_err(|_|...` wildcard pattern discards the original error (clippy::map_err_ignore)"
+            },
+            {
+              "name": "bindings/rust/build.rs",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "bindings/rust/src/lib.rs",
+              "value": true,
+              "target": null,
+              "note": null
             }
           ]
         },
@@ -4262,9 +4262,9 @@
           "description": "Do not clone a value that is not used again (clippy `redundant_clone`). Move it instead.",
           "kind": "check",
           "unit": null,
-          "value": null,
+          "value": 1,
           "item": null,
-          "score": null,
+          "score": 100,
           "target": null,
           "default": null,
           "note": null,
@@ -4274,33 +4274,33 @@
           "items": [
             {
               "name": "bindings/rust/build.rs",
-              "value": null,
+              "value": true,
               "target": null,
-              "note": "cargo clippy did not complete: error: failed to run custom build command for `zembed v0.0.0 (/home/runner/work/zembed/zembed/bindings/rust)`"
+              "note": null
             },
             {
               "name": "bindings/rust/src/lib.rs",
-              "value": null,
+              "value": true,
               "target": null,
-              "note": "cargo clippy did not complete: error: failed to run custom build command for `zembed v0.0.0 (/home/runner/work/zembed/zembed/bindings/rust)`"
+              "note": null
             },
             {
               "name": "bindings/rust/src/native.rs",
-              "value": null,
+              "value": true,
               "target": null,
-              "note": "cargo clippy did not complete: error: failed to run custom build command for `zembed v0.0.0 (/home/runner/work/zembed/zembed/bindings/rust)`"
+              "note": null
             },
             {
               "name": "bindings/rust/src/report.rs",
-              "value": null,
+              "value": true,
               "target": null,
-              "note": "cargo clippy did not complete: error: failed to run custom build command for `zembed v0.0.0 (/home/runner/work/zembed/zembed/bindings/rust)`"
+              "note": null
             },
             {
               "name": "bindings/rust/src/run.rs",
-              "value": null,
+              "value": true,
               "target": null,
-              "note": "cargo clippy did not complete: error: failed to run custom build command for `zembed v0.0.0 (/home/runner/work/zembed/zembed/bindings/rust)`"
+              "note": null
             }
           ]
         },
@@ -4416,9 +4416,9 @@
           "description": "Keep each function to 70 physical lines or fewer, including its signature.",
           "kind": "check",
           "unit": null,
-          "value": 0.8679245283018868,
+          "value": 0.8584905660377359,
           "item": null,
-          "score": 87,
+          "score": 86,
           "target": null,
           "default": null,
           "note": null,
@@ -4426,6 +4426,12 @@
           "weight": 1,
           "rollup": null,
           "items": [
+            {
+              "name": "bench/cells.zig",
+              "value": false,
+              "target": null,
+              "note": "line 149: main has 79 lines"
+            },
             {
               "name": "bindings/ts/src/Runtime.test.ts",
               "value": false,
@@ -4466,7 +4472,7 @@
               "name": "src/loop.zig",
               "value": false,
               "target": null,
-              "note": "line 99: run has 77 lines; line 344: reduce has 130 lines; line 845: load has 91 lines; line 1112: feedback has 96 lines; line 1365: call has 89 lines (and 1 more)"
+              "note": "line 99: run has 77 lines; line 344: reduce has 130 lines; line 845: load has 91 lines; line 1112: feedback has 96 lines; line 1440: call has 89 lines (and 1 more)"
             },
             {
               "name": "src/lz.zig",
@@ -4518,12 +4524,6 @@
             },
             {
               "name": "bench/cell_snap.zig",
-              "value": true,
-              "target": null,
-              "note": null
-            },
-            {
-              "name": "bench/cells.zig",
               "value": true,
               "target": null,
               "note": null
@@ -5088,9 +5088,9 @@
           "description": "Keep each line to 100 columns or fewer.",
           "kind": "check",
           "unit": null,
-          "value": 0.7706422018348624,
+          "value": 0.7614678899082569,
           "item": null,
-          "score": 77,
+          "score": 76,
           "target": null,
           "default": null,
           "note": null,
@@ -5098,6 +5098,12 @@
           "weight": 1,
           "rollup": null,
           "items": [
+            {
+              "name": "bench/cells.zig",
+              "value": false,
+              "target": null,
+              "note": "line 273: 102 columns; line 387: 101 columns"
+            },
             {
               "name": "bindings/rust/src/native.rs",
               "value": false,
@@ -5162,7 +5168,7 @@
               "name": "src/loop.zig",
               "value": false,
               "target": null,
-              "note": "line 99: 103 columns; line 257: 104 columns; line 524: 159 columns; line 536: 102 columns; line 551: 108 columns (and 45 more)"
+              "note": "line 99: 103 columns; line 257: 104 columns; line 524: 159 columns; line 536: 102 columns; line 551: 108 columns (and 44 more)"
             },
             {
               "name": "src/natives.zig",
@@ -5216,7 +5222,7 @@
               "name": "src/vm.zig",
               "value": false,
               "target": null,
-              "note": "line 77: 105 columns; line 565: 140 columns; line 592: 105 columns; line 754: 110 columns; line 761: 112 columns (and 20 more)"
+              "note": "line 77: 105 columns; line 567: 140 columns; line 594: 105 columns; line 756: 110 columns; line 763: 112 columns (and 20 more)"
             },
             {
               "name": "tests/labs/fuel_lab.zig",
@@ -5228,7 +5234,7 @@
               "name": "tests/sim/zjs.zig",
               "value": false,
               "target": null,
-              "note": "line 4: 126 columns; line 75: 120 columns; line 133: 129 columns; line 264: 102 columns; line 330: 125 columns (and 20 more)"
+              "note": "line 4: 126 columns; line 75: 120 columns; line 133: 129 columns; line 268: 102 columns; line 337: 125 columns (and 20 more)"
             },
             {
               "name": "tools/jsgen.zig",
@@ -5256,12 +5262,6 @@
             },
             {
               "name": "bench/cell_snap.zig",
-              "value": true,
-              "target": null,
-              "note": null
-            },
-            {
-              "name": "bench/cells.zig",
               "value": true,
               "target": null,
               "note": null
@@ -8400,9 +8400,9 @@
           "description": "Write output through `std::io::Write`, not `println!`, `eprintln!`, or `dbg!`.",
           "kind": "check",
           "unit": null,
-          "value": null,
+          "value": 1,
           "item": null,
-          "score": null,
+          "score": 100,
           "target": null,
           "default": null,
           "note": null,
@@ -8412,33 +8412,33 @@
           "items": [
             {
               "name": "bindings/rust/build.rs",
-              "value": null,
+              "value": true,
               "target": null,
-              "note": "cargo clippy did not complete: error: failed to run custom build command for `zembed v0.0.0 (/home/runner/work/zembed/zembed/bindings/rust)`"
+              "note": null
             },
             {
               "name": "bindings/rust/src/lib.rs",
-              "value": null,
+              "value": true,
               "target": null,
-              "note": "cargo clippy did not complete: error: failed to run custom build command for `zembed v0.0.0 (/home/runner/work/zembed/zembed/bindings/rust)`"
+              "note": null
             },
             {
               "name": "bindings/rust/src/native.rs",
-              "value": null,
+              "value": true,
               "target": null,
-              "note": "cargo clippy did not complete: error: failed to run custom build command for `zembed v0.0.0 (/home/runner/work/zembed/zembed/bindings/rust)`"
+              "note": null
             },
             {
               "name": "bindings/rust/src/report.rs",
-              "value": null,
+              "value": true,
               "target": null,
-              "note": "cargo clippy did not complete: error: failed to run custom build command for `zembed v0.0.0 (/home/runner/work/zembed/zembed/bindings/rust)`"
+              "note": null
             },
             {
               "name": "bindings/rust/src/run.rs",
-              "value": null,
+              "value": true,
               "target": null,
-              "note": "cargo clippy did not complete: error: failed to run custom build command for `zembed v0.0.0 (/home/runner/work/zembed/zembed/bindings/rust)`"
+              "note": null
             }
           ]
         },
@@ -8743,7 +8743,7 @@
       "title": "Documentation",
       "subject": null,
       "description": null,
-      "score": 80,
+      "score": 87,
       "rounds": 1,
       "metrics": [
         {
@@ -8766,7 +8766,7 @@
               "name": "bench/README.md",
               "value": false,
               "target": null,
-              "note": "line 85: 26 words (limit 25): \"On 2026-12-13, the four engines ran eight rounds and then 16 rounds on Linux x8…\""
+              "note": "line 88: 26 words (limit 25): \"On 2026-12-13, the four engines ran eight rounds and then 16 rounds on Linux x8…\""
             },
             {
               "name": "specs/006-function-calls/README.md",
@@ -9702,7 +9702,7 @@
               "name": "bench/README.md",
               "value": false,
               "target": null,
-              "note": "line 54: \"evaluate\" is wordy or unneeded"
+              "note": "line 57: \"evaluate\" is wordy or unneeded"
             },
             {
               "name": "specs/000-overview/README.md",
@@ -11968,9 +11968,9 @@
           "description": "Document every public item (rustc `missing_docs`).",
           "kind": "check",
           "unit": null,
-          "value": null,
+          "value": 1,
           "item": null,
-          "score": null,
+          "score": 100,
           "target": null,
           "default": null,
           "note": null,
@@ -11980,33 +11980,33 @@
           "items": [
             {
               "name": "bindings/rust/build.rs",
-              "value": null,
+              "value": true,
               "target": null,
-              "note": "cargo clippy did not complete: error: failed to run custom build command for `zembed v0.0.0 (/home/runner/work/zembed/zembed/bindings/rust)`"
+              "note": null
             },
             {
               "name": "bindings/rust/src/lib.rs",
-              "value": null,
+              "value": true,
               "target": null,
-              "note": "cargo clippy did not complete: error: failed to run custom build command for `zembed v0.0.0 (/home/runner/work/zembed/zembed/bindings/rust)`"
+              "note": null
             },
             {
               "name": "bindings/rust/src/native.rs",
-              "value": null,
+              "value": true,
               "target": null,
-              "note": "cargo clippy did not complete: error: failed to run custom build command for `zembed v0.0.0 (/home/runner/work/zembed/zembed/bindings/rust)`"
+              "note": null
             },
             {
               "name": "bindings/rust/src/report.rs",
-              "value": null,
+              "value": true,
               "target": null,
-              "note": "cargo clippy did not complete: error: failed to run custom build command for `zembed v0.0.0 (/home/runner/work/zembed/zembed/bindings/rust)`"
+              "note": null
             },
             {
               "name": "bindings/rust/src/run.rs",
-              "value": null,
+              "value": true,
               "target": null,
-              "note": "cargo clippy did not complete: error: failed to run custom build command for `zembed v0.0.0 (/home/runner/work/zembed/zembed/bindings/rust)`"
+              "note": null
             }
           ]
         },
@@ -12016,12 +12016,12 @@
           "description": "Make sure `cargo doc` builds without warnings.",
           "kind": "check",
           "unit": null,
-          "value": 0,
+          "value": 1,
           "item": null,
-          "score": 0,
+          "score": 100,
           "target": null,
           "default": null,
-          "note": "failed to run custom build command for `zembed v0.0.0 (/home/runner/work/zembed/zembed/bindings/rust)`",
+          "note": null,
           "better": "lower",
           "weight": 1,
           "rollup": null,
@@ -12962,17 +12962,17 @@
           "name": "dependencies",
           "title": "Dependencies",
           "description": "Add a dependency only with a stated reason. The baseline records the count without a target, so each change shows in review.",
-          "kind": "check",
+          "kind": "count",
           "unit": null,
-          "value": null,
+          "value": 5,
           "item": null,
           "score": null,
           "target": null,
           "default": null,
-          "note": "error: failed to run custom build command for `zembed v0.0.0 (/home/runner/work/zembed/zembed/bindings/rust)`",
+          "note": null,
           "better": "lower",
           "weight": 1,
-          "rollup": null,
+          "rollup": "p90",
           "items": []
         }
       ]
@@ -12991,9 +12991,9 @@
           "description": "Start each commit header with a conventional type, such as `feat:` or `fix:`, and a subject (commitlint `type-enum`, `type-case`, `type-empty`, and `subject-empty`).",
           "kind": "check",
           "unit": null,
-          "value": 0.972972972972973,
+          "value": 0.95,
           "item": null,
-          "score": 97,
+          "score": 95,
           "target": null,
           "default": null,
           "note": null,
@@ -13002,10 +13002,28 @@
           "rollup": null,
           "items": [
             {
+              "name": "9aa8848",
+              "value": false,
+              "target": null,
+              "note": "type must be one of [build, chore, ci, docs, feat, fix, perf, refactor, revert, style, test]: bench: print each engine ratio beside its measurement"
+            },
+            {
               "name": "28efdf5",
               "value": false,
               "target": null,
               "note": "subject may not be empty: Update LICENSE-MIT (and 1 more)"
+            },
+            {
+              "name": "b38c435",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "314f46d",
+              "value": true,
+              "target": null,
+              "note": null
             },
             {
               "name": "48cb7de",
@@ -13241,6 +13259,24 @@
           "weight": 1,
           "rollup": null,
           "items": [
+            {
+              "name": "b38c435",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "9aa8848",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "314f46d",
+              "value": true,
+              "target": null,
+              "note": null
+            },
             {
               "name": "48cb7de",
               "value": true,
@@ -13482,6 +13518,24 @@
           "rollup": null,
           "items": [
             {
+              "name": "b38c435",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "9aa8848",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "314f46d",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
               "name": "48cb7de",
               "value": true,
               "target": null,
@@ -13722,6 +13776,24 @@
           "rollup": null,
           "items": [
             {
+              "name": "b38c435",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "9aa8848",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "314f46d",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
               "name": "48cb7de",
               "value": true,
               "target": null,
@@ -13951,9 +14023,9 @@
           "description": "Put a blank line before the body and the footer, and wrap them at 100 characters (commitlint `body-leading-blank`, `body-max-line-length`, and the matching footer rules).",
           "kind": "check",
           "unit": null,
-          "value": 0.16216216216216217,
+          "value": 0.15,
           "item": null,
-          "score": 16,
+          "score": 15,
           "target": null,
           "default": null,
           "note": null,
@@ -13961,6 +14033,24 @@
           "weight": 1,
           "rollup": null,
           "items": [
+            {
+              "name": "b38c435",
+              "value": false,
+              "target": null,
+              "note": "footer must have leading blank line: ci: expose pinned Zig to Cargo in the metrics job"
+            },
+            {
+              "name": "9aa8848",
+              "value": false,
+              "target": null,
+              "note": "footer must have leading blank line: bench: print each engine ratio beside its measurement"
+            },
+            {
+              "name": "314f46d",
+              "value": false,
+              "target": null,
+              "note": "footer must have leading blank line: perf: batch byte stores and reuse the previous large buffer footprint"
+            },
             {
               "name": "48cb7de",
               "value": false,
@@ -14202,6 +14292,24 @@
           "rollup": null,
           "items": [
             {
+              "name": "b38c435",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "9aa8848",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "314f46d",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
               "name": "48cb7de",
               "value": true,
               "target": null,
@@ -14442,6 +14550,18 @@
           "rollup": null,
           "items": [
             {
+              "name": "b38c435",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "9aa8848",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
               "name": "48cb7de",
               "value": true,
               "target": null,
@@ -14658,6 +14778,12 @@
               "note": null
             },
             {
+              "name": "314f46d",
+              "value": null,
+              "target": null,
+              "note": "no known verb form for the opening word: batch"
+            },
+            {
               "name": "97352cf",
               "value": null,
               "target": null,
@@ -14730,11 +14856,3700 @@
       "title": "Architecture",
       "subject": null,
       "description": null,
-      "score": null,
-      "error": {
-        "message": "script exited with status 1",
-        "details": "\nCaused by:\n  process didn't exit successfully: `/home/runner/work/zembed/zembed/target/debug/build/zembed/389cbb0afb5b7e05/out/build_script_build` (exit status: 1)\n  --- stdout\n  cargo:rerun-if-changed=bridge.zig\n  cargo:rerun-if-changed=../../src\n  cargo:rerun-if-changed=../../build.zig\n  cargo:rerun-if-changed=../../build.zig.zon\n  cargo:rerun-if-changed=../../tools/jsimage.zig\n\n  --- stderr\n  Error: Os { code: 2, kind: NotFound, message: \"No such file or directory\" }\n\n      at run (/home/runner/.cache/uphill/packs/a70548c6661b0cda189a37cc7208735c6f2cc4d2/packs@deslop/metrics/Rust.ts:189:9)\n      at workspace (/home/runner/.cache/uphill/packs/a70548c6661b0cda189a37cc7208735c6f2cc4d2/packs@deslop/metrics/Rust.ts:32:17)\n      at /home/runner/.cache/uphill/packs/a70548c6661b0cda189a37cc7208735c6f2cc4d2/packs@deslop/metrics/deslop.ts:93:10\n\n::error file=../../../.cache/uphill/packs/a70548c6661b0cda189a37cc7208735c6f2cc4d2/packs@deslop/metrics/Rust.ts,line=189,col=9,title=error: cargo check --workspace --message-format=json-render-diagnostics%3A    Compiling zembed v0.0.0 (/home/runner/work/zembed/zembed/bindings/rust)::%0ACaused by:%0A  process didn't exit successfully: `/home/runner/work/zembed/zembed/target/debug/build/zembed/389cbb0afb5b7e05/out/build_script_build` (exit status: 1)%0A  --- stdout%0A  cargo:rerun-if-changed=bridge.zig%0A  cargo:rerun-if-changed=../../src%0A  cargo:rerun-if-changed=../../build.zig%0A  cargo:rerun-if-changed=../../build.zig.zon%0A  cargo:rerun-if-changed=../../tools/jsimage.zig%0A%0A  --- stderr%0A  Error: Os { code: 2, kind: NotFound, message: \"No such file or directory\" }%0A%0A      at run (/home/runner/.cache/uphill/packs/a70548c6661b0cda189a37cc7208735c6f2cc4d2/packs@deslop/metrics/Rust.ts:189:9)%0A      at workspace (/home/runner/.cache/uphill/packs/a70548c6661b0cda189a37cc7208735c6f2cc4d2/packs@deslop/metrics/Rust.ts:32:17)%0A      at /home/runner/.cache/uphill/packs/a70548c6661b0cda189a37cc7208735c6f2cc4d2/packs@deslop/metrics/deslop.ts:93:10\n\nBun v1.4.4 (Linux x64)"
-      }
+      "score": 96,
+      "rounds": 1,
+      "metrics": [
+        {
+          "name": "module-cycle",
+          "title": "Module cycle",
+          "description": "Do not let sibling modules use each other in a circle.",
+          "kind": "check",
+          "unit": null,
+          "value": 0.4838709677419355,
+          "item": null,
+          "score": 48,
+          "target": null,
+          "default": null,
+          "note": null,
+          "better": "lower",
+          "weight": 1,
+          "rollup": null,
+          "items": [
+            {
+              "name": "bindings/ts/src/Runtime.ts",
+              "value": false,
+              "target": null,
+              "note": "TypeScript source program: `bindings/ts/src/Runtime.ts`, `bindings/ts/src/internal/Driver.ts`, `bindings/ts/src/internal/Engine.ts`, `bindings/ts/src/internal/Report.ts`, `bindings/ts/src/internal/Wasm.ts` use each other in a circle"
+            },
+            {
+              "name": "bindings/ts/src/internal/Driver.ts",
+              "value": false,
+              "target": null,
+              "note": "TypeScript source program: `bindings/ts/src/Runtime.ts`, `bindings/ts/src/internal/Driver.ts`, `bindings/ts/src/internal/Engine.ts`, `bindings/ts/src/internal/Report.ts`, `bindings/ts/src/internal/Wasm.ts` use each other in a circle"
+            },
+            {
+              "name": "bindings/ts/src/internal/Engine.ts",
+              "value": false,
+              "target": null,
+              "note": "TypeScript source program: `bindings/ts/src/Runtime.ts`, `bindings/ts/src/internal/Driver.ts`, `bindings/ts/src/internal/Engine.ts`, `bindings/ts/src/internal/Report.ts`, `bindings/ts/src/internal/Wasm.ts` use each other in a circle"
+            },
+            {
+              "name": "bindings/ts/src/internal/Report.ts",
+              "value": false,
+              "target": null,
+              "note": "TypeScript source program: `bindings/ts/src/Runtime.ts`, `bindings/ts/src/internal/Driver.ts`, `bindings/ts/src/internal/Engine.ts`, `bindings/ts/src/internal/Report.ts`, `bindings/ts/src/internal/Wasm.ts` use each other in a circle"
+            },
+            {
+              "name": "bindings/ts/src/internal/Wasm.ts",
+              "value": false,
+              "target": null,
+              "note": "TypeScript source program: `bindings/ts/src/Runtime.ts`, `bindings/ts/src/internal/Driver.ts`, `bindings/ts/src/internal/Engine.ts`, `bindings/ts/src/internal/Report.ts`, `bindings/ts/src/internal/Wasm.ts` use each other in a circle"
+            },
+            {
+              "name": "src/activation.zig",
+              "value": false,
+              "target": null,
+              "note": "source scanner: `src/activation.zig`, `src/vm.zig`, `src/bigint.zig`, `src/builtins.zig`, `src/run.zig`, `src/ops.zig`, `src/iter.zig` and 20 more use each other in a circle"
+            },
+            {
+              "name": "src/array_loop.zig",
+              "value": false,
+              "target": null,
+              "note": "source scanner: `src/activation.zig`, `src/vm.zig`, `src/bigint.zig`, `src/builtins.zig`, `src/run.zig`, `src/ops.zig`, `src/iter.zig` and 20 more use each other in a circle"
+            },
+            {
+              "name": "src/bigint.zig",
+              "value": false,
+              "target": null,
+              "note": "source scanner: `src/activation.zig`, `src/vm.zig`, `src/bigint.zig`, `src/builtins.zig`, `src/run.zig`, `src/ops.zig`, `src/iter.zig` and 20 more use each other in a circle"
+            },
+            {
+              "name": "src/builtins.zig",
+              "value": false,
+              "target": null,
+              "note": "source scanner: `src/activation.zig`, `src/vm.zig`, `src/bigint.zig`, `src/builtins.zig`, `src/run.zig`, `src/ops.zig`, `src/iter.zig` and 20 more use each other in a circle"
+            },
+            {
+              "name": "src/errors.zig",
+              "value": false,
+              "target": null,
+              "note": "source scanner: `src/activation.zig`, `src/vm.zig`, `src/bigint.zig`, `src/builtins.zig`, `src/run.zig`, `src/ops.zig`, `src/iter.zig` and 20 more use each other in a circle"
+            },
+            {
+              "name": "src/gc.zig",
+              "value": false,
+              "target": null,
+              "note": "source scanner: `src/activation.zig`, `src/vm.zig`, `src/bigint.zig`, `src/builtins.zig`, `src/run.zig`, `src/ops.zig`, `src/iter.zig` and 20 more use each other in a circle"
+            },
+            {
+              "name": "src/generator.zig",
+              "value": false,
+              "target": null,
+              "note": "source scanner: `src/activation.zig`, `src/vm.zig`, `src/bigint.zig`, `src/builtins.zig`, `src/run.zig`, `src/ops.zig`, `src/iter.zig` and 20 more use each other in a circle"
+            },
+            {
+              "name": "src/iter.zig",
+              "value": false,
+              "target": null,
+              "note": "source scanner: `src/activation.zig`, `src/vm.zig`, `src/bigint.zig`, `src/builtins.zig`, `src/run.zig`, `src/ops.zig`, `src/iter.zig` and 20 more use each other in a circle"
+            },
+            {
+              "name": "src/json.zig",
+              "value": false,
+              "target": null,
+              "note": "source scanner: `src/activation.zig`, `src/vm.zig`, `src/bigint.zig`, `src/builtins.zig`, `src/run.zig`, `src/ops.zig`, `src/iter.zig` and 20 more use each other in a circle"
+            },
+            {
+              "name": "src/loop.zig",
+              "value": false,
+              "target": null,
+              "note": "source scanner: `src/activation.zig`, `src/vm.zig`, `src/bigint.zig`, `src/builtins.zig`, `src/run.zig`, `src/ops.zig`, `src/iter.zig` and 20 more use each other in a circle"
+            },
+            {
+              "name": "src/members.zig",
+              "value": false,
+              "target": null,
+              "note": "source scanner: `src/activation.zig`, `src/vm.zig`, `src/bigint.zig`, `src/builtins.zig`, `src/run.zig`, `src/ops.zig`, `src/iter.zig` and 20 more use each other in a circle"
+            },
+            {
+              "name": "src/module_natives.zig",
+              "value": false,
+              "target": null,
+              "note": "source scanner: `src/activation.zig`, `src/vm.zig`, `src/bigint.zig`, `src/builtins.zig`, `src/run.zig`, `src/ops.zig`, `src/iter.zig` and 20 more use each other in a circle"
+            },
+            {
+              "name": "src/natives.zig",
+              "value": false,
+              "target": null,
+              "note": "source scanner: `src/activation.zig`, `src/vm.zig`, `src/bigint.zig`, `src/builtins.zig`, `src/run.zig`, `src/ops.zig`, `src/iter.zig` and 20 more use each other in a circle"
+            },
+            {
+              "name": "src/object.zig",
+              "value": false,
+              "target": null,
+              "note": "source scanner: `src/activation.zig`, `src/vm.zig`, `src/bigint.zig`, `src/builtins.zig`, `src/run.zig`, `src/ops.zig`, `src/iter.zig` and 20 more use each other in a circle"
+            },
+            {
+              "name": "src/ops.zig",
+              "value": false,
+              "target": null,
+              "note": "source scanner: `src/activation.zig`, `src/vm.zig`, `src/bigint.zig`, `src/builtins.zig`, `src/run.zig`, `src/ops.zig`, `src/iter.zig` and 20 more use each other in a circle"
+            },
+            {
+              "name": "src/promise.zig",
+              "value": false,
+              "target": null,
+              "note": "source scanner: `src/activation.zig`, `src/vm.zig`, `src/bigint.zig`, `src/builtins.zig`, `src/run.zig`, `src/ops.zig`, `src/iter.zig` and 20 more use each other in a circle"
+            },
+            {
+              "name": "src/protocol.zig",
+              "value": false,
+              "target": null,
+              "note": "source scanner: `src/activation.zig`, `src/vm.zig`, `src/bigint.zig`, `src/builtins.zig`, `src/run.zig`, `src/ops.zig`, `src/iter.zig` and 20 more use each other in a circle"
+            },
+            {
+              "name": "src/proxy.zig",
+              "value": false,
+              "target": null,
+              "note": "source scanner: `src/activation.zig`, `src/vm.zig`, `src/bigint.zig`, `src/builtins.zig`, `src/run.zig`, `src/ops.zig`, `src/iter.zig` and 20 more use each other in a circle"
+            },
+            {
+              "name": "src/run.zig",
+              "value": false,
+              "target": null,
+              "note": "source scanner: `src/activation.zig`, `src/vm.zig`, `src/bigint.zig`, `src/builtins.zig`, `src/run.zig`, `src/ops.zig`, `src/iter.zig` and 20 more use each other in a circle"
+            },
+            {
+              "name": "src/strings.zig",
+              "value": false,
+              "target": null,
+              "note": "source scanner: `src/activation.zig`, `src/vm.zig`, `src/bigint.zig`, `src/builtins.zig`, `src/run.zig`, `src/ops.zig`, `src/iter.zig` and 20 more use each other in a circle"
+            },
+            {
+              "name": "src/sum.zig",
+              "value": false,
+              "target": null,
+              "note": "source scanner: `src/activation.zig`, `src/vm.zig`, `src/bigint.zig`, `src/builtins.zig`, `src/run.zig`, `src/ops.zig`, `src/iter.zig` and 20 more use each other in a circle"
+            },
+            {
+              "name": "src/symbol.zig",
+              "value": false,
+              "target": null,
+              "note": "source scanner: `src/activation.zig`, `src/vm.zig`, `src/bigint.zig`, `src/builtins.zig`, `src/run.zig`, `src/ops.zig`, `src/iter.zig` and 20 more use each other in a circle"
+            },
+            {
+              "name": "src/trace.zig",
+              "value": false,
+              "target": null,
+              "note": "source scanner: `src/activation.zig`, `src/vm.zig`, `src/bigint.zig`, `src/builtins.zig`, `src/run.zig`, `src/ops.zig`, `src/iter.zig` and 20 more use each other in a circle"
+            },
+            {
+              "name": "src/typed.zig",
+              "value": false,
+              "target": null,
+              "note": "source scanner: `src/activation.zig`, `src/vm.zig`, `src/bigint.zig`, `src/builtins.zig`, `src/run.zig`, `src/ops.zig`, `src/iter.zig` and 20 more use each other in a circle"
+            },
+            {
+              "name": "src/uri.zig",
+              "value": false,
+              "target": null,
+              "note": "source scanner: `src/activation.zig`, `src/vm.zig`, `src/bigint.zig`, `src/builtins.zig`, `src/run.zig`, `src/ops.zig`, `src/iter.zig` and 20 more use each other in a circle"
+            },
+            {
+              "name": "src/vm.zig",
+              "value": false,
+              "target": null,
+              "note": "source scanner: `src/activation.zig`, `src/vm.zig`, `src/bigint.zig`, `src/builtins.zig`, `src/run.zig`, `src/ops.zig`, `src/iter.zig` and 20 more use each other in a circle"
+            },
+            {
+              "name": "src/web.zig",
+              "value": false,
+              "target": null,
+              "note": "source scanner: `src/activation.zig`, `src/vm.zig`, `src/bigint.zig`, `src/builtins.zig`, `src/run.zig`, `src/ops.zig`, `src/iter.zig` and 20 more use each other in a circle"
+            },
+            {
+              "name": "bench/budget.zig",
+              "value": true,
+              "target": null,
+              "note": "source scanner"
+            },
+            {
+              "name": "bench/cells.zig",
+              "value": true,
+              "target": null,
+              "note": "source scanner"
+            },
+            {
+              "name": "bench/sessions.zig",
+              "value": true,
+              "target": null,
+              "note": "source scanner"
+            },
+            {
+              "name": "bench/workloads.zig",
+              "value": true,
+              "target": null,
+              "note": "source scanner"
+            },
+            {
+              "name": "bindings/ts/examples/basic.ts",
+              "value": true,
+              "target": null,
+              "note": "TypeScript source program"
+            },
+            {
+              "name": "bindings/ts/scripts/resolve.ts",
+              "value": true,
+              "target": null,
+              "note": "TypeScript source program"
+            },
+            {
+              "name": "bindings/ts/scripts/version.ts",
+              "value": true,
+              "target": null,
+              "note": "TypeScript source program"
+            },
+            {
+              "name": "bindings/ts/scripts/wasm.ts",
+              "value": true,
+              "target": null,
+              "note": "TypeScript source program"
+            },
+            {
+              "name": "bindings/ts/src/Errors.ts",
+              "value": true,
+              "target": null,
+              "note": "TypeScript source program"
+            },
+            {
+              "name": "bindings/ts/src/Runtime.test-d.ts",
+              "value": true,
+              "target": null,
+              "note": "TypeScript source program"
+            },
+            {
+              "name": "bindings/ts/src/index.ts",
+              "value": true,
+              "target": null,
+              "note": "TypeScript source program"
+            },
+            {
+              "name": "build.zig",
+              "value": true,
+              "target": null,
+              "note": "source scanner"
+            },
+            {
+              "name": "src/cell/cellrun.zig",
+              "value": true,
+              "target": null,
+              "note": "source scanner"
+            },
+            {
+              "name": "src/date.zig",
+              "value": true,
+              "target": null,
+              "note": "source scanner"
+            },
+            {
+              "name": "src/heap.zig",
+              "value": true,
+              "target": null,
+              "note": "source scanner"
+            },
+            {
+              "name": "src/lexer.zig",
+              "value": true,
+              "target": null,
+              "note": "source scanner"
+            },
+            {
+              "name": "src/libm.zig",
+              "value": true,
+              "target": null,
+              "note": "source scanner"
+            },
+            {
+              "name": "src/lz.zig",
+              "value": true,
+              "target": null,
+              "note": "source scanner"
+            },
+            {
+              "name": "src/number.zig",
+              "value": true,
+              "target": null,
+              "note": "source scanner"
+            },
+            {
+              "name": "src/regexp.zig",
+              "value": true,
+              "target": null,
+              "note": "source scanner"
+            },
+            {
+              "name": "src/unicode.zig",
+              "value": true,
+              "target": null,
+              "note": "source scanner"
+            },
+            {
+              "name": "tools/conventions.zig",
+              "value": true,
+              "target": null,
+              "note": "source scanner"
+            },
+            {
+              "name": "tools/graph.zig",
+              "value": true,
+              "target": null,
+              "note": "source scanner"
+            },
+            {
+              "name": "tools/jsdiff.zig",
+              "value": true,
+              "target": null,
+              "note": "source scanner"
+            },
+            {
+              "name": "tools/jsgen.zig",
+              "value": true,
+              "target": null,
+              "note": "source scanner"
+            },
+            {
+              "name": "tools/mutate.zig",
+              "value": true,
+              "target": null,
+              "note": "source scanner"
+            },
+            {
+              "name": "tools/tidy.zig",
+              "value": true,
+              "target": null,
+              "note": "source scanner"
+            },
+            {
+              "name": "tools/tlc.zig",
+              "value": true,
+              "target": null,
+              "note": "source scanner"
+            },
+            {
+              "name": "tools/trace.zig",
+              "value": true,
+              "target": null,
+              "note": "source scanner"
+            },
+            {
+              "name": "tools/unicode.zig",
+              "value": true,
+              "target": null,
+              "note": "source scanner"
+            },
+            {
+              "name": "bench/cell_snap.zig",
+              "value": null,
+              "target": null,
+              "note": "source scanner: build-defined Zig import backend"
+            },
+            {
+              "name": "bench/memory.zig",
+              "value": null,
+              "target": null,
+              "note": "source scanner: build-defined Zig import backend"
+            },
+            {
+              "name": "bindings/rust/bridge.zig",
+              "value": null,
+              "target": null,
+              "note": "source scanner: build-defined Zig import backend"
+            },
+            {
+              "name": "bindings/rust/build.rs",
+              "value": null,
+              "target": null,
+              "note": "scanner, Cargo default features and configured target: bindings/rust/src/run.rs: grouped root paths and include! require deslop-please"
+            },
+            {
+              "name": "bindings/rust/src/lib.rs",
+              "value": null,
+              "target": null,
+              "note": "scanner, Cargo default features and configured target: bindings/rust/src/run.rs: grouped root paths and include! require deslop-please"
+            },
+            {
+              "name": "bindings/rust/src/native.rs",
+              "value": null,
+              "target": null,
+              "note": "scanner, Cargo default features and configured target: bindings/rust/src/run.rs: grouped root paths and include! require deslop-please"
+            },
+            {
+              "name": "bindings/rust/src/report.rs",
+              "value": null,
+              "target": null,
+              "note": "scanner, Cargo default features and configured target: bindings/rust/src/run.rs: grouped root paths and include! require deslop-please"
+            },
+            {
+              "name": "bindings/rust/src/run.rs",
+              "value": null,
+              "target": null,
+              "note": "scanner, Cargo default features and configured target: bindings/rust/src/run.rs: grouped root paths and include! require deslop-please"
+            },
+            {
+              "name": "bindings/ts/scripts/release.ts",
+              "value": null,
+              "target": null,
+              "note": "TypeScript source program: unresolved module en-inflectors at bindings/ts/scripts/release.ts:7"
+            },
+            {
+              "name": "bindings/ts/vite.config.ts",
+              "value": null,
+              "target": null,
+              "note": "TypeScript source program: unresolved module vite-plus at bindings/ts/vite.config.ts:6"
+            },
+            {
+              "name": "examples/cell.zig",
+              "value": null,
+              "target": null,
+              "note": "source scanner: build-defined Zig import cell"
+            },
+            {
+              "name": "examples/evaluate.zig",
+              "value": null,
+              "target": null,
+              "note": "source scanner: build-defined Zig import zembed"
+            },
+            {
+              "name": "examples/sdk.zig",
+              "value": null,
+              "target": null,
+              "note": "source scanner: build-defined Zig import sdk"
+            },
+            {
+              "name": "src/bytecode.zig",
+              "value": null,
+              "target": null,
+              "note": "source scanner: syntax error"
+            },
+            {
+              "name": "src/cell/cell.zig",
+              "value": null,
+              "target": null,
+              "note": "source scanner: build-defined Zig import root"
+            },
+            {
+              "name": "src/cell/main.zig",
+              "value": null,
+              "target": null,
+              "note": "source scanner: build-defined Zig import backend"
+            },
+            {
+              "name": "src/cell/wasm.zig",
+              "value": null,
+              "target": null,
+              "note": "source scanner: build-defined Zig import backend"
+            },
+            {
+              "name": "src/compiler.zig",
+              "value": null,
+              "target": null,
+              "note": "source scanner: syntax error"
+            },
+            {
+              "name": "src/execution.zig",
+              "value": null,
+              "target": null,
+              "note": "source scanner: reaches src/bytecode.zig: syntax error"
+            },
+            {
+              "name": "src/liveness.zig",
+              "value": null,
+              "target": null,
+              "note": "source scanner: reaches src/bytecode.zig: syntax error"
+            },
+            {
+              "name": "src/module.zig",
+              "value": null,
+              "target": null,
+              "note": "source scanner: reaches src/bytecode.zig: syntax error"
+            },
+            {
+              "name": "src/order.zig",
+              "value": null,
+              "target": null,
+              "note": "source scanner: reaches src/bytecode.zig: syntax error"
+            },
+            {
+              "name": "src/peephole.zig",
+              "value": null,
+              "target": null,
+              "note": "source scanner: reaches src/bytecode.zig: syntax error"
+            },
+            {
+              "name": "src/registers.zig",
+              "value": null,
+              "target": null,
+              "note": "source scanner: reaches src/bytecode.zig: syntax error"
+            },
+            {
+              "name": "src/restore.zig",
+              "value": null,
+              "target": null,
+              "note": "source scanner: reaches src/bytecode.zig: syntax error"
+            },
+            {
+              "name": "src/sdk/root.zig",
+              "value": null,
+              "target": null,
+              "note": "source scanner: build-defined Zig import backend"
+            },
+            {
+              "name": "src/snapshot.zig",
+              "value": null,
+              "target": null,
+              "note": "source scanner: reaches src/bytecode.zig: syntax error"
+            },
+            {
+              "name": "src/snapshot_fuzz.zig",
+              "value": null,
+              "target": null,
+              "note": "source scanner: reaches src/bytecode.zig: syntax error"
+            },
+            {
+              "name": "src/zembed.zig",
+              "value": null,
+              "target": null,
+              "note": "source scanner: reaches src/bytecode.zig: syntax error"
+            },
+            {
+              "name": "tools/jsimage.zig",
+              "value": null,
+              "target": null,
+              "note": "source scanner: build-defined Zig import js"
+            },
+            {
+              "name": "tools/jsmod.zig",
+              "value": null,
+              "target": null,
+              "note": "source scanner: build-defined Zig import cell"
+            },
+            {
+              "name": "tools/test262.zig",
+              "value": null,
+              "target": null,
+              "note": "source scanner: build-defined Zig import cell"
+            },
+            {
+              "name": "bindings/rust/examples/cell.rs",
+              "value": null,
+              "target": null,
+              "note": "scanner, Cargo default features and configured target: not a verified Cargo production input"
+            },
+            {
+              "name": "bindings/rust/examples/parity.rs",
+              "value": null,
+              "target": null,
+              "note": "scanner, Cargo default features and configured target: not a verified Cargo production input"
+            }
+          ]
+        },
+        {
+          "name": "tangle",
+          "title": "Tangle",
+          "description": "Do not let the types of two modules know each other in a circle. Keep each circle of types to seven types or fewer.",
+          "kind": "check",
+          "unit": null,
+          "value": 1,
+          "item": null,
+          "score": 100,
+          "target": null,
+          "default": null,
+          "note": null,
+          "better": "lower",
+          "weight": 1,
+          "rollup": null,
+          "items": [
+            {
+              "name": "bench/budget.zig",
+              "value": true,
+              "target": null,
+              "note": "source scanner"
+            },
+            {
+              "name": "bench/cell_snap.zig",
+              "value": true,
+              "target": null,
+              "note": "source scanner"
+            },
+            {
+              "name": "bench/memory.zig",
+              "value": true,
+              "target": null,
+              "note": "source scanner"
+            },
+            {
+              "name": "bench/workloads.zig",
+              "value": true,
+              "target": null,
+              "note": "source scanner"
+            },
+            {
+              "name": "bindings/rust/build.rs",
+              "value": true,
+              "target": null,
+              "note": "scanner, Cargo default features and configured target"
+            },
+            {
+              "name": "bindings/rust/src/report.rs",
+              "value": true,
+              "target": null,
+              "note": "scanner, Cargo default features and configured target"
+            },
+            {
+              "name": "bindings/rust/src/run.rs",
+              "value": true,
+              "target": null,
+              "note": "scanner, Cargo default features and configured target"
+            },
+            {
+              "name": "bindings/ts/examples/basic.ts",
+              "value": true,
+              "target": null,
+              "note": "TypeScript source program"
+            },
+            {
+              "name": "bindings/ts/scripts/resolve.ts",
+              "value": true,
+              "target": null,
+              "note": "TypeScript source program"
+            },
+            {
+              "name": "bindings/ts/scripts/version.ts",
+              "value": true,
+              "target": null,
+              "note": "TypeScript source program"
+            },
+            {
+              "name": "bindings/ts/scripts/wasm.ts",
+              "value": true,
+              "target": null,
+              "note": "TypeScript source program"
+            },
+            {
+              "name": "bindings/ts/src/Errors.ts",
+              "value": true,
+              "target": null,
+              "note": "TypeScript source program"
+            },
+            {
+              "name": "bindings/ts/src/Runtime.test-d.ts",
+              "value": true,
+              "target": null,
+              "note": "TypeScript source program"
+            },
+            {
+              "name": "bindings/ts/src/index.ts",
+              "value": true,
+              "target": null,
+              "note": "TypeScript source program"
+            },
+            {
+              "name": "bindings/ts/src/internal/Driver.ts",
+              "value": true,
+              "target": null,
+              "note": "TypeScript source program"
+            },
+            {
+              "name": "bindings/ts/src/internal/Engine.ts",
+              "value": true,
+              "target": null,
+              "note": "TypeScript source program"
+            },
+            {
+              "name": "bindings/ts/src/internal/Wasm.ts",
+              "value": true,
+              "target": null,
+              "note": "TypeScript source program"
+            },
+            {
+              "name": "examples/cell.zig",
+              "value": true,
+              "target": null,
+              "note": "source scanner"
+            },
+            {
+              "name": "examples/evaluate.zig",
+              "value": true,
+              "target": null,
+              "note": "source scanner"
+            },
+            {
+              "name": "examples/sdk.zig",
+              "value": true,
+              "target": null,
+              "note": "source scanner"
+            },
+            {
+              "name": "src/activation.zig",
+              "value": true,
+              "target": null,
+              "note": "source scanner"
+            },
+            {
+              "name": "src/array_loop.zig",
+              "value": true,
+              "target": null,
+              "note": "source scanner"
+            },
+            {
+              "name": "src/bigint.zig",
+              "value": true,
+              "target": null,
+              "note": "source scanner"
+            },
+            {
+              "name": "src/builtins.zig",
+              "value": true,
+              "target": null,
+              "note": "source scanner"
+            },
+            {
+              "name": "src/cell/wasm.zig",
+              "value": true,
+              "target": null,
+              "note": "source scanner"
+            },
+            {
+              "name": "src/date.zig",
+              "value": true,
+              "target": null,
+              "note": "source scanner"
+            },
+            {
+              "name": "src/errors.zig",
+              "value": true,
+              "target": null,
+              "note": "source scanner"
+            },
+            {
+              "name": "src/iter.zig",
+              "value": true,
+              "target": null,
+              "note": "source scanner"
+            },
+            {
+              "name": "src/libm.zig",
+              "value": true,
+              "target": null,
+              "note": "source scanner"
+            },
+            {
+              "name": "src/liveness.zig",
+              "value": true,
+              "target": null,
+              "note": "source scanner"
+            },
+            {
+              "name": "src/lz.zig",
+              "value": true,
+              "target": null,
+              "note": "source scanner"
+            },
+            {
+              "name": "src/members.zig",
+              "value": true,
+              "target": null,
+              "note": "source scanner"
+            },
+            {
+              "name": "src/module.zig",
+              "value": true,
+              "target": null,
+              "note": "source scanner"
+            },
+            {
+              "name": "src/object.zig",
+              "value": true,
+              "target": null,
+              "note": "source scanner"
+            },
+            {
+              "name": "src/ops.zig",
+              "value": true,
+              "target": null,
+              "note": "source scanner"
+            },
+            {
+              "name": "src/order.zig",
+              "value": true,
+              "target": null,
+              "note": "source scanner"
+            },
+            {
+              "name": "src/peephole.zig",
+              "value": true,
+              "target": null,
+              "note": "source scanner"
+            },
+            {
+              "name": "src/promise.zig",
+              "value": true,
+              "target": null,
+              "note": "source scanner"
+            },
+            {
+              "name": "src/protocol.zig",
+              "value": true,
+              "target": null,
+              "note": "source scanner"
+            },
+            {
+              "name": "src/proxy.zig",
+              "value": true,
+              "target": null,
+              "note": "source scanner"
+            },
+            {
+              "name": "src/restore.zig",
+              "value": true,
+              "target": null,
+              "note": "source scanner"
+            },
+            {
+              "name": "src/snapshot_fuzz.zig",
+              "value": true,
+              "target": null,
+              "note": "source scanner"
+            },
+            {
+              "name": "src/symbol.zig",
+              "value": true,
+              "target": null,
+              "note": "source scanner"
+            },
+            {
+              "name": "src/zembed.zig",
+              "value": true,
+              "target": null,
+              "note": "source scanner"
+            },
+            {
+              "name": "tools/conventions.zig",
+              "value": true,
+              "target": null,
+              "note": "source scanner"
+            },
+            {
+              "name": "tools/jsimage.zig",
+              "value": true,
+              "target": null,
+              "note": "source scanner"
+            },
+            {
+              "name": "bench/cells.zig",
+              "value": null,
+              "target": null,
+              "note": "source scanner: ambiguous type name Outcome"
+            },
+            {
+              "name": "bench/sessions.zig",
+              "value": null,
+              "target": null,
+              "note": "source scanner: ambiguous type name Row"
+            },
+            {
+              "name": "bindings/rust/bridge.zig",
+              "value": null,
+              "target": null,
+              "note": "source scanner: ambiguous type name Limits"
+            },
+            {
+              "name": "bindings/rust/src/lib.rs",
+              "value": null,
+              "target": null,
+              "note": "scanner, Cargo default features and configured target: ambiguous type name Cell"
+            },
+            {
+              "name": "bindings/rust/src/native.rs",
+              "value": null,
+              "target": null,
+              "note": "scanner, Cargo default features and configured target: ambiguous type name Bytes"
+            },
+            {
+              "name": "bindings/ts/scripts/release.ts",
+              "value": null,
+              "target": null,
+              "note": "TypeScript source program: unresolved module en-inflectors at bindings/ts/scripts/release.ts:7"
+            },
+            {
+              "name": "bindings/ts/src/Runtime.ts",
+              "value": null,
+              "target": null,
+              "note": "TypeScript source program: ambiguous type name Options"
+            },
+            {
+              "name": "bindings/ts/src/internal/Report.ts",
+              "value": null,
+              "target": null,
+              "note": "TypeScript source program: ambiguous type name Report"
+            },
+            {
+              "name": "bindings/ts/vite.config.ts",
+              "value": null,
+              "target": null,
+              "note": "TypeScript source program: unresolved module vite-plus at bindings/ts/vite.config.ts:6"
+            },
+            {
+              "name": "build.zig",
+              "value": null,
+              "target": null,
+              "note": "source scanner: ambiguous type name Table"
+            },
+            {
+              "name": "src/bytecode.zig",
+              "value": null,
+              "target": null,
+              "note": "source scanner: src/bytecode.zig: syntax error"
+            },
+            {
+              "name": "src/cell/cell.zig",
+              "value": null,
+              "target": null,
+              "note": "source scanner: ambiguous type name Image"
+            },
+            {
+              "name": "src/cell/cellrun.zig",
+              "value": null,
+              "target": null,
+              "note": "source scanner: ambiguous type name State"
+            },
+            {
+              "name": "src/cell/main.zig",
+              "value": null,
+              "target": null,
+              "note": "source scanner: ambiguous type name Request"
+            },
+            {
+              "name": "src/compiler.zig",
+              "value": null,
+              "target": null,
+              "note": "source scanner: ambiguous type name Member"
+            },
+            {
+              "name": "src/execution.zig",
+              "value": null,
+              "target": null,
+              "note": "source scanner: ambiguous type name Outcome"
+            },
+            {
+              "name": "src/gc.zig",
+              "value": null,
+              "target": null,
+              "note": "source scanner: ambiguous type name Mode"
+            },
+            {
+              "name": "src/generator.zig",
+              "value": null,
+              "target": null,
+              "note": "source scanner: ambiguous type name Mode"
+            },
+            {
+              "name": "src/heap.zig",
+              "value": null,
+              "target": null,
+              "note": "source scanner: ambiguous type name Header"
+            },
+            {
+              "name": "src/json.zig",
+              "value": null,
+              "target": null,
+              "note": "source scanner: ambiguous type name Scan"
+            },
+            {
+              "name": "src/lexer.zig",
+              "value": null,
+              "target": null,
+              "note": "source scanner: ambiguous type name Token"
+            },
+            {
+              "name": "src/loop.zig",
+              "value": null,
+              "target": null,
+              "note": "source scanner: ambiguous type name Decoder"
+            },
+            {
+              "name": "src/module_natives.zig",
+              "value": null,
+              "target": null,
+              "note": "source scanner: ambiguous type name Loader"
+            },
+            {
+              "name": "src/natives.zig",
+              "value": null,
+              "target": null,
+              "note": "source scanner: ambiguous type name Field"
+            },
+            {
+              "name": "src/number.zig",
+              "value": null,
+              "target": null,
+              "note": "source scanner: ambiguous type name Input"
+            },
+            {
+              "name": "src/regexp.zig",
+              "value": null,
+              "target": null,
+              "note": "source scanner: ambiguous type name Vm"
+            },
+            {
+              "name": "src/registers.zig",
+              "value": null,
+              "target": null,
+              "note": "source scanner: ambiguous type name Graph"
+            },
+            {
+              "name": "src/run.zig",
+              "value": null,
+              "target": null,
+              "note": "source scanner: ambiguous type name Found"
+            },
+            {
+              "name": "src/sdk/root.zig",
+              "value": null,
+              "target": null,
+              "note": "source scanner: ambiguous type name Result"
+            },
+            {
+              "name": "src/snapshot.zig",
+              "value": null,
+              "target": null,
+              "note": "source scanner: ambiguous type name Out"
+            },
+            {
+              "name": "src/strings.zig",
+              "value": null,
+              "target": null,
+              "note": "source scanner: ambiguous type name Span"
+            },
+            {
+              "name": "src/sum.zig",
+              "value": null,
+              "target": null,
+              "note": "source scanner: ambiguous type name State"
+            },
+            {
+              "name": "src/trace.zig",
+              "value": null,
+              "target": null,
+              "note": "source scanner: ambiguous type name Node"
+            },
+            {
+              "name": "src/typed.zig",
+              "value": null,
+              "target": null,
+              "note": "source scanner: ambiguous type name Span"
+            },
+            {
+              "name": "src/unicode.zig",
+              "value": null,
+              "target": null,
+              "note": "source scanner: ambiguous type name Entry"
+            },
+            {
+              "name": "src/uri.zig",
+              "value": null,
+              "target": null,
+              "note": "source scanner: ambiguous type name Out"
+            },
+            {
+              "name": "src/vm.zig",
+              "value": null,
+              "target": null,
+              "note": "source scanner: ambiguous type name Source"
+            },
+            {
+              "name": "src/web.zig",
+              "value": null,
+              "target": null,
+              "note": "source scanner: ambiguous type name Field"
+            },
+            {
+              "name": "tools/graph.zig",
+              "value": null,
+              "target": null,
+              "note": "source scanner: ambiguous type name Node"
+            },
+            {
+              "name": "tools/jsdiff.zig",
+              "value": null,
+              "target": null,
+              "note": "source scanner: ambiguous type name Case"
+            },
+            {
+              "name": "tools/jsgen.zig",
+              "value": null,
+              "target": null,
+              "note": "source scanner: ambiguous type name Gen"
+            },
+            {
+              "name": "tools/jsmod.zig",
+              "value": null,
+              "target": null,
+              "note": "source scanner: ambiguous type name Case"
+            },
+            {
+              "name": "tools/mutate.zig",
+              "value": null,
+              "target": null,
+              "note": "source scanner: ambiguous type name Mutation"
+            },
+            {
+              "name": "tools/test262.zig",
+              "value": null,
+              "target": null,
+              "note": "source scanner: ambiguous type name Meta"
+            },
+            {
+              "name": "tools/tidy.zig",
+              "value": null,
+              "target": null,
+              "note": "source scanner: ambiguous type name S"
+            },
+            {
+              "name": "tools/tlc.zig",
+              "value": null,
+              "target": null,
+              "note": "source scanner: ambiguous type name S"
+            },
+            {
+              "name": "tools/trace.zig",
+              "value": null,
+              "target": null,
+              "note": "source scanner: ambiguous type name Table"
+            },
+            {
+              "name": "tools/unicode.zig",
+              "value": null,
+              "target": null,
+              "note": "source scanner: ambiguous type name Gen"
+            },
+            {
+              "name": "bindings/rust/examples/cell.rs",
+              "value": null,
+              "target": null,
+              "note": "scanner, Cargo default features and configured target: not a verified Cargo production input"
+            },
+            {
+              "name": "bindings/rust/examples/parity.rs",
+              "value": null,
+              "target": null,
+              "note": "scanner, Cargo default features and configured target: not a verified Cargo production input"
+            }
+          ]
+        },
+        {
+          "name": "field-leak",
+          "title": "Field leak",
+          "description": "Keep a type's fields private to its module. Code outside may read a value, but not write, index, or call a method on a field.",
+          "kind": "check",
+          "unit": null,
+          "value": 1,
+          "item": null,
+          "score": 100,
+          "target": null,
+          "default": null,
+          "note": null,
+          "better": "lower",
+          "weight": 1,
+          "rollup": null,
+          "items": [
+            {
+              "name": "bench/budget.zig",
+              "value": true,
+              "target": null,
+              "note": "source scanner"
+            },
+            {
+              "name": "bench/cell_snap.zig",
+              "value": true,
+              "target": null,
+              "note": "source scanner"
+            },
+            {
+              "name": "bench/memory.zig",
+              "value": true,
+              "target": null,
+              "note": "source scanner"
+            },
+            {
+              "name": "bench/workloads.zig",
+              "value": true,
+              "target": null,
+              "note": "source scanner"
+            },
+            {
+              "name": "bindings/rust/build.rs",
+              "value": true,
+              "target": null,
+              "note": "scanner, Cargo default features and configured target"
+            },
+            {
+              "name": "bindings/rust/src/report.rs",
+              "value": true,
+              "target": null,
+              "note": "scanner, Cargo default features and configured target"
+            },
+            {
+              "name": "bindings/ts/examples/basic.ts",
+              "value": true,
+              "target": null,
+              "note": "TypeScript source program"
+            },
+            {
+              "name": "bindings/ts/scripts/resolve.ts",
+              "value": true,
+              "target": null,
+              "note": "TypeScript source program"
+            },
+            {
+              "name": "bindings/ts/scripts/version.ts",
+              "value": true,
+              "target": null,
+              "note": "TypeScript source program"
+            },
+            {
+              "name": "bindings/ts/scripts/wasm.ts",
+              "value": true,
+              "target": null,
+              "note": "TypeScript source program"
+            },
+            {
+              "name": "bindings/ts/src/Errors.ts",
+              "value": true,
+              "target": null,
+              "note": "TypeScript source program"
+            },
+            {
+              "name": "bindings/ts/src/Runtime.test-d.ts",
+              "value": true,
+              "target": null,
+              "note": "TypeScript source program"
+            },
+            {
+              "name": "bindings/ts/src/index.ts",
+              "value": true,
+              "target": null,
+              "note": "TypeScript source program"
+            },
+            {
+              "name": "bindings/ts/src/internal/Driver.ts",
+              "value": true,
+              "target": null,
+              "note": "TypeScript source program"
+            },
+            {
+              "name": "bindings/ts/src/internal/Engine.ts",
+              "value": true,
+              "target": null,
+              "note": "TypeScript source program"
+            },
+            {
+              "name": "bindings/ts/src/internal/Wasm.ts",
+              "value": true,
+              "target": null,
+              "note": "TypeScript source program"
+            },
+            {
+              "name": "examples/cell.zig",
+              "value": true,
+              "target": null,
+              "note": "source scanner"
+            },
+            {
+              "name": "examples/evaluate.zig",
+              "value": true,
+              "target": null,
+              "note": "source scanner"
+            },
+            {
+              "name": "examples/sdk.zig",
+              "value": true,
+              "target": null,
+              "note": "source scanner"
+            },
+            {
+              "name": "src/activation.zig",
+              "value": true,
+              "target": null,
+              "note": "source scanner"
+            },
+            {
+              "name": "src/array_loop.zig",
+              "value": true,
+              "target": null,
+              "note": "source scanner"
+            },
+            {
+              "name": "src/bigint.zig",
+              "value": true,
+              "target": null,
+              "note": "source scanner"
+            },
+            {
+              "name": "src/builtins.zig",
+              "value": true,
+              "target": null,
+              "note": "source scanner"
+            },
+            {
+              "name": "src/cell/wasm.zig",
+              "value": true,
+              "target": null,
+              "note": "source scanner"
+            },
+            {
+              "name": "src/date.zig",
+              "value": true,
+              "target": null,
+              "note": "source scanner"
+            },
+            {
+              "name": "src/errors.zig",
+              "value": true,
+              "target": null,
+              "note": "source scanner"
+            },
+            {
+              "name": "src/iter.zig",
+              "value": true,
+              "target": null,
+              "note": "source scanner"
+            },
+            {
+              "name": "src/libm.zig",
+              "value": true,
+              "target": null,
+              "note": "source scanner"
+            },
+            {
+              "name": "src/liveness.zig",
+              "value": true,
+              "target": null,
+              "note": "source scanner"
+            },
+            {
+              "name": "src/lz.zig",
+              "value": true,
+              "target": null,
+              "note": "source scanner"
+            },
+            {
+              "name": "src/members.zig",
+              "value": true,
+              "target": null,
+              "note": "source scanner"
+            },
+            {
+              "name": "src/module.zig",
+              "value": true,
+              "target": null,
+              "note": "source scanner"
+            },
+            {
+              "name": "src/object.zig",
+              "value": true,
+              "target": null,
+              "note": "source scanner"
+            },
+            {
+              "name": "src/ops.zig",
+              "value": true,
+              "target": null,
+              "note": "source scanner"
+            },
+            {
+              "name": "src/order.zig",
+              "value": true,
+              "target": null,
+              "note": "source scanner"
+            },
+            {
+              "name": "src/peephole.zig",
+              "value": true,
+              "target": null,
+              "note": "source scanner"
+            },
+            {
+              "name": "src/promise.zig",
+              "value": true,
+              "target": null,
+              "note": "source scanner"
+            },
+            {
+              "name": "src/protocol.zig",
+              "value": true,
+              "target": null,
+              "note": "source scanner"
+            },
+            {
+              "name": "src/proxy.zig",
+              "value": true,
+              "target": null,
+              "note": "source scanner"
+            },
+            {
+              "name": "src/restore.zig",
+              "value": true,
+              "target": null,
+              "note": "source scanner"
+            },
+            {
+              "name": "src/snapshot_fuzz.zig",
+              "value": true,
+              "target": null,
+              "note": "source scanner"
+            },
+            {
+              "name": "src/symbol.zig",
+              "value": true,
+              "target": null,
+              "note": "source scanner"
+            },
+            {
+              "name": "src/zembed.zig",
+              "value": true,
+              "target": null,
+              "note": "source scanner"
+            },
+            {
+              "name": "tools/conventions.zig",
+              "value": true,
+              "target": null,
+              "note": "source scanner"
+            },
+            {
+              "name": "tools/jsimage.zig",
+              "value": true,
+              "target": null,
+              "note": "source scanner"
+            },
+            {
+              "name": "bench/cells.zig",
+              "value": null,
+              "target": null,
+              "note": "source scanner: ambiguous type name Outcome"
+            },
+            {
+              "name": "bench/sessions.zig",
+              "value": null,
+              "target": null,
+              "note": "source scanner: ambiguous type name Row"
+            },
+            {
+              "name": "bindings/rust/bridge.zig",
+              "value": null,
+              "target": null,
+              "note": "source scanner: ambiguous type name Limits"
+            },
+            {
+              "name": "bindings/rust/src/lib.rs",
+              "value": null,
+              "target": null,
+              "note": "scanner, Cargo default features and configured target: ambiguous type name Cell"
+            },
+            {
+              "name": "bindings/rust/src/native.rs",
+              "value": null,
+              "target": null,
+              "note": "scanner, Cargo default features and configured target: ambiguous type name Bytes"
+            },
+            {
+              "name": "bindings/rust/src/run.rs",
+              "value": null,
+              "target": null,
+              "note": "scanner, Cargo default features and configured target: unresolved receiver of stored at bindings/rust/src/run.rs:105"
+            },
+            {
+              "name": "bindings/ts/scripts/release.ts",
+              "value": null,
+              "target": null,
+              "note": "TypeScript source program: unresolved module en-inflectors at bindings/ts/scripts/release.ts:7"
+            },
+            {
+              "name": "bindings/ts/src/Runtime.ts",
+              "value": null,
+              "target": null,
+              "note": "TypeScript source program: ambiguous type name Options"
+            },
+            {
+              "name": "bindings/ts/src/internal/Report.ts",
+              "value": null,
+              "target": null,
+              "note": "TypeScript source program: ambiguous type name Report"
+            },
+            {
+              "name": "bindings/ts/vite.config.ts",
+              "value": null,
+              "target": null,
+              "note": "TypeScript source program: unresolved module vite-plus at bindings/ts/vite.config.ts:6"
+            },
+            {
+              "name": "build.zig",
+              "value": null,
+              "target": null,
+              "note": "source scanner: ambiguous type name Table"
+            },
+            {
+              "name": "src/bytecode.zig",
+              "value": null,
+              "target": null,
+              "note": "source scanner: src/bytecode.zig: syntax error"
+            },
+            {
+              "name": "src/cell/cell.zig",
+              "value": null,
+              "target": null,
+              "note": "source scanner: ambiguous type name Image"
+            },
+            {
+              "name": "src/cell/cellrun.zig",
+              "value": null,
+              "target": null,
+              "note": "source scanner: ambiguous type name State"
+            },
+            {
+              "name": "src/cell/main.zig",
+              "value": null,
+              "target": null,
+              "note": "source scanner: ambiguous type name Request"
+            },
+            {
+              "name": "src/compiler.zig",
+              "value": null,
+              "target": null,
+              "note": "source scanner: ambiguous type name Member"
+            },
+            {
+              "name": "src/execution.zig",
+              "value": null,
+              "target": null,
+              "note": "source scanner: ambiguous type name Outcome"
+            },
+            {
+              "name": "src/gc.zig",
+              "value": null,
+              "target": null,
+              "note": "source scanner: ambiguous type name Mode"
+            },
+            {
+              "name": "src/generator.zig",
+              "value": null,
+              "target": null,
+              "note": "source scanner: ambiguous type name Mode"
+            },
+            {
+              "name": "src/heap.zig",
+              "value": null,
+              "target": null,
+              "note": "source scanner: ambiguous type name Header"
+            },
+            {
+              "name": "src/json.zig",
+              "value": null,
+              "target": null,
+              "note": "source scanner: ambiguous type name Scan"
+            },
+            {
+              "name": "src/lexer.zig",
+              "value": null,
+              "target": null,
+              "note": "source scanner: ambiguous type name Token"
+            },
+            {
+              "name": "src/loop.zig",
+              "value": null,
+              "target": null,
+              "note": "source scanner: ambiguous type name Decoder"
+            },
+            {
+              "name": "src/module_natives.zig",
+              "value": null,
+              "target": null,
+              "note": "source scanner: ambiguous type name Loader"
+            },
+            {
+              "name": "src/natives.zig",
+              "value": null,
+              "target": null,
+              "note": "source scanner: ambiguous type name Field"
+            },
+            {
+              "name": "src/number.zig",
+              "value": null,
+              "target": null,
+              "note": "source scanner: unresolved receiver of len at src/web.zig:264"
+            },
+            {
+              "name": "src/regexp.zig",
+              "value": null,
+              "target": null,
+              "note": "source scanner: ambiguous type name Vm"
+            },
+            {
+              "name": "src/registers.zig",
+              "value": null,
+              "target": null,
+              "note": "source scanner: ambiguous type name Graph"
+            },
+            {
+              "name": "src/run.zig",
+              "value": null,
+              "target": null,
+              "note": "source scanner: ambiguous type name Found"
+            },
+            {
+              "name": "src/sdk/root.zig",
+              "value": null,
+              "target": null,
+              "note": "source scanner: ambiguous type name Result"
+            },
+            {
+              "name": "src/snapshot.zig",
+              "value": null,
+              "target": null,
+              "note": "source scanner: ambiguous type name Out"
+            },
+            {
+              "name": "src/strings.zig",
+              "value": null,
+              "target": null,
+              "note": "source scanner: ambiguous type name Span"
+            },
+            {
+              "name": "src/sum.zig",
+              "value": null,
+              "target": null,
+              "note": "source scanner: ambiguous type name State"
+            },
+            {
+              "name": "src/trace.zig",
+              "value": null,
+              "target": null,
+              "note": "source scanner: ambiguous type name Node"
+            },
+            {
+              "name": "src/typed.zig",
+              "value": null,
+              "target": null,
+              "note": "source scanner: ambiguous type name Span"
+            },
+            {
+              "name": "src/unicode.zig",
+              "value": null,
+              "target": null,
+              "note": "source scanner: ambiguous type name Entry"
+            },
+            {
+              "name": "src/uri.zig",
+              "value": null,
+              "target": null,
+              "note": "source scanner: ambiguous type name Out"
+            },
+            {
+              "name": "src/vm.zig",
+              "value": null,
+              "target": null,
+              "note": "source scanner: ambiguous type name Source"
+            },
+            {
+              "name": "src/web.zig",
+              "value": null,
+              "target": null,
+              "note": "source scanner: ambiguous type name Field"
+            },
+            {
+              "name": "tools/graph.zig",
+              "value": null,
+              "target": null,
+              "note": "source scanner: ambiguous type name Node"
+            },
+            {
+              "name": "tools/jsdiff.zig",
+              "value": null,
+              "target": null,
+              "note": "source scanner: ambiguous type name Case"
+            },
+            {
+              "name": "tools/jsgen.zig",
+              "value": null,
+              "target": null,
+              "note": "source scanner: ambiguous type name Gen"
+            },
+            {
+              "name": "tools/jsmod.zig",
+              "value": null,
+              "target": null,
+              "note": "source scanner: ambiguous type name Case"
+            },
+            {
+              "name": "tools/mutate.zig",
+              "value": null,
+              "target": null,
+              "note": "source scanner: ambiguous type name Mutation"
+            },
+            {
+              "name": "tools/test262.zig",
+              "value": null,
+              "target": null,
+              "note": "source scanner: ambiguous type name Meta"
+            },
+            {
+              "name": "tools/tidy.zig",
+              "value": null,
+              "target": null,
+              "note": "source scanner: ambiguous type name S"
+            },
+            {
+              "name": "tools/tlc.zig",
+              "value": null,
+              "target": null,
+              "note": "source scanner: ambiguous type name S"
+            },
+            {
+              "name": "tools/trace.zig",
+              "value": null,
+              "target": null,
+              "note": "source scanner: ambiguous type name Table"
+            },
+            {
+              "name": "tools/unicode.zig",
+              "value": null,
+              "target": null,
+              "note": "source scanner: ambiguous type name Gen"
+            },
+            {
+              "name": "bindings/rust/examples/cell.rs",
+              "value": null,
+              "target": null,
+              "note": "scanner, Cargo default features and configured target: not a verified Cargo production input"
+            },
+            {
+              "name": "bindings/rust/examples/parity.rs",
+              "value": null,
+              "target": null,
+              "note": "scanner, Cargo default features and configured target: not a verified Cargo production input"
+            }
+          ]
+        },
+        {
+          "name": "shallow-module",
+          "title": "Shallow module",
+          "description": "Give each module a narrow interface. Show seven functions or fewer, or hide more than the module shows.",
+          "kind": "check",
+          "unit": null,
+          "value": 0.963855421686747,
+          "item": null,
+          "score": 96,
+          "target": null,
+          "default": null,
+          "note": null,
+          "better": "lower",
+          "weight": 1,
+          "rollup": null,
+          "items": [
+            {
+              "name": "src/generator.zig",
+              "value": false,
+              "target": null,
+              "note": "source scanner: shows 9 of its 13 functions: `start`, `yieldValue`, `saveYield`, `yieldRaw`, `finalRet`, `complete`, `abandon` and 2 more"
+            },
+            {
+              "name": "src/heap.zig",
+              "value": false,
+              "target": null,
+              "note": "source scanner: shows 44 of its 48 functions: `number`, `boolean`, `string`, `object`, `symbol`, `bigint`, `isBigInt` and 37 more"
+            },
+            {
+              "name": "src/vm.zig",
+              "value": false,
+              "target": null,
+              "note": "source scanner: shows 72 of its 97 functions: `land`, `frame`, `obj`, `slowPath`, `throwValue`, `throwError`, `throwType` and 65 more"
+            },
+            {
+              "name": "bench/budget.zig",
+              "value": true,
+              "target": null,
+              "note": "source scanner"
+            },
+            {
+              "name": "bench/cell_snap.zig",
+              "value": true,
+              "target": null,
+              "note": "source scanner"
+            },
+            {
+              "name": "bench/cells.zig",
+              "value": true,
+              "target": null,
+              "note": "source scanner"
+            },
+            {
+              "name": "bench/memory.zig",
+              "value": true,
+              "target": null,
+              "note": "source scanner"
+            },
+            {
+              "name": "bench/sessions.zig",
+              "value": true,
+              "target": null,
+              "note": "source scanner"
+            },
+            {
+              "name": "bench/workloads.zig",
+              "value": true,
+              "target": null,
+              "note": "source scanner"
+            },
+            {
+              "name": "bindings/rust/bridge.zig",
+              "value": true,
+              "target": null,
+              "note": "source scanner"
+            },
+            {
+              "name": "bindings/ts/examples/basic.ts",
+              "value": true,
+              "target": null,
+              "note": "TypeScript source program"
+            },
+            {
+              "name": "bindings/ts/scripts/resolve.ts",
+              "value": true,
+              "target": null,
+              "note": "TypeScript source program"
+            },
+            {
+              "name": "bindings/ts/scripts/version.ts",
+              "value": true,
+              "target": null,
+              "note": "TypeScript source program"
+            },
+            {
+              "name": "bindings/ts/scripts/wasm.ts",
+              "value": true,
+              "target": null,
+              "note": "TypeScript source program"
+            },
+            {
+              "name": "bindings/ts/src/Errors.ts",
+              "value": true,
+              "target": null,
+              "note": "TypeScript source program"
+            },
+            {
+              "name": "bindings/ts/src/Runtime.test-d.ts",
+              "value": true,
+              "target": null,
+              "note": "TypeScript source program"
+            },
+            {
+              "name": "bindings/ts/src/Runtime.ts",
+              "value": true,
+              "target": null,
+              "note": "TypeScript source program"
+            },
+            {
+              "name": "bindings/ts/src/index.ts",
+              "value": true,
+              "target": null,
+              "note": "TypeScript source program"
+            },
+            {
+              "name": "bindings/ts/src/internal/Report.ts",
+              "value": true,
+              "target": null,
+              "note": "TypeScript source program"
+            },
+            {
+              "name": "bindings/ts/src/internal/Wasm.ts",
+              "value": true,
+              "target": null,
+              "note": "TypeScript source program"
+            },
+            {
+              "name": "build.zig",
+              "value": true,
+              "target": null,
+              "note": "source scanner"
+            },
+            {
+              "name": "examples/cell.zig",
+              "value": true,
+              "target": null,
+              "note": "source scanner"
+            },
+            {
+              "name": "examples/evaluate.zig",
+              "value": true,
+              "target": null,
+              "note": "source scanner"
+            },
+            {
+              "name": "examples/sdk.zig",
+              "value": true,
+              "target": null,
+              "note": "source scanner"
+            },
+            {
+              "name": "src/activation.zig",
+              "value": true,
+              "target": null,
+              "note": "source scanner"
+            },
+            {
+              "name": "src/array_loop.zig",
+              "value": true,
+              "target": null,
+              "note": "source scanner"
+            },
+            {
+              "name": "src/bigint.zig",
+              "value": true,
+              "target": null,
+              "note": "source scanner"
+            },
+            {
+              "name": "src/builtins.zig",
+              "value": true,
+              "target": null,
+              "note": "source scanner"
+            },
+            {
+              "name": "src/cell/cell.zig",
+              "value": true,
+              "target": null,
+              "note": "source scanner"
+            },
+            {
+              "name": "src/cell/cellrun.zig",
+              "value": true,
+              "target": null,
+              "note": "source scanner"
+            },
+            {
+              "name": "src/cell/main.zig",
+              "value": true,
+              "target": null,
+              "note": "source scanner"
+            },
+            {
+              "name": "src/cell/wasm.zig",
+              "value": true,
+              "target": null,
+              "note": "source scanner"
+            },
+            {
+              "name": "src/date.zig",
+              "value": true,
+              "target": null,
+              "note": "source scanner"
+            },
+            {
+              "name": "src/errors.zig",
+              "value": true,
+              "target": null,
+              "note": "source scanner"
+            },
+            {
+              "name": "src/execution.zig",
+              "value": true,
+              "target": null,
+              "note": "source scanner"
+            },
+            {
+              "name": "src/gc.zig",
+              "value": true,
+              "target": null,
+              "note": "source scanner"
+            },
+            {
+              "name": "src/iter.zig",
+              "value": true,
+              "target": null,
+              "note": "source scanner"
+            },
+            {
+              "name": "src/json.zig",
+              "value": true,
+              "target": null,
+              "note": "source scanner"
+            },
+            {
+              "name": "src/lexer.zig",
+              "value": true,
+              "target": null,
+              "note": "source scanner"
+            },
+            {
+              "name": "src/libm.zig",
+              "value": true,
+              "target": null,
+              "note": "source scanner"
+            },
+            {
+              "name": "src/liveness.zig",
+              "value": true,
+              "target": null,
+              "note": "source scanner"
+            },
+            {
+              "name": "src/loop.zig",
+              "value": true,
+              "target": null,
+              "note": "source scanner"
+            },
+            {
+              "name": "src/lz.zig",
+              "value": true,
+              "target": null,
+              "note": "source scanner"
+            },
+            {
+              "name": "src/members.zig",
+              "value": true,
+              "target": null,
+              "note": "source scanner"
+            },
+            {
+              "name": "src/module.zig",
+              "value": true,
+              "target": null,
+              "note": "source scanner"
+            },
+            {
+              "name": "src/module_natives.zig",
+              "value": true,
+              "target": null,
+              "note": "source scanner"
+            },
+            {
+              "name": "src/natives.zig",
+              "value": true,
+              "target": null,
+              "note": "source scanner"
+            },
+            {
+              "name": "src/number.zig",
+              "value": true,
+              "target": null,
+              "note": "source scanner"
+            },
+            {
+              "name": "src/object.zig",
+              "value": true,
+              "target": null,
+              "note": "source scanner"
+            },
+            {
+              "name": "src/ops.zig",
+              "value": true,
+              "target": null,
+              "note": "source scanner"
+            },
+            {
+              "name": "src/order.zig",
+              "value": true,
+              "target": null,
+              "note": "source scanner"
+            },
+            {
+              "name": "src/peephole.zig",
+              "value": true,
+              "target": null,
+              "note": "source scanner"
+            },
+            {
+              "name": "src/promise.zig",
+              "value": true,
+              "target": null,
+              "note": "source scanner"
+            },
+            {
+              "name": "src/protocol.zig",
+              "value": true,
+              "target": null,
+              "note": "source scanner"
+            },
+            {
+              "name": "src/proxy.zig",
+              "value": true,
+              "target": null,
+              "note": "source scanner"
+            },
+            {
+              "name": "src/regexp.zig",
+              "value": true,
+              "target": null,
+              "note": "source scanner"
+            },
+            {
+              "name": "src/registers.zig",
+              "value": true,
+              "target": null,
+              "note": "source scanner"
+            },
+            {
+              "name": "src/restore.zig",
+              "value": true,
+              "target": null,
+              "note": "source scanner"
+            },
+            {
+              "name": "src/run.zig",
+              "value": true,
+              "target": null,
+              "note": "source scanner"
+            },
+            {
+              "name": "src/sdk/root.zig",
+              "value": true,
+              "target": null,
+              "note": "source scanner"
+            },
+            {
+              "name": "src/snapshot.zig",
+              "value": true,
+              "target": null,
+              "note": "source scanner"
+            },
+            {
+              "name": "src/snapshot_fuzz.zig",
+              "value": true,
+              "target": null,
+              "note": "source scanner"
+            },
+            {
+              "name": "src/strings.zig",
+              "value": true,
+              "target": null,
+              "note": "source scanner"
+            },
+            {
+              "name": "src/sum.zig",
+              "value": true,
+              "target": null,
+              "note": "source scanner"
+            },
+            {
+              "name": "src/symbol.zig",
+              "value": true,
+              "target": null,
+              "note": "source scanner"
+            },
+            {
+              "name": "src/trace.zig",
+              "value": true,
+              "target": null,
+              "note": "source scanner"
+            },
+            {
+              "name": "src/typed.zig",
+              "value": true,
+              "target": null,
+              "note": "source scanner"
+            },
+            {
+              "name": "src/unicode.zig",
+              "value": true,
+              "target": null,
+              "note": "source scanner"
+            },
+            {
+              "name": "src/uri.zig",
+              "value": true,
+              "target": null,
+              "note": "source scanner"
+            },
+            {
+              "name": "src/web.zig",
+              "value": true,
+              "target": null,
+              "note": "source scanner"
+            },
+            {
+              "name": "src/zembed.zig",
+              "value": true,
+              "target": null,
+              "note": "source scanner"
+            },
+            {
+              "name": "tools/conventions.zig",
+              "value": true,
+              "target": null,
+              "note": "source scanner"
+            },
+            {
+              "name": "tools/graph.zig",
+              "value": true,
+              "target": null,
+              "note": "source scanner"
+            },
+            {
+              "name": "tools/jsdiff.zig",
+              "value": true,
+              "target": null,
+              "note": "source scanner"
+            },
+            {
+              "name": "tools/jsgen.zig",
+              "value": true,
+              "target": null,
+              "note": "source scanner"
+            },
+            {
+              "name": "tools/jsimage.zig",
+              "value": true,
+              "target": null,
+              "note": "source scanner"
+            },
+            {
+              "name": "tools/jsmod.zig",
+              "value": true,
+              "target": null,
+              "note": "source scanner"
+            },
+            {
+              "name": "tools/mutate.zig",
+              "value": true,
+              "target": null,
+              "note": "source scanner"
+            },
+            {
+              "name": "tools/test262.zig",
+              "value": true,
+              "target": null,
+              "note": "source scanner"
+            },
+            {
+              "name": "tools/tidy.zig",
+              "value": true,
+              "target": null,
+              "note": "source scanner"
+            },
+            {
+              "name": "tools/tlc.zig",
+              "value": true,
+              "target": null,
+              "note": "source scanner"
+            },
+            {
+              "name": "tools/trace.zig",
+              "value": true,
+              "target": null,
+              "note": "source scanner"
+            },
+            {
+              "name": "tools/unicode.zig",
+              "value": true,
+              "target": null,
+              "note": "source scanner"
+            },
+            {
+              "name": "bindings/rust/build.rs",
+              "value": null,
+              "target": null,
+              "note": "scanner, Cargo default features and configured target: bindings/rust/src/run.rs: grouped root paths and include! require deslop-please"
+            },
+            {
+              "name": "bindings/rust/src/lib.rs",
+              "value": null,
+              "target": null,
+              "note": "scanner, Cargo default features and configured target: bindings/rust/src/run.rs: grouped root paths and include! require deslop-please"
+            },
+            {
+              "name": "bindings/rust/src/native.rs",
+              "value": null,
+              "target": null,
+              "note": "scanner, Cargo default features and configured target: bindings/rust/src/run.rs: grouped root paths and include! require deslop-please"
+            },
+            {
+              "name": "bindings/rust/src/report.rs",
+              "value": null,
+              "target": null,
+              "note": "scanner, Cargo default features and configured target: bindings/rust/src/run.rs: grouped root paths and include! require deslop-please"
+            },
+            {
+              "name": "bindings/rust/src/run.rs",
+              "value": null,
+              "target": null,
+              "note": "scanner, Cargo default features and configured target: bindings/rust/src/run.rs: grouped root paths and include! require deslop-please"
+            },
+            {
+              "name": "bindings/ts/scripts/release.ts",
+              "value": null,
+              "target": null,
+              "note": "TypeScript source program: unresolved module en-inflectors at bindings/ts/scripts/release.ts:7"
+            },
+            {
+              "name": "bindings/ts/src/internal/Driver.ts",
+              "value": null,
+              "target": null,
+              "note": "TypeScript source program: unresolved call in bindings/ts/scripts/release.ts"
+            },
+            {
+              "name": "bindings/ts/src/internal/Engine.ts",
+              "value": null,
+              "target": null,
+              "note": "TypeScript source program: unresolved call in bindings/ts/scripts/release.ts"
+            },
+            {
+              "name": "bindings/ts/vite.config.ts",
+              "value": null,
+              "target": null,
+              "note": "TypeScript source program: unresolved module vite-plus at bindings/ts/vite.config.ts:6"
+            },
+            {
+              "name": "src/bytecode.zig",
+              "value": null,
+              "target": null,
+              "note": "source scanner: src/bytecode.zig: syntax error"
+            },
+            {
+              "name": "src/compiler.zig",
+              "value": null,
+              "target": null,
+              "note": "source scanner: src/compiler.zig: syntax error"
+            },
+            {
+              "name": "bindings/rust/examples/cell.rs",
+              "value": null,
+              "target": null,
+              "note": "scanner, Cargo default features and configured target: not a verified Cargo production input"
+            },
+            {
+              "name": "bindings/rust/examples/parity.rs",
+              "value": null,
+              "target": null,
+              "note": "scanner, Cargo default features and configured target: not a verified Cargo production input"
+            }
+          ]
+        },
+        {
+          "name": "import-cycles",
+          "title": "Import cycles",
+          "description": "Avoid import cycles. No module may import itself through other modules (oxlint `import/no-cycle`).",
+          "kind": "check",
+          "unit": null,
+          "value": 1,
+          "item": null,
+          "score": 100,
+          "target": null,
+          "default": null,
+          "note": null,
+          "better": "lower",
+          "weight": 1,
+          "rollup": null,
+          "items": [
+            {
+              "name": "bindings/ts/examples/basic.ts",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "bindings/ts/scripts/release.ts",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "bindings/ts/scripts/resolve.ts",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "bindings/ts/scripts/version.ts",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "bindings/ts/scripts/wasm.ts",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "bindings/ts/src/Errors.ts",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "bindings/ts/src/Runtime.test-d.ts",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "bindings/ts/src/Runtime.test.ts",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "bindings/ts/src/Runtime.ts",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "bindings/ts/src/index.ts",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "bindings/ts/src/internal/Driver.ts",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "bindings/ts/src/internal/Engine.ts",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "bindings/ts/src/internal/Report.ts",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "bindings/ts/src/internal/Wasm.ts",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "bindings/ts/test/release.test.ts",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "bindings/ts/vite.config.ts",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "tests/sdk/parity.ts",
+              "value": true,
+              "target": null,
+              "note": null
+            }
+          ]
+        },
+        {
+          "name": "namespace-imports",
+          "title": "Namespace imports",
+          "description": "Import module-shaped files, such as `./Store.js`, as namespaces (`import * as Store`). Types and components may use named imports.",
+          "kind": "check",
+          "unit": null,
+          "value": 1,
+          "item": null,
+          "score": 100,
+          "target": null,
+          "default": null,
+          "note": null,
+          "better": "lower",
+          "weight": 1,
+          "rollup": null,
+          "items": [
+            {
+              "name": "bindings/ts/examples/basic.ts",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "bindings/ts/scripts/release.ts",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "bindings/ts/scripts/resolve.ts",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "bindings/ts/scripts/version.ts",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "bindings/ts/scripts/wasm.ts",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "bindings/ts/src/Errors.ts",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "bindings/ts/src/Runtime.test-d.ts",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "bindings/ts/src/Runtime.test.ts",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "bindings/ts/src/Runtime.ts",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "bindings/ts/src/index.ts",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "bindings/ts/src/internal/Driver.ts",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "bindings/ts/src/internal/Engine.ts",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "bindings/ts/src/internal/Report.ts",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "bindings/ts/src/internal/Wasm.ts",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "bindings/ts/test/release.test.ts",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "bindings/ts/vite.config.ts",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "tests/sdk/parity.ts",
+              "value": true,
+              "target": null,
+              "note": null
+            }
+          ]
+        },
+        {
+          "name": "node-imports",
+          "title": "Node imports",
+          "description": "Import Node built-ins as namespaces (`import * as fs from 'node:fs'`).",
+          "kind": "check",
+          "unit": null,
+          "value": 0.9411764705882353,
+          "item": null,
+          "score": 94,
+          "target": null,
+          "default": null,
+          "note": null,
+          "better": "lower",
+          "weight": 1,
+          "rollup": null,
+          "items": [
+            {
+              "name": "bindings/ts/scripts/resolve.ts",
+              "value": false,
+              "target": null,
+              "note": "line 6: non-namespace import from 'node:module'"
+            },
+            {
+              "name": "bindings/ts/examples/basic.ts",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "bindings/ts/scripts/release.ts",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "bindings/ts/scripts/version.ts",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "bindings/ts/scripts/wasm.ts",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "bindings/ts/src/Errors.ts",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "bindings/ts/src/Runtime.test-d.ts",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "bindings/ts/src/Runtime.test.ts",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "bindings/ts/src/Runtime.ts",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "bindings/ts/src/index.ts",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "bindings/ts/src/internal/Driver.ts",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "bindings/ts/src/internal/Engine.ts",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "bindings/ts/src/internal/Report.ts",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "bindings/ts/src/internal/Wasm.ts",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "bindings/ts/test/release.test.ts",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "bindings/ts/vite.config.ts",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "tests/sdk/parity.ts",
+              "value": true,
+              "target": null,
+              "note": null
+            }
+          ]
+        },
+        {
+          "name": "flat-reexports",
+          "title": "Flat reexports",
+          "description": "Re-export modules as namespaces (`export * as Store`). Do not flatten them into a barrel with `export *` or `export { … } from`.",
+          "kind": "check",
+          "unit": null,
+          "value": 1,
+          "item": null,
+          "score": 100,
+          "target": null,
+          "default": null,
+          "note": null,
+          "better": "lower",
+          "weight": 1,
+          "rollup": null,
+          "items": [
+            {
+              "name": "bindings/ts/examples/basic.ts",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "bindings/ts/scripts/release.ts",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "bindings/ts/scripts/resolve.ts",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "bindings/ts/scripts/version.ts",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "bindings/ts/scripts/wasm.ts",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "bindings/ts/src/Errors.ts",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "bindings/ts/src/Runtime.test-d.ts",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "bindings/ts/src/Runtime.test.ts",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "bindings/ts/src/Runtime.ts",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "bindings/ts/src/index.ts",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "bindings/ts/src/internal/Driver.ts",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "bindings/ts/src/internal/Engine.ts",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "bindings/ts/src/internal/Report.ts",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "bindings/ts/src/internal/Wasm.ts",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "bindings/ts/test/release.test.ts",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "bindings/ts/vite.config.ts",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "tests/sdk/parity.ts",
+              "value": true,
+              "target": null,
+              "note": null
+            }
+          ]
+        },
+        {
+          "name": "dynamic-imports",
+          "title": "Dynamic imports",
+          "description": "Use static imports. Use a dynamic import only at a real runtime or bundle boundary.",
+          "kind": "check",
+          "unit": null,
+          "value": 1,
+          "item": null,
+          "score": 100,
+          "target": null,
+          "default": null,
+          "note": null,
+          "better": "lower",
+          "weight": 1,
+          "rollup": null,
+          "items": [
+            {
+              "name": "bindings/ts/examples/basic.ts",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "bindings/ts/scripts/release.ts",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "bindings/ts/scripts/resolve.ts",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "bindings/ts/scripts/version.ts",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "bindings/ts/scripts/wasm.ts",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "bindings/ts/src/Errors.ts",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "bindings/ts/src/Runtime.test-d.ts",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "bindings/ts/src/Runtime.test.ts",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "bindings/ts/src/Runtime.ts",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "bindings/ts/src/index.ts",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "bindings/ts/src/internal/Driver.ts",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "bindings/ts/src/internal/Engine.ts",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "bindings/ts/src/internal/Report.ts",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "bindings/ts/src/internal/Wasm.ts",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "bindings/ts/test/release.test.ts",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "bindings/ts/vite.config.ts",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "tests/sdk/parity.ts",
+              "value": true,
+              "target": null,
+              "note": null
+            }
+          ]
+        },
+        {
+          "name": "side-effect-imports",
+          "title": "Side effect imports",
+          "description": "Do not import modules for their side effects, such as `import './register.js'` (oxlint `import/no-unassigned-import`).",
+          "kind": "check",
+          "unit": null,
+          "value": 1,
+          "item": null,
+          "score": 100,
+          "target": null,
+          "default": null,
+          "note": null,
+          "better": "lower",
+          "weight": 1,
+          "rollup": null,
+          "items": [
+            {
+              "name": "bindings/ts/examples/basic.ts",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "bindings/ts/scripts/release.ts",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "bindings/ts/scripts/resolve.ts",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "bindings/ts/scripts/version.ts",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "bindings/ts/scripts/wasm.ts",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "bindings/ts/src/Errors.ts",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "bindings/ts/src/Runtime.test-d.ts",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "bindings/ts/src/Runtime.test.ts",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "bindings/ts/src/Runtime.ts",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "bindings/ts/src/index.ts",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "bindings/ts/src/internal/Driver.ts",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "bindings/ts/src/internal/Engine.ts",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "bindings/ts/src/internal/Report.ts",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "bindings/ts/src/internal/Wasm.ts",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "bindings/ts/test/release.test.ts",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "bindings/ts/vite.config.ts",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "tests/sdk/parity.ts",
+              "value": true,
+              "target": null,
+              "note": null
+            }
+          ]
+        },
+        {
+          "name": "classes",
+          "title": "Classes",
+          "description": "Use functions and plain data. Limit classes to errors and framework entrypoints.",
+          "kind": "check",
+          "unit": null,
+          "value": 1,
+          "item": null,
+          "score": 100,
+          "target": null,
+          "default": null,
+          "note": null,
+          "better": "lower",
+          "weight": 1,
+          "rollup": null,
+          "items": [
+            {
+              "name": "bindings/ts/examples/basic.ts",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "bindings/ts/scripts/release.ts",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "bindings/ts/scripts/resolve.ts",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "bindings/ts/scripts/version.ts",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "bindings/ts/scripts/wasm.ts",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "bindings/ts/src/Errors.ts",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "bindings/ts/src/Runtime.test-d.ts",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "bindings/ts/src/Runtime.test.ts",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "bindings/ts/src/Runtime.ts",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "bindings/ts/src/index.ts",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "bindings/ts/src/internal/Driver.ts",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "bindings/ts/src/internal/Engine.ts",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "bindings/ts/src/internal/Report.ts",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "bindings/ts/src/internal/Wasm.ts",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "bindings/ts/test/release.test.ts",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "bindings/ts/vite.config.ts",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "tests/sdk/parity.ts",
+              "value": true,
+              "target": null,
+              "note": null
+            }
+          ]
+        },
+        {
+          "name": "error-names",
+          "title": "Error names",
+          "description": "Set a namespaced `name` on each error class, such as `'Config.InvalidError'`.",
+          "kind": "check",
+          "unit": null,
+          "value": 1,
+          "item": null,
+          "score": 100,
+          "target": null,
+          "default": null,
+          "note": null,
+          "better": "lower",
+          "weight": 1,
+          "rollup": null,
+          "items": [
+            {
+              "name": "bindings/ts/examples/basic.ts",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "bindings/ts/scripts/release.ts",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "bindings/ts/scripts/resolve.ts",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "bindings/ts/scripts/version.ts",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "bindings/ts/scripts/wasm.ts",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "bindings/ts/src/Errors.ts",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "bindings/ts/src/Runtime.test-d.ts",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "bindings/ts/src/Runtime.test.ts",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "bindings/ts/src/Runtime.ts",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "bindings/ts/src/index.ts",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "bindings/ts/src/internal/Driver.ts",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "bindings/ts/src/internal/Engine.ts",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "bindings/ts/src/internal/Report.ts",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "bindings/ts/src/internal/Wasm.ts",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "bindings/ts/test/release.test.ts",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "bindings/ts/vite.config.ts",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "tests/sdk/parity.ts",
+              "value": true,
+              "target": null,
+              "note": null
+            }
+          ]
+        },
+        {
+          "name": "this-outside-classes",
+          "title": "This outside classes",
+          "description": "Use `this` only in classes. Make factories close over their state.",
+          "kind": "check",
+          "unit": null,
+          "value": 1,
+          "item": null,
+          "score": 100,
+          "target": null,
+          "default": null,
+          "note": null,
+          "better": "lower",
+          "weight": 1,
+          "rollup": null,
+          "items": [
+            {
+              "name": "bindings/ts/examples/basic.ts",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "bindings/ts/scripts/release.ts",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "bindings/ts/scripts/resolve.ts",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "bindings/ts/scripts/version.ts",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "bindings/ts/scripts/wasm.ts",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "bindings/ts/src/Errors.ts",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "bindings/ts/src/Runtime.test-d.ts",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "bindings/ts/src/Runtime.test.ts",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "bindings/ts/src/Runtime.ts",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "bindings/ts/src/index.ts",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "bindings/ts/src/internal/Driver.ts",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "bindings/ts/src/internal/Engine.ts",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "bindings/ts/src/internal/Report.ts",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "bindings/ts/src/internal/Wasm.ts",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "bindings/ts/test/release.test.ts",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "bindings/ts/vite.config.ts",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "tests/sdk/parity.ts",
+              "value": true,
+              "target": null,
+              "note": null
+            }
+          ]
+        },
+        {
+          "name": "module-state",
+          "title": "Module state",
+          "description": "Keep only constants at module scope. Do not use a module-scope `let` or an empty `Map` or `Set` cache.",
+          "kind": "check",
+          "unit": null,
+          "value": 1,
+          "item": null,
+          "score": 100,
+          "target": null,
+          "default": null,
+          "note": null,
+          "better": "lower",
+          "weight": 1,
+          "rollup": null,
+          "items": [
+            {
+              "name": "bindings/ts/examples/basic.ts",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "bindings/ts/scripts/release.ts",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "bindings/ts/scripts/resolve.ts",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "bindings/ts/scripts/version.ts",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "bindings/ts/scripts/wasm.ts",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "bindings/ts/src/Errors.ts",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "bindings/ts/src/Runtime.test-d.ts",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "bindings/ts/src/Runtime.test.ts",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "bindings/ts/src/Runtime.ts",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "bindings/ts/src/index.ts",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "bindings/ts/src/internal/Driver.ts",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "bindings/ts/src/internal/Engine.ts",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "bindings/ts/src/internal/Report.ts",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "bindings/ts/src/internal/Wasm.ts",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "bindings/ts/test/release.test.ts",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "bindings/ts/vite.config.ts",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "tests/sdk/parity.ts",
+              "value": true,
+              "target": null,
+              "note": null
+            }
+          ]
+        },
+        {
+          "name": "unreachable-pub",
+          "title": "Unreachable pub",
+          "description": "Mark items that another crate cannot reach `pub(crate)` (rustc `unreachable_pub`).",
+          "kind": "check",
+          "unit": null,
+          "value": 1,
+          "item": null,
+          "score": 100,
+          "target": null,
+          "default": null,
+          "note": null,
+          "better": "lower",
+          "weight": 1,
+          "rollup": null,
+          "items": [
+            {
+              "name": "bindings/rust/build.rs",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "bindings/rust/src/lib.rs",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "bindings/rust/src/native.rs",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "bindings/rust/src/report.rs",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "bindings/rust/src/run.rs",
+              "value": true,
+              "target": null,
+              "note": null
+            }
+          ]
+        },
+        {
+          "name": "orphaned-files",
+          "title": "Orphaned files",
+          "description": "Make sure a workspace target, compiler input, or rustfmt traversal reaches each Rust file. Delete files that nothing reaches.",
+          "kind": "check",
+          "unit": null,
+          "value": 1,
+          "item": null,
+          "score": 100,
+          "target": null,
+          "default": null,
+          "note": null,
+          "better": "lower",
+          "weight": 1,
+          "rollup": null,
+          "items": [
+            {
+              "name": "bindings/rust/build.rs",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "bindings/rust/examples/cell.rs",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "bindings/rust/examples/parity.rs",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "bindings/rust/src/lib.rs",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "bindings/rust/src/native.rs",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "bindings/rust/src/report.rs",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "bindings/rust/src/run.rs",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "bindings/rust/tests/runtime.rs",
+              "value": true,
+              "target": null,
+              "note": null
+            }
+          ]
+        }
+      ]
     }
   ],
   "opportunities": [
@@ -14753,40 +18568,10 @@
       "subject": null,
       "metric": "message-body",
       "item": null,
-      "items": 31,
+      "items": 34,
       "value": false,
       "target": true,
       "gain": 9
-    },
-    {
-      "category": "correctness",
-      "subject": null,
-      "metric": "workspace-lints",
-      "item": null,
-      "items": 1,
-      "value": false,
-      "target": true,
-      "gain": 8
-    },
-    {
-      "category": "correctness",
-      "subject": null,
-      "metric": "assertion-density",
-      "item": null,
-      "items": 82,
-      "value": 0,
-      "target": 2,
-      "gain": 7
-    },
-    {
-      "category": "documentation",
-      "subject": null,
-      "metric": "rustdoc",
-      "item": null,
-      "items": 1,
-      "value": false,
-      "target": true,
-      "gain": 6
     },
     {
       "category": "documentation",
@@ -14796,7 +18581,37 @@
       "items": 32,
       "value": false,
       "target": true,
-      "gain": 6
+      "gain": 5
+    },
+    {
+      "category": "correctness",
+      "subject": null,
+      "metric": "workspace-lints",
+      "item": null,
+      "items": 1,
+      "value": false,
+      "target": true,
+      "gain": 4
+    },
+    {
+      "category": "correctness",
+      "subject": null,
+      "metric": "assertion-density",
+      "item": null,
+      "items": 82,
+      "value": 0,
+      "target": 2,
+      "gain": 4
+    },
+    {
+      "category": "architecture",
+      "subject": null,
+      "metric": "module-cycle",
+      "item": null,
+      "items": 32,
+      "value": false,
+      "target": true,
+      "gain": 3
     },
     {
       "category": "configuration",
@@ -14814,16 +18629,6 @@
       "metric": "weasel-words",
       "item": null,
       "items": 12,
-      "value": false,
-      "target": true,
-      "gain": 2
-    },
-    {
-      "category": "correctness",
-      "subject": null,
-      "metric": "string-errors",
-      "item": "bindings/rust/src/run.rs",
-      "items": 1,
       "value": false,
       "target": true,
       "gain": 2
@@ -14861,9 +18666,9 @@
     {
       "category": "correctness",
       "subject": null,
-      "metric": "sized-integers",
-      "item": null,
-      "items": 15,
+      "metric": "string-errors",
+      "item": "bindings/rust/src/run.rs",
+      "items": 1,
       "value": false,
       "target": true,
       "gain": 1
@@ -14874,7 +18679,7 @@
       "metric": "wasm-size",
       "item": null,
       "items": 1,
-      "value": 402609,
+      "value": 402624,
       "target": 275000,
       "gain": 1
     },
@@ -14883,7 +18688,47 @@
       "subject": null,
       "metric": "line-length",
       "item": null,
-      "items": 25,
+      "items": 26,
+      "value": false,
+      "target": true,
+      "gain": 1
+    },
+    {
+      "category": "correctness",
+      "subject": null,
+      "metric": "swallowed-errors",
+      "item": "bindings/rust/src/native.rs",
+      "items": 1,
+      "value": false,
+      "target": true,
+      "gain": 1
+    },
+    {
+      "category": "correctness",
+      "subject": null,
+      "metric": "swallowed-errors",
+      "item": "bindings/rust/src/report.rs",
+      "items": 1,
+      "value": false,
+      "target": true,
+      "gain": 1
+    },
+    {
+      "category": "correctness",
+      "subject": null,
+      "metric": "swallowed-errors",
+      "item": "bindings/rust/src/run.rs",
+      "items": 1,
+      "value": false,
+      "target": true,
+      "gain": 1
+    },
+    {
+      "category": "correctness",
+      "subject": null,
+      "metric": "sized-integers",
+      "item": null,
+      "items": 15,
       "value": false,
       "target": true,
       "gain": 1
@@ -14899,21 +18744,21 @@
       "gain": 1
     },
     {
-      "category": "style",
+      "category": "commits",
       "subject": null,
-      "metric": "function-length",
+      "metric": "commit-type",
       "item": null,
-      "items": 14,
+      "items": 2,
       "value": false,
       "target": true,
       "gain": 1
     },
     {
-      "category": "documentation",
+      "category": "style",
       "subject": null,
-      "metric": "verb-tenses",
+      "metric": "function-length",
       "item": null,
-      "items": 3,
+      "items": 15,
       "value": false,
       "target": true,
       "gain": 1
@@ -14936,7 +18781,7 @@
       "item": null,
       "change": "new",
       "before": null,
-      "after": 402609
+      "after": 402624
     },
     {
       "category": "correctness",
@@ -15752,6 +19597,150 @@
       "category": "commits",
       "subject": null,
       "metric": "tracked-output",
+      "item": null,
+      "change": "new",
+      "before": null,
+      "after": null
+    },
+    {
+      "category": "architecture",
+      "subject": null,
+      "metric": "module-cycle",
+      "item": null,
+      "change": "new",
+      "before": null,
+      "after": null
+    },
+    {
+      "category": "architecture",
+      "subject": null,
+      "metric": "tangle",
+      "item": null,
+      "change": "new",
+      "before": null,
+      "after": null
+    },
+    {
+      "category": "architecture",
+      "subject": null,
+      "metric": "field-leak",
+      "item": null,
+      "change": "new",
+      "before": null,
+      "after": null
+    },
+    {
+      "category": "architecture",
+      "subject": null,
+      "metric": "shallow-module",
+      "item": null,
+      "change": "new",
+      "before": null,
+      "after": null
+    },
+    {
+      "category": "architecture",
+      "subject": null,
+      "metric": "import-cycles",
+      "item": null,
+      "change": "new",
+      "before": null,
+      "after": null
+    },
+    {
+      "category": "architecture",
+      "subject": null,
+      "metric": "namespace-imports",
+      "item": null,
+      "change": "new",
+      "before": null,
+      "after": null
+    },
+    {
+      "category": "architecture",
+      "subject": null,
+      "metric": "node-imports",
+      "item": null,
+      "change": "new",
+      "before": null,
+      "after": null
+    },
+    {
+      "category": "architecture",
+      "subject": null,
+      "metric": "flat-reexports",
+      "item": null,
+      "change": "new",
+      "before": null,
+      "after": null
+    },
+    {
+      "category": "architecture",
+      "subject": null,
+      "metric": "dynamic-imports",
+      "item": null,
+      "change": "new",
+      "before": null,
+      "after": null
+    },
+    {
+      "category": "architecture",
+      "subject": null,
+      "metric": "side-effect-imports",
+      "item": null,
+      "change": "new",
+      "before": null,
+      "after": null
+    },
+    {
+      "category": "architecture",
+      "subject": null,
+      "metric": "classes",
+      "item": null,
+      "change": "new",
+      "before": null,
+      "after": null
+    },
+    {
+      "category": "architecture",
+      "subject": null,
+      "metric": "error-names",
+      "item": null,
+      "change": "new",
+      "before": null,
+      "after": null
+    },
+    {
+      "category": "architecture",
+      "subject": null,
+      "metric": "this-outside-classes",
+      "item": null,
+      "change": "new",
+      "before": null,
+      "after": null
+    },
+    {
+      "category": "architecture",
+      "subject": null,
+      "metric": "module-state",
+      "item": null,
+      "change": "new",
+      "before": null,
+      "after": null
+    },
+    {
+      "category": "architecture",
+      "subject": null,
+      "metric": "unreachable-pub",
+      "item": null,
+      "change": "new",
+      "before": null,
+      "after": null
+    },
+    {
+      "category": "architecture",
+      "subject": null,
+      "metric": "orphaned-files",
       "item": null,
       "change": "new",
       "before": null,
