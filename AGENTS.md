@@ -23,7 +23,6 @@ zig build tidy                     # layering, purity, banned and deprecated API
 zig build trace                    # every law has an invariant, a mutation, and a test
 zig build wasm                     # zig-out/bin/zembed-cell.wasm, through wasm-opt -Oz
 zig build budget                   # the sizes of zembed-cell and the wasm against bench/budgets.zon
-zig build docs                     # the reference in zig-out/docs
 zig build spec lab -Dtla2tools=$JAR -Djava=$(which java)   # TLC verdict tables and the lab walks
 zig build mutate -Dtla2tools=$JAR  # plant each recorded bug and require its check to catch it
 zig build mutate -Dpackets=sim-zjs -Dmutate-shard=0/4      # one shard of the sim's planted bugs

@@ -138,10 +138,6 @@ pub fn build(b: *std.Build) void {
     // A consumer installs the module under its own name: `dependency.namedLazyPath("zembed-cell.wasm")`.
     b.addNamedLazyPath("zembed-cell.wasm", cell_wasm);
 
-    // The reference documentation, from the engine's doc comments.
-    const docs_lib = b.addLibrary(.{ .name = "zembed", .root_module = zembed });
-    b.step("docs", "Write the reference documentation to zig-out/docs").dependOn(&b.addInstallDirectory(.{ .source_dir = docs_lib.getEmittedDocs(), .install_dir = .prefix, .install_subdir = "docs" }).step);
-
     // A package that depends on zembed configures only the modules and artifacts above, as
     // ZLS does, so it never reads the tables below or builds the oracle.
     if (!b.isRoot()) return;
