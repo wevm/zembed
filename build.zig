@@ -483,9 +483,21 @@ pub fn build(b: *std.Build) void {
     }
 
     // Sizes against bench/budgets.zon: the stripped ReleaseSafe cell and the wasm module.
-    const budget_cell = b.addExecutable(.{ .name = "zembed-cell-budget", .root_module = b.createModule(.{ .root_source_file = b.path("src/cell/main.zig"), .target = target, .optimize = .ReleaseSafe, .imports = &.{.{ .name = "backend", .module = jsCellModule(b, target, .ReleaseSafe, realm_stored) }} }) });
-    budget_cell.root_module.strip = true;
-    if (target.result.os.tag == .linux) budget_cell.root_module.unwind_tables = .none;
+    const budget_cell = if (target.query.isNative()) diff_zembed else cross: {
+        const backend = jsCellModule(b, target, .ReleaseSafe, realm_stored);
+        const exe = b.addExecutable(.{
+            .name = "zembed-cell-budget",
+            .root_module = b.createModule(.{
+                .root_source_file = b.path("src/cell/main.zig"),
+                .target = target,
+                .optimize = .ReleaseSafe,
+                .strip = true,
+                .imports = &.{.{ .name = "backend", .module = backend }},
+            }),
+        });
+        if (target.result.os.tag == .linux) exe.root_module.unwind_tables = .none;
+        break :cross exe;
+    };
     const budget_run = parallel(b.addRunArtifact(devTool(b, "budget", "bench/budget.zig", &.{})));
     budget_run.addFileArg(b.path("bench/budgets.zon"));
     budget_run.addArg("cell_bytes");

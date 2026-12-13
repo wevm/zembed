@@ -103,8 +103,10 @@ jobs:
       - uses: wevm/actions/vendor/oven-sh/setup-bun/v2.2.0@6b4fb98f9c9354b9cad7356d3b096dd3065093a2 # v1.0.5
         with:
           bun-version: '1.4.4'
-      - name: Fetch main's earlier runs
+      - name: Prepare Uphill and fetch main's earlier runs
         run: |
+          # Cargo's build script invokes zig by name.
+          echo "$(dirname "$ZIG")" >> "$GITHUB_PATH"
           git fetch origin 'refs/notes/uphill*:refs/notes/uphill*' || true
           git config user.name 'github-actions[bot]'
           git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
@@ -237,7 +239,7 @@ jobs:
         with:
           node-version: '24'
       - name: zig build ${{ matrix.part }}
-        run: '"$ZIG" build ${{ matrix.part }} -Dwasm-opt="$WASM_OPT" --summary failures'
+        run: '"$ZIG" build ${{ matrix.part }} -j4 -Dwasm-opt="$WASM_OPT" --summary failures'
       - name: Run 200 additional seeds from the commit
         if: matrix.part == 'sim'
         run: '"$ZIG" build sim -Dseed=$((16#${GITHUB_SHA:0:8})) -Dseeds=200 --summary failures'
