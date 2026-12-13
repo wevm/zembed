@@ -10,6 +10,9 @@ zig build bench -- --filter memory --rounds 5
 
 # Compare four installed engines. Rotate each through first place twice.
 zig build bench -- --rounds 8 --djs djs --ibex ibex --qjs qjs
+
+# Print both README tables with ratios from the same run.
+zig build bench -- --format markdown --rounds 16 --djs djs --ibex ibex --qjs qjs
 ```
 
 The local script table reports median elapsed milliseconds and median peak resident memory in MiB.
@@ -87,8 +90,7 @@ The zembed build used `0a8d8d0` plus the strided byte reduction.
 In both runs, zembed recorded the lowest median elapsed time and peak RSS on all 26 workloads.
 
 Both tables in the [performance comparison](../README.md#performance) and the table below use the 16-round run.
-For each refresh, divide the difference by the best alternative's median before rounding either result.
-Report equal medians as ties and higher zembed medians as more time, memory or bytes.
+The Markdown output compares unrounded medians with zembed. Faster engines show the inverse time ratio, and equal values show a tie.
 
 | Peak RSS (MiB) | zembed | djs | Ibex | QuickJS |
 | --- | ---: | ---: | ---: | ---: |

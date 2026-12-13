@@ -155,6 +155,7 @@ pub fn main(init: std.process.Init) !void {
     var snap: []const u8 = "";
     var rounds: u32 = 1;
     var bench = false;
+    var markdown = false;
     var baseline: ?[]const u8 = null;
     var filter: []const u8 = "";
     var i: u32 = 1;
@@ -174,6 +175,9 @@ pub fn main(init: std.process.Init) !void {
             try engines.append(arena, .{ .id = "quickjs", .path = value, .file_args = &.{"-m"} });
         } else if (std.mem.eql(u8, flag, "--filter")) {
             filter = value;
+        } else if (std.mem.eql(u8, flag, "--format")) {
+            if (!std.mem.eql(u8, value, "markdown")) usage();
+            markdown = true;
         } else if (std.mem.eql(u8, flag, "--session-baseline")) {
             baseline = value;
         } else if (std.mem.eql(u8, flag, "--bench")) {
@@ -201,6 +205,11 @@ pub fn main(init: std.process.Init) !void {
     var lines: std.Io.Writer.Allocating = .init(arena);
     const writer = &lines.writer;
     var ctx: Ctx = .{ .io = io, .arena = arena, .dir = dir, .rounds = rounds, .out = writer };
+    if (markdown) {
+        if (!bench or filter.len != 0 or baseline != null) usage();
+        try readme(&ctx, engines.items, snap);
+        return printTable(io, lines.written());
+    }
     if (bench) {
         const result = try benchmark(&ctx, engines.items, snap, baseline, filter);
         try printTable(io, lines.written());
@@ -246,11 +255,13 @@ fn validateEngines(engines: []const Engine) void {
 }
 
 fn lifecycle(ctx: *Ctx, engine: Engine, snap: []const u8) !void {
-    if (engine.file_args == null) {
+    const result = if (engine.file_args == null) blk: {
         try measureWarm(ctx, engine);
         try measureTools(ctx, engine);
-        try measureSnapZjs(ctx, snap);
-    } else if (std.mem.eql(u8, engine.id, "djs")) try measureSnapDjs(ctx, engine);
+        break :blk try measureSnapZjs(ctx, snap);
+    } else if (std.mem.eql(u8, engine.id, "djs")) try measureSnapDjs(ctx, engine) else return;
+    try ctx.out.print("{s}: snapshot-size {d}B\n", .{ engine.id, result.size });
+    try ctx.out.print("{s}: thaw {d:.3}ms\n", .{ engine.id, result.ms });
 }
 
 fn usage() noreturn {
@@ -259,6 +270,7 @@ fn usage() noreturn {
             "[--wasm ID=PATH]... [--rounds N]\n" ++
             "zig build bench -- [--rounds N] [--filter TEXT] " ++
             "[--djs PATH] [--ibex PATH] [--qjs PATH]\n" ++
+            "zig build bench -- --format markdown --djs PATH --ibex PATH --qjs PATH [--rounds N]\n" ++
             "zig build bench -- --session-baseline PATH --rounds N (at least 9)\n",
         .{},
     );
@@ -287,6 +299,94 @@ fn printTable(io: std.Io, text: []const u8) !void {
 }
 
 const tracked = [_]Workload{startup} ++ workloads;
+
+const Snapshot = struct { size: u64, ms: f64 };
+
+/// Print ratios before rounding the displayed medians. An apparent 1.00 is not a tie.
+fn readmeRow(out: *std.Io.Writer, label: []const u8, values: []const f64, unit: []const u8) !void {
+    assert(values.len >= 2);
+    const base = values[0];
+    const time = std.mem.eql(u8, unit, "ms");
+    try out.print("| {s}", .{label});
+    for (values, 0..) |value, i| {
+        assert(value >= 0);
+        if (std.mem.eql(u8, unit, "bytes")) {
+            try out.print(" | {d:.0} bytes", .{value});
+        } else try out.print(" | {d:.2} {s}", .{ value, unit });
+        if (i == 0) continue;
+        if (value == base) {
+            try out.writeAll(" (tie)");
+        } else if (base == 0 or value == 0) {
+            try out.writeAll(" (no ratio)");
+        } else {
+            const ratio = if (time and value < base) base / value else value / base;
+            const speed = if (value < base) "faster" else "slower";
+            if (@abs(value - base) < base * 0.005) {
+                const amount = if (value < base) "less" else "more";
+                try out.print(" (<0.5% {s})", .{if (time) speed else amount});
+            } else if (ratio < 0.005) {
+                try out.writeAll(" (<0.01× as much)");
+            } else try out.print(" ({d:.2}× {s})", .{ ratio, if (time) speed else "as much" });
+        }
+    }
+    try out.writeAll(" |\n");
+}
+
+fn readme(ctx: *Ctx, engines: []const Engine, snap: []const u8) !void {
+    const ids = [_][]const u8{ "zembed", "djs", "ibex", "quickjs" };
+    if (engines.len != ids.len) usage();
+    var ordered: [ids.len]Engine = undefined;
+    for (ids, &ordered) |id, *slot| {
+        for (engines) |engine| {
+            if (!std.mem.eql(u8, engine.id, id)) continue;
+            slot.* = engine;
+            break;
+        } else usage();
+    }
+    const all = tracked ++ suite.extra;
+    const walls = try ctx.arena.alloc(f64, ctx.rounds * engines.len);
+    const rss = try ctx.arena.alloc(f64, walls.len);
+    var times: [all.len][ids.len]f64 = undefined;
+    var memory: [all.len][ids.len]f64 = undefined;
+    for (&all, &times, &memory) |*w, *ms, *mib| {
+        try sample(ctx, &ordered, w, walls, rss);
+        for (0..ids.len) |i| {
+            const from = i * ctx.rounds;
+            ms[i] = median(walls[from..][0..ctx.rounds]);
+            mib[i] = median(rss[from..][0..ctx.rounds]) / (1 << 20);
+        }
+    }
+    const out = ctx.out;
+    try out.writeAll("| Workload | zembed | djs | Ibex | QuickJS |\n" ++
+        "| :--- | ---: | ---: | ---: | ---: |\n");
+    const rows = [_][3][]const u8{
+        .{ "cell-start", "Cell startup", "ms" },
+        .{ "cpu-loop", "Numeric loop", "ms" },
+        .{ "cpu-calls", "Function calls", "ms" },
+        .{ "cpu-json", "JSON", "ms" },
+        .{ "app-schema", "Schema validation", "ms" },
+        .{ "app-generator", "Generators", "ms" },
+        .{ "array-pipeline", "Array pipeline", "ms" },
+        .{ "memory-map-churn", "Map churn", "ms" },
+        .{ "memory-u8-16MiB", "16 MiB buffer", "ms" },
+        .{ "cell-start", "Empty cell memory", "MiB" },
+        .{ "memory-map-churn", "Map churn memory", "MiB" },
+        .{ "memory-live-100000", "100,000 live objects", "MiB" },
+    };
+    for (rows) |row| {
+        for (&all, 0..) |*w, j| {
+            if (!std.mem.eql(u8, w.name, row[0])) continue;
+            const mem = std.mem.eql(u8, row[2], "MiB");
+            try readmeRow(out, row[1], if (mem) &memory[j] else &times[j], row[2]);
+            break;
+        } else return error.NoMatchingWorkload;
+    }
+    const z = try measureSnapZjs(ctx, snap);
+    const d = try measureSnapDjs(ctx, ordered[1]);
+    try out.writeAll("\n| Operation | zembed | djs |\n| :--- | ---: | ---: |\n");
+    try readmeRow(out, "Snapshot size", &.{ @floatFromInt(z.size), @floatFromInt(d.size) }, "bytes");
+    try readmeRow(out, "Restore and finish", &.{ z.ms, d.ms }, "ms");
+}
 
 fn compare(ctx: *Ctx, engines: []const Engine, filter: []const u8) !bool {
     const all = tracked ++ suite.extra;
@@ -437,7 +537,7 @@ fn measureWorkloads(ctx: *Ctx, engine: Engine) !void {
 
 /// `snapshot-size` and `thaw` on zjs: `cell-snap write`, then spawn to exit of `cell-snap
 /// resume`, which thaws the cell, settles its call, and runs it to its end.
-fn measureSnapZjs(ctx: *Ctx, snap: []const u8) !void {
+fn measureSnapZjs(ctx: *Ctx, snap: []const u8) !Snapshot {
     const source = try writeScratch(ctx, "snap.js", snap_cell);
     const image = try std.fs.path.join(ctx.arena, &.{ ctx.dir, "zjs.snapshot" });
     const wrote = try runArgv(ctx, &.{ snap, "write", source, image });
@@ -453,13 +553,12 @@ fn measureSnapZjs(ctx: *Ctx, snap: []const u8) !void {
         }
         w.* = got.wall_ms;
     }
-    try ctx.out.print("zembed: snapshot-size {d}B\n", .{size});
-    try ctx.out.print("zembed: thaw {d:.3}ms\n", .{median(walls)});
+    return .{ .size = size, .ms = median(walls) };
 }
 
 /// `snapshot-size` and `thaw` on djs: `djs run --snapshot-after 1`, then spawn to exit of
 /// `djs resume` with the same answers.
-fn measureSnapDjs(ctx: *Ctx, engine: Engine) !void {
+fn measureSnapDjs(ctx: *Ctx, engine: Engine) !Snapshot {
     assert(std.mem.eql(u8, engine.id, "djs"));
     const source = try writeScratch(ctx, "snap-djs.js", file_prelude ++ snap_cell);
     const answers = try writeScratch(ctx, "answers.json", djs_answers);
@@ -480,8 +579,7 @@ fn measureSnapDjs(ctx: *Ctx, engine: Engine) !void {
         }
         w.* = got.wall_ms;
     }
-    try ctx.out.print("djs: snapshot-size {d}B\n", .{size});
-    try ctx.out.print("djs: thaw {d:.3}ms\n", .{median(walls)});
+    return .{ .size = size, .ms = median(walls) };
 }
 
 /// Whether a run printed `want` from its one cell, printing why not.
