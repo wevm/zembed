@@ -366,8 +366,6 @@ On a long sample, the native interpreter can optimize a hot loop. A new worker n
 
 Each instruction names its operands through a fixed window in its frame. Native and Wasm use the same windows, including across a pause. The [collector](src/liveness.zig) drops references in locals that no continuation reads.
 
-Snapshot compatibility can change between builds before launch. A checksum detects corruption, but hosts must authenticate snapshots before loading them.
-
 ### Performance
 
 zembed recorded the lowest median elapsed time and peak resident memory on all 26 [local workloads](bench/README.md). The result held in separate runs of eight and 16 rounds. The suite compares zembed with djs, Ibex and QuickJS. The design tables above cover QuickJS-NG instead.

@@ -1883,6 +1883,9 @@ fn doAwait(vm: *Vm, dst: u32, next: u32) Error!void {
         return;
     }
     const awaited = try promise.toPromise(vm, vm.stack[dst]);
+    // Adoption may already have queued a call to `then`. A collection during suspension
+    // must retry with that promise instead of adopting the original value again.
+    vm.stack[dst] = awaited;
     const activation = try promise.suspendFrame(vm, f, next, dst);
     try promise.addReaction(vm, awaited, .undefined, .undefined, activation, 1);
     const fresh = vm.frame();
