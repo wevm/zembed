@@ -362,34 +362,19 @@ fn sweep(ctx: *Ctx, engine: Engine) !void {
 
 const Snapshot = struct { size: u64, ms: f64 };
 
-/// Print ratios before rounding the displayed medians. An apparent 1.00 is not a tie.
+/// Compare the lowest competing median with zembed before rounding either value.
 fn readmeRow(out: *std.Io.Writer, label: []const u8, values: []const f64, unit: []const u8) !void {
     assert(values.len >= 2);
-    const base = values[0];
-    const time = std.mem.eql(u8, unit, "ms");
+    if (values[0] == 0) return error.MissingBaseline;
+    const ratio = std.mem.min(f64, values[1..]) / values[0];
     try out.print("| {s}", .{label});
-    for (values, 0..) |value, i| {
+    for (values) |value| {
         assert(value >= 0);
         if (std.mem.eql(u8, unit, "bytes")) {
             try out.print(" | {d:.0} bytes", .{value});
         } else try out.print(" | {d:.2} {s}", .{ value, unit });
-        if (i == 0) continue;
-        if (value == base) {
-            try out.writeAll(" (tie)");
-        } else if (base == 0 or value == 0) {
-            try out.writeAll(" (no ratio)");
-        } else {
-            const ratio = if (time and value < base) base / value else value / base;
-            const speed = if (value < base) "faster" else "slower";
-            if (@abs(value - base) < base * 0.005) {
-                const amount = if (value < base) "less" else "more";
-                try out.print(" (<0.5% {s})", .{if (time) speed else amount});
-            } else if (ratio < 0.005) {
-                try out.writeAll(" (<0.01× as much)");
-            } else try out.print(" ({d:.2}× {s})", .{ ratio, if (time) speed else "as much" });
-        }
     }
-    try out.writeAll(" |\n");
+    try out.print(" | {d:.2}× |\n", .{ratio});
 }
 
 fn readme(ctx: *Ctx, engines: []const Engine, snap: []const u8) !void {
@@ -417,8 +402,8 @@ fn readme(ctx: *Ctx, engines: []const Engine, snap: []const u8) !void {
         }
     }
     const out = ctx.out;
-    try out.writeAll("| Workload | zembed | djs | Ibex | QuickJS |\n" ++
-        "| :--- | ---: | ---: | ---: | ---: |\n");
+    try out.writeAll("| Workload | zembed | djs | Ibex | QuickJS | Zembed vs best |\n" ++
+        "| :--- | ---: | ---: | ---: | ---: | ---: |\n");
     const rows = [_][3][]const u8{
         .{ "cell-start", "Cell startup", "ms" },
         .{ "cpu-loop", "Numeric loop", "ms" },
@@ -443,7 +428,7 @@ fn readme(ctx: *Ctx, engines: []const Engine, snap: []const u8) !void {
     }
     const z = try measureSnapZjs(ctx, snap);
     const d = try measureSnapDjs(ctx, ordered[1]);
-    try out.writeAll("\n| Operation | zembed | djs |\n| :--- | ---: | ---: |\n");
+    try out.writeAll("\n| Operation | zembed | djs | Zembed vs best |\n| :--- | ---: | ---: | ---: |\n");
     try readmeRow(out, "Snapshot size", &.{ @floatFromInt(z.size), @floatFromInt(d.size) }, "bytes");
     try readmeRow(out, "Restore and finish", &.{ z.ms, d.ms }, "ms");
 }

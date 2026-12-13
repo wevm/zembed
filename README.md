@@ -395,37 +395,31 @@ Each instruction names its operands through a fixed window in its frame. Native 
 
 ### Performance
 
-The tables below cover 26 workloads on `0a8d8d0` plus the strided byte reduction. zembed led all 26 on median elapsed time and peak resident memory.
-The separate [29-script comparison](bench/README.md) measures `780eaa2` and includes object rotation, buffer rotation and log search.
-The suite compares zembed with djs, Ibex and QuickJS. The design tables above cover QuickJS-NG instead.
+The tables show medians from 16 runs on one Linux x86-64 core. The last column divides the lowest competing median by zembed’s before rounding.
 
-These figures come from the 16-round run on one Linux x86-64 core. Each sample includes process startup, compilation, execution and exit. Peak RSS includes the engine and allocator.
-
-Ratios compare each engine with zembed before rounding. For example, 2× slower means twice the elapsed time.
-
-| Workload | zembed | djs | Ibex | QuickJS |
-| :--- | ---: | ---: | ---: | ---: |
-| Cell startup | 0.96 ms | 2.03 ms (2.12× slower) | 9.83 ms (10.24× slower) | 1.95 ms (2.03× slower) |
-| Numeric loop | 1.33 ms | 269.22 ms (201.70× slower) | 79.92 ms (59.87× slower) | 121.00 ms (90.65× slower) |
-| Function calls | 7.53 ms | 13.35 ms (1.77× slower) | 14.93 ms (1.98× slower) | 8.03 ms (1.07× slower) |
-| JSON | 25.97 ms | 50.22 ms (1.93× slower) | 37.07 ms (1.43× slower) | 92.24 ms (3.55× slower) |
-| Schema validation | 11.43 ms | 44.69 ms (3.91× slower) | 17.22 ms (1.51× slower) | 26.35 ms (2.31× slower) |
-| Generators | 2.29 ms | 43.92 ms (19.16× slower) | 22.95 ms (10.02× slower) | 9.71 ms (4.24× slower) |
-| Array pipeline | 10.72 ms | 21.70 ms (2.02× slower) | 32.28 ms (3.01× slower) | 16.89 ms (1.58× slower) |
-| Map churn | 19.04 ms | 49.16 ms (2.58× slower) | 22.59 ms (1.19× slower) | 19.39 ms (1.02× slower) |
-| 16 MiB buffer | 6.34 ms | 11.10 ms (1.75× slower) | 15.68 ms (2.47× slower) | 8.86 ms (1.40× slower) |
-| Empty cell memory | 2.12 MiB | 4.95 MiB (2.33× as much) | 11.08 MiB (5.22× as much) | 3.91 MiB (1.84× as much) |
-| Map churn memory | 3.54 MiB | 5.61 MiB (1.59× as much) | 16.31 MiB (4.61× as much) | 4.11 MiB (1.16× as much) |
-| 100,000 live objects | 11.43 MiB | 12.71 MiB (1.11× as much) | 18.33 MiB (1.60× as much) | 13.77 MiB (1.20× as much) |
+| Workload | zembed | djs | Ibex | QuickJS | Zembed vs best |
+| :--- | ---: | ---: | ---: | ---: | ---: |
+| Cell startup | 0.96 ms | 2.03 ms | 9.83 ms | 1.95 ms | 2.03× |
+| Numeric loop | 1.33 ms | 269.22 ms | 79.92 ms | 121.00 ms | 59.87× |
+| Function calls | 7.53 ms | 13.35 ms | 14.93 ms | 8.03 ms | 1.07× |
+| JSON | 25.97 ms | 50.22 ms | 37.07 ms | 92.24 ms | 1.43× |
+| Schema validation | 11.43 ms | 44.69 ms | 17.22 ms | 26.35 ms | 1.51× |
+| Generators | 2.29 ms | 43.92 ms | 22.95 ms | 9.71 ms | 4.24× |
+| Array pipeline | 10.72 ms | 21.70 ms | 32.28 ms | 16.89 ms | 1.58× |
+| Map churn | 19.04 ms | 49.16 ms | 22.59 ms | 19.39 ms | 1.02× |
+| 16 MiB buffer | 6.34 ms | 11.10 ms | 15.68 ms | 8.86 ms | 1.40× |
+| Empty cell memory | 2.12 MiB | 4.95 MiB | 11.08 MiB | 3.91 MiB | 1.84× |
+| Map churn memory | 3.54 MiB | 5.61 MiB | 16.31 MiB | 4.11 MiB | 1.16× |
+| 100,000 live objects | 11.43 MiB | 12.71 MiB | 18.33 MiB | 13.77 MiB | 1.11× |
 
 The [snapshot benchmark](bench/cell_snap.zig) keeps 20,000 objects live while a cell waits on a call. A fresh process restores the snapshot, settles the call and finishes the run.
 
-| Operation | zembed | djs |
-| :--- | ---: | ---: |
-| Snapshot size | 298415 bytes | 603178 bytes (2.02× as much) |
-| Restore and finish | 4.50 ms | 34.92 ms (7.75× slower) |
+| Operation | zembed | djs | Zembed vs best |
+| :--- | ---: | ---: | ---: |
+| Snapshot size | 298415 bytes | 603178 bytes | 2.02× |
+| Restore and finish | 4.50 ms | 34.92 ms | 7.75× |
 
-Run `zig build bench` for zembed alone. The [benchmark guide](bench/README.md) lists engine revisions and commands for the four-way comparison.
+These results use `0a8d8d0` plus the strided byte reduction. The [29-script comparison](bench/README.md) uses `780eaa2` and includes buffer rotation, object rotation and log search.
 
 ---
 
