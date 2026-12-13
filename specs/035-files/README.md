@@ -27,13 +27,27 @@ Walk components under directory handles. Bound path bytes, components and link h
 Check each traversal, `..`, absolute link target and final object against the allowed roots.
 Fail closed on ambiguity. Check the destination parent even when the last name does not exist.
 
+Select the mount on a component boundary. A guest absolute path starts in the virtual
+namespace. A call relative to an explicit directory handle stays beneath it even with a wider
+grant. Reject an escape at the offending component, even if later components lead back inside.
+
 `stat` can follow the final link. `readLink`, unlink and replacement by rename use the entry
 itself. Resolve both sides against one root. Revalidate before mutation. Reject directory
 cycles and cross-volume links or moves. Report `EXDEV` at the program boundary.
 
+### Open files and cursors
+
 An open file retains its inode. A fresh open allocates another offset. `dup` and inheritance
 share the original offset and can only narrow rights. Check generation, rights and current
 policy on each use. Retire slots before generation wrap. Reject handles that cannot rebind safely.
+
+Serialize operations that use a shared offset at the open file. A sequential operation advances
+it once by the actual byte count. An explicit range uses its own offset and leaves the cursor
+alone. Neither a wait nor a failed operation advances it.
+
+Read-ahead on a regular file must leave the next unread byte available through every alias.
+Reconcile the cursor before a child inherits the file or a job suspends. Disable read-ahead
+if the adapter cannot preserve that position. Never seek a pipe to undo a read.
 
 Rename replaces an entry atomically. Unlink removes one name. Hard links retain the inode.
 Truncate and write change that inode in the active tree. `writeFile` distinguishes create-only
@@ -43,7 +57,7 @@ from replacement. Append selects EOF and writes the suffix together. A seek neve
 
 Start with 4 KiB copy-on-write blocks. A root selects the inode map and block versions.
 Copy only touched paths and blocks. Sparse gaps read as zero. Truncation clears the unused
-tail before regrowth. A range read stops at EOF. Return actual bytes and advance by that count.
+tail before regrowth. A range read stops at EOF.
 
 Use checked arithmetic for lengths, offsets and indices. Validate each Wasm buffer by checking
 the offset against capacity, then the length against remaining space. Reacquire memory after
@@ -75,6 +89,14 @@ A saved path follows a replacement. A frozen byte copy misses an in-place update
 Whole-file serialization charges a metadata lookup for every byte. Block indirection adds
 references but bounds copying for a short overwrite.
 
+[WASI][paths] confines paths to a directory descriptor and [separates positional I/O][position]
+from stream cursors. Use those rules at the adapter boundary. The kernel also accepts byte
+paths. Reject names a string-only adapter cannot represent rather than replace invalid bytes.
+
+[AgentOS][description] shares an open description with a cursor. Zembed uses an owner-local
+ID instead of a [process-global counter][counter]. [Nanocode's psh][ahead] can read past a line
+and return the excess. A cursor that counts the whole buffer skips the next line in a child.
+
 ## Verification
 
 [Files.tla](tla/Files.tla) models two inodes, three descriptors, up to two reads per descriptor,
@@ -95,6 +117,8 @@ zig build spec trace -Dpackets=files -Dtla2tools="$TLA2TOOLS_JAR"
 | Read `al` from `alpha`, rename `bravo` over the path, restore | Old handle reads `pha`. Fresh open reads `bravo`. Earlier fork reads `alpha`. |
 | Overwrite `alpha` at offset 2 with `X`, unlink, then read from offset 2 | `Xha` from the handle. A fresh open fails. |
 | Duplicate after one byte, read two through the copy, open again | First offset three. Fresh offset zero. A closed slot rejects a stale completion. |
+| Run `read first` then `cat` on the same regular input `A\nB\n` | `cat` reads `B\n`, even after a checkpoint or a positional read of byte zero. |
+| Grant `/work` and resolve `../a/file` relative to a handle for `/work/a` | Refuse at `..`. The wider grant does not enlarge the handle. |
 | Write two bytes at 4095, shrink to 4096, grow to 4097 | Preserve byte 4095. Byte 4096 reads zero. A fork keeps both old bytes. |
 | Remove a file, close the last descriptor, then release its fork | Reclaim its final block only after the fork releases it. |
 | Retarget a link between lookup and commit, or exhaust the last block | No external write. No partial rename. Unchanged root and offsets. |
@@ -107,5 +131,11 @@ in the deterministic simulation. Check reclaimable space against live references
 - [Kernel](../033-kernel/README.md) and [handoff](../036-handoff/README.md)
 - [Existing cell filesystem](../../src/lib/fs.js) and [synchronous bridge](../../src/builtins.zig)
 - [POSIX open](https://pubs.opengroup.org/onlinepubs/9799919799/functions/open.html) and [dup](https://pubs.opengroup.org/onlinepubs/9799919799/functions/dup.html)
+
+[paths]: https://github.com/WebAssembly/wasi-filesystem/blob/943f04e9bb60e4d610a919729874ac342b97a35a/wit/types.wit#L9-L20
+[position]: https://github.com/WebAssembly/wasi-filesystem/blob/943f04e9bb60e4d610a919729874ac342b97a35a/wit/types.wit#L398-L432
+[description]: https://github.com/rivet-dev/agentos/blob/181205c73e9a8bd6bc6a5fc0657579861578d3b4/crates/vm-kernel/src/fd_table.rs#L426-L435
+[counter]: https://github.com/rivet-dev/agentos/blob/181205c73e9a8bd6bc6a5fc0657579861578d3b4/crates/vm-kernel/src/fd_table.rs#L179-L189
+[ahead]: https://github.com/nanocodexyz/nanocode/blob/3bd6e6f9e1b4343e962145e738f57ea18c12ac04/crates/patches/psh/crates/psh-engine/src/host.rs#L78-L93
 
 [Specs](../README.md)

@@ -41,9 +41,12 @@ Compare the original revision and install all changes in one store transition. A
 changes nothing. Unrelated writes can cause conflicts. Never refresh the expected value on behalf
 of an edit, replacement or reviewed patch.
 
-Send append as a suffix. Within one dispatch a provider may recompute it against fresh bytes
-only after a definite stale refusal. Charge each attempt against the operation limit. Never
-resubmit a completed or uncertain append. Never substitute blind replacement.
+Send append as a suffix. A worker that builds a replacement blob must submit the revision
+from lookup as its base, even if the manifest advances during the fetch. After a definite
+stale refusal, the worker may repeat lookup and append within the original dispatch.
+
+Charge each attempt against the operation limit. Never resubmit a completed or uncertain
+append. If a peer advances the revision during a guarded edit, return `conflict` instead.
 
 ### File surfaces
 
@@ -83,6 +86,14 @@ Nanocode owns `/w`, approvals, transfer streams, prefix writes, routing, Code Mo
 Keep its model schemas, read-first checks and matching rules. Its worker must carry the original
 version through the prepared edit. Its public handle alone lacks this guarantee.
 
+Keep three results distinct at this boundary. A [pipe write](../033-kernel/README.md) returns
+a byte count. Nanocode's [bulk write][bulk] returns a count of complete files plus the entries
+it created. An atomic patch returns one result for the whole change set.
+
+For a bulk write, record the exact prefix before sending any remaining files. A resumed
+transfer skips that prefix. If the count is unknown, stop with `uncertain`. Never use a
+prefix write to implement `commitIfVersion`.
+
 ## Laws and invariants
 
 V1 through V4 constrain reads and commits. V5 and V6 constrain host recovery.
@@ -99,6 +110,14 @@ Progress requires a responsive provider or a bounded stop. The model checks safe
 
 Checking a digest accepts a change followed by a revert. A revision per file reduces conflicts
 but needs a validated read set for directory lookup and moves. Start with one workspace revision.
+
+[Nanocode's store][store] checks the base it receives. The [append path][append] can await
+an old blob before [commit][commit] samples a newer base. Checking that newer base cannot
+detect the stale bytes. The worker must capture the revision and entry [together][lookup].
+
+On Nanocode `3bd6e6f9`, a native and Wasm probe paused a cold `MemStore` reply with `A`
+until a peer committed `AB`. Both direct append and `printf C >> log` succeeded, yet a fresh
+open read `AC`. The probe shared one `WorkspaceFs` and bypassed the worker queue.
 
 ## Verification
 
@@ -146,7 +165,9 @@ node "$consumer/os.ts"
 | Mandatory end-to-end test | Required observation after a fresh open |
 | --- | --- |
 | Prepare `A` to `X`, append `B`, release the edit | `conflict` and `AB`. Only a new read and edit may produce `XB`. |
-| Delay `C` before lookup and after fetching `A`. Commit `AB` first. | `ABC` via direct append and real psh `>>`, on native and Wasm. |
+| Pause the blob request before and after it obtains `A`. Commit `AB` before release. | A reload returns `AB` at the new revision. A held `A` retains the old revision. |
+| Repeat both schedules for append `C` | `ABC` via direct append and real psh `>>`, on native and Wasm. |
+| Journal a one-file result for a three-file bulk write, then cut delivery | Resume at file two with the original creation records. No duplicate writes. |
 | Advance and revert the parent, or switch mounts at equal revisions | No write. The original version no longer applies. |
 | Fail hunk two, deny a move target or omit batch support | Neither file changes. No prefix reaches the store. |
 | Kill after intent, after mutation or after the durable result | No repeated dispatch. Exact saved outcome or uncertainty with the same ID. |
@@ -154,7 +175,13 @@ node "$consumer/os.ts"
 ## References
 
 - [Nanocode worker](https://github.com/nanocodexyz/nanocode/blob/3bd6e6f9e1b4343e962145e738f57ea18c12ac04/crates/runtime/workspace/src/worker.rs#L102-L162)
-- [Lookup and append](https://github.com/nanocodexyz/nanocode/blob/3bd6e6f9e1b4343e962145e738f57ea18c12ac04/crates/core/workspace-fs/src/fs.rs#L590-L695) and [commit](https://github.com/nanocodexyz/nanocode/blob/3bd6e6f9e1b4343e962145e738f57ea18c12ac04/crates/core/workspace-fs/src/fs.rs#L507-L524)
+- [psh prefix contract](https://github.com/nanocodexyz/nanocode/blob/3bd6e6f9e1b4343e962145e738f57ea18c12ac04/crates/patches/psh/crates/psh-engine/src/host.rs#L476-L487)
 - [Prepared edit](https://github.com/nanocodexyz/nanocode/blob/3bd6e6f9e1b4343e962145e738f57ea18c12ac04/crates/backends/claude/src/host_tools.rs#L134-L154)
+
+[bulk]: https://github.com/nanocodexyz/nanocode/blob/3bd6e6f9e1b4343e962145e738f57ea18c12ac04/crates/core/shell/src/fs.rs#L95-L104
+[store]: https://github.com/nanocodexyz/nanocode/blob/3bd6e6f9e1b4343e962145e738f57ea18c12ac04/crates/core/workspace-fs/src/mem.rs#L120-L127
+[lookup]: https://github.com/nanocodexyz/nanocode/blob/3bd6e6f9e1b4343e962145e738f57ea18c12ac04/crates/core/workspace-fs/src/fs.rs#L590-L619
+[append]: https://github.com/nanocodexyz/nanocode/blob/3bd6e6f9e1b4343e962145e738f57ea18c12ac04/crates/core/workspace-fs/src/fs.rs#L622-L695
+[commit]: https://github.com/nanocodexyz/nanocode/blob/3bd6e6f9e1b4343e962145e738f57ea18c12ac04/crates/core/workspace-fs/src/fs.rs#L507-L524
 
 [Specs](../README.md)

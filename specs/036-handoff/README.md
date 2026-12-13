@@ -60,17 +60,33 @@ parent, revision and current rights in one idle publication. Never recompute fro
 staged and scratch roots, ready order, descriptor generations, shared offsets, pipes, waits,
 pending effect IDs, event cursor, permissions, consumed limits and remaining deadline.
 
+Each live resource needs one of two representations. Save kernel state by value with internal
+references by ID. For an external service, save its binding identity and the exact pending
+operation. Never serialize a host descriptor, native stack address, promise or callback.
+
+Distinguish a request that awaits work from a completion that awaits delivery. Capture the
+latter with its ticket and result, including a [short write](../033-kernel/README.md) count.
+Do not infer progress from the pipe contents. The reader may already have drained them.
+
 If any adapter lacks a complete continuation, return `not-checkpointable` and keep the owner
 active. A cell snapshot cannot stand in for a shell or Python stack. Success atomically
 releases ownership. Old waits fail with `ownership-lost`. Old `close()` releases only local state.
 
 `Os.restore` validates tenant, instance, providers, images, snapshot format, blocks and all
-references first. Rebind only current rights within saved rights. Reject unsafe handles.
-Apply tighter ceilings to cumulative use. Never replenish time on transfer.
+references first. Bind services by identity, never by position. Rebuild shared objects once
+before attaching their aliases. Reject a missing binding or an incompatible adapter before
+claiming the release. A compatible host can still claim it.
+
+Rebind only current rights within saved rights. Reject unsafe handles. Apply tighter ceilings
+to cumulative use. Never replenish time on transfer.
 
 Claim the released token once before any execution. Crash takeover requires the host to fence
 the previous driver at both the store and effect dispatcher. A token comparison on file writes
 alone cannot prevent duplicate external effects.
+
+Keep the effect ID across transfer. Retire old wake tickets and issue replacements in the new
+epoch. Deliver each saved completion to its original waiter once. Never match two concurrent
+calls by name and arguments alone.
 
 `job({ id })` recovers the live handle or its retained receipt. Reconcile the durable journal
 before any new dispatch. Return `uncertain` for unresolved intent. Otherwise return `interrupted`
@@ -96,6 +112,15 @@ One counter rejects valid reviews after a handoff. A content hash misses interve
 Separate updates to files and results allow a crash to expose one without the other.
 Cloning a running job duplicates authority over pending effects.
 
+[Monty][monty] pairs a suspension reason with [interpreter state][snapshot]. [Eryx][replay]
+instead reruns source and matches recorded callbacks. Two identical concurrent calls can
+return different results. Zembed needs both a continuation and distinct effect IDs to preserve
+which caller received which answer.
+
+[gVisor][gofer] rebinds its filesystem by ID and reconstructs deleted open files separately.
+Zembed restores private open files from the checkpoint. A live Nanocode workspace keeps its
+own history and never joins a private restore.
+
 ## Verification
 
 [Handoff.tla](tla/Handoff.tla) checks two values, one branch, seven head advances, three
@@ -117,6 +142,9 @@ zig build spec trace -Dpackets=handoff -Dtla2tools="$TLA2TOOLS_JAR"
 | Review `X`, edit the branch to `Y`, apply | Parent reads `X`. Another review at the old base conflicts after any change and revert. |
 | Race two restores against a late old exit | One winner, no old publication, one retained result. |
 | Transfer an open orphan and a blocked pipe | Preserve offsets, queued bytes, pending calls and charges across all nine SDK pairs. |
+| Transfer after the reader consumes `A` but before the writer receives its count | Deliver the count once. Continue `AB` at `B` without resending `A`. |
+| Resume identical calls with distinct answers in reverse order | Each waiter receives its own answer. Neither call runs again. |
+| Restore with the wrong service, then the right one | The first attempt dispatches nothing and leaves the release available. |
 | Suspend a nonportable child or revoke a handle | Refuse incomplete transfer. Never resume with wider rights. |
 | Kill around head replacement and before acknowledgment | Reopen the old pair or the new pair. Never split files from the receipt. |
 
@@ -129,5 +157,10 @@ Run the [cell transfer suite](../../tests/sdk/parity.ts) separately from machine
 - [Cell snapshots](../015-snapshots/README.md) and [restore validation](../030-restore-validation/README.md)
 - [Job receipts](../033-kernel/README.md) and [private references](../035-files/README.md)
 - [Sandbox identity and effects](../032-sandbox/README.md)
+
+[monty]: https://github.com/pydantic/monty/blob/c0204f9134d40db27d68cf91c537e2864ede50ec/crates/monty/src/run_progress.rs#L33-L51
+[snapshot]: https://github.com/pydantic/monty/blob/c0204f9134d40db27d68cf91c537e2864ede50ec/crates/monty/src/run_progress.rs#L824-L866
+[replay]: https://github.com/eryx-org/eryx/blob/7396f792dbdc4863efd58959596d131089e62313/crates/eryx/src/replay.rs#L96-L106
+[gofer]: https://github.com/gvisor/gvisor/blob/fd71ae9235f9c2e1aaf24aa2e1ab2f4076fc32b9/pkg/sentry/fsimpl/gofer/save_restore.go#L291-L327
 
 [Specs](../README.md)
