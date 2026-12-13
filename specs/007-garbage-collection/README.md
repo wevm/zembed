@@ -27,13 +27,22 @@ the instruction. A second refusal takes the memory error path. The collector its
 replays instructions nor promises free space.
 
 The threaded interpreter can also leave dispatch at an unconditional backward jump when
-`top - pinned > collect_after`. This is a scheduling threshold, not a limit. It starts at
+$\mathrm{top}-\mathrm{pinned} > \mathrm{collect\_after}$. This is a scheduling threshold, not a limit. It starts at
 896 KiB. Some bulk operations raise it to account for large allocations.
 
-Let `B` and `K` denote `top - pinned` before and after a collection, in bytes. The next
-threshold is `K + max(896 KiB, G)`, with saturating arithmetic. `G` equals `4K` if
-`K > B - floor(B / 5)` and `K + floor(K / 4)` otherwise. High survival postpones
-another expensive walk. The smaller allowance covers one replacement plus temporaries.
+Let $B$ and $K$ count bytes above `pinned` before and after collection. The next threshold
+is $K+\max(896\cdot1024,G)$ bytes. All additions and multiplications saturate at the
+largest `u32`. The growth allowance depends on how much space the collector reclaimed:
+
+$$
+G=\begin{cases}
+4K & K>B-\lfloor B/5\rfloor \\
+K+\lfloor K/4\rfloor & \text{otherwise.}
+\end{cases}
+$$
+
+High survival postpones another expensive walk. The smaller allowance covers one
+replacement plus temporaries.
 
 When both heap use above the realm and the requested capacity reach 896 KiB, a
 [buffer constructor](../../src/typed.zig) checks their sum. If it exceeds the threshold,
@@ -44,7 +53,7 @@ After allocation, a constructor with at least 896 KiB of capacity leaves at leas
 while both the old and new buffers remain live.
 
 The cell host has a separate snapshot rule. At a permitted stop it clears `current_native`
-because no native call remains active. It collects before writing if `top - pinned` exceeds
+because no native call remains active. It collects before writing if $\mathrm{top} - \mathrm{pinned}$ exceeds
 64 KiB. Smaller snapshots can include garbage.
 
 ### Root selection
@@ -71,7 +80,7 @@ closures access captured variables without a direct local read, and leaves immed
 
 ### Local analysis
 
-For `L` bytes of bytecode, `prune` borrows `2L` spare `u32` words from the mark buffer.
+For $L$ bytes of bytecode, `prune` borrows $2L$ spare `u32` words from the mark buffer.
 One half stores instruction offsets in order. The other stores a mask per byte offset,
 one bit per local in the current group of at most 32 slots.
 
@@ -85,7 +94,7 @@ that union with the mask at the saved instruction, even outside the apparent pro
 
 | Condition | Result |
 | --- | --- |
-| Fewer than `2L` words, resume offset outside the stream or too few slots | Keep all locals. |
+| Fewer than $2L$ words, resume offset outside the stream or too few slots | Keep all locals. |
 | No candidate references in a group | Skip that group. |
 | A full backwards sweep changes no mask | Clear candidates outside the keep mask. |
 | No stable result within 32 sweeps | Keep the entire group. |
@@ -136,6 +145,20 @@ array could retain removed elements through spare capacity.
 
 ### Conditional reachability
 
+A weak entry can expose a value that makes another key live. The collector finishes
+that chain before it decides which entries to clear.
+
+```mermaid
+flowchart TD
+    A[Roots] --> B[Trace strong links]
+    B --> C{New weak-map value?}
+    C -->|Yes, trace its links| B
+    C -->|No| D[Clear dead weak entries]
+    D --> E[Assign destinations to survivors]
+    E --> F[Rewrite roots and fields]
+    F --> G[Slide movable cells together]
+```
+
 An **ephemeron** is an entry that retains its value only when both its table and its key
 are reachable. A value that points back to its own key cannot keep the pair alive
 by that path alone.
@@ -165,8 +188,8 @@ lookup can rebuild an index from the surviving keys.
 
 ### Relocation
 
-A **forwarding offset** is a cell's destination after collection. Let `M = max(16, pinned)`.
-For each live movable cell, the destination is `M` plus the sizes of all earlier live
+A **forwarding offset** is a cell's destination after collection. Let $M=\max(16,\mathrm{pinned})$.
+For each live movable cell, the destination is $M$ plus the sizes of all earlier live
 movable cells. No destination exceeds its source.
 
 ```text

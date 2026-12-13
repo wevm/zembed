@@ -16,7 +16,7 @@ putting every location in the instruction stream.
 
 ### Instruction boundaries
 
-The **program counter** `p` is a byte offset from the start of one function's stream.
+The **program counter** $p$ is a byte offset from the start of one function's stream.
 An **opcode** is the first byte of an instruction. It selects an operation and its operand
 layout. The remaining bytes encode immediate data or indices, never machine addresses.
 
@@ -33,7 +33,7 @@ Multi-byte fields place the least significant byte first. Layout specifies width
 meaning. `push_i8` interprets its byte as signed. Local, capture and constant indices address
 different tables even though each occupies two bytes.
 
-`i32` holds a signed displacement `d`. Its target is `p + 5 + d`, relative to the end of the
+`i32` holds a signed displacement $d$. Its target is $p+5+d$, relative to the end of the
 instruction. The same layout names exception handlers, iterator exits and deferred transfers.
 A target must name an instruction start, not an operand or the end of the stream.
 
@@ -43,9 +43,22 @@ one into the instruction stream and one into the source.
 
 ### Effects and successors
 
+The same instruction determines both where execution can go and which values arrive
+there. Operand bytes supply data to the decoder. They cannot serve as branch targets.
+
+```mermaid
+flowchart TD
+    I[Opcode and operands] --> W[Width and branch displacement]
+    I --> E[Inputs and outputs]
+    W -->|Fallthrough or target| T[Successor offset]
+    E -->|Adjust incoming depth| D[Depth for this edge]
+    T --> M[Register map entry]
+    D --> M
+```
+
 An **effect** describes how many expression values an instruction consumes (`pop`) and
 produces (`push`) on ordinary completion. It excludes fixed frame slots. For incoming depth
-`D`, the successor depth is `D - inputs + outputs`. A dynamic effect adds an operand count
+$D$, the successor depth is $D-\mathrm{inputs}+\mathrm{outputs}$. A dynamic effect adds an operand count
 to `pop`.
 
 | Operation | Inputs | Outputs |
@@ -64,8 +77,8 @@ byte counts those keys. Restore checks these requirements separately from the de
 
 The register pass propagates ordinary depth to fallthrough except after `jump`, `ret`,
 `throw` and `throw_const_assign`. A branch normally carries the same depth. The exceptional
-targets of `try_begin` and `try_finally` receive `D + 1` and `D + 2`. The `iter_next` and
-`push_resume` targets receive `D`.
+targets of `try_begin` and `try_finally` receive $D + 1$ and $D + 2$. The `iter_next` and
+`push_resume` targets receive $D$.
 
 The opcode table also marks **polls**, points where dispatch checks the execution budget.
 Calls, construction and explicit jumps poll, including conditional jumps that fall through.

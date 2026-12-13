@@ -23,14 +23,14 @@ own base. Activations of the same function share the register map.
 
 | Symbol | Definition | Lifetime |
 | --- | --- | --- |
-| `B` | Absolute index of register zero | Activation |
-| `S` | Fixed slot count, including parameters and locals | Function |
-| `p` | Byte offset of an instruction in the function | Instruction |
-| `D(p)` | Expression depth immediately before execution | Reachable instruction |
-| `W(p)` | Exclusive register bound, `S + D(p)` | Reachable instruction |
+| $B$ | Absolute index of register zero | Activation |
+| $S$ | Fixed slot count, including parameters and locals | Function |
+| $p$ | Byte offset of an instruction in the function | Instruction |
+| $D(p)$ | Expression depth immediately before execution | Reachable instruction |
+| $W(p)$ | Exclusive register bound, $S+D(p)$ | Reachable instruction |
 
-The active window occupies the half-open interval `[B, B + W(p))`. Temporary `i` occupies
-`B + S + i` for `0 <= i < D(p)`. At depth zero the temporary region is empty.
+The active window occupies the half-open interval $[B,B+W(p))$. Temporary $i$ occupies
+$B+S+i$ for $0 \le i < D(p)$. At depth zero the temporary region is empty.
 
 ```text
 value stack, increasing index ->
@@ -49,29 +49,39 @@ Lowering starts at offset zero with depth zero. For each reachable instruction, 
 subtracts the input count and adds the output count. The counts include operands whose arity
 the instruction encodes. The resulting depth applies to ordinary successors.
 
-Some edges carry a different state. The following depths use the **incoming** depth `D`.
+Some edges carry a different state. The following depths use the **incoming** depth $D$.
 
 | Edge | Depth at target |
 | --- | ---: |
-| `try_begin` handler | `D + 1` |
-| `try_finally` handler | `D + 2` |
-| `iter_next` or `push_resume` branch | `D` |
+| `try_begin` handler | $D + 1$ |
+| `try_finally` handler | $D + 2$ |
+| `iter_next` or `push_resume` branch | $D$ |
 
 The first incoming edge fixes the target depth. Every subsequent edge must agree, including
 loop back edges. A join therefore requires no register moves to reconcile operand positions.
 Lowering returns `InvalidCode` on underflow, conflicting depths or a target outside the bytecode.
 
+```mermaid
+flowchart TD
+    A[Incoming edge] --> B{Known depth?}
+    B -->|No| C[Record depth]
+    C --> D[Queue target for analysis]
+    B -->|Yes| E{Depths agree?}
+    E -->|Yes| F[Reuse window]
+    E -->|No| G[Reject bytecode]
+```
+
 ### Calls and returns
 
-For a direct bytecode call, let `F` denote the slot containing the function. The callee's base
-is `F + 1`, the start of the argument region. Supplied positional parameters occupy their
+For a direct bytecode call, let $F$ denote the slot containing the function. The callee's base
+is $F + 1$, the start of the argument region. Supplied positional parameters occupy their
 argument slots. Missing parameters receive `undefined`. Rest parameters and `arguments` may
 require separate storage.
 
 | Call form | Caller operands, low to high | Result slot (`ret_sp`) |
 | --- | --- | --- |
-| Ordinary | function, arguments | `F` |
-| Method | receiver, function, arguments | `F - 1` |
+| Ordinary | function, arguments | $F$ |
+| Method | receiver, function, arguments | $F - 1$ |
 
 A normal return replaces the call operands with one value at `ret_sp`. The caller's operand
 prefix below that slot survives the call. The frame records `ret_sp` separately from `base`
@@ -82,9 +92,9 @@ remains or if the base plus fixed slots, maximum depth and 16 slots of headroom 
 
 ### Encoding
 
-For `L` bytes of bytecode, the function stores an adjacent `L`-byte map. A reachable instruction
-reads `map[p]`. Values below 255 encode `W(p)` directly. The escape value 255 selects a
-little-endian `u32` at byte offset `4 * p` in the wide table.
+For $L$ bytes of bytecode, the function stores an adjacent $L$-byte map. A reachable instruction
+reads `map[p]`. Values below 255 encode $W(p)$ directly. The escape value 255 selects a
+little-endian `u32` at byte offset $4p$ in the wide table.
 
 ```text
 function payload
@@ -112,7 +122,8 @@ defined bound. The escape byte alone establishes neither reachability nor a vali
 | Inline register operands | Operand locations travel with the opcode | Wider operands change instruction sizes and require recalculating offsets. |
 | Separate dense map | Direct indexing by unchanged bytecode offset | Dispatch reads a second stream. One wide function reserves a full wide table. |
 
-The current layout uses `2L` bytes when `S + max_depth < 255` and `6L` otherwise, excluding
+Let $D_{\max}$ denote the function's maximum temporary depth.
+The current layout uses $2L$ bytes when $S+D_{\max} < 255$ and $6L$ otherwise, excluding
 headers and alignment. These are storage costs derived from the encoding. They imply no
 dispatch speedup. A sparse wide table would reduce space for rare escapes at the cost of an
 additional index or search.

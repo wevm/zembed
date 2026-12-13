@@ -96,6 +96,20 @@ The base hash covers all `pinned` bytes of the original base. The trailer covers
 record from magic through packed bytes, excluding the cell prefix. Both use Wyhash with seed
 `0x7a6a73`. Neither authenticates the writer.
 
+The destination needs the same initial realm, even for a snapshot that contains no
+replacement runs. The record carries the changes and the execution positions separately.
+
+```mermaid
+flowchart TD
+    A[Initial realm] -->|Matching base hash| H[Rebuild pinned region]
+    S[Snapshot] -->|Replacement runs| H
+    S -->|Packed suffix| D[Expand new allocations]
+    H --> V[Check references and frames]
+    D --> V
+    S -->|Roots and stack| V
+    V -->|Accepted| R[Stopped VM on destination host]
+```
+
 ### Ownership and failure
 
 The host supplies the original base in the destination and preserves any shared template.

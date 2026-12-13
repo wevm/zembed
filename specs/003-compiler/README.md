@@ -1,6 +1,6 @@
 # 003. Compiler
 
-**The compiler translates JavaScript source into heap-resident functions and resolves names without retaining a syntax tree.**
+**The compiler translates JavaScript and erasable TypeScript source into heap-resident functions and resolves names without retaining a syntax tree.**
 
 ## Motivation
 
@@ -30,6 +30,16 @@ emits the current operator. Exponentiation admits another exponentiation on the 
 Short-circuit operators branch with the left value intact. Only the path that evaluates the
 right operand discards the left one.
 
+### Type erasure
+
+The initial cell module can opt into TypeScript. **Erasure** consumes type syntax without
+emitting instructions or checking that runtime values satisfy the types. The parser must
+still distinguish type arguments from comparisons before it emits an expression.
+
+For $n$ source bytes, the typed parser starts with $\min(16n+256,2^{32}-1)$ token advances.
+Each `advance` spends one, including repeated probes. Exhaustion reports `type syntax too complex`.
+This limit bounds token advances separately from execution fuel.
+
 ### Binding a name
 
 A **scope** holds a name table and pending uses. A **slot** is a numbered location in one
@@ -40,14 +50,16 @@ For an ordinary name read or write, `emitRef` records the name, access, function
 offset in a `Ref`. The instruction reserves a two-byte index after the opcode. Closing the
 innermost scope supplies its complete name table, including later declarations.
 
-```text
-pending use at scope close
-  match here ---------> declaration index or global name
-  miss in block ------> same use on parent scope
-  miss across function boundary
-      |---------------> capture index in inner code
-      +---------------> request for its source on enclosing scope
-  miss at root -------> global name in function's constant table
+```mermaid
+flowchart TD
+    U[Unresolved use] --> D{Declared here?}
+    D -->|Yes| B[Bind to declaration]
+    D -->|No| P{Parent scope?}
+    P -->|Same function| S[Forward use]
+    P -->|Outer function| C[Assign inner capture]
+    C -->|Find its source| S
+    S --> D
+    P -->|No parent| G[Use global name]
 ```
 
 Each function shares one capture per name. An intervening function can forward a capture
@@ -121,7 +133,7 @@ closure, but does not promise to rewind the heap.
 | Environment lookup by name | No capture patching at compilation. | Retains environments and may search each enclosing scope on every access. |
 | Fixed-width pending references | Final local and capture accesses index storage directly. | Holds use records and can revisit code for each distinct global capture. |
 
-For `R` uses under `H` nested blocks, forwarding can cost `R * H` scope visits. Capture
+For $R$ uses under $H$ nested blocks, forwarding can cost $RH$ scope visits. Capture
 deduplication also scans the function's capture list. Direct emission alone does not establish
 linear compile time or constant scratch space.
 
@@ -129,6 +141,7 @@ linear compile time or constant scratch space.
 
 | Claim | Evidence | Scope |
 | --- | --- | --- |
+| Type erasure | [Typed cells](../../tests/migration/typescript.mjs) | Compares native and Wasm outcomes, including ambiguous comparisons, excessive nesting and dynamic code. |
 | Binding lifetime | [Cell cases](../../tests/js/basics.js) and [recorded replies](../../tests/js/basics.out) | `closures` shares a counter. `loops` reports `0,1,2,10,20` across classic and iterable loops. |
 | Delayed errors | [Differential runner](../../tools/jsdiff.zig) on the same cases | `captured-global-write` includes a write through two functions. `tdz` reports an uninitialized read at `1:6`, not the reentry case. |
 | Linker handoff | [Module runner](../../tools/jsmod.zig) and [graphs](../../tests/js/modules.txt) | `live-binding` observes an update through two imports. `hoisted-function-in-cycle` calls an export before its module body runs. |

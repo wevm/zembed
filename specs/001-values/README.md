@@ -43,6 +43,19 @@ Neither operation converts between JavaScript types.
 
 ### Tags and referents
 
+Only a reference tag makes the payload a heap offset. A collector that followed every low
+word as an offset could mistake part of a number for a live object.
+
+```mermaid
+flowchart TD
+    V[Value slot] --> P{Prefix 0xFFF9?}
+    P -->|No| N[Read all 64 bits as a Number]
+    P -->|Yes| T{Tag kind}
+    T -->|Immediate| I[Read the constant in place]
+    T -->|Reference| O[Use payload as a heap offset]
+    O --> C[Read the cell for that tag]
+```
+
 A **heap cell** is a block in the [heap](../002-heap/README.md). A reference payload
 counts bytes from the arena origin to the cell header. The tag identifies the use of the
 word. The header identifies the storage layout.

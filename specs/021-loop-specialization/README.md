@@ -47,19 +47,35 @@ The separate iterator form does not require the leading comparison.
 
 ### Whole iterations
 
-Let `F` denote the slice fuel at entry, `c` the cost of a successful iteration and `n` the
+Let $F$ denote the slice fuel at entry, $c$ the cost of a successful iteration and $n$ the
 remaining successful trips. A fixed-cost block can execute at most the following prefix.
 The test that eventually fails belongs to ordinary dispatch.
 
-```text
-c = 1 test + 1 back edge + other polls on the accepted path
-k = min(n, floor(F / c))
-after k trips:     fuel = F - k*c       pc = loop head
-```
+For a comparison loop, $c$ counts the test, the back edge and any other polls on the
+accepted path. After $k$ trips the program counter points at the loop head again.
 
-The general interpreter need not predict `n`. It checks the balance and comparison before
-each trip, executes the body in order, then subtracts `c`. On return it writes the final
+$$
+k=\min\left(n,\left\lfloor\frac{F}{c}\right\rfloor\right),
+\qquad F_{\text{left}}=F-kc.
+$$
+
+The general interpreter need not predict $n$. It checks the balance and comparison before
+each trip, executes the body in order, then subtracts $c$. On return it writes the final
 numeric destinations to locals, selected fields or an accumulator in the caller.
+
+The comparison and fuel checks protect the same boundary. Neither a failed test nor a
+partly funded trip can publish a partial set of updates.
+
+```mermaid
+flowchart TD
+    A[Load numeric registers] --> B{Full trip funded?}
+    B -->|Yes| C{Loop test passes?}
+    C -->|Yes| D[Update registers and debit trip]
+    D --> B
+    B -->|No| W[Write back completed trips]
+    C -->|No| W
+    W --> R[Dispatch at loop head]
+```
 
 A **counter fold** adds the current index to a running total, then changes the index by one.
 `foldCounter` requires distinct index, bound and total registers. The index and bound must
@@ -68,6 +84,30 @@ be integers of magnitude at most 2,147,483,647.
 The increasing form uses `<` or `<=`, the decreasing form `>` or `>=`. With nonnegative
 distance in that direction, the trip count is the distance plus one for an inclusive test.
 The fold computes the count once but still performs each addition in order.
+
+### Exact series
+
+Before `foldCounter`, `foldSeries` can replace repeated additions with one integer
+calculation. It accepts a positive increasing index, a nonnegative integer accumulator
+and a restricted term: the index, a positive integral multiple or its square.
+
+Let $l$ and $h=l+k-1$ be the first and last indices of the funded prefix, with $k>0$.
+For a fixed factor $a$, the linear and squared terms have closed forms:
+
+$$
+\begin{aligned}
+\sum_{j=l}^{h}aj &= \frac{ak(l+h)}{2}, \\
+\sum_{j=l}^{h}j^2 &= Q(h)-Q(l-1), \qquad Q(t)=\frac{t(t+1)(2t+1)}{6}.
+\end{aligned}
+$$
+
+The engine uses 128-bit integers for these intermediates. Without a remainder, the
+initial accumulator plus the sum must not exceed $2^{53}$. Nonnegative terms then keep
+every partial sum exact in binary64.
+
+With a positive integer modulus $m$ and initial accumulator $s$, the largest term plus
+$\max(s,m-1)$ must fit that same bound. Only then can the engine move the remainder
+outside the sum without losing a rounding step. Both paths still debit $kc$ fuel.
 
 ### Data access
 
@@ -79,6 +119,7 @@ still find the key elsewhere on the same object.
 | --- | --- | --- |
 | Plain row | Own, nonprivate data fields on a plain object other than an arguments object | Check each key and load numbers or string lengths before updating the total. |
 | Repeated rows | Integral period from 1 to 32, within the source, independent of index and total | Evaluate one period into a table, then add its entries in order from the current phase. |
+| Numeric array | Nonempty array and in-range stop | Add elements in order. Return to dispatch before the first hole or nonnumber. |
 | Unsigned byte view | `Uint8Array` or `Uint8ClampedArray`, valid span and in-range stop | Borrow the byte span. A length lookup requires the intrinsic getter. |
 | String table | One array of 1 to 32 strings, with a constant index mask below its length | Read UTF-16 lengths. A supported concatenation followed by `length` adds lengths without building the string. |
 
@@ -131,7 +172,7 @@ the original loop. The cost includes nested calls and branches, not just the enc
 ## Laws and invariants
 
 - **Prefix.** A batch commits only consecutive complete iterations from the current head. A guard miss neither skips nor duplicates the first excluded trip.
-- **Order.** A fold preserves the operation order and rounding of the source. A cached projection is not a cached partial sum.
+- **Order.** A fold must preserve each observable rounding effect. Only an exact series can replace the ordered additions with a formula. A cached projection is not a cached partial sum.
 - **Visibility.** Only private computations may precede a fallible publication. Published effects require a matching debit.
 - **Borrow lifetime.** No borrowed field pointer or view survives movement of heap cells or a return to dispatch.
 - **Progress.** Each accepted trip has positive cost. Finite fuel bounds the batch even when the index stops changing. A miss returns control without promising another successful trip.
@@ -144,9 +185,10 @@ the original loop. The cost includes nested calls and branches, not just the enc
 | Closed-form sum | Constant work for an exact arithmetic progression | Requires a proof that intermediate rounding cannot affect the answer and that the count respects the slice. |
 | Cache a period's sum | One addition per period | Changes rounding. Caching individual terms uses up to 32 doubles and still needs one addition per trip. |
 
-The numeric file alone occupies 2,048 bytes regardless of trip count. For `k` trips over
-`m` operations, the general block takes order `k*m` operation visits. The counter fold takes
-order `k` additions. Neither estimate includes JavaScript heap growth from real records.
+The numeric file alone occupies 2,048 bytes regardless of trip count. For $k$ trips over
+$m$ operations, the general block takes order $km$ operation visits. The counter fold takes
+order $k$ additions. An accepted exact series instead uses constant arithmetic work.
+These estimates exclude heap growth from real records.
 
 ## Verification
 
@@ -154,7 +196,7 @@ order `k` additions. Neither estimate includes JavaScript heap growth from real 
 | --- | --- | --- |
 | Fixed charge | [Lean `Register.batch`](../018-cells/lean/Execution.lean) and [mutation `extra_iteration`](../018-cells/lean/execution.mutations.json) | Proved for positive constant cost and arbitrary natural counts and fuel. It assumes the decoder chose the correct cost and trip count. |
 | Numeric order and guards | [Cases](../../tests/js/basics.js) and [replies](../../tests/js/basics.out) | `numeric-back-edges` covers descending updates and masks. `register-field-guards` changes key order, inserts a getter and exercises inheritance and conversion. `register-string-length` includes a nonstring. |
-| Whole-prefix accounting | [Simulation `loopFuel`](../../tests/sim/zjs.zig) | Compares reports and fuel across slices 1, 0 and 503 for insertions, deletions, balanced stack operations and an array pipeline. |
+| Whole-prefix accounting | [Simulation `loopFuel`](../../tests/sim/zjs.zig) | Compares reports and fuel across slices 1, 0 and 503 for insertions, deletions, balanced stack operations and an array pipeline. It also covers scaled sums, squares on both sides of the exactness bound and a getter that changes the next element. |
 | Workload cost | [Session workloads](../../bench/sessions.zig) and [driver](../../bench/cells.zig) | `session-numeric` and `session-objects` measure whole processes. Reuse of a prepared module also affects repeated runs. The timings do not isolate decoding. |
 
 ```sh
@@ -169,7 +211,7 @@ zig build bench -- --filter session-numeric --rounds 12
 
 ## References
 
-- [Back-edge admission](../../src/run.zig) and [block decoder](../../src/loop.zig): `decode`, `reduce`, `Projection`, `Leaf`
+- [Back-edge admission](../../src/run.zig) and [block decoder](../../src/loop.zig): `decode`, `foldSeries`, `reduce`, `Projection`, `Leaf`
 - [Array code](../../src/builtins.js) and [specialized bodies](../../src/array_loop.zig)
 - [Transient tiering](../014-transient-tiering/README.md) and [reconstructive execution](../022-reconstructive-execution/README.md)
 

@@ -29,6 +29,14 @@ over a missing separator.
 - **Strings.** Unescaped Latin-1 input needs no width calculation. Escapes require a scan for length and width, then a second pass into the new string. Each Unicode escape contributes one UTF-16 unit. The scanner rejects unescaped control characters.
 - **Diagnostics.** Invalid text raises `SyntaxError`. Diagnostic positions count UTF-8 bytes, not heap units. `place` starts stack lines and columns at one and counts a carriage return plus line feed as one break. `fail` separately advances an extra byte after a line break, so message columns can differ.
 
+Outside size-optimized builds, `integerArray` first checks narrow inputs of at least
+1,024 units for a flat integer array without whitespace. Each integer permits a minus sign
+and at most 15 digits, with no redundant leading zeros.
+
+A match counts the elements before allocation and fills the array on a second pass.
+A miss leaves syntax errors to the general parser. This path precedes the tape lookup
+and needs no pending slot for each element.
+
 ### Unfinished containers
 
 A private heap array holds **pending** values, the members not yet inside a completed
@@ -39,15 +47,18 @@ of the innermost container. A numeric marker just before `start` encodes the par
 pending values, increasing index ->
 0                             start-1   start                        used
 | enclosing markers, members  | marker  | members of open container | free ... |
-                              2 * parent_start + parent_is_array
+                              ^ parent start and container kind
 
 array members:    value ...
 object members:   key value ... [key awaiting a value]
 ```
 
+For parent start $p$, the marker equals $2p+a$, where $a$ is one for an array and zero
+for an object. The low bit recovers the kind and the remaining bits recover the start.
+
 1. **Open.** Push the marker, set `start` to the new `used` and select the kind from the opener. An immediate closer finishes an empty container.
 2. **Extend.** For an object, consume a string key and colon before its value. Append each completed value. A comma requires another member.
-3. **Close.** Build a container from `[start, used)`. Restore the parent from the marker and discard the marker and members. Deliver the new container as one value.
+3. **Close.** Build a container from $[\mathrm{start},\mathrm{used})$. Restore the parent from the marker and discard the marker and members. Deliver the new container as one value.
 4. **Finish.** At depth zero, accept exactly one value followed by end of input. Other tokens after the root cause a syntax error.
 
 The parser checks depth before the next value. At 3,205 open containers it raises `RangeError`
@@ -68,13 +79,11 @@ Outside the size-optimized build the engine can record a **tape**, an array of i
 to rebuild a value after its children. A source needs at least 1,024 units. The parser skips
 the cache on a collection retry or under injected allocation failures.
 
-```text
-tape entry                       effect on pending values
-immutable scalar or string key   push the value
-object tag, payload 1 + 2n + a   replace the last n slots with one fresh container
-                                 a = 1 for an array, 0 for an object
-                                 n counts both keys and values for an object
-```
+A scalar or string key pushes its immutable value. A container entry replaces the last
+$n$ slots with one fresh container. For objects, $n$ counts both keys and values.
+
+The entry uses the object tag with payload $1+2n+a$, where $a$ equals one for an array
+and zero for an object. Children therefore precede their parent on the tape.
 
 The tag describes a reduction, not an earlier object. The first eligible
 source after collection can record immediately. A different source in the same collection
@@ -116,17 +125,20 @@ A **replacer** either transforms each value or lists object keys. The wrapper re
 to unique strings in first occurrence order, accepting numbers, strings and their boxes.
 The **gap** is the indentation per level, at most ten spaces or the first ten string units.
 
-```text
-function replacer  -> JavaScript walk
-property list      -> native measure -> allocate string -> native fill
-neither            -> native direct  -> claim narrow string
-                              | wide unit, insufficient room or allocation needed
-                              +-------> native measure -> allocate string -> native fill
-native walk needs JavaScript -> abandon native walk -> JavaScript walk from root
+```mermaid
+flowchart TD
+    A{Replacer} -->|Function| J[JavaScript from root]
+    A -->|Key list| M[Measure length and width]
+    A -->|None| D[Try direct output]
+    D -->|Narrow text fits| N[Claim narrow string]
+    D -->|Cannot fit directly| M
+    D -->|Needs user code| J
+    M -->|Needs user code| J
+    M -->|Text measured| F[Allocate and fill string]
 ```
 
 The direct walk writes after the heap's current allocation boundary, leaving 16 bytes for
-the header. With `room` free bytes it permits `room - 32` bytes of text if `room > 32`.
+the header. With `room` free bytes it permits $\mathrm{room} - 32$ bytes of text if $\mathrm{room}>32$.
 It cannot allocate or collect there. Only success commits the bytes as a Latin-1 string.
 
 The measured path counts units and whether any unit exceeds Latin-1. It allocates one output
@@ -198,7 +210,7 @@ Repeated references can expand a small input graph into much larger output.
 
 | Claim | Evidence | Scope |
 | --- | --- | --- |
-| Recognition and replay | [JSON cases](../../tests/js/json.js) and [recorded replies](../../tests/js/json.out) via [jsdiff](../../tools/jsdiff.zig) | `json-parse-positions` covers multibyte text and line breaks. `json-parse-independence` mutates nested results across repeated parses. It does not count tape hits. |
+| Recognition and replay | [JSON cases](../../tests/js/json.js) and [recorded replies](../../tests/js/json.out) via [jsdiff](../../tools/jsdiff.zig) | `json-integer-array` checks negative zero and malformed tails. `json-parse-positions` covers multibyte text and line breaks. `json-parse-independence` mutates nested results across repeated parses. It does not count tape hits. |
 | Source and callback order | [Reviver and replacer cases](../../tests/js/json.js) | `reviver-32` repeats a key. `reviver-33` changes a later element. `json-stringify-replacer-calls` records the order of `toJSON` and the replacer. |
 | Cycles and raw text | [JSON cases](../../tests/js/json.js), [web cases](../../tests/js/web.js) and [web replies](../../tests/js/web.out) | `json-stringify-circular` contrasts sharing with cycles. `w1-35` through `w1-38` cover the wrapper and rejected spellings. |
 | Conformance gaps | [test262 runner](../../tools/test262.zig) and [failure list](../../tests/test262/zjs-failures.txt) | Known failures include nonconfigurable properties during revival and conversion of boxed values and indentation. A matching baseline does not mean all cases pass. |

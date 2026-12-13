@@ -17,7 +17,7 @@ Variable-length encoding would instead make the byte offset depend on all preced
 ### Storage and identity
 
 A **code unit** is an unsigned 16-bit value. A narrow string stores each unit as a single
-Latin-1 byte, so every unit must fit in `0..255`. A wide string stores each as a `u16`.
+Latin-1 byte, so every unit must fit in $[0,255]$. A wide string stores each as a `u16`.
 The width belongs to the cell, not the value slot or the operation that reads it.
 
 ```text
@@ -51,15 +51,15 @@ A **code point** is a number from zero through `0x10FFFF`. UTF-16 represents a p
 `0xFFFF` with a high surrogate followed by a low surrogate. A surrogate without its partner
 is a valid JavaScript unit but cannot encode a Unicode scalar value by itself.
 
-```text
-scan at unit i < n
-    high in D800..DBFF and next in DC00..DFFF
-        point = 0x10000 + (high - 0xD800)*1024 + (low - 0xDC00)
-        next index = i + 2
-    otherwise
-        point = unit[i]
-        next index = i + 1
-```
+At position $i$, a high surrogate (`0xD800` through `0xDBFF`) and a following low surrogate
+(`0xDC00` through `0xDFFF`) form a pair. Subtract the start of each range to obtain two
+ten-bit offsets $h$ and $\ell$.
+
+$$
+\text{code point}=2^{16}+2^{10}h+\ell.
+$$
+
+A pair advances the scan to $i+2$. Otherwise the scan returns the unit itself and advances to $i+1$.
 
 `Heap.utf16` scans for width before copying. `Heap.utf8` decodes twice, first to count units
 and select width, then to fill them. Its lenient decoder consumes one byte on failure and
@@ -72,6 +72,20 @@ report failure. Even successful output cannot reconstruct an original lone surro
 `isWellFormed` checks for lone surrogates. `toWellFormed` returns the input if none occur.
 Otherwise it copies the units into a wide cell and replaces each lone surrogate in place
 in that copy. The unit count and every valid pair survive repair.
+
+The unit index advances independently of the number of bytes that reach the host.
+
+```mermaid
+flowchart TD
+    A[Read a UTF-16 unit] --> P{Surrogate pair?}
+    P -->|Yes| C[Combine both units]
+    P -->|No| S{Lone surrogate?}
+    S -->|Yes| R[Use U+FFFD]
+    S -->|No| U[Use the single unit]
+    C --> W[Write UTF-8 bytes]
+    R --> W
+    U --> W
+```
 
 ### Construction and access
 
@@ -100,7 +114,7 @@ If allocation requests collection, retry therefore starts at the same unit, even
 bounds. `substring` clamps endpoints to the string and orders them. `substr` interprets its
 second argument as a length. None adjusts a cut to preserve a surrogate pair.
 
-The heap copies a selected half-open range `[from, to)` into a new flat cell. For a wide
+The heap copies a selected half-open range $[\mathrm{from},\mathrm{to})$ into a new flat cell. For a wide
 source, it tests just that range for a possible narrow copy. A small result does not keep
 the rest of the source alive.
 
@@ -130,7 +144,7 @@ Padding fills exactly the missing units with repetitions and a possible prefix o
 filler. An empty filler leaves the source unchanged. `repeat` rejects negative or infinite
 counts with `RangeError`. After that check, an empty source needs no count-sized loop.
 
-Padding, repetition and native array join check growth against `2^30 - 1` units and raise
+Padding, repetition and native array join check growth against $2^{30} - 1$ units and raise
 `RangeError` on excess. Binary string `+` reports `InternalError` at that boundary.
 These checks do not reserve memory. A shorter string can still exhaust the host heap.
 
@@ -140,13 +154,13 @@ holds a fallback error if even the exception allocation fails.
 
 ### Search and split
 
-For source length `n` and pattern length `m`, a candidate start `i` must satisfy
-`i + m <= n`. `find` returns the first match at or beyond the supplied start. An empty
-pattern matches there if the start is at most `n`. The general scan compares units.
+For source length $n$ and pattern length $m$, a candidate start $i$ must satisfy
+$i+m \le n$. `find` returns the first match at or beyond the supplied start. An empty
+pattern matches there if the start is at most $n$. The general scan compares units.
 
 For two narrow strings and a nonempty pattern, each byte index is a unit index. Where
 the target supports vectors, `findBytes` tests a block of starts together. A **lane** is one
-byte position in that block. Let `L` be the target's vector length in bytes.
+byte position in that block. Let $L$ be the target's vector length in bytes.
 
 ```text
 candidate starts   p            ... p + L - 1
@@ -160,11 +174,11 @@ and compares the remaining bytes before accepting. Only complete blocks of legal
 enter this path. A scalar loop handles the tail or the entire search without vectors.
 
 For literal separators, `split` converts the limit to an unsigned 32-bit count, defaulting
-to `2^32 - 1`. A zero limit returns an empty array. An empty separator emits individual
+to $2^{32} - 1$. A zero limit returns an empty array. An empty separator emits individual
 units. Otherwise the next search starts after the whole separator, so matches cannot overlap.
 
-`splitByte` requires narrow operands, a one-byte separator, vector support, `L <= n < max_elements`
-and a limit above `n`. It counts separators to reserve one more slot than the count, then
+`splitByte` requires narrow operands, a one-byte separator, vector support, $L \le n < \mathrm{max\_elements}$
+and a limit above $n$. It counts separators to reserve one more slot than the count, then
 cuts at each match. Consecutive and terminal separators therefore preserve empty fields.
 
 The last narrow join records its result offset, source array offset and collection count.
@@ -195,14 +209,14 @@ Unicode normalization or form validation.
 
 | Representation | Benefit | Cost |
 | --- | --- | --- |
-| Uniform UTF-16 | One copy path and constant-time indexing | Always spends `2n` payload bytes rather than `n` for Latin-1. |
+| Uniform UTF-16 | One copy path and constant-time indexing | Always spends $2n$ payload bytes rather than $n$ for Latin-1. |
 | Variable-length bytes with surrogate support | Compact ASCII and direct streaming of scalar runs | Unit lookup needs a scan or a separate index. A cut inside a pair needs special handling. |
 | Tree of concatenated pieces | Constant-size nodes defer prefix copies | Lookup follows tree depth. Flattening for contiguous scans needs another buffer and can fail later. |
 | Slice views | Constant-time range creation | A small live range can retain a large backing allocation through collection and snapshots. |
 
 Flat storage makes indexing constant time and copying a range linear in its length.
 Repeated one-unit appends can copy quadratically many units. Join needs linear work in
-parts plus output length after conversion. The endpoint filter still permits `O(n*m)`
+parts plus output length after conversion. The endpoint filter still permits $O(nm)$
 comparisons when many starts survive. These are derived costs.
 
 ## Verification

@@ -14,12 +14,6 @@ A promise starts pending. Fulfillment supplies a value and rejection supplies a 
 
 The resolve and reject functions share a one-use guard. Resolving with a **thenable**, an object with a callable `then`, can leave the promise pending while it adopts the object's eventual outcome. The first invocation still consumes the guard. Settlement separately checks that the promise remains pending.
 
-```text
-                     +-- fulfill(value) --> fulfilled
-pending -------------+
-                     +-- reject(reason) --> rejected
-```
-
 ### Transfer to the queue
 
 A **reaction** records what to do on either outcome. It stores two handlers, a target and a kind. A **job** stores the selected handler, its argument, the target and a dispatch tag. Each record occupies four value slots.
@@ -30,6 +24,18 @@ A **reaction** records what to do on either outcome. It stores two handlers, a t
 | Settle | Transfer reactions in registration order and record the outcome. | Leave the outcome and queue unchanged. |
 
 Settlement reserves capacity for the entire batch before it changes the promise. A failed reservation cannot publish a partial batch. After transfer, the promise releases its reaction list. The transfer takes work proportional to the number of pending reactions.
+
+```mermaid
+flowchart TD
+    R[Register reaction] --> P{Promise pending?}
+    P -->|Yes| L[Append to reaction list]
+    L -->|Fulfill or reject| B[Select handlers in list order]
+    B -->|Reserved batch| Q[Job queue]
+    P -->|No| J[Select handler for stored outcome]
+    J -->|One job| Q
+    Q -->|Oldest job first| H[Checkpoint runs job]
+    H -->|Append jobs| Q
+```
 
 ### Checkpoints
 

@@ -18,7 +18,7 @@ Keeping all free space at one end makes allocation independent of the number of 
 
 An **arena** is the logical byte range of the heap. A **heap cell** is one allocation in
 that range, distinct from the [cell](../018-cells/README.md) that hosts a run. `Heap.init`
-requires a 16-byte aligned buffer of at least 256 KiB and at most `2^32 - 1` bytes.
+requires a 16-byte aligned buffer of at least 256 KiB and at most $2^{32} - 1$ bytes.
 
 Offset zero denotes no cell. The first 16 bytes never contain a cell. `top` starts at 16
 and names the first unused byte. The ordinary allocation limit leaves 64 KiB at the end
@@ -38,7 +38,7 @@ sets `pinned` to the image end. **Pinned** cells keep their positions even when 
 The **frozen** prefix contains only immutable cells whose references stay within the prefix.
 
 Without an image both bounds start at zero. A zero `frozen` also permits a wholly private
-image. The first movable offset is `max(16, pinned)`. The stack, frames and collector
+image. The first movable offset is $\max(16,\mathrm{pinned})$. The stack, frames and collector
 scratch occupy separate host buffers and do not count toward `top`.
 
 ### Storage behind an offset
@@ -79,7 +79,7 @@ Only `size` determines the next cell start.
 | 3, raw | `flags` selects bytes, [values](../001-values/README.md) or property records. `len` can record used bytes, not capacity. |
 | 4, code | An 80-byte function record including the header, with offsets to bytecode, constants, captures, source information and names. |
 
-`raw(T, at)` exposes `floor((size - 16) / sizeof(T))` entries, including space gained
+`raw(T, at)` exposes $\lfloor(\mathrm{size}-16)/\mathrm{sizeof}(T)\rfloor$ entries, including space gained
 by rounding. The caller supplies the element type and logical length. The collector uses
 the stored raw kind, not `T`, to distinguish references from uninterpreted bytes.
 
@@ -97,19 +97,32 @@ relative to object start A
                                 ^ props = A + 32 ^ entries = props + 16
 ```
 
-For an inline capacity `C` from one through eight, the object occupies `48 + 16C`
-bytes. `A + 32` is an interior marker, not a cell reference. The collector visits `count`
+For an inline capacity $C$ from one through eight, the object occupies $48+16C$
+bytes. $A + 32$ is an interior marker, not a cell reference. The collector visits `count`
 entries directly and rebuilds the marker from the object's destination.
 
-On growth, `setOwn` allocates a raw table with capacity `max(4, 2C)` and copies the used
+On growth, `setOwn` allocates a raw table with capacity $\max(4,2C)$ and copies the used
 entries. It resets the overlapping ordinary fields before installing the external table.
 The original allocation keeps its size. Failure to allocate leaves the old table intact.
 
 ### Allocation and exhaustion
 
-For `P` payload bytes, `allocate` computes `N = alignUp(16 + P, 16)` in 64 bits.
-If `top + N > limit`, it returns `NeedGc` without advancing `top`. Equality fits.
-Otherwise ordinary allocation claims `[top, top + N)` and returns the old `top`.
+The allocation limit excludes the emergency reserve. An ordinary request can fail even
+when the arena still has unused bytes.
+
+```mermaid
+flowchart TD
+    A[Payload plus header] --> B[Round up to a 16-byte boundary]
+    B --> C{Fits the limit?}
+    C -->|Yes| D[Advance top and initialize the cell]
+    D --> E[Return the old top as its offset]
+    C -->|No| F[Leave top unchanged]
+    F --> G[Report NeedGc to the caller]
+```
+
+For $P$ payload bytes, `allocate` computes $N = 16\lceil(16+P)/16\rceil$ in 64 bits.
+If $\mathrm{top}+N > \mathrm{limit}$, it returns `NeedGc` without advancing `top`. Equality fits.
+Otherwise ordinary allocation claims $[\mathrm{top},\mathrm{top}+N)$ and returns the old `top`.
 
 `alloc` clears the entire extent before writing kind and size. `stringBuffer` clears only
 the header and padding. Its caller must fill every unit before another allocation or a

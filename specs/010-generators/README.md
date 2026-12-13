@@ -36,8 +36,8 @@ the heap representation of a suspended frame, or `undefined` when none remains.
 ### Movable activation
 
 The engine shares the activation format with [promise suspension](../011-promises/README.md).
-Let `B` be the frame base, `E` the exclusive save bound, `N = E - B` the saved register
-count and `H` the number of handlers above the frame's entry count.
+Let $B$ be the frame base, $E$ the exclusive save bound, $N=E-B$ the saved register
+count and $H$ the number of handlers above the frame's entry count.
 
 ```text
 generator.value -> activation
@@ -53,19 +53,20 @@ The program counter `pc` is a byte offset in the saved code. A handler records w
 to transfer control and where to place a completion. Only its stack index depends on the
 current caller. Saving the difference preserves the order and spacing of nested handlers.
 
-At start, `E` equals the stack end. For an ordinary yield, `E` names the outgoing operand.
+At start, $E$ equals the stack end. For an ordinary yield, $E$ names the outgoing operand.
 The caller receives that value, not a reference to the register. On the next normal resume
 the incoming value fills the same relative position. Delegation instead saves the full window.
 
-The next caller supplies a new base `B'`, its result position. `resumeFrame` checks for
-a spare frame and room for `H` more handlers. For `S` fixed slots and maximum temporary
-depth `D`, the value array must satisfy:
+The next caller supplies a new base $B'$, its result position. `resumeFrame` checks for
+a spare frame and room for $H$ more handlers. For $S$ fixed slots and maximum temporary
+depth $D$, the value array must satisfy:
 
-```text
-capacity - B' > max(N + 64, S + D + 16)
-restored handler index = B' + saved difference
-restored register i    = B' + i,  0 <= i < N
-```
+$$
+\mathrm{capacity}-B' > \max(N+64,S+D+16).
+$$
+
+The engine adds $B'$ to each saved handler difference. Register $i$ returns to slot
+$B'+i$ for $0\le i < N$.
 
 The largest future window matters even when few registers survive suspension. A failed
 check raises `RangeError` before installing the frame. On success the engine installs the
@@ -97,6 +98,19 @@ An ordinary yield prepares `{ value, done: false }`, saves the frame and only th
 the result. A normal body return prepares a final result. Completion or an exception that
 escapes the body clears the activation and sets Done. Allocation can require an
 [instruction retry](../020-instruction-retry/README.md) before result publication.
+
+For a synchronous `next`, the caller owns the active stack space. The generator keeps
+only the state it needs between calls.
+
+```mermaid
+flowchart TD
+    S[Saved start] -->|First next| R[Install frame at caller base]
+    R --> B[Execute body]
+    B -->|Yield| Y[Save registers and relative handlers]
+    Y -->|Yielded value| C[Caller]
+    C -->|Next input| R
+    B -->|Return or uncaught throw| D[Mark generator complete]
+```
 
 ### Delegation
 
@@ -166,9 +180,9 @@ must run promise jobs for this path to progress.
 | --- | --- | --- |
 | Private stack per generator | Switch stacks without copying registers | Retain stack capacity per suspended generator and relocate stack references on restore. |
 | Heap registers throughout | Suspend by changing the offset and state | Ordinary register access must address heap storage and keep it live throughout execution. |
-| Copy at suspension | Reuse the ordinary interpreter and release caller storage | Save and restore each take time proportional to `N + H`. |
+| Copy at suspension | Reuse the ordinary interpreter and release caller storage | Save and restore each take time proportional to $N + H$. |
 
-The two payloads occupy `8(5 + N) + 4(4 + 3H)` bytes before headers and alignment.
+The two payloads occupy $8(5+N)+4(4+3H)$ bytes before headers and alignment.
 Reuse avoids allocation, not register transfer. This calculation excludes objects reachable
 from registers and the async queue. It is not a memory measurement.
 

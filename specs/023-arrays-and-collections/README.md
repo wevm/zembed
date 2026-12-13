@@ -16,7 +16,7 @@ would exhaust a bounded heap even with few live keys.
 
 ### Two uses of a value buffer
 
-An **array index** is a decimal string in `[0, 2^32 - 2]` without redundant leading zeros.
+An **array index** is a decimal string in $[0, 2^{32} - 2]$ without redundant leading zeros.
 A **hole** is an internal marker, not the JavaScript value `undefined`. It means that a slot
 supplies no property or that an entry no longer participates in iteration.
 
@@ -48,17 +48,17 @@ write. Mutating paths must also respect object locks.
 | Operation | Effect on the buffer and length |
 | --- | --- |
 | Replace a slot | Keep the length. Filling the last slot from a hole can trigger a scan to clear `holey`. |
-| Grow to length `n` | Reserve space first. Mark the new interval with holes. |
+| Grow to length $n$ | Reserve space first. Mark the new interval with holes. |
 | Write at or beyond the end | Grow through the index and fill it. An append to a hole-free buffer preserves that state. |
 | Delete a configurable index | Remove its entry without shortening the array. |
-| Shrink to `n` | Discard the suffix down to `n` or stop above a nonconfigurable element. |
+| Shrink to $n$ | Discard the suffix down to $n$ or stop above a nonconfigurable element. |
 
-`reserve` chooses the larger of the request and twice the old capacity, capped at `2^28`
+`reserve` chooses the larger of the request and twice the old capacity, capped at $2^{28}$
 elements. Larger requests throw `RangeError`. `setIndex` also rejects an index above both
-`2^26` and twice the current length. The host heap can run out first. A gap consumes real slots.
+$2^{26}$ and twice the current length. The host heap can run out first. A gap consumes real slots.
 
 `length` is nonenumerable and nonconfigurable. Descriptor conversion rejects a nonintegral
-length or one outside `[0, 2^32 - 1]` before the attribute checks. A read-only length forbids
+length or one outside $[0, 2^{32} - 1]$ before the attribute checks. A read-only length forbids
 extension as well as shrinkage.
 
 `setArrayLength` computes the retained length before removing table entries. For a sealed
@@ -113,13 +113,24 @@ also discards it because moving object keys can change their hashes.
 
 ### Iterator positions and reclamation
 
-An iterator holds its source and the next pair index `p`. It skips holes and commits its new
+An iterator holds its source and the next pair index $p$. It skips holes and commits its new
 position after constructing the result. It can observe appends until it reports exhaustion.
 Then it drops the source and stays exhausted.
 
 The collector packs a map or set when at least 16 pairs are dead and dead pairs number at
 least as many as live pairs. Before moving entries it adjusts every live built-in iterator on
-that source. The new position counts live pairs in the old interval `[0, p)`.
+that source. The new position counts live pairs in the old interval $[0, p)$.
+
+The cursor counts positions, not keys. Removing a hole before the cursor shifts the
+cursor and the next live pair by the same amount.
+
+```text
+before     | live | hole | live | hole | next live pair | ... |
+                                       ^ old cursor
+                         +-------------+
+                         v new cursor
+after      | live | live | next live pair | ... | free slots |
+```
 
 Packing preserves order, clears the vacated suffix and sets the used count to the live count.
 It reuses capacity rather than shrinking the allocation. No native cursor survives across the
@@ -149,7 +160,7 @@ then does it drop dead keys and pack the survivors. Weak tables expose no entry 
 | Linked insertion order plus hash buckets | Deletion can unlink in constant time after lookup. | Links cost space per entry and a cursor needs a successor even after deletion. |
 | Contiguous pairs with optional index | Iteration scans contiguous storage. A failed index allocation leaves lookup available. | Dead pairs consume space until packing. Repair scans a prefix per affected iterator. |
 
-For capacity `C`, pairs occupy `16C` bytes and the optional index adds `8C` bytes before
+For capacity $C$, pairs occupy $16C$ bytes and the optional index adds $8C$ bytes before
 headers. A probe can inspect the entire index. These are layout and work bounds, not timings.
 
 ## Verification

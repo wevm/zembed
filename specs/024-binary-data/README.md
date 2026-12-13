@@ -34,16 +34,16 @@ ArrayBuffer     -              bytes offset  current bytes B   maximum M  flags
 
 The flags distinguish resizable, detached and immutable buffers. A fixed buffer reserves its
 initial length. A resizable buffer reserves its maximum at construction. The initial length
-cannot exceed that maximum. `newBuffer` rejects capacities above `2^31 - 1` bytes with
+cannot exceed that maximum. `newBuffer` rejects capacities above $2^{31} - 1$ bytes with
 `RangeError`. The host heap can exhaust its space below that limit.
 
 ### Buffer transitions
 
 | Operation | Preconditions and effect |
 | --- | --- |
-| Resize to `N` bytes | Require an attached, mutable, resizable buffer and `0 <= N <= M`. On growth zero `[B, N)` before publishing `B = N`. |
+| Resize to $N$ bytes | Require an attached, mutable, resizable buffer and $0 \le N \le M$. On growth zero $[B, N)$ before publishing $B=N$. |
 | Slice | Copy the selected interval. Keep the source attached. `sliceToImmutable` permits an immutable source. |
-| Transfer to `N` bytes | Allocate the destination and copy `min(B, N)` bytes. Leave any extension zero. Detach the source last. |
+| Transfer to $N$ bytes | Allocate the destination and copy $\min(B,N)$ bytes. Leave any extension zero. Detach the source last. |
 | Detach | Clear the bytes offset and current length, then set the detached flag. Keep the buffer object. |
 
 Shrinkage changes the visible bound, not the allocation. Growth cannot reveal the truncated
@@ -57,11 +57,11 @@ before the copy leaves the source attached.
 
 ### Deriving the visible range
 
-Let `O` denote the byte offset, `W` the width in bytes and `L` the requested element count.
-For `DataView` use `W = 1` and count bytes. An explicit length fixes the extent. Omitting it
-on a resizable buffer selects **tracking**, which derives the extent from the current `B`.
+Let $O$ denote the byte offset, $W$ the width in bytes and $L$ the requested element count.
+For `DataView` use $W=1$ and count bytes. An explicit length fixes the extent. Omitting it
+on a resizable buffer selects **tracking**, which derives the extent from the current $B$.
 
-Typed array construction requires `O` divisible by `W`. Without an explicit length on a fixed
+Typed array construction requires $O$ divisible by $W$. Without an explicit length on a fixed
 buffer, the remaining bytes must form whole elements. `DataView` needs no alignment. A detached
 buffer causes `TypeError`. Misalignment or an initial range outside the buffer causes `RangeError`.
 
@@ -69,13 +69,17 @@ buffer causes `TypeError`. Misalignment or an initial range outside the buffer c
 corresponding byte calculation for `DataView`. Both distinguish an invalid view from a valid
 empty one.
 
-```text
-detached or O > B                     -> invalid
-fixed and O + L * W > B               -> invalid
-fixed, otherwise                      -> n = L
-tracking, otherwise                   -> n = floor((B - O) / W)
-valid element i, 0 <= i < n           -> [O + i*W, O + (i+1)*W)
-```
+A detached buffer or $O>B$ invalidates either view. A fixed view also requires $O+LW\le B$.
+For a valid view the element count is
+
+$$
+n=\begin{cases}
+L & \text{fixed} \\
+\lfloor(B-O)/W\rfloor & \text{tracking.}
+\end{cases}
+$$
+
+Element $i$ occupies bytes $[O+iW,O+(i+1)W)$ for $0\le i < n$.
 
 A tracking view ignores an incomplete final element. A fixed view loses its entire range if
 the end no longer fits. Regrowth can restore the original range. Detachment cannot.
@@ -88,13 +92,27 @@ the end no longer fits. Regrowth can restore the original range. Detachment cann
 | `DataView.byteLength` or `byteOffset` | Throw `TypeError`. |
 | Either view's `buffer` | Return the original buffer object. |
 
+A resize changes the buffer once. Every view derives its own range from the new byte
+count on the next access.
+
+```mermaid
+flowchart TD
+    B[Buffer after resize] --> O{Offset still fits?}
+    O -->|No| I[Out of bounds]
+    O -->|Yes| T{Length mode}
+    T -->|Tracking| N[Count remaining whole elements]
+    T -->|Fixed| F{Entire range fits?}
+    F -->|No| I
+    F -->|Yes| L[Keep requested count]
+```
+
 ### Element access
 
 A **canonical numeric key** is a string that survives conversion to a number and back unchanged,
 plus the special spelling `-0`. `numericKey` tests at most 32 ASCII units. Other strings and
 symbols take the [ordinary property path](../009-objects/README.md).
 
-A numeric key selects an element only for an integer in `[0, n)` other than negative zero.
+A numeric key selects an element only for an integer in $[0, n)$ other than negative zero.
 `setNumeric` converts the input before checking the current index. Invalid indices take no
 write, even though conversion can throw. A valid index on immutable storage throws `TypeError`.
 
@@ -104,7 +122,7 @@ independent property slot to hold a replacement descriptor.
 
 | Width | Typed array kinds | Conversion |
 | --- | --- | --- |
-| 1 byte | `Int8`, `Uint8`, `Uint8Clamped` | Keep low bits for integers. Clamping maps NaN to zero, saturates to `[0, 255]` and rounds ties to even. |
+| 1 byte | `Int8`, `Uint8`, `Uint8Clamped` | Keep low bits for integers. Clamping maps NaN to zero, saturates to $[0, 255]$ and rounds ties to even. |
 | 2 bytes | `Int16`, `Uint16`, `Float16` | Store integer bits or round to half precision. |
 | 4 bytes | `Int32`, `Uint32`, `Float32` | Store integer bits or round to single precision. |
 | 8 bytes | `Float64`, `BigInt64`, `BigUint64` | Store double precision or the low 64 bits of a BigInt. |
@@ -153,7 +171,7 @@ error can follow writes to the prefix. It does not roll back those bytes.
 | Design | Benefit | Cost |
 | --- | --- | --- |
 | Allocate only the current length | Small initial footprint for a large declared maximum. | Growth can allocate and copy the full prefix or fail after construction. |
-| Reserve the maximum | Shrink changes one bound. Growth clears only the new interval. | The heap pays for `M` bytes even when `B` is small. |
+| Reserve the maximum | Shrink changes one bound. Growth clears only the new interval. | The heap pays for $M$ bytes even when $B$ is small. |
 | Move ownership on transfer | Compatible sizes can avoid a copy. | Changes of capacity or mutability need separate handling and a copy fallback. |
 
 The current transfer can hold both allocations at once. The source and destination maxima

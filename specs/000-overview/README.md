@@ -24,13 +24,14 @@ A **cell** adds a protocol around the VM. It runs a module, reports requests for
 work and accepts their results. The engine also supports direct calls without a cell.
 The two interfaces differ in who decides when to run deferred work.
 
-```text
-host                      cell                         engine
-storage, inputs  ------>  module and call protocol --> compile and execute
-                          |                            |
-report, requests <------  inspect completion   <------ value, exception or stop
-                          |                            |
-saved bytes      <------  cell state           +       VM snapshot
+```mermaid
+flowchart TD
+    H[Host] -->|Module, reply or next slice| C[Cell protocol]
+    C -->|Requests or final report| H
+    C -->|Start or resume| V[JavaScript engine]
+    V -->|Value, error or pause| C
+    C -->|Save cell and VM| S[Snapshot]
+    S -->|Restore| R[Same stop on another host]
 ```
 
 ### Represent the next operation

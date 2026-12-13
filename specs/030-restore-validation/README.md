@@ -20,14 +20,17 @@ The [snapshot reader](../015-snapshots/README.md) builds a candidate virtual mac
 buffers. A heap **cell** is one allocation. The enclosing host **cell** adds a scheduling
 protocol outside the engine record.
 
-```text
-engine record -> checksum, format, destination capacities
-              -> base identity, replacements, exact suffix expansion
-              -> cell extents, payload reconstruction, cell starts
-              -> roots and references
-              -> programs, closures and suspended activations
-              -> active frames, handlers and pause
-host cell     -> phase and stage agreement -> publish
+Each check establishes what the next check may read. If any check fails, the host cell
+discards the candidate, even if the reader already wrote into its buffers.
+
+```mermaid
+flowchart TD
+    A[Check record and destination limits] --> B[Rebuild heap from base and changes]
+    B --> C[Mark cell starts and check references]
+    C --> D[Check programs and saved frames]
+    D --> E{Phase and stage match VM pause?}
+    E -->|Yes| G[Publish stopped cell]
+    E -->|No| X[Discard candidate]
 ```
 
 The engine checks the trailing checksum before reading the magic and version. Each read fits
@@ -44,7 +47,7 @@ aligned offset at or above `frozen` and ends at or below `pinned`.
 
 The reader applies runs in input order. It does not require the writer's maximal disjoint
 runs or a multiple of 16 for every replacement length. The packed suffix must expand to
-exactly `top - pinned` bytes and the record must have no remaining body bytes.
+exactly $\mathrm{top} - \mathrm{pinned}$ bytes and the record must have no remaining body bytes.
 
 The job cursor cannot exceed the queue length and the global offset cannot be zero.
 Structural failures return `BadSnapshot`. A failed read need not preserve the old buffers.
@@ -64,9 +67,12 @@ The collector's mark buffer normally holds a bitmap with one bit per 16-byte blo
 requires clear header marks and sets bits only at cell starts. This separates aligned offsets
 inside payloads from actual headers.
 
+Each `u32` covers 32 blocks, or 512 heap bytes. The bitmap therefore occupies
+$W=\lceil\mathrm{top}/512\rceil$ words when it fits.
+
 ```text
 mark buffer, u32 words
-0                                  ceil(top / 512)                   capacity
+0                                  W                              capacity
 | cell-start bitmap                | offsets of code and suspensions       |
                                     ^ also indexes closures
 ```
@@ -86,8 +92,8 @@ from the first omitted candidate through `top`. Running out of index space skips
 ### Register programs
 
 A **program** pairs a function's bytecode with a [window map](../005-register-stack/README.md).
-At instruction byte offset `p`, the bound `W(p)` counts fixed slots `S` plus temporary operands.
-The code record declares maximum temporary depth `D`.
+At instruction byte offset $p$, the bound $W(p)$ counts fixed slots $S$ plus temporary operands.
+The code record declares maximum temporary depth $D$.
 
 A **closure** pairs a function with its captured environment. A capture descriptor identifies
 a local slot or enclosing capture that supplies a value to a child function.
@@ -100,28 +106,28 @@ The function name must be a string and optional source text must use byte storag
 must span whole eight-byte entries. The code pass also checks the source index against the
 engine's source array.
 
-For `L > 0` instruction bytes the allocation must hold `2L` bytes, or `6L` if `S + D >= 255`.
+For $L>0$ instruction bytes the allocation must hold $2L$ bytes, or $6L$ if $S+D \ge 255$.
 A map byte below 255 supplies the bound directly. An escape needs a wide entry of at least
 255. The all-ones `u32` denotes an invalid bound.
 
 The validator reads instructions in byte order, not execution order. Every opcode must exist,
-its operands must fit and every operand byte must lack a valid bound. Entry requires `W(0) = S`.
+its operands must fit and every operand byte must lack a valid bound. Entry requires $W(0)=S$.
 An instruction without a bound receives no operand or successor checks.
 
-At every bounded instruction, `S <= W(p) <= S + D`. The validator checks local and capture
+At every bounded instruction, $S \le W(p) \le S+D$. The validator checks local and capture
 indices, constant kinds, child capture descriptors and specialized register forms. It rejects
 unresolved reference instructions. A closure must name code and hold enough values for its captures.
 
-Let `A` equal the incoming bound minus consumed operands plus produced operands, including
+Let $A$ equal the incoming bound minus consumed operands plus produced operands, including
 variable arity. Required depth can exceed consumption when an instruction inspects operands
-it leaves in place. Only the `W(p) - S` temporary slots count toward that requirement.
+it leaves in place. Only the $W(p)-S$ temporary slots count toward that requirement.
 
 | Successor | Required bound |
 | --- | --- |
-| Ordinary fallthrough or branch | `A` |
-| `try_begin` target | `W(p) + 1` |
-| `try_finally` target | `W(p) + 2` |
-| `iter_next` or `push_resume` target | `W(p)` |
+| Ordinary fallthrough or branch | $A$ |
+| `try_begin` target | $W(p)+1$ |
+| `try_finally` target | $W(p)+2$ |
+| `iter_next` or `push_resume` target | $W(p)$ |
 
 Relative targets add a signed displacement to the next instruction offset and must lie inside
 the bytecode. Returns, throws, constant-assignment throws and unconditional jumps omit the
@@ -139,29 +145,29 @@ metadata, u32       pc       n     count reserved       (kind, pc, depth)[count]
 ```
 
 Both arrays must fit their counts. The closure must refer to the same code. The saved register
-count `n` covers the fixed slots and the resume bound equals `n` or `n + 1`. The latter leaves
+count $n$ covers the fixed slots and the resume bound equals $n$ or $n + 1$. The latter leaves
 a position for a supplied value.
 
-An active frame uses an absolute base `B` and a return slot no higher than `B`. Its closure
-must match its code. The current stack end `sp` must cover `B + S`, and `S + D + 16` must be
-strictly less than stack capacity minus `B`.
+An active frame uses an absolute base $B$ and a return slot no higher than $B$. Its closure
+must match its code. The current stack end `sp` must cover $B + S$, and $S+D+16$ must be
+strictly less than stack capacity minus $B$.
 
 Every frame needs a valid bound at its instruction offset. Only the top frame must satisfy
-`W(pc) = sp - B`. The younger call occupies space above its caller, so the same equality
+$W(\mathrm{pc})=\mathrm{sp}-B$. The younger call occupies space above its caller, so the same equality
 would reject valid suspended callers.
 
 The validator walks active frames from youngest to oldest. A frame's saved handler count
 starts its range and the previous range starts at its end. Counts cannot increase during
 this walk. The final count must reach zero.
 
-Handler depth `d` is relative to the frame base. Its limit is `n` for an activation or `sp - B`
-for an active frame. Each depth lies between `S` and that limit inclusive.
+Handler depth $d$ is relative to the frame base. Its limit is $n$ for an activation or $\mathrm{sp} - B$
+for an active frame. Each depth lies between $S$ and that limit inclusive.
 
 | Handler | Additional condition |
 | --- | --- |
-| Catch | Target bound equals `d + 1` for the exception. |
-| Finally | Target bound equals `d + 2` for the pending completion. |
-| Iterator cleanup | No instruction target (`pc = 0`) and at least two slots remain above `d`. |
+| Catch | Target bound equals $d + 1$ for the exception. |
+| Finally | Target bound equals $d + 2$ for the pending completion. |
+| Iterator cleanup | No instruction target (`pc = 0`) and at least two slots remain above $d$. |
 
 A call pause names an existing frame by its floor and that frame's return slot by its base.
 Job pauses and no pause require both fields to be zero. The [cell envelope](../015-snapshots/README.md#stop-boundary)

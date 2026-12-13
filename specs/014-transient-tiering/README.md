@@ -66,13 +66,17 @@ A **back edge** here is an unconditional `jump` to a lower offset. Only native f
 outside the size-optimized `.small` mode uses this admission path. It charges the jump before
 considering more iterations. The candidate body excludes that jump.
 
-```text
-dest                                             pc
- |                                                |
- [ test ... body ... update ... ]                 [ jump dest ]
- |<------- candidate bytes ---->|                       |
- +------------------------------------------------------+
-             every batch returns to dest
+```mermaid
+flowchart TD
+    J[Charged backward jump] --> G{Collection due?}
+    G -->|Yes| C[Save destination and collect]
+    G -->|No| S{Sample this jump?}
+    S -->|Yes| A[Try guarded loop batches]
+    A -->|No fuel spent| T[Consider a trace]
+    A -->|Completed trips| R[Resume at loop head]
+    S -->|No| R
+    T --> R
+    C --> R
 ```
 
 1. **Check collection.** If bytes above the pinned heap prefix exceed `collect_after`, save `dest` and leave dispatch for collection.

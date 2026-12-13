@@ -38,7 +38,7 @@ Only `Cell.start` runs or reuses the prelude and introduces source 2, the cell m
 
 ### Format version 8
 
-Let `R` count the fields of `vm.Realm` in declaration order, `H = 4 * (6 + R)` and `P`
+Let $R$ count the fields of `vm.Realm` in declaration order, $H=4(6+R)$ and $P$
 denote the used heap length in bytes. The header consists of little-endian 32-bit words.
 The writer emits fields individually, not the memory layout of a Zig structure.
 
@@ -56,7 +56,7 @@ separate file  | LZ stream of prelude text ...        |
 
 `jobs` names queue storage. `head` and `len` agree at recording. Heap references are
 offsets from heap byte zero, independent of the header size and load address. The build
-checks little-endian targets, `u32` realm fields and `H <= 16384` at compile time.
+checks little-endian targets, `u32` realm fields and $H \le 16384$ at compile time.
 
 | Magic | Artifact | Placement |
 | --- | --- | --- |
@@ -64,7 +64,7 @@ checks little-endian targets, `u32` realm fields and `H <= 16384` at compile tim
 | `0x7a6a7364` | `realm.img` | The compressed heap follows the header immediately. `prelude.lz` travels separately. |
 
 `writeImage` zeroes the stored gap. The recorder fills its beginning with the prelude,
-or returns `PreludeTooLong` if the script exceeds `16384 - H` bytes. The cell knows the
+or returns `PreludeTooLong` if the script exceeds $16384-H$ bytes. The cell knows the
 source length from the build. It retains the text for stack locations and function source
 inspection, not for recompilation.
 
@@ -74,14 +74,14 @@ Compression works on a private copy. A **forwarding address** is the offset an a
 will occupy after collection. In the partitioned heap it equals the allocation's current
 offset. Storing it literally would vary an otherwise repetitive header at every allocation.
 
-The filter skips the reserved first 16 bytes. At each allocation offset `a`, it replaces
-`forward` with `forward XOR a`. This produces zero for a self-reference. Applying the same
+The filter skips the reserved first 16 bytes. At each allocation offset $a$, it replaces
+`forward` with $\mathrm{forward}\oplus a$, where $\oplus$ denotes bitwise exclusive OR. This produces zero for a self-reference. Applying the same
 operation on decode recovers the original word.
 
 A function's line table holds pairs of bytecode offset and source position. The filter
 replaces each pair with its componentwise difference from the preceding original pair.
 The initial pair is `(0, code.pos)`. Decode adds each difference to the previous decoded
-pair. Both operations wrap modulo `2^32`.
+pair. Both operations wrap modulo $2^{32}$.
 
 The walk advances by allocation size. Sizes must cover a header, respect 16-byte alignment
 and fit the remaining data. A code record must fit its allocation.
@@ -109,21 +109,33 @@ The decoder rejects zero distance, a distance beyond prior output, truncated fie
 copies beyond the destination. The input must end after literals with exactly the expected
 output length. Only the heap stream needs the inverse filter.
 
+The two build paths converge on identical heap offsets. The prelude travels separately
+in the compressed build because the heap filter understands cells, not source text.
+
+```mermaid
+flowchart TD
+    H[Heap after collection] -->|Verbatim| S[Stored image]
+    H -->|Filter then compress| C[Compressed image]
+    S -->|Bind or copy| R[Heap at original offsets]
+    C -->|Expand and undo filter| R
+    R -->|Install realm and queue fields| V[Fresh VM]
+```
+
 ### Restore and trust
 
 `restore` checks the header length, magic and version. A stored image must have exactly
-`16384 + P` bytes. The host supplies heap capacity of at least `P` or restore returns
+$16384+P$ bytes. The host supplies heap capacity of at least $P$ or restore returns
 `OutOfMemory`. The image does not set the capacity for later allocations.
 
 | Heap input | Action |
 | --- | --- |
-| Caller supplies decoded bytes | Require length `P`. Bind the optional template and copy from its prescribed boundary unless the heap already starts at that address. |
+| Caller supplies decoded bytes | Require length $P$. Bind the optional template and copy from its prescribed boundary unless the heap already starts at that address. |
 | Stored image without decoded bytes | Use the stored heap as the decoded input. |
 | Compressed image without decoded bytes | Expand and invert the filter directly into the destination. This path does not bind a shared template. |
 
 The cell supplies a template even on Wasm. Its single-threaded instance decodes the heap
 and source once. Native cells use the stored heap. Restore sets `heap.top` and `pinned`
-to `P`, then reinstates the queue words and realm fields. Collection cannot move this base.
+to $P$, then reinstates the queue words and realm fields. Collection cannot move this base.
 
 Images are trusted build products. `decodeImage` checks compressed framing, not version
 compatibility. `restore` trusts the correspondence between decoded bytes and the header.
@@ -143,10 +155,10 @@ Neither path validates an arbitrary object graph. The cell maps image setup fail
 | Design | Benefit | Cost |
 | --- | --- | --- |
 | Initialize from scripts per cell | No serialized heap layout to maintain | Repeat setup, compilation and temporary allocations for every cell. |
-| Store both targets verbatim | No filter or decoder on startup | Each artifact carries `16384 + P` bytes before external compression. |
-| Compress both targets | One distribution format | Native hosts must expand `P` bytes before use and lose direct file mapping. |
+| Store both targets verbatim | No filter or decoder on startup | Each artifact carries $16384+P$ bytes before external compression. |
+| Compress both targets | One distribution format | Native hosts must expand $P$ bytes before use and lose direct file mapping. |
 
-The two-format build pays for a `P`-byte filter copy and at most 512 KiB of compressor
+The two-format build pays for a $P$-byte filter copy and at most 512 KiB of compressor
 tables, excluding output. A Wasm instance retains a decoded template and source. These are
 storage costs from the implementation, not measurements of download size or startup time.
 

@@ -26,10 +26,16 @@ The engine visits requested modules depth first in request order. Each active re
 
 When the two indices agree, the engine pops a strongly connected component from the traversal stack. All members acquire the same cycle root. Each member's asynchronous status determines its next state.
 
-```text
-linked -> evaluating --+--> evaluated
-                       |
-                       +--> evaluating_async --> evaluated
+```mermaid
+flowchart TD
+    L[Linked] -->|First visit| E[Evaluating]
+    E -->|Synchronous completion| D[Evaluated]
+    E -->|Pending dependency or top-level await| A[Evaluating asynchronously]
+    A -->|Fulfill| D
+    E -->|Throw| X[Evaluated with error]
+    A -->|Reject| X
+    D -->|Release waiting parents| P[Start ready ancestors in order]
+    X -->|Propagate failure| F[Reject dependent parents]
 ```
 
 `evaluated` records completion, including failure. A synchronous throw marks every record still on the evaluation stack with the same error. A later traversal propagates that error without executing the failed body again.

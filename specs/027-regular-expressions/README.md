@@ -28,9 +28,9 @@ program bytes, little-endian, no alignment between fields
 | u8    | u8    | u16   | u32      | u32      | 0x31657a72| C bytes| N bytes  |
 ```
 
-`G` includes group zero, the whole match. `R` counts 32-bit loop registers, temporary slots
+$G$ includes group zero, the whole match. $R$ counts 32-bit loop registers, temporary slots
 for counts and positions. If any group has a name, the names section stores a NUL-terminated
-UTF-8 string per group from 1 onward. An empty entry denotes an unnamed group. Otherwise `N` is zero.
+UTF-8 string per group from 1 onward. An empty entry denotes an unnamed group. Otherwise $N$ is zero.
 
 A literal places the program, original source and flag text in three adjacent constants.
 `make_regexp` creates the object, not another compilation. The dynamic constructor instead
@@ -42,7 +42,7 @@ contains machine pointers or the object's writable `lastIndex` property.
 | Flags | Unknown or repeated flags and the pair `u`, `v` cause a syntax error. |
 | Group stack and numbering | The outer frame leaves 255 nested groups. Group zero leaves 254 captures. Exceeding either limit causes a syntax error. |
 | Class and name | At most 65,534 ranges per emitted class. The 128-byte name buffer requires five free bytes before each character. Overflow rejects the pattern. |
-| Repetition | Decimal counts saturate at `2^31 - 1`. The compiler rejects reversed bounds. |
+| Repetition | Decimal counts saturate at $2^{31} - 1$. The compiler rejects reversed bounds. |
 | Dynamic compilation | More than 4,096 pattern units or exhausted compiler storage raises `SyntaxError`. Without a compiler allocator the arena uses 64 KiB. Literal compilation propagates allocation failure separately. |
 
 ### Character tests
@@ -84,6 +84,20 @@ or empty capture consumes nothing.
 | Capture or loop write | Record the slot and old value before a change. | Restore the old value and keep popping. |
 | General repetition | Require the minimum, then prefer another iteration for a greedy loop or exit for a lazy loop. Stop at the maximum. | Try the saved exit or body. |
 | Single-character repetition | Scan to the preferred length. One record can describe all remaining lengths. | Return one character for a greedy run or take one more for a lazy run. |
+
+Outside assertions, rollback stops at the most recent alternative. An exhausted trail
+ends the attempt at this starting position, not necessarily the entire search.
+
+```mermaid
+flowchart TD
+    A[Try current path] -->|Match| M[Return capture spans]
+    A -->|Mismatch| B{Next trail record?}
+    B -->|Saved write| C[Restore old slot]
+    C --> B
+    B -->|Choice| D[Try saved alternative]
+    D --> A
+    B -->|None| F[Fail this start]
+```
 
 The compiler resets the captures inside a general loop before each iteration. Once the
 minimum holds, a variable loop rejects an iteration that consumes nothing. A greedy run needs
@@ -152,8 +166,8 @@ text, not the previous result.
 
 | Strategy | Time | Space and semantics |
 | --- | --- | --- |
-| Copy state at each choice | Saving costs work proportional to `G + R`. Restoring a saved copy avoids walking changes. | Every open choice retains a full copy, even with no writes. |
-| Undo trail | Constant work per saved write, rollback proportional to records crossed. Ambiguous patterns can explore exponentially many paths. | `8G` capture bytes plus `4R + 16k` scratch bytes for `k` live records. Repeated writes can cost more than a copy. |
+| Copy state at each choice | Saving costs work proportional to $G + R$. Restoring a saved copy avoids walking changes. | Every open choice retains a full copy, even with no writes. |
+| Undo trail | Constant work per saved write, rollback proportional to records crossed. Ambiguous patterns can explore exponentially many paths. | $8G$ capture bytes plus $4R+16k$ scratch bytes for $k$ live records. Repeated writes can cost more than a copy. |
 | Merge paths by instruction and position | For simple regular patterns a set of active instructions can bound work by program size times subject length. | Two frontiers need space proportional to program size. Backreferences invalidate this merge unless the state also distinguishes captures. |
 
 These costs follow from the representations. They exclude program storage and JavaScript
@@ -164,7 +178,7 @@ search bound.
 
 | Claim | Evidence | Scope |
 | --- | --- | --- |
-| Aggregate charge | [Lean `Match.replay`](../018-cells/lean/Execution.lean) | Proves equal final balances and saturated charge for a list of costs whose sum fits, with initial charge below `2^64`. It does not prove cache selection or matcher costs. |
+| Aggregate charge | [Lean `Match.replay`](../018-cells/lean/Execution.lean) | Proves equal final balances and saturated charge for a list of costs whose sum fits, with initial charge below $2^{64}$. It does not prove cache selection or matcher costs. |
 | Retry | [Simulation `retryFuel`](../../tests/sim/zjs.zig) and [overdraft mutation](../../tests/sim/zjs_strings.mutations.json) | Compares remaining fuel for 40 global matches on the default heap and a 1 MiB heap that forces collection. The mutation removes access to the reserve. |
 | Protocol and character boundaries | [Builtin cases](../../tests/js/builtins.js) and [replies](../../tests/js/builtins.out) | `regexp-indices`, `regexp-empty-unicode-advance`, `regexp-symbol-protocol` and `regexp-unicode-sets` cover absent captures, pairs, overrides and string sets. |
 | Replacement | [Span cases](../../tests/js/regexp.js) and [replies](../../tests/js/regexp.out) through [jsdiff](../../tools/jsdiff.zig) | `regexp-ordered-groups` changes reference order and subject text. `regexp-capture-spans` crosses the 32-reference plan limit. Output alone cannot establish a cache hit. |

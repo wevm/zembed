@@ -52,18 +52,33 @@ value with `TypeError` and selects the implementation from the callable object's
 
 For a closure, `enter` prepares a frame in this order:
 
-1. **Check capacity.** Require `fp < frames.len` and `B + nslots + stack + 16 < values.len`.
-   Here `nslots` counts fixed slots and `stack` bounds temporary depth. Failure raises `RangeError`.
+1. **Check capacity.** Let $B$ be the argument base, $S$ the fixed slot count and $D$ the maximum temporary depth.
+   Entry requires a free frame and $B+S+D+16 < \mathrm{capacity}$ in the value array.
+   Failure raises `RangeError`.
 2. **Prepare values.** Bind `this`, copy the rest suffix if present and construct `arguments`
    if the code requests it. An async function also needs its result promise before entry.
 3. **Establish the window.** Keep arguments in place. From the supplied count to `nslots`,
    fill missing parameters with `undefined` and remaining slots with the uninitialized marker.
-   Set `sp` to `B + nslots`. Surplus arguments do not extend this bound.
+   Set `sp` to $B+S$. Surplus arguments do not extend this bound.
 4. **Publish the frame.** Store closure and code offsets, receiver, auxiliary values, flags
    and the current count of exception handlers. Increment `fp`. The caller can now advance.
 
 The saved handler count separates this invocation's cleanup obligations from its caller's.
 Frame flags describe how to deliver a result. They do not change the callee's register numbers.
+
+For an ordinary bytecode return, the two saved positions meet again only after the
+callee finishes. A fuel stop preserves both positions.
+
+```mermaid
+flowchart TD
+    A[Caller frame] -->|Save next instruction| P[Continuation]
+    B[Callee frame] -->|Save result slot| S[Destination on value stack]
+    B -->|Normal return| V[Returned value]
+    S --> W[Replace call operands with one value]
+    V --> W
+    W --> R[Resume caller]
+    P --> R
+```
 
 ### Other call paths
 
@@ -143,7 +158,7 @@ stack base in the paused call. `proceed` continues that call instead of entering
 | Heap frame per call | Direct retention of a suspended activation | Allocation and tracing per call, plus argument copies unless caller and frame share storage. |
 | Separate frame and value arrays | Constant-size frame push and no positional copy on direct entry | Fixed capacity, explicit continuations and rollback for destructive argument rewrites. |
 
-For `A` supplied arguments and `S` fixed slots, direct entry fills `max(S - A, 0)` slots.
+For $A$ supplied arguments and $S$ fixed slots, direct entry fills $\max(S-A,0)$ slots.
 Rest and `arguments` can each add a linear copy. These counts exclude parameter code and
 collection. They do not measure the speed of any dispatch path.
 

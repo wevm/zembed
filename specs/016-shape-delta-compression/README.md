@@ -17,7 +17,7 @@ replace repeated differences with short references, including repetitions across
 ### Two independent histories
 
 The [snapshot](../015-snapshots/README.md) supplies `pinned`, the end of its initial realm,
-and `top`, the first unused byte. Only the `N = top - pinned` bytes above that boundary enter
+and `top`, the first unused byte. Only the $N=\mathrm{top}-\mathrm{pinned}$ bytes above that boundary enter
 this codec. Realm replacements below it use a separate format.
 
 ```text
@@ -36,25 +36,45 @@ the heap before it adds any payloads in place.
 
 Here a **shape** means the triple `(kind, flags, size)` from a 16-byte header, not the names
 or order of JavaScript properties. Size includes the header and padding. The writer copies the
-whole suffix, then walks cells from `max(pinned, 16)` to skip the reserved null region.
+whole suffix, then walks cells from $\max(\mathrm{pinned},16)$ to skip the reserved null region.
 
 ```text
 byte offset in cell
 0      1      2     3    4       8         12     16                    size
 | kind | flags| mark| pad| size  | forward | len  | payload and padding  |
 |               unchanged header                | u32 differences      |
-
-key    = kind OR (flags << 8)
-bucket = high 10 bits of (((key XOR size) * 2654435761) modulo 2^32)
 ```
+
+The low byte of the key holds `kind` and the next byte holds `flags`. For key $k$ and
+cell size $s$, the bucket takes the high ten bits of a wrapped product. Here $\oplus$
+means bitwise exclusive OR.
+
+$$
+\mathrm{bucket}=\left\lfloor\frac{((k\oplus s)\cdot2654435761)\bmod 2^{32}}{2^{22}}\right\rfloor.
+$$
 
 Each bucket starts at offset zero, meaning empty. A nonzero offset predicts the current cell
 only if all three shape fields match. A collision replaces the earlier candidate even on a miss.
 No search continues to older cells.
 
-For each little-endian 32-bit payload word `x`, let `b` denote the corresponding earlier word
-on a hit, zero otherwise. The writer stores `x - b` modulo `2^32`. The reader adds `b` modulo
-`2^32` in four independent lanes per 16-byte block.
+For each little-endian 32-bit payload word $x$, let $b$ denote the corresponding earlier
+word on a hit, zero otherwise. The reader recovers $x$ from the stored difference $d$.
+Each 16-byte block has four independent lanes.
+
+$$
+d=(x-b)\bmod 2^{32},\qquad x=(d+b)\bmod 2^{32}.
+$$
+
+```mermaid
+flowchart TD
+    H[Current header] --> B{Same shape in bucket?}
+    B -->|Yes| P[Use earlier payload]
+    B -->|No| Z[Use zero words]
+    P --> D[Subtract on write or add on read]
+    Z --> D
+    D --> U[Replace bucket with current offset]
+    U -->|Next cell| H
+```
 
 Both sides then place the current offset in its bucket. The writer reads predictors from the
 original heap, not its output. The reader uses already reconstructed bytes. Neither side
@@ -77,8 +97,8 @@ A count below 15 stands alone. At 15 the reader adds extension bytes until a byt
 including that last byte. An exact multiple of 255 extra bytes therefore requires a final zero.
 The minimum match length is four bytes.
 
-The distance is little-endian and lies in `[1, min(65535, bytes already produced)]` after
-the literals. The writer always ends with a literal-only sequence, even for an empty tail.
+Let $p$ count output bytes after the literals. The little-endian distance must lie in
+$[1,\min(65535,p)]$. The writer always ends with a literal-only sequence, even for an empty tail.
 Input exhaustion after the literals identifies that sequence, not the low token bits.
 
 ### Match selection
@@ -135,7 +155,7 @@ stream and packed output. Allocation failure there reports `OutOfMemory`.
 | Best parse across match choices | Compares future costs instead of committing immediately | A full cost table needs space proportional to input length. |
 
 The encoder rounds the head count up to a power of two between 256 and 65,536. Its link ring
-holds `max(1, min(N, 65536))` positions. A full ring exceeds the distance limit, so reuse cannot
+holds $\max(1,\min(N,65536))$ positions. A full ring exceeds the distance limit, so reuse cannot
 overwrite an eligible link.
 
 At four bytes per entry these two tables cost at most 512 KiB together, excluding the streams.

@@ -41,7 +41,7 @@ Plain objects can place up to eight entries in the object cell itself. Here `pro
 32 bytes into the object. The first entry occupies otherwise unused fields at byte 48.
 Object literals and the JSON parser can reserve this space from the key count.
 
-On overflow, `setOwn` allocates a separate table with capacity `max(4, 2 * cap)` and copies
+On overflow, `setOwn` allocates a separate table with capacity $\max(4,2\,\mathrm{cap})$ and copies
 the live prefix. It clears the overlapping object fields before the collector can interpret
 them as references. Replacement keeps the slot. Deletion closes the gap without permuting survivors.
 
@@ -58,6 +58,20 @@ Other primitive lookups start at the corresponding prototype.
 | Table contains public data | Return its value, including `undefined`. |
 | Table contains a public accessor | Dispatch its getter with the receiver, or return `undefined` if absent. |
 | No match | Follow `proto`. Return `undefined` at zero or after 10,000 visits. |
+
+For ordinary public reads, only a miss moves the search. The receiver stays fixed
+even when a prototype supplies the getter.
+
+```mermaid
+flowchart TD
+    A[Start at receiver] --> B{Own key?}
+    B -->|Yes| K{Descriptor}
+    K -->|Data| V[Read value]
+    K -->|Accessor| G[Call getter on receiver or return undefined]
+    B -->|No| P{Next prototype?}
+    P -->|Within limit| B
+    P -->|None or limit reached| U[Return undefined]
+```
 
 An own descriptor query stops at the object. `own` combines table entries with array and typed
 elements, boxed string units and function metadata. A constructor can materialize its prototype
@@ -111,7 +125,7 @@ direct link or one empty, plain intermediate object. A failed guard sends execut
 
 ## Laws and invariants
 
-- **Unique public key.** The live table holds at most one public entry per key. `count <= cap`.
+- **Unique public key.** The live table holds at most one public entry per key. $\mathrm{count} \le \mathrm{cap}$.
 - **Shadowing.** The first matching descriptor decides the operation. Absence of a getter does not restart lookup on the prototype.
 - **Cache transparency.** A hit must return the current data value that the uncached walk would select.
 - **Integrity.** Closing, sealing and freezing never relax an existing restriction on ordinary data.

@@ -111,6 +111,21 @@ to its saved floor. Another fuel stop records a fresh pause. An exit propagates.
 A paused job finishes before the queue drains further. In this path `proceed` maps both
 `.done` and `.threw` from the drain to `.value` of `undefined`.
 
+The host chooses when to drain jobs. Once a job pauses, only `proceed` can finish it
+before the next job runs.
+
+```mermaid
+flowchart TD
+    A[Host starts call] --> B[Run to saved floor]
+    B -->|Normal return| C[Extract result at base]
+    C -->|Host requests checkpoint| J[Drain jobs]
+    B -->|Fuel stop| P[Save call continuation]
+    P -->|Refuel and proceed| B
+    J -->|Fuel stop| Q[Save active job]
+    Q -->|Refuel and proceed| K[Finish interrupted job]
+    K -->|Normal return| J
+```
+
 ## Laws and invariants
 
 - **Storage lifetime.** A machine cannot outlive its borrowed storage. Copying the VM record only aliases that storage.

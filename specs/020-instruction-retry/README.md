@@ -29,17 +29,18 @@ Before `step`, `run` saves the frame count, offset and three fuel counters. A **
 available fuel before execution. Calls, construction and selected control transfers poll.
 At zero fuel a poll stops without starting an attempt. Otherwise it spends one unit.
 
-```text
-entry at pc, counters saved before poll
-  |
-  +-- poll with no fuel  -> host stop at pc
-  +-- success            -> accept effects and charges, follow continuation
-  +-- Throw              -> retain charges, search exception handlers
-  +-- NeedGc, first      -> collect, restore counters, retry one step at pc
-  +-- NeedGc, retry      -> raise out-of-memory exception, unwind
-  +-- NeedJs             -> restore counters, start conversion frame
-                              | normal return -> retry at pc
-                              | throw         -> unwind
+Success and a JavaScript throw both keep the attempt's charges. Two other outcomes can
+send the interpreter back to the same instruction:
+
+```mermaid
+flowchart TD
+    A{Interruption} -->|NeedGc| G{On retry?}
+    G -->|Yes| E[Raise memory error]
+    G -->|No| C[Collect and refund]
+    C --> R[Retry at original offset]
+    A -->|NeedJs| J[Refund and convert]
+    J -->|Primitive saved| R
+    J -->|Exception| T[Unwind]
 ```
 
 `NeedGc` requests garbage collection. `NeedJs` requests a primitive value from JavaScript.
@@ -125,13 +126,13 @@ The **slice** is the immediate fuel grant. **Overdraft** is the remaining allowa
 native operation that cannot pause internally. The cumulative charge distinguishes such
 work from polls. All three counters use unsigned 64-bit values.
 
-| Saved field | Meaning | Change for a successful match of cost `k` |
+| Saved field | Meaning | Change for a successful match of cost $k$ |
 | --- | --- | --- |
-| `fuel` | Slice remainder `F` | `max(F - k, 0)` |
-| `fuel_overdraft` | Allowance `O` | `O - max(k - F, 0)` |
-| `fuel_charged` | Cumulative native charge `C` | `min(C + k, 2^64 - 1)` |
+| `fuel` | Slice remainder $F$ | $\max(F-k,0)$ |
+| `fuel_overdraft` | Allowance $O$ | $O-\max(k-F,0)$ |
+| `fuel_charged` | Cumulative native charge $C$ | $\min(C+k,2^{64}-1)$ |
 
-The table assumes `k <= F + O` at match entry. An instruction can perform several matches
+The table assumes $k \le F+O$ at match entry. An instruction can perform several matches
 before it needs another allocation. Refunding only its poll misses those matches. Adding
 the apparent debit back cannot generally undo saturation. Restoring the saved triple avoids
 both problems.
@@ -172,8 +173,8 @@ interpreter retry bit. A host pause is not a request to repeat the preceding ins
 | Explicit continuation per helper | Resume after expensive partial work | Each interruption point needs a phase, live temporaries and collector support for references. |
 | Restart at bytecode | Fixed-size accounting checkpoint and ordinary frame roots | Repeat work up to the failure and preserve overwritten operands or committed effects explicitly. |
 
-For `G` conversion groups the list holds `4G` values. Lookup and cleanup each take at most
-linear time in `G`. A redirected call can additionally save its entire old operand range.
+For $G$ conversion groups the list holds $4G$ values. Lookup and cleanup each take at most
+linear time in $G$. A redirected call can additionally save its entire old operand range.
 These bounds exclude collection and user code. Fuel equivalence does not imply equal elapsed time.
 
 ## Verification

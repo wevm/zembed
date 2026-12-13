@@ -26,15 +26,14 @@ The **phase** determines which events the cell accepts. The **stage** identifies
 
 ### Fuel accounting
 
-Let `L` be the remaining budget and `S` the configured slice. Each start, proceed or settlement partitions `L` into immediately available fuel `F` and overdraft `O`.
+Let $L$ be the remaining budget and $S$ the configured slice. Each start, proceed or settlement partitions $L$ into immediately available fuel $F$ and overdraft $O$.
 
-```text
-F = L             if S = 0
-F = min(S, L)     otherwise
-O = L - F
+With slicing disabled, $F=L$. Otherwise $F=\min(S,L)$. In both cases $O=L-F$.
+The split changes how soon the host regains control, while the total stays fixed:
 
-initial budget = spent + F + O
-```
+$$
+\text{initial budget}=\text{spent}+F+O.
+$$
 
 An instruction boundary permits a stop. A regular expression match cannot suspend internally and may consume overdraft. The slice therefore limits the initial fuel grant, not elapsed time or the maximum cost of an indivisible operation.
 
@@ -46,12 +45,31 @@ A normal return from module evaluation or settlement starts the job drain withou
 
 An unknown call ID returns the cell to `waiting`. An explicit exit produces `done`. An uncaught exception or an out-of-memory outcome produces `failed`.
 
+```mermaid
+flowchart TD
+    I[Idle] -->|Start| M[Evaluate module]
+    M -->|Return| J[Drain jobs]
+    J -->|Queue empty| P{Module promise}
+    P -->|Pending| W[Waiting]
+    W -->|Resolve known call| S[Settle call]
+    S -->|Return without refill| J
+    P -->|Fulfilled| D[Done]
+    P -->|Rejected| F[Failed]
+```
+
+A fuel pause can interrupt any of the three running stages. `proceed` resumes that
+stage, so it never substitutes a new settlement for an interrupted one.
+
 ### Process boundary
 
 The [native process](../../src/cell/main.zig) exposes a narrower protocol than `Cell`.
 Each line carries one JSON request. A string identifies the cell. A numeric call ID
 selects one outstanding request within that cell. The optional start context is itself
 a string containing JSON.
+
+Start defaults to JavaScript. `"language":"ts"` selects [type erasure](../003-compiler/README.md)
+for the initial module only. Dynamic code remains JavaScript. A thaw resumes compiled
+code without parsing the original source again.
 
 Settlement requires compact framing. The process extracts the result bytes between
 the first `,"value":` and the last `,"failed":` rather than serializing a parsed value.

@@ -1,6 +1,6 @@
 # 031. Prepared modules
 
-**A native cell can reuse its own setup for identical module source without reusing session input or the effects of user code.**
+**A native cell can reuse its own setup for identical module source and language without reusing session input or the effects of user code.**
 
 ## Motivation
 
@@ -29,18 +29,17 @@ source can therefore run with a different context without changing the cache key
 A **hit** loads a prepared module. A **miss** runs setup and compiles the source. Both
 paths charge the same setup cost in **fuel**, the unit of the cell's execution budget.
 
-```text
-fresh realm, clock, seed and full budget
-    |
-    +-- miss --> install helpers --> run prelude --> remove helpers --> compile
-    |                                                                   |
-    |                                          optional capture <-------+
-    |                                                  |
-    +-- hit ---> copy saved setup and debit fuel ------+
-                                                       |
-                                      configure current context
-                                                       |
-                                        start module and drain jobs
+```mermaid
+flowchart TD
+    A[Fresh realm] --> B{Reuse decision}
+    B -->|Not eligible| C[Set up and compile]
+    B -->|Eligible but no usable entry| F[Set up and compile]
+    F --> G[Try to save setup]
+    B -->|Affordable hit| E[Restore and charge setup]
+    C --> H[Apply current context]
+    G --> H
+    E --> H
+    H --> J[Start module and drain jobs]
 ```
 
 On a miss, `setGlobals` exposes temporary host functions and a 12-element array, the
@@ -54,9 +53,13 @@ The cell owns at most one entry. `recycle` restores the [initial realm](../008-s
 and starts a fresh clock and random state. Native recycle retains source of at most
 16,384 bytes. Wasm recycle drops the source. No entry travels in a snapshot.
 
-`start` requires all of the following for a repeat: native execution, cell-owned storage,
-nonempty retained source equal byte for byte to the input, no active heap fault injection,
-and the full initial fuel grant. Caller-supplied blocks and Wasm always take the ordinary path.
+`start` selects JavaScript. `startWithLanguage` also accepts TypeScript. Reuse requires
+both the same language and identical nonempty source bytes. The same tokens can mean a
+comparison in JavaScript and a call with type arguments in TypeScript.
+
+Only native execution with cell-owned storage, no active heap fault injection and the
+full initial fuel grant can reuse setup. Caller-supplied blocks and Wasm always take the
+ordinary path.
 
 | State before start | Decision | State available for the next recycle |
 | --- | --- | --- |
@@ -75,9 +78,9 @@ entry and source. A thaw restores source for the run, not a prepared entry.
 
 ### Representation
 
-Let `F` end the immutable prefix, `P` end the initial heap and `T` end the used heap at
-capture. The template holds the original bytes below `P`. Capture requires zero collections
-since restore and `T - P <= 65536`. No call frame may remain active.
+Let $F$ end the immutable prefix, $P$ end the initial heap and $T$ end the used heap at
+capture. The template holds the original bytes below $P$. Capture requires zero collections
+since restore and $T-P \le 65536$. No call frame may remain active.
 
 ```text
 heap offsets   0               F                          P               T
@@ -89,12 +92,12 @@ saved bytes    | changed block 0 | ... | changed block C-1 | appended data |
 metadata       offsets[0..C], T, closure, host, slot, origin offset, fuel charge
 ```
 
-Capture compares blocks of 1024 bytes starting at `F`, not at system page boundaries.
+Capture compares blocks of 1024 bytes starting at $F$, not at system page boundaries.
 It saves the absolute offsets of differing blocks in ascending order. The last comparison
-stops at `P`. A short changed block occupies a full slot but only its valid bytes travel
+stops at $P$. A short changed block occupies a full slot but only its valid bytes travel
 back into the heap.
 
-For `C` changed blocks the allocation holds `1024 * C + (T - P)` bytes. A seventeenth
+For $C$ changed blocks the allocation holds $1024C+(T-P)$ bytes. A seventeenth
 changed block disqualifies capture. The payload costs at most 80 KiB per entry, excluding
 metadata, allocator rounding and source.
 
@@ -109,7 +112,7 @@ previous run's live objects.
 ### Load and launch
 
 Load requires a fresh cell with no frames or collections. It copies the appended bytes
-back to `[P, T)`, sets the heap top to `T` and overlays each changed block below `P`.
+back to $[P, T)$, sets the heap top to $T$ and overlays each changed block below $P$.
 The original offsets then describe the same graph without a relocation pass.
 
 The heap contains one run-specific value that setup must repair. Capture locates the
@@ -147,7 +150,7 @@ the partial effects of parsing that context. A subsequent run still requires rec
 - **Offset stability.** Loading onto the same restored base reconstructs all saved offsets before any operation that can collect.
 - **Fresh inputs.** The current run supplies the clock origin, random state and context. Each successful configuration starts call numbering at 1.
 - **Equal charge.** For the same setup work, a hit and a miss enter configuration with equal fuel. The charge applies once, before the first slice.
-- **Progress.** The scan advances by 1024 bytes up to `P` or refuses on overflow. Launch never depends on successful capture. Completion still requires host settlements and progress through pauses.
+- **Progress.** The scan advances by 1024 bytes up to $P$ or refuses on overflow. Launch never depends on successful capture. Completion still requires host settlements and progress through pauses.
 
 ## Alternatives
 
@@ -155,8 +158,8 @@ the partial effects of parsing that context. A subsequent run still requires rec
 | --- | --- | --- |
 | Source only | No extra heap copy | Run the prelude and compiler on every start. |
 | Compiled code only | Reuse instructions across environments | Rebuild the prelude and bind constants and references to each fresh heap. |
-| Entire prepared heap | One contiguous restore | Save `T` bytes per entry, including the immutable prefix, and copy unchanged data. |
-| Bounded differences | Restore the closure and its environment together | Compare up to `P - F` bytes on capture and miss on large setups. |
+| Entire prepared heap | One contiguous restore | Save $T$ bytes per entry, including the immutable prefix, and copy unchanged data. |
+| Bounded differences | Restore the closure and its environment together | Compare up to $P - F$ bytes on capture and miss on large setups. |
 
 A hit still compares source, restores the realm, copies the payload and processes the
 current context. Recycle also keeps 256 KiB rather than 64 KiB warm past the realm on
@@ -166,6 +169,7 @@ owned native storage with an entry. This policy does not imply a speedup for eve
 
 | Claim | Evidence | Scope |
 | --- | --- | --- |
+| Language isolation | [Native and Wasm checks](../../tests/migration/typescript.mjs) | Five native starts with identical bytes switch from JavaScript to TypeScript and back. They report `false`, `false`, `42`, `42`, `false`. |
 | Fresh execution | [Simulation `recycledCalls`](../../tests/sim/zjs.zig) | Four starts each with slice 1 and no slicing check prototype isolation, three settlements per start and equal remaining fuel. Changing stored input from 1 to 9 changes the expected result from 7632 to 7640. |
 | Hit path sensitivity | [Cell mutations](../018-cells/dst/zjs_cell.mutations.json) and [simulation check](../../tests/sim/zjs_check.sh) | `stale_context` substitutes empty input specifically on a hit. The simulation must reject that change. |
 | Protocol after setup | [Lean fuel model](../018-cells/lean/Fuel.lean) and [TLA+ configuration](../018-cells/tla/cellrun.cfg) | Lean proves slicing equivalence for a common step list. The bounded model checks budget 4, slice 2, at most one settlement and one crash. Neither establishes the saved setup charge. |
@@ -189,7 +193,7 @@ zig build bench -- --filter session-store --rounds 12
 
 ## References
 
-- [Cell setup and reuse](../../src/cell/cell.zig): `Prepared.capture`, `Prepared.load`, `recycle`, `start`, `launch`
+- [Cell setup and reuse](../../src/cell/cell.zig): `Prepared.capture`, `Prepared.load`, `recycle`, `startWithLanguage`, `launch`
 - [Context initializer](../../src/cell/prelude.js) and [clock initialization](../../src/web.zig)
 - [Native process lifetime](../../src/cell/main.zig): `fresh`, `retire`
 - [Run transitions](../../src/cell/cellrun.zig) and [protocol model](../018-cells/tla/Cellrun.tla)

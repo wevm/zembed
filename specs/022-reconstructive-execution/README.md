@@ -18,33 +18,40 @@ path or the cost. That iteration need not be the last trip of the entire loop.
 
 A **virtual** value has a description inside the batch instead of an ordinary heap identity.
 **Materialization** constructs the value that ordinary code can observe. At a loop head,
-split the state into carried registers `R`, material values `M` and fuel `F`.
+split the state into carried registers $R$, material values $M$ and fuel $F$.
 
-An eligible iteration derives the next registers and material values from `R` and stable
-inputs. It must not need the contents of an omitted `M`. No callback or host stop may
+An eligible iteration derives the next registers and material values from $R$ and stable
+inputs. It must not need the contents of an omitted $M$. No callback or host stop may
 observe an intermediate omission. Immutable facts about identity can suffice for a comparison.
 
-```text
-Accepted prefix of n > 0 iterations, costs c1 ... cn
+For $n>0$ accepted iterations with costs $c_1,\ldots,c_n$, the engine commits only the
+first $n-1$ updates before it returns to ordinary dispatch:
 
-ordinary    (R0,M0) -> (R1,M1) -> ... -> (Rn-1,Mn-1) -> (Rn,Mn)
-delayed     (R0,M0) -> (R1, -) -> ... -> (Rn-1,  - ) -> (Rn,Mn)
-             |<------ commit n-1 sets of registers -->| ordinary |
-fuel         F                          F-sum(c1..cn-1) F-sum(c1..cn)
+```text
+                       first n - 1 iterations        final iteration
+ordinary path          registers and objects    -->  registers and objects
+reconstructive path    registers only           -->  registers and objects
+                                                 ^
+                                      ordinary bytecode resumes here
 ```
 
-The dash means that the material value is not available for general use. It does not
-denote a JavaScript value. The engine returns to the original loop head with funds for the
-reserved iteration. It needs no snapshot format for virtual objects.
+The engine returns to the loop head with enough fuel to build the last objects:
+
+$$
+F_{\text{return}}=F-\sum_{j=1}^{n-1}c_j\ge c_n.
+$$
+
+When $n=1$, the sum is empty and the entire iteration runs ordinarily. The engine needs
+no snapshot format for virtual objects.
 
 ### Known trip count
 
 The [numeric decoder](../../src/loop.zig) uses `reserveLast` for a strict increasing loop.
-The index starts at integer `i` and ends before integer `b`, with `0 <= i < b <= 2147483647`.
+The index starts at integer $i$ and ends before integer $b$, with $0 \le i < b \le 2^{31}-1$.
 The body cannot write either operand before the final unit increment.
 
-With fixed positive cost `c`, let `n = min(b - i, floor(F / c))`. Below two trips the
-decoder declines. Otherwise it substitutes `i + n - 1` as the exclusive bound in scratch
+With fixed positive cost $c$, let $n=\min(b-i,\lfloor F/c\rfloor)$. Below two trips the
+decoder declines. Otherwise it substitutes $i+n-1$ as the exclusive bound in scratch
 register 224. It does not change the program's bound.
 
 The block checks for 256 bytes of heap room before proceeding. A captured index needs a
@@ -86,7 +93,7 @@ expression operands with references to nodes, rather than creating live JavaScri
 | Recording | 2,048 decoder steps, 12 frames including the outer frame, 128 operand references |
 | Nodes | 512 slots, with reference zero unavailable. Each node names an operation, two references and a key. |
 | Virtual records | 32 records of up to eight unique fields each |
-| Heap headroom | `512 * 272 + 32 * 512` bytes at entry for bounded strings and records |
+| Heap headroom | $512\cdot272+32\cdot512$ bytes at entry for bounded strings and records |
 
 The recorder refuses collection retry, allocation fault injection and pending conversions.
 It checks ordinary frame and stack capacity on calls. A successful path returns to the end
@@ -106,17 +113,26 @@ A restricted `every` callback can read a private row through a temporary capture
 
 ### One pending iteration
 
-The base cost `c` counts the backward jump and recorded polls. A conditional selection can
-add a jump. A predicate can stop early. The actual cost `q` therefore becomes known only
-after replay. Recording requires at least `2*c` fuel and a nonempty dynamic program.
+The base cost $c$ counts the backward jump and recorded polls. A conditional selection can
+add a jump. A predicate can stop early. The actual cost $q$ therefore becomes known only
+after replay. Recording requires at least $2c$ fuel and a nonempty dynamic program.
 
-The trace uses a private allowance `L = min(F, 65536*c)` and a pending set of outputs.
+The trace uses a private allowance $L=\min(F,65536c)$ and a pending set of outputs.
 The allowance counts speculative work, while the engine balance counts only committed work.
 
-1. **Evaluate.** If `L >= c`, replay using the most recent numeric outputs. Reject a guard miss, nonnumeric carried output or `q > L`.
+1. **Evaluate.** If $L \ge c$, replay using the most recent numeric outputs. Reject a guard miss, nonnumeric carried output or $q > L$.
 2. **Commit the predecessor.** If a pending set exists, copy it into the ordinary locals and debit its stored cost once.
-3. **Hold the successor.** Save all new outputs before changing any input. Feed them to the next replay and reduce `L` by `q`.
+3. **Hold the successor.** Save all new outputs before changing any input. Feed them to the next replay and reduce $L$ by $q$.
 4. **Return.** On exit discard the pending set without charging it. Ordinary dispatch starts at the loop head, not at the operation that failed a guard.
+
+```mermaid
+flowchart TD
+    A{Replay accepted?} -->|Yes| B[Commit any predecessor]
+    B --> C[Hold new outputs and cost]
+    C -->|Next replay| A
+    A -->|No| D[Drop uncharged outputs]
+    D --> E[Resume ordinary bytecode at loop head]
+```
 
 With no accepted iteration, no work commits. With one, the engine executes that iteration
 ordinarily. After more, the engine balance still covers the last accepted iteration, even

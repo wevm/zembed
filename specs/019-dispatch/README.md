@@ -23,23 +23,22 @@ counter `pc` names the next instruction by byte offset within its function.
 
 `sp` is the exclusive end of the live stack range. At an ordinary instruction boundary,
 `sp` equals the frame base plus the [register window](../005-register-stack/README.md)
-at `pc`. A generator can also inject a return value. The return handler reads it at `sp - 1`
+at `pc`. A generator can also inject a return value. The return handler reads it at $\mathrm{sp} - 1$
 before consulting any ordinary window.
 
-```text
-run while fp > floor                                  otherwise -> done
-  |
-  +-- WebAssembly or collection retry ----------------------+
-  |                                                        |
-  +-- native -> fast -> next guarded operation -> fast      |
-                  |                                         |
-                  +-- step ---------------------------------+
-                  +-- collect -> move live cells -> run      |
-                  +-- thrown -> unwind                       v
-                  +-- out_of_fuel -> host           poll if required
-                                                            |
-                                              funded or no poll -> step
-                                              empty poll -> out_of_fuel
+The diagram follows ordinary dispatch and fuel stops. `run` returns when no frame
+remains above the floor. An empty poll means the next instruction requires fuel and
+none remains in the slice.
+
+```mermaid
+flowchart TD
+    A{Wasm or retry?} -->|Yes| P{Empty poll?}
+    A -->|No| F[Run guarded native operations]
+    F -->|Fall back| R[Reload frame and code]
+    R -->|Above floor| P
+    P -->|No| S[Run one portable step]
+    P -->|Yes| H[Stop before instruction]
+    F -->|Empty poll| H
 ```
 
 `step` implements one portable instruction. `fast` uses a loop whose handlers can transfer
