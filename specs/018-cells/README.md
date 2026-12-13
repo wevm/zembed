@@ -1,28 +1,54 @@
 # 018. Cells
 
-**A slice limits one run. The budget limits the whole cell, even across a restart.**
+**A cell is a resumable unit of execution with one step budget across module evaluation, host calls and job processing.**
 
 ## Motivation
 
-Take a cell with four steps of budget and a slice of two. Its module needs a fifth step.
-The first stop leaves enough budget to continue. The second ends the cell.
+The host controls when execution yields. The program's work determines when the budget expires. Changing the scheduling policy must preserve the cost of the same sequence of engine steps.
 
-```text
-process A   run 2 steps --> paused (2 left) --> snapshot
-                                                   |
-process B   failed      <-- run 2 steps     <-- thaw (2 left)
-```
-
-If a thaw reset the budget to four, the module could take the fifth step. Law C2 rules that out.
+A stop also transfers control to the host. The protocol must distinguish a suspended instruction stream from a pending external result. Resuming the wrong operation can repeat a side effect or discard a continuation.
 
 ## Design
 
-- **Runs.** A run is one engine call: the cell's module, the prelude's `resolve` for a settled nested call, or the job queue. A module or resolve run that returns a value runs the jobs next on the fuel it left. The drained jobs leave the module pending, fulfilled, or rejected, and the cell waits, is done, or fails.
-- **Slices.** With a slice, a run gets `min(slice, left)` fuel and the rest of the budget as overdraft. The engine stops a run between two instructions once its fuel is spent (`js.proceed`). A regular expression match cannot stop midway, so it spends the overdraft past the fuel. A sliced run therefore spends exactly what an unsliced run spends.
-- **Pause or fail.** When a run exhausts its fuel, the cell pauses if budget remains. Otherwise it fails with `the cell ran past its step budget`.
-- **Host calls.** A paused cell takes `proceed` and continues the stage it stopped in. A waiting cell takes `resolve`. The host may write a snapshot at any stop, and thaw it in another process after a crash. Every other call is refused and changes nothing.
+### Phase and stage
 
-## Invariants
+The **phase** determines which events the cell accepts. The **stage** identifies the engine operation in progress: module evaluation, settlement of a host call, or a job drain. Only a running or paused cell retains a stage.
+
+| Phase | Accepted event | Effect |
+| --- | --- | --- |
+| `idle` | `start` | Enter the module stage. |
+| `running` | `ran` | Interpret the engine outcome in the current stage. |
+| `paused` | `proceed` | Continue the saved stage. |
+| `waiting` | `resolve` | Enter the settlement stage for a nested call. |
+| `done`, `failed` | No execution event | Retain the terminal phase. |
+
+`snapshot` is an additional event in every stopped phase: `paused`, `waiting`, `done` and `failed`. It writes state without advancing execution. The protocol refuses all other phase and event combinations without changing state.
+
+### Fuel accounting
+
+Let `L` be the remaining budget and `S` the configured slice. Each start, proceed or settlement partitions `L` into immediately available fuel `F` and overdraft `O`.
+
+```text
+F = L             if S = 0
+F = min(S, L)     otherwise
+O = L - F
+
+initial budget = spent + F + O
+```
+
+An instruction boundary permits a stop. A regular expression match cannot suspend internally and may consume overdraft. The slice therefore limits the initial fuel grant, not elapsed time or the maximum cost of an indivisible operation.
+
+On fuel exhaustion, a positive remainder produces `paused` and preserves the stage. A zero remainder produces `failed` with the budget error. Restoring a snapshot restores the accounting state at that stop.
+
+### Completion
+
+A normal return from module evaluation or settlement starts the job drain without a new fuel grant. After the drain, a pending module promise yields `waiting`, fulfillment yields `done`, and rejection yields `failed`.
+
+An unknown call ID returns the cell to `waiting`. An explicit exit produces `done`. An uncaught exception or an out-of-memory outcome produces `failed`.
+
+## Laws and invariants
+
+`C` identifies **cell protocol** laws. The number is a stable reference shared by the model, implementation and tests. C1 through C5 are state invariants. C6 constrains transitions out of terminal states. C7 concerns eventual termination.
 
 - **C1. A run never holds more fuel than a slice, when the cell runs in slices.** Inv `FuelBounded`. Mutation `spec:fuel_past_slice`, `code:fuel_past_slice`. Test `sim:zjs`.
 - **C2. The fuel the engine holds, its overdraft, and what it spent make the budget, across pauses, snapshots, and thaws.** Inv `BudgetConserved`. Mutation `spec:lose_overdraft`, `code:lose_overdraft`. Test `sim:zjs`.
@@ -32,29 +58,18 @@ If a thaw reset the budget to four, the module could take the fifth step. Law C2
 - **C6. An ended cell stays ended.** Property `EndsAreFinal`. Mutation `spec:proceed_after_end`, `code:proceed_after_end`. Test `sim:zjs`.
 - **C7. Every cell ends.** Property `CellEnds` under weak fairness of the host's calls and the engine's returns. Mutation `spec:slice_zero_starves`, `code:slice_zero_starves`. Test `sim:zjs`.
 
-Three witnesses show the design configs are not vacuous: a thawed cell ends done (`WitnessThawThenDone`), a sliced cell fails on its budget (`WitnessBudgetFail`), and a thawed cell pauses in its jobs (`WitnessPausedJobs`). Spec mutation `thaw_loses_stage` shows that C5 also catches a thaw that forgets the stage.
-
 ## Alternatives
 
-- **The overdraft, not a resumable match.** A match could save its backtrack stack and stop midway. That would put the regular expression scratch in every snapshot, and the overdraft keeps the budget exact without it.
-- **Slices in the host, not in the engine.** The engine already stops between any two instructions. The cell picks the slice per run, so a host may widen it at any stop, as the sim does.
+A resumable regular expression matcher could enforce a tighter scheduling interval. It would require the continuation and snapshot formats to represent the matcher's backtracking state. Overdraft keeps that state private to the match while preserving the total charge.
+
+An engine-wide slice policy would couple dispatch to the host's scheduling decisions. The protocol instead partitions fuel at each entry and reuses the engine's instruction-boundary stops.
 
 ## Verification
 
-### Model bounds
-
-A cell is `idle`, `running`, or at a stop: `paused`, `waiting`, `done`, or `failed`. The engine spends one unit per step, from its fuel and then, for a match, from its overdraft. A run returns a value, throws, exits, or stops once its fuel is spent. `engineAt` is the stage the engine stopped in at a pause, which a snapshot keeps with the heap, so a thaw restores it.
-
-`Snapshot` saves the cell at a paused or waiting stop, and `Thaw` restores the last snapshot after a crash, at most `MaxCrashes` times. The host settles at most `MaxResolves` calls, and the jobs leave the module waiting only on calls the host may still settle. Host calls and runs are fair, and crashes and spends are not.
-
-`cellrun.cfg` has a budget of 4 in slices of 2, one call, and one crash. `cellrun-whole.cfg` has no slices, and `cellrun-tight.cfg` has slices of 1 with two calls and two crashes. `cellrun-lab.cfg` is the lab's walk, with a budget of 3 in slices of 1.
-
-### The simulation compares sliced and uninterrupted runs
-
-The [cell](../../src/cell/cell.zig) reports each engine call's outcome to `step` and carries out its plan. The simulation runs real cells under this protocol.
-
-- **The engine keeps its own stop.** `js.proceed` continues the call or job run the engine stopped in, from `Vm.paused`, which the snapshot keeps. The core's stage tells the cell how to read the outcome: a module's value is its promise, and a resolve's `false` names an unknown call.
-- **The simulation checks the composition.** The [shared runner](../../tests/sim/zjs.zig) runs each cell unsliced, then varies the slices and inserts snapshots, thaws and collections at seeded stops. Both runs must produce identical completions. The runner also tries invalid calls. `zig build sim -Dseed=0` replays one trace.
+- **Fuel equivalence.** [Lean `sliced_matches_unsliced`](lean/Fuel.lean) proves equal outcomes for every finite list of modeled steps, every budget and every positive slice. It assumes the same step sequence. It does not prove that Zig charges each instruction correctly.
+- **Model conformance.** The [fuel lab](../../tests/labs/fuel_lab.zig) compares the executable model with the Zig protocol over 47,775 cases. The [protocol lab](../../tests/labs/cellrun_lab.zig) checks transitions against the cell state graph.
+- **Bounded termination.** The [TLA+ model](tla/Cellrun.tla) assumes weak fairness for start, proceed, resolve and engine actions. The [configurations](tla/check.tsv) bound crashes and host settlements. C7 does not guarantee termination if a host withholds a result indefinitely.
+- **Simulation.** The [shared runner](../../tests/sim/zjs.zig) compares uninterrupted execution with seeded slices, snapshots, restores and collections. [Cell mutations](dst/zjs_cell.mutations.json) include loss of the saved stage. A seed exercises one schedule, not every schedule.
 
 ```sh
 # Check the model and walk its state graph with the engine.
@@ -67,7 +82,9 @@ zig build sim
 
 ## References
 
-[Protocol](../../src/cell/cellrun.zig) · [TLA+ model](tla/Cellrun.tla) · [Fuel proof](lean/Fuel.lean) · [Simulation cases](dst/zjs_cell.mutations.json)
+- [Protocol](../../src/cell/cellrun.zig): `State`, `Event`, `refuel`, `step`, `ran`
+- [Cell host](../../src/cell/cell.zig) and [job queue](../011-promises/README.md)
+- [Model mutations and verdicts](tla/check.tsv) and [implementation mutations](tla/mutations.json)
 
 jxom approved laws C1 to C7 on 2026-12-08. A change to a law reopens its model, code and mutations.
 

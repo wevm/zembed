@@ -1,146 +1,144 @@
 # 005. Register stack
 
-**A call changes the meaning of register zero. The argument stays where it is.**
+**The register stack assigns each reachable instruction a contiguous window of values relative to its call frame.**
 
 ## Motivation
 
-While `addOne` runs, `total` must keep the left operand of `+` alive. Copying the arguments
-into a separate array for every call would add work proportional to the argument count.
+The compiler describes expressions by the values each instruction consumes and produces.
+The interpreter needs the location of those values at any reachable instruction, including
+after a branch, an exception or a suspension.
 
-In `total`, register zero holds 37. A moment later, inside `addOne`, register zero holds 4.
-Both values still occupy the same stack. The interpreter simply counts from a different slot.
-
-```js
-// The addition starts in total, waits for addOne, then finishes in total.
-function total(n) { return n + addOne(4) }
-function addOne(x) { return x + 1 }
-
-total(37) // 42
-```
+The location must depend only on the function, the instruction offset and the frame base.
+This separates two decisions: the compiler assigns registers once per function, and the
+interpreter places each activation on the value stack. Neither decision requires replaying
+the path to the instruction.
 
 ## Design
 
-### The argument becomes the parameter
+### Addressing
 
-Each row follows one stack slot. The numbers are illustrative. Read across to track a value,
-or follow `r0` to find the active frame's first register.
+A **register** is an index relative to a frame base, not a machine register. The host supplies
+one array of JavaScript values and a separate array of frame records. Each activation has its
+own base. Activations of the same function share the register map.
+
+| Symbol | Definition | Lifetime |
+| --- | --- | --- |
+| `B` | Absolute index of register zero | Activation |
+| `S` | Fixed slot count, including parameters and locals | Function |
+| `p` | Byte offset of an instruction in the function | Instruction |
+| `D(p)` | Expression depth immediately before execution | Reachable instruction |
+| `W(p)` | Exclusive register bound, `S + D(p)` | Reachable instruction |
+
+The active window occupies the half-open interval `[B, B + W(p))`. Temporary `i` occupies
+`B + S + i` for `0 <= i < D(p)`. At depth zero the temporary region is empty.
 
 ```text
-        total(37)         addOne(4)         37 + 5
-slot    base = 8    -->   base = 11   -->   base = 8
-      +-------------+   +-------------+   +-------------+
-   8  | 37     <-r0 |   | 37          |   | 37     <-r0 |
-   9  | 37          |   | 37          |   | 37          |
-  10  | addOne      |   | addOne      |   |  5   result |
-  11  |  4      arg |   |  4     <-r0 |   |      unused |
-      +-------------+   +-------------+   +-------------+
+value stack, increasing index ->
+
+    B                     B + S                 B + W(p)
+    |                     |                     |
+    +---------------------+---------------------+
+    | parameters, locals  | expression operands |
+    +---------------------+---------------------+
+    <---- fixed slots ---><--- temporaries ----->
 ```
 
-A **register** is a numbered position in an array of JavaScript values. A **frame** records
-where a call starts counting, which instruction comes next and where the result belongs.
-The host supplies the value stack and the frame array separately.
+### Control flow
 
-Before the call, `total` places 37 in slot 9 as the left operand of `+`. It puts the function
-in slot 10 and the argument in slot 11. The interpreter sets the new frame's base to 11.
-The argument already occupies the right place for `x`.
+Lowering starts at offset zero with depth zero. For each reachable instruction, the compiler
+subtracts the input count and adds the output count. The counts include operands whose arity
+the instruction encodes. The resulting depth applies to ordinary successors.
 
-On return, 5 replaces the function in slot 10. Slots 9 and 10 now hold both operands of `+`.
-The interpreter can finish the addition without reading `n` again.
+Some edges carry a different state. The following depths use the **incoming** depth `D`.
 
-### The compiler sets the window before execution
+| Edge | Depth at target |
+| --- | ---: |
+| `try_begin` handler | `D + 1` |
+| `try_finally` handler | `D + 2` |
+| `iter_next` or `push_resume` branch | `D` |
 
-Each instruction has a **window** of fixed slots followed by temporary values. The compiler
-computes its end from the number of fixed slots and the expression depth before the instruction.
-The interpreter adds the frame base to that bound.
+The first incoming edge fixes the target depth. Every subsequent edge must agree, including
+loop back edges. A join therefore requires no register moves to reconcile operand positions.
+Lowering returns `InvalidCode` on underflow, conflicting depths or a target outside the bytecode.
 
-$$
-\mathrm{end} = \mathrm{base} + \mathrm{slots} + \mathrm{depth}
-$$
+### Calls and returns
 
-In the first column, 8 + 1 + 3 = 12. The end is exclusive, so slot 11 holds the last value.
+For a direct bytecode call, let `F` denote the slot containing the function. The callee's base
+is `F + 1`, the start of the argument region. Supplied positional parameters occupy their
+argument slots. Missing parameters receive `undefined`. Rest parameters and `arguments` may
+require separate storage.
 
-## Invariants
+| Call form | Caller operands, low to high | Result slot (`ret_sp`) |
+| --- | --- | --- |
+| Ordinary | function, arguments | `F` |
+| Method | receiver, function, arguments | `F - 1` |
 
-The callee must preserve the caller's live operands and return its result to the designated slot.
-In the example, slot 9 must still hold 37 when slot 10 receives 5.
+A normal return replaces the call operands with one value at `ret_sp`. The caller's operand
+prefix below that slot survives the call. The frame records `ret_sp` separately from `base`
+because the receiver changes the result position without changing the parameter layout.
 
-Every path to an instruction must agree on the expression depth.
-For `n + (flag ? left() : right())`, either branch leaves one result above `n`'s value.
-Both results land in the same slot. No move is necessary at the join. If the paths disagree
-on depth, the compiler rejects the program with `InvalidCode`.
+`enter` checks both host arrays before installing the frame. It raises `RangeError` if no frame
+remains or if the base plus fixed slots, maximum depth and 16 slots of headroom reaches stack capacity.
 
-The window tells the interpreter where to find operands. It cannot tell the collector which
-locals the program will read again. The collector checks locals separately and keeps temporary
-operands that a retry or a suspended caller might need.
+### Encoding
+
+For `L` bytes of bytecode, the function stores an adjacent `L`-byte map. A reachable instruction
+reads `map[p]`. Values below 255 encode `W(p)` directly. The escape value 255 selects a
+little-endian `u32` at byte offset `4 * p` in the wide table.
+
+```text
+function payload
+0                   L                   2L                  6L
+| bytecode          | compact map       | wide table         |
+| instruction at p  | bound at p        | bound at 4*p       |
+                                        ^ present only if S + max_depth >= 255
+```
+
+Operand bytes and unreachable instructions also carry 255 in the compact map. They have no
+defined bound. The escape byte alone establishes neither reachability nor a valid instruction boundary.
+
+## Laws and invariants
+
+- **Address stability.** All paths to a reachable instruction assign the same register to each temporary position.
+- **Frame isolation.** Call entry and normal return must preserve live caller operands below the result slot.
+- **Continuation.** Retry and resume must recover the operand positions required by the saved instruction and frame, including pending completions.
+- **Root retention.** The window bounds storage, not local liveness. Collection must retain the temporary window. It may discard a local only when it establishes that the local is dead.
 
 ## Alternatives
 
-### The cost of one more slot
+| Representation | Benefit | Cost |
+| --- | --- | --- |
+| Dynamic operand stack | No per-instruction bound map | Execution must maintain the current top across control transfers and suspension. |
+| Inline register operands | Operand locations travel with the opcode | Wider operands change instruction sizes and require recalculating offsets. |
+| Separate dense map | Direct indexing by unchanged bytecode offset | Dispatch reads a second stream. One wide function reserves a full wide table. |
 
-A separate map lets the interpreter look up the bound by bytecode offset. A wider bound never
-moves a jump target or a source location. The price is a second read and a sharp size threshold.
-
-| Maximum bound | Bytecode | Map | Wide table | Total |
-| ---: | ---: | ---: | ---: | ---: |
-| 254 | 100 B | 100 B | 0 B | **200 B** |
-| 255 | 100 B | 100 B | 400 B | **600 B** |
-
-The compact map reserves one byte per bytecode byte. At a reachable instruction, 255 signals
-a four-byte lookup. Even one wide bound requires space for the entire wide table.
-These totals exclude heap headers and alignment.
-
-A sparse table would save space for functions with few wide entries. It would also need a way
-to locate each entry. The dense table keeps the address calculation to a fixed stride.
+The current layout uses `2L` bytes when `S + max_depth < 255` and `6L` otherwise, excluding
+headers and alignment. These are storage costs derived from the encoding. They imply no
+dispatch speedup. A sparse wide table would reduce space for rare escapes at the cost of an
+additional index or search.
 
 ## Verification
 
-### A return across processes
-
-The [migration test](../../tests/migration/main.zig) replaces the small call with
-`37 + sum(...)`. Halfway through the sum, the local accumulator holds 12,502,500.
-The host writes a snapshot and exits.
-
-Another process finishes the sum at 50,005,000. That answer alone would miss a lost caller.
-The first output field must read **50,005,037**. The extra 37 belongs to the frame that
-started the addition in the other process.
-
-The [host](../../tests/migration/check.mjs) checks two restores in each direction between native
-and WASI. Each must match the uninterrupted report and remaining fuel.
-
-<details>
-<summary>Reproduce the checks</summary>
+| Claim | Evidence | Scope |
+| --- | --- | --- |
+| Window decoding | [Lean `Window.decode`](../018-cells/lean/Execution.lean) | Proves the model's bound calculation for both widths. It does not verify byte parsing in Zig. |
+| Prefix preservation | [Lean `Window.keep`](../018-cells/lean/Execution.lean) | Proves preservation below a supplied limit across nested iterator closes. It does not prove the choice of limit. |
+| Execution equivalence | [Register lab](../../build.zig) | Compares 144 generated programs with a stack model. This finite corpus does not establish all compiler boundary cases. |
+| Suspended caller | [Migration workload](../../tests/migration/main.zig) and [host comparison](../../tests/migration/check.mjs) | Compares the report and remaining fuel after native and WASI restores with uninterrupted execution. |
+| Specialized calls | [Guard cases](../../tests/js/basics.js) and [recorded results](../../tests/js/basics.out) | Checks changes to the returned parameter and replacement of a method by a getter. |
 
 ```sh
-# Compare both hosts and both branches.
-zig build migration
-
-# Switch the return argument, then turn a method into a getter.
-zig build jsdiff -Djscase=register-leaf-guards
-
-# Check the Lean models, planted bugs and register lab.
+# Check the models and compare execution across hosts.
 zig build proofs -Dlean="$(command -v lean)"
+zig build migration
+zig build jsdiff -Djscase=register-leaf-guards
 ```
-
-The [guard case](../../tests/js/basics.js) must match [three answers](../../tests/js/basics.out):
-`2656`, `2046` and `2046:409`. The last number counts getter calls. Reusing an old method
-would skip those reads.
-
-In [Execution.lean](../018-cells/lean/Execution.lean), `Window.keep` proves that nested iterator
-closes preserve the live prefix in the model. `Window.decode` proves the address calculation
-for both widths. Neither theorem proves the Zig implementation.
-
-The [register lab](../../build.zig) compares 144 programs with a stack model. That count alone
-does not establish coverage of the exact 254 and 255 bounds in the compiler.
-
-</details>
 
 ## References
 
-| Responsibility | Source |
-| --- | --- |
-| Frame layout and result slot | [vm.zig](../../src/vm.zig) · `Frame.base`, `Frame.ret_sp` |
-| Control flow and map layout | [registers.zig](../../src/registers.zig) · `Graph.edge`, `lower`, `size` |
-| Call entry and dispatch | [run.zig](../../src/run.zig) · `enter`, `registerEnd` |
-| Local roots at collection | [liveness.zig](../../src/liveness.zig) · `prune` |
+- [Instruction effects](../../src/bytecode.zig) and [function allocation](../../src/compiler.zig)
+- [Depth propagation and encoding](../../src/registers.zig): `Graph.solve`, `Graph.edge`, `lower`, `size`, `window`
+- [Frame representation](../../src/vm.zig) and [dispatch](../../src/run.zig): `Frame`, `enter`, `registerEnd`
+- [Local root analysis](../../src/liveness.zig): `prune`
 
-[Specs](../README.md) · [Next: Promises and the job queue](../011-promises/README.md)
+[Specs](../README.md)

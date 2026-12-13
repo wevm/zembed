@@ -1,27 +1,29 @@
 # 000. Title
 
-<!-- Open with one bold sentence. Keep all six headings in order. Use ### for chapter-specific headings. -->
+<!-- Define the abstraction and its scope in one bold sentence. Keep the six headings in order. -->
 
 ## Motivation
 
-<!-- Show the smallest program that makes the problem visible. -->
+<!-- State the constraints the engine must satisfy together. Omit scenarios and sample programs. -->
 
 ## Design
 
-<!-- Follow one value under headings specific to the subject. Use ASCII for layouts and Mermaid for flows. -->
+<!-- Define terms, representation, transitions and failure behavior. Use ### for subsections. -->
+<!-- Show the general layout in ASCII or the state machine in Mermaid. -->
 
-## Invariants
+## Laws and invariants
 
-<!-- State what must hold, including at a limit or failure. Keep existing packet laws here. -->
+<!-- Define any ID prefix. Distinguish state invariants, transition rules and progress guarantees. -->
+<!-- State the assumptions for progress. Preserve existing law IDs and their checks. -->
 
 ## Alternatives
 
-<!-- Compare costs. Distinguish a measured result from an estimate or an untried idea. -->
+<!-- Compare viable designs under the same constraints. Separate derived costs from measurements. -->
 
 ## Verification
 
-<!-- Link evidence in tla/, lean/ or dst/ only where it exists. Link shared runners in tests/. -->
-<!-- Include commands, bounds and proof assumptions. -->
+<!-- Map claims to proofs, bounded checks, tests or measurements. State assumptions and gaps. -->
+<!-- Keep concrete test cases here. Link shared runners and include reproduction commands. -->
 
 ## References
 

@@ -1,30 +1,42 @@
 # 012. Modules
 
-**Two imports can reach the same module. Its body runs once.**
+**Module evaluation assigns execution state to linked module records and coordinates completion across their dependency graph.**
 
 ## Motivation
 
-Each arrow points to an import. `main` imports `left` first. All four bodies run synchronously.
-
-```text
-        +--> left  --+
-main ---+            +--> shared
-        +--> right --+
-
-body order: shared -> left -> right -> main
-```
-
-The walk reaches `shared` again through `right`. Its first evaluation already finished, so
-`right` can run without repeating any side effects in `shared`.
+An import graph can contain shared dependencies and cycles. Import paths therefore cannot determine execution identity, and a strict dependency-first order cannot exist inside a cycle. Top-level `await` introduces a second constraint: the traversal can finish before a dependency completes.
 
 ## Design
 
-- **Evaluate.** A host evaluates a linked module and receives a promise. A module already evaluated hands the call to its cycle root, and a second call returns the root's first promise (ECMA-262 16.2.1.5.3, Evaluate, steps 2 to 4).
-- **InnerModuleEvaluation.** The engine walks the requests depth first, in order, and runs each body after the modules it imports. Tarjan's indices find the strongly connected components, and a component's root pops it (16.2.1.5.3.1).
-- **Errors.** A body that throws fails each module the walk still holds, and the call's promise rejects with its error. A later walk that reaches a failed module throws the same error (16.2.1.5.3, step 10, and 16.2.1.5.3.1, step 2).
-- **Async evaluation.** A body with top-level await, or one that waits on such a module, takes the next async order and waits. When a body completes, GatherAvailableAncestors releases each parent with no dependency left, and the released parents run in async order (16.2.1.5.3.2 to 16.2.1.5.3.5).
+### Identity and scope
 
-## Invariants
+The realm owns the module registry. This specification starts after linking succeeds. Each record retains its evaluation status, traversal indices, cycle root, asynchronous dependencies and any failure. The realm snapshot includes the registry.
+
+`evaluate` returns a promise for the evaluation. For an asynchronous or evaluated record with a cycle root, evaluation proceeds through that root. If the selected record already owns a promise capability, the engine returns its promise without starting another walk.
+
+### Traversal and cycles
+
+The engine visits requested modules depth first in request order. Each active record stores its discovery index and the lowest ancestor index reachable through active dependencies. A revisit to an active record updates the traversal without reentering its body.
+
+When the two indices agree, the engine pops a strongly connected component from the traversal stack. All members acquire the same cycle root. Each member's asynchronous status determines its next state.
+
+```text
+linked -> evaluating --+--> evaluated
+                       |
+                       +--> evaluating_async --> evaluated
+```
+
+`evaluated` records completion, including failure. A synchronous throw marks every record still on the evaluation stack with the same error. A later traversal propagates that error without executing the failed body again.
+
+### Asynchronous dependencies
+
+An unresolved asynchronous dependency increments the importer's pending count and records the importer as a parent. A module with pending dependencies or top-level `await` receives a monotonically increasing order number.
+
+Fulfillment decrements the counts of eligible parents. The engine collects newly ready ancestors, sorts them by asynchronous order and starts their bodies. Rejection propagates to dependent parents. A failed parent cannot become runnable again, even if failure preceded assignment of its cycle root.
+
+## Laws and invariants
+
+`M` identifies **module evaluation** laws. M1, M2, M3 and M5 are state invariants. M4 requires progress once every external await gate settles and the host eventually drains continuously enabled jobs.
 
 - **M1. A module's body runs at most once.** Inv `RunsOnce`. Mutation `spec:rerun_async`, `code:rerun_async`. Test `jsmod:tla-shared-dependency-runs-once`.
 - **M2. A body starts only after each module it imports outside its cycle completed.** Inv `DepsFirst`. Mutation `spec:no_wait`, `code:no_wait`. Test `jsmod:tla-dependency-before-parent`.
@@ -32,34 +44,19 @@ The walk reaches `shared` again through `right`. Its first evaluation already fi
 - **M4. Once every gate is settled, every evaluation promise settles.** Property `EverySettles` under weak fairness of the drain. Mutation `spec:drop_released`, `code:drop_released`. Test `jsmod:tla-release-parent`.
 - **M5. Evaluating a module again returns the promise its first evaluation returned.** Inv `OnePromise`. Mutation `spec:fresh_promise`, `code:fresh_promise`. Test `jsmod:import-twice-one-promise`.
 
-Three witnesses show the design config is not vacuous: a body starts after a tla body passes its await (`WitnessReleased`), a later evaluation of another module rejects with an earlier error (`WitnessStickyError`), and the evaluation of a module in a cycle fulfills (`WitnessCycle`).
-
 ## Alternatives
 
-Evaluating each import path independently would run `shared` twice. Keeping evaluation state
-on each module costs space even in a tree, but preserves identity when paths converge.
+A topological sort suffices for an acyclic graph. Supporting cycles requires grouping mutually reachable modules. The depth-first walk identifies these groups during evaluation, at the cost of two indices per record and a stack of active records.
 
-- **The whole engine in the lab, not a pure core.** The algorithms run in JavaScript inside the realm, and a copy in Zig would model the copy. The lab saves the engine after loading each graph and copies it back per walk.
-- **Every graph, not chosen ones.** The initial states enumerate every graph within the bounds, so the model reaches self imports, cycles, diamonds, and errors in cycles without a list of cases.
-- **No linking.** Link errors throw from the host's load call before any body runs, and test262's module tests and jsmod cover them. Every graph in the model links.
-- **Four modules are out of bounds.** A parent that fails while its evaluation still holds it gets no cycle root, and a later parent of the same tla module must still run. That needs four modules, so jsmod's `failed-parent-without-cycle-root` checks it instead.
+Polling blocked modules after every completion would revisit unrelated records. Parent lists instead retain one entry per pending dependency edge. A completion visits affected ancestors and sorts the ready set to recover the required order.
 
 ## Verification
 
-### Model bounds
+The [model](tla/Modules.tla) enumerates linked graphs with synchronous, throwing and asynchronously gated bodies. It treats evaluation and queue drains as atomic. It excludes resolution and linking errors.
 
-The world is N linked modules, each importing up to D others in order, over every such graph and every body. A body is "sync", "throw", which throws its own error, or "tla", which awaits a gate the host settles. The host evaluates a module up to C times, settles gates, and drains the job queue, in any order. Drain is weakly fair, and the host's other steps are not.
+The [lab configuration](tla/modules-lab.cfg) covers 225 combinations of graphs and bodies with two modules and up to two imports each. The [wide configuration](tla/modules-wide.cfg) permits three modules with one import each. Witnesses cover cycles, release after `await` and persistent errors.
 
-Evaluate and Drain are atomic in the model, as in the engine. Recursive operators follow the spec's algorithms step by step over one record of the whole state. The log holds `m` when body m starts and `10 + m` when a tla body passes its await.
-
-`modules.cfg` and `modules-lab.cfg` hold every graph of two modules with up to two imports each, 225 graphs and bodies. `modules-wide.cfg` holds every graph of three modules with one import each, which reaches three-module cycles.
-
-### What the lab and jsmod check
-
-The lab drives the whole engine with modules. It reads the module log, the job queue length and the promises the host kept.
-
-- **The lab follows the model.** For each initial state it writes the modules' sources, loads them through `js.module`, and saves the engine. It walks every edge of the `modules-lab` graph and 300 seeded walks of up to 40 steps. After each step it compares the log, the queue's length, each kept promise's state and error, and which calls returned the same promise.
-- **jsmod checks observable order and errors.** Each [graph](../../tests/js/modules.txt) must print the lines in its `expect` field. Each planted bug fails its own case.
+The [lab](../../tests/labs/modules_lab.zig) compares execution logs, queue length, promise identity, state and errors on every lab edge and 300 seeded paths of at most 40 steps. The [graph corpus](../../tests/js/modules.txt) covers `failed-parent-without-cycle-root`, which requires four modules and exceeds the model bounds.
 
 ```sh
 # Check the model and walk its state graph with the engine.
@@ -71,7 +68,9 @@ zig build jsmod
 
 ## References
 
-[Implementation](../../src/modules.js) · [Model](tla/Modules.tla) · [Lab](../../tests/labs/modules_lab.zig)
+- [Module registry and evaluation](../../src/modules.js): `evaluate`, `innerEvaluate`, `gather`, `asyncFulfilled`, `asyncRejected`
+- [ECMA-262: Cyclic Module Records](https://tc39.es/ecma262/#sec-cyclic-module-records) and [promises and the job queue](../011-promises/README.md)
+- [Model verdicts](tla/check.tsv) and [implementation mutations](tla/mutations.json)
 
 jxom approved laws M1 to M5 on 2026-12-09. A change to a law reopens its model, code and mutations.
 
