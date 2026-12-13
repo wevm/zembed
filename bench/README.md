@@ -50,6 +50,29 @@ zig build bench -- --session-baseline ../reference/zig-out/bin/zembed-cell --rou
 `--session-baseline` requires at least nine rounds and alternates which binary runs first. CI runs 12 pairs per row on Linux.
 A median increase above 20% fails the row if the increase also exceeds 0.25 ms for CPU or 0.5 MiB for RSS.
 
+On 2026-12-13, 16 alternating pairs on Linux x86-64 core 2 compared `8792526` with the loop, JSON and snapshot optimizations.
+Both builds used Zig 0.17.1 ReleaseSafe. The numeric rows sum consecutive integers, which the engine can now evaluate exactly without a loop.
+
+| Session | CPU ms before | CPU ms after | RSS MiB before | RSS MiB after |
+| --- | ---: | ---: | ---: | ---: |
+| Cold | 0.428 | 0.431 | 2.15 | 2.18 |
+| Warm | 1.623 | 1.635 | 2.29 | 2.31 |
+| Numeric | 0.869 | 0.505 | 2.15 | 2.18 |
+| Heap | 2.733 | 2.746 | 3.46 | 3.49 |
+| Sequential | 1.126 | 1.125 | 2.23 | 2.26 |
+| Parallel | 1.183 | 1.172 | 2.29 | 2.31 |
+| Yield | 0.442 | 0.470 | 2.16 | 2.18 |
+| Store | 1.822 | 1.831 | 2.29 | 2.31 |
+| Journal | 2.116 | 2.204 | 2.37 | 2.39 |
+| Loops | 8.069 | 0.824 | 2.29 | 2.31 |
+| Objects | 39.238 | 39.130 | 3.60 | 3.63 |
+| Tools | 11.073 | 11.135 | 2.37 | 2.40 |
+| Store long | 13.710 | 13.425 | 2.29 | 2.31 |
+
+The same builds ran 16 alternating pairs of `cell-snap write` on the 20,000-object [snapshot workload](cells.zig).
+Median elapsed time fell from 21.27 to 19.10 ms, including startup, object creation and file output.
+Both wrote 298,415 bytes. Each build resumed all 16 snapshots from the other and returned `20001`.
+
 ## Local scripts
 
 The [local scripts](workloads.zig) adapt workload ideas, so their scores do not reproduce upstream tables.
