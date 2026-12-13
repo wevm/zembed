@@ -1,13 +1,13 @@
 {
   "version": 1,
-  "score": 94,
+  "score": 93,
   "categories": [
     {
       "name": "cells",
       "title": "Cells",
       "subject": null,
       "description": "Cells on each JavaScript engine: startup, CPU on fixed workloads, memory, nested calls, snapshots, and the wasm a page loads.",
-      "score": 98,
+      "score": 96,
       "rounds": 8,
       "metrics": [
         {
@@ -16,9 +16,9 @@
           "description": "Start a cell process at once. Restore the realm from its image and touch no memory a cell does not use.",
           "kind": "time",
           "unit": "ns",
-          "value": 951500,
+          "value": 1373000,
           "item": null,
-          "score": 100,
+          "score": 97,
           "target": 2000000,
           "default": 2000000,
           "note": null,
@@ -50,7 +50,7 @@
           "description": "Hand a nested call to the host and resume on its answer without delay.",
           "kind": "time",
           "unit": "ns",
-          "value": 25250,
+          "value": 25650,
           "item": null,
           "score": 99,
           "target": 50000,
@@ -67,7 +67,7 @@
           "description": "Run a numeric loop at the speed of the best engine. Keep dispatch and number arithmetic off the slow path.",
           "kind": "time",
           "unit": "ns",
-          "value": 843500,
+          "value": 1286500,
           "item": null,
           "score": 100,
           "target": 250000000,
@@ -84,9 +84,9 @@
           "description": "Call a function at the speed of the best engine. Keep frames in the host's buffers and allocate none per call.",
           "kind": "time",
           "unit": "ns",
-          "value": 5366000,
+          "value": 8528500,
           "item": null,
-          "score": 100,
+          "score": 96,
           "target": 11000000,
           "default": 11000000,
           "note": null,
@@ -101,9 +101,9 @@
           "description": "Parse and stringify JSON at the speed of the best engine.",
           "kind": "time",
           "unit": "ns",
-          "value": 18815000,
+          "value": 26551500,
           "item": null,
-          "score": 100,
+          "score": 99,
           "target": 45000000,
           "default": 45000000,
           "note": null,
@@ -118,9 +118,9 @@
           "description": "Match and replace at the speed of the best engine. Build each result string once, never by repeated concatenation.",
           "kind": "time",
           "unit": "ns",
-          "value": 7885500,
+          "value": 12162500,
           "item": null,
-          "score": 98,
+          "score": 89,
           "target": 12000000,
           "default": 12000000,
           "note": null,
@@ -135,9 +135,9 @@
           "description": "Join, split, and search strings at the speed of the best engine. Build each result string once.",
           "kind": "time",
           "unit": "ns",
-          "value": 12459000,
+          "value": 19984000,
           "item": null,
-          "score": 99,
+          "score": 91,
           "target": 21000000,
           "default": 21000000,
           "note": null,
@@ -152,7 +152,7 @@
           "description": "Fill a Map and sort its objects at the speed of the best engine. Find a key by its hash, never by a scan.",
           "kind": "time",
           "unit": "ns",
-          "value": 136821500,
+          "value": 178795000,
           "item": null,
           "score": 100,
           "target": 370000000,
@@ -169,9 +169,9 @@
           "description": "Settle and await promises at the speed of the best engine.",
           "kind": "time",
           "unit": "ns",
-          "value": 7069500,
+          "value": 9923000,
           "item": null,
-          "score": 100,
+          "score": 98,
           "target": 15000000,
           "default": 15000000,
           "note": null,
@@ -186,7 +186,7 @@
           "description": "Keep an empty cell's memory small. Reserve the heap and buffers without touching them.",
           "kind": "size",
           "unit": "B",
-          "value": 2121728,
+          "value": 2080768,
           "item": null,
           "score": 99,
           "target": 3500000,
@@ -203,7 +203,7 @@
           "description": "Keep a large heap compact. Lay out each object and Map entry in as few bytes as the best engine.",
           "kind": "size",
           "unit": "B",
-          "value": 24403968,
+          "value": 24498176,
           "item": null,
           "score": 95,
           "target": 30000000,
@@ -237,9 +237,9 @@
           "description": "Thaw a snapshot and continue the cell at once.",
           "kind": "time",
           "unit": "ns",
-          "value": 3634500,
+          "value": 5460000,
           "item": null,
-          "score": 100,
+          "score": 98,
           "target": 8000000,
           "default": 8000000,
           "note": null,
@@ -281,7 +281,7 @@
           "description": "Keep each file parseable without syntax recovery.",
           "kind": "check",
           "unit": null,
-          "value": 0.9714285714285714,
+          "value": 0.9724770642201835,
           "item": null,
           "score": 97,
           "target": null,
@@ -400,6 +400,24 @@
               "note": null
             },
             {
+              "name": "bindings/ts/scripts/release.ts",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "bindings/ts/scripts/resolve.ts",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "bindings/ts/scripts/version.ts",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
               "name": "bindings/ts/scripts/wasm.ts",
               "value": true,
               "target": null,
@@ -455,6 +473,12 @@
             },
             {
               "name": "bindings/ts/src/internal/Wasm.ts",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "bindings/ts/test/release.test.ts",
               "value": true,
               "target": null,
               "note": null
@@ -1030,6 +1054,24 @@
               "note": null
             },
             {
+              "name": "bindings/ts/scripts/release.ts",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "bindings/ts/scripts/resolve.ts",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "bindings/ts/scripts/version.ts",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
               "name": "bindings/ts/scripts/wasm.ts",
               "value": true,
               "target": null,
@@ -1085,6 +1127,12 @@
             },
             {
               "name": "bindings/ts/src/internal/Wasm.ts",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "bindings/ts/test/release.test.ts",
               "value": true,
               "target": null,
               "note": null
@@ -2148,7 +2196,7 @@
           "kind": "count",
           "unit": null,
           "value": 0,
-          "item": "bindings/ts/src/Runtime.test-d.ts",
+          "item": "bindings/ts/scripts/resolve.ts",
           "score": 0,
           "target": 2,
           "default": 2,
@@ -2197,7 +2245,19 @@
               "name": "bindings/ts/examples/basic.ts",
               "value": 0,
               "target": null,
-              "note": "0 assertions in 1 functions: greet (0, line 16)"
+              "note": "0 assertions in 1 functions: greet (0, line 11)"
+            },
+            {
+              "name": "bindings/ts/scripts/release.ts",
+              "value": 0,
+              "target": null,
+              "note": "0 assertions in 4 functions: git (0, line 12), past (0, line 16), bullet (0, line 22)"
+            },
+            {
+              "name": "bindings/ts/scripts/resolve.ts",
+              "value": 0,
+              "target": null,
+              "note": "0 assertions in 1 functions: resolve (0, line 9)"
             },
             {
               "name": "bindings/ts/src/Errors.ts",
@@ -2687,7 +2747,7 @@
           "description": "Check one condition in each assertion: `assert(a); assert(b);`, not `assert(a and b)`.",
           "kind": "check",
           "unit": null,
-          "value": 0.9888888888888889,
+          "value": 0.989247311827957,
           "item": null,
           "score": 99,
           "target": null,
@@ -2783,6 +2843,24 @@
             },
             {
               "name": "bindings/ts/examples/basic.ts",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "bindings/ts/scripts/release.ts",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "bindings/ts/scripts/resolve.ts",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "bindings/ts/scripts/version.ts",
               "value": true,
               "target": null,
               "note": null
@@ -3280,6 +3358,24 @@
               "note": null
             },
             {
+              "name": "bindings/ts/scripts/release.ts",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "bindings/ts/scripts/resolve.ts",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "bindings/ts/scripts/version.ts",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
               "name": "bindings/ts/scripts/wasm.ts",
               "value": true,
               "target": null,
@@ -3335,6 +3431,12 @@
             },
             {
               "name": "bindings/ts/src/internal/Wasm.ts",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "bindings/ts/test/release.test.ts",
               "value": true,
               "target": null,
               "note": null
@@ -3376,6 +3478,24 @@
               "note": null
             },
             {
+              "name": "bindings/ts/scripts/release.ts",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "bindings/ts/scripts/resolve.ts",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "bindings/ts/scripts/version.ts",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
               "name": "bindings/ts/scripts/wasm.ts",
               "value": true,
               "target": null,
@@ -3431,6 +3551,12 @@
             },
             {
               "name": "bindings/ts/src/internal/Wasm.ts",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "bindings/ts/test/release.test.ts",
               "value": true,
               "target": null,
               "note": null
@@ -3472,6 +3598,24 @@
               "note": null
             },
             {
+              "name": "bindings/ts/scripts/release.ts",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "bindings/ts/scripts/resolve.ts",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "bindings/ts/scripts/version.ts",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
               "name": "bindings/ts/scripts/wasm.ts",
               "value": true,
               "target": null,
@@ -3527,6 +3671,12 @@
             },
             {
               "name": "bindings/ts/src/internal/Wasm.ts",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "bindings/ts/test/release.test.ts",
               "value": true,
               "target": null,
               "note": null
@@ -4257,7 +4407,7 @@
       "title": "Style",
       "subject": null,
       "description": null,
-      "score": 98,
+      "score": 97,
       "rounds": 1,
       "metrics": [
         {
@@ -4266,9 +4416,9 @@
           "description": "Keep each function to 70 physical lines or fewer, including its signature.",
           "kind": "check",
           "unit": null,
-          "value": 0.8627450980392157,
+          "value": 0.8679245283018868,
           "item": null,
-          "score": 86,
+          "score": 87,
           "target": null,
           "default": null,
           "note": null,
@@ -4451,6 +4601,24 @@
               "note": null
             },
             {
+              "name": "bindings/ts/scripts/release.ts",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "bindings/ts/scripts/resolve.ts",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "bindings/ts/scripts/version.ts",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
               "name": "bindings/ts/scripts/wasm.ts",
               "value": true,
               "target": null,
@@ -4500,6 +4668,12 @@
             },
             {
               "name": "bindings/ts/src/internal/Wasm.ts",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "bindings/ts/test/release.test.ts",
               "value": true,
               "target": null,
               "note": null
@@ -4914,9 +5088,9 @@
           "description": "Keep each line to 100 columns or fewer.",
           "kind": "check",
           "unit": null,
-          "value": 0.7619047619047619,
+          "value": 0.7706422018348624,
           "item": null,
-          "score": 76,
+          "score": 77,
           "target": null,
           "default": null,
           "note": null,
@@ -5165,6 +5339,24 @@
               "note": null
             },
             {
+              "name": "bindings/ts/scripts/release.ts",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "bindings/ts/scripts/resolve.ts",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "bindings/ts/scripts/version.ts",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
               "name": "bindings/ts/scripts/wasm.ts",
               "value": true,
               "target": null,
@@ -5220,6 +5412,12 @@
             },
             {
               "name": "bindings/ts/src/internal/Wasm.ts",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "bindings/ts/test/release.test.ts",
               "value": true,
               "target": null,
               "note": null
@@ -5663,6 +5861,24 @@
               "note": null
             },
             {
+              "name": "bindings/ts/scripts/release.ts",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "bindings/ts/scripts/resolve.ts",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "bindings/ts/scripts/version.ts",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
               "name": "bindings/ts/scripts/wasm.ts",
               "value": true,
               "target": null,
@@ -5718,6 +5934,12 @@
             },
             {
               "name": "bindings/ts/src/internal/Wasm.ts",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "bindings/ts/test/release.test.ts",
               "value": true,
               "target": null,
               "note": null
@@ -6227,12 +6449,6 @@
               "note": null
             },
             {
-              "name": ".github/workflows/main.yml",
-              "value": true,
-              "target": null,
-              "note": null
-            },
-            {
               "name": ".github/workflows/nightly.yml",
               "value": true,
               "target": null,
@@ -6275,6 +6491,24 @@
               "note": null
             },
             {
+              "name": "bindings/ts/scripts/release.ts",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "bindings/ts/scripts/resolve.ts",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "bindings/ts/scripts/version.ts",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
               "name": "bindings/ts/scripts/wasm.ts",
               "value": true,
               "target": null,
@@ -6330,6 +6564,12 @@
             },
             {
               "name": "bindings/ts/src/internal/Wasm.ts",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "bindings/ts/test/release.test.ts",
               "value": true,
               "target": null,
               "note": null
@@ -6371,6 +6611,24 @@
               "note": null
             },
             {
+              "name": "bindings/ts/scripts/release.ts",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "bindings/ts/scripts/resolve.ts",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "bindings/ts/scripts/version.ts",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
               "name": "bindings/ts/scripts/wasm.ts",
               "value": true,
               "target": null,
@@ -6431,6 +6689,12 @@
               "note": null
             },
             {
+              "name": "bindings/ts/test/release.test.ts",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
               "name": "bindings/ts/vite.config.ts",
               "value": true,
               "target": null,
@@ -6450,9 +6714,9 @@
           "description": "Annotate arrays as `readonly T[]`. Keep an array mutable only where code mutates the binding or a function's result.",
           "kind": "check",
           "unit": null,
-          "value": 0.9230769230769231,
+          "value": 0.8235294117647058,
           "item": null,
-          "score": 92,
+          "score": 82,
           "target": null,
           "default": null,
           "note": null,
@@ -6461,13 +6725,37 @@
           "rollup": null,
           "items": [
             {
+              "name": "bindings/ts/scripts/release.ts",
+              "value": false,
+              "target": null,
+              "note": "line 12: string[]"
+            },
+            {
               "name": "bindings/ts/src/internal/Report.ts",
               "value": false,
               "target": null,
               "note": "line 25: CellEvent[]"
             },
             {
+              "name": "bindings/ts/test/release.test.ts",
+              "value": false,
+              "target": null,
+              "note": "line 13: string[] (and 1 more)"
+            },
+            {
               "name": "bindings/ts/examples/basic.ts",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "bindings/ts/scripts/resolve.ts",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "bindings/ts/scripts/version.ts",
               "value": true,
               "target": null,
               "note": null
@@ -6563,6 +6851,24 @@
               "note": null
             },
             {
+              "name": "bindings/ts/scripts/release.ts",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "bindings/ts/scripts/resolve.ts",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "bindings/ts/scripts/version.ts",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
               "name": "bindings/ts/scripts/wasm.ts",
               "value": true,
               "target": null,
@@ -6618,6 +6924,12 @@
             },
             {
               "name": "bindings/ts/src/internal/Wasm.ts",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "bindings/ts/test/release.test.ts",
               "value": true,
               "target": null,
               "note": null
@@ -6659,6 +6971,24 @@
               "note": null
             },
             {
+              "name": "bindings/ts/scripts/release.ts",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "bindings/ts/scripts/resolve.ts",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "bindings/ts/scripts/version.ts",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
               "name": "bindings/ts/scripts/wasm.ts",
               "value": true,
               "target": null,
@@ -6714,6 +7044,12 @@
             },
             {
               "name": "bindings/ts/src/internal/Wasm.ts",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "bindings/ts/test/release.test.ts",
               "value": true,
               "target": null,
               "note": null
@@ -6755,6 +7091,24 @@
               "note": null
             },
             {
+              "name": "bindings/ts/scripts/release.ts",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "bindings/ts/scripts/resolve.ts",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "bindings/ts/scripts/version.ts",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
               "name": "bindings/ts/scripts/wasm.ts",
               "value": true,
               "target": null,
@@ -6810,6 +7164,12 @@
             },
             {
               "name": "bindings/ts/src/internal/Wasm.ts",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "bindings/ts/test/release.test.ts",
               "value": true,
               "target": null,
               "note": null
@@ -6851,6 +7211,24 @@
               "note": null
             },
             {
+              "name": "bindings/ts/scripts/release.ts",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "bindings/ts/scripts/resolve.ts",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "bindings/ts/scripts/version.ts",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
               "name": "bindings/ts/scripts/wasm.ts",
               "value": true,
               "target": null,
@@ -6906,6 +7284,12 @@
             },
             {
               "name": "bindings/ts/src/internal/Wasm.ts",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "bindings/ts/test/release.test.ts",
               "value": true,
               "target": null,
               "note": null
@@ -6947,6 +7331,24 @@
               "note": null
             },
             {
+              "name": "bindings/ts/scripts/release.ts",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "bindings/ts/scripts/resolve.ts",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "bindings/ts/scripts/version.ts",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
               "name": "bindings/ts/scripts/wasm.ts",
               "value": true,
               "target": null,
@@ -7002,6 +7404,12 @@
             },
             {
               "name": "bindings/ts/src/internal/Wasm.ts",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "bindings/ts/test/release.test.ts",
               "value": true,
               "target": null,
               "note": null
@@ -7026,9 +7434,9 @@
           "description": "Give each function at most two positional parameters, a receiver and then an options bag (oxlint `eslint/max-params`).",
           "kind": "check",
           "unit": null,
-          "value": 0.9230769230769231,
+          "value": 0.8823529411764706,
           "item": null,
-          "score": 92,
+          "score": 88,
           "target": null,
           "default": null,
           "note": null,
@@ -7037,6 +7445,12 @@
           "rollup": null,
           "items": [
             {
+              "name": "bindings/ts/scripts/resolve.ts",
+              "value": false,
+              "target": null,
+              "note": "line 9: Function has too many parameters (3). Maximum allowed is 2. (eslint(max-params))"
+            },
+            {
               "name": "bindings/ts/src/internal/Wasm.ts",
               "value": false,
               "target": null,
@@ -7044,6 +7458,18 @@
             },
             {
               "name": "bindings/ts/examples/basic.ts",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "bindings/ts/scripts/release.ts",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "bindings/ts/scripts/version.ts",
               "value": true,
               "target": null,
               "note": null
@@ -7098,6 +7524,12 @@
             },
             {
               "name": "bindings/ts/src/internal/Report.ts",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "bindings/ts/test/release.test.ts",
               "value": true,
               "target": null,
               "note": null
@@ -7139,6 +7571,24 @@
               "note": null
             },
             {
+              "name": "bindings/ts/scripts/release.ts",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "bindings/ts/scripts/resolve.ts",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "bindings/ts/scripts/version.ts",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
               "name": "bindings/ts/scripts/wasm.ts",
               "value": true,
               "target": null,
@@ -7194,6 +7644,12 @@
             },
             {
               "name": "bindings/ts/src/internal/Wasm.ts",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "bindings/ts/test/release.test.ts",
               "value": true,
               "target": null,
               "note": null
@@ -7235,6 +7691,24 @@
               "note": null
             },
             {
+              "name": "bindings/ts/scripts/release.ts",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "bindings/ts/scripts/resolve.ts",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "bindings/ts/scripts/version.ts",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
               "name": "bindings/ts/scripts/wasm.ts",
               "value": true,
               "target": null,
@@ -7290,6 +7764,12 @@
             },
             {
               "name": "bindings/ts/src/internal/Wasm.ts",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "bindings/ts/test/release.test.ts",
               "value": true,
               "target": null,
               "note": null
@@ -7331,6 +7811,24 @@
               "note": null
             },
             {
+              "name": "bindings/ts/scripts/release.ts",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "bindings/ts/scripts/resolve.ts",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "bindings/ts/scripts/version.ts",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
               "name": "bindings/ts/scripts/wasm.ts",
               "value": true,
               "target": null,
@@ -7386,6 +7884,12 @@
             },
             {
               "name": "bindings/ts/src/internal/Wasm.ts",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "bindings/ts/test/release.test.ts",
               "value": true,
               "target": null,
               "note": null
@@ -7427,6 +7931,24 @@
               "note": null
             },
             {
+              "name": "bindings/ts/scripts/release.ts",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "bindings/ts/scripts/resolve.ts",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "bindings/ts/scripts/version.ts",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
               "name": "bindings/ts/scripts/wasm.ts",
               "value": true,
               "target": null,
@@ -7482,6 +8004,12 @@
             },
             {
               "name": "bindings/ts/src/internal/Wasm.ts",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "bindings/ts/test/release.test.ts",
               "value": true,
               "target": null,
               "note": null
@@ -7523,6 +8051,24 @@
               "note": null
             },
             {
+              "name": "bindings/ts/scripts/release.ts",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "bindings/ts/scripts/resolve.ts",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "bindings/ts/scripts/version.ts",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
               "name": "bindings/ts/scripts/wasm.ts",
               "value": true,
               "target": null,
@@ -7578,6 +8124,12 @@
             },
             {
               "name": "bindings/ts/src/internal/Wasm.ts",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "bindings/ts/test/release.test.ts",
               "value": true,
               "target": null,
               "note": null
@@ -7619,6 +8171,24 @@
               "note": null
             },
             {
+              "name": "bindings/ts/scripts/release.ts",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "bindings/ts/scripts/resolve.ts",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "bindings/ts/scripts/version.ts",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
               "name": "bindings/ts/scripts/wasm.ts",
               "value": true,
               "target": null,
@@ -7674,6 +8244,12 @@
             },
             {
               "name": "bindings/ts/src/internal/Wasm.ts",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "bindings/ts/test/release.test.ts",
               "value": true,
               "target": null,
               "note": null
@@ -7715,6 +8291,24 @@
               "note": null
             },
             {
+              "name": "bindings/ts/scripts/release.ts",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "bindings/ts/scripts/resolve.ts",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "bindings/ts/scripts/version.ts",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
               "name": "bindings/ts/scripts/wasm.ts",
               "value": true,
               "target": null,
@@ -7770,6 +8364,12 @@
             },
             {
               "name": "bindings/ts/src/internal/Wasm.ts",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "bindings/ts/test/release.test.ts",
               "value": true,
               "target": null,
               "note": null
@@ -10971,6 +11571,24 @@
               "note": null
             },
             {
+              "name": "bindings/ts/scripts/release.ts",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "bindings/ts/scripts/resolve.ts",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "bindings/ts/scripts/version.ts",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
               "name": "bindings/ts/scripts/wasm.ts",
               "value": true,
               "target": null,
@@ -11026,6 +11644,12 @@
             },
             {
               "name": "bindings/ts/src/internal/Wasm.ts",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "bindings/ts/test/release.test.ts",
               "value": true,
               "target": null,
               "note": null
@@ -11098,9 +11722,9 @@
           "description": "Document every export with TSDoc. Overloads share the comment on the first signature.",
           "kind": "check",
           "unit": null,
-          "value": 0.9230769230769231,
+          "value": 0.9411764705882353,
           "item": null,
-          "score": 92,
+          "score": 94,
           "target": null,
           "default": null,
           "note": null,
@@ -11116,6 +11740,24 @@
             },
             {
               "name": "bindings/ts/examples/basic.ts",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "bindings/ts/scripts/release.ts",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "bindings/ts/scripts/resolve.ts",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "bindings/ts/scripts/version.ts",
               "value": true,
               "target": null,
               "note": null
@@ -11170,6 +11812,12 @@
             },
             {
               "name": "bindings/ts/src/internal/Wasm.ts",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "bindings/ts/test/release.test.ts",
               "value": true,
               "target": null,
               "note": null
@@ -11194,9 +11842,9 @@
           "description": "Document every property of an exported type with TSDoc.",
           "kind": "check",
           "unit": null,
-          "value": 0.9230769230769231,
+          "value": 0.9411764705882353,
           "item": null,
-          "score": 92,
+          "score": 94,
           "target": null,
           "default": null,
           "note": null,
@@ -11212,6 +11860,24 @@
             },
             {
               "name": "bindings/ts/examples/basic.ts",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "bindings/ts/scripts/release.ts",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "bindings/ts/scripts/resolve.ts",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "bindings/ts/scripts/version.ts",
               "value": true,
               "target": null,
               "note": null
@@ -11266,6 +11932,12 @@
             },
             {
               "name": "bindings/ts/src/internal/Report.ts",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "bindings/ts/test/release.test.ts",
               "value": true,
               "target": null,
               "note": null
@@ -11726,6 +12398,12 @@
               "value": true,
               "target": null,
               "note": null
+            },
+            {
+              "name": "bindings/ts/test/release.test.ts",
+              "value": true,
+              "target": null,
+              "note": null
             }
           ]
         },
@@ -11773,6 +12451,12 @@
               "value": true,
               "target": null,
               "note": null
+            },
+            {
+              "name": "bindings/ts/test/release.test.ts",
+              "value": true,
+              "target": null,
+              "note": null
             }
           ]
         },
@@ -11800,6 +12484,12 @@
             },
             {
               "name": "bindings/ts/src/Runtime.test.ts",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "bindings/ts/test/release.test.ts",
               "value": true,
               "target": null,
               "note": null
@@ -12295,9 +12985,9 @@
           "description": "Start each commit header with a conventional type, such as `feat:` or `fix:`, and a subject (commitlint `type-enum`, `type-case`, `type-empty`, and `subject-empty`).",
           "kind": "check",
           "unit": null,
-          "value": 0.9743589743589743,
+          "value": 0.975609756097561,
           "item": null,
-          "score": 97,
+          "score": 98,
           "target": null,
           "default": null,
           "note": null,
@@ -12310,6 +13000,18 @@
               "value": false,
               "target": null,
               "note": "subject may not be empty: Update LICENSE-MIT (and 1 more)"
+            },
+            {
+              "name": "647fea2",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "48cb7de",
+              "value": true,
+              "target": null,
+              "note": null
             },
             {
               "name": "77cc678",
@@ -12557,6 +13259,18 @@
           "weight": 1,
           "rollup": null,
           "items": [
+            {
+              "name": "647fea2",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "48cb7de",
+              "value": true,
+              "target": null,
+              "note": null
+            },
             {
               "name": "77cc678",
               "value": true,
@@ -12810,6 +13524,18 @@
           "rollup": null,
           "items": [
             {
+              "name": "647fea2",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "48cb7de",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
               "name": "77cc678",
               "value": true,
               "target": null,
@@ -13062,6 +13788,18 @@
           "rollup": null,
           "items": [
             {
+              "name": "647fea2",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "48cb7de",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
               "name": "77cc678",
               "value": true,
               "target": null,
@@ -13303,7 +14041,7 @@
           "description": "Put a blank line before the body and the footer, and wrap them at 100 characters (commitlint `body-leading-blank`, `body-max-line-length`, and the matching footer rules).",
           "kind": "check",
           "unit": null,
-          "value": 0.15384615384615385,
+          "value": 0.14634146341463414,
           "item": null,
           "score": 15,
           "target": null,
@@ -13313,6 +14051,18 @@
           "weight": 1,
           "rollup": null,
           "items": [
+            {
+              "name": "647fea2",
+              "value": false,
+              "target": null,
+              "note": "footer must have leading blank line: ci: move long checks to Nightly and label workflow steps"
+            },
+            {
+              "name": "48cb7de",
+              "value": false,
+              "target": null,
+              "note": "body's lines must not be longer than 100 characters: ci: release all three SDKs on verified pushes to main (and 1 more)"
+            },
             {
               "name": "77cc678",
               "value": false,
@@ -13566,6 +14316,18 @@
           "rollup": null,
           "items": [
             {
+              "name": "647fea2",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "48cb7de",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
               "name": "77cc678",
               "value": true,
               "target": null,
@@ -13817,6 +14579,18 @@
           "weight": 1,
           "rollup": null,
           "items": [
+            {
+              "name": "647fea2",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "48cb7de",
+              "value": true,
+              "target": null,
+              "note": null
+            },
             {
               "name": "77cc678",
               "value": true,
@@ -14127,9 +14901,9 @@
           "description": "Do not let sibling modules use each other in a circle.",
           "kind": "check",
           "unit": null,
-          "value": 0.4482758620689655,
+          "value": 0.4838709677419355,
           "item": null,
-          "score": 45,
+          "score": 48,
           "target": null,
           "default": null,
           "note": null,
@@ -14354,6 +15128,24 @@
               "note": "source scanner"
             },
             {
+              "name": "bindings/ts/examples/basic.ts",
+              "value": true,
+              "target": null,
+              "note": "TypeScript source program"
+            },
+            {
+              "name": "bindings/ts/scripts/resolve.ts",
+              "value": true,
+              "target": null,
+              "note": "TypeScript source program"
+            },
+            {
+              "name": "bindings/ts/scripts/version.ts",
+              "value": true,
+              "target": null,
+              "note": "TypeScript source program"
+            },
+            {
               "name": "bindings/ts/scripts/wasm.ts",
               "value": true,
               "target": null,
@@ -14361,6 +15153,12 @@
             },
             {
               "name": "bindings/ts/src/Errors.ts",
+              "value": true,
+              "target": null,
+              "note": "TypeScript source program"
+            },
+            {
+              "name": "bindings/ts/src/Runtime.test-d.ts",
               "value": true,
               "target": null,
               "note": "TypeScript source program"
@@ -14534,16 +15332,10 @@
               "note": "scanner, Cargo default features and configured target: bindings/rust/src/run.rs: grouped root paths and include! require deslop-please"
             },
             {
-              "name": "bindings/ts/examples/basic.ts",
+              "name": "bindings/ts/scripts/release.ts",
               "value": null,
               "target": null,
-              "note": "TypeScript source program: unresolved module zembed at bindings/ts/examples/basic.ts:5"
-            },
-            {
-              "name": "bindings/ts/src/Runtime.test-d.ts",
-              "value": null,
-              "target": null,
-              "note": "TypeScript source program: unresolved module zembed at bindings/ts/src/Runtime.test-d.ts:5"
+              "note": "TypeScript source program: unresolved module en-inflectors at bindings/ts/scripts/release.ts:7"
             },
             {
               "name": "bindings/ts/vite.config.ts",
@@ -14756,6 +15548,24 @@
               "note": "scanner, Cargo default features and configured target"
             },
             {
+              "name": "bindings/ts/examples/basic.ts",
+              "value": true,
+              "target": null,
+              "note": "TypeScript source program"
+            },
+            {
+              "name": "bindings/ts/scripts/resolve.ts",
+              "value": true,
+              "target": null,
+              "note": "TypeScript source program"
+            },
+            {
+              "name": "bindings/ts/scripts/version.ts",
+              "value": true,
+              "target": null,
+              "note": "TypeScript source program"
+            },
+            {
               "name": "bindings/ts/scripts/wasm.ts",
               "value": true,
               "target": null,
@@ -14763,6 +15573,12 @@
             },
             {
               "name": "bindings/ts/src/Errors.ts",
+              "value": true,
+              "target": null,
+              "note": "TypeScript source program"
+            },
+            {
+              "name": "bindings/ts/src/Runtime.test-d.ts",
               "value": true,
               "target": null,
               "note": "TypeScript source program"
@@ -14996,16 +15812,10 @@
               "note": "scanner, Cargo default features and configured target: ambiguous type name Bytes"
             },
             {
-              "name": "bindings/ts/examples/basic.ts",
+              "name": "bindings/ts/scripts/release.ts",
               "value": null,
               "target": null,
-              "note": "TypeScript source program: unresolved module zembed at bindings/ts/examples/basic.ts:5"
-            },
-            {
-              "name": "bindings/ts/src/Runtime.test-d.ts",
-              "value": null,
-              "target": null,
-              "note": "TypeScript source program: unresolved module zembed at bindings/ts/src/Runtime.test-d.ts:5"
+              "note": "TypeScript source program: unresolved module en-inflectors at bindings/ts/scripts/release.ts:7"
             },
             {
               "name": "bindings/ts/src/Runtime.ts",
@@ -15326,6 +16136,24 @@
               "note": "scanner, Cargo default features and configured target"
             },
             {
+              "name": "bindings/ts/examples/basic.ts",
+              "value": true,
+              "target": null,
+              "note": "TypeScript source program"
+            },
+            {
+              "name": "bindings/ts/scripts/resolve.ts",
+              "value": true,
+              "target": null,
+              "note": "TypeScript source program"
+            },
+            {
+              "name": "bindings/ts/scripts/version.ts",
+              "value": true,
+              "target": null,
+              "note": "TypeScript source program"
+            },
+            {
               "name": "bindings/ts/scripts/wasm.ts",
               "value": true,
               "target": null,
@@ -15333,6 +16161,12 @@
             },
             {
               "name": "bindings/ts/src/Errors.ts",
+              "value": true,
+              "target": null,
+              "note": "TypeScript source program"
+            },
+            {
+              "name": "bindings/ts/src/Runtime.test-d.ts",
               "value": true,
               "target": null,
               "note": "TypeScript source program"
@@ -15572,16 +16406,10 @@
               "note": "scanner, Cargo default features and configured target: unresolved receiver of stored at bindings/rust/src/run.rs:105"
             },
             {
-              "name": "bindings/ts/examples/basic.ts",
+              "name": "bindings/ts/scripts/release.ts",
               "value": null,
               "target": null,
-              "note": "TypeScript source program: unresolved module zembed at bindings/ts/examples/basic.ts:5"
-            },
-            {
-              "name": "bindings/ts/src/Runtime.test-d.ts",
-              "value": null,
-              "target": null,
-              "note": "TypeScript source program: unresolved module zembed at bindings/ts/src/Runtime.test-d.ts:5"
+              "note": "TypeScript source program: unresolved module en-inflectors at bindings/ts/scripts/release.ts:7"
             },
             {
               "name": "bindings/ts/src/Runtime.ts",
@@ -15855,7 +16683,7 @@
           "description": "Give each module a narrow interface. Show seven functions or fewer, or hide more than the module shows.",
           "kind": "check",
           "unit": null,
-          "value": 0.9620253164556962,
+          "value": 0.963855421686747,
           "item": null,
           "score": 96,
           "target": null,
@@ -15926,6 +16754,24 @@
               "note": "source scanner"
             },
             {
+              "name": "bindings/ts/examples/basic.ts",
+              "value": true,
+              "target": null,
+              "note": "TypeScript source program"
+            },
+            {
+              "name": "bindings/ts/scripts/resolve.ts",
+              "value": true,
+              "target": null,
+              "note": "TypeScript source program"
+            },
+            {
+              "name": "bindings/ts/scripts/version.ts",
+              "value": true,
+              "target": null,
+              "note": "TypeScript source program"
+            },
+            {
               "name": "bindings/ts/scripts/wasm.ts",
               "value": true,
               "target": null,
@@ -15933,6 +16779,12 @@
             },
             {
               "name": "bindings/ts/src/Errors.ts",
+              "value": true,
+              "target": null,
+              "note": "TypeScript source program"
+            },
+            {
+              "name": "bindings/ts/src/Runtime.test-d.ts",
               "value": true,
               "target": null,
               "note": "TypeScript source program"
@@ -16370,28 +17222,22 @@
               "note": "scanner, Cargo default features and configured target: bindings/rust/src/run.rs: grouped root paths and include! require deslop-please"
             },
             {
-              "name": "bindings/ts/examples/basic.ts",
+              "name": "bindings/ts/scripts/release.ts",
               "value": null,
               "target": null,
-              "note": "TypeScript source program: unresolved module zembed at bindings/ts/examples/basic.ts:5"
-            },
-            {
-              "name": "bindings/ts/src/Runtime.test-d.ts",
-              "value": null,
-              "target": null,
-              "note": "TypeScript source program: unresolved module zembed at bindings/ts/src/Runtime.test-d.ts:5"
+              "note": "TypeScript source program: unresolved module en-inflectors at bindings/ts/scripts/release.ts:7"
             },
             {
               "name": "bindings/ts/src/internal/Driver.ts",
               "value": null,
               "target": null,
-              "note": "TypeScript source program: unresolved call in bindings/ts/examples/basic.ts"
+              "note": "TypeScript source program: unresolved call in bindings/ts/scripts/release.ts"
             },
             {
               "name": "bindings/ts/src/internal/Engine.ts",
               "value": null,
               "target": null,
-              "note": "TypeScript source program: unresolved call in bindings/ts/examples/basic.ts"
+              "note": "TypeScript source program: unresolved call in bindings/ts/scripts/release.ts"
             },
             {
               "name": "bindings/ts/vite.config.ts",
@@ -16448,6 +17294,24 @@
               "note": null
             },
             {
+              "name": "bindings/ts/scripts/release.ts",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "bindings/ts/scripts/resolve.ts",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "bindings/ts/scripts/version.ts",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
               "name": "bindings/ts/scripts/wasm.ts",
               "value": true,
               "target": null,
@@ -16503,6 +17367,12 @@
             },
             {
               "name": "bindings/ts/src/internal/Wasm.ts",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "bindings/ts/test/release.test.ts",
               "value": true,
               "target": null,
               "note": null
@@ -16544,6 +17414,24 @@
               "note": null
             },
             {
+              "name": "bindings/ts/scripts/release.ts",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "bindings/ts/scripts/resolve.ts",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "bindings/ts/scripts/version.ts",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
               "name": "bindings/ts/scripts/wasm.ts",
               "value": true,
               "target": null,
@@ -16599,6 +17487,12 @@
             },
             {
               "name": "bindings/ts/src/internal/Wasm.ts",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "bindings/ts/test/release.test.ts",
               "value": true,
               "target": null,
               "note": null
@@ -16623,9 +17517,9 @@
           "description": "Import Node built-ins as namespaces (`import * as fs from 'node:fs'`).",
           "kind": "check",
           "unit": null,
-          "value": 1,
+          "value": 0.9411764705882353,
           "item": null,
-          "score": 100,
+          "score": 94,
           "target": null,
           "default": null,
           "note": null,
@@ -16634,7 +17528,25 @@
           "rollup": null,
           "items": [
             {
+              "name": "bindings/ts/scripts/resolve.ts",
+              "value": false,
+              "target": null,
+              "note": "line 6: non-namespace import from 'node:module'"
+            },
+            {
               "name": "bindings/ts/examples/basic.ts",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "bindings/ts/scripts/release.ts",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "bindings/ts/scripts/version.ts",
               "value": true,
               "target": null,
               "note": null
@@ -16695,6 +17607,12 @@
             },
             {
               "name": "bindings/ts/src/internal/Wasm.ts",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "bindings/ts/test/release.test.ts",
               "value": true,
               "target": null,
               "note": null
@@ -16736,6 +17654,24 @@
               "note": null
             },
             {
+              "name": "bindings/ts/scripts/release.ts",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "bindings/ts/scripts/resolve.ts",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "bindings/ts/scripts/version.ts",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
               "name": "bindings/ts/scripts/wasm.ts",
               "value": true,
               "target": null,
@@ -16791,6 +17727,12 @@
             },
             {
               "name": "bindings/ts/src/internal/Wasm.ts",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "bindings/ts/test/release.test.ts",
               "value": true,
               "target": null,
               "note": null
@@ -16832,6 +17774,24 @@
               "note": null
             },
             {
+              "name": "bindings/ts/scripts/release.ts",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "bindings/ts/scripts/resolve.ts",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "bindings/ts/scripts/version.ts",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
               "name": "bindings/ts/scripts/wasm.ts",
               "value": true,
               "target": null,
@@ -16887,6 +17847,12 @@
             },
             {
               "name": "bindings/ts/src/internal/Wasm.ts",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "bindings/ts/test/release.test.ts",
               "value": true,
               "target": null,
               "note": null
@@ -16928,6 +17894,24 @@
               "note": null
             },
             {
+              "name": "bindings/ts/scripts/release.ts",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "bindings/ts/scripts/resolve.ts",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "bindings/ts/scripts/version.ts",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
               "name": "bindings/ts/scripts/wasm.ts",
               "value": true,
               "target": null,
@@ -16983,6 +17967,12 @@
             },
             {
               "name": "bindings/ts/src/internal/Wasm.ts",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "bindings/ts/test/release.test.ts",
               "value": true,
               "target": null,
               "note": null
@@ -17024,6 +18014,24 @@
               "note": null
             },
             {
+              "name": "bindings/ts/scripts/release.ts",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "bindings/ts/scripts/resolve.ts",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "bindings/ts/scripts/version.ts",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
               "name": "bindings/ts/scripts/wasm.ts",
               "value": true,
               "target": null,
@@ -17079,6 +18087,12 @@
             },
             {
               "name": "bindings/ts/src/internal/Wasm.ts",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "bindings/ts/test/release.test.ts",
               "value": true,
               "target": null,
               "note": null
@@ -17120,6 +18134,24 @@
               "note": null
             },
             {
+              "name": "bindings/ts/scripts/release.ts",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "bindings/ts/scripts/resolve.ts",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "bindings/ts/scripts/version.ts",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
               "name": "bindings/ts/scripts/wasm.ts",
               "value": true,
               "target": null,
@@ -17175,6 +18207,12 @@
             },
             {
               "name": "bindings/ts/src/internal/Wasm.ts",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "bindings/ts/test/release.test.ts",
               "value": true,
               "target": null,
               "note": null
@@ -17216,6 +18254,24 @@
               "note": null
             },
             {
+              "name": "bindings/ts/scripts/release.ts",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "bindings/ts/scripts/resolve.ts",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "bindings/ts/scripts/version.ts",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
               "name": "bindings/ts/scripts/wasm.ts",
               "value": true,
               "target": null,
@@ -17271,6 +18327,12 @@
             },
             {
               "name": "bindings/ts/src/internal/Wasm.ts",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "bindings/ts/test/release.test.ts",
               "value": true,
               "target": null,
               "note": null
@@ -17312,6 +18374,24 @@
               "note": null
             },
             {
+              "name": "bindings/ts/scripts/release.ts",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "bindings/ts/scripts/resolve.ts",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "bindings/ts/scripts/version.ts",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
               "name": "bindings/ts/scripts/wasm.ts",
               "value": true,
               "target": null,
@@ -17367,6 +18447,12 @@
             },
             {
               "name": "bindings/ts/src/internal/Wasm.ts",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "bindings/ts/test/release.test.ts",
               "value": true,
               "target": null,
               "note": null
@@ -17518,7 +18604,7 @@
       "subject": null,
       "metric": "message-body",
       "item": null,
-      "items": 33,
+      "items": 35,
       "value": false,
       "target": true,
       "gain": 9
@@ -17548,7 +18634,7 @@
       "subject": null,
       "metric": "assertion-density",
       "item": null,
-      "items": 80,
+      "items": 82,
       "value": 0,
       "target": 2,
       "gain": 4
@@ -17686,9 +18772,9 @@
     {
       "category": "style",
       "subject": null,
-      "metric": "function-length",
+      "metric": "mutable-arrays",
       "item": null,
-      "items": 14,
+      "items": 3,
       "value": false,
       "target": true,
       "gain": 1
@@ -18683,7 +19769,7 @@
       {
         "category": "cells",
         "subject": null,
-        "score": 98,
+        "score": 96,
         "error": null
       },
       {
@@ -18746,1585 +19832,10 @@
         "after": 0.3636363636363637
       },
       {
-        "category": "correctness",
-        "subject": null,
-        "metric": "source-coverage",
-        "item": "bindings/ts/scripts/release.ts",
-        "change": "gone",
-        "before": true,
-        "after": null
-      },
-      {
-        "category": "correctness",
-        "subject": null,
-        "metric": "source-coverage",
-        "item": "bindings/ts/scripts/resolve.ts",
-        "change": "gone",
-        "before": true,
-        "after": null
-      },
-      {
-        "category": "correctness",
-        "subject": null,
-        "metric": "source-coverage",
-        "item": "bindings/ts/scripts/version.ts",
-        "change": "gone",
-        "before": true,
-        "after": null
-      },
-      {
-        "category": "correctness",
-        "subject": null,
-        "metric": "source-coverage",
-        "item": "bindings/ts/test/release.test.ts",
-        "change": "gone",
-        "before": true,
-        "after": null
-      },
-      {
-        "category": "correctness",
-        "subject": null,
-        "metric": "recursion",
-        "item": "bindings/ts/scripts/release.ts",
-        "change": "gone",
-        "before": true,
-        "after": null
-      },
-      {
-        "category": "correctness",
-        "subject": null,
-        "metric": "recursion",
-        "item": "bindings/ts/scripts/resolve.ts",
-        "change": "gone",
-        "before": true,
-        "after": null
-      },
-      {
-        "category": "correctness",
-        "subject": null,
-        "metric": "recursion",
-        "item": "bindings/ts/scripts/version.ts",
-        "change": "gone",
-        "before": true,
-        "after": null
-      },
-      {
-        "category": "correctness",
-        "subject": null,
-        "metric": "recursion",
-        "item": "bindings/ts/test/release.test.ts",
-        "change": "gone",
-        "before": true,
-        "after": null
-      },
-      {
-        "category": "correctness",
-        "subject": null,
-        "metric": "assertion-density",
-        "item": "bindings/ts/scripts/release.ts",
-        "change": "gone",
-        "before": 0,
-        "after": null
-      },
-      {
-        "category": "correctness",
-        "subject": null,
-        "metric": "assertion-density",
-        "item": "bindings/ts/scripts/resolve.ts",
-        "change": "gone",
-        "before": 0,
-        "after": null
-      },
-      {
-        "category": "correctness",
-        "subject": null,
-        "metric": "compound-assertions",
-        "item": "bindings/ts/scripts/release.ts",
-        "change": "gone",
-        "before": true,
-        "after": null
-      },
-      {
-        "category": "correctness",
-        "subject": null,
-        "metric": "compound-assertions",
-        "item": "bindings/ts/scripts/resolve.ts",
-        "change": "gone",
-        "before": true,
-        "after": null
-      },
-      {
-        "category": "correctness",
-        "subject": null,
-        "metric": "compound-assertions",
-        "item": "bindings/ts/scripts/version.ts",
-        "change": "gone",
-        "before": true,
-        "after": null
-      },
-      {
-        "category": "correctness",
-        "subject": null,
-        "metric": "explicit-any",
-        "item": "bindings/ts/scripts/release.ts",
-        "change": "gone",
-        "before": true,
-        "after": null
-      },
-      {
-        "category": "correctness",
-        "subject": null,
-        "metric": "explicit-any",
-        "item": "bindings/ts/scripts/resolve.ts",
-        "change": "gone",
-        "before": true,
-        "after": null
-      },
-      {
-        "category": "correctness",
-        "subject": null,
-        "metric": "explicit-any",
-        "item": "bindings/ts/scripts/version.ts",
-        "change": "gone",
-        "before": true,
-        "after": null
-      },
-      {
-        "category": "correctness",
-        "subject": null,
-        "metric": "explicit-any",
-        "item": "bindings/ts/test/release.test.ts",
-        "change": "gone",
-        "before": true,
-        "after": null
-      },
-      {
-        "category": "correctness",
-        "subject": null,
-        "metric": "lint",
-        "item": "bindings/ts/scripts/release.ts",
-        "change": "gone",
-        "before": true,
-        "after": null
-      },
-      {
-        "category": "correctness",
-        "subject": null,
-        "metric": "lint",
-        "item": "bindings/ts/scripts/resolve.ts",
-        "change": "gone",
-        "before": true,
-        "after": null
-      },
-      {
-        "category": "correctness",
-        "subject": null,
-        "metric": "lint",
-        "item": "bindings/ts/scripts/version.ts",
-        "change": "gone",
-        "before": true,
-        "after": null
-      },
-      {
-        "category": "correctness",
-        "subject": null,
-        "metric": "lint",
-        "item": "bindings/ts/test/release.test.ts",
-        "change": "gone",
-        "before": true,
-        "after": null
-      },
-      {
-        "category": "correctness",
-        "subject": null,
-        "metric": "math-random",
-        "item": "bindings/ts/scripts/release.ts",
-        "change": "gone",
-        "before": true,
-        "after": null
-      },
-      {
-        "category": "correctness",
-        "subject": null,
-        "metric": "math-random",
-        "item": "bindings/ts/scripts/resolve.ts",
-        "change": "gone",
-        "before": true,
-        "after": null
-      },
-      {
-        "category": "correctness",
-        "subject": null,
-        "metric": "math-random",
-        "item": "bindings/ts/scripts/version.ts",
-        "change": "gone",
-        "before": true,
-        "after": null
-      },
-      {
-        "category": "correctness",
-        "subject": null,
-        "metric": "math-random",
-        "item": "bindings/ts/test/release.test.ts",
-        "change": "gone",
-        "before": true,
-        "after": null
-      },
-      {
-        "category": "style",
-        "subject": null,
-        "metric": "function-length",
-        "item": "bindings/ts/scripts/release.ts",
-        "change": "gone",
-        "before": true,
-        "after": null
-      },
-      {
-        "category": "style",
-        "subject": null,
-        "metric": "function-length",
-        "item": "bindings/ts/scripts/resolve.ts",
-        "change": "gone",
-        "before": true,
-        "after": null
-      },
-      {
-        "category": "style",
-        "subject": null,
-        "metric": "function-length",
-        "item": "bindings/ts/scripts/version.ts",
-        "change": "gone",
-        "before": true,
-        "after": null
-      },
-      {
-        "category": "style",
-        "subject": null,
-        "metric": "function-length",
-        "item": "bindings/ts/test/release.test.ts",
-        "change": "gone",
-        "before": true,
-        "after": null
-      },
-      {
-        "category": "style",
-        "subject": null,
-        "metric": "line-length",
-        "item": "bindings/ts/scripts/release.ts",
-        "change": "gone",
-        "before": true,
-        "after": null
-      },
-      {
-        "category": "style",
-        "subject": null,
-        "metric": "line-length",
-        "item": "bindings/ts/scripts/resolve.ts",
-        "change": "gone",
-        "before": true,
-        "after": null
-      },
-      {
-        "category": "style",
-        "subject": null,
-        "metric": "line-length",
-        "item": "bindings/ts/scripts/version.ts",
-        "change": "gone",
-        "before": true,
-        "after": null
-      },
-      {
-        "category": "style",
-        "subject": null,
-        "metric": "line-length",
-        "item": "bindings/ts/test/release.test.ts",
-        "change": "gone",
-        "before": true,
-        "after": null
-      },
-      {
-        "category": "style",
-        "subject": null,
-        "metric": "comment-sentences",
-        "item": "bindings/ts/scripts/release.ts",
-        "change": "gone",
-        "before": true,
-        "after": null
-      },
-      {
-        "category": "style",
-        "subject": null,
-        "metric": "comment-sentences",
-        "item": "bindings/ts/scripts/resolve.ts",
-        "change": "gone",
-        "before": true,
-        "after": null
-      },
-      {
-        "category": "style",
-        "subject": null,
-        "metric": "comment-sentences",
-        "item": "bindings/ts/scripts/version.ts",
-        "change": "gone",
-        "before": true,
-        "after": null
-      },
-      {
-        "category": "style",
-        "subject": null,
-        "metric": "comment-sentences",
-        "item": "bindings/ts/test/release.test.ts",
-        "change": "gone",
-        "before": true,
-        "after": null
-      },
-      {
-        "category": "style",
-        "subject": null,
-        "metric": "enums",
-        "item": "bindings/ts/scripts/release.ts",
-        "change": "gone",
-        "before": true,
-        "after": null
-      },
-      {
-        "category": "style",
-        "subject": null,
-        "metric": "enums",
-        "item": "bindings/ts/scripts/resolve.ts",
-        "change": "gone",
-        "before": true,
-        "after": null
-      },
-      {
-        "category": "style",
-        "subject": null,
-        "metric": "enums",
-        "item": "bindings/ts/scripts/version.ts",
-        "change": "gone",
-        "before": true,
-        "after": null
-      },
-      {
-        "category": "style",
-        "subject": null,
-        "metric": "enums",
-        "item": "bindings/ts/test/release.test.ts",
-        "change": "gone",
-        "before": true,
-        "after": null
-      },
-      {
-        "category": "style",
-        "subject": null,
-        "metric": "interfaces",
-        "item": "bindings/ts/scripts/release.ts",
-        "change": "gone",
-        "before": true,
-        "after": null
-      },
-      {
-        "category": "style",
-        "subject": null,
-        "metric": "interfaces",
-        "item": "bindings/ts/scripts/resolve.ts",
-        "change": "gone",
-        "before": true,
-        "after": null
-      },
-      {
-        "category": "style",
-        "subject": null,
-        "metric": "interfaces",
-        "item": "bindings/ts/scripts/version.ts",
-        "change": "gone",
-        "before": true,
-        "after": null
-      },
-      {
-        "category": "style",
-        "subject": null,
-        "metric": "interfaces",
-        "item": "bindings/ts/test/release.test.ts",
-        "change": "gone",
-        "before": true,
-        "after": null
-      },
-      {
-        "category": "style",
-        "subject": null,
-        "metric": "mutable-arrays",
-        "item": "bindings/ts/scripts/release.ts",
-        "change": "gone",
-        "before": false,
-        "after": null
-      },
-      {
-        "category": "style",
-        "subject": null,
-        "metric": "mutable-arrays",
-        "item": "bindings/ts/scripts/resolve.ts",
-        "change": "gone",
-        "before": true,
-        "after": null
-      },
-      {
-        "category": "style",
-        "subject": null,
-        "metric": "mutable-arrays",
-        "item": "bindings/ts/scripts/version.ts",
-        "change": "gone",
-        "before": true,
-        "after": null
-      },
-      {
-        "category": "style",
-        "subject": null,
-        "metric": "mutable-arrays",
-        "item": "bindings/ts/test/release.test.ts",
-        "change": "gone",
-        "before": false,
-        "after": null
-      },
-      {
-        "category": "style",
-        "subject": null,
-        "metric": "import-extensions",
-        "item": "bindings/ts/scripts/release.ts",
-        "change": "gone",
-        "before": true,
-        "after": null
-      },
-      {
-        "category": "style",
-        "subject": null,
-        "metric": "import-extensions",
-        "item": "bindings/ts/scripts/resolve.ts",
-        "change": "gone",
-        "before": true,
-        "after": null
-      },
-      {
-        "category": "style",
-        "subject": null,
-        "metric": "import-extensions",
-        "item": "bindings/ts/scripts/version.ts",
-        "change": "gone",
-        "before": true,
-        "after": null
-      },
-      {
-        "category": "style",
-        "subject": null,
-        "metric": "import-extensions",
-        "item": "bindings/ts/test/release.test.ts",
-        "change": "gone",
-        "before": true,
-        "after": null
-      },
-      {
-        "category": "style",
-        "subject": null,
-        "metric": "type-imports",
-        "item": "bindings/ts/scripts/release.ts",
-        "change": "gone",
-        "before": true,
-        "after": null
-      },
-      {
-        "category": "style",
-        "subject": null,
-        "metric": "type-imports",
-        "item": "bindings/ts/scripts/resolve.ts",
-        "change": "gone",
-        "before": true,
-        "after": null
-      },
-      {
-        "category": "style",
-        "subject": null,
-        "metric": "type-imports",
-        "item": "bindings/ts/scripts/version.ts",
-        "change": "gone",
-        "before": true,
-        "after": null
-      },
-      {
-        "category": "style",
-        "subject": null,
-        "metric": "type-imports",
-        "item": "bindings/ts/test/release.test.ts",
-        "change": "gone",
-        "before": true,
-        "after": null
-      },
-      {
-        "category": "style",
-        "subject": null,
-        "metric": "uppercase-constants",
-        "item": "bindings/ts/scripts/release.ts",
-        "change": "gone",
-        "before": true,
-        "after": null
-      },
-      {
-        "category": "style",
-        "subject": null,
-        "metric": "uppercase-constants",
-        "item": "bindings/ts/scripts/resolve.ts",
-        "change": "gone",
-        "before": true,
-        "after": null
-      },
-      {
-        "category": "style",
-        "subject": null,
-        "metric": "uppercase-constants",
-        "item": "bindings/ts/scripts/version.ts",
-        "change": "gone",
-        "before": true,
-        "after": null
-      },
-      {
-        "category": "style",
-        "subject": null,
-        "metric": "uppercase-constants",
-        "item": "bindings/ts/test/release.test.ts",
-        "change": "gone",
-        "before": true,
-        "after": null
-      },
-      {
-        "category": "style",
-        "subject": null,
-        "metric": "optional-options",
-        "item": "bindings/ts/scripts/release.ts",
-        "change": "gone",
-        "before": true,
-        "after": null
-      },
-      {
-        "category": "style",
-        "subject": null,
-        "metric": "optional-options",
-        "item": "bindings/ts/scripts/resolve.ts",
-        "change": "gone",
-        "before": true,
-        "after": null
-      },
-      {
-        "category": "style",
-        "subject": null,
-        "metric": "optional-options",
-        "item": "bindings/ts/scripts/version.ts",
-        "change": "gone",
-        "before": true,
-        "after": null
-      },
-      {
-        "category": "style",
-        "subject": null,
-        "metric": "optional-options",
-        "item": "bindings/ts/test/release.test.ts",
-        "change": "gone",
-        "before": true,
-        "after": null
-      },
-      {
-        "category": "style",
-        "subject": null,
-        "metric": "option-names",
-        "item": "bindings/ts/scripts/release.ts",
-        "change": "gone",
-        "before": true,
-        "after": null
-      },
-      {
-        "category": "style",
-        "subject": null,
-        "metric": "option-names",
-        "item": "bindings/ts/scripts/resolve.ts",
-        "change": "gone",
-        "before": true,
-        "after": null
-      },
-      {
-        "category": "style",
-        "subject": null,
-        "metric": "option-names",
-        "item": "bindings/ts/scripts/version.ts",
-        "change": "gone",
-        "before": true,
-        "after": null
-      },
-      {
-        "category": "style",
-        "subject": null,
-        "metric": "option-names",
-        "item": "bindings/ts/test/release.test.ts",
-        "change": "gone",
-        "before": true,
-        "after": null
-      },
-      {
-        "category": "style",
-        "subject": null,
-        "metric": "positional-parameters",
-        "item": "bindings/ts/scripts/release.ts",
-        "change": "gone",
-        "before": true,
-        "after": null
-      },
-      {
-        "category": "style",
-        "subject": null,
-        "metric": "positional-parameters",
-        "item": "bindings/ts/scripts/resolve.ts",
-        "change": "gone",
-        "before": false,
-        "after": null
-      },
-      {
-        "category": "style",
-        "subject": null,
-        "metric": "positional-parameters",
-        "item": "bindings/ts/scripts/version.ts",
-        "change": "gone",
-        "before": true,
-        "after": null
-      },
-      {
-        "category": "style",
-        "subject": null,
-        "metric": "positional-parameters",
-        "item": "bindings/ts/test/release.test.ts",
-        "change": "gone",
-        "before": true,
-        "after": null
-      },
-      {
-        "category": "style",
-        "subject": null,
-        "metric": "destructured-parameters",
-        "item": "bindings/ts/scripts/release.ts",
-        "change": "gone",
-        "before": true,
-        "after": null
-      },
-      {
-        "category": "style",
-        "subject": null,
-        "metric": "destructured-parameters",
-        "item": "bindings/ts/scripts/resolve.ts",
-        "change": "gone",
-        "before": true,
-        "after": null
-      },
-      {
         "category": "style",
-        "subject": null,
-        "metric": "destructured-parameters",
-        "item": "bindings/ts/scripts/version.ts",
-        "change": "gone",
-        "before": true,
-        "after": null
-      },
-      {
-        "category": "style",
-        "subject": null,
-        "metric": "destructured-parameters",
-        "item": "bindings/ts/test/release.test.ts",
-        "change": "gone",
-        "before": true,
-        "after": null
-      },
-      {
-        "category": "style",
-        "subject": null,
-        "metric": "nested-ternaries",
-        "item": "bindings/ts/scripts/release.ts",
-        "change": "gone",
-        "before": true,
-        "after": null
-      },
-      {
-        "category": "style",
-        "subject": null,
-        "metric": "nested-ternaries",
-        "item": "bindings/ts/scripts/resolve.ts",
-        "change": "gone",
-        "before": true,
-        "after": null
-      },
-      {
-        "category": "style",
-        "subject": null,
-        "metric": "nested-ternaries",
-        "item": "bindings/ts/scripts/version.ts",
-        "change": "gone",
-        "before": true,
-        "after": null
-      },
-      {
-        "category": "style",
-        "subject": null,
-        "metric": "nested-ternaries",
-        "item": "bindings/ts/test/release.test.ts",
-        "change": "gone",
-        "before": true,
-        "after": null
-      },
-      {
-        "category": "style",
-        "subject": null,
-        "metric": "inline-object-types",
-        "item": "bindings/ts/scripts/release.ts",
-        "change": "gone",
-        "before": true,
-        "after": null
-      },
-      {
-        "category": "style",
-        "subject": null,
-        "metric": "inline-object-types",
-        "item": "bindings/ts/scripts/resolve.ts",
-        "change": "gone",
-        "before": true,
-        "after": null
-      },
-      {
-        "category": "style",
-        "subject": null,
-        "metric": "inline-object-types",
-        "item": "bindings/ts/scripts/version.ts",
-        "change": "gone",
-        "before": true,
-        "after": null
-      },
-      {
-        "category": "style",
-        "subject": null,
-        "metric": "inline-object-types",
-        "item": "bindings/ts/test/release.test.ts",
-        "change": "gone",
-        "before": true,
-        "after": null
-      },
-      {
-        "category": "style",
-        "subject": null,
-        "metric": "function-namespaces",
-        "item": "bindings/ts/scripts/release.ts",
-        "change": "gone",
-        "before": true,
-        "after": null
-      },
-      {
-        "category": "style",
-        "subject": null,
-        "metric": "function-namespaces",
-        "item": "bindings/ts/scripts/resolve.ts",
-        "change": "gone",
-        "before": true,
-        "after": null
-      },
-      {
-        "category": "style",
-        "subject": null,
-        "metric": "function-namespaces",
-        "item": "bindings/ts/scripts/version.ts",
-        "change": "gone",
-        "before": true,
-        "after": null
-      },
-      {
-        "category": "style",
-        "subject": null,
-        "metric": "function-namespaces",
-        "item": "bindings/ts/test/release.test.ts",
-        "change": "gone",
-        "before": true,
-        "after": null
-      },
-      {
-        "category": "style",
-        "subject": null,
-        "metric": "immediate-returns",
-        "item": "bindings/ts/scripts/release.ts",
-        "change": "gone",
-        "before": true,
-        "after": null
-      },
-      {
-        "category": "style",
-        "subject": null,
-        "metric": "immediate-returns",
-        "item": "bindings/ts/scripts/resolve.ts",
-        "change": "gone",
-        "before": true,
-        "after": null
-      },
-      {
-        "category": "style",
-        "subject": null,
-        "metric": "immediate-returns",
-        "item": "bindings/ts/scripts/version.ts",
-        "change": "gone",
-        "before": true,
-        "after": null
-      },
-      {
-        "category": "style",
-        "subject": null,
-        "metric": "immediate-returns",
-        "item": "bindings/ts/test/release.test.ts",
-        "change": "gone",
-        "before": true,
-        "after": null
-      },
-      {
-        "category": "style",
-        "subject": null,
-        "metric": "let-across-try",
-        "item": "bindings/ts/scripts/release.ts",
-        "change": "gone",
-        "before": true,
-        "after": null
-      },
-      {
-        "category": "style",
-        "subject": null,
-        "metric": "let-across-try",
-        "item": "bindings/ts/scripts/resolve.ts",
-        "change": "gone",
-        "before": true,
-        "after": null
-      },
-      {
-        "category": "style",
-        "subject": null,
-        "metric": "let-across-try",
-        "item": "bindings/ts/scripts/version.ts",
-        "change": "gone",
-        "before": true,
-        "after": null
-      },
-      {
-        "category": "style",
-        "subject": null,
-        "metric": "let-across-try",
-        "item": "bindings/ts/test/release.test.ts",
-        "change": "gone",
-        "before": true,
-        "after": null
-      },
-      {
-        "category": "style",
-        "subject": null,
-        "metric": "section-dividers",
-        "item": "bindings/ts/scripts/release.ts",
-        "change": "gone",
-        "before": true,
-        "after": null
-      },
-      {
-        "category": "style",
-        "subject": null,
-        "metric": "section-dividers",
-        "item": "bindings/ts/scripts/resolve.ts",
-        "change": "gone",
-        "before": true,
-        "after": null
-      },
-      {
-        "category": "style",
-        "subject": null,
-        "metric": "section-dividers",
-        "item": "bindings/ts/scripts/version.ts",
-        "change": "gone",
-        "before": true,
-        "after": null
-      },
-      {
-        "category": "style",
-        "subject": null,
-        "metric": "section-dividers",
-        "item": "bindings/ts/test/release.test.ts",
-        "change": "gone",
-        "before": true,
-        "after": null
-      },
-      {
-        "category": "documentation",
-        "subject": null,
-        "metric": "module-docs",
-        "item": "bindings/ts/scripts/release.ts",
-        "change": "gone",
-        "before": true,
-        "after": null
-      },
-      {
-        "category": "documentation",
-        "subject": null,
-        "metric": "module-docs",
-        "item": "bindings/ts/scripts/resolve.ts",
-        "change": "gone",
-        "before": true,
-        "after": null
-      },
-      {
-        "category": "documentation",
-        "subject": null,
-        "metric": "module-docs",
-        "item": "bindings/ts/scripts/version.ts",
-        "change": "gone",
-        "before": true,
-        "after": null
-      },
-      {
-        "category": "documentation",
-        "subject": null,
-        "metric": "module-docs",
-        "item": "bindings/ts/test/release.test.ts",
-        "change": "gone",
-        "before": true,
-        "after": null
-      },
-      {
-        "category": "documentation",
-        "subject": null,
-        "metric": "export-docs",
-        "item": "bindings/ts/scripts/release.ts",
-        "change": "gone",
-        "before": true,
-        "after": null
-      },
-      {
-        "category": "documentation",
-        "subject": null,
-        "metric": "export-docs",
-        "item": "bindings/ts/scripts/resolve.ts",
-        "change": "gone",
-        "before": true,
-        "after": null
-      },
-      {
-        "category": "documentation",
-        "subject": null,
-        "metric": "export-docs",
-        "item": "bindings/ts/scripts/version.ts",
-        "change": "gone",
-        "before": true,
-        "after": null
-      },
-      {
-        "category": "documentation",
-        "subject": null,
-        "metric": "export-docs",
-        "item": "bindings/ts/test/release.test.ts",
-        "change": "gone",
-        "before": true,
-        "after": null
-      },
-      {
-        "category": "documentation",
-        "subject": null,
-        "metric": "property-docs",
-        "item": "bindings/ts/scripts/release.ts",
-        "change": "gone",
-        "before": true,
-        "after": null
-      },
-      {
-        "category": "documentation",
-        "subject": null,
-        "metric": "property-docs",
-        "item": "bindings/ts/scripts/resolve.ts",
-        "change": "gone",
-        "before": true,
-        "after": null
-      },
-      {
-        "category": "documentation",
-        "subject": null,
-        "metric": "property-docs",
-        "item": "bindings/ts/scripts/version.ts",
-        "change": "gone",
-        "before": true,
-        "after": null
-      },
-      {
-        "category": "documentation",
-        "subject": null,
-        "metric": "property-docs",
-        "item": "bindings/ts/test/release.test.ts",
-        "change": "gone",
-        "before": true,
-        "after": null
-      },
-      {
-        "category": "testing",
-        "subject": null,
-        "metric": "mocks",
-        "item": "bindings/ts/test/release.test.ts",
-        "change": "gone",
-        "before": true,
-        "after": null
-      },
-      {
-        "category": "testing",
-        "subject": null,
-        "metric": "sleeps",
-        "item": "bindings/ts/test/release.test.ts",
-        "change": "gone",
-        "before": true,
-        "after": null
-      },
-      {
-        "category": "testing",
-        "subject": null,
-        "metric": "split-test-files",
-        "item": "bindings/ts/test/release.test.ts",
-        "change": "gone",
-        "before": true,
-        "after": null
-      },
-      {
-        "category": "architecture",
-        "subject": null,
-        "metric": "module-cycle",
-        "item": "bindings/ts/examples/basic.ts",
-        "change": "gone",
-        "before": true,
-        "after": null
-      },
-      {
-        "category": "architecture",
-        "subject": null,
-        "metric": "module-cycle",
-        "item": "bindings/ts/src/Runtime.test-d.ts",
-        "change": "gone",
-        "before": true,
-        "after": null
-      },
-      {
-        "category": "architecture",
-        "subject": null,
-        "metric": "module-cycle",
-        "item": "bindings/ts/scripts/release.ts",
-        "change": "gone",
-        "before": null,
-        "after": null
-      },
-      {
-        "category": "architecture",
-        "subject": null,
-        "metric": "module-cycle",
-        "item": "bindings/ts/scripts/resolve.ts",
-        "change": "gone",
-        "before": true,
-        "after": null
-      },
-      {
-        "category": "architecture",
-        "subject": null,
-        "metric": "module-cycle",
-        "item": "bindings/ts/scripts/version.ts",
-        "change": "gone",
-        "before": true,
-        "after": null
-      },
-      {
-        "category": "architecture",
-        "subject": null,
-        "metric": "tangle",
-        "item": "bindings/ts/examples/basic.ts",
-        "change": "gone",
-        "before": true,
-        "after": null
-      },
-      {
-        "category": "architecture",
-        "subject": null,
-        "metric": "tangle",
-        "item": "bindings/ts/src/Runtime.test-d.ts",
-        "change": "gone",
-        "before": true,
-        "after": null
-      },
-      {
-        "category": "architecture",
-        "subject": null,
-        "metric": "tangle",
-        "item": "bindings/ts/scripts/release.ts",
-        "change": "gone",
-        "before": null,
-        "after": null
-      },
-      {
-        "category": "architecture",
-        "subject": null,
-        "metric": "tangle",
-        "item": "bindings/ts/scripts/resolve.ts",
-        "change": "gone",
-        "before": true,
-        "after": null
-      },
-      {
-        "category": "architecture",
-        "subject": null,
-        "metric": "tangle",
-        "item": "bindings/ts/scripts/version.ts",
-        "change": "gone",
-        "before": true,
-        "after": null
-      },
-      {
-        "category": "architecture",
-        "subject": null,
-        "metric": "field-leak",
-        "item": "bindings/ts/examples/basic.ts",
-        "change": "gone",
-        "before": true,
-        "after": null
-      },
-      {
-        "category": "architecture",
-        "subject": null,
-        "metric": "field-leak",
-        "item": "bindings/ts/src/Runtime.test-d.ts",
-        "change": "gone",
-        "before": true,
-        "after": null
-      },
-      {
-        "category": "architecture",
-        "subject": null,
-        "metric": "field-leak",
-        "item": "bindings/ts/scripts/release.ts",
-        "change": "gone",
-        "before": null,
-        "after": null
-      },
-      {
-        "category": "architecture",
-        "subject": null,
-        "metric": "field-leak",
-        "item": "bindings/ts/scripts/resolve.ts",
-        "change": "gone",
-        "before": true,
-        "after": null
-      },
-      {
-        "category": "architecture",
-        "subject": null,
-        "metric": "field-leak",
-        "item": "bindings/ts/scripts/version.ts",
-        "change": "gone",
-        "before": true,
-        "after": null
-      },
-      {
-        "category": "architecture",
-        "subject": null,
-        "metric": "shallow-module",
-        "item": "bindings/ts/examples/basic.ts",
-        "change": "gone",
-        "before": true,
-        "after": null
-      },
-      {
-        "category": "architecture",
-        "subject": null,
-        "metric": "shallow-module",
-        "item": "bindings/ts/src/Runtime.test-d.ts",
-        "change": "gone",
-        "before": true,
-        "after": null
-      },
-      {
-        "category": "architecture",
-        "subject": null,
-        "metric": "shallow-module",
-        "item": "bindings/ts/scripts/release.ts",
-        "change": "gone",
-        "before": null,
-        "after": null
-      },
-      {
-        "category": "architecture",
-        "subject": null,
-        "metric": "shallow-module",
-        "item": "bindings/ts/scripts/resolve.ts",
-        "change": "gone",
-        "before": true,
-        "after": null
-      },
-      {
-        "category": "architecture",
-        "subject": null,
-        "metric": "shallow-module",
-        "item": "bindings/ts/scripts/version.ts",
-        "change": "gone",
-        "before": true,
-        "after": null
-      },
-      {
-        "category": "architecture",
-        "subject": null,
-        "metric": "import-cycles",
-        "item": "bindings/ts/scripts/release.ts",
-        "change": "gone",
-        "before": true,
-        "after": null
-      },
-      {
-        "category": "architecture",
-        "subject": null,
-        "metric": "import-cycles",
-        "item": "bindings/ts/scripts/resolve.ts",
-        "change": "gone",
-        "before": true,
-        "after": null
-      },
-      {
-        "category": "architecture",
-        "subject": null,
-        "metric": "import-cycles",
-        "item": "bindings/ts/scripts/version.ts",
-        "change": "gone",
-        "before": true,
-        "after": null
-      },
-      {
-        "category": "architecture",
-        "subject": null,
-        "metric": "import-cycles",
-        "item": "bindings/ts/test/release.test.ts",
-        "change": "gone",
-        "before": true,
-        "after": null
-      },
-      {
-        "category": "architecture",
-        "subject": null,
-        "metric": "namespace-imports",
-        "item": "bindings/ts/scripts/release.ts",
-        "change": "gone",
-        "before": true,
-        "after": null
-      },
-      {
-        "category": "architecture",
-        "subject": null,
-        "metric": "namespace-imports",
-        "item": "bindings/ts/scripts/resolve.ts",
-        "change": "gone",
-        "before": true,
-        "after": null
-      },
-      {
-        "category": "architecture",
-        "subject": null,
-        "metric": "namespace-imports",
-        "item": "bindings/ts/scripts/version.ts",
-        "change": "gone",
-        "before": true,
-        "after": null
-      },
-      {
-        "category": "architecture",
-        "subject": null,
-        "metric": "namespace-imports",
-        "item": "bindings/ts/test/release.test.ts",
-        "change": "gone",
-        "before": true,
-        "after": null
-      },
-      {
-        "category": "architecture",
-        "subject": null,
-        "metric": "node-imports",
-        "item": "bindings/ts/scripts/release.ts",
-        "change": "gone",
-        "before": true,
-        "after": null
-      },
-      {
-        "category": "architecture",
-        "subject": null,
-        "metric": "node-imports",
-        "item": "bindings/ts/scripts/resolve.ts",
-        "change": "gone",
-        "before": false,
-        "after": null
-      },
-      {
-        "category": "architecture",
-        "subject": null,
-        "metric": "node-imports",
-        "item": "bindings/ts/scripts/version.ts",
-        "change": "gone",
-        "before": true,
-        "after": null
-      },
-      {
-        "category": "architecture",
-        "subject": null,
-        "metric": "node-imports",
-        "item": "bindings/ts/test/release.test.ts",
-        "change": "gone",
-        "before": true,
-        "after": null
-      },
-      {
-        "category": "architecture",
-        "subject": null,
-        "metric": "flat-reexports",
-        "item": "bindings/ts/scripts/release.ts",
-        "change": "gone",
-        "before": true,
-        "after": null
-      },
-      {
-        "category": "architecture",
-        "subject": null,
-        "metric": "flat-reexports",
-        "item": "bindings/ts/scripts/resolve.ts",
-        "change": "gone",
-        "before": true,
-        "after": null
-      },
-      {
-        "category": "architecture",
-        "subject": null,
-        "metric": "flat-reexports",
-        "item": "bindings/ts/scripts/version.ts",
-        "change": "gone",
-        "before": true,
-        "after": null
-      },
-      {
-        "category": "architecture",
-        "subject": null,
-        "metric": "flat-reexports",
-        "item": "bindings/ts/test/release.test.ts",
-        "change": "gone",
-        "before": true,
-        "after": null
-      },
-      {
-        "category": "architecture",
-        "subject": null,
-        "metric": "dynamic-imports",
-        "item": "bindings/ts/scripts/release.ts",
-        "change": "gone",
-        "before": true,
-        "after": null
-      },
-      {
-        "category": "architecture",
-        "subject": null,
-        "metric": "dynamic-imports",
-        "item": "bindings/ts/scripts/resolve.ts",
-        "change": "gone",
-        "before": true,
-        "after": null
-      },
-      {
-        "category": "architecture",
-        "subject": null,
-        "metric": "dynamic-imports",
-        "item": "bindings/ts/scripts/version.ts",
-        "change": "gone",
-        "before": true,
-        "after": null
-      },
-      {
-        "category": "architecture",
-        "subject": null,
-        "metric": "dynamic-imports",
-        "item": "bindings/ts/test/release.test.ts",
-        "change": "gone",
-        "before": true,
-        "after": null
-      },
-      {
-        "category": "architecture",
-        "subject": null,
-        "metric": "side-effect-imports",
-        "item": "bindings/ts/scripts/release.ts",
-        "change": "gone",
-        "before": true,
-        "after": null
-      },
-      {
-        "category": "architecture",
-        "subject": null,
-        "metric": "side-effect-imports",
-        "item": "bindings/ts/scripts/resolve.ts",
-        "change": "gone",
-        "before": true,
-        "after": null
-      },
-      {
-        "category": "architecture",
-        "subject": null,
-        "metric": "side-effect-imports",
-        "item": "bindings/ts/scripts/version.ts",
-        "change": "gone",
-        "before": true,
-        "after": null
-      },
-      {
-        "category": "architecture",
-        "subject": null,
-        "metric": "side-effect-imports",
-        "item": "bindings/ts/test/release.test.ts",
-        "change": "gone",
-        "before": true,
-        "after": null
-      },
-      {
-        "category": "architecture",
-        "subject": null,
-        "metric": "classes",
-        "item": "bindings/ts/scripts/release.ts",
-        "change": "gone",
-        "before": true,
-        "after": null
-      },
-      {
-        "category": "architecture",
-        "subject": null,
-        "metric": "classes",
-        "item": "bindings/ts/scripts/resolve.ts",
-        "change": "gone",
-        "before": true,
-        "after": null
-      },
-      {
-        "category": "architecture",
-        "subject": null,
-        "metric": "classes",
-        "item": "bindings/ts/scripts/version.ts",
-        "change": "gone",
-        "before": true,
-        "after": null
-      },
-      {
-        "category": "architecture",
-        "subject": null,
-        "metric": "classes",
-        "item": "bindings/ts/test/release.test.ts",
-        "change": "gone",
-        "before": true,
-        "after": null
-      },
-      {
-        "category": "architecture",
-        "subject": null,
-        "metric": "error-names",
-        "item": "bindings/ts/scripts/release.ts",
-        "change": "gone",
-        "before": true,
-        "after": null
-      },
-      {
-        "category": "architecture",
-        "subject": null,
-        "metric": "error-names",
-        "item": "bindings/ts/scripts/resolve.ts",
-        "change": "gone",
-        "before": true,
-        "after": null
-      },
-      {
-        "category": "architecture",
-        "subject": null,
-        "metric": "error-names",
-        "item": "bindings/ts/scripts/version.ts",
-        "change": "gone",
-        "before": true,
-        "after": null
-      },
-      {
-        "category": "architecture",
-        "subject": null,
-        "metric": "error-names",
-        "item": "bindings/ts/test/release.test.ts",
-        "change": "gone",
-        "before": true,
-        "after": null
-      },
-      {
-        "category": "architecture",
-        "subject": null,
-        "metric": "this-outside-classes",
-        "item": "bindings/ts/scripts/release.ts",
-        "change": "gone",
-        "before": true,
-        "after": null
-      },
-      {
-        "category": "architecture",
-        "subject": null,
-        "metric": "this-outside-classes",
-        "item": "bindings/ts/scripts/resolve.ts",
-        "change": "gone",
-        "before": true,
-        "after": null
-      },
-      {
-        "category": "architecture",
-        "subject": null,
-        "metric": "this-outside-classes",
-        "item": "bindings/ts/scripts/version.ts",
-        "change": "gone",
-        "before": true,
-        "after": null
-      },
-      {
-        "category": "architecture",
-        "subject": null,
-        "metric": "this-outside-classes",
-        "item": "bindings/ts/test/release.test.ts",
-        "change": "gone",
-        "before": true,
-        "after": null
-      },
-      {
-        "category": "architecture",
-        "subject": null,
-        "metric": "module-state",
-        "item": "bindings/ts/scripts/release.ts",
-        "change": "gone",
-        "before": true,
-        "after": null
-      },
-      {
-        "category": "architecture",
-        "subject": null,
-        "metric": "module-state",
-        "item": "bindings/ts/scripts/resolve.ts",
-        "change": "gone",
-        "before": true,
-        "after": null
-      },
-      {
-        "category": "architecture",
-        "subject": null,
-        "metric": "module-state",
-        "item": "bindings/ts/scripts/version.ts",
-        "change": "gone",
-        "before": true,
-        "after": null
-      },
-      {
-        "category": "architecture",
         "subject": null,
-        "metric": "module-state",
-        "item": "bindings/ts/test/release.test.ts",
+        "metric": "workflow-keys",
+        "item": ".github/workflows/main.yml",
         "change": "gone",
         "before": true,
         "after": null
@@ -20337,8 +19848,8 @@
         "metric": "cell-start",
         "item": null,
         "change": "within noise",
-        "before": 967500,
-        "after": 951500,
+        "before": 1365500,
+        "after": 1373000,
         "pairs": 8,
         "agree": 5
       },
@@ -20348,10 +19859,10 @@
         "metric": "idle-rss",
         "item": null,
         "change": "within noise",
-        "before": 2088960,
-        "after": 2121728,
+        "before": 2080768,
+        "after": 2080768,
         "pairs": 8,
-        "agree": 8
+        "agree": 0
       },
       {
         "category": "cells",
@@ -20359,10 +19870,10 @@
         "metric": "cpu-loop",
         "item": null,
         "change": "within noise",
-        "before": 829000,
-        "after": 843500,
+        "before": 1275000,
+        "after": 1286500,
         "pairs": 8,
-        "agree": 4
+        "agree": 3
       },
       {
         "category": "cells",
@@ -20370,10 +19881,10 @@
         "metric": "cpu-calls",
         "item": null,
         "change": "within noise",
-        "before": 5395500,
-        "after": 5366000,
+        "before": 8537500,
+        "after": 8528500,
         "pairs": 8,
-        "agree": 3
+        "agree": 4
       },
       {
         "category": "cells",
@@ -20381,10 +19892,10 @@
         "metric": "cpu-json",
         "item": null,
         "change": "within noise",
-        "before": 18869000,
-        "after": 18815000,
+        "before": 26397500,
+        "after": 26551500,
         "pairs": 8,
-        "agree": 4
+        "agree": 6
       },
       {
         "category": "cells",
@@ -20392,10 +19903,10 @@
         "metric": "cpu-regexp",
         "item": null,
         "change": "within noise",
-        "before": 8073500,
-        "after": 7885500,
+        "before": 12087500,
+        "after": 12162500,
         "pairs": 8,
-        "agree": 6
+        "agree": 5
       },
       {
         "category": "cells",
@@ -20403,10 +19914,10 @@
         "metric": "cpu-strings",
         "item": null,
         "change": "within noise",
-        "before": 12538000,
-        "after": 12459000,
+        "before": 20009500,
+        "after": 19984000,
         "pairs": 8,
-        "agree": 5
+        "agree": 4
       },
       {
         "category": "cells",
@@ -20414,10 +19925,10 @@
         "metric": "cpu-objects",
         "item": null,
         "change": "within noise",
-        "before": 136666500,
-        "after": 136821500,
+        "before": 178909000,
+        "after": 178795000,
         "pairs": 8,
-        "agree": 5
+        "agree": 4
       },
       {
         "category": "cells",
@@ -20425,10 +19936,10 @@
         "metric": "work-rss",
         "item": null,
         "change": "within noise",
-        "before": 24506368,
-        "after": 24403968,
+        "before": 24498176,
+        "after": 24498176,
         "pairs": 8,
-        "agree": 8
+        "agree": 0
       },
       {
         "category": "cells",
@@ -20436,10 +19947,10 @@
         "metric": "cpu-promises",
         "item": null,
         "change": "within noise",
-        "before": 7049000,
-        "after": 7069500,
+        "before": 10018500,
+        "after": 9923000,
         "pairs": 8,
-        "agree": 3
+        "agree": 5
       },
       {
         "category": "cells",
@@ -20458,10 +19969,10 @@
         "metric": "tool-call",
         "item": null,
         "change": "within noise",
-        "before": 30400,
-        "after": 25250,
+        "before": 25700,
+        "after": 25650,
         "pairs": 8,
-        "agree": 6
+        "agree": 3
       },
       {
         "category": "cells",
@@ -20469,10 +19980,10 @@
         "metric": "thaw",
         "item": null,
         "change": "within noise",
-        "before": 3667000,
-        "after": 3634500,
+        "before": 5501500,
+        "after": 5460000,
         "pairs": 8,
-        "agree": 4
+        "agree": 6
       }
     ]
   }
