@@ -7,7 +7,7 @@
 //! `-Dcell-metrics-ibex=` names). The cells category of `.agents/uphill/uphill.yaml` scores
 //! them.
 //!
-//! cell-metrics --zjs PATH --snap PATH [--djs PATH] [--ibex PATH] [--wasm ID=PATH]...
+//! cell-metrics --zembed PATH --snap PATH [--djs PATH] [--ibex PATH] [--wasm ID=PATH]...
 //!   [--rounds N]
 //!
 //! Each workload runs from spawn to exit. File engines use `djs run --body`,
@@ -164,7 +164,7 @@ pub fn main(init: std.process.Init) !void {
     while (i + 1 < args.len) : (i += 2) {
         const flag = args[i];
         const value = args[i + 1];
-        if (std.mem.eql(u8, flag, "--zjs")) {
+        if (std.mem.eql(u8, flag, "--zembed")) {
             try engines.append(arena, .{ .id = "zembed", .path = value, .file_args = null });
         } else if (std.mem.eql(u8, flag, "--djs")) {
             const djs: Engine = .{ .id = "djs", .path = value, .file_args = &.{ "run", "--body" } };
@@ -275,7 +275,7 @@ fn lifecycle(ctx: *Ctx, engine: Engine, snap: []const u8) !void {
     const result = if (engine.file_args == null) blk: {
         try measureWarm(ctx, engine);
         try measureTools(ctx, engine);
-        break :blk try measureSnapZjs(ctx, snap);
+        break :blk try measureSnapZembed(ctx, snap);
     } else if (std.mem.eql(u8, engine.id, "djs")) try measureSnapDjs(ctx, engine) else return;
     try ctx.out.print("{s}: snapshot-size {d}B\n", .{ engine.id, result.size });
     try ctx.out.print("{s}: thaw {d:.3}ms\n", .{ engine.id, result.ms });
@@ -283,7 +283,7 @@ fn lifecycle(ctx: *Ctx, engine: Engine, snap: []const u8) !void {
 
 fn usage() noreturn {
     std.debug.print(
-        "usage: cell-metrics --zjs PATH --snap PATH [--djs PATH] [--ibex PATH] " ++
+        "usage: cell-metrics --zembed PATH --snap PATH [--djs PATH] [--ibex PATH] " ++
             "[--wasm ID=PATH]... [--rounds N]\n" ++
             "zig build bench -- [--rounds N] [--filter TEXT] " ++
             "[--djs PATH] [--ibex PATH] [--qjs PATH]\n" ++
@@ -426,7 +426,7 @@ fn readme(ctx: *Ctx, engines: []const Engine, snap: []const u8) !void {
             break;
         } else return error.NoMatchingWorkload;
     }
-    const z = try measureSnapZjs(ctx, snap);
+    const z = try measureSnapZembed(ctx, snap);
     const d = try measureSnapDjs(ctx, ordered[1]);
     try out.writeAll("\n| Operation | zembed | djs | Zembed vs best |\n| :--- | ---: | ---: | ---: |\n");
     try readmeRow(out, "Snapshot size", &.{ @floatFromInt(z.size), @floatFromInt(d.size) }, "bytes");
@@ -587,11 +587,11 @@ fn measureWorkloads(ctx: *Ctx, engine: Engine) !void {
     }
 }
 
-/// `snapshot-size` and `thaw` on zjs: `cell-snap write`, then spawn to exit of `cell-snap
+/// `snapshot-size` and `thaw` on zembed: `cell-snap write`, then spawn to exit of `cell-snap
 /// resume`, which thaws the cell, settles its call, and runs it to its end.
-fn measureSnapZjs(ctx: *Ctx, snap: []const u8) !Snapshot {
+fn measureSnapZembed(ctx: *Ctx, snap: []const u8) !Snapshot {
     const source = try writeScratch(ctx, "snap.js", snap_cell);
-    const image = try std.fs.path.join(ctx.arena, &.{ ctx.dir, "zjs.snapshot" });
+    const image = try std.fs.path.join(ctx.arena, &.{ ctx.dir, "zembed.snapshot" });
     const walls = try ctx.arena.alloc(f64, ctx.rounds);
     for (walls, 1..) |*w, round| {
         const wrote = try runArgv(ctx, &.{ snap, "write", source, image });
@@ -599,7 +599,7 @@ fn measureSnapZjs(ctx: *Ctx, snap: []const u8) !Snapshot {
         const got = try runArgv(ctx, &.{ snap, "resume", image });
         const text = reportText(ctx.arena, got.stdout) orelse "";
         if (!got.ok or !std.mem.eql(u8, text, snap_text)) {
-            std.debug.print("cell-metrics: zjs: thaw printed {s}\n", .{got.stdout});
+            std.debug.print("cell-metrics: zembed: thaw printed {s}\n", .{got.stdout});
             return error.WrongResult;
         }
         w.* = got.wall_ms;

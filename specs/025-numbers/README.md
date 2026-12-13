@@ -209,7 +209,7 @@ replies. Its tolerance for selected `Math` functions does not apply to these con
 | Text and precision | [Built-ins](../../tests/js/builtins.js) and [replies](../../tests/js/builtins.out) | `number-methods` covers negative zero, precision and trailing junk. `number-digits-convert` checks throwing conversions and nonfinite receivers. |
 | Integer boundaries | [BigInt cases](../../tests/js/bigint.js) and [replies](../../tests/js/bigint.out) | `bigint-conversions` rounds $2^{53} + 1$ to $2^{53}$. `bigint-compare` compares fractions and infinities. `bigint-bitwise` covers negative shifts. |
 | Quotient correction and size | [BigInt cases](../../tests/js/bigint.js) | `bigint-division-addback` exercises three overestimates and reconstruction. `bigint-limits` and `bigint-pow-near-limit` distinguish rejected growth from a representable large power. |
-| Retry and slicing | [Cell simulation](../../tests/sim/zjs.zig) | Compares schedules against the same engine. Its pause check excludes indivisible BigInt work. Seeds do not guarantee every arithmetic path. |
+| Retry and slicing | [Cell simulation](../../tests/sim/zembed.zig) | Compares schedules against the same engine. Its pause check excludes indivisible BigInt work. Seeds do not guarantee every arithmetic path. |
 
 The [Lean execution model](../018-cells/lean/Execution.lean) uses mathematical integers for
 numeric operands. Its stack results do not prove binary64 rounding or limb arithmetic.

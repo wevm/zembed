@@ -1,5 +1,5 @@
-//! Runs ES module graphs on zjs and compares what each printed with its recorded output:
-//! `zig build jsmod`. zjs links and evaluates through its module host (`src/module.zig`).
+//! Runs ES module graphs on zembed and compares what each printed with its recorded output:
+//! `zig build jsmod`. zembed links and evaluates through its module host (`src/module.zig`).
 //!
 //! `tests/js/modules.txt` holds the cases. A line `=== NAME` starts a case and `--- FILE`
 //! starts one of its files, and each case runs `main.js`. A specifier that starts with `.`
@@ -20,8 +20,8 @@ const assert = std.debug.assert;
 const js = @import("js");
 const cell_mod = @import("cell");
 
-/// The harness loads modules through zjs's linker (`src/compiler.zig`, `modules`).
-pub const zjs_modules = true;
+/// The harness loads modules through zembed's linker (`src/compiler.zig`, `modules`).
+pub const zembed_modules = true;
 
 const Value = js.heap.Value;
 
@@ -58,7 +58,7 @@ pub fn main(init: std.process.Init) !void {
     for (cases) |case| {
         if (only) |name| if (!std.mem.eql(u8, name, case.name)) continue;
         ran += 1;
-        const got = try runZjs(arena, case);
+        const got = try runZembed(arena, case);
         if (show) std.debug.print("=== {s}\n{s}\n", .{ case.name, got });
         const expect = source(&case, "expect") orelse {
             failed += 1;
@@ -68,7 +68,7 @@ pub fn main(init: std.process.Init) !void {
         const want = std.mem.trimEnd(u8, expect, "\n");
         if (std.mem.eql(u8, want, got)) continue;
         failed += 1;
-        const fmt = "jsmod: {s} differs\n--- expect\n{s}\n--- zjs\n{s}\n";
+        const fmt = "jsmod: {s} differs\n--- expect\n{s}\n--- zembed\n{s}\n";
         std.debug.print(fmt, .{ case.name, want, got });
     }
     std.debug.print("jsmod: {d} cases, {d} differ\n", .{ ran, failed });
@@ -106,7 +106,7 @@ fn source(case: *const Case, name: []const u8) ?[]const u8 {
     return null;
 }
 
-/// The loader of a case for zjs: keys are file names, with `.` and `..` folded.
+/// The loader of a case for zembed: keys are file names, with `.` and `..` folded.
 const Loader = struct {
     a: std.mem.Allocator,
     case: *const Case,
@@ -141,14 +141,14 @@ fn normalize(a: std.mem.Allocator, dir: []const u8, specifier: []const u8) ![]co
     return std.mem.join(a, "/", parts.items);
 }
 
-fn runZjs(a: std.mem.Allocator, case: Case) ![]const u8 {
+fn runZembed(a: std.mem.Allocator, case: Case) ![]const u8 {
     var c = cell_mod.Cell.open(.{ .memory_bytes = 64 << 20, .seed = 1 }) catch
-        return "zjs: out of memory at open";
+        return "zembed: out of memory at open";
     defer c.close();
     const vm = c.vm;
     vm.fuel = std.math.maxInt(u64);
-    if (js.module.enable(vm, a) != .value) return "zjs: modules failed to start";
-    if (js.evaluate(vm, a, prelude, .script, 1) != .value) return "zjs: prelude failed";
+    if (js.module.enable(vm, a) != .value) return "zembed: modules failed to start";
+    if (js.evaluate(vm, a, prelude, .script, 1) != .value) return "zembed: prelude failed";
     var l: Loader = .{ .a = a, .case = &case };
     const loader: js.module.Loader = .{ .ctx = &l, .resolve = Loader.resolve, .load = Loader.load };
     const loaded = js.module.load(vm, a, &loader, "main.js");

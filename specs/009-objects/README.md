@@ -149,7 +149,7 @@ These costs follow from the layouts. They exclude key comparisons and do not mea
 | Integrity and prototype refusal | [Property cases](../../tests/js/properties.js) and [replies](../../tests/js/properties.out) | `props-1` through `props-7` cover locks and descriptor defaults. `props-13` attempts a cycle. |
 | Descriptor conversion | [Builtin cases](../../tests/js/builtins.js) and [replies](../../tests/js/builtins.out) | `descriptor-proto-getter` reads inherited getters for value and enumerability. |
 | Method replacement | [Guard cases](../../tests/js/basics.js) and [replies](../../tests/js/basics.out) | `register-leaf-guards` replaces an inherited method with a getter. |
-| Prototype isolation | [Cell simulation](../../tests/sim/zjs.zig) | `recycledCalls` checks that prototype writes do not leak across runs. |
+| Prototype isolation | [Cell simulation](../../tests/sim/zembed.zig) | `recycledCalls` checks that prototype writes do not leak across runs. |
 
 The [differential runner](../../tools/jsdiff.zig) compares completion lines with recorded replies.
 The proof does not establish the Zig guards, heap relocation or cycle detection beyond the walk bound.

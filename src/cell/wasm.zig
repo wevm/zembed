@@ -30,7 +30,7 @@
 //!   report lists every call at a wait (`Cell.writeWaiting`), or 0. A pause has no report.
 const std = @import("std");
 const Cell = @import("backend").Cell;
-pub const zjs_typescript = @import("features").typescript;
+pub const zembed_typescript = @import("features").typescript;
 pub const time_compile = @import("features").timed;
 
 const gpa = std.heap.wasm_allocator;
@@ -99,7 +99,7 @@ export fn zcc_start(
 }
 
 comptime {
-    if (zjs_typescript) @export(&startTyped, .{ .name = "zcc_start_ts" });
+    if (zembed_typescript) @export(&startTyped, .{ .name = "zcc_start_ts" });
 }
 
 /// The TypeScript build offers the same ABI for both languages.

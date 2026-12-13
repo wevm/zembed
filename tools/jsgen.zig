@@ -1,4 +1,4 @@
-//! A seeded generator of Code Mode cells for the simulation (`tests/sim/zjs.zig`). Each cell
+//! A seeded generator of Code Mode cells for the simulation (`tests/sim/zembed.zig`). Each cell
 //! is a list of top-level statements over a few `let` bindings, built from literals, operators,
 //! closures, bounded loops, `try`, and calls of builtins, so it ends and reads no clock or
 //! entropy. Every statement appends what it computes to an output list, which the cell prints
@@ -337,7 +337,7 @@ pub const Gen = struct {
 
     fn typedStep(g: *Gen, big: bool, float: bool, int8: bool) void {
         const idx = [_][]const u8{ "0", "1", "-1", "5", "'1.5'", "'-0'", "-0", "2", "'2'", "NaN" };
-        // A float kind's NaN bits are implementation-defined: zjs keeps one canonical NaN, where
+        // A float kind's NaN bits are implementation-defined: zembed keeps one canonical NaN, where
         // quickjs-ng keeps the sign, so its bytes are never viewed.
         switch (g.below(if (float) 9 else 12)) {
             0 => {

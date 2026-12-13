@@ -1,5 +1,5 @@
 #!/bin/sh
-# The check a planted bug in src, src/cell/cell.zig, or src/cell/cellrun.zig must fail: the zjs
+# The check a planted bug in src, src/cell/cell.zig, or src/cell/cellrun.zig must fail: the zembed
 # sim over a fixed seed range. tools/mutate.zig sets ZEMBED_MUTANT to the patched copy, named
 # after the file it patches. Without it the real files are checked.
 # Thin wrapper (AGENTS.md): no logic of its own. Args: <zig> <first seed> <count>.
@@ -25,6 +25,6 @@ printf 'const data align(16 << 10) = @embedFile("realm.stored").*;\npub const by
 # The image tool builds Debug, which compiles fastest and records the same image. The sim builds
 # ReleaseSafe, which keeps every safety check: a clean run of 200 seeds took 85 s this way, 205 s
 # with a Debug sim and a ReleaseFast image tool.
-"$zig" build-exe -O ReleaseSafe -lc --cache-dir "$out/cache" --dep js --dep cell --dep jsgen -Mroot=tests/sim/zjs.zig -Mjs="$out/js/zembed.zig" --dep js --dep realm_image --dep cellrun -Mcell="$out/cell/cell.zig" -Mrealm_image="$out/image.zig" -Mcellrun="$cellrun" -Mjsgen=tools/jsgen.zig -femit-bin="$out/sim" >/dev/null 2>&1 || exit 3
+"$zig" build-exe -O ReleaseSafe -lc --cache-dir "$out/cache" --dep js --dep cell --dep jsgen -Mroot=tests/sim/zembed.zig -Mjs="$out/js/zembed.zig" --dep js --dep realm_image --dep cellrun -Mcell="$out/cell/cell.zig" -Mrealm_image="$out/image.zig" -Mcellrun="$cellrun" -Mjsgen=tools/jsgen.zig -femit-bin="$out/sim" >/dev/null 2>&1 || exit 3
 # The first failing seed ends the run, so a caught mutant costs only the seeds before it.
 "$out/sim" "$2" "$3" >/dev/null 2>&1

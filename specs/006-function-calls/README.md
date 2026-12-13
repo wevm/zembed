@@ -169,7 +169,7 @@ collection. They do not measure the speed of any dispatch path.
 | Live prefix | [Lean `Window.keep`](../018-cells/lean/Execution.lean) | Proves preservation below a chosen limit across nested closes, not the interpreter's choice of limit. |
 | Argument rewrite | [Builtin cases](../../tests/js/builtins.js) and [replies](../../tests/js/builtins.out) | `call-many-arguments` exercises a 3,000-element list, binding, spread, `apply` and construction. |
 | Guard fallback | [Basic cases](../../tests/js/basics.js) and [replies](../../tests/js/basics.out) | `register-leaf-guards` changes the selected parameter and installs a getter. |
-| Constructor error | [Class cases](../../tests/js/classes.js) and [simulation](../../tests/sim/zjs.zig) | `class-call-without-new` checks the diagnostic. `retryClassCall` forces collection. The [mutation](../../tests/sim/zjs_run.mutations.json) removes rollback. |
+| Constructor error | [Class cases](../../tests/js/classes.js) and [simulation](../../tests/sim/zembed.zig) | `class-call-without-new` checks the diagnostic. `retryClassCall` forces collection. The [mutation](../../tests/sim/zembed_run.mutations.json) removes rollback. |
 | Paused caller | [Migration workload](../../tests/migration/main.zig) and [comparison](../../tests/migration/check.mjs) | Compares reports and fuel across native and WASI restores with a live left operand. |
 
 The [differential runner](../../tools/jsdiff.zig) compares recorded replies, not frame

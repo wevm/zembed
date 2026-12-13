@@ -257,9 +257,9 @@ work bounds, not measured pause times.
 | Reads across exceptional exits | [Lean `Roots.transfer`](../018-cells/lean/Execution.lean) proves agreement for supplied read, write, normal and abrupt masks. It does not prove the Zig solver or opcode masks. |
 | Conditional reachability | [`weak-ephemeron-chains`](../../tests/js/objects.js) inserts chains in opposite orders. The [recording](../../tests/js/objects.out) reports `3000,3000`. `weak-churn` also creates value-to-key cycles. |
 | Spare capacity and cursors | [`array-shrink-releases` and `collection-iterate-across-compaction`](../../tests/js/objects.js) cover four ways to shrink arrays and both direct and suspended iteration. The [runner](../../tools/jsdiff.zig) compares replies, not reclaimed byte counts. |
-| Root and retry schedules | The [simulation](../../tests/sim/zjs.zig) forces collections at stops, checks `gc.verify`, compares fuel and replies and checks snapshot round trips. Small-heap and injected schedules exempt memory exhaustion from equality. |
-| Rotating buffers and rows | On Linux, [`rotatingHeap`](../../tests/sim/zjs.zig) checks peak heap commitments above the realm against 20 MiB for buffers and 10 MiB for batches. |
-| Dead pinned storage | The [mutation table](../../tests/sim/zjs_gc.mutations.json) omits the raw byte flag reset. The [simulation check](../../tests/sim/zjs_check.sh) must detect it within 200 seeds. |
+| Root and retry schedules | The [simulation](../../tests/sim/zembed.zig) forces collections at stops, checks `gc.verify`, compares fuel and replies and checks snapshot round trips. Small-heap and injected schedules exempt memory exhaustion from equality. |
+| Rotating buffers and rows | On Linux, [`rotatingHeap`](../../tests/sim/zembed.zig) checks peak heap commitments above the realm against 20 MiB for buffers and 10 MiB for batches. |
+| Dead pinned storage | The [mutation table](../../tests/sim/zembed_gc.mutations.json) omits the raw byte flag reset. The [simulation check](../../tests/sim/zembed_check.sh) must detect it within 200 seeds. |
 | Heap shape | The [snapshot target](../../src/snapshot_fuzz.zig) edits a paused run, renews the checksum and checks accepted heaps before and after collection. It does not resume arbitrary edited code. |
 
 The [build](../../build.zig) selects 400 gate seeds or 4,000 full seeds. Neither the
@@ -276,7 +276,7 @@ zig build jsdiff -Djscase=array-shrink-releases
 zig build jsdiff -Djscase=collection-iterate-across-compaction
 zig build sim
 zig build sim -Dfull
-zig build mutate -Dpackets=sim-zjs
+zig build mutate -Dpackets=sim-zembed
 zig build fuzz-snapshot --fuzz=10K
 ```
 

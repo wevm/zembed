@@ -210,7 +210,7 @@ require a walk over the same child capture descriptors.
   the parser or the register checks.
 - **Valid continuations.** The [migration workload](../../tests/migration/main.zig) and
   [host comparison](../../tests/migration/check.mjs) resume nested calls and a wait on the
-  opposite host. The [simulation](../../tests/sim/zjs.zig) varies stops and collections.
+  opposite host. The [simulation](../../tests/sim/zembed.zig) varies stops and collections.
   Neither checks every malformed edge or handler combination.
 
 ```sh

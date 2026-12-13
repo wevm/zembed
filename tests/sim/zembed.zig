@@ -31,7 +31,7 @@
 //!
 //! The cells read a fixed clock, so a run's reports depend on its seed alone.
 //!
-//! Usage: zjs_sim [first_seed] [count] [--trace], as `src/sim/retry.zig`.
+//! Usage: zembed_sim [first_seed] [count] [--trace], as `src/sim/retry.zig`.
 const std = @import("std");
 const assert = std.debug.assert;
 const js = @import("js");
@@ -112,7 +112,7 @@ pub fn main(init: std.process.Init) !void {
     try readCorpus(init.io, init.arena.allocator(), &corpus);
     var totals: Totals = .{};
     distinctSeeds() catch |err| {
-        std.debug.print("zjs sim: fresh cells failed: {s}\n", .{@errorName(err)});
+        std.debug.print("zembed sim: fresh cells failed: {s}\n", .{@errorName(err)});
         std.process.exit(1);
     };
     try retryFuel();
@@ -124,12 +124,12 @@ pub fn main(init: std.process.Init) !void {
     try bufferResume();
     for (first..first + seeds) |seed| {
         runSeed(init.gpa, seed, corpus.items, trace, &totals) catch |err| {
-            std.debug.print("zjs sim: seed {d} failed: {s}\n", .{ seed, @errorName(err) });
+            std.debug.print("zembed sim: seed {d} failed: {s}\n", .{ seed, @errorName(err) });
             std.process.exit(1);
         };
     }
     std.debug.print(
-        "zjs sim: {d} seeds from {d} over {d} corpus cases, 0 failures, {d} pauses, {d} thaws, " ++
+        "zembed sim: {d} seeds from {d} over {d} corpus cases, 0 failures, {d} pauses, {d} thaws, " ++
             "{d} collections, {d} waits, {d} runs out of memory on a small heap\n",
         .{ seeds, first, corpus.items.len, totals.pauses, totals.thaws, totals.collections, totals.waits, totals.out_of_memory },
     );

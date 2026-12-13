@@ -174,7 +174,7 @@ The simulation instead compares schedules of the same engine.
 | Callback boundaries | [Builtin cases](../../tests/js/builtins.js) | `array-map-grows`, `array-forEach-shrinks` and `array-species` change extent or result construction. |
 | Key and cursor stability | [Object cases](../../tests/js/objects.js) and [replies](../../tests/js/objects.out) | `map-churn` keeps a moving set of keys. `collection-iterate-across-compaction` retains iterators and generators through deletion and allocation pressure. |
 | Weak reachability | [Object cases](../../tests/js/objects.js) | `weak-ephemeron-chains` exercises both directions of key dependencies. |
-| Fuel equivalence | [Simulation `loopFuel`](../../tests/sim/zjs.zig) | Compares report and remaining fuel at slice settings 1, 0 and 503 on one mixed workload. |
+| Fuel equivalence | [Simulation `loopFuel`](../../tests/sim/zembed.zig) | Compares report and remaining fuel at slice settings 1, 0 and 503 on one mixed workload. |
 
 These checks do not prove all mutation schedules or bound hash distribution. The shrink case
 does not combine sealed buffer slots with higher nonconfigurable table indices.

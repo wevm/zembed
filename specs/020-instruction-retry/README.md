@@ -184,9 +184,9 @@ These bounds exclude collection and user code. Fuel equivalence does not imply e
 | Match arithmetic | [Lean `Match.replay`](../018-cells/lean/Execution.lean) | Proves equivalence of split and combined debits when costs fit and the initial charge fits 64 bits. It does not prove rollback in Zig. |
 | Slice accounting | [Fuel lab](../../tests/labs/fuel_lab.zig) and [Lean model](../018-cells/lean/Fuel.lean) | Compares the cell protocol on programs up to five steps, budgets through six and slices through four. The abstract engine has no collector. |
 | Host transitions | [TLA+ model](../018-cells/tla/Cellrun.tla), [lab bounds](../018-cells/tla/cellrun-lab.cfg) and [walk](../../tests/labs/cellrun_lab.zig) | Budget 3, slice 1, at most one settlement and one crash. This checks the enclosing protocol, not instruction retry. |
-| Actual allocation retry | [Simulation](../../tests/sim/zjs.zig) | `retryFuel` compares remaining fuel for 40 global matches on default and 1 MiB heaps with soft collection disabled. |
-| Effect preservation | [Simulation](../../tests/sim/zjs.zig) | `retryClassCall` interrupts error construction. `retryAwait` requires 32 calls to `then` for 32 awaits under injected allocation failures. |
-| Sensitivity | [Run mutations](../../tests/sim/zjs_run.mutations.json) and [shared check](../../tests/sim/zjs_check.sh) | `retry_charges_twice` refunds only the poll. `retry_enters_constructor` omits frame rollback. |
+| Actual allocation retry | [Simulation](../../tests/sim/zembed.zig) | `retryFuel` compares remaining fuel for 40 global matches on default and 1 MiB heaps with soft collection disabled. |
+| Effect preservation | [Simulation](../../tests/sim/zembed.zig) | `retryClassCall` interrupts error construction. `retryAwait` requires 32 calls to `then` for 32 awaits under injected allocation failures. |
+| Sensitivity | [Run mutations](../../tests/sim/zembed_run.mutations.json) and [shared check](../../tests/sim/zembed_check.sh) | `retry_charges_twice` refunds only the poll. `retry_enters_constructor` omits frame rollback. |
 | Conversion | [Differential runner](../../tools/jsdiff.zig), [cases](../../tests/js/builtins.js) and [replies](../../tests/js/builtins.out) | `primitive-conversion-natives` exercises JavaScript `valueOf` and `toString` in native operations. |
 
 The simulation runs the three directed retry checks before the seeded schedules. Injection
@@ -196,7 +196,7 @@ completes. These checks do not enumerate all allocation sites or nested conversi
 ```sh
 # Run the directed checks, one seeded schedule and the independent models.
 zig build sim -Dseed=7
-zig build mutate -Dpackets=sim-zjs
+zig build mutate -Dpackets=sim-zembed
 zig build jsdiff -Djscase=primitive-conversion-natives
 zig build proofs -Dlean="$(command -v lean)"
 zig build spec lab -Dpackets=cellrun -Dtla2tools="$JAR" -Djava="$(command -v java)"

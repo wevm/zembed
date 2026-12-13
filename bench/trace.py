@@ -147,7 +147,7 @@ def traces(root):
                                              '--bundler', 'native', script])
             yield from capture(case, 'quickjs', [root / 'qjs/qjs', '-m', script])
     for case in ('soak-counter', 'soak-objects', 'soak-tools'):
-        yield from capture(case, 'zembed', [root / 'bench', '--bench', '1', '--zjs', cell,
+        yield from capture(case, 'zembed', [root / 'bench', '--bench', '1', '--zembed', cell,
                                            '--filter', case, '--snap', 'unused'])
 
 

@@ -155,8 +155,8 @@ costs more than a direct copy. The format targets repeated reuse of an initial r
   stops and stage retention. The [base configuration](../018-cells/tla/cellrun.cfg) uses four
   fuel units, slices of two, one settlement and one crash. It models snapshots at pauses and
   waits, not terminal records.
-- **Simulation.** The [shared runner](../../tests/sim/zjs.zig) compares scheduled runs with
-  unsliced execution and checks immediate reserialization byte for byte. [Mutations](../../tests/sim/zjs.mutations.json)
+- **Simulation.** The [shared runner](../../tests/sim/zembed.zig) compares scheduled runs with
+  unsliced execution and checks immediate reserialization byte for byte. [Mutations](../../tests/sim/zembed.mutations.json)
   drop overdraft, the job cursor or realm changes. This checks writer output, not canonical
   encoding of every accepted input.
 - **Differential execution.** The [workload](../../tests/migration/main.zig) and
@@ -169,7 +169,7 @@ costs more than a direct copy. The format targets repeated reuse of an initial r
 zig build proofs -Dlean="$(command -v lean)"
 zig build spec lab -Dpackets=cellrun -Dtla2tools="$JAR" -Djava="$(command -v java)"
 zig build sim
-zig build mutate -Dpackets=sim-zjs
+zig build mutate -Dpackets=sim-zembed
 zig build migration
 ```
 

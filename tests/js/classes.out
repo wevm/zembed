@@ -95,7 +95,7 @@
 {"status":1,"report":{"calls":[],"output":[{"text":"[true,true,\"D\",true,true]","type":"text"}]}}
 //@ reflect-construct-returns 5db85c6bc161430f
 {"status":1,"report":{"calls":[],"output":[{"text":"[true,true]","type":"text"}]}}
-//@ reflect-construct-many f98f29a1767246c2
+//@ reflect-construct-many e0daa2ff0274525d
 {"status":1,"report":{"calls":[],"output":[{"text":"done","type":"text"}]}}
 //@ new-target 6931f748255cdd03
 {"status":1,"report":{"calls":[],"output":[{"text":"[false,true,null,false,true,true,false,\"function\",\"undefined\"]","type":"text"}]}}

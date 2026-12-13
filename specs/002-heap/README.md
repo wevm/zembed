@@ -173,7 +173,7 @@ cell costs work proportional to its extent. An inline table saves 32 bytes again
 | Layout sizes | [Compile-time assertions](../../src/heap.zig) check `Header`, `Object`, `Prop`, `Code` and the inline start. They do not check each allocation site. |
 | Split storage | [Lean `Realm`](../018-cells/lean/Execution.lean) proves isolation, immutable reads, transfer and the first private byte for a common base and cut. It does not model page mappings. |
 | Walk and bounds | The [snapshot corpus](../../src/snapshot_fuzz.zig) puts `pinned` inside a cell and overruns inline and external tables. Each read must return `BadSnapshot`. |
-| Refusal and retry | The [simulation](../../tests/sim/zjs.zig) varies capacity and injects `NeedGc` despite spare space. `retryClassCall` forces a failure during error construction. |
+| Refusal and retry | The [simulation](../../tests/sim/zembed.zig) varies capacity and injects `NeedGc` despite spare space. `retryClassCall` forces a failure during error construction. |
 | Relocation across hosts | The [migration workload](../../tests/migration/main.zig) retains a mutable object across a pause. The [comparison](../../tests/migration/check.mjs) checks reports and fuel after native and WASI restores. |
 
 The [memory workloads](../../bench/workloads.zig) retain 1,000 to 100,000 objects. The

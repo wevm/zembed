@@ -179,10 +179,10 @@ search bound.
 | Claim | Evidence | Scope |
 | --- | --- | --- |
 | Aggregate charge | [Lean `Match.replay`](../018-cells/lean/Execution.lean) | Proves equal final balances and saturated charge for a list of costs whose sum fits, with initial charge below $2^{64}$. It does not prove cache selection or matcher costs. |
-| Retry | [Simulation `retryFuel`](../../tests/sim/zjs.zig) and [overdraft mutation](../../tests/sim/zjs_strings.mutations.json) | Compares remaining fuel for 40 global matches on the default heap and a 1 MiB heap that forces collection. The mutation removes access to the reserve. |
+| Retry | [Simulation `retryFuel`](../../tests/sim/zembed.zig) and [overdraft mutation](../../tests/sim/zembed_strings.mutations.json) | Compares remaining fuel for 40 global matches on the default heap and a 1 MiB heap that forces collection. The mutation removes access to the reserve. |
 | Protocol and character boundaries | [Builtin cases](../../tests/js/builtins.js) and [replies](../../tests/js/builtins.out) | `regexp-indices`, `regexp-empty-unicode-advance`, `regexp-symbol-protocol` and `regexp-unicode-sets` cover absent captures, pairs, overrides and string sets. |
 | Replacement | [Span cases](../../tests/js/regexp.js) and [replies](../../tests/js/regexp.out) through [jsdiff](../../tools/jsdiff.zig) | `regexp-ordered-groups` changes reference order and subject text. `regexp-capture-spans` crosses the 32-reference plan limit. Output alone cannot establish a cache hit. |
-| Language conformance | [test262 runner](../../tools/test262.zig) | Compares active cases with the [failure list](../../tests/test262/zjs-failures.txt). The built-in prefix excludes syntax tests and the runner skips legacy features. |
+| Language conformance | [test262 runner](../../tools/test262.zig) | Compares active cases with the [failure list](../../tests/test262/zembed-failures.txt). The built-in prefix excludes syntax tests and the runner skips legacy features. |
 | Measurement | [`cpu-regexp`](../../bench/cells.zig) | Measures global matching and replacement on 20,000 words, not adversarial backtracking or a separate cache speedup. |
 
 No bounded TLA+ model checks the matcher trail. The differential cases compare cell output
@@ -192,7 +192,7 @@ with recorded replies, not all paths through the compiler or every resource boun
 # Check charge arithmetic, run the retry schedule and compare selected searches.
 zig build proofs -Dlean="$(command -v lean)"
 zig build sim
-zig build mutate -Dpackets=sim-zjs
+zig build mutate -Dpackets=sim-zembed
 zig build jsdiff -Djscase=regexp-ordered-groups
 zig build jsdiff -Djscase=regexp-unicode-sets
 zig build test262 -Dtest262=vendor/test262 -Dtest262-only=built-ins/RegExp/

@@ -152,7 +152,7 @@ when the host needs one.
 | Contract | Evidence | Gap |
 | --- | --- | --- |
 | Direct embedding | [Evaluation example](../../examples/evaluate.zig) builds a realm, evaluates a definition and checks the sum of squares through six, `91`. | Does not exercise every buffer limit or allocator lifetime. |
-| Job continuation | [Cell simulation](../../tests/sim/zjs.zig) compares scheduled runs with a reference under collection and fuel changes. | Cell refusals do not establish safe misuse of the lower-level API. |
+| Job continuation | [Cell simulation](../../tests/sim/zembed.zig) compares scheduled runs with a reference under collection and fuel changes. | Cell refusals do not establish safe misuse of the lower-level API. |
 | Host replacement | [Migration workload](../../tests/migration/main.zig) and [comparison](../../tests/migration/check.mjs) resume selected computations across native and WASI hosts. | Neither test proves arbitrary host callbacks equivalent. |
 
 ```sh

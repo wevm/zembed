@@ -1,4 +1,4 @@
-//! Runs test262 on zjs, the measure of its parity with djs: `zig build test262 -Dtest262=PATH`.
+//! Runs test262 on zembed, the measure of its parity with djs: `zig build test262 -Dtest262=PATH`.
 //!
 //! The tests run are djs's active set: every test that `tests/test262.toml` at earendil-works/djs
 //! `21eda41a` does not skip (MIT or Apache-2.0, notice in `LICENSE-djs`), at the test262 commit
@@ -13,7 +13,7 @@
 //! 200 million units of fuel, or 20 s without a result.
 //!
 //! Workers run the tests in child processes, so a crash fails one test and the run goes on.
-//! `tests/test262/zjs-failures.txt` lists every failing test with its first error line. The run
+//! `tests/test262/zembed-failures.txt` lists every failing test with its first error line. The run
 //! fails when a test outside the list fails, a listed test passes, or a listed test fails with
 //! another first error line than the list records, as quickjs-ng's `run-test262` reports a
 //! changed error. A wall-clock timeout depends on the machine, so a test listed or failing as
@@ -27,8 +27,8 @@ const std = @import("std");
 const assert = std.debug.assert;
 const js = @import("js");
 
-/// The runner loads modules through zjs's linker (`src/compiler.zig`, `modules`).
-pub const zjs_modules = true;
+/// The runner loads modules through zembed's linker (`src/compiler.zig`, `modules`).
+pub const zembed_modules = true;
 const cell_mod = @import("cell");
 
 const Value = js.heap.Value;

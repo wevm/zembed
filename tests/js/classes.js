@@ -202,7 +202,7 @@ text(JSON.stringify([Object.getPrototypeOf(kept) === F.prototype, Object.isFroze
 //@ reflect-construct-many
 function A() {}
 function B() {}
-// zjs spreads at most 256 arguments and throws a RangeError past that, where quickjs-ng builds.
+// zembed spreads at most 256 arguments and throws a RangeError past that, where quickjs-ng builds.
 // Either outcome passes, and a crash of the cell fails.
 const done = () => text('done')
 try { Reflect.construct(A, Array(257), B); done() } catch (e) { if (e instanceof RangeError) done() }

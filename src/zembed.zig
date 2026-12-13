@@ -5,7 +5,7 @@
 //! This module is the host's surface: `init` builds a realm, `evaluate` compiles and runs a
 //! source, `call` calls a function, and `runJobs` drains the job queue. Each returns an
 //! `Outcome`, never a Zig error for a JavaScript failure. A host whose root declares
-//! `zjs_modules` also loads ES module graphs through `module`.
+//! `zembed_modules` also loads ES module graphs through `module`.
 
 const std = @import("std");
 const assert = std.debug.assert;
@@ -20,7 +20,7 @@ pub const json = @import("json.zig");
 pub const gc = @import("gc.zig");
 pub const web = @import("web.zig");
 pub const snapshot = @import("snapshot.zig");
-/// ES modules, in builds whose root declares `zjs_modules` (`module.zig`).
+/// ES modules, in builds whose root declares `zembed_modules` (`module.zig`).
 pub const module = @import("module.zig");
 pub const lz = @import("lz.zig");
 
