@@ -32,5 +32,6 @@
 - [029 · Realm images](029-realm-images/README.md)
 - [030 · Restore validation](030-restore-validation/README.md)
 - [031 · Prepared modules](031-prepared-modules/README.md)
+- [032 · Sandbox](032-sandbox/README.md)
 
 [Spec template](template.md)

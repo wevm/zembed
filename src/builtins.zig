@@ -79,7 +79,32 @@ pub const table = [_]Native{
     .{ .path = "__intrinsics.cellCall", .len = 3, .f = cellCall },
     .{ .path = "__intrinsics.cellSettle", .len = 3, .f = cellSettle },
     .{ .path = "%ImageSha256%", .len = 1, .f = imageSha256 },
+    .{ .path = "%Sandbox%", .len = 1, .f = sandbox },
 };
+
+fn sandbox(vm: *Vm, _: Value, args: []const Value) Error!Value {
+    const callback = vm.sync_call orelse return .undefined;
+    const input = arg(args, 0);
+    if (!input.isString()) return .undefined;
+    const gpa = vm.compile_gpa orelse return .undefined;
+    const bound = 1 << 20;
+    const size = vm.heap.strLen(input.payload());
+    if (size > bound) return .undefined;
+    var local: [512]u8 = undefined;
+    const request = if (size <= local.len / 3) &local else gpa.alloc(u8, @min(bound, size * 3)) catch return .undefined;
+    defer if (request.ptr != &local) gpa.free(request);
+    var writer = std.Io.Writer.fixed(request);
+    vm.heap.writeUtf8(input.payload(), &writer) catch return .undefined;
+    const bytes = writer.buffered();
+    var small: [128]u8 = undefined;
+    const scalar = std.mem.endsWith(u8, bytes, ",null]") and !std.mem.startsWith(u8, bytes, "[\"info\"");
+    const reply = if (scalar) &small else gpa.alloc(u8, bound) catch return .undefined;
+    defer if (!scalar) gpa.free(reply);
+    const len = callback(vm.sync_ctx, bytes.ptr, @intCast(bytes.len), reply.ptr, @intCast(reply.len));
+    if (len == 0 or len > reply.len) return .undefined;
+    // A GC retry after dispatch would repeat a workspace mutation or entropy draw.
+    return .string(vm.heap.utf8(reply[0..len]) catch return .undefined);
+}
 
 fn imageSha256(vm: *Vm, _: Value, args: []const Value) Error!Value {
     const host = @import("root");

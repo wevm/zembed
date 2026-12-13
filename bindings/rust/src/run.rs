@@ -22,8 +22,11 @@ pub type EventHandler<'a> = Box<dyn FnMut(&Event) + Send + 'a>;
 pub struct RunOptions<'a> {
     /// The automatic driver uses 10,000 fuel per slice when `slice` is zero.
     pub start: StartOptions<'a>,
-    /// A missing tool rejects its promise inside the guest.
+    /// Without runtime tools, dispatch these callbacks. With them, a nonempty map selects names
+    /// but never replaces a runtime handler. A missing tool rejects its promise inside the guest.
     pub tools: BTreeMap<String, Tool<'a>>,
+    /// An optional allowlist. An empty list denies every tool, including inherited handlers.
+    pub allowed_tools: Option<Vec<String>>,
     /// Observe each effect once in emission order.
     pub on_event: Option<EventHandler<'a>>,
     /// Completing this future interrupts a wait or the next slice with `Error::Canceled`.
@@ -72,7 +75,7 @@ impl Runtime {
     }
 
     async fn drive(&self, mut options: RunOptions<'_>) -> Result<RunResult, Error> {
-        if options.start.limits.slice == 0 {
+        if options.start.limits.slice == 0 && self.limits.is_none_or(|limits| limits.slice == 0) {
             options.start.limits.slice = 10_000;
         }
         let mut result = RunResult {
@@ -143,7 +146,12 @@ impl Runtime {
             {
                 return Err(Error::Timer);
             }
-            work.dispatch(&cell.state.pending, &mut options.tools);
+            work.dispatch(
+                &cell.state.pending,
+                &mut options.tools,
+                self,
+                options.allowed_tools.as_deref(),
+            );
             let (id, reply) = poll_fn(|cx| work.poll(cx)).await?;
             match reply {
                 Ok(value) => cell.resolve(id, value)?,
@@ -164,7 +172,13 @@ struct Work<'a> {
 }
 
 impl<'a> Work<'a> {
-    fn dispatch(&mut self, pending: &[Call], tools: &mut BTreeMap<String, Tool<'a>>) {
+    fn dispatch(
+        &mut self,
+        pending: &[Call],
+        tools: &mut BTreeMap<String, Tool<'a>>,
+        runtime: &Runtime,
+        allowed: Option<&[String]>,
+    ) {
         self.timers
             .retain(|id, _| pending.iter().any(|call| call.id() == *id));
         let now = std::cell::LazyCell::new(Instant::now);
@@ -179,14 +193,27 @@ impl<'a> Work<'a> {
                     if self.ready.iter().any(|(completed, _)| completed == id) {
                         continue;
                     }
-                    self.tools
-                        .entry(*id)
-                        .or_insert_with(|| match tools.get_mut(name) {
-                            Some(tool) => tool(*id, input.clone()),
-                            None => {
-                                Box::pin(std::future::ready(Err(format!("Unknown tool: {name}"))))
-                            }
-                        });
+                    self.tools.entry(*id).or_insert_with(|| {
+                        let missing = || -> ToolFuture<'a> {
+                            Box::pin(std::future::ready(Err(format!("Unknown tool: {name}"))))
+                        };
+                        if allowed.is_some_and(|names| !names.contains(name)) {
+                            return missing();
+                        }
+                        let Some(defaults) = &runtime.tools else {
+                            return tools
+                                .get_mut(name)
+                                .map_or_else(missing, |tool| tool(*id, input.clone()));
+                        };
+                        if !tools.is_empty() && !tools.contains_key(name) {
+                            return missing();
+                        }
+                        // Hold the lock only to construct the future, never while polling it.
+                        let Some(mut tool) = defaults.get(name).and_then(|t| t.lock().ok()) else {
+                            return missing();
+                        };
+                        tool(*id, input.clone())
+                    });
                 }
                 Call::Timer { id, delay_ms } => {
                     let delay = Duration::from_millis(u64::from(*delay_ms));

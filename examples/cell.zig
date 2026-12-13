@@ -6,8 +6,8 @@ const cell_mod = @import("cell");
 
 pub fn main(init: std.process.Init) !void {
     const gpa = init.gpa;
-    // The host owns the core block until after close.
-    const limits: cell_mod.Limits = .{ .memory_bytes = (1 << 20) + 17, .seed = 1 };
+    // Keep the host block deliberately unaligned in size and large enough for the Node image.
+    const limits: cell_mod.Limits = .{ .memory_bytes = (32 << 20) + 17, .seed = 1 };
     const size = try cell_mod.Cell.memoryRequired(limits);
     const storage = try gpa.alignedAlloc(u8, .@"16", size);
     defer gpa.free(storage);

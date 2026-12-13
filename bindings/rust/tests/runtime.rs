@@ -8,7 +8,8 @@ use std::{
     time::{Duration, Instant},
 };
 use zembed::{
-    Call, Error, Event, Language, Limits, Output, RunOptions, Runtime, StartOptions, Status, json,
+    Call, Error, Event, Language, Limits, Output, RunOptions, Runtime, RuntimeOptions,
+    StartOptions, Status, Tool, json,
 };
 
 fn start(source: &str) -> StartOptions<'_> {
@@ -215,6 +216,196 @@ fn wait<F: Future + Send>(future: F) -> F::Output {
         assert!(Instant::now() < until);
         thread::park_timeout(until.saturating_duration_since(Instant::now()));
     }
+}
+
+#[test]
+fn runtime_tools_only_narrow() -> Result<(), Error> {
+    let echo: Tool<'static> = Box::new(|_, input| Box::pin(async move { Ok(input) }));
+    let runtime = Runtime::with_options(RuntimeOptions {
+        tools: Some([("echo".into(), echo)].into()),
+        ..Default::default()
+    });
+    let script = "text(await tools.echo(7).catch(e=>e.message));
+                  text(await tools.other().catch(e=>e.message))";
+    for (allow, first) in [(None, "7"), (Some(vec![]), "Unknown tool: echo")] {
+        let result = wait(runtime.run(RunOptions {
+            start: start(script),
+            allowed_tools: allow,
+            ..Default::default()
+        }))?;
+        assert_eq!(result.status, Status::Done);
+        assert_eq!(result.error, None);
+        assert_eq!(result.stored, zembed::Stored::new());
+        assert_eq!(
+            result.output,
+            [
+                Output::Text(first.into()),
+                Output::Text("Unknown tool: other".into())
+            ]
+        );
+    }
+    let mut explicit = RunOptions {
+        start: start(script),
+        ..Default::default()
+    };
+    for name in ["echo", "other"] {
+        explicit.tools.insert(
+            name.into(),
+            Box::new(|_, _| Box::pin(async { Ok(json!(42)) })),
+        );
+    }
+    let result = wait(runtime.run(explicit))?;
+    assert_eq!(result.status, Status::Done);
+    assert_eq!(
+        result.output,
+        [
+            Output::Text("7".into()),
+            Output::Text("Unknown tool: other".into())
+        ]
+    );
+    Ok(())
+}
+
+#[test]
+fn runtime_budgets_survive_zero_and_restore() -> Result<(), Error> {
+    let runtime = Runtime::with_options(RuntimeOptions {
+        limits: Some(Limits {
+            max_checks: 1,
+            ..Default::default()
+        }),
+        storage_bytes: Some(1),
+        ..Default::default()
+    });
+    let script = "for(let i=0;i<100000;i++){} text(1)";
+    for max_checks in [0, 10, Limits::default().max_checks] {
+        let result = wait(runtime.run(RunOptions {
+            start: StartOptions {
+                limits: Limits {
+                    max_checks,
+                    ..Default::default()
+                },
+                ..start(script)
+            },
+            ..Default::default()
+        }))?;
+        assert_eq!(result.status, Status::Failed);
+        assert_eq!(
+            result.error.map(|e| e.message).as_deref(),
+            Some("the cell ran past its step budget")
+        );
+        assert_eq!(result.output, []);
+    }
+    let mut prior = Runtime::new().start(start(&format!("await tools.a(); {script}")))?;
+    let mut restored = runtime.restore(&prior.snapshot()?)?;
+    assert_eq!(restored.state().events, []);
+    assert_eq!(restored.resolve(1, json!(null))?.status, Status::Failed);
+    let full = runtime.start(StartOptions {
+        storage_bytes: 200,
+        ..start("store('x', 1)")
+    })?;
+    assert_eq!(full.state().status, Status::Failed);
+    assert!(matches!(
+        runtime.start(StartOptions {
+            limits: Limits {
+                memory_bytes: (1 << 20) - 1,
+                ..Default::default()
+            },
+            ..Default::default()
+        }),
+        Err(Error::Open)
+    ));
+    Ok(())
+}
+
+#[cfg(feature = "web")]
+#[test]
+fn synchronous_sources_follow_the_cell() -> Result<(), Error> {
+    use zembed::{Clock, Grants, Sandbox};
+    let runtime = Runtime::with_options(RuntimeOptions {
+        sandbox: Sandbox {
+            clock: Some(Clock {
+                wall: Arc::new(|| 1234.0),
+                monotonic: Arc::new(|| 17.0),
+            }),
+            random: Some(Arc::new(|| 0.25)),
+            bytes: Some(Arc::new(|bytes| {
+                bytes.fill(9);
+                true
+            })),
+            ..Default::default()
+        },
+        ..Default::default()
+    });
+    let mut cell = runtime.start(start(
+        "await tools.resume(); text([Date.now(), performance.now(),
+        Math.random(), crypto.getRandomValues(new Uint8Array(1))[0]])",
+    ))?;
+    let mut restored =
+        runtime.restore_scoped(&cell.snapshot()?, Limits::default(), Grants::default())?;
+    assert_eq!(restored.state().events, []);
+    let state = restored.resolve(1, json!(null))?;
+    assert_eq!(state.status, Status::Done, "{state:?}");
+    assert_eq!(
+        state.events,
+        [Event::Output(Output::Text("[1234,17,0.25,9]".into()))]
+    );
+    let restricted = runtime.start_reusing(
+        StartOptions {
+            sandbox: Grants {
+                bytes: Some(false),
+                ..Default::default()
+            },
+            ..start("try { crypto.getRandomValues(new Uint8Array(1)) } catch { text(Date.now()) }")
+        },
+        Some(cell),
+    )?;
+    assert_eq!(
+        restricted.state().events,
+        [Event::Output(Output::Text("1234".into()))]
+    );
+    Ok(())
+}
+
+#[cfg(feature = "node")]
+#[test]
+fn workspace_roots_and_environment_only_narrow() -> Result<(), Error> {
+    use zembed::{Grants, Sandbox};
+    let runtime = Runtime::with_options(RuntimeOptions {
+        sandbox: Sandbox {
+            env: [("KEEP".into(), "yes".into()), ("DROP".into(), "no".into())].into(),
+            read: vec!["/work".into()],
+            write: vec!["/work".into()],
+            fs: Some(Arc::new(|request| match request.get("path")?.as_str()? {
+                "/work" => Some(json!({"kind":"dir"})),
+                _ => Some(json!({"kind":"file", "data":"b2s="})),
+            })),
+            ..Default::default()
+        },
+        ..Default::default()
+    });
+    let cell = runtime.start(StartOptions {
+        sandbox: Grants {
+            env: Some(vec!["KEEP".into(), "MISSING".into()]),
+            read: Some(vec!["/".into()]),
+            write: Some(vec![]),
+            ..Default::default()
+        },
+        ..start(
+            "const fs=require('node:fs');
+            text([process.env.KEEP, process.env.DROP, process.env.MISSING,
+                  fs.readFileSync('/work/item','utf8'), fs.existsSync('/worker')]);
+            try { fs.writeFileSync('/work/item','bad') } catch { text('denied') }",
+        )
+    })?;
+    assert_eq!(cell.state().status, Status::Done, "{:?}", cell.state());
+    assert_eq!(
+        cell.state().events,
+        [
+            Event::Output(Output::Text(r#"["yes",null,null,"ok",false]"#.into())),
+            Event::Output(Output::Text("denied".into()))
+        ]
+    );
+    Ok(())
 }
 
 #[test]

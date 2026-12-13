@@ -587,10 +587,25 @@ pub const Cell = struct {
         return cell.after(compiled);
     }
 
+    /// Bind a synchronous adapter for this run only. The host owns its context.
+    pub fn setHost(cell: *Cell, ctx: ?*anyopaque, callback: ?*const fn (?*anyopaque, [*]const u8, u32, [*]u8, u32) callconv(.c) u32) void {
+        cell.vm.sync_ctx = ctx;
+        cell.vm.sync_call = callback;
+    }
+
     fn launch(cell: *Cell, closure: Value, context: []const u8) State {
         const engine = cell.vm;
         // Context initialization can collect and move the module before its first instruction.
         engine.extra_roots[2] = closure;
+        if (engine.sync_call != null) {
+            const bind = cell.global("__zembedBind") catch return cell.fail("missing sandbox image");
+            const sync = js.builtins.newNative(engine, js.builtins.nativeId("%Sandbox%")) catch return cell.fail("out of memory");
+            switch (js.call(engine, bind, .undefined, &.{sync})) {
+                .value => {},
+                .threw => |e| return cell.failWith(e),
+                else => return cell.fail("sandbox initialization failed"),
+            }
+        }
         const input = engine.heap.utf8(context) catch return cell.fail("out of memory");
         const configure = engine.elements(engine.extra_roots[3])[11];
         switch (js.call(engine, configure, .undefined, &.{Value.string(input)})) {

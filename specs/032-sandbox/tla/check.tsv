@@ -1,0 +1,10 @@
+# spec	config	expect
+Sandbox	sandbox	-
+Sandbox	sandbox-mutation-couple	Policy
+Sandbox	sandbox-mutation-widen	Authority
+Sandbox	sandbox-mutation-reset	Budget
+Sandbox	sandbox-mutation-repeat	AtMostOnce
+Sandbox	sandbox-mutation-mismatch	Identity
+Sandbox	sandbox-mutation-resample	Replay
+Sandbox	sandbox-mutation-outside	Scope
+Sandbox	sandbox-witness-resume	NoResume

@@ -8,6 +8,7 @@ export type Code =
   | 'closed'
   | 'invalid-json'
   | 'invalid-limit'
+  | 'invalid-policy'
   | 'invalid-report'
   | 'invalid-snapshot'
   | 'not-paused'

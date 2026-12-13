@@ -2,7 +2,9 @@
  * Drives real JavaScript and TypeScript modules through the public wasm host.
  * @module
  */
+import * as Sync from 'node:fs'
 import * as Fs from 'node:fs/promises'
+import * as Os from 'node:os'
 import { type Cell, Runtime } from 'zembed'
 
 function resume(cell: Cell) {
@@ -11,6 +13,196 @@ function resume(cell: Cell) {
 }
 
 describe('create', () => {
+  test('inherits, restricts and restores independent grants on the same runtime', async () => {
+    const search = () => 'found'
+    const tools = { search }
+    const env = ['NODE_ENV']
+    const runtime = await Runtime.create({
+      lib: ['web', 'node', 'web'],
+      tools,
+      sandbox: { env },
+      limits: { memoryBytes: 16 << 20, maxChecks: 4 },
+    })
+    tools.search = () => 'changed'
+    env.length = 0
+    const source = `text([await tools.search().catch(() => null),process.env.NODE_ENV ?? null])`
+    for (const useTools of [true, false])
+      for (const useEnv of [true, false]) {
+        const result = await runtime.run({
+          source,
+          ...(useTools ? {} : { tools: {} }),
+          ...(useEnv ? {} : { sandbox: {} }),
+        })
+        expect(result).toStrictEqual({
+          output: [
+            {
+              type: 'text',
+              text: JSON.stringify([useTools ? 'found' : null, useEnv ? 'test' : null]),
+            },
+          ],
+          stored: {},
+          status: 'done',
+        })
+      }
+    for (const options of [
+      { tools },
+      { tools: { extra: search } },
+      { sandbox: { env: ['HOME'] } },
+      { sandbox: { net: { allow: ['example.org'] } } },
+      { limits: { maxChecks: 0 } },
+      { limits: { maxChecks: 5 } },
+      { limits: { memoryBytes: (1 << 20) - 1 } },
+      { limits: { memoryBytes: 17 << 20 } },
+    ])
+      await expect(runtime.run({ source, ...options })).rejects.toThrow('policy')
+    expect(
+      (await runtime.run({ source, tools: { search }, limits: { maxChecks: 3 } })).output,
+    ).toStrictEqual([{ type: 'text', text: '["found","test"]' }])
+  })
+
+  test('keeps journal adapters across a pending call without replaying earlier draws', async () => {
+    const numbers = [41, 42]
+    const clock = { wall: () => numbers.shift()!, monotonic: () => 9 }
+    const random = {
+      number: () => 0.125,
+      bytes: (length: number) => new Uint8Array(length).fill(17),
+    }
+    const runtime = await Runtime.create({ lib: ['web'], sandbox: { clock, random } })
+    const cell = runtime.start({
+      sandbox: {},
+      source: `const n=Date.now(); await tools.checkpoint(); text([n,+new Date(),performance.now(),Math.random(),crypto.getRandomValues(new Uint8Array(2)).toHex()])`,
+    })
+    const snapshot = cell.snapshot()
+    cell.close()
+    const restored = runtime.restore({ snapshot })
+    try {
+      expect(restored.state.events).toStrictEqual([])
+      expect(restored.resolve({ id: 1, value: null })).toStrictEqual({
+        events: [{ type: 'text', text: '[41,42,9,0.125,"1111"]' }],
+        pending: [],
+        status: 'done',
+      })
+    } finally {
+      restored.close()
+    }
+    await expect(
+      runtime.run({ source: '', sandbox: { clock: { ...clock, wall: () => 0 } } }),
+    ).rejects.toThrow('policy')
+    await expect(
+      runtime.run({ source: '', sandbox: { random: { ...random, number: () => 0 } } }),
+    ).rejects.toThrow('policy')
+  })
+
+  test('confines real workspace mutations and checks both rename endpoints', async () => {
+    const root = await Fs.mkdtemp(`${Os.tmpdir()}/zembed-workspace-`)
+    try {
+      const provider = (request: Runtime.FileRequest): Runtime.Json => {
+        const file = (name: string) => root + name.slice('/work'.length)
+        if (request.op === 'rename') Sync.renameSync(file(request.from), file(request.to))
+        else {
+          const name = file(request.path)
+          if (request.op === 'read') {
+            if (!Sync.existsSync(name)) return { kind: 'none' }
+            if (Sync.statSync(name).isDirectory()) return { kind: 'dir' }
+            return { kind: 'file', data: Sync.readFileSync(name, 'base64') }
+          }
+          if (request.op === 'write') Sync.writeFileSync(name, request.data, 'base64')
+          if (request.op === 'remove') Sync.unlinkSync(name)
+        }
+        return {}
+      }
+      const fs = { provider, read: ['/work'], write: ['/work'] }
+      const runtime = await Runtime.create({ lib: ['node'], sandbox: { fs } })
+      const source = `const fs=require('fs'); fs.writeFileSync('a','one'); fs.renameSync('a','b'); text(fs.readFileSync('b','utf8'))`
+      expect(await runtime.run({ source })).toStrictEqual({
+        output: [{ type: 'text', text: 'one' }],
+        status: 'done',
+        stored: {},
+      })
+      expect(await Fs.readFile(root + '/b', 'utf8')).toBe('one')
+      const narrow = { fs: { ...fs, read: ['/work/b'], write: [] } }
+      const opened = runtime.start({
+        source: `const fs = require('fs')
+          const fd = fs.openSync('b','r+')
+          await tools.checkpoint()
+          try { fs.writeSync(fd,'two') } catch { text('revoked') }`,
+      })
+      const snapshot = opened.snapshot()
+      opened.close()
+      const resumed = runtime.restore({ snapshot, sandbox: narrow })
+      try {
+        expect(resumed.resolve({ id: 1, value: null })).toStrictEqual({
+          events: [{ type: 'text', text: 'revoked' }],
+          status: 'done',
+          pending: [],
+        })
+      } finally {
+        resumed.close()
+      }
+      const check = await runtime.run({
+        sandbox: narrow,
+        source: `const fs = require('fs')
+          text(fs.readFileSync('b','utf8'))
+          try { fs.readFileSync('bad') } catch { text('no read') }
+          try { fs.writeFileSync('b','two') } catch { text('no write') }`,
+      })
+      expect(check).toStrictEqual({
+        output: ['one', 'no read', 'no write'].map((text) => ({ type: 'text', text })),
+        status: 'done',
+        stored: {},
+      })
+      expect(await Fs.readFile(root + '/b', 'utf8')).toBe('one')
+      const restricted = { fs: { ...fs, write: ['/work/b'] } }
+      expect(
+        (await runtime.run({ sandbox: restricted, source: `require('fs').renameSync('b','bad')` }))
+          .status,
+      ).toBe('failed')
+      expect(await Fs.readdir(root)).toStrictEqual(['b'])
+      for (const grant of [
+        { ...fs, read: ['/work2'] },
+        { ...fs, write: ['/work/../bad'] },
+        { ...fs, provider: () => null },
+      ])
+        await expect(runtime.run({ source, sandbox: { fs: grant } })).rejects.toThrow('policy')
+      expect((await runtime.run({ source: `require('fs').unlinkSync('b')` })).status).toBe('done')
+      expect(await Fs.readdir(root)).toStrictEqual([])
+    } finally {
+      await Fs.rm(root, { recursive: true, force: true })
+    }
+  })
+
+  test('rejects unavailable libraries, ambiguous images and unsupported permissions', async () => {
+    const bytes = await Fs.readFile(new URL('./internal/zembed-cell-web.wasm', import.meta.url))
+    const image = await WebAssembly.compile(bytes)
+    const runtime = await Runtime.create({ image, lib: ['esnext', 'web'] })
+    await expect(Runtime.create({ limits: { memoryBytes: 0 } })).rejects.toThrow('policy')
+    await expect(Runtime.create({ limits: { memoryBytes: 2 ** 32 } })).rejects.toThrow('policy')
+    await expect(Runtime.create({ limits: { maxChecks: -1 } })).rejects.toThrow('policy')
+    const bad = await runtime.run({
+      sandbox: { random: { number: () => 1, bytes: () => new Uint8Array(0) } },
+      source: `try { Math.random() } catch { text('invalid number') }
+        try { crypto.getRandomValues(new Uint8Array(1)) } catch { text('invalid bytes') }`,
+    })
+    expect(bad.output).toStrictEqual([
+      { type: 'text', text: 'invalid number' },
+      { type: 'text', text: 'invalid bytes' },
+    ])
+    const source = `text(await fetch('https://example.org').then(()=>true,()=>false))`
+    expect(
+      (await runtime.run({ source, sandbox: { net: { allow: ['other.example.org'] } } })).output,
+    ).toStrictEqual([{ type: 'text', text: 'false' }])
+    await expect(Runtime.create({ image, module: image })).rejects.toThrow('policy')
+    await expect(Runtime.create({ image, lib: ['node'] })).rejects.toThrow('mismatch')
+    await expect(Runtime.create({ image, sandbox: { env: ['HOME'] } })).rejects.toThrow(
+      'compatible',
+    )
+    await expect(Runtime.create({ lib: ['bogus' as 'web'] })).rejects.toThrow('Unknown library')
+    await expect(Runtime.create({ sandbox: { tools: {} } as Runtime.Sandbox })).rejects.toThrow(
+      'policy',
+    )
+    await expect(Runtime.create({ tools: { __zembedFetch: () => null } })).rejects.toThrow('policy')
+  })
+
   test('selects the syntax and keeps cells independent on one supplied module', async () => {
     const bytes = await Fs.readFile(new URL('./internal/zembed-cell-ts.wasm', import.meta.url))
     const runtime = await Runtime.create({ module: await WebAssembly.compile(bytes) })
@@ -103,6 +295,42 @@ describe('start', () => {
 })
 
 describe('restore', () => {
+  test('requires fresh workspace authorization and respects a tighter fuel ceiling', async () => {
+    const sandbox = {
+      fs: { read: ['/work/x'], provider: () => ({ kind: 'file', data: 'b2s=' }) },
+    }
+    const first = await Runtime.create({ lib: ['node'], sandbox })
+    const cell = first.start({
+      source: `await tools.stop();
+        try { text(require('fs').readFileSync('x','utf8')) } catch { text('denied') }
+        for(let i=0;i<100000;i++) {}`,
+    })
+    const snapshot = cell.snapshot().slice()
+    cell.close()
+    const fresh = await Runtime.create({ lib: ['node'], sandbox })
+    const sliced = fresh.restore({ snapshot, limits: { slice: 1000 } })
+    try {
+      expect(sliced.resolve({ id: 1, value: null }).status).toBe('paused')
+    } finally {
+      sliced.close()
+    }
+    for (const grant of [{}, { sandbox }, { sandbox, limits: { maxChecks: 1 } }]) {
+      const restored = fresh.restore({ snapshot, ...grant })
+      try {
+        const result = restored.resolve({ id: 1, value: null })
+        if (grant.limits) expect(result.status).toBe('failed')
+        else {
+          expect(result.status).toBe('done')
+          expect(result.events).toStrictEqual([
+            { type: 'text', text: grant.sandbox ? 'ok' : 'denied' },
+          ])
+        }
+      } finally {
+        restored.close()
+      }
+    }
+  })
+
   test('recovers pending calls without repeating effects', async () => {
     const runtime = await Runtime.create()
     const cell = runtime.start({ source: `store('x',7);text(await tools.a(load('x')))` })

@@ -9,6 +9,8 @@ publish = false
 
 [features]
 external-image = []
+node = ["web"]
+web = []
 
 [dependencies]
 serde.workspace = true
@@ -16,3 +18,7 @@ serde_json.workspace = true
 
 [lints]
 workspace = true
+
+[[example]]
+name = "sandbox"
+required-features = ["web"]

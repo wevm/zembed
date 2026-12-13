@@ -3,7 +3,8 @@
  * @module
  */
 import type * as Fs from 'node:fs/promises'
-import type { create as runtime } from '../Runtime.js'
+import type { create as runtime, Sandbox } from '../Runtime.js'
+import * as Policy from './Policy.js'
 
 type Start = (cell: number, context: number, size: number, source: number, len: number) => number
 
@@ -12,6 +13,8 @@ export type Exports = {
   _initialize(): void
   memory: WebAssembly.Memory
   zcc_allocate(len: number): number
+  zcc_bind?(cell: number): void
+  zcc_lib?(): number
   zcc_close(cell: number): void
   zcc_free(ptr: number, len: number): void
   zcc_open_sliced(memory: number, checks: bigint, slice: bigint): number
@@ -26,10 +29,10 @@ export type Exports = {
   zcc_waiting(cell: number): number
 }
 
-async function compile(typed = false) {
-  const url = typed
-    ? new URL(/* @vite-ignore */ './zembed-cell-ts.wasm', import.meta.url)
-    : new URL(/* @vite-ignore */ './zembed-cell.wasm', import.meta.url)
+async function compile(lib: number, typed = false) {
+  const suffix = ['', '-web', '-node'][lib]
+  const name = `./zembed-cell${suffix}${typed ? '-ts' : ''}.wasm`
+  const url = new URL(/* @vite-ignore */ name, import.meta.url)
   const fs = (
     globalThis as { process?: { getBuiltinModule?: (name: string) => unknown } }
   ).process?.getBuiltinModule?.('node:fs/promises') as typeof Fs | undefined
@@ -41,9 +44,35 @@ async function compile(typed = false) {
 }
 
 /** Instantiate one WASI reactor per runtime. */
-export async function load(options: runtime.Options): Promise<Exports> {
-  const module = options.module ?? (await compile(options.typescript))
+export async function load(
+  options: runtime.Options,
+  policies: Map<number, Sandbox>,
+): Promise<Exports> {
+  let lib = 0
+  for (const name of options.lib ?? []) {
+    const index = ['esnext', 'web', 'node'].indexOf(name)
+    if (index < 0) throw new TypeError('Unknown library.')
+    lib = Math.max(index, lib)
+  }
+  const module = options.image ?? options.module ?? (await compile(lib, options.typescript))
   let memory: WebAssembly.Memory
+  const encoder = new TextEncoder()
+  const decoder = new TextDecoder()
+  function sync(cell: number, ptr: number, len: number, out: number, capacity: number) {
+    const policy = policies.get(cell >>> 0)
+    if (!policy) return 0
+    try {
+      const json = decoder.decode(new Uint8Array(memory.buffer, ptr >>> 0, len))
+      const reply = JSON.stringify(Policy.dispatch(policy, JSON.parse(json)))
+      if (!reply || reply.length > capacity) return 0
+      const bytes = new Uint8Array(memory.buffer, out >>> 0, capacity)
+      const { read, written } = encoder.encodeInto(reply, bytes)
+      return read === reply.length ? written : 0
+    } catch {
+      // Do not expose provider exceptions to the guest.
+      return 0
+    }
+  }
   const wasi = {
     clock_time_get(id: number, _precision: bigint, out: number) {
       const now = id === 0 ? Date.now() : performance.now()
@@ -70,10 +99,14 @@ export async function load(options: runtime.Options): Promise<Exports> {
       return 0
     },
   }
-  const instance = await WebAssembly.instantiate(module, { wasi_snapshot_preview1: wasi })
+  const instance = await WebAssembly.instantiate(module, {
+    wasi_snapshot_preview1: wasi,
+    zembed: { sync },
+  })
   const wasm = instance.exports as unknown as Exports
   memory = wasm.memory
   wasm._initialize()
+  if (options.lib && (wasm.zcc_lib?.() ?? 0) !== lib) throw new TypeError('Library mismatch.')
   if (options.typescript && !wasm.zcc_start_ts)
     throw new TypeError('Expected the TypeScript module.')
   return wasm

@@ -3,7 +3,8 @@
  * @module
  */
 import * as Errors from '../Errors.js'
-import type { Call, Cell, create as runtime, Json, Runtime, State } from '../Runtime.js'
+import type { Call, Cell, create as runtime, Json, Runtime, Sandbox, State } from '../Runtime.js'
+import * as Policy from './Policy.js'
 import * as Report from './Report.js'
 import * as Wasm from './Wasm.js'
 
@@ -69,10 +70,20 @@ function recoverCalls(wasm: Wasm.Exports, options: { handle: number; pending: Ma
 
 function open(
   wasm: Wasm.Exports,
-  options: { handle: number; first: () => number; restored?: 'waiting' | 'paused' },
+  options: {
+    handle: number
+    first: () => number
+    restored?: 'waiting' | 'paused'
+    policies: Map<number, Sandbox>
+    sandbox: Sandbox
+  },
 ): Cell {
   let handle = options.handle
   if (!handle) throw new Errors.HostError('out-of-memory', 'Cannot open the cell.')
+  if (wasm.zcc_bind) {
+    options.policies.set(handle >>> 0, options.sandbox)
+    wasm.zcc_bind(handle)
+  }
   const pending = new Map<number, Call>()
   let recover = options.restored === 'paused'
 
@@ -82,6 +93,7 @@ function open(
   }
 
   function close() {
+    options.policies.delete(handle >>> 0)
     if (handle) wasm.zcc_close(handle)
     handle = 0
     pending.clear()
@@ -140,20 +152,51 @@ function open(
 export async function create(
   options: runtime.Options,
 ): Promise<Pick<Runtime, 'start' | 'restore'>> {
-  const wasm = await Wasm.load(options)
+  const policies = new Map<number, Sandbox>()
+  const wasm = await Wasm.load(options, policies)
+  const defaults = options
+  function validate(sandbox: Sandbox) {
+    const lib = wasm.zcc_lib?.() ?? 0
+    if ((lib < 2 && (sandbox.env || sandbox.fs)) || (lib === 0 && Object.keys(sandbox).length))
+      throw new Errors.HostError('invalid-policy', 'Sandbox requires a compatible library.')
+  }
+  validate(options.sandbox ?? {})
   return {
     restore(options) {
       const bytes = options.snapshot
+      // Raw portable snapshots never grant access to this runtime's host providers.
+      const { sandbox = {}, limits = {} } = Policy.resolve(defaults, {
+        sandbox: options.sandbox ?? {},
+        limits: options.limits ?? {},
+        source: '',
+      })
+      validate(sandbox)
       // The cell snapshot starts with the slice and then cellrun.Phase, not Cell.State.
       const phase = bytes[8]
       if (phase !== 2 && phase !== 3)
         throw new Errors.HostError('invalid-snapshot', 'Invalid cell snapshot.')
       const handle = argument(wasm, {
         bytes,
-        use: (ptr, len) => wasm.zcc_thaw(memoryBytes, BigInt(maxChecks), ptr, len),
+        use: (ptr, len) => {
+          // Restrict the scheduler header on the private copy, never the caller's checkpoint.
+          const slice = BigInt(limit(limits.slice ?? 0))
+          if (slice) {
+            const header = new DataView(wasm.memory.buffer, ptr, len)
+            const saved = header.getBigUint64(0, true)
+            if (!saved || saved > slice) header.setBigUint64(0, slice, true)
+          }
+          return wasm.zcc_thaw(
+            limit(limits.memoryBytes ?? memoryBytes, 0xffffffff),
+            BigInt(limit(limits.maxChecks ?? 0)),
+            ptr,
+            len,
+          )
+        },
       })
       if (!handle) throw new Errors.HostError('invalid-snapshot', 'Cannot restore the snapshot.')
       return open(wasm, {
+        policies,
+        sandbox,
         handle,
         first: () => (phase === 2 ? 3 : 0),
         restored: phase === 2 ? 'paused' : 'waiting',
@@ -161,6 +204,8 @@ export async function create(
     },
     start(options) {
       const { language = 'js', limits = {}, source, storageBytes = 1 << 20, stored = {} } = options
+      const sandbox = options.sandbox ?? {}
+      validate(sandbox)
       if (typeof source !== 'string') throw new TypeError('Expected cell source.')
       const start = language === 'ts' ? wasm.zcc_start_ts : wasm.zcc_start
       if (!start)
@@ -183,6 +228,8 @@ export async function create(
         BigInt(limit(limits.slice ?? 0)),
       )
       return open(wasm, {
+        policies,
+        sandbox,
         handle,
         first: () =>
           argument(wasm, {

@@ -4,6 +4,7 @@
  */
 import * as Driver from './internal/Driver.js'
 import * as Engine from './internal/Engine.js'
+import * as Policy from './internal/Policy.js'
 
 /** Values that cross the cell boundary as JSON. */
 export type Json =
@@ -132,6 +133,33 @@ export type Limits = {
   slice?: number
 }
 
+/** A filesystem provider resolves paths within its own workspace, including symlinks. */
+export type FileRequest =
+  | { op: 'list' | 'mkdir' | 'read' | 'remove'; path: string }
+  | { data: string; op: 'append' | 'write'; path: string }
+  | { from: string; op: 'rename'; to: string }
+
+/** Host grants for built-ins. No filesystem or network access by default. */
+export type Sandbox = {
+  /** Journal sources return milliseconds. */
+  clock?: { monotonic: () => number; wall: () => number }
+  /** Names to copy into the synthetic environment at start. */
+  env?: readonly string[]
+  /** Synchronous workspace. File payloads use base64. Reads return kind and optional data. */
+  fs?: {
+    /** A scoped provider must complete mutations before returning. */
+    provider: (request: FileRequest) => Json
+    /** Absolute guest paths. */
+    read?: readonly string[]
+    /** Absolute guest paths. */
+    write?: readonly string[]
+  }
+  /** Exact hostnames for simple HTTPS GET. */
+  net?: { allow: readonly string[] }
+  /** Keep cryptographic draws separate from Math.random. */
+  random?: { bytes: (length: number) => Uint8Array; number: () => number }
+}
+
 /** A host tool. A throw or rejection raises `Tool failed` inside the cell. */
 export type Tool = (
   input: Json,
@@ -152,8 +180,8 @@ export type Result = Stop<'done'> & {
  * The result counts UTF-8 payloads, at least one byte per chunk, not native object sizes.
  */
 export type Runtime = {
-  /** Resume from the raw snapshot without dispatching any host calls. */
-  restore(options: { snapshot: Uint8Array }): Cell
+  /** Resume without dispatch. Rebind only grants from the host's authenticated journal. */
+  restore(options: { snapshot: Uint8Array; sandbox?: Sandbox; limits?: Limits }): Cell
   /** Drive a cell to completion. Aborting rejects with the signal's reason. */
   run(options: run.Options): Promise<Result>
   /** Execute the module until it pauses, waits, or ends. */
@@ -170,6 +198,8 @@ export declare namespace start {
     language?: 'js' | 'ts'
     /** Heap and instruction limits. */
     limits?: Limits
+    /** Omit to inherit the runtime's built-in grants. An empty object removes access. */
+    sandbox?: Sandbox
     /** Module source with optional top-level await. */
     source: string
     /** Room for additional writes. @default 1048576 */
@@ -203,16 +233,31 @@ export declare namespace run {
  * ```
  */
 export async function create(options: create.Options = {}): Promise<Runtime> {
-  const engine = await Engine.create(options)
-  return { ...engine, run: (options) => Driver.run(engine.start, options) }
+  const defaults = Policy.defaults(options)
+  const engine = await Engine.create(defaults)
+  return {
+    restore: engine.restore,
+    run: async (options) => Driver.run(engine.start, Policy.resolve(defaults, options)),
+    start: (options) => engine.start(Policy.resolve(defaults, options)),
+  }
 }
 
 /** Runtime configuration. */
 export declare namespace create {
   /** Select the wasm module. */
   type Options = {
+    /** Trusted prebuilt image with custom setup scripts. Mutually exclusive with module. */
+    image?: WebAssembly.Module
+    /** Select the bundled image. Node includes Web. @default ['esnext'] */
+    lib?: readonly ('esnext' | 'node' | 'web')[]
+    /** Per-cell defaults. Explicit caps cannot increase on a run. */
+    limits?: Limits
     /** Precompiled module, for example in a Worker without a filesystem. */
     module?: WebAssembly.Module
+    /** Maximum built-in grants. Omit to let each run supply its own. */
+    sandbox?: Sandbox
+    /** Maximum tool registry. An explicit run registry can only select existing handlers. */
+    tools?: Readonly<Record<string, Tool>>
     /** Load the bundle with TypeScript support. @default false */
     typescript?: boolean
   }

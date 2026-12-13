@@ -23,8 +23,8 @@ Follow the [host contract](../../AGENTS.md#host-apis) and the [Uphill rules](../
 
 ## Checks
 
-- **Build.** Run `zig build wasm wasm-ts` at the root first. From `bindings/ts`, run `pnpm install --frozen-lockfile`, then `pnpm build:wasm`. The staging script copies both modules from `zig-out/bin` and does not compile Zig.
+- **Build.** Build all three libraries with the [host commands](../../AGENTS.md#host-apis). `pnpm build:wasm` copies six modules without recompiling Zig.
 - **Tests.** Drive real wasm through `zembed`, never private helpers or stubs. Group complete flows by public action in `src/Module.test.ts` with Vitest globals. Use `toStrictEqual` on the whole result or reviewed inline snapshots. Bound waits by observable events and clean up real resources on failure.
 - **Inference.** Add `src/Module.test-d.ts` beside a changed public generic or narrowing contract. Import public entrypoints and check positive cases with `expectTypeOf` and negative cases with `@ts-expect-error`.
 - **Gate.** Run `pnpm check`, `pnpm check:types`, `pnpm test:coverage`, `pnpm build` and `pnpm example`. Use Vite Plus for formatting and lint, not Prettier. Keep scripts in TypeScript and run them directly with Node.
-- **Package.** Keep zero runtime dependencies. Put dev versions in `pnpm-workspace.yaml`. For distribution changes, inspect `pnpm pack` and run the public example against the tarball. Include both wasm assets and declarations. Exclude tests, type fixtures and generated coverage.
+- **Package.** Keep zero runtime dependencies. Put dev versions in `pnpm-workspace.yaml`. For distribution changes, inspect `pnpm pack` and run the public example against the tarball. Include all six wasm assets and declarations. Exclude tests, type fixtures and generated coverage.

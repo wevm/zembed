@@ -28,19 +28,8 @@ const Limits = extern struct {
     }
 };
 
-export fn zembed_start(
-    out: *?*Cell,
-    state: *i32,
-    limits: Limits,
-    language: u32,
-    context: Bytes,
-    source: Bytes,
-) i32 {
-    const lang: backend.Language = switch (language) {
-        0 => .js,
-        1 => .ts,
-        else => return -1,
-    };
+// The host binds the cell's private callbacks between allocation and evaluation.
+export fn zembed_open(out: *?*Cell, limits: Limits) i32 {
     const cell = if (out.* != null and std.meta.eql(out.*.?.limits, limits.native())) reuse: {
         const previous = out.*.?;
         previous.recycle() catch return -1;
@@ -55,6 +44,29 @@ export fn zembed_start(
         break :fresh allocated;
     };
     cell.tuple_reports = true;
+    return 0;
+}
+
+export fn zcc_set_host(
+    cell: *Cell,
+    ctx: ?*anyopaque,
+    callback: ?*const fn (?*anyopaque, [*]const u8, u32, [*]u8, u32) callconv(.c) u32,
+) void {
+    cell.setHost(ctx, callback);
+}
+
+export fn zembed_start(
+    cell: *Cell,
+    state: *i32,
+    language: u32,
+    context: Bytes,
+    source: Bytes,
+) i32 {
+    const lang: backend.Language = switch (language) {
+        0 => .js,
+        1 => .ts,
+        else => return -1,
+    };
     state.* = @backingInt(cell.startWithLanguage(context.slice(), source.slice(), lang));
     return 0;
 }
@@ -66,6 +78,14 @@ export fn zembed_restore(out: **Cell, state: *i32, limits: Limits, snapshot: Byt
         pages.destroy(cell);
         return -1;
     };
+    // Never replenish a checkpoint's remaining budget when the new host caps it.
+    if (limits.max_checks != 0) {
+        cell.vm.fuel = @min(cell.vm.fuel, cell.fuel);
+        cell.vm.fuel_overdraft = @min(cell.vm.fuel_overdraft, cell.fuel - cell.vm.fuel);
+    }
+    if (limits.slice != 0 and (cell.run.slice == 0 or limits.slice < cell.run.slice)) {
+        cell.run.slice = limits.slice;
+    }
     cell.tuple_reports = true;
     if (cell.run.phase == .paused) {
         state.* = @backingInt(backend.State.paused);

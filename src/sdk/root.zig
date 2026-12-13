@@ -9,10 +9,231 @@ const Arena = std.heap.ArenaAllocator;
 const max_pending = 256;
 const max_output = 16 << 20;
 
-pub const Limits = backend.Limits;
+/// Unset fields inherit the runtime limit, then the backend default.
+pub const Limits = struct {
+    memory_bytes: ?u64 = null,
+    /// Zero means unlimited, never a way to lift a finite runtime cap.
+    max_checks: ?u64 = null,
+    /// Zero means no slicing. A runtime slice bounds the interval between stops.
+    slice: ?u64 = null,
+    seed: ?u64 = null,
+
+    fn cap(a: u64, b: u64) u64 {
+        if (a == 0 or b == 0) return @max(a, b);
+        return @min(a, b);
+    }
+
+    fn effective(base: Limits, request: Limits) Error!backend.Limits {
+        const defaults: backend.Limits = .{};
+        const heap = request.memory_bytes orelse base.memory_bytes orelse defaults.memory_bytes;
+        const memory = @min(base.memory_bytes orelse heap, heap);
+        const checks = request.max_checks orelse base.max_checks orelse defaults.max_checks;
+        // The backend rounds smaller heaps up to one MiB.
+        if (memory < 1 << 20) return error.OutOfMemory;
+        return .{
+            .memory_bytes = memory,
+            .max_checks = cap(base.max_checks orelse 0, checks),
+            .slice = cap(base.slice orelse 0, request.slice orelse 0),
+            .seed = base.seed orelse request.seed orelse defaults.seed,
+        };
+    }
+};
+
+/// Trusted providers for one workspace. Their context and slices must outlive every cell.
+/// Web and Node images use these providers. No process environment or filesystem leaks in.
+pub const Sandbox = struct {
+    context: ?*anyopaque = null,
+    cwd: ?[]const u8 = null,
+    env: []const Variable = &.{},
+    /// Read one Nanocode request and write its JSON reply, or return false to deny it.
+    /// The provider must confine symlinks and directory entries to the virtual workspace.
+    /// The request and writer last only for this call.
+    fs: ?*const fn (?*anyopaque, std.json.Value, *Io.Writer) bool = null,
+    read: []const []const u8 = &.{},
+    write: []const []const u8 = &.{},
+    clock: ?Clock = null,
+    random: ?Number = null,
+    bytes: ?*const fn (?*anyopaque, []u8) bool = null,
+
+    pub const Variable = struct { name: []const u8, value: []const u8 };
+    pub const Number = *const fn (?*anyopaque) f64;
+    /// Wall and monotonic clocks measure milliseconds.
+    pub const Clock = struct { wall: Number, monotonic: Number };
+};
+
+/// Omitted grants inherit. Empty lists and false remove access. No grant adds a provider.
+pub const Grants = struct {
+    env: ?[]const []const u8 = null,
+    read: ?[]const []const u8 = null,
+    write: ?[]const []const u8 = null,
+    clock: bool = true,
+    random: bool = true,
+    bytes: bool = true,
+};
+
+// The VM keeps this address across moves of the SDK cell. Only JSON crosses the bridge.
+const Adapter = struct {
+    allocator: Allocator,
+    sandbox: Sandbox,
+    grants: Grants,
+
+    fn call(
+        ctx: ?*anyopaque,
+        input: [*]const u8,
+        len: u32,
+        output: [*]u8,
+        capacity: u32,
+    ) callconv(.c) u32 {
+        const self: *Adapter = @ptrCast(@alignCast(ctx.?));
+        var arena = Arena.init(self.allocator);
+        defer arena.deinit();
+        const gpa = arena.allocator();
+        const Request = struct { []const u8, std.json.Value };
+        const request = std.json.parseFromSliceLeaky(Request, gpa, input[0..len], .{}) catch
+            return 0;
+        var writer = Io.Writer.fixed(output[0..capacity]);
+        self.answer(gpa, request[0], request[1], &writer) catch return 0;
+        return @intCast(writer.buffered().len);
+    }
+
+    fn answer(
+        self: Adapter,
+        gpa: Allocator,
+        op: []const u8,
+        input: std.json.Value,
+        out: *Io.Writer,
+    ) !void {
+        const s = self.sandbox;
+        const grants = self.grants;
+        if (eql(op, "fs")) return self.workspace(input, out);
+        if (eql(op, "bytes")) {
+            if (!grants.bytes or input != .integer or input.integer < 0) return error.Denied;
+            if (input.integer > out.buffer.len / 2) return error.Denied;
+            const fill = s.bytes orelse return error.Denied;
+            const bytes = try gpa.alloc(u8, @intCast(input.integer));
+            if (!fill(s.context, bytes)) return error.Denied;
+            return std.json.Stringify.value(bytes, .{ .emit_strings_as_arrays = true }, out);
+        }
+        if (input != .null) return error.Denied;
+        if (eql(op, "policy")) return std.json.Stringify.value(.{
+            .clock = grants.clock and s.clock != null,
+            .random = grants.random and s.random != null,
+        }, .{}, out);
+        if (eql(op, "info")) {
+            try out.print("{{\"connected\":{},\"env\":{{", .{s.fs != null});
+            var comma = false;
+            for (s.env) |entry| {
+                if (grants.env) |names| {
+                    for (names) |name| {
+                        if (eql(name, entry.name)) break;
+                    } else continue;
+                }
+                if (comma) try out.writeByte(',');
+                try out.print("{f}:{f}", .{
+                    std.json.fmt(entry.name, .{}),
+                    std.json.fmt(entry.value, .{}),
+                });
+                comma = true;
+            }
+            try out.writeByte('}');
+            if (s.cwd) |cwd| {
+                if (valid(cwd)) try out.print(",\"cwd\":{f}", .{std.json.fmt(cwd, .{})});
+            }
+            return out.writeByte('}');
+        }
+        const number = if (eql(op, "random") and grants.random) blk: {
+            const random = s.random orelse return error.Denied;
+            const n = random(s.context);
+            if (n < 0 or n >= 1) return error.Denied;
+            break :blk n;
+        } else blk: {
+            if (!grants.clock) return error.Denied;
+            const clock = s.clock orelse return error.Denied;
+            if (eql(op, "wall")) break :blk clock.wall(s.context);
+            if (eql(op, "monotonic")) break :blk clock.monotonic(s.context);
+            return error.Denied;
+        };
+        if (!std.math.isFinite(number)) return error.Denied;
+        try out.print("{d}", .{number});
+    }
+
+    fn workspace(self: Adapter, input: std.json.Value, out: *Io.Writer) !void {
+        const s = self.sandbox;
+        const fs = s.fs orelse return error.Denied;
+        const op = try field(input, "op");
+        const rename = eql(op, "rename");
+        const path = try field(input, if (rename) "from" else "path");
+        if (eql(op, "read") or eql(op, "list")) {
+            if (!allowed(s.read, self.grants.read, path)) {
+                // Traversal needs virtual ancestors, never a listing of their siblings.
+                if (eql(op, "read") and valid(path) and
+                    (ancestor(s.read, self.grants.read, path) or
+                        ancestor(s.write, self.grants.write, path)))
+                    return out.writeAll("{\"kind\":\"dir\"}");
+                return out.writeAll("{\"kind\":\"none\",\"entries\":[]}");
+            }
+        } else {
+            if (!rename and !eql(op, "write") and !eql(op, "append") and
+                !eql(op, "mkdir") and !eql(op, "remove")) return error.Denied;
+            if (!allowed(s.write, self.grants.write, path)) return error.Denied;
+            if (rename and !allowed(s.write, self.grants.write, try field(input, "to")))
+                return error.Denied;
+        }
+        if (!fs(s.context, input, out)) return error.Denied;
+    }
+
+    fn field(input: std.json.Value, key: []const u8) ![]const u8 {
+        if (input != .object) return error.Denied;
+        const value = input.object.get(key) orelse return error.Denied;
+        if (value != .string) return error.Denied;
+        return value.string;
+    }
+
+    fn eql(a: []const u8, b: []const u8) bool {
+        return std.mem.eql(u8, a, b);
+    }
+
+    fn valid(path: []const u8) bool {
+        if (eql(path, "/")) return true;
+        if (path.len == 0 or path[0] != '/') return false;
+        if (std.mem.findAny(u8, path, "\x00\\") != null) return false;
+        var parts = std.mem.splitScalar(u8, path[1..], '/');
+        while (parts.next()) |part| {
+            if (part.len == 0 or eql(part, ".") or eql(part, "..")) return false;
+        }
+        return true;
+    }
+
+    fn allowed(roots: []const []const u8, grant: ?[]const []const u8, path: []const u8) bool {
+        if (under(&.{"/tmp"}, path)) return false;
+        if (!valid(path)) return false;
+        return under(roots, path) and (grant == null or under(grant.?, path));
+    }
+
+    fn ancestor(roots: []const []const u8, grant: ?[]const []const u8, path: []const u8) bool {
+        for (roots) |root| {
+            if (!valid(root) or !under(&.{path}, root)) continue;
+            if (grant == null or under(grant.?, root)) return true;
+        }
+        for (grant orelse return false) |root| {
+            if (valid(root) and under(&.{path}, root) and under(roots, root)) return true;
+        }
+        return false;
+    }
+
+    fn under(roots: []const []const u8, path: []const u8) bool {
+        for (roots) |root| {
+            if (!valid(root) or !std.mem.startsWith(u8, path, root)) continue;
+            if (root.len == 1 or root.len == path.len or path[root.len] == '/') return true;
+        }
+        return false;
+    }
+};
+
 pub const Language = backend.Language;
 pub const Status = backend.State;
 pub const Error = backend.Error || error{
+    CapabilityDenied,
     InvalidJson,
     InvalidReport,
     InvalidSnapshot,
@@ -66,9 +287,11 @@ pub const Options = struct {
     limits: Limits = .{},
     stored: []const Stored = &.{},
     /// Room for writes in addition to the initial values.
-    storage_bytes: u32 = 1 << 20,
-    /// Only `run` dispatches callbacks. A manual host reads `state` instead.
-    host: Host = .{},
+    storage_bytes: ?u32 = null,
+    /// Only `run` dispatches tools and events. Omit to inherit, or pass `.{}` to disable.
+    host: ?Host = null,
+    /// A manual cell borrows these restrictions until deinit.
+    sandbox: Grants = .{},
 };
 
 pub const Runtime = struct {
@@ -76,8 +299,13 @@ pub const Runtime = struct {
     config: Config,
 
     pub const Config = struct {
+        /// Null permits a per-run host. An explicit host pins callbacks and their context.
+        host: ?Host = null,
+        sandbox: ?Sandbox = null,
+        limits: Limits = .{},
+        storage_bytes: ?u32 = null,
         max_report_bytes: u32 = 16 << 20,
-        restore_memory_bytes: u64 = (Limits{}).memory_bytes,
+        restore_memory_bytes: ?u64 = null,
     };
 
     /// Cells and results borrow the allocator, not the runtime.
@@ -89,8 +317,29 @@ pub const Runtime = struct {
         runtime.* = undefined;
     }
 
-    /// Starts an independent cell. The caller owns it and may release the options on return.
+    /// Starts an independent cell. Only sandbox grant slices must outlive the cell.
     pub fn start(runtime: Runtime, options: Options) Error!Cell {
+        return runtime.open(options, false);
+    }
+
+    fn open(runtime: Runtime, options: Options, automatic: bool) Error!Cell {
+        var scoped = runtime;
+        const base = runtime.config;
+        if (options.host) |host| {
+            if (base.host) |allowed| {
+                if (host.tool != null and host.tool != allowed.tool) return error.CapabilityDenied;
+                if (host.on_event != null and host.on_event != allowed.on_event)
+                    return error.CapabilityDenied;
+                if (host.tool != null or host.on_event != null) {
+                    if (host.context != allowed.context) return error.CapabilityDenied;
+                }
+            }
+            scoped.config.host = host;
+        }
+        const room = options.storage_bytes orelse base.storage_bytes orelse 1 << 20;
+        const storage = @min(room, base.storage_bytes orelse room);
+        var limits = try base.limits.effective(options.limits);
+        if (automatic and limits.slice == 0) limits.slice = 10_000;
         const gpa = runtime.allocator;
         for (options.stored) |entry| {
             if (!std.unicode.utf8ValidateSlice(entry.key)) return error.InvalidJson;
@@ -99,10 +348,10 @@ pub const Runtime = struct {
         if (!try std.json.validate(gpa, options.all_tools)) return error.InvalidJson;
         const context = try gpa.print(
             "{{\"ordered\":true,\"room\":{d},\"stored\":{f},\"all_tools\":{s}}}",
-            .{ options.storage_bytes, std.json.fmt(options.stored, .{}), options.all_tools },
+            .{ storage, std.json.fmt(options.stored, .{}), options.all_tools },
         );
         defer gpa.free(context);
-        var cell = Cell.init(runtime, try backend.Cell.open(options.limits));
+        var cell = try Cell.init(scoped, try backend.Cell.open(limits), options.sandbox);
         errdefer cell.deinit();
         try cell.update(cell.raw.startWithLanguage(context, options.source, options.language));
         return cell;
@@ -110,10 +359,25 @@ pub const Runtime = struct {
 
     /// Restores a raw cell snapshot without retaining the bytes. The caller owns the cell.
     /// A waiting cell recovers outstanding calls without replaying any events.
+    /// Raw snapshots omit the workspace and heap cap. Restore under the same or tighter policy.
     pub fn restore(runtime: Runtime, snapshot: []const u8) Error!Cell {
-        const limits: Limits = .{ .memory_bytes = runtime.config.restore_memory_bytes };
-        var cell = Cell.init(runtime, try backend.Cell.thaw(limits, snapshot));
+        return runtime.restoreScoped(snapshot, .{ .read = &.{}, .write = &.{}, .env = &.{}, .bytes = false });
+    }
+
+    /// Rebind grants from the host's authenticated journal, bounded by the current runtime.
+    pub fn restoreScoped(runtime: Runtime, snapshot: []const u8, grants: Grants) Error!Cell {
+        const limits = try runtime.config.limits.effective(.{
+            .memory_bytes = runtime.config.restore_memory_bytes,
+            .max_checks = 0,
+        });
+        var cell = try Cell.init(runtime, try backend.Cell.thaw(limits, snapshot), grants);
         errdefer cell.deinit();
+        // Thaw recovers both halves of the unspent budget, including a paused slice.
+        const vm = cell.raw.vm;
+        vm.fuel = @min(vm.fuel, cell.raw.fuel);
+        vm.fuel_overdraft = @min(vm.fuel_overdraft, cell.raw.fuel - vm.fuel);
+        cell.raw.run.slice = Limits.cap(cell.raw.run.slice, limits.slice);
+        assert(vm.fuel + vm.fuel_overdraft <= cell.raw.fuel);
         switch (cell.raw.run.phase) {
             .waiting => {
                 if (!cell.raw.writeWaiting()) return error.InvalidReport;
@@ -132,11 +396,10 @@ pub const Runtime = struct {
     /// The caller owns the result and must call `deinit`.
     pub fn run(runtime: Runtime, io: Io, options: Options) (Error || Io.Cancelable)!Result {
         try io.checkCancel();
-        var start_options = options;
-        if (start_options.limits.slice == 0) start_options.limits.slice = 10_000;
-        var cell = try runtime.start(start_options);
+        var cell = try runtime.open(options, true);
         defer cell.deinit();
-        var driver = try Driver.init(runtime, io, options.host);
+        const host = cell.runtime.config.host orelse Host{};
+        var driver = try Driver.init(runtime, io, host);
         defer driver.deinit();
         var result: Result = .{ .arena = .init(runtime.allocator) };
         errdefer result.deinit();
@@ -146,7 +409,7 @@ pub const Runtime = struct {
             try io.checkCancel();
             const current = cell.state();
             for (current.events) |event| {
-                if (options.host.on_event) |notify| try notify(options.host.context, event);
+                if (host.on_event) |notify| try notify(host.context, event);
                 switch (event) {
                     .output => |item| if (!try result.append(item, &budget)) {
                         result.status = .failed;
@@ -190,9 +453,18 @@ pub const Cell = struct {
     calls: std.ArrayList(Call) = .empty,
     current: State = .{ .status = .paused },
     recover_pending: bool = false,
+    adapter: ?*Adapter = null,
 
-    fn init(runtime: Runtime, raw: backend.Cell) Cell {
-        return .{ .runtime = runtime, .raw = raw, .scratch = .init(runtime.allocator) };
+    fn init(runtime: Runtime, raw: backend.Cell, grants: Grants) Error!Cell {
+        var cell: Cell = .{ .runtime = runtime, .raw = raw, .scratch = .init(runtime.allocator) };
+        errdefer cell.deinit();
+        if (runtime.config.sandbox) |sandbox| {
+            const adapter = try runtime.allocator.create(Adapter);
+            adapter.* = .{ .allocator = runtime.allocator, .sandbox = sandbox, .grants = grants };
+            cell.adapter = adapter;
+            cell.raw.setHost(adapter, Adapter.call);
+        }
+        return cell;
     }
 
     pub fn deinit(cell: *Cell) void {
@@ -200,6 +472,7 @@ pub const Cell = struct {
         cell.calls.deinit(cell.runtime.allocator);
         cell.scratch.deinit();
         cell.raw.close();
+        if (cell.adapter) |adapter| cell.runtime.allocator.destroy(adapter);
         cell.* = undefined;
     }
 

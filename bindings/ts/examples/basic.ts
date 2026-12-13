@@ -5,11 +5,13 @@
 // Run a cell with one tool.
 import { Runtime } from 'zembed'
 
-const runtime = await Runtime.create()
-const result = await runtime.run({
-  source: `text(await tools.greet('Ada'))`,
+const runtime = await Runtime.create({
+  lib: ['node'],
+  limits: { maxChecks: 1000 },
+  sandbox: {},
   tools: { greet: (name) => `Hello, ${name}!` },
 })
+const result = await runtime.run({ source: `text(await tools.greet('Ada'))` })
 console.log(result.output) // [{ type: 'text', text: 'Hello, Ada!' }]
 
 // Save a waiting cell and answer its original call without dispatching it twice.

@@ -309,6 +309,9 @@ pub const Vm = struct {
     /// `Date` reads the time from the host at each call instead. The engine reads no clock.
     now_ms: f64 = 0,
     clock: ?*const fn () f64 = null,
+    /// The host rebinds these after restore. No guest value contains a host address.
+    sync_ctx: ?*anyopaque = null,
+    sync_call: ?*const fn (?*anyopaque, [*]const u8, u32, [*]u8, u32) callconv(.c) u32 = null,
     /// The host's monotonic clock in milliseconds, which `performance.now()` reads, and the
     /// reading `performance.timeOrigin` holds.
     monotonic: ?*const fn () f64 = null,

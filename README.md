@@ -29,17 +29,19 @@ Read https://github.com/wevm/zembed#readme, then show me how to run JavaScript i
 
 ## Usage
 
-Pass a script and its tools to `runtime.run`. The cell can call only the tools the host supplies.
+Set tools, limits and built-in grants on `Runtime.create`. Each run inherits those settings and can restrict them further.
 
 ```ts
 // Run a cell with one tool.
 import { Runtime } from 'zembed'
 
-const runtime = await Runtime.create()
-const result = await runtime.run({
-  source: `text(await tools.greet('Ada'))`,
+const runtime = await Runtime.create({
+  lib: ['node'],
+  limits: { maxChecks: 1000 },
+  sandbox: {},
   tools: { greet: (name) => `Hello, ${name}!` },
 })
+const result = await runtime.run({ source: `text(await tools.greet('Ada'))` })
 console.log(result.output) // [{ type: 'text', text: 'Hello, Ada!' }]
 ```
 
@@ -230,6 +232,12 @@ Every cell starts with a JavaScript environment, or **realm**. The [initial imag
 ```
 
 Snapshots use the same starting point. Within the initial image, zembed writes only the 16-byte blocks that differ. It stores new heap objects separately.
+
+#### Libraries and host permissions
+
+The default image serves `esnext`. `web` adds Web APIs and `node` includes both plus a subset of Node modules. Build with `zig build -Dlib=node`, enable the `node` Cargo feature or select `lib: ['node']` in TypeScript.
+
+The [sandbox contract](specs/032-sandbox/) separates custom tools from built-in permissions. Node starts with private files and a synthetic environment. A workspace provider must confine resolved paths to its grants. Custom tools enforce their own policy.
 
 #### Custom images
 

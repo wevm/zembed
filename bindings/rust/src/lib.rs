@@ -3,12 +3,16 @@
 mod native;
 mod report;
 mod run;
+#[cfg(feature = "web")]
+mod sandbox;
 
 #[cfg(all(target_arch = "wasm32", target_os = "unknown"))]
 pub use native::WasmHost;
 pub use run::{EventHandler, RunOptions, RunResult, Tool, ToolFuture};
+#[cfg(feature = "web")]
+pub use sandbox::{ByteSource, Clock, Grants, Sandbox, Workspace};
 pub use serde_json::{Value, json};
-use std::{collections::BTreeMap, fmt};
+use std::{collections::BTreeMap, fmt, sync::Mutex};
 
 /// Limits apply to one cell. The engine reserves at least 1 MiB of heap.
 #[derive(Debug, Clone, Copy)]
@@ -32,6 +36,35 @@ impl Default for Limits {
     }
 }
 
+impl Limits {
+    fn restricted(self, ceiling: Option<Self>) -> Result<Self, Error> {
+        // The backend rounds smaller heaps up. Never silently exceed a requested ceiling.
+        if self.memory_bytes < 1 << 20 || ceiling.is_some_and(|cap| cap.memory_bytes < 1 << 20) {
+            return Err(Error::Open);
+        }
+        let Some(cap) = ceiling else { return Ok(self) };
+        let default = Self::default();
+        let budget = |value: u64, limit: u64| match (value, limit) {
+            (0, _) => limit,
+            (_, 0) => value,
+            _ => value.min(limit),
+        };
+        Ok(Self {
+            memory_bytes: if self.memory_bytes == default.memory_bytes {
+                cap.memory_bytes
+            } else {
+                self.memory_bytes.min(cap.memory_bytes)
+            },
+            max_checks: if self.max_checks == default.max_checks {
+                cap.max_checks
+            } else {
+                budget(self.max_checks, cap.max_checks)
+            },
+            slice: budget(self.slice, cap.slice),
+        })
+    }
+}
+
 /// Source syntax for a new cell.
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 pub enum Language {
@@ -52,8 +85,11 @@ pub struct StartOptions<'a> {
     pub source: &'a str,
     /// JavaScript by default.
     pub language: Language,
-    /// Heap and execution budgets.
+    /// Heap and execution budgets. Fields at their defaults inherit runtime limits.
     pub limits: Limits,
+    /// Optional restrictions on the runtime's library providers.
+    #[cfg(feature = "web")]
+    pub sandbox: Grants,
     /// Initial values for `load`.
     pub stored: Stored,
     /// JSON metadata exposed as `ALL_TOOLS` without changing the compiled source.
@@ -68,6 +104,8 @@ impl Default for StartOptions<'_> {
             source: "",
             language: Language::Js,
             limits: Limits::default(),
+            #[cfg(feature = "web")]
+            sandbox: Grants::default(),
             stored: Stored::new(),
             all_tools: None,
             storage_bytes: 1 << 20,
@@ -235,14 +273,58 @@ impl fmt::Display for Error {
 
 impl std::error::Error for Error {}
 
+/// Defaults and upper bounds shared by independent cells.
+#[derive(Default)]
+pub struct RuntimeOptions {
+    /// Runtime tool grants. None accepts per-run callbacks, while an empty map denies all.
+    pub tools: Option<BTreeMap<String, Tool<'static>>>,
+    /// Optional heap, fuel and slice ceilings.
+    pub limits: Option<Limits>,
+    /// Optional ceiling for new storage writes.
+    pub storage_bytes: Option<u32>,
+    /// Library providers. The default grants no ambient filesystem or environment access.
+    #[cfg(feature = "web")]
+    pub sandbox: Sandbox,
+}
+
 /// Native host for independent cells.
-#[derive(Default, Debug)]
-pub struct Runtime;
+#[derive(Default)]
+pub struct Runtime {
+    tools: Option<BTreeMap<String, Mutex<Tool<'static>>>>,
+    limits: Option<Limits>,
+    storage_bytes: Option<u32>,
+    #[cfg(feature = "web")]
+    sandbox: Sandbox,
+}
+
+impl fmt::Debug for Runtime {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Runtime")
+            .field("limits", &self.limits)
+            .finish_non_exhaustive()
+    }
+}
 
 impl Runtime {
     /// Create a host without allocating a cell.
     pub fn new() -> Self {
-        Self
+        Self::default()
+    }
+
+    /// Configure defaults once. Per-run settings can narrow but not widen these grants.
+    pub fn with_options(options: RuntimeOptions) -> Self {
+        Self {
+            tools: options.tools.map(|tools| {
+                tools
+                    .into_iter()
+                    .map(|(name, tool)| (name, Mutex::new(tool)))
+                    .collect()
+            }),
+            limits: options.limits,
+            storage_bytes: options.storage_bytes,
+            #[cfg(feature = "web")]
+            sandbox: options.sandbox,
+        }
     }
 
     /// Run a module to the first pause, wait or end. The cell owns a copy of its source.
@@ -284,7 +366,11 @@ impl Runtime {
                     value: value.to_string(),
                 })
                 .collect(),
-            room: options.storage_bytes,
+            room: match self.storage_bytes {
+                Some(cap) if options.storage_bytes == 1 << 20 => cap,
+                Some(cap) => cap.min(options.storage_bytes),
+                None => options.storage_bytes,
+            },
             ordered: true,
             all_tools: options.all_tools,
         })
@@ -293,18 +379,27 @@ impl Runtime {
             previous.map(|cell| cell.handle),
             options.source,
             options.language,
-            options.limits,
+            options.limits.restricted(self.limits)?,
             &context,
+            #[cfg(feature = "web")]
+            self.sandbox.restrict(options.sandbox),
         )?;
         Cell::new(handle, status, false)
     }
 
-    /// Restore raw snapshot bytes with the default heap. The snapshot carries slice and fuel.
+    /// Restore a snapshot under the runtime's limits and grants. No outstanding call runs again.
+    /// Raw snapshots omit host restrictions. Restore with the same or narrower runtime grants.
     ///
     /// # Errors
     /// Returns an error for invalid snapshots or insufficient heap space.
     pub fn restore(&self, snapshot: &[u8]) -> Result<Cell, Error> {
-        self.restore_with_limits(snapshot, Limits::default())
+        self.restore_with_limits(
+            snapshot,
+            Limits {
+                max_checks: 0,
+                ..Limits::default()
+            },
+        )
     }
 
     /// Select a larger heap for snapshots whose live data exceeds the default heap.
@@ -312,7 +407,38 @@ impl Runtime {
     /// # Errors
     /// Returns an error for invalid snapshots or insufficient heap space.
     pub fn restore_with_limits(&self, snapshot: &[u8], limits: Limits) -> Result<Cell, Error> {
-        let (handle, status) = native::Handle::restore(snapshot, limits)?;
+        #[cfg(feature = "web")]
+        let grants = Grants {
+            env: Some(vec![]),
+            read: Some(vec![]),
+            write: Some(vec![]),
+            bytes: Some(false),
+            ..Grants::default()
+        };
+        self.restore_scoped(
+            snapshot,
+            limits,
+            #[cfg(feature = "web")]
+            grants,
+        )
+    }
+
+    /// Rebind grants from the authenticated host journal under the current runtime ceiling.
+    ///
+    /// # Errors
+    /// Returns an error for invalid snapshots or insufficient heap space.
+    pub fn restore_scoped(
+        &self,
+        snapshot: &[u8],
+        limits: Limits,
+        #[cfg(feature = "web")] grants: Grants,
+    ) -> Result<Cell, Error> {
+        let (handle, status) = native::Handle::restore(
+            snapshot,
+            limits.restricted(self.limits).map_err(|_| Error::Restore)?,
+            #[cfg(feature = "web")]
+            self.sandbox.restrict(grants),
+        )?;
         let mut cell = Cell::new(handle, status, status == Status::Paused)?;
         cell.state.events.clear();
         Ok(cell)

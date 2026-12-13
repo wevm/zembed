@@ -303,6 +303,8 @@ Citation keys:
 ```sh
 # Build all three hosts from the root and check all nine snapshot paths.
 zig build sdk-parity wasm wasm-ts
+zig build wasm wasm-ts test-lib -Dlib=web -p zig-out/web
+zig build wasm wasm-ts test-lib -Dlib=node -p zig-out/node
 cargo build --example parity
 pnpm --dir bindings/ts install --frozen-lockfile
 pnpm --dir bindings/ts build

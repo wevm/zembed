@@ -3,7 +3,11 @@
     unsafe_code,
     reason = "The private native bridge calls the Zig cell's C ABI."
 )]
+#[cfg(feature = "web")]
+use crate::Sandbox;
 use crate::{Error, Language, Limits, Status};
+#[cfg(feature = "web")]
+use std::sync::Arc;
 use std::{ffi::c_void, ptr, slice};
 
 /// Clock and entropy sources for a single-threaded bare Wasm instance.
@@ -66,10 +70,16 @@ impl From<&[u8]> for Bytes {
 
 // SAFETY: The fixed-width layouts and signatures match bridge.zig.
 unsafe extern "C" {
+    fn zembed_open(out: *mut *mut c_void, limits: Limits) -> i32;
+    #[cfg(feature = "web")]
+    fn zcc_set_host(
+        cell: *mut c_void,
+        ctx: *mut c_void,
+        callback: unsafe extern "C" fn(*mut c_void, *const u8, u32, *mut u8, u32) -> u32,
+    );
     fn zembed_start(
-        out: *mut *mut c_void,
+        cell: *mut c_void,
         state: *mut i32,
-        limits: Limits,
         language: u32,
         context: Bytes,
         source: Bytes,
@@ -98,7 +108,36 @@ fn status(code: i32) -> Result<Status, Error> {
     }
 }
 
-pub(crate) struct Handle(*mut c_void);
+#[cfg(feature = "web")]
+unsafe extern "C" fn answer(
+    ctx: *mut c_void,
+    request: *const u8,
+    len: u32,
+    out: *mut u8,
+    capacity: u32,
+) -> u32 {
+    // Never unwind from a host provider into the native engine.
+    std::panic::catch_unwind(|| {
+        // SAFETY: The handle owns the shared sandbox for the entire synchronous call.
+        // Zig supplies exactly len initialized bytes. The borrow ends before writing output.
+        let bytes = unsafe {
+            let host = &*ctx.cast::<Sandbox>();
+            host.answer(slice::from_raw_parts(request, len as usize), capacity)?
+        };
+        let count = u32::try_from(bytes.len()).ok()?;
+        if count > capacity {
+            return None;
+        }
+        // SAFETY: Zig lends capacity writable bytes, distinct from the owned JSON buffer.
+        unsafe { ptr::copy_nonoverlapping(bytes.as_ptr(), out, bytes.len()) };
+        Some(count)
+    })
+    .ok()
+    .flatten()
+    .unwrap_or(0)
+}
+
+pub(crate) struct Handle(*mut c_void, #[cfg(feature = "web")] Arc<Sandbox>);
 
 // SAFETY: The engine owns its buffers and retains no thread-local references. Access stays exclusive.
 unsafe impl Send for Handle {}
@@ -111,23 +150,60 @@ impl Drop for Handle {
 }
 
 impl Handle {
+    fn bind(ptr: *mut c_void, spare: Option<Self>, #[cfg(feature = "web")] host: Sandbox) -> Self {
+        #[cfg(feature = "web")]
+        let host = Arc::new(host);
+        #[cfg(feature = "web")]
+        // SAFETY: The Arc keeps the callback context stable until after zembed_close.
+        // The callback only borrows its context and the handle owns this cell exclusively.
+        unsafe {
+            zcc_set_host(ptr, Arc::as_ptr(&host).cast_mut().cast(), answer);
+        }
+        match spare {
+            Some(old) if old.0 == ptr => {
+                #[cfg(feature = "web")]
+                let old = {
+                    let mut reused = old;
+                    reused.1 = host;
+                    reused
+                };
+                old
+            }
+            _ => Self(
+                ptr,
+                #[cfg(feature = "web")]
+                host,
+            ),
+        }
+    }
+
     pub(crate) fn start(
         spare: Option<Self>,
         source: &str,
         language: Language,
         limits: Limits,
         context: &str,
+        #[cfg(feature = "web")] host: Sandbox,
     ) -> Result<(Self, Status), Error> {
         #[cfg(all(target_arch = "wasm32", target_os = "unknown"))]
         HOST.get().ok_or(Error::Open)?;
         let mut ptr = spare.as_ref().map_or(ptr::null_mut(), |s| s.0);
+        // SAFETY: The optional cell remains exclusively owned until reuse or replacement.
+        if unsafe { zembed_open(&raw mut ptr, limits) } != 0 {
+            return Err(Error::Open);
+        }
+        let handle = Self::bind(
+            ptr,
+            spare,
+            #[cfg(feature = "web")]
+            host,
+        );
         let mut code = -1;
         // SAFETY: The cell copies the source and consumes the context before returning.
         let rc = unsafe {
             zembed_start(
-                &raw mut ptr,
+                ptr,
                 &raw mut code,
-                limits,
                 u32::from(language == Language::Ts),
                 context.as_bytes().into(),
                 source.as_bytes().into(),
@@ -136,14 +212,14 @@ impl Handle {
         if rc != 0 {
             return Err(Error::Open);
         }
-        let handle = match spare {
-            Some(old) if old.0 == ptr => old,
-            _ => Self(ptr),
-        };
         Ok((handle, status(code)?))
     }
 
-    pub(crate) fn restore(snapshot: &[u8], limits: Limits) -> Result<(Self, Status), Error> {
+    pub(crate) fn restore(
+        snapshot: &[u8],
+        limits: Limits,
+        #[cfg(feature = "web")] host: Sandbox,
+    ) -> Result<(Self, Status), Error> {
         #[cfg(all(target_arch = "wasm32", target_os = "unknown"))]
         HOST.get().ok_or(Error::Restore)?;
         let mut ptr = ptr::null_mut();
@@ -152,7 +228,15 @@ impl Handle {
         if unsafe { zembed_restore(&raw mut ptr, &raw mut code, limits, snapshot.into()) } != 0 {
             return Err(Error::Restore);
         }
-        Ok((Self(ptr), status(code)?))
+        Ok((
+            Self::bind(
+                ptr,
+                None,
+                #[cfg(feature = "web")]
+                host,
+            ),
+            status(code)?,
+        ))
     }
 
     pub(crate) fn settle(&mut self, id: u32, json: &str, failed: bool) -> Result<Status, Error> {

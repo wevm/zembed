@@ -64,6 +64,32 @@ const packets = [_]Packet{
 
 const Images = struct { stored: *std.Build.Module, compressed: *std.Build.Module };
 
+const Library = enum { esnext, web, node };
+
+// Keep library internals in one lexical scope, separate from custom setup scripts.
+fn imageScripts(b: *std.Build, lib: Library, custom: []const std.Build.LazyPath) []const std.Build.LazyPath {
+    if (lib == .esnext) return custom;
+    const web = .{ "bind", "utf8", "console", "random", "noble/crypto", "web", "bytes" };
+    const node = .{
+        "buffer",  "host",   "events", "process",     "path",           "fs",     "util",            "assert", "child-process",
+        "crypto",  "module", "os",     "querystring", "string-decoder", "timers", "timers-promises", "url",    "zlib",
+        "globals",
+    };
+    var parts: std.ArrayList([]const u8) = .empty;
+    parts.append(b.allocator, "(() => { 'use strict';") catch @panic("OOM");
+    inline for (web ++ node, 0..) |file, i| {
+        if (i < web.len or lib == .node) {
+            parts.append(b.allocator, @embedFile("src/lib/" ++ file ++ ".js")) catch @panic("OOM");
+        }
+    }
+    parts.append(b.allocator, "})();") catch @panic("OOM");
+    const source = std.mem.join(b.allocator, "\n", parts.items) catch @panic("OOM");
+    const scripts = b.allocator.alloc(std.Build.LazyPath, custom.len + 1) catch @panic("OOM");
+    scripts[0] = b.addWriteFiles().add("library.js", source);
+    @memcpy(scripts[1..], custom);
+    return scripts;
+}
+
 fn buildImages(b: *std.Build, tool: *std.Build.Step.Compile, scripts: []const std.Build.LazyPath, contract: []const u8) Images {
     const run = b.addRunArtifact(tool);
     const files = b.addWriteFiles();
@@ -106,7 +132,9 @@ pub fn build(b: *std.Build) void {
     // `builtins.js` and compiled the cell's prelude as source 1 (tools/jsimage.zig).
     const js_host = b.createModule(.{ .root_source_file = b.path("src/zembed.zig"), .target = b.graph.host, .optimize = .ReleaseSafe });
     const jsimage = devTool(b, "jsimage", "tools/jsimage.zig", &.{.{ .name = "js", .module = js_host }});
-    const scripts = b.option([]const std.Build.LazyPath, "image-script", "Trusted setup scripts in execution order") orelse &.{};
+    const lib = b.option(Library, "lib", "Cell library (default: esnext)") orelse .esnext;
+    const setup_scripts = b.option([]const std.Build.LazyPath, "image-script", "Trusted setup scripts in execution order") orelse &.{};
+    const scripts = imageScripts(b, lib, setup_scripts);
     const contract = b.option([]const u8, "image-contract", "Host operation contract for snapshot compatibility") orelse "";
     const images = buildImages(b, jsimage, scripts, contract);
     const realm_image = images.compressed;
@@ -141,11 +169,11 @@ pub fn build(b: *std.Build) void {
     const wasm_backend = jsCellModule(b, cell_wasm_target, .ReleaseSmall, realm_image);
     const pack = devTool(b, "pack", "tools/pack.zig", &.{.{ .name = "js", .module = js_host }});
     const custom = scripts.len != 0;
-    const cell_wasm = cellWasm(b, wasm_opt, wasm_backend, pack, .plain, custom);
-    const typed_wasm = cellWasm(b, wasm_opt, wasm_backend, pack, .typed, custom);
+    const cell_wasm = cellWasm(b, wasm_opt, wasm_backend, pack, .plain, custom, lib);
+    const typed_wasm = cellWasm(b, wasm_opt, wasm_backend, pack, .typed, custom, lib);
     const latency = b.addSystemCommand(&.{ "node", "--no-warnings" });
     latency.addFileArg(b.path("bench/compilation.mjs"));
-    latency.addFileArg(cellWasm(b, wasm_opt, wasm_backend, pack, .timed, custom));
+    latency.addFileArg(cellWasm(b, wasm_opt, wasm_backend, pack, .timed, custom, lib));
     latency.has_side_effects = true;
     b.step("type-latency", "Measure type erasure inside the Wasm compiler").dependOn(&latency.step);
     const typed_step = b.step("wasm-ts", "Build the cell with both JavaScript and TypeScript");
@@ -272,6 +300,12 @@ pub fn build(b: *std.Build) void {
     }
     examples.dependOn(&image_test.step);
     b.step("test-image", "Exchange custom image snapshots across hosts").dependOn(&image_test.step);
+    const library_test = parallel(b.addSystemCommand(&.{ "node", "--no-warnings" }));
+    library_test.addFileArg(b.path("tests/migration/library.mjs"));
+    library_test.addArg(@tagName(lib));
+    library_test.addArtifactArg(zembed_cell);
+    library_test.addFileArg(cell_wasm);
+    b.step("test-lib", "Check the selected library on native and Wasm").dependOn(&library_test.step);
     const wasm_fleet = parallel(b.addSystemCommand(&.{ "node", "--no-warnings" }));
     wasm_fleet.addFileArg(b.path("tests/migration/fleet.mjs"));
     wasm_fleet.addFileArg(cell_wasm);
@@ -395,6 +429,10 @@ pub fn build(b: *std.Build) void {
     const only_rows = b.option([]const u8, "rows", "Check only these check.tsv rows and lab walks, comma separated (default all)");
     const mutate_shard = parseShard(b.option([]const u8, "mutate-shard", "Plant only bugs I, I+N, I+2N, and so on, as I/N (default 0/1)") orelse "0/1");
     var last_tree_run: ?*std.Build.Step.Run = null;
+    // Host grants have a verdict table but no engine step or state-graph lab.
+    if (selected(only_packets, "sandbox")) {
+        _ = modelCheck(b, .{ .step = spec, .exe = tlc_exe, .java = java, .jar = tla2tools, .dir = "specs/032-sandbox/tla", .labs = &.{}, .spec = "Sandbox", .full = full, .rows = only_rows });
+    }
     for (packets) |packet| {
         if (!selected(only_packets, packet.name)) continue;
         const dir = b.pathJoin(&.{ packet.dir, "tla" });
@@ -452,6 +490,15 @@ pub fn build(b: *std.Build) void {
     // with the Zig core (tests/labs/fuel_lab.zig).
     const proofs = b.step("proofs", "Check the Lean proofs, require each planted bug to break one, and compare the model with the core");
     if (b.option([]const u8, "lean", "Lean 4 for the proofs step")) |lean_exe| {
+        _ = plantAll(b, .{
+            .step = proofs,
+            .exe = mutate_exe,
+            .table = "specs/032-sandbox/lean/mutations.json",
+            .name = "proofs-sandbox",
+            .check = &.{ "specs/018-cells/lean/proofs_check.sh", lean_exe, "specs/032-sandbox/lean/Sandbox.lean" },
+            .after = &.{},
+            .shard = mutate_shard,
+        });
         const execution = "specs/018-cells/lean/Execution.lean";
         const register_lab = parallel(b.addSystemCommand(&.{ lean_exe, "--run" }));
         register_lab.addFileArg(b.path(execution));
@@ -639,6 +686,7 @@ fn cellWasm(
     pack: *std.Build.Step.Compile,
     mode: enum { plain, typed, timed },
     custom: bool,
+    lib: Library,
 ) std.Build.LazyPath {
     const cell_wasm = b.addExecutable(.{
         .name = "zembed-cell",
@@ -651,6 +699,7 @@ fn cellWasm(
     });
     const features = b.addOptions();
     features.addOption(bool, "custom_image", custom);
+    features.addOption(u32, "lib", @backingInt(lib));
     features.addOption(bool, "typescript", mode != .plain);
     features.addOption(bool, "timed", mode == .timed);
     cell_wasm.root_module.addOptions("features", features);

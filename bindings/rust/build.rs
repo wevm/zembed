@@ -14,6 +14,11 @@ fn main() -> io::Result<()> {
     }
     let mut zig = Command::new("zig");
     zig.current_dir("../..").args(["build", "rust"]);
+    if cfg!(feature = "node") {
+        zig.arg("-Dlib=node");
+    } else if cfg!(feature = "web") {
+        zig.arg("-Dlib=web");
+    }
     if env::var("TARGET").as_deref() == Ok("wasm32-unknown-unknown") {
         zig.args(["-Dtarget=wasm32-freestanding", "-Doptimize=ReleaseSmall"]);
     } else {

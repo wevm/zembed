@@ -36,6 +36,24 @@ pub const time_compile = @import("features").timed;
 
 const gpa = std.heap.wasm_allocator;
 
+const library = @import("features").lib;
+extern "zembed" fn sync(ctx: ?*anyopaque, ptr: [*]const u8, len: u32, out: [*]u8, capacity: u32) u32;
+
+fn bind(cell: *Cell) callconv(.c) void {
+    cell.setHost(cell, sync);
+}
+
+fn selected() callconv(.c) u32 {
+    return library;
+}
+
+comptime {
+    if (library != 0) {
+        @export(&bind, .{ .name = "zcc_bind" });
+        @export(&selected, .{ .name = "zcc_lib" });
+    }
+}
+
 // The packer makes this the start function and removes its export. It runs before
 // any host can access the module, with the same linear memory as the linked cell.
 export fn zcc_unpack() void {
@@ -168,6 +186,8 @@ export fn zcc_thaw(memory_bytes: u32, max_checks: u64, bytes: ?[*]const u8, len:
             gpa.destroy(cell);
             return null;
         };
+        cell.vm.fuel = @min(cell.vm.fuel, cell.fuel);
+        cell.vm.fuel_overdraft = @min(cell.vm.fuel_overdraft, cell.fuel - cell.vm.fuel);
         if (cell.run.phase == .paused) return cell;
         if (!cell.writeWaiting()) {
             cell.close();
