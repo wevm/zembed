@@ -16,7 +16,7 @@
           "description": "Start a cell process at once. Restore the realm from its image and touch no memory a cell does not use.",
           "kind": "time",
           "unit": "ns",
-          "value": 786500,
+          "value": 934500,
           "item": null,
           "score": 100,
           "target": 2000000,
@@ -33,7 +33,7 @@
           "description": "Keep a later cell in an open process cheap. Reuse the process's buffers instead of rebuilding them.",
           "kind": "time",
           "unit": "ns",
-          "value": 38000,
+          "value": 39000,
           "item": null,
           "score": 100,
           "target": 500000,
@@ -50,9 +50,9 @@
           "description": "Hand a nested call to the host and resume on its answer without delay.",
           "kind": "time",
           "unit": "ns",
-          "value": 28500,
+          "value": 30800,
           "item": null,
-          "score": 99,
+          "score": 98,
           "target": 50000,
           "default": 50000,
           "note": null,
@@ -67,7 +67,7 @@
           "description": "Run a numeric loop at the speed of the best engine. Keep dispatch and number arithmetic off the slow path.",
           "kind": "time",
           "unit": "ns",
-          "value": 722000,
+          "value": 780500,
           "item": null,
           "score": 100,
           "target": 250000000,
@@ -84,7 +84,7 @@
           "description": "Call a function at the speed of the best engine. Keep frames in the host's buffers and allocate none per call.",
           "kind": "time",
           "unit": "ns",
-          "value": 4938000,
+          "value": 4966500,
           "item": null,
           "score": 100,
           "target": 11000000,
@@ -101,7 +101,7 @@
           "description": "Parse and stringify JSON at the speed of the best engine.",
           "kind": "time",
           "unit": "ns",
-          "value": 18035000,
+          "value": 18594000,
           "item": null,
           "score": 100,
           "target": 45000000,
@@ -118,7 +118,7 @@
           "description": "Match and replace at the speed of the best engine. Build each result string once, never by repeated concatenation.",
           "kind": "time",
           "unit": "ns",
-          "value": 7663500,
+          "value": 7982000,
           "item": null,
           "score": 98,
           "target": 12000000,
@@ -135,7 +135,7 @@
           "description": "Join, split, and search strings at the speed of the best engine. Build each result string once.",
           "kind": "time",
           "unit": "ns",
-          "value": 11841000,
+          "value": 12156500,
           "item": null,
           "score": 99,
           "target": 21000000,
@@ -152,7 +152,7 @@
           "description": "Fill a Map and sort its objects at the speed of the best engine. Find a key by its hash, never by a scan.",
           "kind": "time",
           "unit": "ns",
-          "value": 135101000,
+          "value": 137605500,
           "item": null,
           "score": 100,
           "target": 370000000,
@@ -169,7 +169,7 @@
           "description": "Settle and await promises at the speed of the best engine.",
           "kind": "time",
           "unit": "ns",
-          "value": 5885500,
+          "value": 6359500,
           "item": null,
           "score": 100,
           "target": 15000000,
@@ -186,7 +186,7 @@
           "description": "Keep an empty cell's memory small. Reserve the heap and buffers without touching them.",
           "kind": "size",
           "unit": "B",
-          "value": 1933312,
+          "value": 2007040,
           "item": null,
           "score": 99,
           "target": 3500000,
@@ -203,7 +203,7 @@
           "description": "Keep a large heap compact. Lay out each object and Map entry in as few bytes as the best engine.",
           "kind": "size",
           "unit": "B",
-          "value": 23949312,
+          "value": 24027136,
           "item": null,
           "score": 95,
           "target": 30000000,
@@ -237,7 +237,7 @@
           "description": "Thaw a snapshot and continue the cell at once.",
           "kind": "time",
           "unit": "ns",
-          "value": 3193500,
+          "value": 3395500,
           "item": null,
           "score": 100,
           "target": 8000000,
@@ -18666,6 +18666,12 @@
               "note": "type must be one of [build, chore, ci, docs, feat, fix, perf, refactor, revert, style, test]: bench: print each engine ratio beside its measurement"
             },
             {
+              "name": "2192797",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
               "name": "438c3d9",
               "value": true,
               "target": null,
@@ -18949,12 +18955,6 @@
             },
             {
               "name": "7012784",
-              "value": true,
-              "target": null,
-              "note": null
-            },
-            {
-              "name": "7dbf773",
               "value": true,
               "target": null,
               "note": null
@@ -18978,6 +18978,12 @@
           "rollup": null,
           "items": [
             {
+              "name": "2192797",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
               "name": "438c3d9",
               "value": true,
               "target": null,
@@ -19267,12 +19273,6 @@
             },
             {
               "name": "7012784",
-              "value": true,
-              "target": null,
-              "note": null
-            },
-            {
-              "name": "7dbf773",
               "value": true,
               "target": null,
               "note": null
@@ -19296,6 +19296,12 @@
           "rollup": null,
           "items": [
             {
+              "name": "2192797",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
               "name": "438c3d9",
               "value": true,
               "target": null,
@@ -19585,12 +19591,6 @@
             },
             {
               "name": "7012784",
-              "value": true,
-              "target": null,
-              "note": null
-            },
-            {
-              "name": "7dbf773",
               "value": true,
               "target": null,
               "note": null
@@ -19614,6 +19614,12 @@
           "rollup": null,
           "items": [
             {
+              "name": "2192797",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
               "name": "438c3d9",
               "value": true,
               "target": null,
@@ -19906,12 +19912,6 @@
               "value": true,
               "target": null,
               "note": null
-            },
-            {
-              "name": "7dbf773",
-              "value": true,
-              "target": null,
-              "note": null
             }
           ]
         },
@@ -19921,9 +19921,9 @@
           "description": "Put a blank line before the body and the footer, and wrap them at 100 characters (commitlint `body-leading-blank`, `body-max-line-length`, and the matching footer rules).",
           "kind": "check",
           "unit": null,
-          "value": 0.1,
+          "value": 0.12,
           "item": null,
-          "score": 10,
+          "score": 12,
           "target": null,
           "default": null,
           "note": null,
@@ -20196,10 +20196,10 @@
               "note": "footer must have leading blank line: docs: remove the prelaunch snapshot note"
             },
             {
-              "name": "7dbf773",
-              "value": false,
+              "name": "2192797",
+              "value": true,
               "target": null,
-              "note": "footer must have leading blank line: build(cell): use compact safety diagnostics on stripped Linux cells"
+              "note": null
             },
             {
               "name": "e86e503",
@@ -20249,6 +20249,12 @@
           "weight": 1,
           "rollup": null,
           "items": [
+            {
+              "name": "2192797",
+              "value": true,
+              "target": null,
+              "note": null
+            },
             {
               "name": "438c3d9",
               "value": true,
@@ -20542,12 +20548,6 @@
               "value": true,
               "target": null,
               "note": null
-            },
-            {
-              "name": "7dbf773",
-              "value": true,
-              "target": null,
-              "note": null
             }
           ]
         },
@@ -20567,6 +20567,12 @@
           "weight": 1,
           "rollup": null,
           "items": [
+            {
+              "name": "2192797",
+              "value": true,
+              "target": null,
+              "note": null
+            },
             {
               "name": "438c3d9",
               "value": true,
@@ -20845,12 +20851,6 @@
             },
             {
               "name": "7012784",
-              "value": true,
-              "target": null,
-              "note": null
-            },
-            {
-              "name": "7dbf773",
               "value": true,
               "target": null,
               "note": null
@@ -25952,21 +25952,21 @@
   ],
   "opportunities": [
     {
-      "category": "commits",
-      "subject": null,
-      "metric": "message-body",
-      "item": null,
-      "items": 45,
-      "value": false,
-      "target": true,
-      "gain": 10
-    },
-    {
       "category": "configuration",
       "subject": null,
       "metric": "toolchain",
       "item": null,
       "items": 1,
+      "value": false,
+      "target": true,
+      "gain": 10
+    },
+    {
+      "category": "commits",
+      "subject": null,
+      "metric": "message-body",
+      "item": null,
+      "items": 44,
       "value": false,
       "target": true,
       "gain": 10
@@ -35180,10 +35180,10 @@
         "metric": "cell-start",
         "item": null,
         "change": "within noise",
-        "before": 784500,
-        "after": 786500,
+        "before": 933500,
+        "after": 934500,
         "pairs": 8,
-        "agree": 5
+        "agree": 2
       },
       {
         "category": "cells",
@@ -35191,8 +35191,8 @@
         "metric": "idle-rss",
         "item": null,
         "change": "worse",
-        "before": 1781760,
-        "after": 1933312,
+        "before": 1826816,
+        "after": 2007040,
         "pairs": 8,
         "agree": 8
       },
@@ -35202,10 +35202,10 @@
         "metric": "cpu-loop",
         "item": null,
         "change": "within noise",
-        "before": 725000,
-        "after": 722000,
+        "before": 795500,
+        "after": 780500,
         "pairs": 8,
-        "agree": 4
+        "agree": 7
       },
       {
         "category": "cells",
@@ -35213,10 +35213,10 @@
         "metric": "cpu-calls",
         "item": null,
         "change": "within noise",
-        "before": 4940000,
-        "after": 4938000,
+        "before": 4964000,
+        "after": 4966500,
         "pairs": 8,
-        "agree": 3
+        "agree": 4
       },
       {
         "category": "cells",
@@ -35224,8 +35224,8 @@
         "metric": "cpu-json",
         "item": null,
         "change": "within noise",
-        "before": 18165000,
-        "after": 18035000,
+        "before": 18606500,
+        "after": 18594000,
         "pairs": 8,
         "agree": 4
       },
@@ -35235,10 +35235,10 @@
         "metric": "cpu-regexp",
         "item": null,
         "change": "within noise",
-        "before": 7663000,
-        "after": 7663500,
+        "before": 7951500,
+        "after": 7982000,
         "pairs": 8,
-        "agree": 4
+        "agree": 5
       },
       {
         "category": "cells",
@@ -35246,10 +35246,10 @@
         "metric": "cpu-strings",
         "item": null,
         "change": "within noise",
-        "before": 11817500,
-        "after": 11841000,
+        "before": 12152500,
+        "after": 12156500,
         "pairs": 8,
-        "agree": 4
+        "agree": 3
       },
       {
         "category": "cells",
@@ -35257,10 +35257,10 @@
         "metric": "cpu-objects",
         "item": null,
         "change": "within noise",
-        "before": 135880500,
-        "after": 135101000,
+        "before": 137598500,
+        "after": 137605500,
         "pairs": 8,
-        "agree": 7
+        "agree": 3
       },
       {
         "category": "cells",
@@ -35268,8 +35268,8 @@
         "metric": "work-rss",
         "item": null,
         "change": "within noise",
-        "before": 23801856,
-        "after": 23949312,
+        "before": 23846912,
+        "after": 24027136,
         "pairs": 8,
         "agree": 8
       },
@@ -35279,10 +35279,10 @@
         "metric": "cpu-promises",
         "item": null,
         "change": "within noise",
-        "before": 5832500,
-        "after": 5885500,
+        "before": 6311000,
+        "after": 6359500,
         "pairs": 8,
-        "agree": 5
+        "agree": 6
       },
       {
         "category": "cells",
@@ -35290,10 +35290,10 @@
         "metric": "warm-cell",
         "item": null,
         "change": "within noise",
-        "before": 38000,
-        "after": 38000,
+        "before": 39000,
+        "after": 39000,
         "pairs": 8,
-        "agree": 1
+        "agree": 2
       },
       {
         "category": "cells",
@@ -35301,10 +35301,10 @@
         "metric": "tool-call",
         "item": null,
         "change": "within noise",
-        "before": 29400,
-        "after": 28500,
+        "before": 30800,
+        "after": 30800,
         "pairs": 8,
-        "agree": 5
+        "agree": 4
       },
       {
         "category": "cells",
@@ -35312,10 +35312,10 @@
         "metric": "thaw",
         "item": null,
         "change": "within noise",
-        "before": 3176500,
-        "after": 3193500,
+        "before": 3481500,
+        "after": 3395500,
         "pairs": 8,
-        "agree": 5
+        "agree": 6
       }
     ]
   }
