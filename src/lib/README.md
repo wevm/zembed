@@ -18,4 +18,4 @@ Renames and hard links across this boundary fail with `EXDEV`.
 Without a provider, the cell owns the entire file system.
 
 Run `zig build test-lib -Dlib=node` for both hosts. Substitute `web` or `esnext` to check the smaller images.
-The [conformance corpus](../../tests/migration/lib/) lists upstream sources and known differences.
+The [conformance corpus](../../tests/migration/lib/) lists upstream sources and coverage limits.

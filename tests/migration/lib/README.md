@@ -45,14 +45,11 @@ It compares each dynamic import with `require` and checks `path.posix` identity.
 Other checks use local contracts and independent vectors. `printf hello | gzip -n` supplies the gzip bytes.
 The module matrix checks both spellings of 20 modules, not every export.
 
-## Three compatibility gaps remain
+## The corpus requires every selected case to pass
 
-The runner reports exact differences and rejects new failures, changed failures and unexpected passes.
-Remove the corresponding expectation when a fix passes the original case.
-
-- **Opaque URLs.** Two delete cases retain a final space instead of `%20`, with and without a fragment.
-- **POSIX imports.** Both `path/posix` spellings work through `require` but fail through `import()`.
-- **Timer exports.** `timers/promises` exists but `timers.promises` does not.
+Opaque paths encode only the last space before a query or fragment.
+Both `path/posix` spellings resolve through `require` and `import()`.
+The `timers.promises` getter and named export share the `timers/promises` module.
 
 The [sandbox](../../../specs/032-sandbox/) deliberately restricts network requests, files, the environment and process creation.
 The checks require those restrictions independently of upstream compatibility.

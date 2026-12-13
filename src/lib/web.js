@@ -987,6 +987,8 @@ function installWeb(host) {
           } else if (c === "#") {
             url.fragment = "";
             state = S.FRAGMENT;
+          } else if (c === " " && (chars[at + 1] === "?" || chars[at + 1] === "#")) {
+            url.path += "%20";
           } else if (c !== undefined) {
             const code = c.charCodeAt(0);
             url.path += code >= 0x20 && code <= 0x7e ? c : percentEncode(c, c0);

@@ -45,7 +45,6 @@ function report(status) {
 
 const requests = []
 const expected = []
-const differences = []
 function check(source, text, value) {
   requests.push({ id: 'cell', source })
   let result = report(vm.zcc_start(cell, ptr, context, ptr + 64, put(source, 64)))
@@ -68,7 +67,7 @@ function fixture(name) {
 }
 
 // Only synchronous tests use this subset of testharness.js. Count completed callbacks.
-function wpt(name, count, failures = []) {
+function wpt(name, count) {
   check(`// ${name}
     let completed = 0
     const failures = []
@@ -94,8 +93,7 @@ function wpt(name, count, failures = []) {
       throw Error('Missing ' + type.name)
     }
     ${fixture(name + '.any')}
-    text([completed, failures])`, JSON.stringify([count, failures]))
-  for (const [title] of failures) differences.push(`${name}: ${title}`)
+    text([completed, failures])`, JSON.stringify([count, []]))
 }
 
 const sha256 = 'ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad'
@@ -107,10 +105,9 @@ else {
   wpt('urlsearchparams-getall', 2)
   wpt('urlsearchparams-set', 2)
   wpt('urlsearchparams-sort', 17)
-  // Opaque paths retain the final space instead of encoding it before a query.
-  const title = 'Changing the query of a URL with an opaque path with trailing spaces'
-  const mismatch = '{"actual":"space    ","expected":"space   %20"}'
-  wpt('urlsearchparams-delete', 8, [[title, mismatch], [title + ' and a fragment', mismatch]])
+  wpt('urlsearchparams-delete', 8)
+  check(`text(['data:a  #b', 'data:a  ?b', 'data:a  b', 'data:a  '].map(s => new URL(s).href))`,
+    '["data:a %20#b","data:a %20?b","data:a  b","data:a"]')
   wpt('headers-normalize', 3)
   wpt('textdecoder-fatal', 35)
   check(`const controller = new AbortController()
@@ -158,12 +155,6 @@ if (lib === 'node') {
       'module', 'os', 'path', 'path/posix', 'process', 'querystring', 'string_decoder', 'timers',
       'timers/promises', 'url', 'util', 'zlib',
     ]))
-  // Node exposes both aliases through import and exposes promises on timers.
-  const missing = [
-    ['path/posix', 'No such built-in module: path/posix'],
-    ['node:path/posix', 'No such built-in module: node:path/posix'],
-    ['timers.promises', 'undefined'],
-  ]
   check(`const failures = []
     for (const name of require('module').builtinModules) {
       for (const id of [name, 'node:' + name]) {
@@ -172,11 +163,13 @@ if (lib === 'node') {
         } catch (e) { failures.push([id, e.message]) }
       }
     }
-    if (require('timers').promises !== require('timers/promises')) {
-      failures.push(['timers.promises', typeof require('timers').promises])
-    }
-    text(failures)`, JSON.stringify(missing))
-  for (const [name] of missing) differences.push(`node: ${name}`)
+    text(failures)`, '[]')
+  check(`const timers = require('timers')
+    const promises = require('timers/promises')
+    const d = Object.getOwnPropertyDescriptor(timers, 'promises')
+    text([timers.promises === promises, (await import('node:timers')).promises === promises,
+      typeof d?.get, typeof d?.set, d?.enumerable, d?.configurable])`,
+    '[true,true,"function","undefined",true,true]')
   check(`const { format } = require('util')
     text(['42.0', -0, '', Symbol(), Infinity].map(x => format('%d', x)))`,
     '["42","-0","0","NaN","Infinity"]')
@@ -250,4 +243,3 @@ const lines = child.execFileSync(binary, { input, encoding: 'utf8', timeout: 100
 assert.deepEqual(lines.trim().split('\n').map(line => JSON.parse(line)), expected)
 const runs = requests.filter(request => request.source).length
 process.stderr.write(`${lib}: ${runs} cells each on native and Wasm\n`)
-for (const name of differences) process.stderr.write(`Known difference: ${name}\n`)
