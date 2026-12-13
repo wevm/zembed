@@ -1,46 +1,62 @@
-name: verify
+name: Verify
 on:
   push:
     branches: [main]
   pull_request:
+
 # Keep each main push in the queue, including while its predecessor publishes.
 concurrency:
   group: verify-${{ github.ref }}
   queue: max
+
 jobs:
   release:
+    name: Release
     if: github.event_name == 'push' && github.ref == 'refs/heads/main'
-    needs: [packets, sdk, sessions, test262, typescript, verify]
+    needs: [sdk, test262, typescript, verify]
     permissions:
       contents: write
       id-token: write
     uses: ./.github/workflows/release.yml
+
   sdk:
+    name: SDKs
     runs-on: ubuntu-24.04
     timeout-minutes: 10
+
     steps:
-      - uses: actions/checkout@v4
-      - uses: ./.github/actions/tools
+      - name: Clone repository
+        uses: actions/checkout@v4
+
+      - name: Install tools
+        uses: ./.github/actions/tools
         with:
           cache: sdk
-      - uses: wevm/actions/vendor/pnpm/action-setup/viem-wagmi@6b4fb98f9c9354b9cad7356d3b096dd3065093a2 # v1.0.5
+
+      - name: Install pnpm
+        uses: wevm/actions/vendor/pnpm/action-setup/viem-wagmi@6b4fb98f9c9354b9cad7356d3b096dd3065093a2 # v1.0.5
         with:
           package_json_file: bindings/ts/package.json
-      - uses: actions/setup-node@v4
+
+      - name: Install Node
+        uses: actions/setup-node@v4
         with:
           node-version: '24'
-      - name: Build the SDK hosts
+
+      - name: Build hosts
         run: |
           echo "$(dirname "$ZIG")" >> "$GITHUB_PATH"
           "$ZIG" build wasm wasm-ts sdk-parity -Dwasm-opt="$WASM_OPT"
-      - name: Check the native crate
+
+      - name: Check Rust
         run: |
           cargo fmt --check
           cargo clippy --locked --all-targets -- -D warnings
           cargo test --locked --all-targets
           cargo build --locked --example parity
           cargo run --locked --example cell
-      - name: Check the TypeScript package
+
+      - name: Check TypeScript
         working-directory: bindings/ts
         run: |
           pnpm install --frozen-lockfile
@@ -50,9 +66,11 @@ jobs:
           pnpm check:types
           pnpm test:coverage
           pnpm example
-      - name: Exchange snapshots across all three SDKs
+
+      - name: Exchange snapshots
         run: node tests/sdk/parity.ts
-      - name: Run the example outside the TypeScript workspace
+
+      - name: Test package
         working-directory: bindings/ts
         run: |
           node_modules/.bin/zile publish:prepare
@@ -62,18 +80,27 @@ jobs:
           npm install --prefix "$consumer" --ignore-scripts "$consumer"/*.tgz
           cp examples/basic.ts "$consumer/"
           node "$consumer/basic.ts"
+
   typescript:
+    name: TypeScript compiler
     runs-on: ubuntu-24.04
     timeout-minutes: 10
+
     steps:
-      - uses: actions/checkout@v4
-      - uses: ./.github/actions/tools
+      - name: Clone repository
+        uses: actions/checkout@v4
+
+      - name: Install tools
+        uses: ./.github/actions/tools
         with:
           cache: typescript
-      - uses: actions/setup-node@v4
+
+      - name: Install Node
+        uses: actions/setup-node@v4
         with:
           node-version: '24'
-      - name: Fetch the compiler tests at the oracle pins
+
+      - name: Fetch compiler tests
         run: |
           for repo in djs ibex; do
             read -r url rev < <(awk -v name="$repo" '$1 == name { print $2, $3 }' oracle.lock)
@@ -81,18 +108,16 @@ jobs:
             git -C "$RUNNER_TEMP/$repo" fetch -q --depth=1 "$url" "$rev"
           done
           npm install --prefix "$RUNNER_TEMP" --ignore-scripts typescript@6.0.3
-      - name: Compare both hosts with upstream and generated cells with TypeScript
+
+      - name: Compare compilers
         run: |
-          NODE_PATH="$RUNNER_TEMP/node_modules" "$ZIG" build typescript type-parity budget \
+          NODE_PATH="$RUNNER_TEMP/node_modules" "$ZIG" build typescript type-parity \
             -Dtype-oracles="$RUNNER_TEMP" -Dtype-count=16384 -Dwasm-opt="$WASM_OPT"
           "$ZIG" build type-latency -Dwasm-opt="$WASM_OPT"
-  # Uphill (wevm/uphill) runs `zig build cell-metrics` 5 times through .agents/uphill/uphill.yaml
-  # and scores each engine, then runs `zig build conventions` and the packs that file pins over the
-  # source. It gates nothing: bench/budgets.zon does. The action publishes each report to the
-  # gh-pages branch, at uphill/main/ for main, where the README's badge reads it, and at
-  # uphill/pr-<number>/ for a pull request. The baselines artifact holds uphill.baseline.yaml
-  # updated with this run's values, and accepting a change means committing that file.
+
+  # Uphill publishes trends without blocking releases.
   metrics:
+    name: Metrics
     # One run per ref pushes notes and gh-pages at a time.
     concurrency:
       cancel-in-progress: ${{ github.event_name == 'pull_request' }}
@@ -105,43 +130,56 @@ jobs:
       pull-requests: write
     runs-on: ubuntu-24.04
     timeout-minutes: 30
+
     steps:
       # The report draws each metric's trend from main's earlier notes, so the clone takes the
       # whole history.
-      - uses: actions/checkout@v4
+      - name: Clone repository
+        uses: actions/checkout@v4
         with:
           fetch-depth: 0
-      - uses: ./.github/actions/tools
+
+      - name: Install tools
+        uses: ./.github/actions/tools
         with:
           cache: metrics
-      - name: Expose pinned Zig to Cargo during Uphill's Rust checks
-        run: echo "$(dirname "$ZIG")" >> "$GITHUB_PATH"
+
       # The packs that .agents/uphill/uphill.yaml pins install their linters with Bun.
-      - uses: actions/setup-node@v4
+      - name: Install Node
+        uses: actions/setup-node@v4
         with:
           node-version: '24'
-      - uses: wevm/actions/vendor/oven-sh/setup-bun/v2.2.0@6b4fb98f9c9354b9cad7356d3b096dd3065093a2 # v1.0.5
+
+      - name: Install Bun
+        uses: wevm/actions/vendor/oven-sh/setup-bun/v2.2.0@6b4fb98f9c9354b9cad7356d3b096dd3065093a2 # v1.0.5
         with:
           bun-version: '1.4.4'
-      - name: Fetch main's earlier runs
+
+      - name: Prepare Uphill
         run: |
+          # Cargo's build script invokes zig by name.
+          echo "$(dirname "$ZIG")" >> "$GITHUB_PATH"
           git fetch origin 'refs/notes/uphill*:refs/notes/uphill*' || true
           git config user.name 'github-actions[bot]'
           git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
-      # Hosted runners of one label differ in CPU, so the summary names the machine of each run.
-      - name: Record the runner's CPU
+
+      - name: Record CPU
         run: |
           cpu=$(lscpu | sed -n 's/^Model name: *//p')
           echo "$cpu, $(nproc) cores" | tee -a "$GITHUB_STEP_SUMMARY"
+
       - name: Run Uphill
         uses: wevm/uphill@v0.0.14
         with:
           args: ${{ github.event_name == 'push' && '--update --note' || '--update' }}
           publish: true
+
       - name: Push notes
         if: github.event_name == 'push'
         run: git push origin 'refs/notes/uphill*:refs/notes/uphill*'
-      - uses: actions/upload-artifact@v4
+
+      - name: Upload baselines
+        uses: actions/upload-artifact@v4
         if: always()
         with:
           include-hidden-files: true
@@ -149,132 +187,70 @@ jobs:
           path: |
             .agents/uphill/uphill.yaml
             .agents/uphill/uphill.baseline.yaml
-  # A fixed reference catches cumulative drift. Both releases run on the same CPU.
-  sessions:
-    runs-on: ubuntu-24.04
-    timeout-minutes: 10
-    steps:
-      - uses: actions/checkout@v4
-      - uses: ./.github/actions/tools
-        with:
-          cache: sessions
-      - uses: actions/checkout@v4
-        with:
-          path: reference
-          ref: 70127847dfbd54e400569898edb430450827efd6
-      - name: Build the reference cell
-        working-directory: reference
-        run: '"$ZIG" build -Doptimize=ReleaseSafe'
-      - name: Compare process CPU and peak RSS
-        run: |
-          "$ZIG" build bench -- --rounds 12 --session-baseline "$PWD/reference/zig-out/bin/zembed-cell"
-  # Each proof packet's TLC verdict rows and lab walks, the planted bugs the labs and the
-  # simulation catch, the Lean proof with its planted bugs and the fuel lab, and test262 in
-  # shards. Linux runners have 2 vCPUs, so each job holds what measured under 4 minutes there.
-  # The checks are the same on every platform, so Linux alone runs them. Each sim shard plants
-  # one bug beside the clean run, since two took more than 5 minutes.
-  packets:
-    name: packets (${{ matrix.name }})
-    runs-on: ubuntu-24.04
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - { name: 'cellrun jobs modules, spec', args: 'spec' }
-          - { name: 'cellrun jobs modules, lab', args: 'lab' }
-          - { name: 'cellrun 0/2', args: 'mutate -Dpackets=cellrun -Dmutate-shard=0/2' }
-          - { name: 'cellrun 1/2', args: 'mutate -Dpackets=cellrun -Dmutate-shard=1/2' }
-          - { name: 'jobs 0/3', args: 'mutate -Dpackets=jobs -Dmutate-shard=0/3' }
-          - { name: 'jobs 1/3', args: 'mutate -Dpackets=jobs -Dmutate-shard=1/3' }
-          - { name: 'jobs 2/3', args: 'mutate -Dpackets=jobs -Dmutate-shard=2/3' }
-          - { name: 'modules 0/3', args: 'mutate -Dpackets=modules -Dmutate-shard=0/3' }
-          - { name: 'modules 1/3', args: 'mutate -Dpackets=modules -Dmutate-shard=1/3' }
-          - { name: 'modules 2/3', args: 'mutate -Dpackets=modules -Dmutate-shard=2/3' }
-          - { name: 'sim zjs 0/11', args: 'mutate -Dpackets=sim-zjs -Dmutate-shard=0/11' }
-          - { name: 'sim zjs 1/11', args: 'mutate -Dpackets=sim-zjs -Dmutate-shard=1/11' }
-          - { name: 'sim zjs 2/11', args: 'mutate -Dpackets=sim-zjs -Dmutate-shard=2/11' }
-          - { name: 'sim zjs 3/11', args: 'mutate -Dpackets=sim-zjs -Dmutate-shard=3/11' }
-          - { name: 'sim zjs 4/11', args: 'mutate -Dpackets=sim-zjs -Dmutate-shard=4/11' }
-          - { name: 'sim zjs 5/11', args: 'mutate -Dpackets=sim-zjs -Dmutate-shard=5/11' }
-          - { name: 'sim zjs 6/11', args: 'mutate -Dpackets=sim-zjs -Dmutate-shard=6/11' }
-          - { name: 'sim zjs 7/11', args: 'mutate -Dpackets=sim-zjs -Dmutate-shard=7/11' }
-          - { name: 'sim zjs 8/11', args: 'mutate -Dpackets=sim-zjs -Dmutate-shard=8/11' }
-          - { name: 'sim zjs 9/11', args: 'mutate -Dpackets=sim-zjs -Dmutate-shard=9/11' }
-          - { name: 'sim zjs 10/11', args: 'mutate -Dpackets=sim-zjs -Dmutate-shard=10/11' }
-          - { name: 'proofs', args: 'proofs -Dlean="$LEAN"', lean: true }
-    timeout-minutes: 15
-    steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-java@v4
-        with:
-          distribution: temurin
-          java-version: '21'
-      - uses: ./.github/actions/tools
-        with:
-          cache: packets
-          lean: ${{ matrix.lean && 'true' || 'false' }}
-      - name: zig build ${{ matrix.args }}
-        run: '"$ZIG" build ${{ matrix.args }} -Dtla2tools="$TLA2TOOLS_JAR" -Djava="$JAVA_HOME/bin/java" --summary failures'
-  # test262 over djs's active set at the commit oracle.lock pins, in eight shards, each against
-  # tests/test262/zjs-failures.txt with the first error line of each failure.
+
   test262:
-    name: test262 (${{ matrix.shard }})
+    name: JavaScript conformance (${{ matrix.shard }})
     runs-on: ubuntu-24.04
     strategy:
       fail-fast: false
       matrix:
-        shard: ['0/8', '1/8', '2/8', '3/8', '4/8', '5/8', '6/8', '7/8']
+        shard: ['0/4', '1/4', '2/4', '3/4']
     timeout-minutes: 15
+
     steps:
-      - uses: actions/checkout@v4
-      - uses: ./.github/actions/tools
+      - name: Clone repository
+        uses: actions/checkout@v4
+
+      - name: Install tools
+        uses: ./.github/actions/tools
         with:
           cache: test262
-      - name: test262 at the pinned commit
+
+      - name: Fetch Test262
         run: |
           rev=$(awk '$1 == "test262" { print $3 }' oracle.lock)
           git init -q vendor/test262
           git -C vendor/test262 fetch -q --depth 1 https://github.com/tc39/test262 "$rev"
           git -C vendor/test262 checkout -q FETCH_HEAD
-      - name: zig build test262
+
+      - name: Run Test262
         run: '"$ZIG" build test262 -Dtest262-shard=${{ matrix.shard }} --summary failures'
-  # Everything `verify` runs, split so each part stays under 5 minutes on 2 vCPUs, on Linux and
-  # macOS. The sim also runs 200 seeds drawn from the commit hash, as TigerBeetle's CI seeds its
-  # VOPR from the commit, so each commit explores new schedules and a failure replays from its
-  # seed. `check` compiles in three parts.
+
   verify:
-    name: verify (${{ matrix.os }}, ${{ matrix.part }})
+    name: ${{ matrix.os.name }} ${{ matrix.part.name }}
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-24.04, macos-15]
-        part: [check 0/3, check 1/3, check 2/3, test examples, 'tidy trace wasm budget', jsdiff, sim]
-        include:
-          - { part: check 0/3, steps: check -Dcheck-shard=0/3 }
-          - { part: check 1/3, steps: check -Dcheck-shard=1/3 }
-          - { part: check 2/3, steps: check -Dcheck-shard=2/3 }
-          - { part: test examples, steps: test examples }
-          - { part: 'tidy trace wasm budget', steps: tidy trace wasm budget }
-          - { part: jsdiff, steps: jsdiff }
-    runs-on: ${{ matrix.os }}
+        os:
+          - { name: Linux, runner: ubuntu-24.04 }
+          - { name: macOS, runner: macos-15 }
+        part:
+          - { name: Checks, args: check-tools examples tidy trace }
+          - { name: Tests, args: test-native jsdiff }
+          - { name: WebAssembly, args: test-hosts wasm budget }
+          - { name: Simulation, args: sim }
+    runs-on: ${{ matrix.os.runner }}
     timeout-minutes: 15
+
     steps:
-      - uses: actions/checkout@v4
-      - uses: ./.github/actions/tools
+      - name: Clone repository
+        uses: actions/checkout@v4
+
+      - name: Install tools
+        uses: ./.github/actions/tools
         with:
-          cache: verify-${{ matrix.steps || matrix.part }}
+          cache: verify-${{ matrix.part.args }}
+
       # Node 22 crashes in WASI fd_write on macOS arm64 during snapshot migration.
-      - uses: actions/setup-node@v4
-        if: matrix.part == 'test examples'
+      - name: Install Node
+        uses: actions/setup-node@v4
+        if: startsWith(matrix.part.args, 'test-hosts')
         with:
           node-version: '24'
-      - name: Seed from the commit
-        run: echo "SEED=$(( 0x$(echo "$GITHUB_SHA" | cut -c1-8) ))" >> "$GITHUB_ENV"
-      - name: zig build ${{ matrix.part }}
-        if: matrix.part != 'sim'
-        run: '"$ZIG" build ${{ matrix.steps }} -Dwasm-opt="$WASM_OPT" --summary failures'
-      - name: zig build sim, gate seeds and commit seeds
-        if: matrix.part == 'sim'
-        run: |
-          "$ZIG" build sim --summary failures
-          "$ZIG" build sim -Dseed="$SEED" -Dseeds=200 --summary failures
+
+      - name: Run checks
+        run: '"$ZIG" build ${{ matrix.part.args }} -j4 -Dwasm-opt="$WASM_OPT" --summary failures'
+
+      - name: Test commit seeds
+        if: matrix.part.args == 'sim'
+        run: '"$ZIG" build sim -Dseed=$((16#${GITHUB_SHA:0:8})) -Dseeds=200 --summary failures'

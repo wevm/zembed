@@ -23,7 +23,6 @@ zig build tidy                     # layering, purity, banned and deprecated API
 zig build trace                    # every law has an invariant, a mutation, and a test
 zig build wasm                     # zig-out/bin/zembed-cell.wasm, through wasm-opt -Oz
 zig build budget                   # the sizes of zembed-cell and the wasm against bench/budgets.zon
-zig build docs                     # the reference in zig-out/docs
 zig build spec lab -Dtla2tools=$JAR -Djava=$(which java)   # TLC verdict tables and the lab walks
 zig build mutate -Dtla2tools=$JAR  # plant each recorded bug and require its check to catch it
 zig build mutate -Dpackets=sim-zjs -Dmutate-shard=0/4      # one shard of the sim's planted bugs
@@ -247,6 +246,7 @@ Citation keys:
 
 ### Build
 
+- **GitHub Actions.** Separate YAML sections, jobs and steps with blank lines. Capitalize workflow, action and job display names. Give every step a one- to three-word label, such as `Clone repository` or `Check types`.
 - **Zero dependencies in `build.zig.zon`.** Dependencies "inevitably lead to supply chain attacks, safety and performance risk, and slow install times" (TS L476-L493). fx's `.dependencies = .{}` matches. No other engine links into any build.
 - **Tooling is Zig.** Write tools as `tools/*.zig` run by the build, not system tools (TS L476-L493, build system docs, Generating Files). A shell script is allowed only as a bootstrap before a Zig binary exists or as a thin wrapper with no logic.
 - **Expose `standardTargetOptions` and `standardOptimizeOption`, and pass config through `b.addOptions()`** ([build system docs](https://ziglang.org/learn/build-system/)). "Libraries should not dictate the consumer's optimization mode" (fx `references/testing-build-size.md`).

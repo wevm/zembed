@@ -138,10 +138,6 @@ pub fn build(b: *std.Build) void {
     // A consumer installs the module under its own name: `dependency.namedLazyPath("zembed-cell.wasm")`.
     b.addNamedLazyPath("zembed-cell.wasm", cell_wasm);
 
-    // The reference documentation, from the engine's doc comments.
-    const docs_lib = b.addLibrary(.{ .name = "zembed", .root_module = zembed });
-    b.step("docs", "Write the reference documentation to zig-out/docs").dependOn(&b.addInstallDirectory(.{ .source_dir = docs_lib.getEmittedDocs(), .install_dir = .prefix, .install_subdir = "docs" }).step);
-
     // A package that depends on zembed configures only the modules and artifacts above, as
     // ZLS does, so it never reads the tables below or builds the oracle.
     if (!b.isRoot()) return;
@@ -160,10 +156,15 @@ pub fn build(b: *std.Build) void {
     b.step("rust", "Build the native Rust bridge").dependOn(&b.addInstallArtifact(rust, .{}).step);
 
     const check = b.step("check", "Compile everything, run nothing");
-    const check_shard = b.option([]const u8, "check-shard", "Compile only programs I, I+N, and so on, as I/N (default 0/1)");
-    var checks: Check = .{ .step = check, .shard = parseShard(check_shard orelse "0/1") };
-    checks.add(&zembed_cell.step);
-    const test_step = b.step("test", "Run the snapshot reader's corpus and the module graphs");
+    // The examples and simulation already compile their own programs in CI.
+    const tools = b.step("check-tools", "Compile the cell, test262 runner and labs");
+    check.dependOn(tools);
+    tools.dependOn(&zembed_cell.step);
+    const test_step = b.step("test", "Run native and cross-host tests");
+    const hosts = b.step("test-hosts", "Check migration, wasm fleets and typed cells");
+    const native_tests = b.step("test-native", "Run corpora, module graphs and benchmark smoke tests");
+    test_step.dependOn(hosts);
+    test_step.dependOn(native_tests);
 
     const sdk_parity = b.addExecutable(.{
         .name = "sdk-parity",
@@ -182,7 +183,7 @@ pub fn build(b: *std.Build) void {
     const examples = b.step("examples", "Build and run each example");
     for ([_][]const u8{ "evaluate", "cell", "sdk" }) |name| {
         const exe = b.addExecutable(.{ .name = b.fmt("example-{s}", .{name}), .root_module = b.createModule(.{ .root_source_file = b.path(b.fmt("examples/{s}.zig", .{name})), .target = target, .optimize = optimize, .imports = &.{ .{ .name = "zembed", .module = zembed }, .{ .name = "cell", .module = cell }, .{ .name = "sdk", .module = sdk } } }) });
-        checks.add(&exe.step);
+        check.dependOn(&exe.step);
         examples.dependOn(&parallel(b.addRunArtifact(exe)).step);
     }
 
@@ -204,11 +205,11 @@ pub fn build(b: *std.Build) void {
     migration.addFileArg(b.path("tests/migration/check.mjs"));
     migration.addArtifactArg(native);
     migration.addArtifactArg(wasi);
-    test_step.dependOn(&migration.step);
+    hosts.dependOn(&migration.step);
     const wasm_fleet = parallel(b.addSystemCommand(&.{ "node", "--no-warnings" }));
     wasm_fleet.addFileArg(b.path("tests/migration/fleet.mjs"));
     wasm_fleet.addFileArg(cell_wasm);
-    test_step.dependOn(&wasm_fleet.step);
+    hosts.dependOn(&wasm_fleet.step);
     b.step("migration", "Resume native and Wasm cells across hosts").dependOn(&migration.step);
     const diff_zembed = hostTool(b, "zembed-cell", "src/cell/main.zig", &.{.{ .name = "backend", .module = host_cell }});
     // Stripped, as `zembed-cell` ships, since `cell-metrics` measures it.
@@ -223,7 +224,7 @@ pub fn build(b: *std.Build) void {
         typed.addArg(dir);
         typed.setCwd(b.path("."));
     }
-    test_step.dependOn(&typed.step);
+    hosts.dependOn(&typed.step);
     b.step("typescript", "Check typed cells on native and Wasm hosts").dependOn(&typed.step);
     const pairs = hostTool(b, "type-pairs", "tests/migration/pairs.zig", &.{
         .{ .name = "cell", .module = host_cell },
@@ -270,7 +271,7 @@ pub fn build(b: *std.Build) void {
         if (b.option([]const u8, "test262-only", "Run the test262 tests under one path prefix")) |p| t262_run.addArgs(&.{ "--only", p });
         if (b.option([]const u8, "test262-shard", "Run only part I of N of the tests, as I/N")) |s| t262_run.addArgs(&.{ "--shard", s });
         b.step("test262", "Run test262 on the engine over djs's active set").dependOn(&t262_run.step);
-        checks.add(&t262_exe.step);
+        tools.dependOn(&t262_exe.step);
 
         const jsmod_exe = hostTool(b, "jsmod", "tools/jsmod.zig", &.{ .{ .name = "js", .module = host_js }, .{ .name = "cell", .module = host_cell } });
         jsmod_exe.root_module.link_libc = true;
@@ -279,7 +280,7 @@ pub fn build(b: *std.Build) void {
         jsmod_run.addArg("tests/js/modules.txt");
         if (b.option([]const u8, "jsmod-case", "Run one jsmod case by name")) |name| jsmod_run.addArgs(&.{ "--only", name });
         b.step("jsmod", "Run ES module graphs on the engine against their recorded output").dependOn(&jsmod_run.step);
-        test_step.dependOn(&jsmod_run.step);
+        native_tests.dependOn(&jsmod_run.step);
     }
 
     // The snapshot reader reads bytes from outside the process, so it is fuzzed past the
@@ -288,7 +289,7 @@ pub fn build(b: *std.Build) void {
     // step: zig build fuzz-snapshot --fuzz=N.
     const snapshot_fuzz = b.addTest(.{ .root_module = b.createModule(.{ .root_source_file = b.path("src/snapshot_fuzz.zig"), .target = target, .optimize = .ReleaseSafe }) });
     b.step("fuzz-snapshot", "Fuzz the snapshot reader past its checksum: zig build fuzz-snapshot --fuzz[=N]").dependOn(&b.addRunArtifact(snapshot_fuzz).step);
-    test_step.dependOn(&b.addRunArtifact(snapshot_fuzz).step);
+    native_tests.dependOn(&b.addRunArtifact(snapshot_fuzz).step);
 
     const type_fuzz = b.addTest(.{ .root_module = b.createModule(.{
         .root_source_file = b.path("tests/typescript.zig"),
@@ -298,7 +299,7 @@ pub fn build(b: *std.Build) void {
     }) });
     const type_corpus = b.addRunArtifact(type_fuzz);
     b.step("fuzz-typescript", "Fuzz type erasure through a cell").dependOn(&type_corpus.step);
-    test_step.dependOn(&type_corpus.step);
+    native_tests.dependOn(&type_corpus.step);
 
     // Tidy: layering, banned APIs, prose, and formatting.
     const tidy_run = parallel(b.addRunArtifact(devTool(b, "tidy", "tools/tidy.zig", &.{})));
@@ -346,7 +347,7 @@ pub fn build(b: *std.Build) void {
                 },
             }),
         });
-        checks.add(&lab_exe.step);
+        tools.dependOn(&lab_exe.step);
         // The check script gets each lab's graph and arguments, in the order of `labs`.
         var lab_check: std.ArrayList([]const u8) = .empty;
         lab_check.appendSlice(b.allocator, &.{ b.fmt("tests/labs/{s}_check.sh", .{packet.name}), b.graph.zig_exe }) catch @panic("OOM");
@@ -444,32 +445,55 @@ pub fn build(b: *std.Build) void {
             .{ .name = "cell", .module = sim_cell },
             .{ .name = "jsgen", .module = b.createModule(.{ .root_source_file = b.path("tools/jsgen.zig"), .target = b.graph.host, .optimize = sim_mode }) },
         } }) });
-        checks.add(&exe.step);
-        const run = b.addRunArtifact(exe);
+        check.dependOn(&exe.step);
         const first = sim_seed orelse 0;
         const count = sim_seeds orelse if (sim_seed != null) 1 else if (full) sim.seeds else sim.gate_seeds;
         // Shard I of N runs the Ith of N equal parts of the range, the last one shorter.
         const chunk = std.math.divCeil(u64, count, sim_shard.count) catch unreachable;
         const skip = @min(count, chunk * sim_shard.index);
-        run.setCwd(b.path("."));
-        run.addArg(b.fmt("{d}", .{first + skip}));
-        run.addArg(b.fmt("{d}", .{@min(chunk, count - skip)}));
-        if (sim_seed != null and sim_seeds == null) {
-            run.addArg("--trace");
-            run.has_side_effects = true;
-        } else _ = parallel(run);
-        sim_step.dependOn(&run.step);
+        // Three workers share one full-run binary. The build runner limits concurrency with -j.
+        const length = @min(chunk, count - skip);
+        if (length == 0) std.debug.panic("empty simulation shard", .{});
+        const batch = if (full) std.math.divCeil(u64, length, 3) catch unreachable else length;
+        var start: u64 = 0;
+        while (start < length) {
+            const size = @min(batch, length - start);
+            const run = b.addRunArtifact(exe);
+            run.setCwd(b.path("."));
+            run.addArg(b.fmt("{d}", .{first + skip + start}));
+            run.addArg(b.fmt("{d}", .{size}));
+            if (sim_seed != null and sim_seeds == null) {
+                run.addArg("--trace");
+                run.has_side_effects = true;
+            } else _ = parallel(run);
+            sim_step.dependOn(&run.step);
+            start += size;
+        }
         var offset: u32 = 0;
         if (selected(only_packets, "sim-zjs")) for (sim.tables, 0..) |table, index| {
             const sim_check: []const []const u8 = &.{ "tests/sim/zjs_check.sh", b.graph.zig_exe, "0", b.fmt("{d}", .{sim.mutate_seeds}) };
             offset += plantAll(b, .{ .step = mutate, .exe = mutate_exe, .table = b.fmt("{s}.mutations.json", .{table}), .name = b.fmt("sim-{s}", .{std.fs.path.basename(table)}), .check = sim_check, .after = &.{}, .shard = mutate_shard, .clean = index == 0, .offset = offset });
+            // The first table's clean run occupies a slot before the next table's bugs.
+            if (index == 0) offset += 1;
         };
     }
 
     // Sizes against bench/budgets.zon: the stripped ReleaseSafe cell and the wasm module.
-    const budget_cell = b.addExecutable(.{ .name = "zembed-cell-budget", .root_module = b.createModule(.{ .root_source_file = b.path("src/cell/main.zig"), .target = target, .optimize = .ReleaseSafe, .imports = &.{.{ .name = "backend", .module = jsCellModule(b, target, .ReleaseSafe, realm_stored) }} }) });
-    budget_cell.root_module.strip = true;
-    if (target.result.os.tag == .linux) budget_cell.root_module.unwind_tables = .none;
+    const budget_cell = if (target.query.isNative()) diff_zembed else cross: {
+        const backend = jsCellModule(b, target, .ReleaseSafe, realm_stored);
+        const exe = b.addExecutable(.{
+            .name = "zembed-cell-budget",
+            .root_module = b.createModule(.{
+                .root_source_file = b.path("src/cell/main.zig"),
+                .target = target,
+                .optimize = .ReleaseSafe,
+                .strip = true,
+                .imports = &.{.{ .name = "backend", .module = backend }},
+            }),
+        });
+        if (target.result.os.tag == .linux) exe.root_module.unwind_tables = .none;
+        break :cross exe;
+    };
     const budget_run = parallel(b.addRunArtifact(devTool(b, "budget", "bench/budget.zig", &.{})));
     budget_run.addFileArg(b.path("bench/budgets.zon"));
     budget_run.addArg("cell_bytes");
@@ -501,7 +525,7 @@ pub fn build(b: *std.Build) void {
     bench.addPassthruArgs();
     b.step("bench", "Compare workload time and peak memory on local JS engines").dependOn(&bench.step);
     smoke.addArgs(&.{ "--bench", "1" });
-    test_step.dependOn(&smoke.step);
+    native_tests.dependOn(&smoke.step);
     const density = hostTool(b, "cell-memory", "bench/memory.zig", &.{.{ .name = "backend", .module = host_cell }});
     const measure = b.addRunArtifact(density);
     measure.addArg(b.option([]const u8, "cells", "Number of concurrent cells") orelse "100");
@@ -510,7 +534,7 @@ pub fn build(b: *std.Build) void {
     if (b.graph.host.result.os.tag == .linux and b.graph.host.result.cpu.arch == .x86_64) {
         const fleet = parallel(b.addRunArtifact(density));
         fleet.addArg("512");
-        test_step.dependOn(&fleet.step);
+        native_tests.dependOn(&fleet.step);
     }
     cell_metrics_run.addArgs(&.{ "--djs", b.option([]const u8, "cell-metrics-djs", "djs CLI binary for the cell metrics") orelse "" });
     cell_metrics_run.addArgs(&.{ "--ibex", b.option([]const u8, "cell-metrics-ibex", "ibex CLI binary for the cell metrics") orelse "" });
@@ -670,20 +694,6 @@ const Planted = struct {
 
 /// `-Dmutate-shard` and `-Dsim-shard`: parts `index`, `index + count`, and so on.
 const Shard = struct { index: u32, count: u32 };
-
-/// The programs `check` compiles, which `-Dcheck-shard` splits across CI jobs in order.
-const Check = struct {
-    step: *std.Build.Step,
-    shard: Shard,
-    seen: u32 = 0,
-
-    /// Makes `check` compile `program` when it falls in this shard.
-    fn add(c: *Check, program: *std.Build.Step) void {
-        std.debug.assert(c.shard.index < c.shard.count);
-        if (c.seen % c.shard.count == c.shard.index) c.step.dependOn(program);
-        c.seen += 1;
-    }
-};
 
 fn parseShard(text: []const u8) Shard {
     const slash = std.mem.indexOfScalar(u8, text, '/') orelse std.debug.panic("shard {s}: expected I/N", .{text});
