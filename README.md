@@ -18,7 +18,7 @@ Pause a script halfway through a loop. Store it in a database, resume it on anot
 
 The host controls memory, execution budgets and I/O. The native interpreter can [speed up hot loops](#transient-tiering) without a JIT compiler or a change to the snapshot format.
 
-A **cell** holds one JavaScript computation. In the examples below, `tools` calls ask the host for input and `text` emits output.
+A **cell** holds one JavaScript computation. In the [walkthrough](#walkthrough), `tools.lookup` asks the host for input and `text` emits output.
 
 ## Quick Prompt
 
@@ -63,36 +63,6 @@ The host restores snapshot $S$ and supplies input $I$, such as a tool result. At
                   output
 ```
 
-<details>
-<summary>Example: compare three timeout settings against the same traffic</summary>
-
-An agent needs to predict how many requests each timeout would cut short. The host returns a fixed sample from each replica.
-
-```js
-// Read both replicas once, before the host chooses a timeout.
-const east = await tools.latencies({ region: 'east' }) // [80, 250, 900]
-const west = await tools.latencies({ region: 'west' }) // [120, 400, 650]
-const samples = east.concat(west)
-const timeout = await tools.timeoutMs()
-text(samples.filter(ms => ms > timeout).length)
-```
-
-The host saves one snapshot at `timeoutMs` and restores it three times. Each copy receives a different answer to the same pending call.
-
-```text
-           six requests
-                  |
-               snapshot
-              /   |    \
-            250  500   1000   timeout (ms)
-             |    |     |
-             3    2     0     requests over the limit
-```
-
-**Why it matters.** All three comparisons use the same traffic, even if new requests arrive. No branch queries the replicas again.
-
-</details>
-
 ### Preemptible snapshots
 
 An `await` offers a natural place to pause. A long calculation might never reach one.
@@ -113,31 +83,6 @@ The host can limit a turn to a slice of work. When the slice ends, the cell can 
     +-------------+           +-------------+
 ```
 
-<details>
-<summary>Example: count server errors across log files</summary>
-
-An agent scans logs for 5xx responses after a deployment. One large file can exhaust a worker's slice.
-
-```js
-// The host returns one HTTP status and path per line.
-const files = await tools.listLogs({ deploy: 'v42' })
-const errors = {}
-for (const file of files) {
-  const log = await tools.readLog({ file })
-  for (const line of log.split('\n')) {
-    const [status, path] = line.split(' ')
-    if (status.startsWith('5')) errors[path] = (errors[path] || 0) + 1
-  }
-}
-text(errors)
-```
-
-For example, `api.log` contains `503 /cart` and `200 /pay`. `worker.log` contains `502 /cart`. The cell returns `{"/cart":2}`.
-
-**Why it matters.** The inner loop has no `await`. A new worker can resume mid-file without fetching the log again or counting a line twice.
-
-</details>
-
 ### Portable execution
 
 A native process and a WebAssembly instance use different memory addresses. A [snapshot](src/snapshot.zig) stores heap references as offsets and writes fields as little-endian words. No process pointer crosses the boundary.
@@ -154,29 +99,6 @@ A native process and a WebAssembly instance use different memory addresses. A [s
 
 Both hosts need a compatible snapshot format and the same [initial realm](#shared-realms). The receiving host supplies its own buffers and clock.
 
-<details>
-<summary>Example: hand off a pull request review</summary>
-
-A native worker lists changed files. A WASI worker takes over while the cell waits for the first diff.
-
-```js
-// Fetch diffs only for database migrations.
-const files = await tools.changedFiles({ pr: 42 }) // ['README.md', 'db/042.sql']
-for (const path of files) {
-  if (!path.endsWith('.sql')) continue
-  const diff = await tools.diff({ pr: 42, path })
-  if (/^\+.*DROP COLUMN/im.test(diff)) text(path)
-}
-```
-
-For `+ALTER TABLE users DROP COLUMN fax`, the new worker emits `db/042.sql`.
-
-The [migration test](tests/migration/check.mjs) checks both directions with a [separate program](tests/migration/main.zig). Each source process exits before the destination starts. The test compares the result with an uninterrupted run.
-
-**Why it matters.** The destination needs the snapshot bytes and a compatible engine. It has no access to the original process or its call stack.
-
-</details>
-
 ### Fuel conservation
 
 The host sets a total work budget in **fuel** and a slice for each turn. A shorter slice lets other cells run sooner. It should cost the script no extra fuel.
@@ -192,33 +114,6 @@ The host sets a total work budget in **fuel** and a slice for each turn. A short
 ```
 
 An optimized loop charges for the calls and branches it takes. The [fuel model](spec/cellrun/Fuel.lean) proves that splitting the same work across slices preserves its total cost.
-
-<details>
-<summary>Example: find failed CI jobs that may pass on retry</summary>
-
-An agent checks failed jobs for network errors. Suppose one long log needs six fuel units for a match, but the scheduler allows four per turn.
-
-```js
-// Return only the IDs of jobs with a network error.
-const jobs = await tools.failedJobs({ run: 81 }) // [12, 15]
-for (const id of jobs) {
-  const log = await tools.jobLog({ id })
-  if (/connection refused|network timeout/i.test(log)) text(id)
-}
-```
-
-Restarting the match each turn could prevent progress. Instead, zembed finishes the match and [charges the overdraft](src/cell/cellrun.zig) against the remaining budget.
-
-| Illustrative budget | Fuel units |
-| :--- | ---: |
-| Before the match | 12 |
-| Current slice | 4 |
-| Additional cost of the match | 2 |
-| After the match | 6 |
-
-**Why it matters.** The platform can shorten turns under load without giving long matches a discount. Fuel measures engine work separately from host calls or elapsed time.
-
-</details>
 
 ### Shared realms
 
@@ -237,33 +132,6 @@ Every cell starts with a JavaScript environment, or **realm**. The [initial imag
 ```
 
 Snapshots use the same starting point. Within the initial image, zembed writes only the 16-byte blocks that differ. It stores new heap objects separately.
-
-<details>
-<summary>Example: deduplicate alerts per repository</summary>
-
-Each repository has a cell that routes build failures to its maintainers. Both `api` and `web` can report a failure for build 42.
-
-```js
-// Send one alert per build in this batch, even if several jobs fail.
-const builds = new Set()
-const failures = await tools.failedBuilds() // [42, 42, 43]
-for (const build of failures) {
-  if (builds.has(build)) continue
-  builds.add(build)
-  await tools.notifyMaintainers({ build })
-}
-```
-
-The [Linux fleet benchmark](bench/README.md#memory-across-cells) gives each cell a distinct prototype property and checks isolation. It measures proportional set size (PSS), which divides shared pages among their mappings.
-
-| 10,000 cells | Separate copies | Shared image |
-| :--- | ---: | ---: |
-| Waiting on host calls | 5,583 MiB | 591 MiB |
-| After recycling | 5,591 MiB | 552 MiB |
-
-**Why it matters.** The cells share the builtin `Set` implementation. An alert for build 42 in `api` cannot suppress the alert in `web`.
-
-</details>
 
 ### Shape-delta compression
 
@@ -288,30 +156,13 @@ The [snapshot encoder](src/snapshot.zig) groups allocations by layout. It stores
 
 The diagram illustrates the pattern with field values. The encoder works on heap words without inspecting JavaScript property names.
 
-<details>
-<summary>Example: look up failed requests in an archive</summary>
-
-An agent needs the traces for failed requests. The archive stores one 64-byte entry per request in ID order, starting at zero.
-
-```js
-// Keep only the byte ranges the archive needs to read.
-const ids = await tools.failedRequestIds({ run: 81 }) // [1000, 1001, 1002]
-const ranges = ids.map(id => ({ id, offset: id * 64, length: 64 }))
-const archive = await tools.locateArchive({ run: 81 })
-text(await tools.readRanges({ archive, ranges }))
-```
-
-**Why it matters.** While `locateArchive` waits, the snapshot holds three ranges with offsets 64000, 64064 and 64128. The encoder can exploit that spacing without a custom format.
-
-</details>
-
 ### Frame-relative register windows
 
 Each function call has a **frame**. Its registers are numbered slots for arguments, locals and temporary values. The [interpreter](src/run.zig) counts from the frame's base, so register 0 can hold a different value in each call.
 
 The [compiler](src/registers.zig) records where each instruction's window ends relative to that base. For an ordinary function call, the first argument already sits where the callee's window starts.
 
-When `remaining(500, 30)` calls `cost(30)`, both frames use the same stack. Each frame counts register 0 from its own base:
+When `remaining(500, 30)` calls `cost(30)`, both frames use the same stack. At 8 cents per minute, `cost` returns 240 cents. Each frame counts register 0 from its own base:
 
 ```text
                             Stack during cost(30)
@@ -324,28 +175,6 @@ remaining base A --> A + 0  | budget  = 500       | remaining register 0
      cost base B --> B + 0  | minutes = 30        | cost register 0
                             +---------------------+
 ```
-
-<details>
-<summary>Example: check how much of a build budget remains</summary>
-
-An agent reads a project's budget and its latest build time. The runner costs 8 cents per minute.
-
-```js
-// Keep the budget in cents while the helper prices the build.
-function cost(minutes) {
-  return minutes * 8
-}
-function remaining(budget, minutes) {
-  return budget - cost(minutes)
-}
-const budget = await tools.budgetCents({ project: 'api' }) // 500
-const minutes = await tools.buildMinutes({ project: 'api' }) // 30
-text(remaining(budget, minutes)) // 260
-```
-
-**Why it matters.** If the cell pauses inside `cost`, the caller still holds 500 for the subtraction. When `cost` returns, the interpreter puts 240 in the caller's result slot. `remaining` subtracts 240 from 500 and returns 260.
-
-</details>
 
 ### Transient tiering
 
@@ -366,68 +195,6 @@ The native interpreter builds temporary [register programs](src/loop.zig) for el
 How does the next worker recover an object that the optimizer never built? For some loops, zembed reserves the last iteration of a batch for ordinary execution. The original instructions construct the object.
 
 For variable costs, the [trace](src/trace.zig) holds one iteration back until the next passes its checks and fits the fuel budget. The snapshot keeps the program state and leaves the trace behind.
-
-<details>
-<summary>Example: validate a configuration change before a rollout</summary>
-
-An agent proposes a longer staging timeout. It checks each service's limit before it saves the change.
-
-```js
-// A single incompatible service blocks the change.
-const current = await tools.readTimeout({ env: 'staging' }) // 1500
-const limits = await tools.serviceLimits({ env: 'staging' }) // [5000, 2500]
-const ms = current * 2
-if (limits.length && limits.every(limit => ms <= limit)) {
-  await tools.saveTimeout({ env: 'staging', ms })
-  text(await tools.readTimeout({ env: 'staging' }))
-} else text('Blocked')
-```
-
-The [predicate fast path](src/array_loop.zig) checks the actual `every` method and callback instructions. If a check fails, ordinary JavaScript takes over.
-
-**Why it matters.** The 2,500 ms limit blocks the 3,000 ms draft. In a large fleet, one rollout can run the same predicate thousands of times. A later worker needs the draft and limits, not the optimized code.
-
-</details>
-
-### Execution invariants
-
-Two cells can print the same answer and still disagree about how much fuel remains. A restart might expose the difference only after the next host call.
-
-The [simulator](tests/sim/zjs.zig) checks a **snapshot fixed point**. It restores a snapshot and immediately saves it again, before the script takes another step. The two snapshots must match byte for byte.
-
-```text
- Snapshot A --------> restore --------> save --------> Snapshot B
-     |                                                     |
-     +------------------- identical bytes -----------------+
-```
-
-| Method | What it checks |
-| :--- | :--- |
-| [Lean](spec/cellrun/Execution.lean) | Proves properties of register execution, reconstruction and snapshots in the model. |
-| [TLA+](spec/) | Checks the cell protocol, job queue and module evaluation within declared bounds. |
-| [Simulation](tests/sim/zjs.zig) | Compares real runs across pauses, restores, garbage collections and allocation failures. |
-
-The proofs cover the models. For example, Lean proves when one ordinary iteration suffices to reconstruct a record. The implementation must still recognize an eligible loop correctly.
-
-<details>
-<summary>Example: reconcile a payout after a worker restart</summary>
-
-An agent checks a payout against the ledger after refunds. The worker saves the cell while it waits for the bank.
-
-```js
-// Report only the discrepancy in cents.
-const payout = 'p_42'
-const entries = await tools.ledger({ payout }) // [5000, -700, 200]
-const expected = entries.reduce((sum, cents) => sum + cents, 0)
-const settled = await tools.settlement({ payout }) // 4400
-text(expected - settled) // 100
-```
-
-The host can compare the snapshot bytes before it supplies the settlement amount. It can also compare the final report and remaining fuel with an uninterrupted run.
-
-**Why it matters.** A correct balance alone cannot reveal a reset budget. The host still owns external effects and must prevent duplicate payments independently of the snapshot.
-
-</details>
 
 ## Comparison
 
