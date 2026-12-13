@@ -32,7 +32,16 @@ The threaded interpreter can also leave dispatch at an unconditional backward ju
 
 Let `B` and `K` denote `top - pinned` before and after a collection, in bytes. The next
 threshold is `K + max(896 KiB, G)`, with saturating arithmetic. `G` equals `4K` if
-`K > floor(B / 2)` and `K` otherwise. High survival postpones another expensive walk.
+`K > B - floor(B / 5)` and `K + floor(K / 4)` otherwise. High survival postpones
+another expensive walk. The smaller allowance covers one replacement plus temporaries.
+
+When both heap use above the realm and the requested capacity reach 896 KiB, a
+[buffer constructor](../../src/typed.zig) checks their sum. If it exceeds the threshold,
+the constructor requests collection before allocation. The retry checks only the hard limit.
+
+After allocation, a constructor with at least 896 KiB of capacity leaves at least
+896 KiB of headroom under the soft threshold. This avoids a walk at the next loop edge
+while both the old and new buffers remain live.
 
 The cell host has a separate snapshot rule. At a permitted stop it clears `current_native`
 because no native call remains active. It collects before writing if `top - pinned` exceeds
@@ -171,6 +180,9 @@ after   | frozen | pinned     | live A | live B | free ...
 2. **Rewrite.** Visit roots and live mutable fields while the old headers remain accessible. Replace each reference with its destination, preserving value tags.
 3. **Slide.** Copy live movable cells toward lower addresses in source order with overlap-safe moves. Clear survivor marks and set `top` to the end of the last survivor.
 
+During assignment, the first dead movable cell in each consecutive run takes the size of
+the whole run. Rewrite and slide then skip that run in one step.
+
 A dead mutable pinned cell cannot leave a gap. Sliding reclassifies it as raw bytes of
 the same extent with zero used length. Its old contents no longer supply edges. The
 collection count advances, invalidating cached locations tied to the previous count.
@@ -223,6 +235,7 @@ work bounds, not measured pause times.
 | Conditional reachability | [`weak-ephemeron-chains`](../../tests/js/objects.js) inserts chains in opposite orders. The [recording](../../tests/js/objects.out) reports `3000,3000`. `weak-churn` also creates value-to-key cycles. |
 | Spare capacity and cursors | [`array-shrink-releases` and `collection-iterate-across-compaction`](../../tests/js/objects.js) cover four ways to shrink arrays and both direct and suspended iteration. The [runner](../../tools/jsdiff.zig) compares replies, not reclaimed byte counts. |
 | Root and retry schedules | The [simulation](../../tests/sim/zjs.zig) forces collections at stops, checks `gc.verify`, compares fuel and replies and checks snapshot round trips. Small-heap and injected schedules exempt memory exhaustion from equality. |
+| Rotating buffers and rows | On Linux, [`rotatingHeap`](../../tests/sim/zjs.zig) checks peak heap commitments above the realm against 20 MiB for buffers and 10 MiB for batches. |
 | Dead pinned storage | The [mutation table](../../tests/sim/zjs_gc.mutations.json) omits the raw byte flag reset. The [simulation check](../../tests/sim/zjs_check.sh) must detect it within 200 seeds. |
 | Heap shape | The [snapshot target](../../src/snapshot_fuzz.zig) edits a paused run, renews the checksum and checks accepted heaps before and after collection. It does not resume arbitrary edited code. |
 
