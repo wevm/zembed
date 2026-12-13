@@ -305,6 +305,9 @@ fn loopFuel() Failure!void {
         \\Object.defineProperty(values, 411, { get() { values[412] = -5; return 9 } })
         \\const bytes = new Uint8Array(8317).fill(255)
         \\text([scan(values, 0), scan(bytes, 0), scan(bytes, 2 ** 53)].join(':'))
+        \\let pos = 3, total = 2 ** 53, stride = 17
+        \\for (; pos < bytes.length; pos += stride) total += bytes[pos]
+        \\text(pos + ':' + total)
     ;
     var report: [256]u8 = undefined;
     var reference: []const u8 = &.{};
