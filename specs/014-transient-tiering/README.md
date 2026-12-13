@@ -62,9 +62,12 @@ cache fields and the method table. Restore marks the frame cache invalid.
 
 ### Admission at a back edge
 
-A **back edge** here is an unconditional `jump` to a lower offset. Only native fast dispatch
-outside the size-optimized `.small` mode uses this admission path. It charges the jump before
-considering more iterations. The candidate body excludes that jump.
+A **back edge** here is an unconditional `jump` to a lower offset. Dispatch charges the jump
+before it considers more iterations. The candidate body excludes that jump.
+
+Freestanding Wasm samples the same edges in portable dispatch and tries only the register
+decoder. The standalone WASI cell omits the decoder to limit download size. Native fast
+dispatch outside `.small` uses the full path below.
 
 ```mermaid
 flowchart TD

@@ -1,6 +1,6 @@
 //! Resume a TypeScript module from a raw snapshot and supply its tool result.
 use std::io::{self, Write};
-use zembed::{Event, Language, Output, Runtime, StartOptions, Status, json};
+use zembed::{Event, Language, Limits, Output, Runtime, StartOptions, Status, json};
 
 fn main() -> io::Result<()> {
     // This example uses a fixed clock and seed. Applications supply their platform sources.
@@ -16,8 +16,13 @@ fn main() -> io::Result<()> {
     let mut cell = runtime
         .start(StartOptions {
             all_tools: Some(&tools),
-            source: "const n: number = await tools[ALL_TOOLS[0]]({path: 'src'}); text(n + 1)",
+            source: "const n: number = await tools[ALL_TOOLS[0]]({path: 'src'});
+                     let total = 0; for (let i = 1; i <= n; i++) total += i; text(total)",
             language: Language::Ts,
+            limits: Limits {
+                slice: 1001,
+                ..Default::default()
+            },
             ..Default::default()
         })
         .map_err(io::Error::other)?;
@@ -28,10 +33,22 @@ fn main() -> io::Result<()> {
     let [call] = resumed.state().pending.as_slice() else {
         return Err(io::Error::other("expected one pending call"));
     };
-    let state = resumed
-        .resolve(call.id(), json!(41))
-        .map_err(io::Error::other)?;
+    let status = resumed
+        .resolve(call.id(), json!(10_000))
+        .map_err(io::Error::other)?
+        .status;
+    assert_eq!(status, Status::Paused);
+    for _ in 0..64 {
+        if resumed.proceed().map_err(io::Error::other)?.status != Status::Paused {
+            break;
+        }
+    }
+    let state = resumed.state();
     assert_eq!(state.status, Status::Done);
-    assert_eq!(state.events, [Event::Output(Output::Text("42".into()))]);
+    // The inclusive sum is 10,000 × 10,001 / 2, even across partial slices.
+    assert_eq!(
+        state.events,
+        [Event::Output(Output::Text("50005000".into()))]
+    );
     writeln!(io::stdout(), "{:?}", state.events)
 }

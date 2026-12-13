@@ -264,7 +264,9 @@ fn foldCounter(loop: *const Loop, regs: *const [256]f64, locals: [*]Value, fuel:
     if (count == 0) return false;
     const delta: f64 = if (forward) 1 else -1;
     var sum = regs[fold.dst];
-    for (0..count) |_| {
+    // Both endpoints lie in ±(2^31 - 1), so even an inclusive range fits in u32.
+    assert(count <= std.math.maxInt(u32));
+    for (0..@as(u32, @intCast(count))) |_| {
         sum += x;
         x += delta;
     }

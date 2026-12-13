@@ -68,7 +68,7 @@ pub fn run(vm: *Vm, floor: u32) Status {
             if (vm.fuel == 0) return .out_of_fuel;
             vm.fuel -= 1;
         }
-        step(vm, bytes, pc) catch |err| switch (err) {
+        step(vm, bytes, pc, &back_edges) catch |err| switch (err) {
             error.NeedJs => {
                 // The instruction runs again once JavaScript converted the value, and spends
                 // its fuel then.
@@ -988,9 +988,7 @@ fn fast(vm: *Vm, entry: []const u8, floor: u32, back_edges: *u6) Exit {
                     pc = dest;
                     return .collect;
                 }
-                back_edges.* +%= 1;
-                if (back_edges.* == 61) back_edges.* = 0;
-                if (back_edges.* == 0 or (back_edges.* == 1 and f.flags == vm_mod.flag_generator)) {
+                if (hotEdge(back_edges, f.flags == vm_mod.flag_generator)) {
                     const before = vm.fuel;
                     if (f.code < vm.pinned) array_loop.resumeLoop(vm, f, bytes[dest..pc], stack + base);
                     @import("loop.zig").run(vm, bytes[dest..pc], stack + base, consts);
@@ -1008,6 +1006,13 @@ fn fast(vm: *Vm, entry: []const u8, floor: u32, back_edges: *u6) Exit {
         },
         else => return .step,
     }
+}
+
+fn hotEdge(edges: *u6, is_generator: bool) bool {
+    assert(edges.* < 61);
+    edges.* += 1;
+    if (edges.* == 61) edges.* = 0;
+    return edges.* == 0 or (edges.* == 1 and is_generator);
 }
 
 inline fn registerEnd(bytes: []const u8, base: u32, pc: u32) u32 {
@@ -1161,7 +1166,7 @@ fn box(vm: *Vm, v: Value) *heap_mod.Object {
 }
 
 /// Runs the instruction at `pc` of `bytes`, the current frame's code.
-fn step(vm: *Vm, bytes: []const u8, pc: u32) Error!void {
+fn step(vm: *Vm, bytes: []const u8, pc: u32, back_edges: *u6) Error!void {
     const f = vm.frame();
     assert(pc == f.pc);
     assert(pc < bytes.len);
@@ -1215,7 +1220,17 @@ fn step(vm: *Vm, bytes: []const u8, pc: u32) Error!void {
         .swap => std.mem.swap(Value, &vm.stack[end - 1], &vm.stack[end - 2]),
         .rot3 => rotate(vm.stack[end - 3 .. end]),
         .rot4 => rotate(vm.stack[end - 4 .. end]),
-        .jump => return jumpTo(vm, target),
+        .jump => {
+            // The Rust Wasm host uses portable dispatch. Keep the register loop without
+            // linking native dispatch or changing the size of the standalone WASI cell.
+            if (builtin.cpu.arch.isWasm() and builtin.os.tag == .freestanding and target < pc and
+                hotEdge(back_edges, f.flags == vm_mod.flag_generator))
+            {
+                const consts = vm.heap.raw(Value, vm.heap.code(f.code).consts).ptr;
+                @import("loop.zig").run(vm, bytes[target..pc], vm.stack.ptr + f.base, consts);
+            }
+            return jumpTo(vm, target);
+        },
         .jump_false, .jump_true => {
             const v = vm.stack[end - 1];
             vm.sp = end - 1;
