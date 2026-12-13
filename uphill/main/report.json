@@ -16,9 +16,9 @@
           "description": "Start a cell process at once. Restore the realm from its image and touch no memory a cell does not use.",
           "kind": "time",
           "unit": "ns",
-          "value": 1068000,
+          "value": 881000,
           "item": null,
-          "score": 99,
+          "score": 100,
           "target": 2000000,
           "default": 2000000,
           "note": null,
@@ -33,7 +33,7 @@
           "description": "Keep a later cell in an open process cheap. Reuse the process's buffers instead of rebuilding them.",
           "kind": "time",
           "unit": "ns",
-          "value": 26000,
+          "value": 37000,
           "item": null,
           "score": 100,
           "target": 500000,
@@ -50,9 +50,9 @@
           "description": "Hand a nested call to the host and resume on its answer without delay.",
           "kind": "time",
           "unit": "ns",
-          "value": 18400,
+          "value": 29800,
           "item": null,
-          "score": 100,
+          "score": 99,
           "target": 50000,
           "default": 50000,
           "note": null,
@@ -67,7 +67,7 @@
           "description": "Run a numeric loop at the speed of the best engine. Keep dispatch and number arithmetic off the slow path.",
           "kind": "time",
           "unit": "ns",
-          "value": 948000,
+          "value": 745000,
           "item": null,
           "score": 100,
           "target": 250000000,
@@ -84,7 +84,7 @@
           "description": "Call a function at the speed of the best engine. Keep frames in the host's buffers and allocate none per call.",
           "kind": "time",
           "unit": "ns",
-          "value": 4516000,
+          "value": 4931000,
           "item": null,
           "score": 100,
           "target": 11000000,
@@ -101,7 +101,7 @@
           "description": "Parse and stringify JSON at the speed of the best engine.",
           "kind": "time",
           "unit": "ns",
-          "value": 16905000,
+          "value": 18282000,
           "item": null,
           "score": 100,
           "target": 45000000,
@@ -118,9 +118,9 @@
           "description": "Match and replace at the speed of the best engine. Build each result string once, never by repeated concatenation.",
           "kind": "time",
           "unit": "ns",
-          "value": 6725000,
+          "value": 7704000,
           "item": null,
-          "score": 99,
+          "score": 98,
           "target": 12000000,
           "default": 12000000,
           "note": null,
@@ -135,7 +135,7 @@
           "description": "Join, split, and search strings at the speed of the best engine. Build each result string once.",
           "kind": "time",
           "unit": "ns",
-          "value": 11035000,
+          "value": 11876000,
           "item": null,
           "score": 99,
           "target": 21000000,
@@ -152,7 +152,7 @@
           "description": "Fill a Map and sort its objects at the speed of the best engine. Find a key by its hash, never by a scan.",
           "kind": "time",
           "unit": "ns",
-          "value": 111700000,
+          "value": 135181000,
           "item": null,
           "score": 100,
           "target": 370000000,
@@ -169,7 +169,7 @@
           "description": "Settle and await promises at the speed of the best engine.",
           "kind": "time",
           "unit": "ns",
-          "value": 5343000,
+          "value": 6207000,
           "item": null,
           "score": 100,
           "target": 15000000,
@@ -186,7 +186,7 @@
           "description": "Keep an empty cell's memory small. Reserve the heap and buffers without touching them.",
           "kind": "size",
           "unit": "B",
-          "value": 1949696,
+          "value": 1978368,
           "item": null,
           "score": 99,
           "target": 3500000,
@@ -203,7 +203,7 @@
           "description": "Keep a large heap compact. Lay out each object and Map entry in as few bytes as the best engine.",
           "kind": "size",
           "unit": "B",
-          "value": 23834624,
+          "value": 23867392,
           "item": null,
           "score": 95,
           "target": 30000000,
@@ -237,7 +237,7 @@
           "description": "Thaw a snapshot and continue the cell at once.",
           "kind": "time",
           "unit": "ns",
-          "value": 3286000,
+          "value": 3308000,
           "item": null,
           "score": 100,
           "target": 8000000,
@@ -254,7 +254,7 @@
           "description": "Keep the cell's wasm small. Link only the builtins a cell uses, and build with `wasm-opt -Oz`.",
           "kind": "size",
           "unit": "B",
-          "value": 404312,
+          "value": 405104,
           "item": null,
           "score": 71,
           "target": 275000,
@@ -281,7 +281,7 @@
           "description": "Keep each file parseable without syntax recovery.",
           "kind": "check",
           "unit": null,
-          "value": 0.9736842105263158,
+          "value": 0.9745762711864406,
           "item": null,
           "score": 97,
           "target": null,
@@ -295,7 +295,7 @@
               "name": "bindings/rust/src/native.rs",
               "value": false,
               "target": null,
-              "note": "grammar could not parse source near line 68"
+              "note": "grammar could not parse source near line 72"
             },
             {
               "name": "src/bytecode.zig",
@@ -370,7 +370,19 @@
               "note": null
             },
             {
+              "name": "bindings/rust/examples/defaults.rs",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
               "name": "bindings/rust/examples/parity.rs",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "bindings/rust/examples/sandbox.rs",
               "value": true,
               "target": null,
               "note": null
@@ -389,6 +401,12 @@
             },
             {
               "name": "bindings/rust/src/run.rs",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "bindings/rust/src/sandbox.rs",
               "value": true,
               "target": null,
               "note": null
@@ -467,6 +485,12 @@
             },
             {
               "name": "bindings/ts/src/internal/Engine.ts",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "bindings/ts/src/internal/Policy.ts",
               "value": true,
               "target": null,
               "note": null
@@ -1054,7 +1078,19 @@
               "note": null
             },
             {
+              "name": "bindings/rust/examples/defaults.rs",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
               "name": "bindings/rust/examples/parity.rs",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "bindings/rust/examples/sandbox.rs",
               "value": true,
               "target": null,
               "note": null
@@ -1073,6 +1109,12 @@
             },
             {
               "name": "bindings/rust/src/run.rs",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "bindings/rust/src/sandbox.rs",
               "value": true,
               "target": null,
               "note": null
@@ -1151,6 +1193,12 @@
             },
             {
               "name": "bindings/ts/src/internal/Engine.ts",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "bindings/ts/src/internal/Policy.ts",
               "value": true,
               "target": null,
               "note": null
@@ -1663,7 +1711,7 @@
               "name": "bindings/rust/src/native.rs",
               "value": null,
               "target": null,
-              "note": "grammar could not parse source near line 68"
+              "note": "grammar could not parse source near line 72"
             },
             {
               "name": "src/bytecode.zig",
@@ -1685,9 +1733,9 @@
           "description": "Use explicitly sized integers in Rust and Zig, such as `u32`, not `usize`.",
           "kind": "check",
           "unit": null,
-          "value": 0.8387096774193549,
+          "value": 0.8333333333333334,
           "item": null,
-          "score": 84,
+          "score": 83,
           "target": null,
           "default": null,
           "note": null,
@@ -1695,6 +1743,12 @@
           "weight": 1,
           "rollup": null,
           "items": [
+            {
+              "name": "bindings/rust/src/sandbox.rs",
+              "value": false,
+              "target": null,
+              "note": "line 134: usize"
+            },
             {
               "name": "src/bigint.zig",
               "value": false,
@@ -1840,7 +1894,19 @@
               "note": null
             },
             {
+              "name": "bindings/rust/examples/defaults.rs",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
               "name": "bindings/rust/examples/parity.rs",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "bindings/rust/examples/sandbox.rs",
               "value": true,
               "target": null,
               "note": null
@@ -2257,7 +2323,7 @@
               "name": "bindings/rust/src/native.rs",
               "value": null,
               "target": null,
-              "note": "grammar could not parse source near line 68"
+              "note": "grammar could not parse source near line 72"
             },
             {
               "name": "src/bytecode.zig",
@@ -2280,7 +2346,7 @@
           "kind": "count",
           "unit": null,
           "value": 0,
-          "item": "bindings/ts/scripts/resolve.ts",
+          "item": "bindings/ts/scripts/release.ts",
           "score": 0,
           "target": 2,
           "default": 2,
@@ -2317,7 +2383,7 @@
               "name": "bindings/rust/src/lib.rs",
               "value": 0,
               "target": null,
-              "note": "0 assertions in 20 functions: default (0, line 26), default (0, line 66), id (0, line 116)"
+              "note": "0 assertions in 24 functions: default (0, line 30), restricted (0, line 40), default (0, line 102)"
             },
             {
               "name": "bindings/rust/src/report.rs",
@@ -2329,13 +2395,19 @@
               "name": "bindings/rust/src/run.rs",
               "value": 0,
               "target": null,
-              "note": "0 assertions in 6 functions: fail (0, line 47), run (0, line 60), drive (0, line 74)"
+              "note": "0 assertions in 6 functions: fail (0, line 50), run (0, line 63), drive (0, line 77)"
+            },
+            {
+              "name": "bindings/rust/src/sandbox.rs",
+              "value": 0,
+              "target": null,
+              "note": "0 assertions in 6 functions: valid (0, line 60), under (0, line 70), intersect (0, line 74)"
             },
             {
               "name": "bindings/ts/examples/basic.ts",
               "value": 0,
               "target": null,
-              "note": "0 assertions in 1 functions: greet (0, line 11)"
+              "note": "0 assertions in 1 functions: greet (0, line 12)"
             },
             {
               "name": "bindings/ts/scripts/release.ts",
@@ -2353,7 +2425,7 @@
               "name": "bindings/ts/src/Errors.ts",
               "value": 0,
               "target": null,
-              "note": "0 assertions in 1 functions: constructor (0, line 27)"
+              "note": "0 assertions in 1 functions: constructor (0, line 28)"
             },
             {
               "name": "bindings/ts/src/Runtime.test-d.ts",
@@ -2365,7 +2437,7 @@
               "name": "bindings/ts/src/Runtime.ts",
               "value": 0,
               "target": null,
-              "note": "0 assertions in 2 functions: create (0, line 205), run (0, line 207)"
+              "note": "0 assertions in 3 functions: create (0, line 235), run (0, line 240), start (0, line 241)"
             },
             {
               "name": "bindings/ts/src/internal/Driver.ts",
@@ -2377,7 +2449,13 @@
               "name": "bindings/ts/src/internal/Engine.ts",
               "value": 0,
               "target": null,
-              "note": "0 assertions in 25 functions: limit (0, line 15), serialize (0, line 21), argument (0, line 27)"
+              "note": "0 assertions in 26 functions: limit (0, line 16), serialize (0, line 22), argument (0, line 28)"
+            },
+            {
+              "name": "bindings/ts/src/internal/Policy.ts",
+              "value": 0,
+              "target": null,
+              "note": "0 assertions in 10 functions: deny (0, line 5), path (0, line 9), inside (0, line 23)"
             },
             {
               "name": "bindings/ts/src/internal/Report.ts",
@@ -2389,7 +2467,7 @@
               "name": "bindings/ts/src/internal/Wasm.ts",
               "value": 0,
               "target": null,
-              "note": "0 assertions in 8 functions: compile (0, line 29), load (0, line 44), clock_time_get (0, line 48)"
+              "note": "0 assertions in 9 functions: compile (0, line 32), load (0, line 47), sync (0, line 61)"
             },
             {
               "name": "examples/cell.zig",
@@ -2413,7 +2491,7 @@
               "name": "examples/sdk.zig",
               "value": 0,
               "target": null,
-              "note": "0 assertions in 2 functions: main (0, line 5), tool (0, line 51)"
+              "note": "0 assertions in 6 functions: main (0, line 5), tool (0, line 59), workspace (0, line 65)"
             },
             {
               "name": "src/array_loop.zig",
@@ -2476,22 +2554,22 @@
               "note": "3 assertions in 22 functions: put (0, line 104), constant (0, line 113), push (0, line 118)"
             },
             {
+              "name": "bindings/rust/bridge.zig",
+              "value": 0.18181818181818185,
+              "target": null,
+              "note": "2 assertions in 11 functions: slice (0, line 12), native (0, line 22), zembed_open (0, line 32)"
+            },
+            {
+              "name": "src/sdk/root.zig",
+              "value": 0.1904761904761905,
+              "target": null,
+              "note": "8 assertions in 42 functions: cap (0, line 21), effective (0, line 26), call (0, line 80)"
+            },
+            {
               "name": "src/typed.zig",
               "value": 0.1935483870967742,
               "target": null,
               "note": "24 assertions in 124 functions: size (0, line 54), isBig (0, line 63), kindProto (0, line 83)"
-            },
-            {
-              "name": "bindings/rust/bridge.zig",
-              "value": 0.2222222222222222,
-              "target": null,
-              "note": "2 assertions in 9 functions: slice (0, line 12), native (0, line 22), zembed_start (0, line 31)"
-            },
-            {
-              "name": "src/sdk/root.zig",
-              "value": 0.2413793103448276,
-              "target": null,
-              "note": "7 assertions in 29 functions: from (0, line 48), init (0, line 84), deinit (0, line 88)"
             },
             {
               "name": "src/object.zig",
@@ -2512,16 +2590,16 @@
               "note": "3 assertions in 10 functions: get (0, line 17), int (0, line 22), boolean (0, line 30)"
             },
             {
+              "name": "build.zig",
+              "value": 0.3076923076923077,
+              "target": null,
+              "note": "4 assertions in 13 functions: imageScripts (0, line 70), buildImages (0, line 93), build (0, line 116)"
+            },
+            {
               "name": "src/symbol.zig",
               "value": 0.3076923076923077,
               "target": null,
               "note": "4 assertions in 13 functions: symbolCtor (0, line 104), symbolFor (0, line 112), keyFor (0, line 124)"
-            },
-            {
-              "name": "build.zig",
-              "value": 0.3333333333333333,
-              "target": null,
-              "note": "4 assertions in 12 functions: buildImages (0, line 67), build (0, line 90), jsCellModule (0, line 617)"
             },
             {
               "name": "tools/tlc.zig",
@@ -2554,6 +2632,12 @@
               "note": "5 assertions in 12 functions: newBox (0, line 56), isBox (0, line 63), currentLoader (0, line 127)"
             },
             {
+              "name": "src/cell/wasm.zig",
+              "value": 0.42105263157894735,
+              "target": null,
+              "note": "8 assertions in 19 functions: bind (0, line 42), selected (0, line 46), zcc_unpack (0, line 59)"
+            },
+            {
               "name": "src/ops.zig",
               "value": 0.4222222222222222,
               "target": null,
@@ -2570,12 +2654,6 @@
               "value": 0.4545454545454546,
               "target": null,
               "note": "5 assertions in 11 functions: isProxyFn (0, line 93), chainHasProxy (0, line 98), boundData (0, line 104)"
-            },
-            {
-              "name": "src/cell/wasm.zig",
-              "value": 0.4705882352941176,
-              "target": null,
-              "note": "8 assertions in 17 functions: zcc_unpack (0, line 41), bytesOf (0, line 51), zcc_free (0, line 62)"
             },
             {
               "name": "src/strings.zig",
@@ -2614,22 +2692,22 @@
               "note": "8 assertions in 14 functions: domExceptionCtor (0, line 124), throwInvalid (0, line 135), getField (0, line 147)"
             },
             {
+              "name": "src/builtins.zig",
+              "value": 0.5869565217391305,
+              "target": null,
+              "note": "27 assertions in 46 functions: unreachableNative (0, line 52), sandbox (0, line 85), imageSha256 (0, line 109)"
+            },
+            {
               "name": "bench/cells.zig",
               "value": 0.5882352941176471,
               "target": null,
               "note": "20 assertions in 34 functions: main (0, line 151), validateEngines (0, line 267), lifecycle (0, line 274)"
             },
             {
-              "name": "src/builtins.zig",
-              "value": 0.6,
-              "target": null,
-              "note": "27 assertions in 45 functions: unreachableNative (0, line 52), imageSha256 (0, line 84), cellCall (0, line 102)"
-            },
-            {
               "name": "src/cell/cell.zig",
-              "value": 0.6,
+              "value": 0.5882352941176471,
               "target": null,
-              "note": "30 assertions in 50 functions: drawSeed (0, line 63), release (0, line 116), mapRealm (0, line 163)"
+              "note": "30 assertions in 51 functions: drawSeed (0, line 63), release (0, line 116), mapRealm (0, line 163)"
             },
             {
               "name": "src/loop.zig",
@@ -2659,7 +2737,7 @@
               "name": "src/vm.zig",
               "value": 0.6666666666666666,
               "target": null,
-              "note": "68 assertions in 102 functions: throwError (0, line 408), throwType (0, line 413), newError (0, line 419)"
+              "note": "68 assertions in 102 functions: throwError (0, line 411), throwType (0, line 416), newError (0, line 422)"
             },
             {
               "name": "tools/mutate.zig",
@@ -2824,6 +2902,18 @@
               "note": "2 assertions in 1 functions: main (2, line 9)"
             },
             {
+              "name": "bindings/rust/examples/defaults.rs",
+              "value": 2,
+              "target": null,
+              "note": "2 assertions in 1 functions: main (2, line 10)"
+            },
+            {
+              "name": "bindings/rust/examples/sandbox.rs",
+              "value": 2,
+              "target": null,
+              "note": "2 assertions in 1 functions: main (2, line 10)"
+            },
+            {
               "name": "src/number.zig",
               "value": 2.0232558139534884,
               "target": null,
@@ -2861,7 +2951,7 @@
           "description": "Check one condition in each assertion: `assert(a); assert(b);`, not `assert(a and b)`.",
           "kind": "check",
           "unit": null,
-          "value": 0.9897959183673469,
+          "value": 0.9901960784313726,
           "item": null,
           "score": 99,
           "target": null,
@@ -2938,7 +3028,19 @@
               "note": null
             },
             {
+              "name": "bindings/rust/examples/defaults.rs",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
               "name": "bindings/rust/examples/parity.rs",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "bindings/rust/examples/sandbox.rs",
               "value": true,
               "target": null,
               "note": null
@@ -2957,6 +3059,12 @@
             },
             {
               "name": "bindings/rust/src/run.rs",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "bindings/rust/src/sandbox.rs",
               "value": true,
               "target": null,
               "note": null
@@ -3023,6 +3131,12 @@
             },
             {
               "name": "bindings/ts/src/internal/Engine.ts",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "bindings/ts/src/internal/Policy.ts",
               "value": true,
               "target": null,
               "note": null
@@ -3463,7 +3577,7 @@
               "name": "bindings/rust/src/native.rs",
               "value": null,
               "target": null,
-              "note": "grammar could not parse source near line 68"
+              "note": "grammar could not parse source near line 72"
             },
             {
               "name": "src/bytecode.zig",
@@ -3569,6 +3683,12 @@
             },
             {
               "name": "bindings/ts/src/internal/Engine.ts",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "bindings/ts/src/internal/Policy.ts",
               "value": true,
               "target": null,
               "note": null
@@ -3700,6 +3820,12 @@
               "note": null
             },
             {
+              "name": "bindings/ts/src/internal/Policy.ts",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
               "name": "bindings/ts/src/internal/Report.ts",
               "value": true,
               "target": null,
@@ -3826,6 +3952,12 @@
               "note": null
             },
             {
+              "name": "bindings/ts/src/internal/Policy.ts",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
               "name": "bindings/ts/src/internal/Report.ts",
               "value": true,
               "target": null,
@@ -3904,6 +4036,12 @@
               "note": null
             },
             {
+              "name": "bindings/ts/src/internal/Policy.ts",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
               "name": "bindings/ts/src/internal/Report.ts",
               "value": true,
               "target": null,
@@ -3946,6 +4084,12 @@
               "note": null
             },
             {
+              "name": "bindings/rust/examples/defaults.rs",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
               "name": "bindings/rust/examples/parity.rs",
               "value": true,
               "target": null,
@@ -3980,6 +4124,18 @@
               "value": true,
               "target": null,
               "note": null
+            },
+            {
+              "name": "bindings/rust/examples/sandbox.rs",
+              "value": null,
+              "target": null,
+              "note": "cargo clippy did not compile this file"
+            },
+            {
+              "name": "bindings/rust/src/sandbox.rs",
+              "value": null,
+              "target": null,
+              "note": "cargo clippy did not compile this file"
             }
           ]
         },
@@ -4028,6 +4184,12 @@
               "value": true,
               "target": null,
               "note": null
+            },
+            {
+              "name": "bindings/rust/src/sandbox.rs",
+              "value": null,
+              "target": null,
+              "note": "cargo clippy did not compile this file"
             }
           ]
         },
@@ -4076,6 +4238,12 @@
               "value": true,
               "target": null,
               "note": null
+            },
+            {
+              "name": "bindings/rust/src/sandbox.rs",
+              "value": null,
+              "target": null,
+              "note": "cargo clippy did not compile this file"
             }
           ]
         },
@@ -4124,6 +4292,12 @@
               "value": true,
               "target": null,
               "note": null
+            },
+            {
+              "name": "bindings/rust/src/sandbox.rs",
+              "value": null,
+              "target": null,
+              "note": "cargo clippy did not compile this file"
             }
           ]
         },
@@ -4172,6 +4346,12 @@
               "value": true,
               "target": null,
               "note": null
+            },
+            {
+              "name": "bindings/rust/src/sandbox.rs",
+              "value": null,
+              "target": null,
+              "note": "cargo clippy did not compile this file"
             }
           ]
         },
@@ -4220,6 +4400,12 @@
               "value": true,
               "target": null,
               "note": null
+            },
+            {
+              "name": "bindings/rust/src/sandbox.rs",
+              "value": null,
+              "target": null,
+              "note": "cargo clippy did not compile this file"
             }
           ]
         },
@@ -4268,6 +4454,12 @@
               "value": true,
               "target": null,
               "note": null
+            },
+            {
+              "name": "bindings/rust/src/sandbox.rs",
+              "value": null,
+              "target": null,
+              "note": "cargo clippy did not compile this file"
             }
           ]
         },
@@ -4316,6 +4508,12 @@
               "value": null,
               "target": null,
               "note": "the Rust grammar could not parse this file"
+            },
+            {
+              "name": "bindings/rust/src/sandbox.rs",
+              "value": null,
+              "target": null,
+              "note": "cargo clippy did not compile this file"
             }
           ]
         },
@@ -4390,19 +4588,19 @@
               "name": "bindings/rust/build.rs",
               "value": false,
               "target": null,
-              "note": "line 48: `map_err(|_|...` wildcard pattern discards the original error (clippy::map_err_ignore)"
+              "note": "line 53: `map_err(|_|...` wildcard pattern discards the original error (clippy::map_err_ignore)"
             },
             {
               "name": "bindings/rust/src/lib.rs",
               "value": false,
               "target": null,
-              "note": "line 291: `map_err(|_|...` wildcard pattern discards the original error (clippy::map_err_ignore)"
+              "note": "line 377: `map_err(|_|...` wildcard pattern discards the original error (clippy::map_err_ignore) (and 1 more)"
             },
             {
               "name": "bindings/rust/src/native.rs",
               "value": false,
               "target": null,
-              "note": "line 198: `map_err(|_|...` wildcard pattern discards the original error (clippy::map_err_ignore)"
+              "note": "line 282: `map_err(|_|...` wildcard pattern discards the original error (clippy::map_err_ignore)"
             },
             {
               "name": "bindings/rust/src/report.rs",
@@ -4414,7 +4612,13 @@
               "name": "bindings/rust/src/run.rs",
               "value": false,
               "target": null,
-              "note": "line 248: `map_err(|_|...` wildcard pattern discards the original error (clippy::map_err_ignore)"
+              "note": "line 275: `map_err(|_|...` wildcard pattern discards the original error (clippy::map_err_ignore)"
+            },
+            {
+              "name": "bindings/rust/src/sandbox.rs",
+              "value": null,
+              "target": null,
+              "note": "cargo clippy did not compile this file"
             }
           ]
         },
@@ -4463,6 +4667,12 @@
               "value": true,
               "target": null,
               "note": null
+            },
+            {
+              "name": "bindings/rust/src/sandbox.rs",
+              "value": null,
+              "target": null,
+              "note": "cargo clippy did not compile this file"
             }
           ]
         },
@@ -4472,9 +4682,9 @@
           "description": "Return errors as typed values, not `String`, `&str`, or `Box<dyn Error>`.",
           "kind": "check",
           "unit": null,
-          "value": 0.75,
+          "value": 0.8,
           "item": null,
-          "score": 75,
+          "score": 80,
           "target": null,
           "default": null,
           "note": null,
@@ -4502,6 +4712,12 @@
             },
             {
               "name": "bindings/rust/src/report.rs",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "bindings/rust/src/sandbox.rs",
               "value": true,
               "target": null,
               "note": null
@@ -4555,6 +4771,12 @@
               "note": null
             },
             {
+              "name": "bindings/rust/src/sandbox.rs",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
               "name": "bindings/rust/src/native.rs",
               "value": null,
               "target": null,
@@ -4578,7 +4800,7 @@
           "description": "Keep each function to 70 physical lines or fewer, including its signature.",
           "kind": "check",
           "unit": null,
-          "value": 0.8198198198198198,
+          "value": 0.8173913043478261,
           "item": null,
           "score": 82,
           "target": null,
@@ -4598,19 +4820,25 @@
               "name": "bindings/rust/src/run.rs",
               "value": false,
               "target": null,
-              "note": "line 74: drive has 80 lines; this function has too many lines (78/70) (clippy::too_many_lines)"
+              "note": "line 77: drive has 85 lines; this function has too many lines (83/70) (clippy::too_many_lines)"
             },
             {
               "name": "bindings/ts/src/Runtime.test.ts",
               "value": false,
               "target": null,
-              "note": "line 163: <anonymous> has 116 lines"
+              "note": "line 15: <anonymous> has 216 lines; line 96: <anonymous> has 77 lines; line 297: <anonymous> has 93 lines; line 391: <anonymous> has 116 lines"
+            },
+            {
+              "name": "bindings/ts/src/internal/Engine.ts",
+              "value": false,
+              "target": null,
+              "note": "line 71: open has 79 lines; line 152: create has 95 lines"
             },
             {
               "name": "build.zig",
               "value": false,
               "target": null,
-              "note": "line 90: build has 525 lines"
+              "note": "line 116: build has 546 lines"
             },
             {
               "name": "src/array_loop.zig",
@@ -4682,7 +4910,7 @@
               "name": "src/vm.zig",
               "value": false,
               "target": null,
-              "note": "line 1247: setProp has 71 lines"
+              "note": "line 1250: setProp has 71 lines"
             },
             {
               "name": "tools/graph.zig",
@@ -4763,7 +4991,19 @@
               "note": null
             },
             {
+              "name": "bindings/rust/examples/defaults.rs",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
               "name": "bindings/rust/examples/parity.rs",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "bindings/rust/examples/sandbox.rs",
               "value": true,
               "target": null,
               "note": null
@@ -4776,6 +5016,12 @@
             },
             {
               "name": "bindings/rust/src/report.rs",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "bindings/rust/src/sandbox.rs",
               "value": true,
               "target": null,
               "note": null
@@ -4847,7 +5093,7 @@
               "note": null
             },
             {
-              "name": "bindings/ts/src/internal/Engine.ts",
+              "name": "bindings/ts/src/internal/Policy.ts",
               "value": true,
               "target": null,
               "note": null
@@ -5258,7 +5504,7 @@
               "name": "bindings/rust/src/native.rs",
               "value": null,
               "target": null,
-              "note": "grammar could not parse source near line 68"
+              "note": "grammar could not parse source near line 72"
             },
             {
               "name": "src/bytecode.zig",
@@ -5280,9 +5526,9 @@
           "description": "Keep each line to 100 columns or fewer.",
           "kind": "check",
           "unit": null,
-          "value": 0.6491228070175439,
+          "value": 0.6440677966101694,
           "item": null,
-          "score": 65,
+          "score": 64,
           "target": null,
           "default": null,
           "note": null,
@@ -5312,13 +5558,19 @@
               "name": "bindings/rust/src/native.rs",
               "value": false,
               "target": null,
-              "note": "line 103: 102 columns"
+              "note": "line 142: 102 columns"
+            },
+            {
+              "name": "bindings/ts/src/Runtime.test.ts",
+              "value": false,
+              "target": null,
+              "note": "line 73: 166 columns; line 116: 133 columns"
             },
             {
               "name": "build.zig",
               "value": false,
               "target": null,
-              "note": "line 28: 119 columns; line 67: 128 columns; line 94: 123 columns; line 95: 129 columns; line 98: 137 columns (and 89 more)"
+              "note": "line 28: 119 columns; line 70: 109 columns; line 74: 127 columns; line 75: 118 columns; line 93: 128 columns (and 95 more)"
             },
             {
               "name": "examples/evaluate.zig",
@@ -5342,7 +5594,7 @@
               "name": "src/builtins.zig",
               "value": false,
               "target": null,
-              "note": "line 76: 109 columns; line 110: 113 columns; line 119: 114 columns; line 171: 105 columns; line 195: 109 columns (and 46 more)"
+              "note": "line 76: 109 columns; line 94: 120 columns; line 100: 105 columns; line 103: 102 columns; line 135: 113 columns (and 49 more)"
             },
             {
               "name": "src/bytecode.zig",
@@ -5354,7 +5606,7 @@
               "name": "src/cell/cell.zig",
               "value": false,
               "target": null,
-              "note": "line 99: 111 columns; line 319: 212 columns; line 415: 109 columns; line 417: 140 columns; line 419: 150 columns (and 18 more)"
+              "note": "line 99: 111 columns; line 319: 212 columns; line 415: 109 columns; line 417: 140 columns; line 419: 150 columns (and 21 more)"
             },
             {
               "name": "src/cell/cellrun.zig",
@@ -5366,7 +5618,7 @@
               "name": "src/cell/wasm.zig",
               "value": false,
               "target": null,
-              "note": "line 72: 107 columns"
+              "note": "line 40: 101 columns; line 90: 107 columns"
             },
             {
               "name": "src/compiler.zig",
@@ -5459,6 +5711,12 @@
               "note": "line 43: 101 columns; line 129: 101 columns; line 141: 121 columns; line 242: 112 columns; line 244: 105 columns (and 48 more)"
             },
             {
+              "name": "src/sdk/root.zig",
+              "value": false,
+              "target": null,
+              "note": "line 364: 110 columns"
+            },
+            {
               "name": "src/strings.zig",
               "value": false,
               "target": null,
@@ -5486,7 +5744,7 @@
               "name": "src/vm.zig",
               "value": false,
               "target": null,
-              "note": "line 84: 105 columns; line 577: 140 columns; line 604: 105 columns; line 766: 110 columns; line 773: 112 columns (and 20 more)"
+              "note": "line 84: 105 columns; line 580: 140 columns; line 607: 105 columns; line 769: 110 columns; line 776: 112 columns (and 20 more)"
             },
             {
               "name": "tests/labs/fuel_lab.zig",
@@ -5573,7 +5831,19 @@
               "note": null
             },
             {
+              "name": "bindings/rust/examples/defaults.rs",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
               "name": "bindings/rust/examples/parity.rs",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "bindings/rust/examples/sandbox.rs",
               "value": true,
               "target": null,
               "note": null
@@ -5592,6 +5862,12 @@
             },
             {
               "name": "bindings/rust/src/run.rs",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "bindings/rust/src/sandbox.rs",
               "value": true,
               "target": null,
               "note": null
@@ -5645,12 +5921,6 @@
               "note": null
             },
             {
-              "name": "bindings/ts/src/Runtime.test.ts",
-              "value": true,
-              "target": null,
-              "note": null
-            },
-            {
               "name": "bindings/ts/src/Runtime.ts",
               "value": true,
               "target": null,
@@ -5670,6 +5940,12 @@
             },
             {
               "name": "bindings/ts/src/internal/Engine.ts",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "bindings/ts/src/internal/Policy.ts",
               "value": true,
               "target": null,
               "note": null
@@ -5826,12 +6102,6 @@
             },
             {
               "name": "src/registers.zig",
-              "value": true,
-              "target": null,
-              "note": null
-            },
-            {
-              "name": "src/sdk/root.zig",
               "value": true,
               "target": null,
               "note": null
@@ -6053,7 +6323,19 @@
               "note": null
             },
             {
+              "name": "bindings/rust/examples/defaults.rs",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
               "name": "bindings/rust/examples/parity.rs",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "bindings/rust/examples/sandbox.rs",
               "value": true,
               "target": null,
               "note": null
@@ -6072,6 +6354,12 @@
             },
             {
               "name": "bindings/rust/src/run.rs",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "bindings/rust/src/sandbox.rs",
               "value": true,
               "target": null,
               "note": null
@@ -6150,6 +6438,12 @@
             },
             {
               "name": "bindings/ts/src/internal/Engine.ts",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "bindings/ts/src/internal/Policy.ts",
               "value": true,
               "target": null,
               "note": null
@@ -6662,7 +6956,7 @@
               "name": "bindings/rust/src/native.rs",
               "value": null,
               "target": null,
-              "note": "grammar could not parse source near line 68"
+              "note": "grammar could not parse source near line 72"
             },
             {
               "name": "src/bytecode.zig",
@@ -6809,6 +7103,12 @@
               "note": null
             },
             {
+              "name": "bindings/ts/src/internal/Policy.ts",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
               "name": "bindings/ts/src/internal/Report.ts",
               "value": true,
               "target": null,
@@ -6935,6 +7235,12 @@
               "note": null
             },
             {
+              "name": "bindings/ts/src/internal/Policy.ts",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
               "name": "bindings/ts/src/internal/Report.ts",
               "value": true,
               "target": null,
@@ -6972,9 +7278,9 @@
           "description": "Annotate arrays as `readonly T[]`. Keep an array mutable only where code mutates the binding or a function's result.",
           "kind": "check",
           "unit": null,
-          "value": 0.7777777777777778,
+          "value": 0.7894736842105263,
           "item": null,
-          "score": 78,
+          "score": 79,
           "target": null,
           "default": null,
           "note": null,
@@ -7068,6 +7374,12 @@
             },
             {
               "name": "bindings/ts/src/internal/Engine.ts",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "bindings/ts/src/internal/Policy.ts",
               "value": true,
               "target": null,
               "note": null
@@ -7182,6 +7494,12 @@
             },
             {
               "name": "bindings/ts/src/internal/Engine.ts",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "bindings/ts/src/internal/Policy.ts",
               "value": true,
               "target": null,
               "note": null
@@ -7313,6 +7631,12 @@
               "note": null
             },
             {
+              "name": "bindings/ts/src/internal/Policy.ts",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
               "name": "bindings/ts/src/internal/Report.ts",
               "value": true,
               "target": null,
@@ -7434,6 +7758,12 @@
             },
             {
               "name": "bindings/ts/src/internal/Engine.ts",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "bindings/ts/src/internal/Policy.ts",
               "value": true,
               "target": null,
               "note": null
@@ -7565,6 +7895,12 @@
               "note": null
             },
             {
+              "name": "bindings/ts/src/internal/Policy.ts",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
               "name": "bindings/ts/src/internal/Report.ts",
               "value": true,
               "target": null,
@@ -7691,6 +8027,12 @@
               "note": null
             },
             {
+              "name": "bindings/ts/src/internal/Policy.ts",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
               "name": "bindings/ts/src/internal/Report.ts",
               "value": true,
               "target": null,
@@ -7728,7 +8070,7 @@
           "description": "Give each function at most two positional parameters, a receiver and then an options bag (oxlint `eslint/max-params`).",
           "kind": "check",
           "unit": null,
-          "value": 0.8888888888888888,
+          "value": 0.8947368421052632,
           "item": null,
           "score": 89,
           "target": null,
@@ -7748,7 +8090,7 @@
               "name": "bindings/ts/src/internal/Wasm.ts",
               "value": false,
               "target": null,
-              "note": "line 8: Function has too many parameters (5). Maximum allowed is 2. (eslint(max-params)) (and 2 more)"
+              "note": "line 9: Function has too many parameters (5). Maximum allowed is 2. (eslint(max-params)) (and 3 more)"
             },
             {
               "name": ".github/changes.ts",
@@ -7818,6 +8160,12 @@
             },
             {
               "name": "bindings/ts/src/internal/Engine.ts",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "bindings/ts/src/internal/Policy.ts",
               "value": true,
               "target": null,
               "note": null
@@ -7938,6 +8286,12 @@
             },
             {
               "name": "bindings/ts/src/internal/Engine.ts",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "bindings/ts/src/internal/Policy.ts",
               "value": true,
               "target": null,
               "note": null
@@ -8069,6 +8423,12 @@
               "note": null
             },
             {
+              "name": "bindings/ts/src/internal/Policy.ts",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
               "name": "bindings/ts/src/internal/Report.ts",
               "value": true,
               "target": null,
@@ -8190,6 +8550,12 @@
             },
             {
               "name": "bindings/ts/src/internal/Engine.ts",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "bindings/ts/src/internal/Policy.ts",
               "value": true,
               "target": null,
               "note": null
@@ -8321,6 +8687,12 @@
               "note": null
             },
             {
+              "name": "bindings/ts/src/internal/Policy.ts",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
               "name": "bindings/ts/src/internal/Report.ts",
               "value": true,
               "target": null,
@@ -8442,6 +8814,12 @@
             },
             {
               "name": "bindings/ts/src/internal/Engine.ts",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "bindings/ts/src/internal/Policy.ts",
               "value": true,
               "target": null,
               "note": null
@@ -8573,6 +8951,12 @@
               "note": null
             },
             {
+              "name": "bindings/ts/src/internal/Policy.ts",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
               "name": "bindings/ts/src/internal/Report.ts",
               "value": true,
               "target": null,
@@ -8699,6 +9083,12 @@
               "note": null
             },
             {
+              "name": "bindings/ts/src/internal/Policy.ts",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
               "name": "bindings/ts/src/internal/Report.ts",
               "value": true,
               "target": null,
@@ -8775,6 +9165,12 @@
               "value": true,
               "target": null,
               "note": null
+            },
+            {
+              "name": "bindings/rust/src/sandbox.rs",
+              "value": null,
+              "target": null,
+              "note": "cargo clippy did not compile this file"
             }
           ]
         },
@@ -8807,7 +9203,19 @@
               "note": null
             },
             {
+              "name": "bindings/rust/examples/defaults.rs",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
               "name": "bindings/rust/examples/parity.rs",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "bindings/rust/examples/sandbox.rs",
               "value": true,
               "target": null,
               "note": null
@@ -8826,6 +9234,12 @@
             },
             {
               "name": "bindings/rust/src/run.rs",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "bindings/rust/src/sandbox.rs",
               "value": true,
               "target": null,
               "note": null
@@ -8873,7 +9287,19 @@
               "note": null
             },
             {
+              "name": "bindings/rust/examples/defaults.rs",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
               "name": "bindings/rust/examples/parity.rs",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "bindings/rust/examples/sandbox.rs",
               "value": true,
               "target": null,
               "note": null
@@ -8892,6 +9318,12 @@
             },
             {
               "name": "bindings/rust/src/run.rs",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "bindings/rust/src/sandbox.rs",
               "value": true,
               "target": null,
               "note": null
@@ -8939,7 +9371,19 @@
               "note": null
             },
             {
+              "name": "bindings/rust/examples/defaults.rs",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
               "name": "bindings/rust/examples/parity.rs",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "bindings/rust/examples/sandbox.rs",
               "value": true,
               "target": null,
               "note": null
@@ -8958,6 +9402,12 @@
             },
             {
               "name": "bindings/rust/src/run.rs",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "bindings/rust/src/sandbox.rs",
               "value": true,
               "target": null,
               "note": null
@@ -9017,6 +9467,12 @@
               "note": null
             },
             {
+              "name": "bindings/rust/src/sandbox.rs",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
               "name": "bindings/rust/src/native.rs",
               "value": null,
               "target": null,
@@ -9065,6 +9521,12 @@
               "note": null
             },
             {
+              "name": "bindings/rust/src/sandbox.rs",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
               "name": "bindings/rust/src/native.rs",
               "value": null,
               "target": null,
@@ -9088,9 +9550,9 @@
           "description": "Keep each sentence in a paragraph to 25 words or fewer.",
           "kind": "check",
           "unit": null,
-          "value": 0.7692307692307693,
+          "value": 0.7619047619047619,
           "item": null,
-          "score": 77,
+          "score": 76,
           "target": null,
           "default": null,
           "note": null,
@@ -9153,6 +9615,12 @@
               "note": "line 114: 34 words (limit 25): \"It copies the appended bytes back to $[P, T)$, sets the heap top to $T$ and ove…\" (and 1 more)"
             },
             {
+              "name": "specs/032-sandbox/README.md",
+              "value": false,
+              "target": null,
+              "note": "line 120: 30 words (limit 25): \"The transition model covers three libraries, matching identity or one mismatch,…\""
+            },
+            {
               "name": "README.md",
               "value": true,
               "target": null,
@@ -9331,6 +9799,18 @@
               "value": true,
               "target": null,
               "note": null
+            },
+            {
+              "name": "src/lib/README.md",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "src/lib/noble/README.md",
+              "value": true,
+              "target": null,
+              "note": null
             }
           ]
         },
@@ -9340,9 +9820,9 @@
           "description": "Keep each paragraph to about 40 words, and never more than 50.",
           "kind": "check",
           "unit": null,
-          "value": 0.9230769230769231,
+          "value": 0.9047619047619048,
           "item": null,
-          "score": 92,
+          "score": 90,
           "target": null,
           "default": null,
           "note": null,
@@ -9367,6 +9847,12 @@
               "value": false,
               "target": null,
               "note": "line 41: 57 words (limit 50): \"Let $R$ count the fields of  …  in declaration order, $H=4(6+R)$ and $P$ denote…\""
+            },
+            {
+              "name": "specs/032-sandbox/README.md",
+              "value": false,
+              "target": null,
+              "note": "line 46: 55 words (limit 50): \"Charge work against the same total across slices, waits and restores. Preserve …\""
             },
             {
               "name": "README.md",
@@ -9580,6 +10066,18 @@
             },
             {
               "name": "specs/template.md",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "src/lib/README.md",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "src/lib/noble/README.md",
               "value": true,
               "target": null,
               "note": null
@@ -9825,6 +10323,12 @@
               "note": null
             },
             {
+              "name": "specs/032-sandbox/README.md",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
               "name": "specs/README.md",
               "value": true,
               "target": null,
@@ -9832,6 +10336,18 @@
             },
             {
               "name": "specs/template.md",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "src/lib/README.md",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "src/lib/noble/README.md",
               "value": true,
               "target": null,
               "note": null
@@ -9844,9 +10360,9 @@
           "description": "Use the active voice. Avoid passive phrases such as \"is processed\" (write-good `passive`).",
           "kind": "check",
           "unit": null,
-          "value": 0.7948717948717948,
+          "value": 0.8095238095238095,
           "item": null,
-          "score": 79,
+          "score": 81,
           "target": null,
           "default": null,
           "note": null,
@@ -10077,6 +10593,12 @@
               "note": null
             },
             {
+              "name": "specs/032-sandbox/README.md",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
               "name": "specs/README.md",
               "value": true,
               "target": null,
@@ -10084,6 +10606,18 @@
             },
             {
               "name": "specs/template.md",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "src/lib/README.md",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "src/lib/noble/README.md",
               "value": true,
               "target": null,
               "note": null
@@ -10096,9 +10630,9 @@
           "description": "Use the short word instead of a wordy phrase, such as \"to\" for \"in order to\" (write-good `tooWordy`).",
           "kind": "check",
           "unit": null,
-          "value": 0.20512820512820512,
+          "value": 0.23809523809523808,
           "item": null,
-          "score": 21,
+          "score": 24,
           "target": null,
           "default": null,
           "note": null,
@@ -10293,6 +10827,12 @@
               "note": "line 23: \"It is\" is wordy or unneeded (and 3 more)"
             },
             {
+              "name": "specs/032-sandbox/README.md",
+              "value": false,
+              "target": null,
+              "note": "line 76: \"retain\" is wordy or unneeded (and 1 more)"
+            },
+            {
               "name": "README.md",
               "value": true,
               "target": null,
@@ -10339,6 +10879,18 @@
               "value": true,
               "target": null,
               "note": null
+            },
+            {
+              "name": "src/lib/README.md",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "src/lib/noble/README.md",
+              "value": true,
+              "target": null,
+              "note": null
             }
           ]
         },
@@ -10348,9 +10900,9 @@
           "description": "Avoid weasel words such as \"very\" (write-good `weasel`).",
           "kind": "check",
           "unit": null,
-          "value": 0.6923076923076923,
+          "value": 0.7142857142857143,
           "item": null,
-          "score": 69,
+          "score": 71,
           "target": null,
           "default": null,
           "note": null,
@@ -10581,6 +11133,12 @@
               "note": null
             },
             {
+              "name": "specs/032-sandbox/README.md",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
               "name": "specs/README.md",
               "value": true,
               "target": null,
@@ -10588,6 +11146,18 @@
             },
             {
               "name": "specs/template.md",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "src/lib/README.md",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "src/lib/noble/README.md",
               "value": true,
               "target": null,
               "note": null
@@ -10833,6 +11403,12 @@
               "note": null
             },
             {
+              "name": "specs/032-sandbox/README.md",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
               "name": "specs/README.md",
               "value": true,
               "target": null,
@@ -10840,6 +11416,18 @@
             },
             {
               "name": "specs/template.md",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "src/lib/README.md",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "src/lib/noble/README.md",
               "value": true,
               "target": null,
               "note": null
@@ -10852,7 +11440,7 @@
           "description": "Use precise verbs such as \"returns\" or \"reports\", not get, give, hand, know, say, see, or tell.",
           "kind": "check",
           "unit": null,
-          "value": 0.7948717948717948,
+          "value": 0.7857142857142857,
           "item": null,
           "score": 79,
           "target": null,
@@ -10909,6 +11497,12 @@
               "value": false,
               "target": null,
               "note": "line 68: Conversational verb: \"knows\""
+            },
+            {
+              "name": "src/lib/README.md",
+              "value": false,
+              "target": null,
+              "note": "line 13: Conversational verb: \"GET\""
             },
             {
               "name": "README.md",
@@ -11085,6 +11679,12 @@
               "note": null
             },
             {
+              "name": "specs/032-sandbox/README.md",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
               "name": "specs/README.md",
               "value": true,
               "target": null,
@@ -11092,6 +11692,12 @@
             },
             {
               "name": "specs/template.md",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "src/lib/noble/README.md",
               "value": true,
               "target": null,
               "note": null
@@ -11104,9 +11710,9 @@
           "description": "Use the imperative, simple present, simple past, or simple future. Do not use a progressive or perfect form.",
           "kind": "check",
           "unit": null,
-          "value": 0.9230769230769231,
+          "value": 0.9285714285714286,
           "item": null,
-          "score": 92,
+          "score": 93,
           "target": null,
           "default": null,
           "note": null,
@@ -11337,6 +11943,12 @@
               "note": null
             },
             {
+              "name": "specs/032-sandbox/README.md",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
               "name": "specs/README.md",
               "value": true,
               "target": null,
@@ -11344,6 +11956,18 @@
             },
             {
               "name": "specs/template.md",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "src/lib/README.md",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "src/lib/noble/README.md",
               "value": true,
               "target": null,
               "note": null
@@ -11589,6 +12213,12 @@
               "note": null
             },
             {
+              "name": "specs/032-sandbox/README.md",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
               "name": "specs/README.md",
               "value": true,
               "target": null,
@@ -11596,6 +12226,18 @@
             },
             {
               "name": "specs/template.md",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "src/lib/README.md",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "src/lib/noble/README.md",
               "value": true,
               "target": null,
               "note": null
@@ -11841,6 +12483,12 @@
               "note": null
             },
             {
+              "name": "specs/032-sandbox/README.md",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
               "name": "specs/README.md",
               "value": true,
               "target": null,
@@ -11848,6 +12496,18 @@
             },
             {
               "name": "specs/template.md",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "src/lib/README.md",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "src/lib/noble/README.md",
               "value": true,
               "target": null,
               "note": null
@@ -12093,6 +12753,12 @@
               "note": null
             },
             {
+              "name": "specs/032-sandbox/README.md",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
               "name": "specs/README.md",
               "value": true,
               "target": null,
@@ -12100,6 +12766,18 @@
             },
             {
               "name": "specs/template.md",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "src/lib/README.md",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "src/lib/noble/README.md",
               "value": true,
               "target": null,
               "note": null
@@ -12112,9 +12790,9 @@
           "description": "Start each TypeScript file with a TSDoc `@module` comment that describes its responsibility. Start each Rust file with a `//!` comment that describes the module's responsibility.",
           "kind": "check",
           "unit": null,
-          "value": 1,
+          "value": 0.9655172413793104,
           "item": null,
-          "score": 100,
+          "score": 97,
           "target": null,
           "default": null,
           "note": null,
@@ -12122,6 +12800,12 @@
           "weight": 1,
           "rollup": null,
           "items": [
+            {
+              "name": "bindings/ts/src/internal/Policy.ts",
+              "value": false,
+              "target": null,
+              "note": "no TSDoc `@module` comment before the first statement"
+            },
             {
               "name": ".github/changes.ts",
               "value": true,
@@ -12243,7 +12927,19 @@
               "note": null
             },
             {
+              "name": "bindings/rust/examples/defaults.rs",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
               "name": "bindings/rust/examples/parity.rs",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "bindings/rust/examples/sandbox.rs",
               "value": true,
               "target": null,
               "note": null
@@ -12262,6 +12958,12 @@
             },
             {
               "name": "bindings/rust/src/run.rs",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "bindings/rust/src/sandbox.rs",
               "value": true,
               "target": null,
               "note": null
@@ -12286,9 +12988,9 @@
           "description": "Document every export with TSDoc. Overloads share the comment on the first signature.",
           "kind": "check",
           "unit": null,
-          "value": 0.9444444444444444,
+          "value": 0.9473684210526315,
           "item": null,
-          "score": 94,
+          "score": 95,
           "target": null,
           "default": null,
           "note": null,
@@ -12375,6 +13077,12 @@
               "note": null
             },
             {
+              "name": "bindings/ts/src/internal/Policy.ts",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
               "name": "bindings/ts/src/internal/Report.ts",
               "value": true,
               "target": null,
@@ -12412,9 +13120,9 @@
           "description": "Document every property of an exported type with TSDoc.",
           "kind": "check",
           "unit": null,
-          "value": 0.9444444444444444,
+          "value": 0.9473684210526315,
           "item": null,
-          "score": 94,
+          "score": 95,
           "target": null,
           "default": null,
           "note": null,
@@ -12426,7 +13134,7 @@
               "name": "bindings/ts/src/internal/Wasm.ts",
               "value": false,
               "target": null,
-              "note": "line 12: Exports._initialize (and 14 more)"
+              "note": "line 13: Exports._initialize (and 16 more)"
             },
             {
               "name": ".github/changes.ts",
@@ -12507,6 +13215,12 @@
               "note": null
             },
             {
+              "name": "bindings/ts/src/internal/Policy.ts",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
               "name": "bindings/ts/src/internal/Report.ts",
               "value": true,
               "target": null,
@@ -12577,6 +13291,12 @@
               "value": true,
               "target": null,
               "note": null
+            },
+            {
+              "name": "bindings/rust/src/sandbox.rs",
+              "value": null,
+              "target": null,
+              "note": "cargo clippy did not compile this file"
             }
           ]
         },
@@ -13125,6 +13845,12 @@
               "note": null
             },
             {
+              "name": "bindings/rust/src/sandbox.rs",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
               "name": "bindings/rust/src/native.rs",
               "value": null,
               "target": null,
@@ -13191,7 +13917,19 @@
               "note": null
             },
             {
+              "name": "bindings/rust/examples/defaults.rs",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
               "name": "bindings/rust/examples/parity.rs",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "bindings/rust/examples/sandbox.rs",
               "value": true,
               "target": null,
               "note": null
@@ -13210,6 +13948,12 @@
             },
             {
               "name": "bindings/rust/src/run.rs",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "bindings/rust/src/sandbox.rs",
               "value": true,
               "target": null,
               "note": null
@@ -13590,6 +14334,12 @@
               "note": "type must be one of [build, chore, ci, docs, feat, fix, perf, refactor, revert, style, test]: bench: print each engine ratio beside its measurement"
             },
             {
+              "name": "db4d4e0",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
               "name": "87cb7d4",
               "value": true,
               "target": null,
@@ -13873,12 +14623,6 @@
             },
             {
               "name": "5b4543f",
-              "value": true,
-              "target": null,
-              "note": null
-            },
-            {
-              "name": "c84b93f",
               "value": true,
               "target": null,
               "note": null
@@ -13902,6 +14646,12 @@
           "rollup": null,
           "items": [
             {
+              "name": "db4d4e0",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
               "name": "87cb7d4",
               "value": true,
               "target": null,
@@ -14191,12 +14941,6 @@
             },
             {
               "name": "5b4543f",
-              "value": true,
-              "target": null,
-              "note": null
-            },
-            {
-              "name": "c84b93f",
               "value": true,
               "target": null,
               "note": null
@@ -14220,6 +14964,12 @@
           "rollup": null,
           "items": [
             {
+              "name": "db4d4e0",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
               "name": "87cb7d4",
               "value": true,
               "target": null,
@@ -14509,12 +15259,6 @@
             },
             {
               "name": "5b4543f",
-              "value": true,
-              "target": null,
-              "note": null
-            },
-            {
-              "name": "c84b93f",
               "value": true,
               "target": null,
               "note": null
@@ -14538,6 +15282,12 @@
           "rollup": null,
           "items": [
             {
+              "name": "db4d4e0",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
               "name": "87cb7d4",
               "value": true,
               "target": null,
@@ -14830,12 +15580,6 @@
               "value": true,
               "target": null,
               "note": null
-            },
-            {
-              "name": "c84b93f",
-              "value": true,
-              "target": null,
-              "note": null
             }
           ]
         },
@@ -14845,9 +15589,9 @@
           "description": "Put a blank line before the body and the footer, and wrap them at 100 characters (commitlint `body-leading-blank`, `body-max-line-length`, and the matching footer rules).",
           "kind": "check",
           "unit": null,
-          "value": 0.12,
+          "value": 0.1,
           "item": null,
-          "score": 12,
+          "score": 10,
           "target": null,
           "default": null,
           "note": null,
@@ -14855,6 +15599,12 @@
           "weight": 1,
           "rollup": null,
           "items": [
+            {
+              "name": "db4d4e0",
+              "value": false,
+              "target": null,
+              "note": "footer must have leading blank line: feat(cell)!: add web and node images and runtime sandbox grants"
+            },
             {
               "name": "87cb7d4",
               "value": false,
@@ -15148,12 +15898,6 @@
               "value": true,
               "target": null,
               "note": null
-            },
-            {
-              "name": "c84b93f",
-              "value": true,
-              "target": null,
-              "note": null
             }
           ]
         },
@@ -15173,6 +15917,12 @@
           "weight": 1,
           "rollup": null,
           "items": [
+            {
+              "name": "db4d4e0",
+              "value": true,
+              "target": null,
+              "note": null
+            },
             {
               "name": "87cb7d4",
               "value": true,
@@ -15466,12 +16216,6 @@
               "value": true,
               "target": null,
               "note": null
-            },
-            {
-              "name": "c84b93f",
-              "value": true,
-              "target": null,
-              "note": null
             }
           ]
         },
@@ -15491,6 +16235,12 @@
           "weight": 1,
           "rollup": null,
           "items": [
+            {
+              "name": "db4d4e0",
+              "value": true,
+              "target": null,
+              "note": null
+            },
             {
               "name": "87cb7d4",
               "value": true,
@@ -15769,12 +16519,6 @@
             },
             {
               "name": "5b4543f",
-              "value": true,
-              "target": null,
-              "note": null
-            },
-            {
-              "name": "c84b93f",
               "value": true,
               "target": null,
               "note": null
@@ -15873,7 +16617,7 @@
           "description": "Do not let sibling modules use each other in a circle.",
           "kind": "check",
           "unit": null,
-          "value": 0.484375,
+          "value": 0.47692307692307695,
           "item": null,
           "score": 48,
           "target": null,
@@ -15887,31 +16631,37 @@
               "name": "bindings/ts/src/Runtime.ts",
               "value": false,
               "target": null,
-              "note": "TypeScript source program: `bindings/ts/src/Runtime.ts`, `bindings/ts/src/internal/Driver.ts`, `bindings/ts/src/internal/Engine.ts`, `bindings/ts/src/internal/Report.ts`, `bindings/ts/src/internal/Wasm.ts` use each other in a circle"
+              "note": "TypeScript source program: `bindings/ts/src/Runtime.ts`, `bindings/ts/src/internal/Driver.ts`, `bindings/ts/src/internal/Engine.ts`, `bindings/ts/src/internal/Policy.ts`, `bindings/ts/src/internal/Report.ts`, `bindings/ts/src/internal/Wasm.ts` use each other in a circle"
             },
             {
               "name": "bindings/ts/src/internal/Driver.ts",
               "value": false,
               "target": null,
-              "note": "TypeScript source program: `bindings/ts/src/Runtime.ts`, `bindings/ts/src/internal/Driver.ts`, `bindings/ts/src/internal/Engine.ts`, `bindings/ts/src/internal/Report.ts`, `bindings/ts/src/internal/Wasm.ts` use each other in a circle"
+              "note": "TypeScript source program: `bindings/ts/src/Runtime.ts`, `bindings/ts/src/internal/Driver.ts`, `bindings/ts/src/internal/Engine.ts`, `bindings/ts/src/internal/Policy.ts`, `bindings/ts/src/internal/Report.ts`, `bindings/ts/src/internal/Wasm.ts` use each other in a circle"
             },
             {
               "name": "bindings/ts/src/internal/Engine.ts",
               "value": false,
               "target": null,
-              "note": "TypeScript source program: `bindings/ts/src/Runtime.ts`, `bindings/ts/src/internal/Driver.ts`, `bindings/ts/src/internal/Engine.ts`, `bindings/ts/src/internal/Report.ts`, `bindings/ts/src/internal/Wasm.ts` use each other in a circle"
+              "note": "TypeScript source program: `bindings/ts/src/Runtime.ts`, `bindings/ts/src/internal/Driver.ts`, `bindings/ts/src/internal/Engine.ts`, `bindings/ts/src/internal/Policy.ts`, `bindings/ts/src/internal/Report.ts`, `bindings/ts/src/internal/Wasm.ts` use each other in a circle"
+            },
+            {
+              "name": "bindings/ts/src/internal/Policy.ts",
+              "value": false,
+              "target": null,
+              "note": "TypeScript source program: `bindings/ts/src/Runtime.ts`, `bindings/ts/src/internal/Driver.ts`, `bindings/ts/src/internal/Engine.ts`, `bindings/ts/src/internal/Policy.ts`, `bindings/ts/src/internal/Report.ts`, `bindings/ts/src/internal/Wasm.ts` use each other in a circle"
             },
             {
               "name": "bindings/ts/src/internal/Report.ts",
               "value": false,
               "target": null,
-              "note": "TypeScript source program: `bindings/ts/src/Runtime.ts`, `bindings/ts/src/internal/Driver.ts`, `bindings/ts/src/internal/Engine.ts`, `bindings/ts/src/internal/Report.ts`, `bindings/ts/src/internal/Wasm.ts` use each other in a circle"
+              "note": "TypeScript source program: `bindings/ts/src/Runtime.ts`, `bindings/ts/src/internal/Driver.ts`, `bindings/ts/src/internal/Engine.ts`, `bindings/ts/src/internal/Policy.ts`, `bindings/ts/src/internal/Report.ts`, `bindings/ts/src/internal/Wasm.ts` use each other in a circle"
             },
             {
               "name": "bindings/ts/src/internal/Wasm.ts",
               "value": false,
               "target": null,
-              "note": "TypeScript source program: `bindings/ts/src/Runtime.ts`, `bindings/ts/src/internal/Driver.ts`, `bindings/ts/src/internal/Engine.ts`, `bindings/ts/src/internal/Report.ts`, `bindings/ts/src/internal/Wasm.ts` use each other in a circle"
+              "note": "TypeScript source program: `bindings/ts/src/Runtime.ts`, `bindings/ts/src/internal/Driver.ts`, `bindings/ts/src/internal/Engine.ts`, `bindings/ts/src/internal/Policy.ts`, `bindings/ts/src/internal/Report.ts`, `bindings/ts/src/internal/Wasm.ts` use each other in a circle"
             },
             {
               "name": "src/activation.zig",
@@ -16484,7 +17234,25 @@
               "note": "scanner, Cargo default features and configured target: not a verified Cargo production input"
             },
             {
+              "name": "bindings/rust/examples/defaults.rs",
+              "value": null,
+              "target": null,
+              "note": "scanner, Cargo default features and configured target: not a verified Cargo production input"
+            },
+            {
               "name": "bindings/rust/examples/parity.rs",
+              "value": null,
+              "target": null,
+              "note": "scanner, Cargo default features and configured target: not a verified Cargo production input"
+            },
+            {
+              "name": "bindings/rust/examples/sandbox.rs",
+              "value": null,
+              "target": null,
+              "note": "scanner, Cargo default features and configured target: not a verified Cargo production input"
+            },
+            {
+              "name": "bindings/rust/src/sandbox.rs",
               "value": null,
               "target": null,
               "note": "scanner, Cargo default features and configured target: not a verified Cargo production input"
@@ -16605,6 +17373,12 @@
             },
             {
               "name": "bindings/ts/src/internal/Engine.ts",
+              "value": true,
+              "target": null,
+              "note": "TypeScript source program"
+            },
+            {
+              "name": "bindings/ts/src/internal/Policy.ts",
               "value": true,
               "target": null,
               "note": "TypeScript source program"
@@ -16767,12 +17541,6 @@
             },
             {
               "name": "tools/conventions.zig",
-              "value": true,
-              "target": null,
-              "note": "source scanner"
-            },
-            {
-              "name": "tools/jsimage.zig",
               "value": true,
               "target": null,
               "note": "source scanner"
@@ -16979,7 +17747,7 @@
               "name": "src/sdk/root.zig",
               "value": null,
               "target": null,
-              "note": "source scanner: ambiguous type name Result"
+              "note": "source scanner: ambiguous type name Clock"
             },
             {
               "name": "src/snapshot.zig",
@@ -17060,6 +17828,12 @@
               "note": "source scanner: ambiguous type name Gen"
             },
             {
+              "name": "tools/jsimage.zig",
+              "value": null,
+              "target": null,
+              "note": "source scanner: ambiguous type name Clock"
+            },
+            {
               "name": "tools/jsmod.zig",
               "value": null,
               "target": null,
@@ -17108,7 +17882,25 @@
               "note": "scanner, Cargo default features and configured target: not a verified Cargo production input"
             },
             {
+              "name": "bindings/rust/examples/defaults.rs",
+              "value": null,
+              "target": null,
+              "note": "scanner, Cargo default features and configured target: not a verified Cargo production input"
+            },
+            {
               "name": "bindings/rust/examples/parity.rs",
+              "value": null,
+              "target": null,
+              "note": "scanner, Cargo default features and configured target: not a verified Cargo production input"
+            },
+            {
+              "name": "bindings/rust/examples/sandbox.rs",
+              "value": null,
+              "target": null,
+              "note": "scanner, Cargo default features and configured target: not a verified Cargo production input"
+            },
+            {
+              "name": "bindings/rust/src/sandbox.rs",
               "value": null,
               "target": null,
               "note": "scanner, Cargo default features and configured target: not a verified Cargo production input"
@@ -17223,6 +18015,12 @@
             },
             {
               "name": "bindings/ts/src/internal/Engine.ts",
+              "value": true,
+              "target": null,
+              "note": "TypeScript source program"
+            },
+            {
+              "name": "bindings/ts/src/internal/Policy.ts",
               "value": true,
               "target": null,
               "note": "TypeScript source program"
@@ -17390,12 +18188,6 @@
               "note": "source scanner"
             },
             {
-              "name": "tools/jsimage.zig",
-              "value": true,
-              "target": null,
-              "note": "source scanner"
-            },
-            {
               "name": "tools/pack.zig",
               "value": true,
               "target": null,
@@ -17435,7 +18227,7 @@
               "name": "bindings/rust/src/run.rs",
               "value": null,
               "target": null,
-              "note": "scanner, Cargo default features and configured target: unresolved receiver of stored at bindings/rust/src/run.rs:105"
+              "note": "scanner, Cargo default features and configured target: unresolved receiver of stored at bindings/rust/src/run.rs:108"
             },
             {
               "name": "bindings/ts/scripts/release.ts",
@@ -17603,7 +18395,7 @@
               "name": "src/sdk/root.zig",
               "value": null,
               "target": null,
-              "note": "source scanner: ambiguous type name Result"
+              "note": "source scanner: unresolved receiver of grants at src/sdk/root.zig:463"
             },
             {
               "name": "src/snapshot.zig",
@@ -17684,6 +18476,12 @@
               "note": "source scanner: ambiguous type name Gen"
             },
             {
+              "name": "tools/jsimage.zig",
+              "value": null,
+              "target": null,
+              "note": "source scanner: ambiguous type name Clock"
+            },
+            {
               "name": "tools/jsmod.zig",
               "value": null,
               "target": null,
@@ -17732,7 +18530,25 @@
               "note": "scanner, Cargo default features and configured target: not a verified Cargo production input"
             },
             {
+              "name": "bindings/rust/examples/defaults.rs",
+              "value": null,
+              "target": null,
+              "note": "scanner, Cargo default features and configured target: not a verified Cargo production input"
+            },
+            {
               "name": "bindings/rust/examples/parity.rs",
+              "value": null,
+              "target": null,
+              "note": "scanner, Cargo default features and configured target: not a verified Cargo production input"
+            },
+            {
+              "name": "bindings/rust/examples/sandbox.rs",
+              "value": null,
+              "target": null,
+              "note": "scanner, Cargo default features and configured target: not a verified Cargo production input"
+            },
+            {
+              "name": "bindings/rust/src/sandbox.rs",
               "value": null,
               "target": null,
               "note": "scanner, Cargo default features and configured target: not a verified Cargo production input"
@@ -18332,6 +19148,12 @@
               "note": "TypeScript source program: unresolved call in .github/changes.ts"
             },
             {
+              "name": "bindings/ts/src/internal/Policy.ts",
+              "value": null,
+              "target": null,
+              "note": "TypeScript source program: unresolved call in .github/changes.ts"
+            },
+            {
               "name": "bindings/ts/vite.config.ts",
               "value": null,
               "target": null,
@@ -18356,7 +19178,25 @@
               "note": "scanner, Cargo default features and configured target: not a verified Cargo production input"
             },
             {
+              "name": "bindings/rust/examples/defaults.rs",
+              "value": null,
+              "target": null,
+              "note": "scanner, Cargo default features and configured target: not a verified Cargo production input"
+            },
+            {
               "name": "bindings/rust/examples/parity.rs",
+              "value": null,
+              "target": null,
+              "note": "scanner, Cargo default features and configured target: not a verified Cargo production input"
+            },
+            {
+              "name": "bindings/rust/examples/sandbox.rs",
+              "value": null,
+              "target": null,
+              "note": "scanner, Cargo default features and configured target: not a verified Cargo production input"
+            },
+            {
+              "name": "bindings/rust/src/sandbox.rs",
               "value": null,
               "target": null,
               "note": "scanner, Cargo default features and configured target: not a verified Cargo production input"
@@ -18453,6 +19293,12 @@
             },
             {
               "name": "bindings/ts/src/internal/Engine.ts",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "bindings/ts/src/internal/Policy.ts",
               "value": true,
               "target": null,
               "note": null
@@ -18584,6 +19430,12 @@
               "note": null
             },
             {
+              "name": "bindings/ts/src/internal/Policy.ts",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
               "name": "bindings/ts/src/internal/Report.ts",
               "value": true,
               "target": null,
@@ -18621,9 +19473,9 @@
           "description": "Import Node built-ins as namespaces (`import * as fs from 'node:fs'`).",
           "kind": "check",
           "unit": null,
-          "value": 0.9444444444444444,
+          "value": 0.9473684210526315,
           "item": null,
-          "score": 94,
+          "score": 95,
           "target": null,
           "default": null,
           "note": null,
@@ -18705,6 +19557,12 @@
             },
             {
               "name": "bindings/ts/src/internal/Engine.ts",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "bindings/ts/src/internal/Policy.ts",
               "value": true,
               "target": null,
               "note": null
@@ -18836,6 +19694,12 @@
               "note": null
             },
             {
+              "name": "bindings/ts/src/internal/Policy.ts",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
               "name": "bindings/ts/src/internal/Report.ts",
               "value": true,
               "target": null,
@@ -18957,6 +19821,12 @@
             },
             {
               "name": "bindings/ts/src/internal/Engine.ts",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "bindings/ts/src/internal/Policy.ts",
               "value": true,
               "target": null,
               "note": null
@@ -19088,6 +19958,12 @@
               "note": null
             },
             {
+              "name": "bindings/ts/src/internal/Policy.ts",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
               "name": "bindings/ts/src/internal/Report.ts",
               "value": true,
               "target": null,
@@ -19209,6 +20085,12 @@
             },
             {
               "name": "bindings/ts/src/internal/Engine.ts",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "bindings/ts/src/internal/Policy.ts",
               "value": true,
               "target": null,
               "note": null
@@ -19340,6 +20222,12 @@
               "note": null
             },
             {
+              "name": "bindings/ts/src/internal/Policy.ts",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
               "name": "bindings/ts/src/internal/Report.ts",
               "value": true,
               "target": null,
@@ -19461,6 +20349,12 @@
             },
             {
               "name": "bindings/ts/src/internal/Engine.ts",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "bindings/ts/src/internal/Policy.ts",
               "value": true,
               "target": null,
               "note": null
@@ -19592,6 +20486,12 @@
               "note": null
             },
             {
+              "name": "bindings/ts/src/internal/Policy.ts",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
               "name": "bindings/ts/src/internal/Report.ts",
               "value": true,
               "target": null,
@@ -19668,6 +20568,12 @@
               "value": true,
               "target": null,
               "note": null
+            },
+            {
+              "name": "bindings/rust/src/sandbox.rs",
+              "value": null,
+              "target": null,
+              "note": "cargo clippy did not compile this file"
             }
           ]
         },
@@ -19700,7 +20606,19 @@
               "note": null
             },
             {
+              "name": "bindings/rust/examples/defaults.rs",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
               "name": "bindings/rust/examples/parity.rs",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "bindings/rust/examples/sandbox.rs",
               "value": true,
               "target": null,
               "note": null
@@ -19730,6 +20648,12 @@
               "note": null
             },
             {
+              "name": "bindings/rust/src/sandbox.rs",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
               "name": "bindings/rust/tests/runtime.rs",
               "value": true,
               "target": null,
@@ -19742,6 +20666,16 @@
   ],
   "opportunities": [
     {
+      "category": "commits",
+      "subject": null,
+      "metric": "message-body",
+      "item": null,
+      "items": 45,
+      "value": false,
+      "target": true,
+      "gain": 10
+    },
+    {
       "category": "configuration",
       "subject": null,
       "metric": "toolchain",
@@ -19752,24 +20686,14 @@
       "gain": 10
     },
     {
-      "category": "commits",
-      "subject": null,
-      "metric": "message-body",
-      "item": null,
-      "items": 44,
-      "value": false,
-      "target": true,
-      "gain": 10
-    },
-    {
       "category": "documentation",
       "subject": null,
       "metric": "wordy-words",
       "item": null,
-      "items": 31,
+      "items": 32,
       "value": false,
       "target": true,
-      "gain": 5
+      "gain": 4
     },
     {
       "category": "correctness",
@@ -19786,7 +20710,7 @@
       "subject": null,
       "metric": "assertion-density",
       "item": null,
-      "items": 88,
+      "items": 90,
       "value": 0,
       "target": 2,
       "gain": 4
@@ -19796,7 +20720,7 @@
       "subject": null,
       "metric": "module-cycle",
       "item": null,
-      "items": 33,
+      "items": 34,
       "value": false,
       "target": true,
       "gain": 3
@@ -19826,7 +20750,7 @@
       "subject": null,
       "metric": "sentence-words",
       "item": null,
-      "items": 9,
+      "items": 10,
       "value": false,
       "target": true,
       "gain": 1
@@ -19836,7 +20760,17 @@
       "subject": null,
       "metric": "line-length",
       "item": null,
-      "items": 40,
+      "items": 42,
+      "value": false,
+      "target": true,
+      "gain": 1
+    },
+    {
+      "category": "documentation",
+      "subject": null,
+      "metric": "conversational-verbs",
+      "item": null,
+      "items": 9,
       "value": false,
       "target": true,
       "gain": 1
@@ -19852,32 +20786,12 @@
       "gain": 1
     },
     {
-      "category": "documentation",
-      "subject": null,
-      "metric": "conversational-verbs",
-      "item": null,
-      "items": 8,
-      "value": false,
-      "target": true,
-      "gain": 1
-    },
-    {
-      "category": "correctness",
-      "subject": null,
-      "metric": "string-errors",
-      "item": "bindings/rust/src/run.rs",
-      "items": 1,
-      "value": false,
-      "target": true,
-      "gain": 1
-    },
-    {
       "category": "cells",
       "subject": null,
       "metric": "wasm-size",
       "item": null,
       "items": 1,
-      "value": 404312,
+      "value": 405104,
       "target": 275000,
       "gain": 1
     },
@@ -19932,6 +20846,16 @@
       "gain": 1
     },
     {
+      "category": "correctness",
+      "subject": null,
+      "metric": "string-errors",
+      "item": "bindings/rust/src/run.rs",
+      "items": 1,
+      "value": false,
+      "target": true,
+      "gain": 1
+    },
+    {
       "category": "style",
       "subject": null,
       "metric": "mutable-arrays",
@@ -19946,7 +20870,7 @@
       "subject": null,
       "metric": "sized-integers",
       "item": null,
-      "items": 15,
+      "items": 16,
       "value": false,
       "target": true,
       "gain": 1
@@ -19956,7 +20880,17 @@
       "subject": null,
       "metric": "function-length",
       "item": null,
-      "items": 20,
+      "items": 21,
+      "value": false,
+      "target": true,
+      "gain": 1
+    },
+    {
+      "category": "documentation",
+      "subject": null,
+      "metric": "paragraph-words",
+      "item": null,
+      "items": 4,
       "value": false,
       "target": true,
       "gain": 1
@@ -19979,7 +20913,7 @@
       "item": null,
       "change": "new",
       "before": null,
-      "after": 404312
+      "after": 405104
     },
     {
       "category": "correctness",
