@@ -1,24 +1,20 @@
 <h1 align="center">zembed</h1>
 
-<p align="center">An embeddable JavaScript engine for durable execution.</p>
+<p align="center">A resumable JavaScript engine for Code Mode.</p>
 
 <p align="center">
   <a href="https://wevm.github.io/zembed/uphill/main/"><img alt="Uphill score" src="https://img.shields.io/endpoint?url=https%3A%2F%2Fwevm.github.io%2Fzembed%2Fuphill%2Fmain%2Fbadge.json"></a>
 </p>
 
 <p align="center">
-  <a href="#overview">Overview</a> · <a href="#quick-prompt">Quick Prompt</a> · <a href="#usage">Usage</a> · <a href="#concepts">Concepts</a> · <a href="#comparison">Comparison</a> · <a href="#walkthrough">Walkthrough</a>
+  <a href="#overview">Overview</a> · <a href="#quick-prompt">Quick Prompt</a> · <a href="#usage">Usage</a> · <a href="#concepts">Concepts</a> · <a href="#comparison">Comparison</a>
 </p>
 
 ## Overview
 
-zembed is a small, dependency-free JavaScript engine written in Zig. It lets native and WebAssembly applications treat [execution as data](#execution-as-data).
+Run agent-written JavaScript inside your app. Pause mid-loop, save the execution state, and resume in another process without starting over.
 
-Pause a script halfway through a loop. Store it in a database, resume it on another machine, or explore several outcomes from the same snapshot. The script needs no explicit checkpoints.
-
-The host controls memory, execution budgets and I/O. The native interpreter can [speed up hot loops](#transient-tiering) without a JIT compiler or a change to the snapshot format.
-
-A **cell** holds one JavaScript computation. In the [walkthrough](#walkthrough), `tools.lookup` asks the host for input and `text` emits output.
+zembed runs each script in a **cell**. The host controls its memory, execution budget and I/O.
 
 ## Quick Prompt
 
@@ -37,7 +33,7 @@ With Zig 0.17.1, run both examples from the repository root:
 zig build examples
 ```
 
-Use [`zembed`](examples/evaluate.zig) to call JavaScript functions from Zig. Use [`cell`](examples/cell.zig) to pause and resume a module that calls back into the host. The [walkthrough](#walkthrough) follows one call across two cells.
+Use [`zembed`](examples/evaluate.zig) to call JavaScript functions from Zig. Use [`cell`](examples/cell.zig) to pause and resume a module that calls back into the host.
 
 ## Concepts
 
@@ -396,52 +392,6 @@ The [snapshot benchmark](bench/cell_snap.zig) keeps 20,000 objects live while a 
 | Restore and finish | 4.69 ms | 38.07 ms |
 
 Run `zig build bench` for zembed alone. The [benchmark guide](bench/README.md) lists engine revisions and commands for the four-way comparison.
-
-## Walkthrough
-
-### Start a cell
-
-A [cell](src/cell/cell.zig) holds one JavaScript computation. In [cell.zig](examples/cell.zig), `tools.lookup` asks the host for a value. `start` returns `.waiting`.
-
-```zig
-    // The host owns the core block until after close.
-    const limits: cell_mod.Limits = .{ .memory_bytes = (1 << 20) + 17, .seed = 1 };
-    const size = try cell_mod.Cell.memoryRequired(limits);
-    const storage = try gpa.alignedAlloc(u8, .@"16", size);
-    defer gpa.free(storage);
-    var cell = try cell_mod.Cell.initInPlace(limits, storage);
-    // `tools.lookup` is a nested call: the promise waits until the host resolves call 1.
-    const source = "const n = await tools.lookup({ key: 'answer' }); text(`answer: ${n}`)";
-    if (cell.start(cell_mod.empty_context, source) != .waiting) return error.Unexpected;
-```
-
-`Cell.open` reserves one block itself. `initInPlace` borrows a 16-byte aligned block and never remaps or frees host pages. Both keep source, reports, compiler scratch and snapshot output separate.
-
-The image groups builtin code, register maps and strings before mutable objects. Linux maps the image privately for `open` when possible and copies it otherwise. Other targets read the immutable prefix directly from the template. Each cell owns its globals and prototypes.
-
-### Save a snapshot
-
-The host can now store the bytes and release the original cell.
-
-```zig
-    // The snapshot holds the whole paused cell, so the first cell can close.
-    var snapshot: std.Io.Writer.Allocating = .init(gpa);
-    defer snapshot.deinit();
-    try cell.snapshot(&snapshot.writer);
-    cell.close();
-```
-
-### Resume the cell
-
-The host answers the original call. JavaScript continues from the `await` and emits `answer: 42`.
-
-```zig
-    var thawed = try cell_mod.Cell.thaw(.{}, snapshot.written());
-    defer thawed.close();
-    if (try thawed.resolve(1, "42", false) != .done) return error.Unexpected;
-```
-
-If a slice ends mid-loop, the cell returns `.paused`. Save the same kind of snapshot and call `proceed()` after thawing.
 
 ---
 
