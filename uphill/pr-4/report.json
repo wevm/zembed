@@ -16,7 +16,7 @@
           "description": "Start a cell process at once. Restore the realm from its image and touch no memory a cell does not use.",
           "kind": "time",
           "unit": "ns",
-          "value": 835000,
+          "value": 915500,
           "item": null,
           "score": 100,
           "target": 2000000,
@@ -50,9 +50,9 @@
           "description": "Hand a nested call to the host and resume on its answer without delay.",
           "kind": "time",
           "unit": "ns",
-          "value": 28700,
+          "value": 24500,
           "item": null,
-          "score": 99,
+          "score": 100,
           "target": 50000,
           "default": 50000,
           "note": null,
@@ -67,7 +67,7 @@
           "description": "Run a numeric loop at the speed of the best engine. Keep dispatch and number arithmetic off the slow path.",
           "kind": "time",
           "unit": "ns",
-          "value": 742000,
+          "value": 773500,
           "item": null,
           "score": 100,
           "target": 250000000,
@@ -84,7 +84,7 @@
           "description": "Call a function at the speed of the best engine. Keep frames in the host's buffers and allocate none per call.",
           "kind": "time",
           "unit": "ns",
-          "value": 4911000,
+          "value": 4961000,
           "item": null,
           "score": 100,
           "target": 11000000,
@@ -101,7 +101,7 @@
           "description": "Parse and stringify JSON at the speed of the best engine.",
           "kind": "time",
           "unit": "ns",
-          "value": 18255500,
+          "value": 18451500,
           "item": null,
           "score": 100,
           "target": 45000000,
@@ -118,7 +118,7 @@
           "description": "Match and replace at the speed of the best engine. Build each result string once, never by repeated concatenation.",
           "kind": "time",
           "unit": "ns",
-          "value": 7660500,
+          "value": 7809000,
           "item": null,
           "score": 98,
           "target": 12000000,
@@ -135,7 +135,7 @@
           "description": "Join, split, and search strings at the speed of the best engine. Build each result string once.",
           "kind": "time",
           "unit": "ns",
-          "value": 11801000,
+          "value": 11947000,
           "item": null,
           "score": 99,
           "target": 21000000,
@@ -152,7 +152,7 @@
           "description": "Fill a Map and sort its objects at the speed of the best engine. Find a key by its hash, never by a scan.",
           "kind": "time",
           "unit": "ns",
-          "value": 135141500,
+          "value": 136675500,
           "item": null,
           "score": 100,
           "target": 370000000,
@@ -169,7 +169,7 @@
           "description": "Settle and await promises at the speed of the best engine.",
           "kind": "time",
           "unit": "ns",
-          "value": 6105500,
+          "value": 6282500,
           "item": null,
           "score": 100,
           "target": 15000000,
@@ -186,7 +186,7 @@
           "description": "Keep an empty cell's memory small. Reserve the heap and buffers without touching them.",
           "kind": "size",
           "unit": "B",
-          "value": 1892352,
+          "value": 1761280,
           "item": null,
           "score": 99,
           "target": 3500000,
@@ -203,7 +203,7 @@
           "description": "Keep a large heap compact. Lay out each object and Map entry in as few bytes as the best engine.",
           "kind": "size",
           "unit": "B",
-          "value": 23912448,
+          "value": 23781376,
           "item": null,
           "score": 95,
           "target": 30000000,
@@ -237,7 +237,7 @@
           "description": "Thaw a snapshot and continue the cell at once.",
           "kind": "time",
           "unit": "ns",
-          "value": 3190000,
+          "value": 3313000,
           "item": null,
           "score": 100,
           "target": 8000000,
@@ -10936,9 +10936,9 @@
           "description": "Keep each paragraph to about 40 words, and never more than 50.",
           "kind": "check",
           "unit": null,
-          "value": 0.8979591836734694,
+          "value": 0.8775510204081632,
           "item": null,
-          "score": 90,
+          "score": 88,
           "target": null,
           "default": null,
           "note": null,
@@ -10974,7 +10974,13 @@
               "name": "specs/033-kernel/README.md",
               "value": false,
               "target": null,
-              "note": "line 89: 59 words (limit 50): \"An adapter without handoff support may run in memory. A persistent owner needs …\""
+              "note": "line 92: 59 words (limit 50): \"An adapter without handoff support may run in memory. A persistent owner needs …\""
+            },
+            {
+              "name": "specs/036-handoff/README.md",
+              "value": false,
+              "target": null,
+              "note": "line 74: 52 words (limit 50): \"The driver saves checkpoints even without a call to  … . The host sets a finite…\""
             },
             {
               "name": "README.md",
@@ -11193,12 +11199,6 @@
               "note": null
             },
             {
-              "name": "specs/036-handoff/README.md",
-              "value": true,
-              "target": null,
-              "note": null
-            },
-            {
               "name": "specs/037-store/README.md",
               "value": true,
               "target": null,
@@ -11262,7 +11262,7 @@
               "name": "specs/033-kernel/README.md",
               "value": false,
               "target": null,
-              "note": "line 133: 7 sentences (limit 6): \"Streamed events do not certify publication.\""
+              "note": "line 136: 7 sentences (limit 6): \"Streamed events do not certify publication.\""
             },
             {
               "name": "specs/035-files/README.md",
@@ -12078,7 +12078,7 @@
               "name": "specs/033-kernel/README.md",
               "value": false,
               "target": null,
-              "note": "line 82: \"Requirement\" is wordy or unneeded (and 2 more)"
+              "note": "line 85: \"Requirement\" is wordy or unneeded (and 2 more)"
             },
             {
               "name": "specs/034-volume/README.md",
@@ -12096,7 +12096,7 @@
               "name": "specs/036-handoff/README.md",
               "value": false,
               "target": null,
-              "note": "line 41: \"Retain\" is wordy or unneeded (and 2 more)"
+              "note": "line 43: \"Retain\" is wordy or unneeded (and 2 more)"
             },
             {
               "name": "specs/037-store/README.md",
@@ -12270,7 +12270,7 @@
               "name": "specs/036-handoff/README.md",
               "value": false,
               "target": null,
-              "note": "line 36: \"many\" is a weasel word"
+              "note": "line 38: \"many\" is a weasel word"
             },
             {
               "name": "README.md",
@@ -12870,13 +12870,13 @@
               "name": "specs/033-kernel/README.md",
               "value": false,
               "target": null,
-              "note": "line 217: Conversational verb: \"Give\""
+              "note": "line 220: Conversational verb: \"Give\""
             },
             {
               "name": "specs/037-store/README.md",
               "value": false,
               "target": null,
-              "note": "line 44: Conversational verb: \"sees\""
+              "note": "line 43: Conversational verb: \"sees\""
             },
             {
               "name": "src/lib/README.md",
@@ -13152,13 +13152,13 @@
               "name": "specs/036-handoff/README.md",
               "value": false,
               "target": null,
-              "note": "line 88: Possible perfect: \"have drained\""
+              "note": "line 90: Possible perfect: \"have drained\""
             },
             {
               "name": "specs/037-store/README.md",
               "value": false,
               "target": null,
-              "note": "line 86: Possible perfect: \"have committed\""
+              "note": "line 85: Possible perfect: \"have committed\""
             },
             {
               "name": "README.md",
@@ -16038,6 +16038,12 @@
               "note": "type must be one of [build, chore, ci, docs, feat, fix, perf, refactor, revert, style, test]: bench: print each engine ratio beside its measurement"
             },
             {
+              "name": "94531fc",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
               "name": "41a30f4",
               "value": true,
               "target": null,
@@ -16321,12 +16327,6 @@
             },
             {
               "name": "b6f02dd",
-              "value": true,
-              "target": null,
-              "note": null
-            },
-            {
-              "name": "c514787",
               "value": true,
               "target": null,
               "note": null
@@ -16350,6 +16350,12 @@
           "rollup": null,
           "items": [
             {
+              "name": "94531fc",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
               "name": "41a30f4",
               "value": true,
               "target": null,
@@ -16639,12 +16645,6 @@
             },
             {
               "name": "b6f02dd",
-              "value": true,
-              "target": null,
-              "note": null
-            },
-            {
-              "name": "c514787",
               "value": true,
               "target": null,
               "note": null
@@ -16668,6 +16668,12 @@
           "rollup": null,
           "items": [
             {
+              "name": "94531fc",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
               "name": "41a30f4",
               "value": true,
               "target": null,
@@ -16957,12 +16963,6 @@
             },
             {
               "name": "b6f02dd",
-              "value": true,
-              "target": null,
-              "note": null
-            },
-            {
-              "name": "c514787",
               "value": true,
               "target": null,
               "note": null
@@ -16986,6 +16986,12 @@
           "rollup": null,
           "items": [
             {
+              "name": "94531fc",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
               "name": "41a30f4",
               "value": true,
               "target": null,
@@ -17278,12 +17284,6 @@
               "value": true,
               "target": null,
               "note": null
-            },
-            {
-              "name": "c514787",
-              "value": true,
-              "target": null,
-              "note": null
             }
           ]
         },
@@ -17303,6 +17303,12 @@
           "weight": 1,
           "rollup": null,
           "items": [
+            {
+              "name": "94531fc",
+              "value": false,
+              "target": null,
+              "note": "footer must have leading blank line: docs(spec): move id and store onto Os.create and Os.restore"
+            },
             {
               "name": "41a30f4",
               "value": false,
@@ -17586,12 +17592,6 @@
               "note": "footer must have leading blank line: docs(spec): publish 32 numbered engine specifications (#1)"
             },
             {
-              "name": "c514787",
-              "value": false,
-              "target": null,
-              "note": "footer must have leading blank line: test(bench): compare eight heap limits across 45 zembed workloads"
-            },
-            {
               "name": "e86e503",
               "value": true,
               "target": null,
@@ -17621,6 +17621,12 @@
           "weight": 1,
           "rollup": null,
           "items": [
+            {
+              "name": "94531fc",
+              "value": true,
+              "target": null,
+              "note": null
+            },
             {
               "name": "41a30f4",
               "value": true,
@@ -17914,12 +17920,6 @@
               "value": true,
               "target": null,
               "note": null
-            },
-            {
-              "name": "c514787",
-              "value": true,
-              "target": null,
-              "note": null
             }
           ]
         },
@@ -17939,6 +17939,12 @@
           "weight": 1,
           "rollup": null,
           "items": [
+            {
+              "name": "94531fc",
+              "value": true,
+              "target": null,
+              "note": null
+            },
             {
               "name": "41a30f4",
               "value": true,
@@ -18211,12 +18217,6 @@
             },
             {
               "name": "b6f02dd",
-              "value": true,
-              "target": null,
-              "note": null
-            },
-            {
-              "name": "c514787",
               "value": true,
               "target": null,
               "note": null
@@ -23126,6 +23126,16 @@
       "gain": 1
     },
     {
+      "category": "documentation",
+      "subject": null,
+      "metric": "paragraph-words",
+      "item": null,
+      "items": 6,
+      "value": false,
+      "target": true,
+      "gain": 1
+    },
+    {
       "category": "correctness",
       "subject": null,
       "metric": "sized-integers",
@@ -23141,16 +23151,6 @@
       "metric": "function-length",
       "item": null,
       "items": 22,
-      "value": false,
-      "target": true,
-      "gain": 1
-    },
-    {
-      "category": "documentation",
-      "subject": null,
-      "metric": "paragraph-words",
-      "item": null,
-      "items": 5,
       "value": false,
       "target": true,
       "gain": 1
@@ -25854,7 +25854,7 @@
         "item": "specs/036-handoff/README.md",
         "change": "new",
         "before": null,
-        "after": true
+        "after": false
       },
       {
         "category": "documentation",
@@ -27322,10 +27322,10 @@
         "metric": "cell-start",
         "item": null,
         "change": "within noise",
-        "before": 848000,
-        "after": 835000,
+        "before": 886000,
+        "after": 915500,
         "pairs": 8,
-        "agree": 5
+        "agree": 4
       },
       {
         "category": "cells",
@@ -27333,8 +27333,8 @@
         "metric": "idle-rss",
         "item": null,
         "change": "better",
-        "before": 2138112,
-        "after": 1892352,
+        "before": 2023424,
+        "after": 1761280,
         "pairs": 8,
         "agree": 8
       },
@@ -27344,10 +27344,10 @@
         "metric": "cpu-loop",
         "item": null,
         "change": "within noise",
-        "before": 748500,
-        "after": 742000,
+        "before": 752500,
+        "after": 773500,
         "pairs": 8,
-        "agree": 5
+        "agree": 7
       },
       {
         "category": "cells",
@@ -27355,8 +27355,8 @@
         "metric": "cpu-calls",
         "item": null,
         "change": "within noise",
-        "before": 4924500,
-        "after": 4911000,
+        "before": 4947500,
+        "after": 4961000,
         "pairs": 8,
         "agree": 6
       },
@@ -27366,10 +27366,10 @@
         "metric": "cpu-json",
         "item": null,
         "change": "within noise",
-        "before": 18145500,
-        "after": 18255500,
+        "before": 18512000,
+        "after": 18451500,
         "pairs": 8,
-        "agree": 6
+        "agree": 5
       },
       {
         "category": "cells",
@@ -27377,8 +27377,8 @@
         "metric": "cpu-regexp",
         "item": null,
         "change": "within noise",
-        "before": 7674500,
-        "after": 7660500,
+        "before": 7823000,
+        "after": 7809000,
         "pairs": 8,
         "agree": 5
       },
@@ -27388,10 +27388,10 @@
         "metric": "cpu-strings",
         "item": null,
         "change": "within noise",
-        "before": 11772000,
-        "after": 11801000,
+        "before": 11973500,
+        "after": 11947000,
         "pairs": 8,
-        "agree": 6
+        "agree": 4
       },
       {
         "category": "cells",
@@ -27399,10 +27399,10 @@
         "metric": "cpu-objects",
         "item": null,
         "change": "within noise",
-        "before": 135214000,
-        "after": 135141500,
+        "before": 136561000,
+        "after": 136675500,
         "pairs": 8,
-        "agree": 5
+        "agree": 6
       },
       {
         "category": "cells",
@@ -27410,8 +27410,8 @@
         "metric": "work-rss",
         "item": null,
         "change": "within noise",
-        "before": 23949312,
-        "after": 23912448,
+        "before": 23908352,
+        "after": 23781376,
         "pairs": 8,
         "agree": 8
       },
@@ -27421,8 +27421,8 @@
         "metric": "cpu-promises",
         "item": null,
         "change": "within noise",
-        "before": 6099000,
-        "after": 6105500,
+        "before": 6298000,
+        "after": 6282500,
         "pairs": 8,
         "agree": 4
       },
@@ -27435,7 +27435,7 @@
         "before": 38000,
         "after": 38000,
         "pairs": 8,
-        "agree": 2
+        "agree": 3
       },
       {
         "category": "cells",
@@ -27443,10 +27443,10 @@
         "metric": "tool-call",
         "item": null,
         "change": "within noise",
-        "before": 27800,
-        "after": 28700,
+        "before": 29650,
+        "after": 24500,
         "pairs": 8,
-        "agree": 3
+        "agree": 5
       },
       {
         "category": "cells",
@@ -27454,8 +27454,8 @@
         "metric": "thaw",
         "item": null,
         "change": "within noise",
-        "before": 3185500,
-        "after": 3190000,
+        "before": 3359500,
+        "after": 3313000,
         "pairs": 8,
         "agree": 4
       }
