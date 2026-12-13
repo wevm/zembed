@@ -30,6 +30,7 @@ fn reuse_discards_guest_state_and_preserves_order() -> Result<(), Error> {
     let call = Call::Tool {
         id: 1,
         tool: "right".into(),
+        omitted: false,
         input: json!(4),
     };
     assert_eq!(next.state().pending, std::slice::from_ref(&call));
@@ -80,6 +81,7 @@ fn drain_single_effects_across_reuse() -> Result<(), Box<dyn std::error::Error>>
             [Event::Call(Call::Tool {
                 id: 1,
                 tool: "a\"b".into(),
+                omitted: false,
                 input: json!({"label":label})
             })]
         );
@@ -116,11 +118,13 @@ fn wait_restore_and_reject() -> Result<(), Error> {
     let a = Call::Tool {
         id: 1,
         tool: "a".into(),
+        omitted: false,
         input: json!({"n":3}),
     };
     let b = Call::Tool {
         id: 3,
         tool: "b".into(),
+        omitted: true,
         input: json!(null),
     };
     assert_eq!(

@@ -26,6 +26,8 @@ pub const Call = struct {
     id: u32,
     tool: []const u8,
     input: []const u8,
+    /// No argument or explicit undefined, distinct from JSON null.
+    omitted: bool = false,
     /// Only a timer has a delay. A tool may also have the name `setTimeout`.
     timer_ms: ?u32 = null,
 };
@@ -267,6 +269,7 @@ pub const Cell = struct {
             .id = call.id,
             .tool = tool,
             .input = input,
+            .omitted = call.omitted,
             .timer_ms = call.timer_ms,
         });
     }
@@ -335,10 +338,16 @@ const Report = struct {
         id: u32,
         tool: []const u8,
         input: []const u8,
+        omitted: bool = false,
         timer: bool = false,
 
         fn decode(request: Request) Error!Call {
-            var call: Call = .{ .id = request.id, .tool = request.tool, .input = request.input };
+            var call: Call = .{
+                .id = request.id,
+                .tool = request.tool,
+                .input = request.input,
+                .omitted = request.omitted,
+            };
             if (request.timer) {
                 call.timer_ms = std.fmt.parseInt(u32, request.input, 10) catch
                     return error.TimerLimit;

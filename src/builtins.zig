@@ -87,7 +87,9 @@ fn cellCall(vm: *Vm, _: Value, args: []const Value) Error!Value {
     if (slot[0] != .undefined) return .undefined;
     // A preceding store must enter the ordered report before this call.
     if (slot[6] != .undefined) return .undefined;
-    const input = if (args[2] == .undefined) Value.null else args[2];
+    // Only a grouped report distinguishes an omitted argument from JSON null.
+    const input = args[2];
+    if (input == .undefined) return .undefined;
     const text = try json.run(vm, input, .{ .gap = 0, .replacer_keys = .undefined }, 0) orelse return .undefined;
     if (!text.isString()) return .undefined;
     const p = try promise.create(vm);

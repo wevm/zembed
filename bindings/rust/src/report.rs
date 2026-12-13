@@ -29,6 +29,7 @@ fn call(value: &Value) -> Result<Event, Error> {
         id,
         tool: string(&value["tool"])?.into(),
         input: nested(&value["input"])?,
+        omitted: value["omitted"] == true,
     }))
 }
 
@@ -58,7 +59,12 @@ pub(crate) fn decode(bytes: &[u8], events: &mut Vec<Event>) -> Result<Option<Str
             Event::Store { key, value }
         } else {
             let (id, tool, input) = serde_json::from_slice(bytes).map_err(|_| InvalidReport)?;
-            Event::Call(Call::Tool { id, tool, input })
+            Event::Call(Call::Tool {
+                id,
+                tool,
+                input,
+                omitted: false,
+            })
         };
         events.push(event);
         return Ok(None);

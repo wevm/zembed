@@ -97,6 +97,8 @@ pub enum Call {
         tool: String,
         /// JSON input or null for no argument.
         input: Value,
+        /// True for no argument or an explicit `undefined`, never for `null`.
+        omitted: bool,
     },
     /// A callback from `setTimeout`.
     Timer {

@@ -22,6 +22,7 @@ pub fn main(init: std.process.Init) !void {
     defer restored.deinit();
     const call = restored.state().pending[0];
     if (!std.mem.eql(u8, call.tool, "lookup")) return error.Unexpected;
+    if (!call.omitted) return error.Unexpected;
     try restored.resolve(.{ .id = call.id, .value = "42" });
     if (restored.state().status != .done) return error.Unexpected;
 

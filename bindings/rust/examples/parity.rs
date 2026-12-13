@@ -52,7 +52,9 @@ fn describe(state: &State, out: &mut impl Write) -> io::Result<()> {
     write!(out, "]")?;
     for event in &state.events {
         match event {
-            Event::Call(Call::Tool { id, tool, input }) => write!(out, "{tool}:{id}:{input}|"),
+            Event::Call(Call::Tool {
+                id, tool, input, ..
+            }) => write!(out, "{tool}:{id}:{input}|"),
             Event::Call(Call::Timer { id, delay_ms }) => write!(out, "setTimeout:{id}:{delay_ms}|"),
             Event::Output(Output::Text(text)) => write!(out, "text:{text}|"),
             Event::Store { key, value } => write!(out, "{key}={value}|"),

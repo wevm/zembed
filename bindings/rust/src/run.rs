@@ -164,6 +164,7 @@ impl<'a> Work<'a> {
                     id,
                     tool: name,
                     input,
+                    ..
                 } => {
                     if self.ready.iter().any(|(completed, _)| completed == id) {
                         continue;

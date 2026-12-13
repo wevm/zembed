@@ -31,6 +31,8 @@ export type Call =
       input: Json
       /** Property on the cell's tools object. */
       name: string
+      /** Present for no argument or explicit undefined, never for null. */
+      omitted?: true
       /** Tool request. */
       type: 'tool'
     }

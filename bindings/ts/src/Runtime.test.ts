@@ -38,6 +38,24 @@ describe('create', () => {
 })
 
 describe('start', () => {
+  test('distinguishes missing inputs from null without treating tools as a promise', async () => {
+    const runtime = await Runtime.create()
+    const cell = runtime.start({
+      source: `await tools; await Promise.all([tools.t(null), tools.t(), tools.t(undefined)])`,
+    })
+    try {
+      const call = { type: 'tool', input: null, name: 't' }
+      const pending = [
+        { ...call, id: 1 },
+        { ...call, id: 2, omitted: true },
+        { ...call, id: 3, omitted: true },
+      ]
+      expect(cell.state).toStrictEqual({ events: pending, pending, status: 'waiting' })
+    } finally {
+      cell.close()
+    }
+  })
+
   test('orders effects and removes a timer without settling a tool', async () => {
     const runtime = await Runtime.create()
     const cell = runtime.start({
@@ -127,7 +145,7 @@ describe('restore', () => {
       expect(restored.state).toStrictEqual({ events: [], pending: [], status: 'paused' })
       expect(resume(restored)).toStrictEqual({
         events: [],
-        pending: [{ type: 'tool', id: 1, name: 'slow', input: null }],
+        pending: [{ type: 'tool', id: 1, name: 'slow', input: null, omitted: true }],
         status: 'waiting',
       })
       restored.resolve({ id: 1, value: 'ok' })

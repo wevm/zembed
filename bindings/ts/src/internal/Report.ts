@@ -6,7 +6,7 @@ import * as Errors from '../Errors.js'
 import type { Call, CellEvent, Output, State } from '../Runtime.js'
 
 type Report = {
-  calls?: readonly { id: number; input: string; timer?: boolean; tool: string }[]
+  calls?: readonly { id: number; input: string; omitted?: true; timer?: boolean; tool: string }[]
   cleared?: readonly number[]
   error?: string
   order?: string
@@ -26,7 +26,13 @@ function events(report: Report): CellEvent[] {
   const groups = {
     c: (report.calls ?? []).map((call): Call => {
       if (!call.timer)
-        return { id: call.id, input: JSON.parse(call.input), name: call.tool, type: 'tool' }
+        return {
+          id: call.id,
+          input: JSON.parse(call.input),
+          name: call.tool,
+          ...(call.omitted && { omitted: true }),
+          type: 'tool',
+        }
       const delayMs = Number(call.input)
       if (!Number.isInteger(delayMs) || delayMs < 0 || delayMs > 0xffffffff)
         throw new Errors.HostError('timer-limit', 'Invalid timer delay.')

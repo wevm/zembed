@@ -160,7 +160,7 @@
     {},
     {
       get(_, name) {
-        if (typeof name !== 'string') return undefined
+        if (typeof name !== 'string' || (order && name === 'then')) return undefined
         const invoke = (input) => {
           const id = slot[11]++
           try {
@@ -169,6 +169,7 @@
           } catch (error) { return Promise.reject(error) }
           return new Promise((resolve, reject) => {
             const call = { id, input: JSON.stringify(input === undefined ? null : input), tool: name }
+            if (order && input === undefined) call.omitted = true
             overlap()
             pending.push(call)
             if (order) order.push('c')
