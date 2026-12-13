@@ -114,6 +114,8 @@ jobs:
       - uses: ./.github/actions/tools
         with:
           cache: metrics
+      - name: Expose pinned Zig to Cargo during Uphill's Rust checks
+        run: echo "$(dirname "$ZIG")" >> "$GITHUB_PATH"
       # The packs that .agents/uphill/uphill.yaml pins install their linters with Bun.
       - uses: actions/setup-node@v4
         with:
