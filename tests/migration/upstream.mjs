@@ -30,7 +30,7 @@ export function upstream(root, run) {
   console.log(totals)
   assert.deepEqual(failures, [])
   assert.deepEqual(totals, {
-    execute: 103, runtime: 35, reject: 83, strip: 12, harness: 2, jsGap: 1,
+    execute: 104, runtime: 35, reject: 83, strip: 12, harness: 2,
   })
 }
 
@@ -130,7 +130,7 @@ function ibexCompiler(suite) {
 
 // Ibex can insert runtime checks. For the same bodies without checks, compare with tsc.
 function unchecked(suite) {
-  const { check, count, read, run } = suite
+  const { check, read, run } = suite
   const tsc = createRequire(import.meta.url)('typescript')
   const boundary = read('ibex', 'crates/ibex-compile/tests/boundary_truth.rs')
   const bodies = [
@@ -150,13 +150,6 @@ function unchecked(suite) {
     })
     assert.deepEqual(erased.diagnostics.map(d => d.messageText), [], source)
     const plain = run({ source: erased.outputText })
-    if (src.includes('super[k]')) {
-      // The JavaScript backend itself rejects this computed super access.
-      assert.match(plain.report.error, /invalid use of 'super'/)
-      assert.match(run({ source, language: 'ts' }).report.error, /invalid use of 'super'/)
-      count('jsGap')
-      continue
-    }
     assert.equal(plain.status, 1, source)
     assert.equal(plain.report.output.length, 1)
     check('ibex unchecked', source, plain.report.output[0].text)

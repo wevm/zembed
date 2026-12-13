@@ -20,10 +20,11 @@ const Limits = cell_mod.Limits;
 // Skip the 256 KiB signal stack that startup clears even for one empty cell.
 pub const std_options: std.Options = .{ .signal_stack_size = null };
 
-// Stripped Linux cells omit unwind tables. Report safety traps without a native stack trace.
+// Stripped cells report safety traps without linking a native stack trace reader.
 const builtin = @import("builtin");
-const streams_only = builtin.strip_debug_info and builtin.os.tag == .linux and builtin.mode != .debug;
-pub const panic = if (builtin.strip_debug_info and builtin.os.tag == .linux)
+const streams_only = builtin.strip_debug_info and builtin.mode != .debug and
+    (builtin.os.tag == .linux or builtin.os.tag == .macos);
+pub const panic = if (streams_only)
     std.debug.simple_panic
 else
     std.debug.FullPanic(std.debug.defaultPanic);
