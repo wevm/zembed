@@ -16,9 +16,9 @@
           "description": "Start a cell process at once. Restore the realm from its image and touch no memory a cell does not use.",
           "kind": "time",
           "unit": "ns",
-          "value": 992500,
+          "value": 904000,
           "item": null,
-          "score": 99,
+          "score": 100,
           "target": 2000000,
           "default": 2000000,
           "note": null,
@@ -33,7 +33,7 @@
           "description": "Keep a later cell in an open process cheap. Reuse the process's buffers instead of rebuilding them.",
           "kind": "time",
           "unit": "ns",
-          "value": 32500,
+          "value": 38000,
           "item": null,
           "score": 100,
           "target": 500000,
@@ -50,7 +50,7 @@
           "description": "Hand a nested call to the host and resume on its answer without delay.",
           "kind": "time",
           "unit": "ns",
-          "value": 27050,
+          "value": 26900,
           "item": null,
           "score": 99,
           "target": 50000,
@@ -67,7 +67,7 @@
           "description": "Run a numeric loop at the speed of the best engine. Keep dispatch and number arithmetic off the slow path.",
           "kind": "time",
           "unit": "ns",
-          "value": 794500,
+          "value": 761500,
           "item": null,
           "score": 100,
           "target": 250000000,
@@ -84,9 +84,9 @@
           "description": "Call a function at the speed of the best engine. Keep frames in the host's buffers and allocate none per call.",
           "kind": "time",
           "unit": "ns",
-          "value": 5484500,
+          "value": 4959000,
           "item": null,
-          "score": 99,
+          "score": 100,
           "target": 11000000,
           "default": 11000000,
           "note": null,
@@ -101,7 +101,7 @@
           "description": "Parse and stringify JSON at the speed of the best engine.",
           "kind": "time",
           "unit": "ns",
-          "value": 20081500,
+          "value": 18385000,
           "item": null,
           "score": 100,
           "target": 45000000,
@@ -118,9 +118,9 @@
           "description": "Match and replace at the speed of the best engine. Build each result string once, never by repeated concatenation.",
           "kind": "time",
           "unit": "ns",
-          "value": 8586000,
+          "value": 7778500,
           "item": null,
-          "score": 97,
+          "score": 98,
           "target": 12000000,
           "default": 12000000,
           "note": null,
@@ -135,9 +135,9 @@
           "description": "Join, split, and search strings at the speed of the best engine. Build each result string once.",
           "kind": "time",
           "unit": "ns",
-          "value": 13036500,
+          "value": 11973500,
           "item": null,
-          "score": 98,
+          "score": 99,
           "target": 21000000,
           "default": 21000000,
           "note": null,
@@ -152,7 +152,7 @@
           "description": "Fill a Map and sort its objects at the speed of the best engine. Find a key by its hash, never by a scan.",
           "kind": "time",
           "unit": "ns",
-          "value": 145965000,
+          "value": 136071000,
           "item": null,
           "score": 100,
           "target": 370000000,
@@ -169,7 +169,7 @@
           "description": "Settle and await promises at the speed of the best engine.",
           "kind": "time",
           "unit": "ns",
-          "value": 6826500,
+          "value": 6272500,
           "item": null,
           "score": 100,
           "target": 15000000,
@@ -186,7 +186,7 @@
           "description": "Keep an empty cell's memory small. Reserve the heap and buffers without touching them.",
           "kind": "size",
           "unit": "B",
-          "value": 1974272,
+          "value": 1851392,
           "item": null,
           "score": 99,
           "target": 3500000,
@@ -203,7 +203,7 @@
           "description": "Keep a large heap compact. Lay out each object and Map entry in as few bytes as the best engine.",
           "kind": "size",
           "unit": "B",
-          "value": 23830528,
+          "value": 23834624,
           "item": null,
           "score": 95,
           "target": 30000000,
@@ -237,7 +237,7 @@
           "description": "Thaw a snapshot and continue the cell at once.",
           "kind": "time",
           "unit": "ns",
-          "value": 3520000,
+          "value": 3293000,
           "item": null,
           "score": 100,
           "target": 8000000,
@@ -9850,9 +9850,9 @@
           "description": "Keep each sentence in a paragraph to 25 words or fewer.",
           "kind": "check",
           "unit": null,
-          "value": 0.7659574468085106,
+          "value": 0.7608695652173914,
           "item": null,
-          "score": 77,
+          "score": 76,
           "target": null,
           "default": null,
           "note": null,
@@ -9952,12 +9952,6 @@
             },
             {
               "name": "bench/results.md",
-              "value": true,
-              "target": null,
-              "note": null
-            },
-            {
-              "name": "docs/javascript.md",
               "value": true,
               "target": null,
               "note": null
@@ -10150,7 +10144,7 @@
           "description": "Keep each paragraph to about 40 words, and never more than 50.",
           "kind": "check",
           "unit": null,
-          "value": 0.9148936170212766,
+          "value": 0.9130434782608695,
           "item": null,
           "score": 91,
           "target": null,
@@ -10204,12 +10198,6 @@
             },
             {
               "name": "bench/results.md",
-              "value": true,
-              "target": null,
-              "note": null
-            },
-            {
-              "name": "docs/javascript.md",
               "value": true,
               "target": null,
               "note": null
@@ -10450,7 +10438,7 @@
           "description": "Keep each paragraph to six sentences or fewer.",
           "kind": "check",
           "unit": null,
-          "value": 0.9574468085106383,
+          "value": 0.9565217391304348,
           "item": null,
           "score": 96,
           "target": null,
@@ -10464,13 +10452,13 @@
               "name": "specs/033-kernel/README.md",
               "value": false,
               "target": null,
-              "note": "line 85: 7 sentences (limit 6): \"Streamed events do not certify publication.\""
+              "note": "line 131: 7 sentences (limit 6): \"Streamed events do not certify publication.\""
             },
             {
               "name": "specs/035-files/README.md",
               "value": false,
               "target": null,
-              "note": "line 40: 7 sentences (limit 6): \"A seek never allocates data.\" (and 1 more)"
+              "note": "line 54: 7 sentences (limit 6): \"A seek never allocates data.\""
             },
             {
               "name": "README.md",
@@ -10498,12 +10486,6 @@
             },
             {
               "name": "bench/results.md",
-              "value": true,
-              "target": null,
-              "note": null
-            },
-            {
-              "name": "docs/javascript.md",
               "value": true,
               "target": null,
               "note": null
@@ -10750,7 +10732,7 @@
           "description": "Use the active voice. Avoid passive phrases such as \"is processed\" (write-good `passive`).",
           "kind": "check",
           "unit": null,
-          "value": 0.8297872340425532,
+          "value": 0.8260869565217391,
           "item": null,
           "score": 83,
           "target": null,
@@ -10834,12 +10816,6 @@
             },
             {
               "name": "bench/results.md",
-              "value": true,
-              "target": null,
-              "note": null
-            },
-            {
-              "name": "docs/javascript.md",
               "value": true,
               "target": null,
               "note": null
@@ -11050,9 +11026,9 @@
           "description": "Use the short word instead of a wordy phrase, such as \"to\" for \"in order to\" (write-good `tooWordy`).",
           "kind": "check",
           "unit": null,
-          "value": 0.23404255319148937,
+          "value": 0.21739130434782608,
           "item": null,
-          "score": 23,
+          "score": 22,
           "target": null,
           "default": null,
           "note": null,
@@ -11256,19 +11232,19 @@
               "name": "specs/033-kernel/README.md",
               "value": false,
               "target": null,
-              "note": "line 108: \"Retain\" is wordy or unneeded"
+              "note": "line 82: \"Requirement\" is wordy or unneeded (and 3 more)"
             },
             {
               "name": "specs/034-volume/README.md",
               "value": false,
               "target": null,
-              "note": "line 60: \"multiple\" is wordy or unneeded (and 1 more)"
+              "note": "line 63: \"multiple\" is wordy or unneeded (and 2 more)"
             },
             {
               "name": "specs/035-files/README.md",
               "value": false,
               "target": null,
-              "note": "line 38: \"retain\" is wordy or unneeded (and 2 more)"
+              "note": "line 52: \"retain\" is wordy or unneeded (and 2 more)"
             },
             {
               "name": "specs/036-handoff/README.md",
@@ -11302,12 +11278,6 @@
             },
             {
               "name": "bench/results.md",
-              "value": true,
-              "target": null,
-              "note": null
-            },
-            {
-              "name": "docs/javascript.md",
               "value": true,
               "target": null,
               "note": null
@@ -11350,7 +11320,7 @@
           "description": "Avoid weasel words such as \"very\" (write-good `weasel`).",
           "kind": "check",
           "unit": null,
-          "value": 0.7446808510638298,
+          "value": 0.7391304347826086,
           "item": null,
           "score": 74,
           "target": null,
@@ -11458,12 +11428,6 @@
             },
             {
               "name": "bench/results.md",
-              "value": true,
-              "target": null,
-              "note": null
-            },
-            {
-              "name": "docs/javascript.md",
               "value": true,
               "target": null,
               "note": null
@@ -11686,12 +11650,6 @@
             },
             {
               "name": "bench/results.md",
-              "value": true,
-              "target": null,
-              "note": null
-            },
-            {
-              "name": "docs/javascript.md",
               "value": true,
               "target": null,
               "note": null
@@ -11950,9 +11908,9 @@
           "description": "Use precise verbs such as \"returns\" or \"reports\", not get, give, hand, know, say, see, or tell.",
           "kind": "check",
           "unit": null,
-          "value": 0.7872340425531915,
+          "value": 0.7608695652173914,
           "item": null,
-          "score": 79,
+          "score": 76,
           "target": null,
           "default": null,
           "note": null,
@@ -12009,6 +11967,12 @@
               "note": "line 68: Conversational verb: \"knows\""
             },
             {
+              "name": "specs/033-kernel/README.md",
+              "value": false,
+              "target": null,
+              "note": "line 215: Conversational verb: \"Give\""
+            },
+            {
               "name": "specs/036-handoff/README.md",
               "value": false,
               "target": null,
@@ -12046,12 +12010,6 @@
             },
             {
               "name": "bench/results.md",
-              "value": true,
-              "target": null,
-              "note": null
-            },
-            {
-              "name": "docs/javascript.md",
               "value": true,
               "target": null,
               "note": null
@@ -12207,12 +12165,6 @@
               "note": null
             },
             {
-              "name": "specs/033-kernel/README.md",
-              "value": true,
-              "target": null,
-              "note": null
-            },
-            {
               "name": "specs/034-volume/README.md",
               "value": true,
               "target": null,
@@ -12250,9 +12202,9 @@
           "description": "Use the imperative, simple present, simple past, or simple future. Do not use a progressive or perfect form.",
           "kind": "check",
           "unit": null,
-          "value": 0.9361702127659575,
+          "value": 0.9130434782608695,
           "item": null,
-          "score": 94,
+          "score": 91,
           "target": null,
           "default": null,
           "note": null,
@@ -12277,6 +12229,12 @@
               "value": false,
               "target": null,
               "note": "line 95: Possible perfect: \"have closed\""
+            },
+            {
+              "name": "specs/036-handoff/README.md",
+              "value": false,
+              "target": null,
+              "note": "line 69: Possible perfect: \"have drained\""
             },
             {
               "name": "README.md",
@@ -12304,12 +12262,6 @@
             },
             {
               "name": "bench/results.md",
-              "value": true,
-              "target": null,
-              "note": null
-            },
-            {
-              "name": "docs/javascript.md",
               "value": true,
               "target": null,
               "note": null
@@ -12508,12 +12460,6 @@
             },
             {
               "name": "specs/035-files/README.md",
-              "value": true,
-              "target": null,
-              "note": null
-            },
-            {
-              "name": "specs/036-handoff/README.md",
               "value": true,
               "target": null,
               "note": null
@@ -12586,12 +12532,6 @@
             },
             {
               "name": "bench/results.md",
-              "value": true,
-              "target": null,
-              "note": null
-            },
-            {
-              "name": "docs/javascript.md",
               "value": true,
               "target": null,
               "note": null
@@ -12891,12 +12831,6 @@
               "note": null
             },
             {
-              "name": "docs/javascript.md",
-              "value": true,
-              "target": null,
-              "note": null
-            },
-            {
               "name": "specs/000-overview/README.md",
               "value": true,
               "target": null,
@@ -13186,12 +13120,6 @@
             },
             {
               "name": "bench/results.md",
-              "value": true,
-              "target": null,
-              "note": null
-            },
-            {
-              "name": "docs/javascript.md",
               "value": true,
               "target": null,
               "note": null
@@ -15030,6 +14958,18 @@
               "note": "type must be one of [build, chore, ci, docs, feat, fix, perf, refactor, revert, style, test]: bench: print each engine ratio beside its measurement"
             },
             {
+              "name": "43d2311",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "1ec1822",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
               "name": "1078c9f",
               "value": true,
               "target": null,
@@ -15307,18 +15247,6 @@
             },
             {
               "name": "f301d1e",
-              "value": true,
-              "target": null,
-              "note": null
-            },
-            {
-              "name": "d3228cb",
-              "value": true,
-              "target": null,
-              "note": null
-            },
-            {
-              "name": "7012784",
               "value": true,
               "target": null,
               "note": null
@@ -15342,6 +15270,18 @@
           "rollup": null,
           "items": [
             {
+              "name": "43d2311",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "1ec1822",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
               "name": "1078c9f",
               "value": true,
               "target": null,
@@ -15625,18 +15565,6 @@
             },
             {
               "name": "f301d1e",
-              "value": true,
-              "target": null,
-              "note": null
-            },
-            {
-              "name": "d3228cb",
-              "value": true,
-              "target": null,
-              "note": null
-            },
-            {
-              "name": "7012784",
               "value": true,
               "target": null,
               "note": null
@@ -15660,6 +15588,18 @@
           "rollup": null,
           "items": [
             {
+              "name": "43d2311",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "1ec1822",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
               "name": "1078c9f",
               "value": true,
               "target": null,
@@ -15943,18 +15883,6 @@
             },
             {
               "name": "f301d1e",
-              "value": true,
-              "target": null,
-              "note": null
-            },
-            {
-              "name": "d3228cb",
-              "value": true,
-              "target": null,
-              "note": null
-            },
-            {
-              "name": "7012784",
               "value": true,
               "target": null,
               "note": null
@@ -15978,6 +15906,18 @@
           "rollup": null,
           "items": [
             {
+              "name": "43d2311",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "1ec1822",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
               "name": "1078c9f",
               "value": true,
               "target": null,
@@ -16264,18 +16204,6 @@
               "value": true,
               "target": null,
               "note": null
-            },
-            {
-              "name": "d3228cb",
-              "value": true,
-              "target": null,
-              "note": null
-            },
-            {
-              "name": "7012784",
-              "value": true,
-              "target": null,
-              "note": null
             }
           ]
         },
@@ -16295,6 +16223,18 @@
           "weight": 1,
           "rollup": null,
           "items": [
+            {
+              "name": "43d2311",
+              "value": false,
+              "target": null,
+              "note": "footer must have leading blank line: docs(spec): define program admission and preserve partial writes across waits"
+            },
+            {
+              "name": "1ec1822",
+              "value": false,
+              "target": null,
+              "note": "footer must have leading blank line: docs: show the Os workspace in the README and remove the separate guide"
+            },
             {
               "name": "1078c9f",
               "value": false,
@@ -16554,18 +16494,6 @@
               "note": "footer must have leading blank line: test(bench): guard Code Mode session CPU and peak RSS in CI"
             },
             {
-              "name": "d3228cb",
-              "value": false,
-              "target": null,
-              "note": "footer must have leading blank line: docs: add the zembed wordmark to the README"
-            },
-            {
-              "name": "7012784",
-              "value": false,
-              "target": null,
-              "note": "footer must have leading blank line: docs: remove the prelaunch snapshot note"
-            },
-            {
               "name": "e86e503",
               "value": true,
               "target": null,
@@ -16613,6 +16541,18 @@
           "weight": 1,
           "rollup": null,
           "items": [
+            {
+              "name": "43d2311",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "1ec1822",
+              "value": true,
+              "target": null,
+              "note": null
+            },
             {
               "name": "1078c9f",
               "value": true,
@@ -16900,18 +16840,6 @@
               "value": true,
               "target": null,
               "note": null
-            },
-            {
-              "name": "d3228cb",
-              "value": true,
-              "target": null,
-              "note": null
-            },
-            {
-              "name": "7012784",
-              "value": true,
-              "target": null,
-              "note": null
             }
           ]
         },
@@ -16931,6 +16859,18 @@
           "weight": 1,
           "rollup": null,
           "items": [
+            {
+              "name": "43d2311",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "1ec1822",
+              "value": true,
+              "target": null,
+              "note": null
+            },
             {
               "name": "1078c9f",
               "value": true,
@@ -17203,18 +17143,6 @@
             },
             {
               "name": "f301d1e",
-              "value": true,
-              "target": null,
-              "note": null
-            },
-            {
-              "name": "d3228cb",
-              "value": true,
-              "target": null,
-              "note": null
-            },
-            {
-              "name": "7012784",
               "value": true,
               "target": null,
               "note": null
@@ -21590,21 +21518,21 @@
       "gain": 1
     },
     {
-      "category": "style",
+      "category": "documentation",
       "subject": null,
-      "metric": "line-length",
+      "metric": "conversational-verbs",
       "item": null,
-      "items": 42,
+      "items": 11,
       "value": false,
       "target": true,
       "gain": 1
     },
     {
-      "category": "documentation",
+      "category": "style",
       "subject": null,
-      "metric": "conversational-verbs",
+      "metric": "line-length",
       "item": null,
-      "items": 10,
+      "items": 42,
       "value": false,
       "target": true,
       "gain": 1
@@ -21733,6 +21661,16 @@
       "category": "documentation",
       "subject": null,
       "metric": "paragraph-words",
+      "item": null,
+      "items": 4,
+      "value": false,
+      "target": true,
+      "gain": 1
+    },
+    {
+      "category": "documentation",
+      "subject": null,
+      "metric": "verb-tenses",
       "item": null,
       "items": 4,
       "value": false,
@@ -23236,15 +23174,6 @@
         "category": "documentation",
         "subject": null,
         "metric": "sentence-words",
-        "item": "docs/javascript.md",
-        "change": "new",
-        "before": null,
-        "after": true
-      },
-      {
-        "category": "documentation",
-        "subject": null,
-        "metric": "sentence-words",
         "item": "specs/033-kernel/README.md",
         "change": "new",
         "before": null,
@@ -23281,15 +23210,6 @@
         "category": "documentation",
         "subject": null,
         "metric": "paragraph-words",
-        "item": "docs/javascript.md",
-        "change": "new",
-        "before": null,
-        "after": true
-      },
-      {
-        "category": "documentation",
-        "subject": null,
-        "metric": "paragraph-words",
         "item": "specs/033-kernel/README.md",
         "change": "new",
         "before": null,
@@ -23326,15 +23246,6 @@
         "category": "documentation",
         "subject": null,
         "metric": "paragraph-sentences",
-        "item": "docs/javascript.md",
-        "change": "new",
-        "before": null,
-        "after": true
-      },
-      {
-        "category": "documentation",
-        "subject": null,
-        "metric": "paragraph-sentences",
         "item": "specs/033-kernel/README.md",
         "change": "new",
         "before": null,
@@ -23371,15 +23282,6 @@
         "category": "documentation",
         "subject": null,
         "metric": "passive-voice",
-        "item": "docs/javascript.md",
-        "change": "new",
-        "before": null,
-        "after": true
-      },
-      {
-        "category": "documentation",
-        "subject": null,
-        "metric": "passive-voice",
         "item": "specs/033-kernel/README.md",
         "change": "new",
         "before": null,
@@ -23416,15 +23318,6 @@
         "category": "documentation",
         "subject": null,
         "metric": "wordy-words",
-        "item": "docs/javascript.md",
-        "change": "new",
-        "before": null,
-        "after": true
-      },
-      {
-        "category": "documentation",
-        "subject": null,
-        "metric": "wordy-words",
         "item": "specs/033-kernel/README.md",
         "change": "new",
         "before": null,
@@ -23461,15 +23354,6 @@
         "category": "documentation",
         "subject": null,
         "metric": "weasel-words",
-        "item": "docs/javascript.md",
-        "change": "new",
-        "before": null,
-        "after": true
-      },
-      {
-        "category": "documentation",
-        "subject": null,
-        "metric": "weasel-words",
         "item": "specs/033-kernel/README.md",
         "change": "new",
         "before": null,
@@ -23498,15 +23382,6 @@
         "subject": null,
         "metric": "weasel-words",
         "item": "specs/036-handoff/README.md",
-        "change": "new",
-        "before": null,
-        "after": true
-      },
-      {
-        "category": "documentation",
-        "subject": null,
-        "metric": "second-person",
-        "item": "docs/javascript.md",
         "change": "new",
         "before": null,
         "after": true
@@ -23551,19 +23426,10 @@
         "category": "documentation",
         "subject": null,
         "metric": "conversational-verbs",
-        "item": "docs/javascript.md",
-        "change": "new",
-        "before": null,
-        "after": true
-      },
-      {
-        "category": "documentation",
-        "subject": null,
-        "metric": "conversational-verbs",
         "item": "specs/033-kernel/README.md",
         "change": "new",
         "before": null,
-        "after": true
+        "after": false
       },
       {
         "category": "documentation",
@@ -23596,15 +23462,6 @@
         "category": "documentation",
         "subject": null,
         "metric": "verb-tenses",
-        "item": "docs/javascript.md",
-        "change": "new",
-        "before": null,
-        "after": true
-      },
-      {
-        "category": "documentation",
-        "subject": null,
-        "metric": "verb-tenses",
         "item": "specs/033-kernel/README.md",
         "change": "new",
         "before": null,
@@ -23635,16 +23492,7 @@
         "item": "specs/036-handoff/README.md",
         "change": "new",
         "before": null,
-        "after": true
-      },
-      {
-        "category": "documentation",
-        "subject": null,
-        "metric": "latin-abbreviations",
-        "item": "docs/javascript.md",
-        "change": "new",
-        "before": null,
-        "after": true
+        "after": false
       },
       {
         "category": "documentation",
@@ -23686,15 +23534,6 @@
         "category": "documentation",
         "subject": null,
         "metric": "semicolons",
-        "item": "docs/javascript.md",
-        "change": "new",
-        "before": null,
-        "after": true
-      },
-      {
-        "category": "documentation",
-        "subject": null,
-        "metric": "semicolons",
         "item": "specs/033-kernel/README.md",
         "change": "new",
         "before": null,
@@ -23723,15 +23562,6 @@
         "subject": null,
         "metric": "semicolons",
         "item": "specs/036-handoff/README.md",
-        "change": "new",
-        "before": null,
-        "after": true
-      },
-      {
-        "category": "documentation",
-        "subject": null,
-        "metric": "em-dashes",
-        "item": "docs/javascript.md",
         "change": "new",
         "before": null,
         "after": true
@@ -24050,19 +23880,19 @@
         "metric": "cell-start",
         "item": null,
         "change": "within noise",
-        "before": 962000,
-        "after": 992500,
+        "before": 896500,
+        "after": 904000,
         "pairs": 8,
-        "agree": 6
+        "agree": 5
       },
       {
         "category": "cells",
         "subject": null,
         "metric": "idle-rss",
         "item": null,
-        "change": "worse",
-        "before": 1761280,
-        "after": 1974272,
+        "change": "better",
+        "before": 1974272,
+        "after": 1851392,
         "pairs": 8,
         "agree": 8
       },
@@ -24072,10 +23902,10 @@
         "metric": "cpu-loop",
         "item": null,
         "change": "within noise",
-        "before": 807000,
-        "after": 794500,
+        "before": 749000,
+        "after": 761500,
         "pairs": 8,
-        "agree": 6
+        "agree": 4
       },
       {
         "category": "cells",
@@ -24083,8 +23913,8 @@
         "metric": "cpu-calls",
         "item": null,
         "change": "within noise",
-        "before": 5438500,
-        "after": 5484500,
+        "before": 4952000,
+        "after": 4959000,
         "pairs": 8,
         "agree": 5
       },
@@ -24094,10 +23924,10 @@
         "metric": "cpu-json",
         "item": null,
         "change": "within noise",
-        "before": 20115500,
-        "after": 20081500,
+        "before": 18460500,
+        "after": 18385000,
         "pairs": 8,
-        "agree": 6
+        "agree": 5
       },
       {
         "category": "cells",
@@ -24105,10 +23935,10 @@
         "metric": "cpu-regexp",
         "item": null,
         "change": "within noise",
-        "before": 8516500,
-        "after": 8586000,
+        "before": 7781000,
+        "after": 7778500,
         "pairs": 8,
-        "agree": 6
+        "agree": 3
       },
       {
         "category": "cells",
@@ -24116,10 +23946,10 @@
         "metric": "cpu-strings",
         "item": null,
         "change": "within noise",
-        "before": 13078000,
-        "after": 13036500,
+        "before": 11914500,
+        "after": 11973500,
         "pairs": 8,
-        "agree": 5
+        "agree": 6
       },
       {
         "category": "cells",
@@ -24127,8 +23957,8 @@
         "metric": "cpu-objects",
         "item": null,
         "change": "within noise",
-        "before": 146619000,
-        "after": 145965000,
+        "before": 136478500,
+        "after": 136071000,
         "pairs": 8,
         "agree": 6
       },
@@ -24138,10 +23968,10 @@
         "metric": "work-rss",
         "item": null,
         "change": "within noise",
-        "before": 23781376,
-        "after": 23830528,
+        "before": 23830528,
+        "after": 23834624,
         "pairs": 8,
-        "agree": 8
+        "agree": 6
       },
       {
         "category": "cells",
@@ -24149,10 +23979,10 @@
         "metric": "cpu-promises",
         "item": null,
         "change": "within noise",
-        "before": 6807500,
-        "after": 6826500,
+        "before": 6308000,
+        "after": 6272500,
         "pairs": 8,
-        "agree": 5
+        "agree": 6
       },
       {
         "category": "cells",
@@ -24160,10 +23990,10 @@
         "metric": "warm-cell",
         "item": null,
         "change": "within noise",
-        "before": 33000,
-        "after": 32500,
+        "before": 38000,
+        "after": 38000,
         "pairs": 8,
-        "agree": 2
+        "agree": 3
       },
       {
         "category": "cells",
@@ -24171,10 +24001,10 @@
         "metric": "tool-call",
         "item": null,
         "change": "within noise",
-        "before": 26700,
-        "after": 27050,
+        "before": 27200,
+        "after": 26900,
         "pairs": 8,
-        "agree": 6
+        "agree": 4
       },
       {
         "category": "cells",
@@ -24182,10 +24012,10 @@
         "metric": "thaw",
         "item": null,
         "change": "within noise",
-        "before": 3473500,
-        "after": 3520000,
+        "before": 3321000,
+        "after": 3293000,
         "pairs": 8,
-        "agree": 6
+        "agree": 5
       }
     ]
   }
