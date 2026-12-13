@@ -7,7 +7,7 @@
       "title": "Cells",
       "subject": "zembed",
       "description": "Cells on each JavaScript engine: startup, CPU on fixed workloads, memory, nested calls, snapshots, and the wasm a page loads.",
-      "score": 95,
+      "score": 97,
       "rounds": 5,
       "metrics": [
         {
@@ -16,9 +16,9 @@
           "description": "Start a cell process at once. Restore the realm from its image and touch no memory a cell does not use.",
           "kind": "time",
           "unit": "ns",
-          "value": 1280000,
+          "value": 1151000,
           "item": null,
-          "score": 98,
+          "score": 99,
           "target": 2000000,
           "default": 2000000,
           "note": null,
@@ -33,7 +33,7 @@
           "description": "Keep a later cell in an open process cheap. Reuse the process's buffers instead of rebuilding them.",
           "kind": "time",
           "unit": "ns",
-          "value": 98000,
+          "value": 66000,
           "item": null,
           "score": 100,
           "target": 500000,
@@ -50,9 +50,9 @@
           "description": "Hand a nested call to the host and resume on its answer without delay.",
           "kind": "time",
           "unit": "ns",
-          "value": 47000,
+          "value": 34300,
           "item": null,
-          "score": 91,
+          "score": 97,
           "target": 50000,
           "default": 50000,
           "note": null,
@@ -67,7 +67,7 @@
           "description": "Run a numeric loop at the speed of the best engine. Keep dispatch and number arithmetic off the slow path.",
           "kind": "time",
           "unit": "ns",
-          "value": 49177000,
+          "value": 44934000,
           "item": null,
           "score": 100,
           "target": 250000000,
@@ -84,9 +84,9 @@
           "description": "Call a function at the speed of the best engine. Keep frames in the host's buffers and allocate none per call.",
           "kind": "time",
           "unit": "ns",
-          "value": 8650000,
+          "value": 7465000,
           "item": null,
-          "score": 96,
+          "score": 98,
           "target": 11000000,
           "default": 11000000,
           "note": null,
@@ -101,7 +101,7 @@
           "description": "Parse and stringify JSON at the speed of the best engine.",
           "kind": "time",
           "unit": "ns",
-          "value": 26371000,
+          "value": 25922000,
           "item": null,
           "score": 99,
           "target": 45000000,
@@ -118,9 +118,9 @@
           "description": "Match and replace at the speed of the best engine. Build each result string once, never by repeated concatenation.",
           "kind": "time",
           "unit": "ns",
-          "value": 11367000,
+          "value": 10355000,
           "item": null,
-          "score": 91,
+          "score": 94,
           "target": 12000000,
           "default": 12000000,
           "note": null,
@@ -135,9 +135,9 @@
           "description": "Join, split, and search strings at the speed of the best engine. Build each result string once.",
           "kind": "time",
           "unit": "ns",
-          "value": 19847000,
+          "value": 16933000,
           "item": null,
-          "score": 91,
+          "score": 95,
           "target": 21000000,
           "default": 21000000,
           "note": null,
@@ -152,7 +152,7 @@
           "description": "Fill a Map and sort its objects at the speed of the best engine. Find a key by its hash, never by a scan.",
           "kind": "time",
           "unit": "ns",
-          "value": 166467000,
+          "value": 171074000,
           "item": null,
           "score": 100,
           "target": 370000000,
@@ -169,7 +169,7 @@
           "description": "Settle and await promises at the speed of the best engine.",
           "kind": "time",
           "unit": "ns",
-          "value": 10133000,
+          "value": 9385000,
           "item": null,
           "score": 98,
           "target": 15000000,
@@ -186,9 +186,9 @@
           "description": "Keep an empty cell's memory small. Reserve the heap and buffers without touching them.",
           "kind": "size",
           "unit": "B",
-          "value": 2224128,
+          "value": 2056192,
           "item": null,
-          "score": 98,
+          "score": 99,
           "target": 3500000,
           "default": 3500000,
           "note": null,
@@ -203,7 +203,7 @@
           "description": "Keep a large heap compact. Lay out each object and Map entry in as few bytes as the best engine.",
           "kind": "size",
           "unit": "B",
-          "value": 24506368,
+          "value": 24338432,
           "item": null,
           "score": 95,
           "target": 30000000,
@@ -237,9 +237,9 @@
           "description": "Thaw a snapshot and continue the cell at once.",
           "kind": "time",
           "unit": "ns",
-          "value": 5349000,
+          "value": 4823000,
           "item": null,
-          "score": 98,
+          "score": 99,
           "target": 8000000,
           "default": 8000000,
           "note": null,
@@ -2393,7 +2393,7 @@
               "name": "README.md",
               "value": false,
               "target": null,
-              "note": "line 200: \"Additional\" is wordy or unneeded (and 1 more)"
+              "note": "line 216: \"Additional\" is wordy or unneeded"
             },
             {
               "name": "spec/cellrun/DESIGN.md",
@@ -2441,7 +2441,7 @@
               "name": "README.md",
               "value": false,
               "target": null,
-              "note": "line 17: \"several\" is a weasel word"
+              "note": "line 17: \"several\" is a weasel word (and 1 more)"
             },
             {
               "name": "spec/jobs/DESIGN.md",
@@ -2537,7 +2537,7 @@
               "name": "README.md",
               "value": false,
               "target": null,
-              "note": "line 239: Conversational verb: \"gives\""
+              "note": "line 257: Conversational verb: \"gives\""
             },
             {
               "name": "spec/cellrun/DESIGN.md",
@@ -5398,7 +5398,7 @@
       "title": "Commits",
       "subject": null,
       "description": null,
-      "score": 100,
+      "score": 94,
       "rounds": 1,
       "metrics": [
         {
@@ -5417,6 +5417,12 @@
           "weight": 1,
           "rollup": null,
           "items": [
+            {
+              "name": "a008fae",
+              "value": true,
+              "target": null,
+              "note": null
+            },
             {
               "name": "e4c10f0",
               "value": true,
@@ -5442,6 +5448,12 @@
           "rollup": null,
           "items": [
             {
+              "name": "a008fae",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
               "name": "e4c10f0",
               "value": true,
               "target": null,
@@ -5465,6 +5477,12 @@
           "weight": 1,
           "rollup": null,
           "items": [
+            {
+              "name": "a008fae",
+              "value": true,
+              "target": null,
+              "note": null
+            },
             {
               "name": "e4c10f0",
               "value": true,
@@ -5490,6 +5508,12 @@
           "rollup": null,
           "items": [
             {
+              "name": "a008fae",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
               "name": "e4c10f0",
               "value": true,
               "target": null,
@@ -5503,9 +5527,9 @@
           "description": "Put a blank line before the body and the footer, and wrap them at 100 characters (commitlint `body-leading-blank`, `body-max-line-length`, and the matching footer rules).",
           "kind": "check",
           "unit": null,
-          "value": 1,
+          "value": 0.5,
           "item": null,
-          "score": 100,
+          "score": 50,
           "target": null,
           "default": null,
           "note": null,
@@ -5513,6 +5537,12 @@
           "weight": 1,
           "rollup": null,
           "items": [
+            {
+              "name": "a008fae",
+              "value": false,
+              "target": null,
+              "note": "footer must have leading blank line: docs: show applied Code Mode tasks in the README concepts"
+            },
             {
               "name": "e4c10f0",
               "value": true,
@@ -5538,6 +5568,12 @@
           "rollup": null,
           "items": [
             {
+              "name": "a008fae",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
               "name": "e4c10f0",
               "value": true,
               "target": null,
@@ -5561,6 +5597,12 @@
           "weight": 1,
           "rollup": null,
           "items": [
+            {
+              "name": "a008fae",
+              "value": true,
+              "target": null,
+              "note": null
+            },
             {
               "name": "e4c10f0",
               "value": true,
@@ -7367,6 +7409,16 @@
       "value": false,
       "target": true,
       "gain": 8
+    },
+    {
+      "category": "commits",
+      "subject": null,
+      "metric": "message-body",
+      "item": "a008fae",
+      "items": 1,
+      "value": false,
+      "target": true,
+      "gain": 6
     },
     {
       "category": "architecture",
