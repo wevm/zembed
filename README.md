@@ -35,6 +35,20 @@ zig build examples
 
 Use [`zembed`](examples/evaluate.zig) to call JavaScript functions from Zig. Use [`cell`](examples/cell.zig) to pause and resume a module that calls back into the host.
 
+### Erasable TypeScript
+
+`Cell.start` runs JavaScript. The [cell example](examples/cell.zig) opts into TypeScript for the initial module. The compiler erases types without checking values. A snapshot resumes compiled code with no second parse.
+
+```zig
+    // `tools.lookup` is a nested call: the promise waits until the host resolves call 1.
+    const source = "const n: number = await tools.lookup({ key: 'answer' }); text(`answer: ${n}`)";
+    const state = cell.startWithLanguage(cell_mod.empty_context, source, .ts);
+```
+
+Set `"language":"ts"` on a `zembed-cell` start request. `zig build wasm-ts` builds `zembed-cell-ts.wasm` with both `zcc_start_ts` and `zcc_start`. Both take the same arguments. The smaller `zig build wasm` artifact supports JavaScript alone.
+
+Cells accept annotations, optional parameters, aliases, interfaces with data fields, arrays, tuples, unions, intersections, generics, `as`, `satisfies`, `!`, `import type` and `export type`. The subset excludes enums, namespaces, parameter properties, JSX, mapped types and conditional types. Dynamic code stays JavaScript.
+
 ## Concepts
 
 In Code Mode, an agent writes one script to combine several tool calls. In these examples, the host answers `tools.*` calls with sample data. The script sends only the result back through `text()`.

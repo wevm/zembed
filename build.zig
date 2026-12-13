@@ -116,7 +116,11 @@ pub fn build(b: *std.Build) void {
     // The cell for JavaScript hosts, wasm32-wasi since the cell reads the clock through libc.
     const cell_wasm_target = b.resolveTargetQuery(.{ .cpu_arch = .wasm32, .os_tag = .wasi });
     const wasm_backend = jsCellModule(b, cell_wasm_target, .ReleaseSmall, realm_image);
-    const cell_wasm = cellWasm(b, wasm_opt, wasm_backend);
+    const cell_wasm = cellWasm(b, wasm_opt, wasm_backend, false);
+    const typed_wasm = cellWasm(b, wasm_opt, wasm_backend, true);
+    const typed_step = b.step("wasm-ts", "Build the cell with both JavaScript and TypeScript");
+    typed_step.dependOn(&b.addInstallBinFile(typed_wasm, "zembed-cell-ts.wasm").step);
+    b.addNamedLazyPath("zembed-cell-ts.wasm", typed_wasm);
     const wasm_step = b.step("wasm", "Build zembed-cell.wasm for JavaScript hosts");
     wasm_step.dependOn(&b.addInstallBinFile(cell_wasm, "zembed-cell.wasm").step);
     // A consumer installs the module under its own name: `dependency.namedLazyPath("zembed-cell.wasm")`.
@@ -172,6 +176,13 @@ pub fn build(b: *std.Build) void {
     // Stripped, as `zembed-cell` ships, since `cell-metrics` measures it.
     diff_zembed.root_module.strip = true;
     if (b.graph.host.result.os.tag == .linux) diff_zembed.root_module.unwind_tables = .none;
+    const typed = parallel(b.addSystemCommand(&.{ "node", "--no-warnings" }));
+    typed.addFileArg(b.path("tests/migration/typescript.mjs"));
+    typed.addArtifactArg(diff_zembed);
+    typed.addFileArg(cell_wasm);
+    typed.addFileArg(typed_wasm);
+    test_step.dependOn(&typed.step);
+    b.step("typescript", "Check typed cells on native and Wasm hosts").dependOn(&typed.step);
     const jsdiff_exe = devTool(b, "jsdiff", "tools/jsdiff.zig", &.{});
     const jsdiff_run = parallel(b.addRunArtifact(jsdiff_exe));
     jsdiff_run.addArtifactArg(diff_zembed);
@@ -226,6 +237,16 @@ pub fn build(b: *std.Build) void {
     const snapshot_fuzz = b.addTest(.{ .root_module = b.createModule(.{ .root_source_file = b.path("src/snapshot_fuzz.zig"), .target = target, .optimize = .ReleaseSafe }) });
     b.step("fuzz-snapshot", "Fuzz the snapshot reader past its checksum: zig build fuzz-snapshot --fuzz[=N]").dependOn(&b.addRunArtifact(snapshot_fuzz).step);
     test_step.dependOn(&b.addRunArtifact(snapshot_fuzz).step);
+
+    const type_fuzz = b.addTest(.{ .root_module = b.createModule(.{
+        .root_source_file = b.path("tests/typescript.zig"),
+        .target = b.graph.host,
+        .optimize = .ReleaseSafe,
+        .imports = &.{.{ .name = "cell", .module = host_cell }},
+    }) });
+    const type_corpus = b.addRunArtifact(type_fuzz);
+    b.step("fuzz-typescript", "Fuzz type erasure through a cell").dependOn(&type_corpus.step);
+    test_step.dependOn(&type_corpus.step);
 
     // Tidy: layering, banned APIs, prose, and formatting.
     const tidy_run = parallel(b.addRunArtifact(devTool(b, "tidy", "tools/tidy.zig", &.{})));
@@ -396,6 +417,8 @@ pub fn build(b: *std.Build) void {
     budget_run.addArtifactArg(budget_cell);
     budget_run.addArg("wasm_bytes");
     budget_run.addFileArg(cell_wasm);
+    budget_run.addArg("typed_wasm_bytes");
+    budget_run.addFileArg(typed_wasm);
     const budget = b.step("budget", "Check the sizes of zembed-cell and zembed-cell.wasm against bench/budgets.zon");
     budget.dependOn(&budget_run.step);
 
@@ -460,7 +483,12 @@ fn jsCellModule(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.b
 }
 
 /// A cell as a wasm32-wasi reactor, with fx's size flags, through `wasm-opt -Oz`.
-fn cellWasm(b: *std.Build, wasm_opt: []const u8, backend: *std.Build.Module) std.Build.LazyPath {
+fn cellWasm(
+    b: *std.Build,
+    wasm_opt: []const u8,
+    backend: *std.Build.Module,
+    typescript: bool,
+) std.Build.LazyPath {
     const cell_wasm = b.addExecutable(.{
         .name = "zembed-cell",
         .root_module = b.createModule(.{
@@ -470,6 +498,9 @@ fn cellWasm(b: *std.Build, wasm_opt: []const u8, backend: *std.Build.Module) std
             .imports = &.{.{ .name = "backend", .module = backend }},
         }),
     });
+    const features = b.addOptions();
+    features.addOption(bool, "typescript", typescript);
+    cell_wasm.root_module.addOptions("features", features);
     cell_wasm.root_module.single_threaded = true;
     cell_wasm.root_module.strip = true;
     cell_wasm.root_module.unwind_tables = .none;

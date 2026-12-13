@@ -4,4 +4,5 @@
 .{
     .cell_bytes = 2_150_000,
     .wasm_bytes = 780_000,
+    .typed_wasm_bytes = 790_000,
 }

@@ -20,17 +20,21 @@ jobs:
           cache: nightly
       - name: zig build sim
         run: '"$ZIG" build sim -Dseed=$(( $(date +%s) / 86400 * 1000000 )) -Dseeds=20000 -Dsim-shard=${{ matrix.shard }} --summary failures'
-  # The snapshot reader past its checksum. `zig build --fuzz` exits 0 when a test fails, so the
-  # step reads the output.
-  fuzz-snapshot:
+  # Zig can exit 0 after a fuzz failure, so check the report too.
+  fuzz:
     runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        target: [fuzz-snapshot, fuzz-typescript]
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
       - uses: ./.github/actions/tools
         with:
           cache: nightly
-      - name: Fuzz the snapshot reader
+      - name: zig build ${{ matrix.target }}
         run: |
-          "$ZIG" build fuzz-snapshot --fuzz=10K 2>&1 | tee fuzz-snapshot.log
-          if grep -qE 'failed with error|failed without output|terminated with signal' fuzz-snapshot.log; then exit 1; fi
+          set -o pipefail
+          "$ZIG" build ${{ matrix.target }} --fuzz=10K 2>&1 | tee fuzz.log
+          ! grep -qE 'failed with error|failed without output|terminated with signal' fuzz.log
