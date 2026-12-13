@@ -1,13 +1,13 @@
 {
   "version": 1,
-  "score": 79,
+  "score": 80,
   "categories": [
     {
       "name": "cells",
       "title": "Cells",
       "subject": "zembed",
       "description": "Cells on each JavaScript engine: startup, CPU on fixed workloads, memory, nested calls, snapshots, and the wasm a page loads.",
-      "score": 97,
+      "score": 98,
       "rounds": 5,
       "metrics": [
         {
@@ -16,9 +16,9 @@
           "description": "Start a cell process at once. Restore the realm from its image and touch no memory a cell does not use.",
           "kind": "time",
           "unit": "ns",
-          "value": 1105000,
+          "value": 819000,
           "item": null,
-          "score": 99,
+          "score": 100,
           "target": 2000000,
           "default": 2000000,
           "note": null,
@@ -33,7 +33,7 @@
           "description": "Keep a later cell in an open process cheap. Reuse the process's buffers instead of rebuilding them.",
           "kind": "time",
           "unit": "ns",
-          "value": 224000,
+          "value": 59000,
           "item": null,
           "score": 100,
           "target": 500000,
@@ -50,9 +50,9 @@
           "description": "Hand a nested call to the host and resume on its answer without delay.",
           "kind": "time",
           "unit": "ns",
-          "value": 26500,
+          "value": 36000,
           "item": null,
-          "score": 99,
+          "score": 97,
           "target": 50000,
           "default": 50000,
           "note": null,
@@ -67,7 +67,7 @@
           "description": "Run a numeric loop at the speed of the best engine. Keep dispatch and number arithmetic off the slow path.",
           "kind": "time",
           "unit": "ns",
-          "value": 38832000,
+          "value": 34169000,
           "item": null,
           "score": 100,
           "target": 250000000,
@@ -84,9 +84,9 @@
           "description": "Call a function at the speed of the best engine. Keep frames in the host's buffers and allocate none per call.",
           "kind": "time",
           "unit": "ns",
-          "value": 6764000,
+          "value": 5576000,
           "item": null,
-          "score": 98,
+          "score": 99,
           "target": 11000000,
           "default": 11000000,
           "note": null,
@@ -101,9 +101,9 @@
           "description": "Parse and stringify JSON at the speed of the best engine.",
           "kind": "time",
           "unit": "ns",
-          "value": 22873000,
+          "value": 19678000,
           "item": null,
-          "score": 99,
+          "score": 100,
           "target": 45000000,
           "default": 45000000,
           "note": null,
@@ -118,9 +118,9 @@
           "description": "Match and replace at the speed of the best engine. Build each result string once, never by repeated concatenation.",
           "kind": "time",
           "unit": "ns",
-          "value": 8618000,
+          "value": 7547000,
           "item": null,
-          "score": 97,
+          "score": 98,
           "target": 12000000,
           "default": 12000000,
           "note": null,
@@ -135,9 +135,9 @@
           "description": "Join, split, and search strings at the speed of the best engine. Build each result string once.",
           "kind": "time",
           "unit": "ns",
-          "value": 15272000,
+          "value": 12935000,
           "item": null,
-          "score": 97,
+          "score": 98,
           "target": 21000000,
           "default": 21000000,
           "note": null,
@@ -152,7 +152,7 @@
           "description": "Fill a Map and sort its objects at the speed of the best engine. Find a key by its hash, never by a scan.",
           "kind": "time",
           "unit": "ns",
-          "value": 138134000,
+          "value": 129079000,
           "item": null,
           "score": 100,
           "target": 370000000,
@@ -169,9 +169,9 @@
           "description": "Settle and await promises at the speed of the best engine.",
           "kind": "time",
           "unit": "ns",
-          "value": 7699000,
+          "value": 6881000,
           "item": null,
-          "score": 99,
+          "score": 100,
           "target": 15000000,
           "default": 15000000,
           "note": null,
@@ -186,7 +186,7 @@
           "description": "Keep an empty cell's memory small. Reserve the heap and buffers without touching them.",
           "kind": "size",
           "unit": "B",
-          "value": 2244608,
+          "value": 2150400,
           "item": null,
           "score": 98,
           "target": 3500000,
@@ -203,7 +203,7 @@
           "description": "Keep a large heap compact. Lay out each object and Map entry in as few bytes as the best engine.",
           "kind": "size",
           "unit": "B",
-          "value": 24506368,
+          "value": 24432640,
           "item": null,
           "score": 95,
           "target": 30000000,
@@ -237,9 +237,9 @@
           "description": "Thaw a snapshot and continue the cell at once.",
           "kind": "time",
           "unit": "ns",
-          "value": 4172000,
+          "value": 3427000,
           "item": null,
-          "score": 99,
+          "score": 100,
           "target": 8000000,
           "default": 8000000,
           "note": null,
@@ -2441,7 +2441,7 @@
               "name": "README.md",
               "value": false,
               "target": null,
-              "note": "line 17: \"several\" is a weasel word"
+              "note": "line 17: \"several\" is a weasel word (and 2 more)"
             },
             {
               "name": "spec/jobs/DESIGN.md",
@@ -2777,7 +2777,7 @@
               "name": "README.md",
               "value": false,
               "target": null,
-              "note": "line 204: Emoji: \"✅\" (and 23 more)"
+              "note": "line 350: Emoji: \"✅\" (and 23 more)"
             },
             {
               "name": "bench/README.md",
@@ -5418,6 +5418,12 @@
           "rollup": null,
           "items": [
             {
+              "name": "407532b",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
               "name": "92dd1f8",
               "value": true,
               "target": null,
@@ -5477,6 +5483,12 @@
           "weight": 1,
           "rollup": null,
           "items": [
+            {
+              "name": "407532b",
+              "value": true,
+              "target": null,
+              "note": null
+            },
             {
               "name": "92dd1f8",
               "value": true,
@@ -5538,6 +5550,12 @@
           "rollup": null,
           "items": [
             {
+              "name": "407532b",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
               "name": "92dd1f8",
               "value": true,
               "target": null,
@@ -5598,6 +5616,12 @@
           "rollup": null,
           "items": [
             {
+              "name": "407532b",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
               "name": "92dd1f8",
               "value": true,
               "target": null,
@@ -5647,9 +5671,9 @@
           "description": "Put a blank line before the body and the footer, and wrap them at 100 characters (commitlint `body-leading-blank`, `body-max-line-length`, and the matching footer rules).",
           "kind": "check",
           "unit": null,
-          "value": 0.14285714285714285,
+          "value": 0.125,
           "item": null,
-          "score": 14,
+          "score": 13,
           "target": null,
           "default": null,
           "note": null,
@@ -5657,6 +5681,12 @@
           "weight": 1,
           "rollup": null,
           "items": [
+            {
+              "name": "407532b",
+              "value": false,
+              "target": null,
+              "note": "body's lines must not be longer than 100 characters: docs: add Code Mode examples under each README concept"
+            },
             {
               "name": "92dd1f8",
               "value": false,
@@ -5718,6 +5748,12 @@
           "rollup": null,
           "items": [
             {
+              "name": "407532b",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
               "name": "92dd1f8",
               "value": true,
               "target": null,
@@ -5777,6 +5813,12 @@
           "weight": 1,
           "rollup": null,
           "items": [
+            {
+              "name": "407532b",
+              "value": true,
+              "target": null,
+              "note": null
+            },
             {
               "name": "92dd1f8",
               "value": true,
@@ -7691,66 +7733,6 @@
       "gain": 4
     },
     {
-      "category": "commits",
-      "subject": null,
-      "metric": "message-body",
-      "item": "92dd1f8",
-      "items": 1,
-      "value": false,
-      "target": true,
-      "gain": 2
-    },
-    {
-      "category": "commits",
-      "subject": null,
-      "metric": "message-body",
-      "item": "635e1ed",
-      "items": 1,
-      "value": false,
-      "target": true,
-      "gain": 2
-    },
-    {
-      "category": "commits",
-      "subject": null,
-      "metric": "message-body",
-      "item": "aa276d5",
-      "items": 1,
-      "value": false,
-      "target": true,
-      "gain": 2
-    },
-    {
-      "category": "commits",
-      "subject": null,
-      "metric": "message-body",
-      "item": "d08760c",
-      "items": 1,
-      "value": false,
-      "target": true,
-      "gain": 2
-    },
-    {
-      "category": "commits",
-      "subject": null,
-      "metric": "message-body",
-      "item": "a1e16b8",
-      "items": 1,
-      "value": false,
-      "target": true,
-      "gain": 2
-    },
-    {
-      "category": "commits",
-      "subject": null,
-      "metric": "message-body",
-      "item": "a008fae",
-      "items": 1,
-      "value": false,
-      "target": true,
-      "gain": 2
-    },
-    {
       "category": "documentation",
       "subject": null,
       "metric": "sentence-words",
@@ -7935,6 +7917,76 @@
       "subject": null,
       "metric": "emoji",
       "item": "README.md",
+      "items": 1,
+      "value": false,
+      "target": true,
+      "gain": 2
+    },
+    {
+      "category": "commits",
+      "subject": null,
+      "metric": "message-body",
+      "item": "407532b",
+      "items": 1,
+      "value": false,
+      "target": true,
+      "gain": 2
+    },
+    {
+      "category": "commits",
+      "subject": null,
+      "metric": "message-body",
+      "item": "92dd1f8",
+      "items": 1,
+      "value": false,
+      "target": true,
+      "gain": 2
+    },
+    {
+      "category": "commits",
+      "subject": null,
+      "metric": "message-body",
+      "item": "635e1ed",
+      "items": 1,
+      "value": false,
+      "target": true,
+      "gain": 2
+    },
+    {
+      "category": "commits",
+      "subject": null,
+      "metric": "message-body",
+      "item": "aa276d5",
+      "items": 1,
+      "value": false,
+      "target": true,
+      "gain": 2
+    },
+    {
+      "category": "commits",
+      "subject": null,
+      "metric": "message-body",
+      "item": "d08760c",
+      "items": 1,
+      "value": false,
+      "target": true,
+      "gain": 2
+    },
+    {
+      "category": "commits",
+      "subject": null,
+      "metric": "message-body",
+      "item": "a1e16b8",
+      "items": 1,
+      "value": false,
+      "target": true,
+      "gain": 2
+    },
+    {
+      "category": "commits",
+      "subject": null,
+      "metric": "message-body",
+      "item": "a008fae",
       "items": 1,
       "value": false,
       "target": true,
