@@ -16,9 +16,9 @@
           "description": "Start a cell process at once. Restore the realm from its image and touch no memory a cell does not use.",
           "kind": "time",
           "unit": "ns",
-          "value": 1159000,
+          "value": 828000,
           "item": null,
-          "score": 99,
+          "score": 100,
           "target": 2000000,
           "default": 2000000,
           "note": null,
@@ -33,7 +33,7 @@
           "description": "Keep a later cell in an open process cheap. Reuse the process's buffers instead of rebuilding them.",
           "kind": "time",
           "unit": "ns",
-          "value": 223000,
+          "value": 60000,
           "item": null,
           "score": 100,
           "target": 500000,
@@ -50,9 +50,9 @@
           "description": "Hand a nested call to the host and resume on its answer without delay.",
           "kind": "time",
           "unit": "ns",
-          "value": 26000,
+          "value": 37300,
           "item": null,
-          "score": 99,
+          "score": 96,
           "target": 50000,
           "default": 50000,
           "note": null,
@@ -67,7 +67,7 @@
           "description": "Run a numeric loop at the speed of the best engine. Keep dispatch and number arithmetic off the slow path.",
           "kind": "time",
           "unit": "ns",
-          "value": 38872000,
+          "value": 34519000,
           "item": null,
           "score": 100,
           "target": 250000000,
@@ -84,7 +84,7 @@
           "description": "Call a function at the speed of the best engine. Keep frames in the host's buffers and allocate none per call.",
           "kind": "time",
           "unit": "ns",
-          "value": 6568000,
+          "value": 5684000,
           "item": null,
           "score": 99,
           "target": 11000000,
@@ -101,9 +101,9 @@
           "description": "Parse and stringify JSON at the speed of the best engine.",
           "kind": "time",
           "unit": "ns",
-          "value": 22967000,
+          "value": 19795000,
           "item": null,
-          "score": 99,
+          "score": 100,
           "target": 45000000,
           "default": 45000000,
           "note": null,
@@ -118,9 +118,9 @@
           "description": "Match and replace at the speed of the best engine. Build each result string once, never by repeated concatenation.",
           "kind": "time",
           "unit": "ns",
-          "value": 8936000,
+          "value": 7538000,
           "item": null,
-          "score": 96,
+          "score": 98,
           "target": 12000000,
           "default": 12000000,
           "note": null,
@@ -135,9 +135,9 @@
           "description": "Join, split, and search strings at the speed of the best engine. Build each result string once.",
           "kind": "time",
           "unit": "ns",
-          "value": 15479000,
+          "value": 12771000,
           "item": null,
-          "score": 97,
+          "score": 99,
           "target": 21000000,
           "default": 21000000,
           "note": null,
@@ -152,7 +152,7 @@
           "description": "Fill a Map and sort its objects at the speed of the best engine. Find a key by its hash, never by a scan.",
           "kind": "time",
           "unit": "ns",
-          "value": 140622000,
+          "value": 128657000,
           "item": null,
           "score": 100,
           "target": 370000000,
@@ -169,9 +169,9 @@
           "description": "Settle and await promises at the speed of the best engine.",
           "kind": "time",
           "unit": "ns",
-          "value": 7785000,
+          "value": 6863000,
           "item": null,
-          "score": 99,
+          "score": 100,
           "target": 15000000,
           "default": 15000000,
           "note": null,
@@ -186,9 +186,9 @@
           "description": "Keep an empty cell's memory small. Reserve the heap and buffers without touching them.",
           "kind": "size",
           "unit": "B",
-          "value": 2064384,
+          "value": 2207744,
           "item": null,
-          "score": 99,
+          "score": 98,
           "target": 3500000,
           "default": 3500000,
           "note": null,
@@ -203,7 +203,7 @@
           "description": "Keep a large heap compact. Lay out each object and Map entry in as few bytes as the best engine.",
           "kind": "size",
           "unit": "B",
-          "value": 24346624,
+          "value": 24477696,
           "item": null,
           "score": 95,
           "target": 30000000,
@@ -237,9 +237,9 @@
           "description": "Thaw a snapshot and continue the cell at once.",
           "kind": "time",
           "unit": "ns",
-          "value": 4216000,
+          "value": 3406000,
           "item": null,
-          "score": 99,
+          "score": 100,
           "target": 8000000,
           "default": 8000000,
           "note": null,
@@ -2178,7 +2178,7 @@
       "title": "Documentation",
       "subject": null,
       "description": null,
-      "score": 66,
+      "score": 69,
       "rounds": 1,
       "metrics": [
         {
@@ -2345,7 +2345,7 @@
               "name": "README.md",
               "value": false,
               "target": null,
-              "note": "line 310: \"are numbered\" may be passive voice"
+              "note": "line 161: \"are numbered\" may be passive voice"
             },
             {
               "name": "spec/cellrun/DESIGN.md",
@@ -2379,9 +2379,9 @@
           "description": "Use the short word instead of a wordy phrase, such as \"to\" for \"in order to\" (write-good `tooWordy`).",
           "kind": "check",
           "unit": null,
-          "value": 0.2,
+          "value": 0.4,
           "item": null,
-          "score": 20,
+          "score": 40,
           "target": null,
           "default": null,
           "note": null,
@@ -2389,12 +2389,6 @@
           "weight": 1,
           "rollup": null,
           "items": [
-            {
-              "name": "README.md",
-              "value": false,
-              "target": null,
-              "note": "line 216: \"Additional\" is wordy or unneeded"
-            },
             {
               "name": "spec/cellrun/DESIGN.md",
               "value": false,
@@ -2412,6 +2406,12 @@
               "value": false,
               "target": null,
               "note": "line 11: \"Evaluate\" is wordy or unneeded (and 4 more)"
+            },
+            {
+              "name": "README.md",
+              "value": true,
+              "target": null,
+              "note": null
             },
             {
               "name": "bench/README.md",
@@ -2441,7 +2441,7 @@
               "name": "README.md",
               "value": false,
               "target": null,
-              "note": "line 17: \"several\" is a weasel word (and 1 more)"
+              "note": "line 17: \"several\" is a weasel word"
             },
             {
               "name": "spec/jobs/DESIGN.md",
@@ -2523,9 +2523,9 @@
           "description": "Use precise verbs such as \"returns\" or \"reports\", not get, give, hand, know, say, see, or tell.",
           "kind": "check",
           "unit": null,
-          "value": 0.4,
+          "value": 0.6,
           "item": null,
-          "score": 40,
+          "score": 60,
           "target": null,
           "default": null,
           "note": null,
@@ -2533,12 +2533,6 @@
           "weight": 1,
           "rollup": null,
           "items": [
-            {
-              "name": "README.md",
-              "value": false,
-              "target": null,
-              "note": "line 257: Conversational verb: \"gives\""
-            },
             {
               "name": "spec/cellrun/DESIGN.md",
               "value": false,
@@ -2550,6 +2544,12 @@
               "value": false,
               "target": null,
               "note": "line 11: Conversational verb: \"hands\" (and 1 more)"
+            },
+            {
+              "name": "README.md",
+              "value": true,
+              "target": null,
+              "note": null
             },
             {
               "name": "bench/README.md",
@@ -2777,7 +2777,7 @@
               "name": "README.md",
               "value": false,
               "target": null,
-              "note": "line 438: Emoji: \"✅\" (and 23 more)"
+              "note": "line 205: Emoji: \"✅\" (and 23 more)"
             },
             {
               "name": "bench/README.md",
@@ -5418,6 +5418,12 @@
           "rollup": null,
           "items": [
             {
+              "name": "635e1ed",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
               "name": "aa276d5",
               "value": true,
               "target": null,
@@ -5465,6 +5471,12 @@
           "weight": 1,
           "rollup": null,
           "items": [
+            {
+              "name": "635e1ed",
+              "value": true,
+              "target": null,
+              "note": null
+            },
             {
               "name": "aa276d5",
               "value": true,
@@ -5514,6 +5526,12 @@
           "rollup": null,
           "items": [
             {
+              "name": "635e1ed",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
               "name": "aa276d5",
               "value": true,
               "target": null,
@@ -5562,6 +5580,12 @@
           "rollup": null,
           "items": [
             {
+              "name": "635e1ed",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
               "name": "aa276d5",
               "value": true,
               "target": null,
@@ -5599,9 +5623,9 @@
           "description": "Put a blank line before the body and the footer, and wrap them at 100 characters (commitlint `body-leading-blank`, `body-max-line-length`, and the matching footer rules).",
           "kind": "check",
           "unit": null,
-          "value": 0.2,
+          "value": 0.16666666666666666,
           "item": null,
-          "score": 20,
+          "score": 17,
           "target": null,
           "default": null,
           "note": null,
@@ -5609,6 +5633,12 @@
           "weight": 1,
           "rollup": null,
           "items": [
+            {
+              "name": "635e1ed",
+              "value": false,
+              "target": null,
+              "note": "footer must have leading blank line: docs: remove the Concepts examples and execution invariants section"
+            },
             {
               "name": "aa276d5",
               "value": false,
@@ -5658,6 +5688,12 @@
           "rollup": null,
           "items": [
             {
+              "name": "635e1ed",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
               "name": "aa276d5",
               "value": true,
               "target": null,
@@ -5705,6 +5741,12 @@
           "weight": 1,
           "rollup": null,
           "items": [
+            {
+              "name": "635e1ed",
+              "value": true,
+              "target": null,
+              "note": null
+            },
             {
               "name": "aa276d5",
               "value": true,
@@ -7610,11 +7652,21 @@
       "category": "commits",
       "subject": null,
       "metric": "message-body",
+      "item": "635e1ed",
+      "items": 1,
+      "value": false,
+      "target": true,
+      "gain": 2
+    },
+    {
+      "category": "commits",
+      "subject": null,
+      "metric": "message-body",
       "item": "aa276d5",
       "items": 1,
       "value": false,
       "target": true,
-      "gain": 3
+      "gain": 2
     },
     {
       "category": "commits",
@@ -7624,7 +7676,7 @@
       "items": 1,
       "value": false,
       "target": true,
-      "gain": 3
+      "gain": 2
     },
     {
       "category": "commits",
@@ -7634,7 +7686,7 @@
       "items": 1,
       "value": false,
       "target": true,
-      "gain": 3
+      "gain": 2
     },
     {
       "category": "commits",
@@ -7644,7 +7696,7 @@
       "items": 1,
       "value": false,
       "target": true,
-      "gain": 3
+      "gain": 2
     },
     {
       "category": "documentation",
@@ -7729,6 +7781,26 @@
     {
       "category": "documentation",
       "subject": null,
+      "metric": "conversational-verbs",
+      "item": "spec/cellrun/DESIGN.md",
+      "items": 1,
+      "value": false,
+      "target": true,
+      "gain": 2
+    },
+    {
+      "category": "documentation",
+      "subject": null,
+      "metric": "conversational-verbs",
+      "item": "spec/modules/DESIGN.md",
+      "items": 1,
+      "value": false,
+      "target": true,
+      "gain": 2
+    },
+    {
+      "category": "documentation",
+      "subject": null,
       "metric": "passive-voice",
       "item": "README.md",
       "items": 1,
@@ -7761,16 +7833,6 @@
       "subject": null,
       "metric": "passive-voice",
       "item": "spec/modules/DESIGN.md",
-      "items": 1,
-      "value": false,
-      "target": true,
-      "gain": 2
-    },
-    {
-      "category": "documentation",
-      "subject": null,
-      "metric": "wordy-words",
-      "item": "README.md",
       "items": 1,
       "value": false,
       "target": true,
@@ -7821,36 +7883,6 @@
       "subject": null,
       "metric": "weasel-words",
       "item": "spec/jobs/DESIGN.md",
-      "items": 1,
-      "value": false,
-      "target": true,
-      "gain": 2
-    },
-    {
-      "category": "documentation",
-      "subject": null,
-      "metric": "conversational-verbs",
-      "item": "README.md",
-      "items": 1,
-      "value": false,
-      "target": true,
-      "gain": 2
-    },
-    {
-      "category": "documentation",
-      "subject": null,
-      "metric": "conversational-verbs",
-      "item": "spec/cellrun/DESIGN.md",
-      "items": 1,
-      "value": false,
-      "target": true,
-      "gain": 2
-    },
-    {
-      "category": "documentation",
-      "subject": null,
-      "metric": "conversational-verbs",
-      "item": "spec/modules/DESIGN.md",
       "items": 1,
       "value": false,
       "target": true,
