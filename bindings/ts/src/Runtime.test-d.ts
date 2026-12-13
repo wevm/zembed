@@ -2,7 +2,16 @@
  * Checks event narrowing and the host tool boundary.
  * @module
  */
-import type { CellEvent, Json, Tool } from 'zembed'
+import type { Cell, CellEvent, Json, Runtime, Session, Tool } from 'zembed'
+
+declare const runtime: Runtime.Runtime
+const session = runtime.sessions.open()
+expectTypeOf(session).toEqualTypeOf<Session>()
+expectTypeOf(session.current).toEqualTypeOf<Cell | undefined>()
+// @ts-expect-error Heap size belongs to the session.
+session.spawn({ source: '', limits: { memoryBytes: 1 << 20 } })
+// @ts-expect-error Only automatic execution accepts tools.
+session.spawn({ source: '', tools: {} })
 
 declare const event: CellEvent
 if (event.type === 'tool') {

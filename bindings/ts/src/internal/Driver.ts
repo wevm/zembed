@@ -4,10 +4,10 @@
  */
 import type {
   Call,
+  exec as automatic,
   Json,
   Output,
   Result,
-  run as automatic,
   Runtime,
   State,
   Tool,
@@ -119,17 +119,17 @@ function queue(options: automatic.Options) {
 }
 
 /** Keep the event loop responsive between slices and cancel unfinished work on exit. */
-export async function run(start: Runtime['start'], options: automatic.Options): Promise<Result> {
+export async function run(spawn: Runtime['spawn'], options: automatic.Options): Promise<Result> {
   const { limits, signal } = options
   signal?.throwIfAborted()
-  const stored = new Map(Object.entries(options.stored ?? {}))
+  const stored = new Map<string, Json>()
   const output: Output[] = []
   let bytes = 0
   function fail(message: string): Result {
     return { error: { message }, output, status: 'failed', stored: Object.fromEntries(stored) }
   }
   const slice = limits?.slice ?? 0
-  const cell = start({ ...options, limits: { ...limits, slice: slice === 0 ? 10_000 : slice } })
+  const cell = spawn({ ...options, limits: { ...limits, slice: slice === 0 ? 10_000 : slice } })
   const work = queue(options)
   let nextYield = performance.now() + 4
   try {

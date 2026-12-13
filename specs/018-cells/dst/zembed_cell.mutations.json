@@ -23,7 +23,7 @@
     {
       "id": "phase_not_restored",
       "breaks": "a thawed cell stops where the snapshot's cell stopped",
-      "find": ".phase = std.enums.fromInt(cellrun.Phase, bytes[8]) orelse return error.InvalidSnapshot,",
+      "find": ".phase = std.enums.fromInt(cellrun.Phase, bytes[8] & ~session_bit) orelse return error.InvalidSnapshot,",
       "replace": ".phase = .paused,"
     },
     {

@@ -36,12 +36,10 @@ Set tools, limits and built-in grants on `Runtime.create`. Each run inherits tho
 import { Runtime } from 'zembed'
 
 const runtime = await Runtime.create({
-  lib: ['node'],
   limits: { maxChecks: 1000 },
-  sandbox: {},
   tools: { greet: (name) => `Hello, ${name}!` },
 })
-const result = await runtime.run({ source: `text(await tools.greet('Ada'))` })
+const result = await runtime.exec({ source: `text(await tools.greet('Ada'))` })
 console.log(result.output) // [{ type: 'text', text: 'Hello, Ada!' }]
 ```
 
@@ -61,7 +59,7 @@ cargo add --git https://github.com/wevm/zembed zembed
 ```
 
 On `wasm32-unknown-unknown`, install [`WasmHost`](bindings/rust/examples/cell.rs) with two clocks and a seed source before a cell starts.
-Drive timers through `Runtime::start` and `Cell::resolve`. On this target `Runtime::run` returns `Error::Timer` for pending timers.
+Drive timers through `Runtime::spawn` and `Cell::resolve`. On this target `Runtime::exec` returns `Error::Timer` for pending timers.
 
 ## Concepts
 

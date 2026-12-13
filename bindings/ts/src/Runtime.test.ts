@@ -28,7 +28,7 @@ describe('create', () => {
     const source = `text([await tools.search().catch(() => null),process.env.NODE_ENV ?? null])`
     for (const useTools of [true, false])
       for (const useEnv of [true, false]) {
-        const result = await runtime.run({
+        const result = await runtime.exec({
           source,
           ...(useTools ? {} : { tools: {} }),
           ...(useEnv ? {} : { sandbox: {} }),
@@ -54,9 +54,9 @@ describe('create', () => {
       { limits: { memoryBytes: (1 << 20) - 1 } },
       { limits: { memoryBytes: 17 << 20 } },
     ])
-      await expect(runtime.run({ source, ...options })).rejects.toThrow('policy')
+      await expect(runtime.exec({ source, ...options })).rejects.toThrow('policy')
     expect(
-      (await runtime.run({ source, tools: { search }, limits: { maxChecks: 3 } })).output,
+      (await runtime.exec({ source, tools: { search }, limits: { maxChecks: 3 } })).output,
     ).toStrictEqual([{ type: 'text', text: '["found","test"]' }])
   })
 
@@ -68,7 +68,7 @@ describe('create', () => {
       bytes: (length: number) => new Uint8Array(length).fill(17),
     }
     const runtime = await Runtime.create({ lib: ['web'], sandbox: { clock, random } })
-    const cell = runtime.start({
+    const cell = runtime.spawn({
       sandbox: {},
       source: `const n=Date.now(); await tools.checkpoint(); text([n,+new Date(),performance.now(),Math.random(),crypto.getRandomValues(new Uint8Array(2)).toHex()])`,
     })
@@ -86,10 +86,10 @@ describe('create', () => {
       restored.close()
     }
     await expect(
-      runtime.run({ source: '', sandbox: { clock: { ...clock, wall: () => 0 } } }),
+      runtime.exec({ source: '', sandbox: { clock: { ...clock, wall: () => 0 } } }),
     ).rejects.toThrow('policy')
     await expect(
-      runtime.run({ source: '', sandbox: { random: { ...random, number: () => 0 } } }),
+      runtime.exec({ source: '', sandbox: { random: { ...random, number: () => 0 } } }),
     ).rejects.toThrow('policy')
   })
 
@@ -114,14 +114,14 @@ describe('create', () => {
       const fs = { provider, read: ['/work'], write: ['/work'] }
       const runtime = await Runtime.create({ lib: ['node'], sandbox: { fs } })
       const source = `const fs=require('fs'); fs.writeFileSync('a','one'); fs.renameSync('a','b'); text(fs.readFileSync('b','utf8'))`
-      expect(await runtime.run({ source })).toStrictEqual({
+      expect(await runtime.exec({ source })).toStrictEqual({
         output: [{ type: 'text', text: 'one' }],
         status: 'done',
         stored: {},
       })
       expect(await Fs.readFile(root + '/b', 'utf8')).toBe('one')
       const narrow = { fs: { ...fs, read: ['/work/b'], write: [] } }
-      const opened = runtime.start({
+      const opened = runtime.spawn({
         source: `const fs = require('fs')
           const fd = fs.openSync('b','r+')
           await tools.checkpoint()
@@ -139,7 +139,7 @@ describe('create', () => {
       } finally {
         resumed.close()
       }
-      const check = await runtime.run({
+      const check = await runtime.exec({
         sandbox: narrow,
         source: `const fs = require('fs')
           text(fs.readFileSync('b','utf8'))
@@ -154,7 +154,7 @@ describe('create', () => {
       expect(await Fs.readFile(root + '/b', 'utf8')).toBe('one')
       const restricted = { fs: { ...fs, write: ['/work/b'] } }
       expect(
-        (await runtime.run({ sandbox: restricted, source: `require('fs').renameSync('b','bad')` }))
+        (await runtime.exec({ sandbox: restricted, source: `require('fs').renameSync('b','bad')` }))
           .status,
       ).toBe('failed')
       expect(await Fs.readdir(root)).toStrictEqual(['b'])
@@ -163,8 +163,8 @@ describe('create', () => {
         { ...fs, write: ['/work/../bad'] },
         { ...fs, provider: () => null },
       ])
-        await expect(runtime.run({ source, sandbox: { fs: grant } })).rejects.toThrow('policy')
-      expect((await runtime.run({ source: `require('fs').unlinkSync('b')` })).status).toBe('done')
+        await expect(runtime.exec({ source, sandbox: { fs: grant } })).rejects.toThrow('policy')
+      expect((await runtime.exec({ source: `require('fs').unlinkSync('b')` })).status).toBe('done')
       expect(await Fs.readdir(root)).toStrictEqual([])
     } finally {
       await Fs.rm(root, { recursive: true, force: true })
@@ -178,7 +178,7 @@ describe('create', () => {
     await expect(Runtime.create({ limits: { memoryBytes: 0 } })).rejects.toThrow('policy')
     await expect(Runtime.create({ limits: { memoryBytes: 2 ** 32 } })).rejects.toThrow('policy')
     await expect(Runtime.create({ limits: { maxChecks: -1 } })).rejects.toThrow('policy')
-    const bad = await runtime.run({
+    const bad = await runtime.exec({
       sandbox: { random: { number: () => 1, bytes: () => new Uint8Array(0) } },
       source: `try { Math.random() } catch { text('invalid number') }
         try { crypto.getRandomValues(new Uint8Array(1)) } catch { text('invalid bytes') }`,
@@ -189,7 +189,7 @@ describe('create', () => {
     ])
     const source = `text(await fetch('https://example.org').then(()=>true,()=>false))`
     expect(
-      (await runtime.run({ source, sandbox: { net: { allow: ['other.example.org'] } } })).output,
+      (await runtime.exec({ source, sandbox: { net: { allow: ['other.example.org'] } } })).output,
     ).toStrictEqual([{ type: 'text', text: 'false' }])
     await expect(Runtime.create({ image, module: image })).rejects.toThrow('policy')
     await expect(Runtime.create({ image, lib: ['node'] })).rejects.toThrow('mismatch')
@@ -206,15 +206,15 @@ describe('create', () => {
   test('selects the syntax and keeps cells independent on one supplied module', async () => {
     const bytes = await Fs.readFile(new URL('./internal/zembed-cell-ts.wasm', import.meta.url))
     const runtime = await Runtime.create({ module: await WebAssembly.compile(bytes) })
-    const cell = runtime.start({
+    const cell = runtime.spawn({
       language: 'ts',
       source: `const n:number=await tools.get(); text(n)`,
     })
     try {
-      expect(await runtime.run({ source: `text(load('x'))`, stored: { x: 9 } })).toStrictEqual({
+      expect(await runtime.exec({ source: `text(load('x'))`, stored: { x: 9 } })).toStrictEqual({
         output: [{ type: 'text', text: '9' }],
         status: 'done',
-        stored: { x: 9 },
+        stored: {},
       })
       expect(cell.resolve({ id: 1, value: 42 })).toStrictEqual({
         events: [{ type: 'text', text: '42' }],
@@ -229,10 +229,10 @@ describe('create', () => {
   })
 })
 
-describe('start', () => {
+describe('spawn', () => {
   test('distinguishes missing inputs from null without treating tools as a promise', async () => {
     const runtime = await Runtime.create()
-    const cell = runtime.start({
+    const cell = runtime.spawn({
       source: `await tools; await Promise.all([tools.t(null), tools.t(), tools.t(undefined)])`,
     })
     try {
@@ -250,7 +250,7 @@ describe('start', () => {
 
   test('orders effects and removes a timer without settling a tool', async () => {
     const runtime = await Runtime.create()
-    const cell = runtime.start({
+    const cell = runtime.spawn({
       source: `
       text('before')
       const timer=setTimeout(()=>text('late'),20)
@@ -289,8 +289,8 @@ describe('start', () => {
     } finally {
       cell.close()
     }
-    expect(() => runtime.start({ language: 'ts', source: '' })).toThrow('TypeScript')
-    expect(() => runtime.start({ limits: { memoryBytes: 2 ** 32 }, source: '' })).toThrow('limit')
+    expect(() => runtime.spawn({ language: 'ts', source: '' })).toThrow('TypeScript')
+    expect(() => runtime.spawn({ limits: { memoryBytes: 2 ** 32 }, source: '' })).toThrow('limit')
   })
 })
 
@@ -300,7 +300,7 @@ describe('restore', () => {
       fs: { read: ['/work/x'], provider: () => ({ kind: 'file', data: 'b2s=' }) },
     }
     const first = await Runtime.create({ lib: ['node'], sandbox })
-    const cell = first.start({
+    const cell = first.spawn({
       source: `await tools.stop();
         try { text(require('fs').readFileSync('x','utf8')) } catch { text('denied') }
         for(let i=0;i<100000;i++) {}`,
@@ -333,7 +333,7 @@ describe('restore', () => {
 
   test('recovers pending calls without repeating effects', async () => {
     const runtime = await Runtime.create()
-    const cell = runtime.start({ source: `store('x',7);text(await tools.a(load('x')))` })
+    const cell = runtime.spawn({ source: `store('x',7);text(await tools.a(load('x')))` })
     const snapshot = cell.snapshot()
     cell.close()
     const restored = runtime.restore({ snapshot })
@@ -355,7 +355,7 @@ describe('restore', () => {
 
   test('recovers an older call when a paused thaw reaches its next wait', async () => {
     const runtime = await Runtime.create()
-    const cell = runtime.start({
+    const cell = runtime.spawn({
       limits: { slice: 1000 },
       source: `
       const p=tools.slow()
@@ -388,11 +388,11 @@ describe('restore', () => {
   })
 })
 
-describe('run', () => {
+describe('exec', () => {
   test('keeps host exception details out of the guest', async () => {
     const runtime = await Runtime.create()
     expect(
-      await runtime.run({
+      await runtime.exec({
         source: `try {await tools.read()} catch(e){text(e.message)}`,
         tools: {
           read: () => {
@@ -406,7 +406,7 @@ describe('run', () => {
   test('refuses an oversized batch before dispatch', async () => {
     const runtime = await Runtime.create()
     expect(
-      await runtime.run({
+      await runtime.exec({
         source: `
       const requests=[]
       for(let n=0;n<257;n++) requests.push(tools.read(n))
@@ -426,7 +426,7 @@ describe('run', () => {
     const gate = Promise.withResolvers<number>()
     const events: string[] = []
     expect(
-      await runtime.run({
+      await runtime.exec({
         language: 'ts',
         onEvent: (event) => events.push(event.type),
         source: `
@@ -451,20 +451,20 @@ describe('run', () => {
         { type: 'text', text: 'Unknown tool: toString' },
       ],
       status: 'done',
-      stored: { x: 2, values: [3, 2] },
+      stored: { values: [3, 2] },
     })
     expect(events).toStrictEqual(['tool', 'tool', 'timer', 'store', 'text', 'tool', 'text'])
   })
 
   test('returns diagnostics for a stalled promise and a depleted budget', async () => {
     const runtime = await Runtime.create()
-    expect(await runtime.run({ source: 'await new Promise(()=>{})' })).toStrictEqual({
+    expect(await runtime.exec({ source: 'await new Promise(()=>{})' })).toStrictEqual({
       error: { message: 'The cell waits without a pending call.' },
       output: [],
       status: 'failed',
       stored: {},
     })
-    expect(await runtime.run({ limits: { maxChecks: 1 }, source: 'for(;;){}' })).toStrictEqual({
+    expect(await runtime.exec({ limits: { maxChecks: 1 }, source: 'for(;;){}' })).toStrictEqual({
       error: { message: 'the cell ran past its step budget' },
       output: [],
       status: 'failed',
@@ -475,7 +475,7 @@ describe('run', () => {
   test('lets the host cancel a CPU-bound guest without a tool call', async () => {
     const runtime = await Runtime.create()
     const controller = new AbortController()
-    const result = runtime.run({
+    const result = runtime.exec({
       signal: controller.signal,
       source: 'for(;;){}',
       limits: { maxChecks: 1_000 },
@@ -488,7 +488,7 @@ describe('run', () => {
     const runtime = await Runtime.create()
     const controller = new AbortController()
     const started = Promise.withResolvers<AbortSignal>()
-    const result = runtime.run({
+    const result = runtime.exec({
       signal: controller.signal,
       source: 'await tools.hold()',
       tools: {
@@ -502,5 +502,207 @@ describe('run', () => {
     controller.abort('stop')
     await expect(result).rejects.toBe('stop')
     expect(signal.reason).toBe('stop')
+  })
+})
+
+describe('sessions', () => {
+  test('keeps a closure and storage across languages, waits and idle checkpoints', async () => {
+    const runtime = await Runtime.create({ typescript: true })
+    const session = runtime.sessions.open({ allTools: ['add'], stored: { seed: 40 } })
+    const events: string[] = []
+    const snapshot = (() => {
+      try {
+        const setup = session.spawn({
+          language: 'ts',
+          source: `let n: number = load('seed'); globalThis.next = () => ++n`,
+        })
+        expect(setup.state).toStrictEqual({ events: [], pending: [], status: 'done' })
+        setup.close()
+        expect(session.current).toBeUndefined()
+        return session.snapshot()
+      } finally {
+        session.close()
+      }
+    })()
+    const restored = runtime.sessions.restore({ snapshot })
+    try {
+      expect(restored.current).toBeUndefined()
+      expect(
+        await restored.exec({
+          source: `store('x', await tools[ALL_TOOLS[0]](next())); text(load('x'))`,
+          tools: { add: (n) => Number(n) + 1 },
+          onEvent(event) {
+            events.push(event.type)
+            expect(() => restored.spawn({ source: '' })).toThrow('busy')
+            expect(() => restored.close()).toThrow('busy')
+          },
+        }),
+      ).toStrictEqual({ output: [{ text: '42', type: 'text' }], status: 'done', stored: { x: 42 } })
+      expect(events).toStrictEqual(['tool', 'store', 'text'])
+      expect(
+        await restored.exec({ source: `text([next(),load('x'),String(next)])` }),
+      ).toStrictEqual({
+        output: [{ text: '[42,42,"() => ++n"]', type: 'text' }],
+        status: 'done',
+        stored: {},
+      })
+    } finally {
+      restored.close()
+    }
+  })
+
+  test('restores outstanding work without replay and retires old handles', async () => {
+    const runtime = await Runtime.create()
+    const session = runtime.sessions.open()
+    // A dropped promise still owns work that must finish before the next turn.
+    const source = `tools.ask('a').then(value => text(value))`
+    const cell = session.spawn({ source })
+    expect(session.current).toBe(cell)
+    expect(() => session.spawn({ source })).toThrow('busy')
+    await expect(session.exec({ source })).rejects.toThrow('busy')
+    const snapshot = cell.snapshot()
+    cell.close()
+    expect(() => session.spawn({ source })).toThrow('closed')
+    session.close()
+    expect(() => runtime.restore({ snapshot })).toThrow('snapshot')
+    const restored = runtime.sessions.restore({ snapshot })
+    try {
+      const turn = restored.current!
+      expect(turn.state).toStrictEqual({
+        events: [],
+        pending: [{ id: 1, input: 'a', name: 'ask', type: 'tool' }],
+        status: 'waiting',
+      })
+      expect(turn.resolve({ id: 1, value: 7 })).toStrictEqual({
+        events: [{ type: 'text', text: '7' }],
+        pending: [],
+        status: 'done',
+      })
+      expect(restored.current).toBeUndefined()
+      const next = restored.spawn({ source })
+      const id = next.state.pending[0]!.id
+      expect(() => turn.resolve({ id, value: 8 })).toThrow('closed')
+      expect(() => turn.snapshot()).toThrow('closed')
+      turn.close()
+      expect(next.resolve({ id, value: 9 })).toStrictEqual({
+        events: [{ type: 'text', text: '9' }],
+        pending: [],
+        status: 'done',
+      })
+    } finally {
+      restored.close()
+    }
+  })
+
+  test('resumes a paused turn and invalidates it on session close', async () => {
+    const runtime = await Runtime.create()
+    const session = runtime.sessions.open()
+    const source = 'for(let i=0;i<10000;i++){} text(5)'
+    const cell = session.spawn({ source, limits: { slice: 500 } })
+    const snapshot = session.snapshot()
+    session.close()
+    expect(() => cell.proceed()).toThrow('closed')
+    const restored = runtime.sessions.restore({ snapshot })
+    try {
+      expect(restored.current?.state.status).toBe('paused')
+      expect(resume(restored.current!)).toStrictEqual({
+        events: [{ type: 'text', text: '5' }],
+        pending: [],
+        status: 'done',
+      })
+      expect(restored.current).toBeUndefined()
+    } finally {
+      restored.close()
+    }
+  })
+
+  test('recovers from syntax and guest errors but requires restore after exhaustion', async () => {
+    const runtime = await Runtime.create()
+    const session = runtime.sessions.open()
+    const source = 'text(globalThis.x)'
+    try {
+      await session.exec({ source: 'globalThis.x = 3' })
+      for (const bad of ['const =', 'throw new Error("bad")']) {
+        expect((await session.exec({ source: bad })).status).toBe('failed')
+        expect(await session.exec({ source })).toStrictEqual({
+          output: [{ text: '3', type: 'text' }],
+          status: 'done',
+          stored: {},
+        })
+      }
+      const snapshot = session.snapshot()
+      expect((await session.exec({ source: 'for(;;){}', limits: { maxChecks: 1 } })).status).toBe(
+        'failed',
+      )
+      expect(() => session.snapshot()).toThrow()
+      expect(() => session.spawn({ source })).toThrow()
+      const restored = runtime.sessions.restore({ snapshot })
+      try {
+        expect(await restored.exec({ source })).toStrictEqual({
+          output: [{ text: '3', type: 'text' }],
+          status: 'done',
+          stored: {},
+        })
+      } finally {
+        restored.close()
+      }
+    } finally {
+      session.close()
+    }
+  })
+
+  test('requires a checkpoint after cancellation during a tool wait', async () => {
+    const runtime = await Runtime.create()
+    const session = runtime.sessions.open({ limits: { slice: 500 } })
+    try {
+      const source = 'await tools.hold()'
+      for (const slice of [0, 501])
+        expect(() => session.spawn({ source, limits: { slice } })).toThrow('policy')
+      const controller = new AbortController()
+      const result = session.exec({
+        signal: controller.signal,
+        source,
+        tools: {
+          hold() {
+            controller.abort('stop')
+            return null
+          },
+        },
+      })
+      await expect(result).rejects.toBe('stop')
+      expect(() => session.spawn({ source })).toThrow('closed')
+    } finally {
+      session.close()
+    }
+  })
+
+  test('caps resources and tools and blocks reentry through a synchronous provider', async () => {
+    const runtime = await Runtime.create({ lib: ['web'], tools: {}, limits: { maxChecks: 100 } })
+    const source = 'text(Date.now())'
+    const wall = () => {
+      expect(() => runtime.spawn({ source: '' })).toThrow('busy')
+      expect(() => session.close()).toThrow('busy')
+      return 77
+    }
+    const sandbox = { clock: { monotonic: () => 1, wall } }
+    expect(() => runtime.sessions.open({ limits: { maxChecks: 101 } })).toThrow('policy')
+    const session = runtime.sessions.open({ limits: { maxChecks: 50 }, sandbox })
+    try {
+      const limits = { memoryBytes: 1 << 20, maxChecks: 30 }
+      expect(() => session.spawn({ source, limits })).toThrow('policy')
+      expect(() => session.spawn({ source, limits: { maxChecks: 51 } })).toThrow('policy')
+      await expect(session.exec({ source, tools: { add: () => 1 } })).rejects.toThrow('policy')
+      expect(await session.exec({ source })).toStrictEqual({
+        output: [{ text: '77', type: 'text' }],
+        status: 'done',
+        stored: {},
+      })
+      const snapshot = session.snapshot()
+      expect(() => runtime.sessions.restore({ snapshot, limits: { maxChecks: 0 } })).toThrow(
+        'policy',
+      )
+    } finally {
+      session.close()
+    }
   })
 })

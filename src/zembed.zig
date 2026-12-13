@@ -80,7 +80,7 @@ pub const image_magic_stored: u32 = 0x7a6a7373;
 /// the image at this alignment holds the heap on whole pages, which it may map copy-on-write
 /// instead of copying, on systems with pages up to 16 KiB.
 pub const stored_heap_offset: u32 = 16 << 10;
-pub const image_version: u32 = 9;
+pub const image_version: u32 = 10;
 const realm_fields = @typeInfo(vm.Realm).@"struct";
 const realm_words = realm_fields.field_names.len;
 pub const image_header = 4 * (6 + realm_words);

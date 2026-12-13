@@ -238,6 +238,7 @@ pub const Error = backend.Error || error{
     InvalidReport,
     InvalidSnapshot,
     ReportLimit,
+    SessionUnavailable,
     TimerLimit,
 };
 
@@ -288,10 +289,28 @@ pub const Options = struct {
     stored: []const Stored = &.{},
     /// Room for writes in addition to the initial values.
     storage_bytes: ?u32 = null,
-    /// Only `run` dispatches tools and events. Omit to inherit, or pass `.{}` to disable.
+    /// Only `exec` dispatches tools and events. Omit to inherit, or pass `.{}` to disable.
     host: ?Host = null,
     /// A manual cell borrows these restrictions until deinit.
     sandbox: Grants = .{},
+};
+
+/// The host, grants and memory stay fixed for the life of the session.
+pub const SessionOptions = struct {
+    all_tools: []const u8 = "[]",
+    limits: Limits = .{},
+    stored: []const Stored = &.{},
+    storage_bytes: ?u32 = null,
+    host: ?Host = null,
+    sandbox: Grants = .{},
+};
+
+pub const TurnOptions = struct {
+    source: []const u8,
+    language: Language = .js,
+    limits: struct { max_checks: ?u64 = null, slice: ?u64 = null } = .{},
+    /// Only `exec` dispatches tools and events. A turn can narrow the session host.
+    host: ?Host = null,
 };
 
 pub const Runtime = struct {
@@ -318,27 +337,52 @@ pub const Runtime = struct {
     }
 
     /// Starts an independent cell. Only sandbox grant slices must outlive the cell.
-    pub fn start(runtime: Runtime, options: Options) Error!Cell {
+    pub fn spawn(runtime: Runtime, options: Options) Error!Cell {
         return runtime.open(options, false);
     }
 
+    pub fn sessions(runtime: Runtime) Sessions {
+        return .{ .runtime = runtime };
+    }
+
     fn open(runtime: Runtime, options: Options, automatic: bool) Error!Cell {
+        return runtime.create(.{
+            .all_tools = options.all_tools,
+            .limits = options.limits,
+            .stored = options.stored,
+            .storage_bytes = options.storage_bytes,
+            .host = options.host,
+            .sandbox = options.sandbox,
+        }, .{ .source = options.source, .language = options.language }, automatic);
+    }
+
+    fn scope(runtime: Runtime, request: ?Host) Error!?Host {
+        const host = request orelse return runtime.config.host;
+        if (runtime.config.host) |allowed| {
+            if (host.tool != null and host.tool != allowed.tool) return error.CapabilityDenied;
+            if (host.on_event != null and host.on_event != allowed.on_event)
+                return error.CapabilityDenied;
+            if (host.tool != null or host.on_event != null) {
+                if (host.context != allowed.context) return error.CapabilityDenied;
+            }
+        }
+        return host;
+    }
+
+    fn create(
+        runtime: Runtime,
+        options: SessionOptions,
+        first: ?TurnOptions,
+        automatic: bool,
+    ) Error!Cell {
         var scoped = runtime;
         const base = runtime.config;
-        if (options.host) |host| {
-            if (base.host) |allowed| {
-                if (host.tool != null and host.tool != allowed.tool) return error.CapabilityDenied;
-                if (host.on_event != null and host.on_event != allowed.on_event)
-                    return error.CapabilityDenied;
-                if (host.tool != null or host.on_event != null) {
-                    if (host.context != allowed.context) return error.CapabilityDenied;
-                }
-            }
-            scoped.config.host = host;
-        }
+        scoped.config.host = try runtime.scope(options.host);
         const room = options.storage_bytes orelse base.storage_bytes orelse 1 << 20;
         const storage = @min(room, base.storage_bytes orelse room);
         var limits = try base.limits.effective(options.limits);
+        if (options.limits.max_checks != null) scoped.config.limits.max_checks = limits.max_checks;
+        scoped.config.limits.slice = limits.slice;
         if (automatic and limits.slice == 0) limits.slice = 10_000;
         const gpa = runtime.allocator;
         for (options.stored) |entry| {
@@ -353,7 +397,12 @@ pub const Runtime = struct {
         defer gpa.free(context);
         var cell = try Cell.init(scoped, try backend.Cell.open(limits), options.sandbox);
         errdefer cell.deinit();
-        try cell.update(cell.raw.startWithLanguage(context, options.source, options.language));
+        if (first) |turn| {
+            try cell.update(cell.raw.startWithLanguage(context, turn.source, turn.language));
+        } else {
+            if (cell.raw.initSession(context) != .done) return error.SessionUnavailable;
+            cell.current.status = .done;
+        }
         return cell;
     }
 
@@ -366,11 +415,19 @@ pub const Runtime = struct {
 
     /// Rebind grants from the host's authenticated journal, bounded by the current runtime.
     pub fn restoreScoped(runtime: Runtime, snapshot: []const u8, grants: Grants) Error!Cell {
+        return runtime.thaw(snapshot, grants, false);
+    }
+
+    fn thaw(runtime: Runtime, snapshot: []const u8, grants: Grants, session: bool) Error!Cell {
         const limits = try runtime.config.limits.effective(.{
             .memory_bytes = runtime.config.restore_memory_bytes,
             .max_checks = 0,
         });
-        var cell = try Cell.init(runtime, try backend.Cell.thaw(limits, snapshot), grants);
+        const raw = if (session)
+            try backend.Cell.thawSession(limits, snapshot)
+        else
+            try backend.Cell.thaw(limits, snapshot);
+        var cell = try Cell.init(runtime, raw, grants);
         errdefer cell.deinit();
         // Thaw recovers both halves of the unspent budget, including a paused slice.
         const vm = cell.raw.vm;
@@ -385,6 +442,9 @@ pub const Runtime = struct {
                 cell.current.events = &.{};
             },
             .paused => cell.recover_pending = true,
+            .done => if (session) {
+                cell.current.status = .done;
+            } else return error.InvalidSnapshot,
             else => return error.InvalidSnapshot,
         }
         return cell;
@@ -394,18 +454,21 @@ pub const Runtime = struct {
     /// slice and wait. A zero slice selects 10,000 checks for cancellation.
     /// A run accepts up to 256 pending calls and 16 MiB of output.
     /// The caller owns the result and must call `deinit`.
-    pub fn run(runtime: Runtime, io: Io, options: Options) (Error || Io.Cancelable)!Result {
+    pub fn exec(runtime: Runtime, io: Io, options: Options) (Error || Io.Cancelable)!Result {
         try io.checkCancel();
         var cell = try runtime.open(options, true);
         defer cell.deinit();
-        const host = cell.runtime.config.host orelse Host{};
+        return drive(&cell, io, cell.runtime.config.host orelse .{});
+    }
+
+    fn drive(cell: *Cell, io: Io, host: Host) (Error || Io.Cancelable)!Result {
+        const runtime = cell.runtime;
         var driver = try Driver.init(runtime, io, host);
         defer driver.deinit();
         var result: Result = .{ .arena = .init(runtime.allocator) };
         errdefer result.deinit();
         var budget: u32 = max_output;
-        for (options.stored) |entry| try result.store(entry);
-        drive: while (true) {
+        steps: while (true) {
             try io.checkCancel();
             const current = cell.state();
             for (current.events) |event| {
@@ -414,7 +477,7 @@ pub const Runtime = struct {
                     .output => |item| if (!try result.append(item, &budget)) {
                         result.status = .failed;
                         result.@"error" = .{ .message = "Output exceeds 16 MiB." };
-                        break :drive;
+                        break :steps;
                     },
                     .store => |entry| try result.store(entry),
                     else => {},
@@ -428,7 +491,7 @@ pub const Runtime = struct {
                         result.@"error" = .{ .message = "More than 256 pending calls." };
                         break;
                     }
-                    try driver.step(&cell);
+                    try driver.step(cell);
                 },
                 .done, .failed => {
                     result.status = current.status;
@@ -443,6 +506,159 @@ pub const Runtime = struct {
         result.output = result.items.items;
         result.stored = result.entries.items;
         return result;
+    }
+};
+
+pub const Sessions = struct {
+    runtime: Runtime,
+
+    /// The caller owns the session. Host callbacks and grant slices must outlive it.
+    pub fn open(self: Sessions, options: SessionOptions) Error!Session {
+        return .{ .cell = try self.runtime.create(options, null, false) };
+    }
+
+    /// Restore under the same or tighter runtime policy. The session copies the snapshot.
+    /// Use `current` to settle outstanding calls without dispatching them again.
+    pub fn restore(self: Sessions, snapshot: []const u8) Error!Session {
+        return self.restoreScoped(snapshot, .{
+            .read = &.{},
+            .write = &.{},
+            .env = &.{},
+            .bytes = false,
+        });
+    }
+
+    /// Rebind grants from the host's authenticated journal.
+    pub fn restoreScoped(self: Sessions, snapshot: []const u8, grants: Grants) Error!Session {
+        return .{ .cell = try self.runtime.thaw(snapshot, grants, true) };
+    }
+};
+
+/// A session owns one realm. Keep its address stable while a turn borrows it.
+pub const Session = struct {
+    cell: Cell,
+    generation: u64 = 0,
+    unavailable: bool = false,
+
+    pub fn deinit(self: *Session) void {
+        self.cell.deinit();
+        self.* = undefined;
+    }
+
+    /// Drive one turn. The caller owns the result, including only this turn's writes.
+    pub fn exec(self: *Session, io: Io, options: TurnOptions) (Error || Io.Cancelable)!Result {
+        try io.checkCancel();
+        const host = try self.cell.runtime.scope(options.host);
+        try self.begin(options, true);
+        // The automatic driver owns the session even across host callbacks. On cancellation
+        // or a driver failure, only an explicit restore can recover the previous checkpoint.
+        self.unavailable = true;
+        const result = try Runtime.drive(&self.cell, io, host orelse .{});
+        if (result.status == self.cell.current.status and self.cell.raw.run.phase == .done)
+            self.unavailable = false;
+        return result;
+    }
+
+    /// The turn borrows the session until the next turn or session deinit.
+    pub fn spawn(self: *Session, options: TurnOptions) Error!Turn {
+        _ = try self.cell.runtime.scope(options.host);
+        try self.begin(options, false);
+        return .{ .session = self, .generation = self.generation };
+    }
+
+    fn begin(self: *Session, options: TurnOptions, automatic: bool) Error!void {
+        const cell = &self.cell;
+        if (self.unavailable or cell.raw.run.phase != .done) return error.SessionUnavailable;
+        const caps = cell.runtime.config.limits;
+        const limits = try caps.effective(.{
+            .max_checks = options.limits.max_checks,
+            .slice = options.limits.slice,
+        });
+        const slice = if (automatic and limits.slice == 0) 10_000 else limits.slice;
+        const status = cell.raw.turn(
+            options.source,
+            options.language,
+            limits.max_checks,
+            slice,
+        ) orelse return error.SessionUnavailable;
+        self.generation += 1;
+        while (cell.calls.items.len != 0) cell.remove(@intCast(cell.calls.items.len - 1));
+        cell.recover_pending = false;
+        errdefer self.unavailable = true;
+        try cell.update(status);
+    }
+
+    /// Return the manual turn at a pause or wait, including after restore.
+    pub fn current(self: *Session) ?Turn {
+        if (self.unavailable) return null;
+        return switch (self.cell.current.status) {
+            .waiting, .paused => .{ .session = self, .generation = self.generation },
+            .failed, .done => null,
+        };
+    }
+
+    /// Write an idle session or an active manual turn. The caller flushes the writer.
+    pub fn snapshot(self: *Session, writer: *Io.Writer) Io.Writer.Error!void {
+        if (self.unavailable) return error.WriteFailed;
+        if (self.cell.raw.run.phase != .done and self.current() == null) return error.WriteFailed;
+        try self.cell.raw.snapshot(writer);
+    }
+};
+
+/// A manual turn borrows the session's cell. An old handle cannot advance another turn.
+pub const Turn = struct {
+    session: *Session,
+    generation: u64,
+
+    /// Abandoning an active turn invalidates the session, not any earlier snapshot.
+    pub fn deinit(self: *Turn) void {
+        if (self.generation == self.session.generation and self.session.current() != null)
+            self.session.unavailable = true;
+        self.* = undefined;
+    }
+
+    fn cell(self: Turn) Error!*Cell {
+        if (self.generation != self.session.generation or self.session.unavailable)
+            return error.SessionUnavailable;
+        return &self.session.cell;
+    }
+
+    /// The session owns the slices until the next step, turn or session deinit.
+    pub fn state(self: Turn) State {
+        const active = self.cell() catch return .{
+            .status = .failed,
+            .@"error" = .{ .message = "Session unavailable." },
+        };
+        return active.state();
+    }
+
+    pub fn proceed(self: Turn) Error!void {
+        const active = try self.cell();
+        active.proceed() catch |err| return self.failure(err);
+    }
+
+    pub fn resolve(self: Turn, answer: Cell.Resolution) Error!void {
+        const active = try self.cell();
+        active.resolve(answer) catch |err| return self.failure(err);
+    }
+
+    pub fn reject(self: Turn, answer: Cell.Rejection) Error!void {
+        const active = try self.cell();
+        active.reject(answer) catch |err| return self.failure(err);
+    }
+
+    fn failure(self: Turn, err: Error) Error {
+        switch (err) {
+            error.InvalidJson, error.UnknownCall, error.NotPaused => {},
+            else => self.session.unavailable = true,
+        }
+        return err;
+    }
+
+    /// Write this turn's checkpoint. The caller flushes the writer.
+    pub fn snapshot(self: Turn, writer: *Io.Writer) Io.Writer.Error!void {
+        const active = self.cell() catch return error.WriteFailed;
+        return active.snapshot(writer);
     }
 };
 
@@ -701,7 +917,7 @@ pub const Host = struct {
     on_event: ?*const fn (?*anyopaque, Event) Io.Cancelable!void = null,
 };
 
-/// Owns output and final storage, including the initial values, until `deinit`.
+/// Owns output and this turn's writes until `deinit`. The last write wins for each key.
 pub const Result = struct {
     status: Status = .done,
     output: []const Output = &.{},

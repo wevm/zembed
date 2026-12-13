@@ -1,6 +1,6 @@
 //! Resume a TypeScript module from a raw snapshot and supply its tool result.
 use std::io::{self, Write};
-use zembed::{Event, Language, Limits, Output, Runtime, StartOptions, Status, json};
+use zembed::{Event, Language, Limits, Output, Runtime, SpawnOptions, Status, json};
 
 fn main() -> io::Result<()> {
     // This example uses a fixed clock and seed. Applications supply their platform sources.
@@ -14,7 +14,7 @@ fn main() -> io::Result<()> {
     let runtime = Runtime::new();
     let tools = serde_json::value::to_raw_value(&["count"])?;
     let mut cell = runtime
-        .start(StartOptions {
+        .spawn(SpawnOptions {
             all_tools: Some(&tools),
             source: "const n: number = await tools[ALL_TOOLS[0]]({path: 'src'});
                      let total = 0; for (let i = 1; i <= n; i++) total += i; text(total)",

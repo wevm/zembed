@@ -1391,7 +1391,7 @@ fn toolSlot(vm: *Vm, receiver: Value) ?[]Value {
     const root = vm.extra_roots[3];
     if (!root.isObject() or vm.obj(root).class != .array) return null;
     const slot = vm.elements(root);
-    if (slot.len != 12 or slot[8] != receiver) return null;
+    if (slot.len != 13 or slot[8] != receiver) return null;
     const target = vm.obj(receiver).a;
     if (target == 0 or vm.heap.obj(target).count != 0) return null;
     return slot;

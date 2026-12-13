@@ -22,10 +22,20 @@ export type Exports = {
   zcc_report(cell: number): number
   zcc_report_len(cell: number): number
   zcc_resolve(cell: number, id: number, ptr: number, len: number, failed: number): number
+  zcc_session_init(cell: number, context: number, len: number): number
+  zcc_session_thaw(memory: number, checks: bigint, ptr: number, len: number): number
   zcc_snapshot(cell: number): bigint
   zcc_start: Start
   zcc_start_ts?: Start
   zcc_thaw(memory: number, checks: bigint, ptr: number, len: number): number
+  zcc_turn(
+    cell: number,
+    source: number,
+    len: number,
+    typed: number,
+    checks: bigint,
+    slice: bigint,
+  ): number
   zcc_waiting(cell: number): number
 }
 
