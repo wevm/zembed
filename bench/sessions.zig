@@ -58,11 +58,11 @@ pub const soak = [_]Row{
 
 const Sample = struct { cpu_ms: f64, rss_mib: f64 };
 
-pub fn run(io: std.Io, path: []const u8, row: Row) !Sample {
+pub fn run(io: std.Io, argv: []const []const u8, row: Row) !Sample {
     assert(row.cells > 0);
     assert(row.cells <= 50000);
     var child = try std.process.spawn(io, .{
-        .argv = &.{path},
+        .argv = argv,
         .stdin = .pipe,
         .stdout = .pipe,
         .stderr = .inherit,

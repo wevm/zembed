@@ -8,7 +8,7 @@
 
 Medians of nine runs per case on one Linux x86-64 CPU. All 783 script results matched the expected output.
 
-[All medians](results.md) · [Method and builds](METHOD.md) · [Raw samples](samples.csv)
+[All medians](results.md) · [Heap limits at `4cc3a59`](heaps.md) · [Method and builds](METHOD.md) · [Raw samples](samples.csv)
 
 ## CPU time per script
 

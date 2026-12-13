@@ -203,6 +203,11 @@ pub fn main(init: std.process.Init) !void {
     var lines: std.Io.Writer.Allocating = .init(arena);
     var ctx: Ctx = .{ .io = io, .arena = arena, .dir = dir, .rounds = rounds, .out = &lines.writer };
     if (bench) {
+        if (init.environ_map.get("ZEMBED_HEAPS")) |file| {
+            if (engines.items.len != 1 or baseline != null or filter.len != 0) usage();
+            try sweep(&ctx, engines.items[0]);
+            return std.Io.Dir.cwd().writeFile(io, .{ .sub_path = file, .data = lines.written() });
+        }
         var samples: std.Io.Writer.Allocating = .init(arena);
         const path = init.environ_map.get("ZEMBED_SAMPLES");
         if (path != null) {
@@ -298,14 +303,56 @@ fn printTable(io: std.Io, text: []const u8) !void {
 }
 
 const tracked = [_]Workload{startup} ++ workloads;
+const scripts = tracked ++ suite.extra;
+
+fn sweep(ctx: *Ctx, engine: Engine) !void {
+    assert(engine.file_args == null);
+    assert(ctx.rounds > 0);
+    const limits = [_]u32{ 4, 8, 16, 20, 24, 32, 64, 128 };
+    const rows = sessions.rows ++ sessions.soak;
+    try ctx.out.writeAll("case,heap_mib,round,status,cpu_ms,peak_mib\n");
+    for (0..scripts.len + rows.len) |i| {
+        const name = if (i < scripts.len) scripts[i].name else rows[i - scripts.len].name;
+        for (0..ctx.rounds) |round| {
+            for (0..limits.len) |slot| {
+                const mib = limits[(slot + round) % limits.len];
+                var buf: [16]u8 = undefined;
+                const bytes = try std.fmt.bufPrint(&buf, "{d}", .{mib << 20});
+                const argv = &.{ engine.path, "--memory-bytes", bytes };
+                try ctx.out.print("{s},{d},{d},", .{ name, mib, round + 1 });
+                if (i < scripts.len) {
+                    var scratch: std.heap.ArenaAllocator = .init(std.heap.page_allocator);
+                    defer scratch.deinit();
+                    var inner = ctx.*;
+                    inner.arena = scratch.allocator();
+                    const w = scripts[i];
+                    const got = runCells(&inner, argv, &.{w.source}) catch |err| switch (err) {
+                        error.HeapLimit => {
+                            try ctx.out.writeAll("oom,,\n");
+                            continue;
+                        },
+                        else => return err,
+                    };
+                    if (!check(engine, name, got, w.expect)) return error.WrongResult;
+                    if (got.rss_bytes == 0) return error.MissingPeakRss;
+                    try ctx.out.print("ok,{d:.3},{d:.6}\n", .{
+                        got.cpu_ms, got.rss_bytes / (1 << 20),
+                    });
+                } else {
+                    const got = try sessions.run(ctx.io, argv, rows[i - scripts.len]);
+                    try ctx.out.print("ok,{d:.3},{d:.6}\n", .{ got.cpu_ms, got.rss_mib });
+                }
+            }
+        }
+    }
+}
 
 fn compare(ctx: *Ctx, engines: []const Engine, filter: []const u8) !bool {
-    const all = tracked ++ suite.extra;
     const out = ctx.out;
     var matched = false;
     const walls = try ctx.arena.alloc(f64, ctx.rounds * engines.len);
     const rss = try ctx.arena.alloc(f64, walls.len);
-    for (&all) |*w| {
+    for (&scripts) |*w| {
         if (std.mem.indexOf(u8, w.name, filter) == null) continue;
         if (!matched) {
             try out.print("\nMedian of {d} runs, including startup and compile\n", .{ctx.rounds});
@@ -358,7 +405,7 @@ fn compareSessions(
         for (0..ctx.rounds) |round| {
             for (0..count) |slot| {
                 const i = (round + slot) % count;
-                const got = sessions.run(ctx.io, paths[i], row) catch |err| {
+                const got = sessions.run(ctx.io, &.{paths[i]}, row) catch |err| {
                     std.debug.print("{s}: {s}, round {d}\n", .{ row.name, paths[i], round + 1 });
                     return err;
                 };
@@ -537,7 +584,7 @@ fn runEngine(ctx: *Ctx, engine: Engine, sources: []const []const u8) !Outcome {
 }
 
 fn runScratch(ctx: *Ctx, engine: Engine, sources: []const []const u8) !Outcome {
-    const file_args = engine.file_args orelse return runCells(ctx, engine.path, sources);
+    const file_args = engine.file_args orelse return runCells(ctx, &.{engine.path}, sources);
     assert(sources.len == 1);
     const text = try std.mem.concat(ctx.arena, u8, &.{ file_prelude, sources[0] });
     const file = try writeScratch(ctx, "cell.js", text);
@@ -595,11 +642,11 @@ fn runArgvIn(arena: std.mem.Allocator, io: std.Io, argv: []const []const u8) !Pl
 
 /// Runs each source as a cell in one cell process, settling every nested call with its
 /// input, then closes stdin and waits for the exit.
-fn runCells(ctx: *Ctx, path: []const u8, sources: []const []const u8) !Outcome {
+fn runCells(ctx: *Ctx, argv: []const []const u8, sources: []const []const u8) !Outcome {
     assert(sources.len > 0);
     const spawn_ns = nowNs(ctx.io);
     var child = try std.process.spawn(ctx.io, .{
-        .argv = &.{path},
+        .argv = argv,
         .stdin = .pipe,
         .stdout = .pipe,
         .stderr = .inherit,
@@ -611,11 +658,15 @@ fn runCells(ctx: *Ctx, path: []const u8, sources: []const []const u8) !Outcome {
     var writer = child.stdin.?.writerStreaming(ctx.io, &out_buf);
     const texts = try ctx.arena.alloc([]const u8, sources.len);
     const cell_ms = try ctx.arena.alloc(f64, sources.len);
+    var heap_limit = false;
     var ok = true;
     for (sources, texts, cell_ms, 0..) |source, *text, *ms, n| {
         const start_ns = nowNs(ctx.io);
         text.* = runCell(ctx, &reader.interface, &writer.interface, source, n) catch |err| blk: {
-            std.debug.print("cell-metrics: {s}: {s}\n", .{ path, @errorName(err) });
+            heap_limit = err == error.HeapLimit;
+            if (!heap_limit) std.debug.print("cell-metrics: {s}: {s}\n", .{
+                argv[0], @errorName(err),
+            });
             ok = false;
             break :blk "";
         };
@@ -625,6 +676,7 @@ fn runCells(ctx: *Ctx, path: []const u8, sources: []const []const u8) !Outcome {
     child.stdin.?.close(ctx.io);
     child.stdin = null;
     const term = try child.wait(ctx.io);
+    if (heap_limit and term == .exited and term.exited == 0) return error.HeapLimit;
     const wall = nowNs(ctx.io) - spawn_ns;
     const rss = child.resource_usage_statistics.getMaxRss() orelse 0;
     return .{
@@ -654,6 +706,12 @@ fn runCell(
         const status = reply.object.get("status").?.integer;
         const report = reply.object.get("report") orelse return error.NoReport;
         if (status == 1) return outputText(ctx.arena, report);
+        if (status == 2) {
+            const message = (report.object.get("error") orelse return error.CellFailed).string;
+            const reason = std.mem.sliceTo(message, '\n');
+            if (std.mem.eql(u8, reason, "out of memory") or
+                std.mem.eql(u8, reason, "InternalError: out of memory")) return error.HeapLimit;
+        }
         if (status != 0) return error.CellFailed;
         const calls = (report.object.get("calls") orelse return error.Stuck).array.items;
         if (calls.len == 0) return error.Stuck;

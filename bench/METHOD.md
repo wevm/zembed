@@ -49,6 +49,18 @@ The [session driver](sessions.zig) keeps one process per sample. It checks every
 - [Traces](trace.csv): one extra checked run per line. The [observer](trace.py) reads `/proc/PID/smaps_rollup` for current RSS and `/proc/PID/stat` for cumulative CPU in 10 ms ticks. RSS includes shared pages and the allocator.
 - [Charts](plot.py): monotonic time starts at the first observation of each executable. Polls pause 1 ms for scripts and 5 ms for sessions. Samples can miss short peaks. The observer shares CPU 2, so the tables exclude these runs. Dots mark the last sample before exit.
 
+## Compare heap limits
+
+The [sweep](heaps.md) measures zembed `4cc3a59`, before the engine refactor at `8792526`. Each round rotates the first limit by one position. Eight rounds put each limit first once for every workload. The sweep includes the 13 standard sessions and all three long sessions.
+
+```sh
+# Run 45 workloads at eight limits, then rebuild the tables from the CSV.
+ZEMBED_HEAPS="$PWD/bench/heaps.csv" taskset -c 2 zig build bench -- --rounds 8
+python3 bench/heaps.py > bench/heaps.md
+```
+
+`--memory-bytes` limits the JavaScript heap, not the process. RSS also counts code and host buffers. The runner records OOM only for an explicit out-of-memory reply from a script and a clean exit. Wrong answers, session failures and crashes stop the sweep.
+
 ## Other measurements
 
 ```sh
