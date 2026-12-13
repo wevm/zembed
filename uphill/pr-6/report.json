@@ -16,7 +16,7 @@
           "description": "Start a cell process at once. Restore the realm from its image and touch no memory a cell does not use.",
           "kind": "time",
           "unit": "ns",
-          "value": 844000,
+          "value": 895500,
           "item": null,
           "score": 100,
           "target": 2000000,
@@ -50,7 +50,7 @@
           "description": "Hand a nested call to the host and resume on its answer without delay.",
           "kind": "time",
           "unit": "ns",
-          "value": 29950,
+          "value": 30350,
           "item": null,
           "score": 99,
           "target": 50000,
@@ -67,7 +67,7 @@
           "description": "Run a numeric loop at the speed of the best engine. Keep dispatch and number arithmetic off the slow path.",
           "kind": "time",
           "unit": "ns",
-          "value": 732000,
+          "value": 733000,
           "item": null,
           "score": 100,
           "target": 250000000,
@@ -84,7 +84,7 @@
           "description": "Call a function at the speed of the best engine. Keep frames in the host's buffers and allocate none per call.",
           "kind": "time",
           "unit": "ns",
-          "value": 4968500,
+          "value": 5003500,
           "item": null,
           "score": 100,
           "target": 11000000,
@@ -101,7 +101,7 @@
           "description": "Parse and stringify JSON at the speed of the best engine.",
           "kind": "time",
           "unit": "ns",
-          "value": 18192000,
+          "value": 18381000,
           "item": null,
           "score": 100,
           "target": 45000000,
@@ -118,7 +118,7 @@
           "description": "Match and replace at the speed of the best engine. Build each result string once, never by repeated concatenation.",
           "kind": "time",
           "unit": "ns",
-          "value": 7581500,
+          "value": 7719500,
           "item": null,
           "score": 98,
           "target": 12000000,
@@ -135,7 +135,7 @@
           "description": "Join, split, and search strings at the speed of the best engine. Build each result string once.",
           "kind": "time",
           "unit": "ns",
-          "value": 11764000,
+          "value": 11894500,
           "item": null,
           "score": 99,
           "target": 21000000,
@@ -152,7 +152,7 @@
           "description": "Fill a Map and sort its objects at the speed of the best engine. Find a key by its hash, never by a scan.",
           "kind": "time",
           "unit": "ns",
-          "value": 133610500,
+          "value": 134274000,
           "item": null,
           "score": 100,
           "target": 370000000,
@@ -169,7 +169,7 @@
           "description": "Settle and await promises at the speed of the best engine.",
           "kind": "time",
           "unit": "ns",
-          "value": 6094000,
+          "value": 6243500,
           "item": null,
           "score": 100,
           "target": 15000000,
@@ -186,7 +186,7 @@
           "description": "Keep an empty cell's memory small. Reserve the heap and buffers without touching them.",
           "kind": "size",
           "unit": "B",
-          "value": 1892352,
+          "value": 2023424,
           "item": null,
           "score": 99,
           "target": 3500000,
@@ -203,7 +203,7 @@
           "description": "Keep a large heap compact. Lay out each object and Map entry in as few bytes as the best engine.",
           "kind": "size",
           "unit": "B",
-          "value": 23834624,
+          "value": 23908352,
           "item": null,
           "score": 95,
           "target": 30000000,
@@ -237,7 +237,7 @@
           "description": "Thaw a snapshot and continue the cell at once.",
           "kind": "time",
           "unit": "ns",
-          "value": 3220500,
+          "value": 3308500,
           "item": null,
           "score": 100,
           "target": 8000000,
@@ -9805,7 +9805,7 @@
       "title": "Documentation",
       "subject": null,
       "description": null,
-      "score": 88,
+      "score": 89,
       "rounds": 1,
       "metrics": [
         {
@@ -10942,9 +10942,9 @@
           "description": "Use the short word instead of a wordy phrase, such as \"to\" for \"in order to\" (write-good `tooWordy`).",
           "kind": "check",
           "unit": null,
-          "value": 0.22727272727272727,
+          "value": 0.25,
           "item": null,
-          "score": 23,
+          "score": 25,
           "target": null,
           "default": null,
           "note": null,
@@ -10952,12 +10952,6 @@
           "weight": 1,
           "rollup": null,
           "items": [
-            {
-              "name": "README.md",
-              "value": false,
-              "target": null,
-              "note": "line 48: \"retain\" is wordy or unneeded"
-            },
             {
               "name": "specs/000-overview/README.md",
               "value": false,
@@ -11155,6 +11149,12 @@
               "value": false,
               "target": null,
               "note": "line 5: \"additional\" is wordy or unneeded"
+            },
+            {
+              "name": "README.md",
+              "value": true,
+              "target": null,
+              "note": null
             },
             {
               "name": "bench/METHOD.md",
@@ -11788,9 +11788,9 @@
           "description": "Use precise verbs such as \"returns\" or \"reports\", not get, give, hand, know, say, see, or tell.",
           "kind": "check",
           "unit": null,
-          "value": 0.7727272727272727,
+          "value": 0.7954545454545454,
           "item": null,
-          "score": 77,
+          "score": 80,
           "target": null,
           "default": null,
           "note": null,
@@ -11798,12 +11798,6 @@
           "weight": 1,
           "rollup": null,
           "items": [
-            {
-              "name": "README.md",
-              "value": false,
-              "target": null,
-              "note": "line 75: Conversational verb: \"See\""
-            },
             {
               "name": "specs/000-overview/README.md",
               "value": false,
@@ -11857,6 +11851,12 @@
               "value": false,
               "target": null,
               "note": "line 14: Conversational verb: \"GET\""
+            },
+            {
+              "name": "README.md",
+              "value": true,
+              "target": null,
+              "note": null
             },
             {
               "name": "bench/METHOD.md",
@@ -14778,6 +14778,12 @@
               "note": "type must be one of [build, chore, ci, docs, feat, fix, perf, refactor, revert, style, test]: bench: print each engine ratio beside its measurement"
             },
             {
+              "name": "557a948",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
               "name": "5963369",
               "value": true,
               "target": null,
@@ -15061,12 +15067,6 @@
             },
             {
               "name": "4cc3a59",
-              "value": true,
-              "target": null,
-              "note": null
-            },
-            {
-              "name": "ddea829",
               "value": true,
               "target": null,
               "note": null
@@ -15090,6 +15090,12 @@
           "rollup": null,
           "items": [
             {
+              "name": "557a948",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
               "name": "5963369",
               "value": true,
               "target": null,
@@ -15379,12 +15385,6 @@
             },
             {
               "name": "4cc3a59",
-              "value": true,
-              "target": null,
-              "note": null
-            },
-            {
-              "name": "ddea829",
               "value": true,
               "target": null,
               "note": null
@@ -15408,6 +15408,12 @@
           "rollup": null,
           "items": [
             {
+              "name": "557a948",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
               "name": "5963369",
               "value": true,
               "target": null,
@@ -15697,12 +15703,6 @@
             },
             {
               "name": "4cc3a59",
-              "value": true,
-              "target": null,
-              "note": null
-            },
-            {
-              "name": "ddea829",
               "value": true,
               "target": null,
               "note": null
@@ -15726,6 +15726,12 @@
           "rollup": null,
           "items": [
             {
+              "name": "557a948",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
               "name": "5963369",
               "value": true,
               "target": null,
@@ -16015,12 +16021,6 @@
             },
             {
               "name": "4cc3a59",
-              "value": true,
-              "target": null,
-              "note": null
-            },
-            {
-              "name": "ddea829",
               "value": true,
               "target": null,
               "note": null
@@ -16326,6 +16326,12 @@
               "note": "footer must have leading blank line: test(bench): guard Code Mode session CPU and peak RSS in CI"
             },
             {
+              "name": "557a948",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
               "name": "e86e503",
               "value": true,
               "target": null,
@@ -16333,12 +16339,6 @@
             },
             {
               "name": "880a649",
-              "value": true,
-              "target": null,
-              "note": null
-            },
-            {
-              "name": "ddea829",
               "value": true,
               "target": null,
               "note": null
@@ -16361,6 +16361,12 @@
           "weight": 1,
           "rollup": null,
           "items": [
+            {
+              "name": "557a948",
+              "value": true,
+              "target": null,
+              "note": null
+            },
             {
               "name": "5963369",
               "value": true,
@@ -16654,12 +16660,6 @@
               "value": true,
               "target": null,
               "note": null
-            },
-            {
-              "name": "ddea829",
-              "value": true,
-              "target": null,
-              "note": null
             }
           ]
         },
@@ -16679,6 +16679,12 @@
           "weight": 1,
           "rollup": null,
           "items": [
+            {
+              "name": "557a948",
+              "value": true,
+              "target": null,
+              "note": null
+            },
             {
               "name": "5963369",
               "value": true,
@@ -16951,12 +16957,6 @@
             },
             {
               "name": "4cc3a59",
-              "value": true,
-              "target": null,
-              "note": null
-            },
-            {
-              "name": "ddea829",
               "value": true,
               "target": null,
               "note": null
@@ -21206,10 +21206,10 @@
       "subject": null,
       "metric": "wordy-words",
       "item": null,
-      "items": 34,
+      "items": 33,
       "value": false,
       "target": true,
-      "gain": 5
+      "gain": 4
     },
     {
       "category": "correctness",
@@ -21274,7 +21274,7 @@
     {
       "category": "documentation",
       "subject": null,
-      "metric": "conversational-verbs",
+      "metric": "sentence-words",
       "item": null,
       "items": 10,
       "value": false,
@@ -21284,9 +21284,9 @@
     {
       "category": "documentation",
       "subject": null,
-      "metric": "sentence-words",
+      "metric": "conversational-verbs",
       "item": null,
-      "items": 10,
+      "items": 9,
       "value": false,
       "target": true,
       "gain": 1
@@ -22518,24 +22518,6 @@
         "after": false
       },
       {
-        "category": "documentation",
-        "subject": null,
-        "metric": "wordy-words",
-        "item": "README.md",
-        "change": "worse",
-        "before": true,
-        "after": false
-      },
-      {
-        "category": "documentation",
-        "subject": null,
-        "metric": "conversational-verbs",
-        "item": "README.md",
-        "change": "worse",
-        "before": true,
-        "after": false
-      },
-      {
         "category": "correctness",
         "subject": null,
         "metric": "source-coverage",
@@ -23047,8 +23029,8 @@
         "metric": "cell-start",
         "item": null,
         "change": "within noise",
-        "before": 870500,
-        "after": 844000,
+        "before": 888500,
+        "after": 895500,
         "pairs": 8,
         "agree": 4
       },
@@ -23057,11 +23039,11 @@
         "subject": null,
         "metric": "idle-rss",
         "item": null,
-        "change": "better",
-        "before": 2023424,
-        "after": 1892352,
+        "change": "worse",
+        "before": 1896448,
+        "after": 2023424,
         "pairs": 8,
-        "agree": 8
+        "agree": 7
       },
       {
         "category": "cells",
@@ -23069,10 +23051,10 @@
         "metric": "cpu-loop",
         "item": null,
         "change": "within noise",
-        "before": 730000,
-        "after": 732000,
+        "before": 750000,
+        "after": 733000,
         "pairs": 8,
-        "agree": 3
+        "agree": 6
       },
       {
         "category": "cells",
@@ -23080,10 +23062,10 @@
         "metric": "cpu-calls",
         "item": null,
         "change": "within noise",
-        "before": 4925500,
-        "after": 4968500,
+        "before": 4970500,
+        "after": 5003500,
         "pairs": 8,
-        "agree": 7
+        "agree": 6
       },
       {
         "category": "cells",
@@ -23091,10 +23073,10 @@
         "metric": "cpu-json",
         "item": null,
         "change": "within noise",
-        "before": 18239500,
-        "after": 18192000,
+        "before": 18538500,
+        "after": 18381000,
         "pairs": 8,
-        "agree": 4
+        "agree": 6
       },
       {
         "category": "cells",
@@ -23102,8 +23084,8 @@
         "metric": "cpu-regexp",
         "item": null,
         "change": "within noise",
-        "before": 7693000,
-        "after": 7581500,
+        "before": 7778000,
+        "after": 7719500,
         "pairs": 8,
         "agree": 7
       },
@@ -23113,10 +23095,10 @@
         "metric": "cpu-strings",
         "item": null,
         "change": "within noise",
-        "before": 11833500,
-        "after": 11764000,
+        "before": 11944500,
+        "after": 11894500,
         "pairs": 8,
-        "agree": 4
+        "agree": 5
       },
       {
         "category": "cells",
@@ -23124,8 +23106,8 @@
         "metric": "cpu-objects",
         "item": null,
         "change": "within noise",
-        "before": 135252500,
-        "after": 133610500,
+        "before": 136629000,
+        "after": 134274000,
         "pairs": 8,
         "agree": 8
       },
@@ -23135,10 +23117,10 @@
         "metric": "work-rss",
         "item": null,
         "change": "within noise",
-        "before": 23908352,
-        "after": 23834624,
+        "before": 23769088,
+        "after": 23908352,
         "pairs": 8,
-        "agree": 6
+        "agree": 8
       },
       {
         "category": "cells",
@@ -23146,10 +23128,10 @@
         "metric": "cpu-promises",
         "item": null,
         "change": "within noise",
-        "before": 6124500,
-        "after": 6094000,
+        "before": 6262000,
+        "after": 6243500,
         "pairs": 8,
-        "agree": 4
+        "agree": 5
       },
       {
         "category": "cells",
@@ -23168,10 +23150,10 @@
         "metric": "tool-call",
         "item": null,
         "change": "within noise",
-        "before": 25550,
-        "after": 29950,
+        "before": 29050,
+        "after": 30350,
         "pairs": 8,
-        "agree": 5
+        "agree": 6
       },
       {
         "category": "cells",
@@ -23179,8 +23161,8 @@
         "metric": "thaw",
         "item": null,
         "change": "within noise",
-        "before": 3195500,
-        "after": 3220500,
+        "before": 3303000,
+        "after": 3308500,
         "pairs": 8,
         "agree": 4
       }
