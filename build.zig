@@ -85,13 +85,16 @@ pub fn build(b: *std.Build) void {
     _ = realm_files.addCopyFile(jsimage_run.addOutputFileArg("realm.stored"), "realm.stored");
     jsimage_run.addFileArg(b.path("src/cell/prelude.js"));
     jsimage_run.addArg("1");
+    _ = realm_files.addCopyFile(jsimage_run.addOutputFileArg("prelude.lz"), "prelude.lz");
     // The wasm cell embeds the compressed image, which a page downloads, and native cells the
     // stored one, which restores with one copy. The stored image sits at 16 KiB in the binary,
     // so its heap at `stored_heap_offset` sits on whole pages, which a Linux cell maps
     // copy-on-write.
     const stored_zig = "const data align(16 << 10) = @embedFile(\"realm.stored\").*;\n" ++
-        "pub const bytes: []const u8 = &data;\n";
-    const realm_image = b.createModule(.{ .root_source_file = realm_files.add("image.zig", "pub const bytes = @embedFile(\"realm.img\");\n") });
+        "pub const bytes: []const u8 = &data;\npub const stored_source = true;\n";
+    const compressed_zig = "pub const bytes = @embedFile(\"realm.img\");\n" ++
+        "pub const source = @embedFile(\"prelude.lz\");\n";
+    const realm_image = b.createModule(.{ .root_source_file = realm_files.add("image.zig", compressed_zig) });
     const realm_stored = b.createModule(.{ .root_source_file = realm_files.add("stored.zig", stored_zig) });
 
     // The cell, the second module consumers import, on the engine above.

@@ -17,7 +17,17 @@ const cellrun = @import("cellrun");
 const Value = js.heap.Value;
 const Vm = js.vm.Vm;
 
-const prelude = @embedFile("prelude.js");
+const source_size = @embedFile("prelude.js").len;
+const Prelude = struct {
+    // The single-threaded wasm host expands this once alongside the realm.
+    var decoded: [source_size]u8 = undefined;
+};
+const prelude: []const u8 = if (@hasDecl(realm_image, "stored_source"))
+    realm_image.bytes[js.image_header..][0..source_size]
+else if (@hasDecl(realm_image, "source"))
+    &Prelude.decoded
+else
+    @embedFile("prelude.js");
 
 /// The cell's memory. Natively the page allocator commits the heap's pages as it touches them,
 /// and in `zembed-cell.wasm` the wasm allocator grows linear memory, whose new pages the
@@ -260,6 +270,70 @@ const Layout = struct {
     }
 };
 
+// One private image for a repeated module. Only the trusted prelude and compiler have
+// run at this point. Never retain a user instruction's effects or a pending promise.
+const Prepared = struct {
+    context: []const u8,
+    bytes: []u8,
+    closure: Value,
+    host: Value,
+    slot: Value,
+    fuel: u64,
+    origin: u32,
+    top: u32,
+    pages: [16]u32,
+    count: u32,
+
+    fn capture(cell: *Cell, context: []const u8, closure: Value) ?Prepared {
+        const vm = cell.vm;
+        const top = vm.heap.top;
+        if (vm.collections != 0 or top - vm.pinned > 64 << 10 or context.len > 4096) return null;
+        const perf = js.vm.props(vm, vm.realm.performance);
+        const origin = for (perf) |*p| {
+            if (p.value == Value.number(vm.time_origin) and vm.heap.strIs(p.key, "timeOrigin"))
+                break @intFromPtr(&p.value) - @intFromPtr(cell.memory.ptr);
+        } else return null;
+        var offsets: [16]u32 = undefined;
+        var count: u32 = 0;
+        var at = vm.heap.frozen;
+        while (at < vm.pinned) : (at += 1024) {
+            const end = @min(at + 1024, vm.pinned);
+            if (std.mem.eql(u8, cell.memory[at..end], cell.all.template[at..end])) continue;
+            if (count == offsets.len) return null;
+            offsets[count] = at;
+            count += 1;
+        }
+        const len = count * 1024 + (top - vm.pinned);
+        const bytes = cell.gpa.alloc(u8, len + context.len) catch return null;
+        for (offsets[0..count], 0..) |off, i| {
+            const src = cell.memory[off..@min(off + 1024, vm.pinned)];
+            @memcpy(bytes[i * 1024 ..][0..src.len], src);
+        }
+        @memcpy(bytes[count * 1024 .. len], cell.memory[vm.pinned..top]);
+        @memcpy(bytes[len..], context);
+        return .{ .context = bytes[len..], .bytes = bytes, .closure = closure, .host = vm.extra_roots[1], .slot = vm.extra_roots[3], .fuel = cell.fuel - vm.fuel, .origin = @intCast(origin), .top = top, .pages = offsets, .count = count };
+    }
+
+    fn load(image: *const Prepared, cell: *Cell) void {
+        const vm = cell.vm;
+        assert(vm.collections == 0);
+        assert(vm.fp == 0);
+        for (image.pages[0..image.count], 0..) |off, i| {
+            const dst = cell.memory[off..@min(off + 1024, vm.pinned)];
+            @memcpy(dst, image.bytes[i * 1024 ..][0..dst.len]);
+        }
+        const added = cell.memory[vm.pinned..image.top];
+        @memcpy(added, image.bytes[image.count * 1024 ..][0..added.len]);
+        // The fresh clock and random seed belong to this run, never to the image.
+        const origin: *Value = @ptrCast(@alignCast(cell.memory.ptr + image.origin));
+        origin.* = Value.number(vm.time_origin);
+        vm.heap.top = image.top;
+        vm.extra_roots[1] = image.host;
+        vm.extra_roots[3] = image.slot;
+        vm.fuel -= image.fuel;
+    }
+};
+
 pub const Cell = struct {
     vm: *Vm,
     gpa: std.mem.Allocator,
@@ -267,6 +341,7 @@ pub const Cell = struct {
     buffers: []u8,
     report_bytes: std.ArrayList(u8) = .empty,
     source: []u8 = &.{},
+    prepared: ?Prepared = null,
     fuel: u64,
     /// The run protocol: which stop the cell is at and what a paused cell continues.
     run: cellrun.State,
@@ -369,28 +444,33 @@ pub const Cell = struct {
         assert(engine.fp == 0);
     }
 
-    /// Reset the private realm and keep the first 64 KiB past it warm for small modules.
+    /// Keep 64 KiB past the realm warm, or 256 KiB when the module repeats.
     pub fn recycle(cell: *Cell) Error!void {
         cell.report_bytes.clearRetainingCapacity();
-        cell.gpa.free(cell.source);
-        cell.source = &.{};
+        if (is_wasm or cell.source.len > 16384) {
+            cell.gpa.free(cell.source);
+            cell.source = &.{};
+        }
         cell.unknown = false;
         cell.run = .{ .slice = cell.limits.slice };
         const engine = cell.vm;
         const copied = cell.all.template;
         if (!is_wasm and cell.owned != null) {
             const page = std.heap.pageSize();
-            const keep = @min(cell.memory.len, std.mem.alignForward(usize, copied.len + (64 << 10), page));
-            release(cell.memory[keep..]);
+            const warm: u32 = if (cell.prepared != null) 256 << 10 else 64 << 10;
+            const keep = @min(cell.memory.len, std.mem.alignForward(usize, copied.len + warm, page));
             // Small calls reuse the first page of each frame and register buffer.
             // A deep call or collection can touch the rest. Return those pages in bulk.
-            if (engine.heap.top > keep or engine.collections != 0) release(cell.buffers);
+            if (engine.heap.top > keep or engine.collections != 0) {
+                release(cell.memory[keep..]);
+                release(cell.buffers);
+            }
         }
         // A bulk copy would privatize every untouched file page on the first recycle.
         var at: usize = engine.heap.frozen;
         while (at < copied.len) {
             const end = @min(std.mem.alignForward(usize, at + 1, 4096), copied.len);
-            if (!cell.mapped or !std.mem.eql(u8, cell.memory[at..end], copied[at..end]))
+            if (!cell.mapped or changed(cell.memory[at..end], copied[at..end]))
                 @memcpy(cell.memory[at..end], copied[at..end]);
             at = end;
         }
@@ -398,6 +478,18 @@ pub const Cell = struct {
         assert(engine.heap.top == copied.len);
         if (cell.owned != null) startPopulating(engine);
         try cell.begin();
+    }
+
+    // Check a whole page with one branch per cache line pair. Most pages still
+    // share their backing with the executable and must stay clean.
+    fn changed(a: []const u8, b: []const u8) bool {
+        assert(a.len == b.len);
+        if (is_wasm or a.len != 4096) return !std.mem.eql(u8, a, b);
+        const Line = @Vector(16, u64);
+        const current: *align(1) const [32]Line = @ptrCast(a.ptr);
+        const template: *align(1) const [32]Line = @ptrCast(b.ptr);
+        for (0..32) |i| if (@reduce(.Or, current[i] != template[i])) return true;
+        return false;
     }
 
     /// The single-threaded Wasm instance owns its decoded template for its lifetime.
@@ -408,6 +500,9 @@ pub const Cell = struct {
             var decoded: ?[]const u8 = null;
         };
         if (Image.decoded) |bytes| return bytes;
+        if (@hasDecl(realm_image, "source")) {
+            js.lz.decompress(realm_image.source, &Prelude.decoded) catch return error.OutOfMemory;
+        }
         const bytes = js.decodeImage(pages, realm_image.bytes) catch return error.OutOfMemory;
         Image.decoded = bytes;
         return bytes;
@@ -415,6 +510,7 @@ pub const Cell = struct {
 
     pub fn close(cell: *Cell) void {
         cell.report_bytes.deinit(cell.gpa);
+        if (cell.prepared) |image| cell.gpa.free(image.bytes);
         cell.gpa.free(cell.source);
         if (cell.owned) |block| cell.gpa.rawFree(block, .@"16", @returnAddress());
         cell.* = undefined;
@@ -423,9 +519,23 @@ pub const Cell = struct {
     /// Runs the prelude, then `source` as an async module, until it finishes or waits.
     pub fn start(cell: *Cell, context: []const u8, source: []const u8) State {
         const engine = cell.vm;
-        cell.source = cell.gpa.dupe(u8, source) catch return cell.fail("out of memory");
+        const same = !is_wasm and cell.owned != null and cell.source.len != 0 and
+            std.mem.eql(u8, cell.source, source) and engine.heap.inject == 0 and engine.fuel == cell.fuel;
+        if (!same) {
+            const copy = cell.gpa.dupe(u8, source) catch return cell.fail("out of memory");
+            cell.gpa.free(cell.source);
+            cell.source = copy;
+        }
         engine.sources[1] = .{ .name = "<prelude>", .text = prelude };
         engine.sources[2] = .{ .name = "<cell>", .text = cell.source };
+        if (!is_wasm) if (cell.prepared) |*image| {
+            if (same and engine.fuel >= image.fuel and std.mem.eql(u8, image.context, context)) {
+                image.load(cell);
+                return cell.launch(image.closure);
+            }
+            cell.gpa.free(image.bytes);
+            cell.prepared = null;
+        };
         cell.setGlobals(context) catch return cell.fail("out of memory");
         // The image holds the prelude compiled, so only a realm without it compiles it here.
         const ran = if (engine.realm.host != 0)
@@ -440,9 +550,17 @@ pub const Cell = struct {
         }
         cell.clearGlobals() catch return cell.fail("out of memory");
         engine.extra_roots[1] = cell.global("__zc") catch return cell.fail("out of memory");
+        const compiled = js.compile(engine, scratch, cell.source, .module, 2);
+        if (same and compiled == .value) cell.prepared = Prepared.capture(cell, context, compiled.value);
+        if (compiled == .value) return cell.launch(compiled.value);
         const plan = cellrun.step(&cell.run, .{ .start = cell.left() });
         cell.setFuel(plan);
-        return cell.after(js.evaluate(engine, scratch, cell.source, .module, 2));
+        return cell.after(compiled);
+    }
+
+    fn launch(cell: *Cell, closure: Value) State {
+        cell.setFuel(cellrun.step(&cell.run, .{ .start = cell.left() }));
+        return cell.after(js.call(cell.vm, closure, .undefined, &.{}));
     }
 
     /// The budget the cell has left: the engine's fuel and its overdraft.
@@ -622,6 +740,23 @@ pub const Cell = struct {
         const value = cell.parseValue(json) orelse return cell.after(.out_of_memory);
         engine.extra_roots[2] = value;
         defer engine.extra_roots[2] = .undefined;
+        var attempt: u32 = 0;
+        while (!failed and engine.extra_roots[3].isObject() and attempt < 2) : (attempt += 1) {
+            const slot = engine.elements(engine.extra_roots[3]);
+            if (slot[0] != Value.number(@floatFromInt(id))) break;
+            js.promise.resolve(engine, slot[3], engine.extra_roots[2]) catch |err| switch (err) {
+                error.NeedGc => {
+                    js.gc.collect(engine);
+                    continue;
+                },
+                error.NeedJs => break,
+                error.Throw => return cell.after(.{ .threw = engine.exception }),
+            };
+            @memset(slot[0..5], .undefined);
+            cell.setFuel(plan);
+            cell.unknown = false;
+            return cell.after(.{ .value = .true });
+        }
         const resolve_fn = cell.zcMethod("resolve") orelse return cell.after(.out_of_memory);
         const args = [_]Value{ Value.number(@floatFromInt(id)), engine.extra_roots[2], Value.boolean(failed) };
         cell.setFuel(plan);
@@ -636,6 +771,9 @@ pub const Cell = struct {
         const engine = cell.vm;
         var attempt: u32 = 0;
         while (attempt < 2) : (attempt += 1) {
+            if (!is_wasm) {
+                if (js.json.integerRecord(engine, json) catch null) |record| return record;
+            }
             const text = engine.heap.utf8(json) catch {
                 js.gc.collect(engine);
                 continue;
@@ -705,12 +843,18 @@ pub const Cell = struct {
         const exit = try js.builtins.newNative(engine, js.builtins.nativeId("__intrinsics.exit"));
         try js.vm.setOwn(engine, g, try engine.key("__zc_exit"), exit, js.vm.prop_hidden);
         try js.vm.setOwn(engine, g, try engine.key("__zc_context"), Value.string(try engine.heap.utf8(context)), js.vm.prop_hidden);
+        engine.extra_roots[3] = try engine.newArray(12);
+        try js.vm.setOwn(engine, g, try engine.key("__zc_slot"), engine.extra_roots[3], js.vm.prop_hidden);
+        inline for (.{ "__zc_call", "__zc_settle" }, .{ "__intrinsics.cellCall", "__intrinsics.cellSettle" }) |key, name| {
+            try js.vm.setOwn(engine, g, try engine.key(key), try js.builtins.newNative(engine, js.builtins.nativeId(name)), js.vm.prop_hidden);
+        }
     }
 
     fn clearGlobals(cell: *Cell) js.vm.Error!void {
         const engine = cell.vm;
         js.vm.deleteOwn(engine, engine.realm.global, try engine.key("__zc_exit"));
         js.vm.deleteOwn(engine, engine.realm.global, try engine.key("__zc_context"));
+        inline for (.{ "__zc_slot", "__zc_call", "__zc_settle" }) |key| js.vm.deleteOwn(engine, engine.realm.global, try engine.key(key));
     }
 
     /// Sets the report from `__zc.report()`, with `error` added last when `error_text` is given,
@@ -739,10 +883,44 @@ pub const Cell = struct {
         return true;
     }
 
+    // Match JSON.stringify's field order without building temporary JS objects.
+    fn simpleReport(cell: *Cell, slot: []Value) !void {
+        const out = &cell.report_bytes;
+        const gpa = cell.gpa;
+        const heap = &cell.vm.heap;
+        out.clearRetainingCapacity();
+        try out.appendSlice(gpa, "{\"calls\":[");
+        if (slot[0] != .undefined and slot[4] != .true) {
+            try out.print(gpa, "{{\"id\":{d},\"input\":", .{@as(u64, @intFromFloat(slot[0].asNumber()))});
+            try escapeJson(gpa, heap, slot[2].payload(), out);
+            try out.appendSlice(gpa, ",\"tool\":");
+            try escapeJson(gpa, heap, slot[1].payload(), out);
+            try out.append(gpa, '}');
+            slot[4] = .true;
+        }
+        try out.appendSlice(gpa, "],\"output\":[]");
+        if (slot[6] != .undefined) {
+            try out.appendSlice(gpa, ",\"stores\":[{\"key\":");
+            try escapeJson(gpa, heap, slot[6].payload(), out);
+            try out.appendSlice(gpa, ",\"value\":");
+            try escapeJson(gpa, heap, slot[7].payload(), out);
+            try out.appendSlice(gpa, "}]");
+            @memset(slot[6..8], .undefined);
+        }
+        try out.append(gpa, '}');
+    }
+
     /// Runs `__zc.report()` and copies its text out. False when there is no report to read.
     fn runReport(cell: *Cell) bool {
         const engine = cell.vm;
         if (engine.extra_roots[1] == .undefined) return false;
+        if (engine.extra_roots[3].isObject()) {
+            const slot = engine.elements(engine.extra_roots[3]);
+            if (slot[5] != .true and (slot[6] == .undefined or (slot[6].isString() and slot[7].isString()))) {
+                cell.simpleReport(slot) catch return false;
+                return true;
+            }
+        }
         const f = cell.zcMethod("report") orelse return false;
         const r = js.call(engine, f, engine.extra_roots[1], &.{});
         if (r != .value or !r.value.isString()) return false;

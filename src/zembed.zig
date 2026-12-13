@@ -22,7 +22,7 @@ pub const web = @import("web.zig");
 pub const snapshot = @import("snapshot.zig");
 /// ES modules, in builds whose root declares `zjs_modules` (`module.zig`).
 pub const module = @import("module.zig");
-const lz = @import("lz.zig");
+pub const lz = @import("lz.zig");
 
 const Value = heap.Value;
 const Vm = vm.Vm;
@@ -81,14 +81,14 @@ pub fn init(engine: *Vm, gpa: std.mem.Allocator, buffers: Buffers) InitError!voi
 /// restores with one copy: native cells embed it, and a page that downloads its wasm does not.
 pub const image_magic: u32 = 0x7a6a7364;
 pub const image_magic_stored: u32 = 0x7a6a7373;
-/// The offset of a stored image's heap, after its header and zero padding. A host that embeds
+/// The offset of a stored image's heap, after its header and padding. A host that embeds
 /// the image at this alignment holds the heap on whole pages, which it may map copy-on-write
 /// instead of copying, on systems with pages up to 16 KiB.
 pub const stored_heap_offset: u32 = 16 << 10;
-pub const image_version: u32 = 7;
+pub const image_version: u32 = 8;
 const realm_fields = @typeInfo(vm.Realm).@"struct";
 const realm_words = realm_fields.field_names.len;
-const image_header = 4 * (6 + realm_words);
+pub const image_header = 4 * (6 + realm_words);
 
 comptime {
     assert(@import("builtin").cpu.arch.endian() == .little);

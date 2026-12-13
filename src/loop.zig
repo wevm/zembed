@@ -20,12 +20,18 @@ const Projection = struct {
     index: u8,
     period: ?u8 = null,
     keys: [8]u32 = undefined,
+    lengths: [8]bool = undefined,
     count: u8 = 0,
 
-    fn field(p: *Projection, key: u32) ?u8 {
-        for (p.keys[0..p.count], 0..) |k, i| if (k == key) return first_field + @as(u8, @intCast(i));
+    fn field(p: *Projection, key: u32, length: bool) ?u8 {
+        for (p.keys[0..p.count], 0..) |k, i| {
+            if (k != key) continue;
+            if (p.lengths[i] != length) return null;
+            return first_field + @as(u8, @intCast(i));
+        }
         if (p.count == p.keys.len) return null;
         p.keys[p.count] = key;
+        p.lengths[p.count] = length;
         p.count += 1;
         return first_field + p.count - 1;
     }
@@ -45,10 +51,30 @@ const Projection = struct {
                 vm_mod.findOwn(vm, item.payload(), key) orelse return false;
             const prop = props[pos];
             if (prop.flags & (vm_mod.prop_accessor | vm_mod.prop_private) != 0) return false;
+            if (p.lengths[i]) {
+                if (!prop.value.isString()) return false;
+                regs[first_field + i] = @floatFromInt(vm.heap.strLen(prop.value.payload()));
+                continue;
+            }
             if (!prop.value.isNumber()) return false;
             regs[first_field + i] = prop.value.asNumber();
         }
         return true;
+    }
+
+    fn evaluate(expr: []const Inst, regs: *[256]f64) void {
+        assert(expr.len <= limit);
+        for (expr) |i| {
+            const a = regs[i.a];
+            const b = regs[i.b];
+            regs[i.dst] = switch (i.op) {
+                .add => a + b,
+                .sub => a - b,
+                .mul => a * b,
+                .div => a / b,
+                else => unreachable,
+            };
+        }
     }
 };
 
@@ -90,6 +116,8 @@ pub noinline fn run(vm: *vm_mod.Vm, bytes: []const u8, locals: [*]Value, consts:
     } else if (loop.view != null or loop.projection != null or (n == 4 and code[1].op == .band)) {
         if (reduce(vm, &loop, n, &regs, locals)) return;
         if (loop.view != null or loop.projection != null) return;
+    } else if (n == 3 and foldCounter(&loop, &regs, locals, fuel)) {
+        return;
     }
     const guard = code[0];
     var left = fuel.*;
@@ -144,6 +172,38 @@ pub noinline fn run(vm: *vm_mod.Vm, bytes: []const u8, locals: [*]Value, consts:
     }
 }
 
+// Keep the induction variable and accumulator in machine registers. Addition still rounds
+// after every step, including when a fractional accumulator crosses the exact integer range.
+fn foldCounter(loop: *const Loop, regs: *const [256]f64, locals: [*]Value, fuel: *u64) bool {
+    const test_op, const fold, const step = loop.code[0..3].*;
+    const index = test_op.a;
+    if (index >= first_temp or fold.dst >= first_temp or fold.dst == index) return false;
+    if (fold.dst == test_op.b or index == test_op.b) return false;
+    if (step.a != index or step.dst != index) return false;
+    if (fold.op != .add or fold.a != fold.dst or fold.b != index) return false;
+    const forward = step.op == .inc and (test_op.op == .lt or test_op.op == .le);
+    if (!forward and !(step.op == .dec and (test_op.op == .gt or test_op.op == .ge))) return false;
+    var x = regs[index];
+    const end = regs[test_op.b];
+    if (!(@abs(x) <= 0x7fffffff and @abs(end) <= 0x7fffffff)) return false;
+    if (@trunc(x) != x or @trunc(end) != end) return false;
+    const distance = if (forward) end - x else x - end;
+    if (distance < 0) return false;
+    const inclusive = test_op.op == .le or test_op.op == .ge;
+    const count = @min(@as(u64, @intFromFloat(distance)) + @intFromBool(inclusive), fuel.* / loop.cost);
+    if (count == 0) return false;
+    const delta: f64 = if (forward) 1 else -1;
+    var sum = regs[fold.dst];
+    for (0..count) |_| {
+        sum += x;
+        x += delta;
+    }
+    fuel.* -= count * loop.cost;
+    locals[index] = Value.number(x);
+    locals[fold.dst] = Value.number(sum);
+    return true;
+}
+
 // Only temporaries precede the write. Return to ordinary dispatch before an allocation
 // retry, a capacity change or a collection. No borrowed register survives a move.
 fn appendRecord(vm: *vm_mod.Vm, loop: *const Loop, regs: *const [256]f64, key: u8) bool {
@@ -153,10 +213,20 @@ fn appendRecord(vm: *vm_mod.Vm, loop: *const Loop, regs: *const [256]f64, key: u
     const capacity = if (map) (vm.heap.header(o.a).size - 16) / 16 else o.c;
     if (o.b == capacity or vm.heap.top - vm.pinned > vm.collect_after) return false;
     const l = &loop.record;
+    const top = vm.heap.top;
     const row = vm.newPlainObject(vm.realm.object, l.count) catch return false;
     vm.obj(row).count = l.count;
     for (vm_mod.props(vm, row.payload()), 0..) |*p, pos| {
-        p.* = .{ .key = l.keys[pos], .flags = 0, .value = Value.number(regs[l.values[pos]]) };
+        const x = regs[l.values[pos]];
+        const value = if (l.prefix[pos] == 0)
+            Value.number(x)
+        else
+            prefixed(vm, l.prefix[pos], x) orelse {
+                // The row and all its strings remain private until the collection write.
+                vm.heap.top = top;
+                return false;
+            };
+        p.* = .{ .key = l.keys[pos], .flags = 0, .value = value };
     }
     if (map) {
         const set = builtins.table[builtins.nativeId("Map.prototype.set")].f;
@@ -166,6 +236,21 @@ fn appendRecord(vm: *vm_mod.Vm, loop: *const Loop, regs: *const [256]f64, key: u
         o.b += 1;
     }
     return true;
+}
+
+// Match the single allocation in ops.concatInt. Other numbers need ordinary conversion.
+fn prefixed(vm: *vm_mod.Vm, prefix: u32, x: f64) ?Value {
+    if (!(@abs(x) <= 9007199254740992.0) or @trunc(x) != x) return null;
+    const text = vm.heap.narrow(prefix);
+    var buf: [40]u8 = undefined;
+    const digits = @import("number.zig").toString(x, &buf);
+    assert(digits.len <= 17);
+    assert(text.len <= (1 << 30) - 32);
+    const at = vm.heap.stringBuffer(@intCast(text.len + digits.len), false) catch return null;
+    const out = vm.heap.narrow(at);
+    @memcpy(out[0..text.len], text);
+    @memcpy(out[text.len..], digits);
+    return Value.string(at);
 }
 
 /// Ordinary dispatch builds the last literal before any loop exit or fuel stop. Earlier
@@ -262,17 +347,7 @@ fn reduce(vm: *vm_mod.Vm, loop: *const Loop, n: u32, regs: *[256]f64, locals: [*
                 stop = @intCast(pos);
                 break;
             }
-            for (expr) |i| {
-                const a = regs[i.a];
-                const b = regs[i.b];
-                regs[i.dst] = switch (i.op) {
-                    .add => a + b,
-                    .sub => a - b,
-                    .mul => a * b,
-                    .div => a / b,
-                    else => unreachable,
-                };
-            }
+            Projection.evaluate(expr, regs);
             if (p.period != null) table[pos] = regs[load.dst] else sum += regs[load.dst];
         }
         if (p.period != null) {
@@ -413,6 +488,7 @@ const Literal = struct {
     closure: ?u32 = null,
     keys: [8]u32 = undefined,
     values: [8]u8 = undefined,
+    prefix: [8]u32 = @splat(0),
     count: u8 = 0,
     slot: ?u16 = null,
 
@@ -497,6 +573,97 @@ const Decoder = struct {
     pc: u32 = 0,
     updating: ?struct { key: u16, register: u8 } = null,
 
+    // A built-in array iterator holds its source and next index just below the item.
+    // Use the register map even in a nested loop, where outer iterators occupy slots.
+    fn rows(d: *Decoder) void {
+        const vm = d.vm;
+        const b = d.bytes;
+        if (b.len < 11 or b[5] != @backingInt(bc.Op.set_loc)) return;
+        if (b[b.len - 3] != @backingInt(bc.Op.set_loc)) return;
+        const row = bc.readU16(b, 6);
+        const f = vm.frame();
+        assert(f.epoch == vm.collections);
+        const start = vm.heap.region(f.cached_code).ptr + f.cached_code;
+        const pc: u32 = @intCast(@intFromPtr(b.ptr) - @intFromPtr(start));
+        const end = @import("registers.zig").window(start + f.cached_len, pc, f.cached_len);
+        const source = d.locals[end - 2];
+        const index = &d.locals[end - 1];
+        if (!vm_mod.denseArray(vm, source) or !index.isNumber()) return;
+        const x = index.asNumber();
+        if (!(x >= 0 and x < @as(f64, @floatFromInt(vm.obj(source).b))) or x != @trunc(x)) return;
+        var p: Projection = .{ .items = vm.elements(source), .index = 0 };
+        d.pc = 8;
+        d.rowExpression(&p, row) orelse return;
+        if (d.n == 0 or d.sp != 1 or p.count == 0) return;
+        const out = bc.readU16(b, d.pc + 1);
+        if (row == out or out >= first_temp or !d.locals[out].isNumber()) return;
+        d.loop.code[d.n - 1].dst = @intCast(out);
+        const first: u32 = @intFromFloat(x);
+        const count = @min(vm.fuel, p.items.len - first);
+        var pos = first;
+        // Only the back edge polls. A failed projection leaves the entire item to dispatch.
+        for (p.items[first..][0..count]) |item| {
+            if (!p.load(vm, item, d.regs)) break;
+            Projection.evaluate(d.loop.code[0..d.n], d.regs);
+            pos += 1;
+        }
+        if (pos == first) return;
+        assert(pos <= p.items.len);
+        vm.fuel -= pos - first;
+        index.* = Value.number(@floatFromInt(pos));
+        d.locals[row] = p.items[pos - 1];
+        d.locals[out] = Value.number(d.regs[out]);
+    }
+
+    fn rowExpression(d: *Decoder, p: *Projection, row: u16) ?void {
+        assert(d.pc == 8);
+        assert(d.n == 0);
+        const b = d.bytes[0 .. d.bytes.len - 3];
+        const field = @backingInt(bc.Op.get_field);
+        while (d.pc < b.len) {
+            const op: bc.Op = @fromBackingInt(b[d.pc]);
+            const dst: u8 = @intCast(first_temp + d.pc);
+            d.pc += bc.size(op);
+            if (d.pc > b.len) return null;
+            switch (op) {
+                .get_loc => {
+                    const slot = bc.readU16(b, d.pc - 2);
+                    if (slot != row) {
+                        if (slot >= first_temp or !d.locals[slot].isNumber()) return null;
+                        d.regs[slot] = d.locals[slot].asNumber();
+                        d.stack[d.sp] = @intCast(slot);
+                    } else {
+                        if (d.pc + 3 > b.len or b[d.pc] != field) return null;
+                        const key = d.consts[bc.readU16(b, d.pc + 1)];
+                        d.pc += 3;
+                        const length = d.pc + 3 <= b.len and b[d.pc] == field;
+                        if (length) {
+                            const name = d.consts[bc.readU16(b, d.pc + 1)];
+                            if (!name.isString()) return null;
+                            if (!d.vm.heap.strIs(name.payload(), "length")) return null;
+                            d.pc += 3;
+                        }
+                        d.stack[d.sp] = p.field(key.payload(), length) orelse return null;
+                    }
+                },
+                .add, .sub, .mul, .div => {
+                    if (d.sp < 2) return null;
+                    d.sp -= 2;
+                    d.loop.code[d.n] = .{
+                        .op = op,
+                        .a = d.stack[d.sp],
+                        .b = d.stack[d.sp + 1],
+                        .dst = dst,
+                    };
+                    d.n += 1;
+                    d.stack[d.sp] = dst;
+                },
+                else => return null,
+            }
+            d.sp += 1;
+        }
+    }
+
     // Alias by address, not by receiver slot. No allocation or JS call can move the
     // field before we flush it, even when two locals name the same object.
     fn dataField(d: *Decoder, v: Value) ?u8 {
@@ -575,6 +742,9 @@ const Decoder = struct {
             else => Value.number(@floatFromInt(@as(i8, @bitCast(d.bytes[arg])))),
         };
         var r = temp;
+        if (op == .push_const and v.isString() and d.literal != null and d.leaf != null) {
+            return d.prefixField(v.payload());
+        }
         // Non-numeric metadata may accompany a yield if the receiver never reads it.
         if (op == .push_const and v.isString() and d.literal != null and d.sp == 0 and
             d.pc < d.bytes.len and d.bytes[d.pc] == @backingInt(bc.Op.init_field))
@@ -613,7 +783,7 @@ const Decoder = struct {
                 const key = d.consts[bc.readU16(d.bytes, d.pc + 5)];
                 d.regs[index] = d.locals[index].asNumber();
                 d.loop.projection = .{ .items = d.vm.elements(v), .index = @intCast(index) };
-                r = d.loop.projection.?.field(key.payload()) orelse return null;
+                r = d.loop.projection.?.field(key.payload(), false) orelse return null;
                 d.pc += 7;
             } else return d.stringTable(v);
         } else if (typed.isTyped(d.vm, v)) {
@@ -637,6 +807,28 @@ const Decoder = struct {
         }
         d.stack[d.sp] = r;
         d.sp += 1;
+    }
+
+    // A record field may concatenate a literal prefix and a numeric local. Keep the
+    // destination private until appendRecord can allocate every field in source order.
+    fn prefixField(d: *Decoder, prefix: u32) ?void {
+        const l = &d.literal.?;
+        assert(d.leaf != null);
+        assert(l.count <= l.keys.len);
+        if (d.vm.heap.inject_hold or d.vm.realm.converted != 0) return null;
+        if (d.sp != 0 or l.count == l.keys.len or d.loop.virtual) return null;
+        if (d.vm.heap.strWide(prefix) or d.vm.heap.strLen(prefix) > (1 << 30) - 32) return null;
+        const tail = d.bytes[d.pc..];
+        if (tail.len < 7 or tail[0] != @backingInt(bc.Op.get_loc)) return null;
+        if (tail[3] != @backingInt(bc.Op.add)) return null;
+        if (tail[4] != @backingInt(bc.Op.init_field)) return null;
+        const slot = bc.readU16(tail, 1);
+        if (slot >= first_temp or !d.locals[slot].isNumber()) return null;
+        d.regs[slot] = d.locals[slot].asNumber();
+        l.prefix[l.count] = prefix;
+        d.stack[0] = @intCast(slot);
+        d.sp = 1;
+        d.pc += 4;
     }
 
     // A dense immutable input can supply UTF-16 lengths directly. Bail out on holes,
@@ -994,7 +1186,8 @@ const Decoder = struct {
                     if (bc.readU16(b, pc + 1) != 0 or pc + 6 > b.len) return null;
                     if (b[pc + 3] != @backingInt(bc.Op.get_field) or d.sp == limit) return null;
                     const key = d.vm.heap.raw(Value, c.consts)[bc.readU16(b, pc + 4)];
-                    d.stack[d.sp] = d.loop.projection.?.field(key.payload()) orelse return null;
+                    const p = &d.loop.projection.?;
+                    d.stack[d.sp] = p.field(key.payload(), false) orelse return null;
                     d.sp += 1;
                     pc += 6;
                 },
@@ -1135,6 +1328,10 @@ fn decode(vm: *vm_mod.Vm, bytes: []const u8, locals: [*]Value, consts: [*]const 
     assert(bytes.len <= limit);
     const code = &loop.code;
     var d: Decoder = .{ .vm = vm, .bytes = bytes, .locals = locals, .consts = consts, .regs = regs, .loop = loop };
+    if (bytes.len != 0 and bytes[0] == @backingInt(bc.Op.iter_next)) {
+        d.rows();
+        return null;
+    }
     while (d.pc < bytes.len) {
         if (d.n >= limit) return null;
         var op: bc.Op = @fromBackingInt(bytes[d.pc]);

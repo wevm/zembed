@@ -605,6 +605,44 @@ pub fn parse(vm: *Vm, s: u32) Error!Value {
     }
 }
 
+/// Decode a compact record of small integers straight from a host buffer. Validate
+/// before allocating. Other spellings and larger records take the full parser.
+pub fn integerRecord(vm: *Vm, bytes: []const u8) Error!?Value {
+    if (bytes.len < 6 or bytes.len > 256 or bytes[0] != '{' or bytes[bytes.len - 1] != '}') return null;
+    var keys: [heap_mod.max_inline][]const u8 = undefined;
+    var pairs: [heap_mod.max_inline * 2]Value = undefined;
+    var pos: u32 = 1;
+    for (&keys, 0..) |*key, i| {
+        if (bytes[pos] != '"') return null;
+        pos += 1;
+        const start = pos;
+        while (bytes[pos] != '"') : (pos += 1) {
+            if (bytes[pos] < 32 or bytes[pos] >= 128 or bytes[pos] == '\\' or pos + 1 == bytes.len) return null;
+        }
+        key.* = bytes[start..pos];
+        if (bytes[pos + 1] != ':') return null;
+        pos += 2;
+        const negative = bytes[pos] == '-';
+        pos += @intFromBool(negative);
+        const digits = pos;
+        var n: u32 = 0;
+        while (isDigit(bytes[pos])) : (pos += 1) {
+            if (pos - digits == 9) return null;
+            n = 10 * n + (bytes[pos] - '0');
+        }
+        if (digits == pos or (bytes[digits] == '0' and pos > digits + 1)) return null;
+        const x: f64 = @floatFromInt(n);
+        pairs[i * 2 + 1] = Value.number(if (negative) -x else x);
+        if (pos + 1 == bytes.len) {
+            for (keys[0 .. i + 1], 0..) |k, j| pairs[j * 2] = Value.string(try vm.heap.latin1(k));
+            return try closeObject(vm, pairs[0 .. 2 * (i + 1)]);
+        }
+        if (bytes[pos] != ',') return null;
+        pos += 1;
+    }
+    return null;
+}
+
 /// Postfix tokens hold immutable scalars and keys. An object tag encodes a container's
 /// arity and kind, never a reference to an object the previous caller could have changed.
 fn replay(p: *Parser, tape: []const Value) Error!Value {
@@ -919,7 +957,7 @@ pub fn stringify(vm: *Vm, v: Value, options: Options, gap_str: u32) Error!Value 
 }
 
 /// Writes `v`. Returns null when it needs a call into JavaScript.
-fn run(vm: *Vm, v: Value, options: Options, gap_str: u32) Error!?Value {
+pub fn run(vm: *Vm, v: Value, options: Options, gap_str: u32) Error!?Value {
     const to_json = try vm.key("toJSON");
     // A replacer list reads each key through `toKey` and `getProp`, which may allocate.
     if (options.replacer_keys == .undefined) switch (try direct(vm, v, options, gap_str, to_json)) {

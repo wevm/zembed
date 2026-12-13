@@ -75,7 +75,29 @@ pub const table = [_]Native{
     .{ .path = "Function.prototype.get columnNumber", .len = 0, .f = functionPosition(true) },
 } ++ bigint.table ++ lib.table ++ strings.table ++ json.table ++ uri.table ++ symbol.table ++ object.table ++
     errors.table ++ web.table ++ sum.table ++ proxy.table ++ promise.table ++ typed.table ++
-    @import("module.zig").table;
+    @import("module.zig").table ++ [_]Native{
+    .{ .path = "__intrinsics.cellCall", .len = 3, .f = cellCall },
+    .{ .path = "__intrinsics.cellSettle", .len = 3, .f = cellSettle },
+};
+
+// The cell prelude owns one private slot. A second concurrent call or a JS getter
+// takes the ordinary executor path. Publish only after the last allocation.
+fn cellCall(vm: *Vm, _: Value, args: []const Value) Error!Value {
+    const slot = vm.elements(vm.extra_roots[3]);
+    if (slot[0] != .undefined) return .undefined;
+    const input = if (args[2] == .undefined) Value.null else args[2];
+    const text = try json.run(vm, input, .{ .gap = 0, .replacer_keys = .undefined }, 0) orelse return .undefined;
+    if (!text.isString()) return .undefined;
+    const p = try promise.create(vm);
+    slot[0..5].* = .{ args[0], args[1], text, p, .false };
+    return p;
+}
+
+fn cellSettle(vm: *Vm, _: Value, args: []const Value) Error!Value {
+    if (!promise.isPromise(vm, args[0])) return vm.throwType("invalid tool promise", .{});
+    if (args[2] == .true) try promise.reject(vm, args[0], args[1]) else try promise.resolve(vm, args[0], args[1]);
+    return .undefined;
+}
 
 /// The `%ThrowTypeError%` of a strict function's `arguments.callee`.
 fn throwAccess(vm: *Vm, this: Value, args: []const Value) Error!Value {

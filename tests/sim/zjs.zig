@@ -117,6 +117,7 @@ pub fn main(init: std.process.Init) !void {
     try retryFuel();
     try retryClassCall();
     try loopFuel();
+    try recycledCalls();
     for (first..first + seeds) |seed| {
         runSeed(init.gpa, seed, corpus.items, trace, &totals) catch |err| {
             std.debug.print("zjs sim: seed {d} failed: {s}\n", .{ seed, @errorName(err) });
@@ -146,6 +147,50 @@ fn distinctSeeds() Failure!void {
         text.* = buf[0..report.len];
     }
     if (std.mem.eql(u8, texts[0], texts[1])) return error.Diverged;
+}
+
+/// A repeated module starts with fresh prototypes, call ids and the current context.
+/// A single poll per slice and a whole run must charge each call the same fuel.
+fn recycledCalls() !void {
+    const script =
+        \\if ('leaked' in []) throw Error('shared prototype')
+        \\Array.prototype.leaked = true
+        \\let sum = load('x')
+        \\for (let i = 3; i >= -1; i--) sum += i
+        \\const rows = []
+        \\for (let i = 1; i <= 120; i++) rows.push({x:i, label:'p'+i})
+        \\for (const r of rows) sum += r.x + r.label.length
+        \\for (let i = 1; i <= 3; i++) sum += (await tools.echo({i})).n
+        \\store('answer', sum)
+    ;
+    // 5 + 7260 + 120 prefix characters + 252 digits + 3 * (-2) = 7631.
+    const a = "{\"stored\":[{\"key\":\"x\",\"value\":\"1\"}],\"room\":100}";
+    const b = "{\"stored\":[{\"key\":\"x\",\"value\":\"9\"}],\"room\":100}";
+    var fuel: u64 = 0;
+    for ([_]u32{ 1, 0 }) |slice| {
+        var cell = try Cell.open(.{ .slice = slice });
+        defer cell.close();
+        for ([_][]const u8{ a, a, a, b }, 0..) |context, round| {
+            if (round != 0) try cell.recycle();
+            var state = cell.start(context, script);
+            var id: u32 = 0;
+            for (0..4096) |_| {
+                if (state == .paused) {
+                    state = try cell.proceed();
+                    continue;
+                }
+                if (state != .waiting) break;
+                id += 1;
+                state = try cell.resolve(id, "{\"n\":7,\"n\":-2}", false);
+            }
+            if (state != .done or id != 3) return error.Diverged;
+            const expected: []const u8 = if (round == 3) "7640" else "7632";
+            if (std.mem.indexOf(u8, cell.report(), expected) == null) return error.WrongContext;
+            const remaining = cell.vm.fuel +| cell.vm.fuel_overdraft;
+            if (slice == 1 and round == 0) fuel = remaining;
+            if (remaining != fuel) return error.Diverged;
+        }
+    }
 }
 
 /// A class call enters the frame for its error stack. Force a collection while the

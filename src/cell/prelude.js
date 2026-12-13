@@ -3,17 +3,18 @@
 // with resolve, so a cell suspends between host round trips with no thread and no callback.
 // `context` is JSON from the engine: the session's stored values, the bytes left for more, and
 // the deferred tools' `ALL_TOOLS` entries.
-(function (g, exit, context) {
+(function (g, exit, context, slot, callHost, settle) {
   'use strict'
-  const pending = []
+  let pending = []
   const waiters = new Map()
-  const output = []
+  let output = []
   const { all_tools: allTools = [], room, stored } = JSON.parse(context)
   // Each value as JSON text, so `load` returns a fresh copy, as a structured clone would.
   const values = new Map(stored.map((entry) => [entry.key, entry.value]))
-  const writes = new Map()
+  let writes = []
+  const slots = new Map()
   let left = room
-  let next = 1
+  slot[11] = 1
   let yielded = false
   // `setTimeout` ids, each with the call id its timer travels as, and the cleared timers' call
   // ids, which the host settles without running anything.
@@ -22,13 +23,23 @@
   const dropped = new Set()
   let nextTimeout = 1
 
-  const call = (name, input) =>
-    new Promise((resolve, reject) => {
-      const id = next++
-      // The input travels as JSON text, so a host reads it without a JSON value type.
-      const entry = { id, input: JSON.stringify(input === undefined ? null : input), tool: name }
-      waiters.set(id, { call: pending[pending.push(entry) - 1], reject, resolve })
-    })
+  // Slot: id, tool, serialized input, promise, reported, mixed batch, store key and value,
+  // tools proxy, last method name and closure, and next call id.
+  const overlap = () => {
+    slot[5] = true
+    if (slot[0] !== undefined) {
+      const call = { id: slot[0], input: slot[2], tool: slot[1] }
+      if (!slot[4]) pending.push(call)
+      waiters.set(call.id, { call, promise: slot[3] })
+      slot[0] = slot[3] = undefined
+    }
+    if (slot[6] !== undefined) {
+      const entry = { key: slot[6], value: slot[7] }
+      writes.push(entry)
+      slots.set(entry.key, entry)
+      slot[6] = undefined
+    }
+  }
 
   // `serialize_output_text`: primitives print as String does, anything else as JSON when it
   // has a JSON form.
@@ -79,23 +90,30 @@
     detail = detail === undefined ? 'high' : detail.toLowerCase()
     if (!['auto', 'low', 'high', 'original'].includes(detail))
       throw new TypeError('image detail must be one of: auto, low, high, original')
+    slot[5] = true
     output.push({ detail, image_url: url, type: 'image' })
   }
 
   Object.defineProperty(g, '__zc', {
     value: Object.freeze({
       report() {
-        const report = { calls: pending.splice(0), output: output.splice(0) }
+        overlap()
+        const report = { calls: pending, output }
+        pending = []
+        output = []
         if (cleared.length > 0) report.cleared = cleared.splice(0)
-        if (writes.size > 0) {
-          report.stores = [...writes].map(([key, value]) => ({ key, value }))
-          writes.clear()
+        if (writes.length > 0) {
+          report.stores = writes
+          writes = []
+          slots.clear()
         }
         if (yielded) report.yield = true
         yielded = false
+        slot[5] = false
         return JSON.stringify(report)
       },
       resolve(id, value, failed) {
+        if (slot[0] === id) overlap()
         if (dropped.delete(id)) return true
         const waiter = waiters.get(id)
         if (waiter === undefined) return false
@@ -104,13 +122,15 @@
         if (waiter.timeout !== undefined) {
           timeouts.delete(waiter.timeout)
           waiter.callback()
-        } else if (failed) waiter.reject(new Error(stringify(value)))
+        } else if (waiter.promise) settle(waiter.promise, failed ? new Error(stringify(value)) : value, failed)
+        else if (failed) waiter.reject(new Error(stringify(value)))
         else waiter.resolve(value)
         return true
       },
       // Every call the cell still waits on and every value it stored, as reports list them,
       // for a host that thawed the cell from a snapshot and lost the reports before it.
       waiting() {
+        overlap()
         const stores = [...own].map(([key, value]) => ({ key, value }))
         return JSON.stringify({ calls: [...waiters.values()].map((w) => w.call), output: [], stores })
       },
@@ -122,13 +142,30 @@
     {
       get(_, name) {
         if (typeof name !== 'string') return undefined
-        return (input) => call(name, input)
+        const invoke = (input) => {
+          const id = slot[11]++
+          try {
+            const promise = callHost(id, name, input)
+            if (promise) return promise
+          } catch (error) { return Promise.reject(error) }
+          return new Promise((resolve, reject) => {
+            const call = { id, input: JSON.stringify(input === undefined ? null : input), tool: name }
+            overlap()
+            pending.push(call)
+            waiters.set(id, { call, promise: undefined, reject, resolve })
+          })
+        }
+        slot[9] = name
+        slot[10] = invoke
+        return invoke
       },
     },
   )
+  slot[8] = g.tools
   // The host lists tools left out of `exec`'s description here, each `{ name, description }`.
   g.ALL_TOOLS = allTools
   g.text = (value) => {
+    slot[5] = true
     output.push({ text: stringify(value), type: 'text' })
   }
   g.image = image
@@ -146,8 +183,19 @@
       throw new TypeError(`Unable to store ${JSON.stringify(key)}. The session has room for ${left} more bytes of stored values.`)
     left -= size
     values.set(key, json)
-    writes.set(key, json)
     own.set(key, json)
+    if (!slot[5] && slot[6] === undefined) {
+      slot[6] = key
+      slot[7] = json
+      return
+    }
+    overlap()
+    let entry = slots.get(key)
+    if (entry === undefined) {
+      entry = { key, value: json }
+      writes.push(entry)
+      slots.set(key, entry)
+    } else entry.value = json
   }
   g.load = (key) => {
     if (typeof key === 'symbol') throw new TypeError('load key must be a string')
@@ -159,8 +207,9 @@
   g.setTimeout = (callback, delay) => {
     if (typeof callback !== 'function') throw new TypeError('setTimeout expects a function callback')
     const ms = Number(delay)
-    const id = next++
+    const id = slot[11]++
     const timeout = nextTimeout++
+    overlap()
     timeouts.set(timeout, id)
     const entry = { id, input: String(Number.isFinite(ms) && ms > 0 ? Math.trunc(ms) : 0), timer: true, tool: 'setTimeout' }
     waiters.set(id, { call: pending[pending.push(entry) - 1], callback, timeout })
@@ -175,10 +224,12 @@
     timeouts.delete(Math.trunc(n))
     waiters.delete(id)
     dropped.add(id)
+    slot[5] = true
     cleared.push(id)
   }
   g.yield_control = () => {
+    slot[5] = true
     yielded = true
   }
   g.exit = exit
-})(globalThis, __zc_exit, __zc_context)
+})(globalThis, __zc_exit, __zc_context, __zc_slot, __zc_call, __zc_settle)

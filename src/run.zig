@@ -485,6 +485,18 @@ fn fast(vm: *Vm, entry: []const u8, floor: u32, back_edges: *u6) Exit {
         .get_method => |op| {
             const sp = registerEnd(bytes, base, pc);
             const receiver = stack[sp - 1];
+            // Only method calls can reuse the cell proxy's last closure. A property
+            // read must still create a distinct function, and a changed target can
+            // impose proxy invariants that require the full trap.
+            if (receiver.isObject() and vm.obj(receiver).class == .proxy) {
+                if (toolSlot(vm, receiver)) |slot| {
+                    if (slot[9] == consts[u16At(bytes, pc + 1)]) {
+                        stack[sp] = slot[10];
+                        next = advance(bytes, &pc, op);
+                        continue :sw next;
+                    }
+                }
+            }
             const method = inherited(vm, f, bytes, pc, receiver) orelse return .step;
             const at = pc + bc.size(op);
             // A zero-argument call has no intervening evaluations. A fuel stop still
@@ -585,6 +597,25 @@ fn fast(vm: *Vm, entry: []const u8, floor: u32, back_edges: *u6) Exit {
             const args = fn_at + 1;
             var callee = stack[fn_at];
             if (!callee.isObject()) return .step;
+            // Charge the invoke closure's full success path, including the try block.
+            if (op == .call_method and this.isObject() and vm.obj(this).class == .proxy and
+                vm.fuel >= 5 and vm.heap.inject == 0 and !vm.gc_retry and !vm.heap.inject_hold)
+            {
+                if (toolSlot(vm, this)) |slot| {
+                    if (slot[10] == callee and slot[0] == .undefined) {
+                        const input = if (argc == 0) Value.undefined else stack[args];
+                        const call_host = builtins.table[builtins.nativeId("__intrinsics.cellCall")].f;
+                        const v = call_host(vm, .undefined, &.{ slot[11], slot[9], input }) catch return .step;
+                        if (v != .undefined) {
+                            slot[11] = Value.number(slot[11].asNumber() + 1);
+                            stack[ret_sp] = v;
+                            vm.fuel -= 5;
+                            next = advance(bytes, &pc, op);
+                            continue :sw next;
+                        }
+                    }
+                }
+            }
             // Builtin callbacks use Function.call without adding a visible native frame.
             // Borrow their argument registers without rewriting the caller on a miss.
             if (argc > 0 and op == .call_method and vm.obj(callee).class == .native and
@@ -1057,12 +1088,6 @@ fn constant(vm: *Vm, k: u16) Value {
     return vm.heap.raw(Value, c.consts)[k];
 }
 
-fn slot(vm: *Vm, i: u16) *Value {
-    const f = vm.frame();
-    assert(f.base + i < vm.sp + 1 or true);
-    return &vm.stack[f.base + i];
-}
-
 fn box(vm: *Vm, v: Value) *heap_mod.Object {
     return vm.obj(v);
 }
@@ -1265,6 +1290,16 @@ fn storeData(vm: *Vm, base: Value, k: u32, v: Value, absent: *[32]u32) bool {
     o.count += 1;
     vm_mod.props(vm, base.payload())[o.count - 1] = .{ .key = k, .value = v, .flags = 0 };
     return true;
+}
+
+fn toolSlot(vm: *Vm, receiver: Value) ?[]Value {
+    const root = vm.extra_roots[3];
+    if (!root.isObject() or vm.obj(root).class != .array) return null;
+    const slot = vm.elements(root);
+    if (slot.len != 12 or slot[8] != receiver) return null;
+    const target = vm.obj(receiver).a;
+    if (target == 0 or vm.heap.obj(target).count != 0) return null;
+    return slot;
 }
 
 /// Data property `key` of `base` through a prototype chain of plain objects, arrays, and

@@ -3,6 +3,12 @@
   "file": "src/cell/cell.zig",
   "code": [
     {
+      "id": "stale_context",
+      "breaks": "a recycled module reads the current stored values",
+      "find": "and std.mem.eql(u8, image.context, context)",
+      "replace": ""
+    },
+    {
       "id": "stage_not_saved",
       "breaks": "a thawed cell continues the stage it paused in",
       "find": "try w.writeByte(@backingInt(cell.run.stage));",
