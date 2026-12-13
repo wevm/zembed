@@ -84,7 +84,7 @@ Pick every row the change touches. The checks in a row are the minimum, not the 
 
 **Derive expected values from outside the code under test.** Expected output comes from the replies recorded from quickjs-ng (`tests/js/*.out`, `expect` in `tests/js/modules.txt`), djs's recorded output (`//=` lines in `tests/js`), test262, a TLA+ model, the Lean model, or a hand computation written in the test. Never run the engine to produce the expectation it is then checked against.
 
-**Plant the bug before trusting the check.** For a law, the planted bug lives in `specs/<packet>/mutations.json`, and `zig build mutate` keeps it caught. For the sim, it lives in a `tests/sim/zjs*.mutations.json` table. For other checks, apply the bug by hand, watch the check fail, revert, and record the bug in the commit body.
+**Plant the bug before trusting the check.** For a law, the planted bug lives in `specs/<packet>/tla/mutations.json`, and `zig build mutate` keeps it caught. For the sim, it lives in a `tests/sim/` or `specs/<packet>/dst/` table. For other checks, apply the bug by hand, watch the check fail, revert, and record the bug in the commit body.
 
 **A bug fix lands with one regression test that fails without the fix.** Prefer a case in `tests/js` or a sim seed over a new kind of test.
 
@@ -137,15 +137,17 @@ vendor/          test262, checked out by `zig build test262`, never committed
 
 Keep each packet with its numbered spec. The build maps `jobs` to `011-promises`, `modules` to `012-modules` and `cellrun` to `018-cells`. Keep these names for `-Dpackets`.
 
+Keep the chapter in `README.md`. Put models and lab mutations in `tla/`, proofs and their checks in `lean/`, and simulation cases in `dst/`. Link shared runners under `tests/`. Use ASCII for layouts and Mermaid for flows.
+
 1. **`README.md` with numbered laws.** One law per line in the form `- **C1. Statement.** Inv `Name`. Mutation `spec:x`, `code:y`. Test `sim:zjs`.`, which `tools/trace.zig` parses. The test is an integration test: `sim:NAME`, `jsdiff:NAME`, or `jsmod:NAME`. A law whose bug no host can reach names `lab:NAME`. jxom approves the laws.
 2. **A TLA+ spec** (`<Packet>.tla`) whose invariants are named after the laws, with configs and expected TLC verdicts in `check.tsv`. A `-` verdict must pass. An invariant name must be the one violated. A row at large bounds ends in `deep`, so only `-Dfull` checks it. Witness configs assert a reachable state, so a vacuous spec fails.
 3. **Spec mutations.** For each law, a `<packet>-mutation-<name>.cfg` that TLC must reject by that law's invariant.
 4. **The code**, with each rule commented by the law it serves.
 5. **A lab** (`tests/labs/<packet>_lab.zig`) that walks the real code along every edge of the TLC state graph and compares states, then takes random walks.
-6. **Code mutations.** For each law, a find and replace in `specs/<packet>/mutations.json`. `find` must match exactly once. Its `check` holds the `zig build` arguments of the integration test that must catch it. `zig build mutate` requires the lab to catch it, and `zig build mutants` requires the integration check to catch it.
+6. **Code mutations.** For each law, a find and replace in `specs/<packet>/tla/mutations.json`. `find` must match exactly once. Its `check` holds the `zig build` arguments of the integration test that must catch it. `zig build mutate` requires the lab to catch it, and `zig build mutants` requires the integration check to catch it.
 7. **Traceability.** `zig build trace` fails when a law lacks an invariant, a mutation, or a test, or when its mutation's `check` does not run that test.
 
-**Proofs.** TLC checks the models within bounds. Where a law rests on a claim about every input, a Lean file proves it with no bound, in core Lean with no library. `specs/018-cells/Fuel.lean` proves that a sliced run ends as an unsliced run. `zig build proofs` requires each file to check with no output, plants each bug in `specs/018-cells/proofs.mutations.json` and requires the proof to break, and runs the fuel lab, which compares the Zig core with the Lean model's executable definitions over every program up to 5 steps, every budget up to 6, and every slice up to 4. The Lean model is the oracle, as AWS's Cedar checks its Rust against its Lean model.
+**Proofs.** TLC checks the models within bounds. Where a law rests on a claim about every input, a Lean file proves it with no bound, in core Lean with no library. `specs/018-cells/lean/Fuel.lean` proves that a sliced run ends as an unsliced run. `zig build proofs` requires each file to check with no output, plants each bug in `specs/018-cells/lean/proofs.mutations.json` and requires the proof to break, and runs the fuel lab, which compares the Zig core with the Lean model's executable definitions over every program up to 5 steps, every budget up to 6, and every slice up to 4. The Lean model is the oracle, as AWS's Cedar checks its Rust against its Lean model.
 
 Use these evidence words and no others: proved, model-checked (bounds), compile-time checked, exhaustively tested (domain), conformance-tested, simulated, fuzzed, differential (N). Give the bound or domain every time.
 
@@ -155,7 +157,7 @@ Use these evidence words and no others: proved, model-checked (bounds), compile-
 
 - **Every check is a property, not an expected output.** Equal runs, equal fuel, the snapshot fixed point, a verified heap, no phantom budget, slices that pause, and refusals at the wrong phase. The `//!` comment of `tests/sim/zjs.zig` lists them.
 - **A failure replays from its seed and commit.** `zig build sim -Dseed=N` prints the trace. CI also runs seeds drawn from the commit hash, as TigerBeetle's VOPR does, and a seed that ever fails joins the gate seeds.
-- **Planted bugs keep the sim honest.** Each `tests/sim/zjs*.mutations.json` table plants bugs in one file, and `tests/sim/zjs_check.sh` must fail on each within `mutate_seeds` seeds.
+- **Planted bugs keep the sim honest.** Each `tests/sim/` or `specs/<packet>/dst/` table plants bugs in one file, and `tests/sim/zjs_check.sh` must fail on each within `mutate_seeds` seeds.
 
 ## Zig rules
 

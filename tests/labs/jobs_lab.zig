@@ -1,5 +1,5 @@
 //! Conformance lab for the promises and job queue of `src/promise.zig` against
-//! `specs/011-promises/Jobs.tla`.
+//! `specs/011-promises/tla/Jobs.tla`.
 //!
 //! Usage: jobs_lab <graph.dot> <N> <R>
 //!

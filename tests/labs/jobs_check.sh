@@ -1,6 +1,6 @@
 #!/bin/sh
 # The check a planted bug in src/promise.zig must fail: the lab. The integration check each
-# bug must also fail is its `check` in specs/011-promises/mutations.json.
+# bug must also fail is its `check` in specs/011-promises/tla/mutations.json.
 # tools/mutate.zig sets ZEMBED_MUTANT to the patched copy, which replaces promise.zig in a copy of
 # src. Without it the real file is checked.
 # Thin wrapper (AGENTS.md): no logic of its own. Args: <zig>, then <graph.dot> <N> <R> for each

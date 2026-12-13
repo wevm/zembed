@@ -167,7 +167,7 @@ The host sets a total work budget in **fuel** and a slice for each turn. A short
                      snapshot
 ```
 
-An optimized loop charges for the calls and branches it takes. The [fuel model](specs/018-cells/Fuel.lean) proves that splitting the same work across slices preserves its total cost.
+An optimized loop charges for the calls and branches it takes. The [fuel model](specs/018-cells/lean/Fuel.lean) proves that splitting the same work across slices preserves its total cost.
 
 <details>
 <summary>Example: flag teams over their travel budgets</summary>

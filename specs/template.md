@@ -8,7 +8,7 @@
 
 ## Design
 
-<!-- Use headings specific to the subject. Follow one value through a diagram or worked example. -->
+<!-- Follow one value under headings specific to the subject. Use ASCII for layouts and Mermaid for flows. -->
 
 ## Invariants
 
@@ -20,7 +20,8 @@
 
 ## Verification
 
-<!-- Link the checks, their commands and their limits. State what each proof assumes. -->
+<!-- Link evidence in tla/, lean/ or dst/ only where it exists. Link shared runners in tests/. -->
+<!-- Include commands, bounds and proof assumptions. -->
 
 ## References
 

@@ -1,8 +1,8 @@
 # 012. Modules
 
-The evaluation of ES module graphs in the zembed engine: which bodies run, in which order, and how each evaluation's promise settles.
+**Two imports can reach the same module. Its body runs once.**
 
-[Implementation](../../src/modules.js) · [Model](Modules.tla) · [Lab](../../tests/labs/modules_lab.zig)
+[Implementation](../../src/modules.js) · [Model](tla/Modules.tla) · [Lab](../../tests/labs/modules_lab.zig)
 
 The lab drives the whole engine with modules. It reads the module log, the job queue length and the promises the host kept.
 
@@ -15,10 +15,20 @@ Status: approved by jxom on {{date:2026-12-09}}, with the design choices below a
 - **Errors.** A body that throws fails each module the walk still holds, and the call's promise rejects with its error. A later walk that reaches a failed module throws the same error (16.2.1.5.3, step 10, and 16.2.1.5.3.1, step 2).
 - **Async evaluation.** A body with top-level await, or one that waits on such a module, takes the next async order and waits. When a body completes, GatherAvailableAncestors releases each parent with no dependency left, and the released parents run in async order (16.2.1.5.3.2 to 16.2.1.5.3.5).
 
-## What djs and quickjs-ng do
+## Two paths share one evaluation
 
-- **djs** evaluates modules in `crates/djs-core/src/interp/module.rs` and `builtins/module.ts` at `21eda41a`, after the same algorithms. Its CLI loads no modules, so it is no oracle here.
-- **quickjs-ng** keeps the same records in `quickjs.c` (0.18.0, `js_inner_module_evaluation` and `js_async_module_execution_fulfilled`). `zig build jsmod` compares what zjs prints for each graph with what quickjs-ng printed, recorded in the graph's `expect`.
+Each arrow points to an import. `main` imports `left` first. All four bodies run synchronously.
+
+```text
+        +--> left  --+
+main ---+            +--> shared
+        +--> right --+
+
+body order: shared -> left -> right -> main
+```
+
+The walk reaches `shared` again through `right`. Its first evaluation already finished, so
+`right` can run without repeating any side effects in `shared`.
 
 ## The model
 
@@ -41,7 +51,7 @@ Three witnesses show the design config is not vacuous: a body starts after a tla
 ## What the lab and jsmod check
 
 - **The lab follows the model.** For each initial state it writes the modules' sources, loads them through `js.module`, and saves the engine. It walks every edge of the `modules-lab` graph and 300 seeded walks of up to 40 steps. After each step it compares the log, the queue's length, each kept promise's state and error, and which calls returned the same promise.
-- **jsmod checks the semantics against quickjs-ng's recorded output.** Each law's case in `tests/js/modules.txt` must print the lines of its `expect`. Each planted bug fails its own case.
+- **jsmod checks observable order and errors.** Each [graph](../../tests/js/modules.txt) must print the lines in its `expect` field. Each planted bug fails its own case.
 
 ## Design choices
 

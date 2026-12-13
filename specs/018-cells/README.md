@@ -1,8 +1,8 @@
 # 018. Cells
 
-The run protocol of a Code Mode cell on the zembed engine: how a run gets its fuel, when a run that spent it pauses or fails, what a paused cell continues, and which host calls each stop allows.
+**A slice limits one run. The budget limits the whole cell, even across a restart.**
 
-[Protocol](../../src/cell/cellrun.zig) · [Model](Cellrun.tla) · [Fuel proof](Fuel.lean) · [Simulation](../../tests/sim/zjs.zig)
+[Protocol](../../src/cell/cellrun.zig) · [TLA+ model](tla/Cellrun.tla) · [Fuel proof](lean/Fuel.lean) · [Simulation cases](dst/zjs_cell.mutations.json)
 
 The [cell](../../src/cell/cell.zig) reports each engine call's outcome to `step` and carries out its plan. The simulation runs real cells under this protocol.
 
@@ -12,13 +12,21 @@ Status: approved by jxom on {{date:2026-12-08}}, with the design choices below a
 
 - **Runs.** A run is one engine call: the cell's module, the prelude's `resolve` for a settled nested call, or the job queue. A module or resolve run that returns a value runs the jobs next on the fuel it left. The drained jobs leave the module pending, fulfilled, or rejected, and the cell waits, is done, or fails.
 - **Slices.** With a slice, a run gets `min(slice, left)` fuel and the rest of the budget as overdraft. The engine stops a run between two instructions once its fuel is spent (`js.proceed`). A regular expression match cannot stop midway, so it spends the overdraft past the fuel. A sliced run therefore spends exactly what an unsliced run spends.
-- **Pause or fail.** A run that stopped on its fuel pauses while budget is left. Once none is left, the cell fails with `the cell ran past its step budget`, the text quickjs-ng's cell reports.
+- **Pause or fail.** When a run exhausts its fuel, the cell pauses if budget remains. Otherwise it fails with `the cell ran past its step budget`.
 - **Host calls.** A paused cell takes `proceed` and continues the stage it stopped in. A waiting cell takes `resolve`. The host may write a snapshot at any stop, and thaw it in another process after a crash. Every other call is refused and changes nothing.
 
-## What djs and quickjs-ng do
+## A snapshot carries the remaining budget
 
-- **djs** suspends at any instruction and snapshots a run that waits on its host (earendil-works/djs `21eda41a`, `ARCH.md` G6 and G7). Its fuel is deterministic. This core keeps both and adds slices, so a host can bound the time between two stops without changing what a cell computes.
-- **quickjs-ng** has no slices or snapshots. Its interrupt handler failed a cell after its budget of checks in the cell zembed ran on it, which the unsliced run matched step for step.
+Take a cell with four steps of budget and a slice of two. Its module needs a fifth step.
+The first stop leaves enough budget to continue. The second ends the cell.
+
+```text
+process A   run 2 steps --> paused (2 left) --> snapshot
+                                                   |
+process B   failed      <-- run 2 steps     <-- thaw (2 left)
+```
+
+If a thaw reset the budget to four, the module could take the fifth step. Law C2 rules that out.
 
 ## The model
 
@@ -43,7 +51,7 @@ Three witnesses show the design configs are not vacuous: a thawed cell ends done
 ## What the cell and the sim do with it
 
 - **The engine keeps its own stop.** `js.proceed` continues the call or job run the engine stopped in, from `Vm.paused`, which the snapshot keeps. The core's stage tells the cell how to read the outcome: a module's value is its promise, and a resolve's `false` names an unknown call.
-- **The sim checks the composition.** `tests/sim/zjs.zig` runs each cell unsliced, then in drawn slices with snapshots, thaws, and forced collections at random stops, and requires the same completions byte for byte. It also sends the refused calls at random stops.
+- **The simulation checks the composition.** The [shared runner](../../tests/sim/zjs.zig) runs each cell unsliced, then varies the slices and inserts snapshots, thaws and collections at seeded stops. Both runs must produce identical completions. The runner also tries invalid calls. `zig build sim -Dseed=0` replays one trace.
 
 ## Design choices
 

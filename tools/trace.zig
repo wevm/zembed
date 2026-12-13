@@ -41,8 +41,9 @@ pub fn main(init: std.process.Init) !void {
         }
     }.f;
     const design = try read(arena, io, dir, "README.md");
-    const mutations = if (model_only) "" else try read(arena, io, dir, "mutations.json");
-    const check = try read(arena, io, dir, "check.tsv");
+    const model = try std.fs.path.join(arena, &.{ dir, "tla" });
+    const mutations = if (model_only) "" else try read(arena, io, model, "mutations.json");
+    const check = try read(arena, io, model, "check.tsv");
     // The model: the spec named in check.tsv's first row.
     const spec_name = blk: {
         var lines = std.mem.splitScalar(u8, check, '\n');
@@ -53,7 +54,7 @@ pub fn main(init: std.process.Init) !void {
         }
         return error.EmptyCheckTable;
     };
-    const tla = try read(arena, io, dir, try arena.print("{s}.tla", .{spec_name}));
+    const tla = try read(arena, io, model, try arena.print("{s}.tla", .{spec_name}));
 
     var problems: usize = 0;
     var laws: usize = 0;
@@ -188,7 +189,7 @@ pub fn main(init: std.process.Init) !void {
     const design_cfg = try read(
         arena,
         io,
-        dir,
+        model,
         try arena.print(
             "{s}.cfg",
             .{std.ascii.lowerString(try arena.alloc(u8, spec_name.len), spec_name)},

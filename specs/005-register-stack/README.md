@@ -13,9 +13,19 @@ function addOne(x) { return x + 1 }
 total(37) // 42
 ```
 
-![Three views of one stack. The argument in slot 11 becomes register zero. The result replaces the function in slot 10.](registers.svg)
+Each row follows one stack slot. The numbers are illustrative. Read across to track a value,
+or follow `r0` to find the active frame's first register.
 
-*Figure 1. An ordinary call, with illustrative slot numbers. Each row tracks one address.*
+```text
+        total(37)         addOne(4)         37 + 5
+slot    base = 8    -->   base = 11   -->   base = 8
+      +-------------+   +-------------+   +-------------+
+   8  | 37     <-r0 |   | 37          |   | 37     <-r0 |
+   9  | 37          |   | 37          |   | 37          |
+  10  | addOne      |   | addOne      |   |  5   result |
+  11  |  4      arg |   |  4     <-r0 |   |      unused |
+      +-------------+   +-------------+   +-------------+
+```
 
 ## The argument becomes the parameter
 
@@ -98,7 +108,7 @@ The [guard case](../../tests/js/basics.js) must match [three answers](../../test
 `2656`, `2046` and `2046:409`. The last number counts getter calls. Reusing an old method
 would skip those reads.
 
-In [Execution.lean](../018-cells/Execution.lean), `Window.keep` proves that nested iterator
+In [Execution.lean](../018-cells/lean/Execution.lean), `Window.keep` proves that nested iterator
 closes preserve the live prefix in the model. `Window.decode` proves the address calculation
 for both widths. Neither theorem proves the Zig implementation.
 

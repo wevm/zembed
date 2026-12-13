@@ -1,8 +1,8 @@
 # 011. Promises and the job queue
 
-Promises and the job queue of the zembed engine: how a promise settles, how its reactions wait and queue, and how a checkpoint runs the queue.
+**Two handlers on the same promise can run on opposite sides of another promise's handler.**
 
-[Implementation](../../src/promise.zig) · [Model](Jobs.tla) · [Lab](../../tests/labs/jobs_lab.zig)
+[Implementation](../../src/promise.zig) · [Model](tla/Jobs.tla) · [Lab](../../tests/labs/jobs_lab.zig)
 
 The lab drives the whole engine. It reads each promise's fields, the queue length and the reaction log.
 
@@ -15,10 +15,18 @@ Status: approved by jxom on {{date:2026-12-08}}, with the design choices below a
 - **Queuing.** A settlement queues the promise's reactions in the order they were registered (27.2.1.8, TriggerPromiseReactions), then empties the list.
 - **Checkpoints.** A host runs the queue between scripts, oldest job first, until it is empty (9.5, HostEnqueuePromiseJob). Each job runs the handler for its promise's state.
 
-## What djs and quickjs-ng do
+## A late handler joins the back of the queue
 
-- **quickjs-ng** keeps one job list per runtime and runs it with `JS_ExecutePendingJob`, one job per call, oldest first (quickjs-ng 0.18.0, `quickjs.c`). Its cell called it until the list was empty, which is the model's checkpoint.
-- **djs** keeps a microtask queue in its heap and drains it after each host turn (earendil-works/djs `21eda41a`, `ARCH.md` G5). The queue lives in the heap, so a snapshot holds it, as this engine's does.
+Register `a` on promise P and `b` on promise Q. Settle P, then Q, then register `c` on P.
+P has already settled, so `c` joins the queue immediately. It cannot jump ahead of `b`.
+
+```text
+                         queue (oldest first)
+settle P                 [ a ]
+settle Q                 [ a | b ]
+attach c to P            [ a | b | c ]
+checkpoint               [ ]             log: abc
+```
 
 ## The model
 
@@ -41,7 +49,7 @@ Two witnesses show the design config is not vacuous: a reaction registered on a 
 ## What the lab and jsdiff check
 
 - **The lab follows the model.** It records one realm with the promises, their resolve and reject functions, and a log, and restores it before each walk. It walks every edge of the `jobs-lab` graph and 300 seeded walks of up to 40 steps. After each step it compares each promise's state and reaction count, the queue's length, and the log with the model, and settles every settled promise again to check J1.
-- **jsdiff checks the semantics against quickjs-ng's recorded replies.** Each law's case in `tests/js/jobs.js` runs on `zembed-cell` and must print the lines `tests/js/jobs.out` records. Each planted bug fails its own case.
+- **jsdiff checks observable order.** Each [case](../../tests/js/jobs.js) runs on `zembed-cell` and must match the [recorded output](../../tests/js/jobs.out). Each planted bug fails its own case.
 
 ## Design choices
 
