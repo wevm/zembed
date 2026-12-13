@@ -439,6 +439,21 @@ pub const Heap = struct {
         return at;
     }
 
+    /// Keep a gap walkable as unreferenced bytes until a store claims it or the next slide.
+    pub fn gap(heap: *Heap, at: u32, size: u32) void {
+        assert(size >= 16);
+        assert(at + size <= heap.top);
+        heap.header(at).* = .{
+            .kind = .raw,
+            .flags = @backingInt(RawKind.bytes),
+            .mark = 0,
+            .pad = 0,
+            .size = size,
+            .forward = 0,
+            .len = 0,
+        };
+    }
+
     /// A string of `len` code units, narrow or wide, its units left zero.
     pub fn newString(heap: *Heap, len: u32, is_wide: bool) Error!u32 {
         assert(len <= std.math.maxInt(u32) / 2);

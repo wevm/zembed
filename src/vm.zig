@@ -316,6 +316,10 @@ pub const Vm = struct {
     collect_after: u32 = collection_window,
     /// Largest successful projection of heap use above the realm for a large buffer.
     buffer_peak: u32 = 0,
+    /// Aligned store size for a length constructor about to retry, or zero.
+    buffer_request: u32 = 0,
+    /// Start of one free byte cell. Each collection discards the previous offset.
+    buffer_gap: u32 = 0,
     /// The top of the realm `js.restore` restored, or 0. A collection never moves a cell below
     /// it, so those pages stay equal to the realm image wherever the run left them alone.
     pinned: u32 = 0,

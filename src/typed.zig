@@ -319,6 +319,11 @@ fn argsNeedJs(vm: *Vm, args: []const Value, first: u32) Error!bool {
     return false;
 }
 
+fn storeSize(cap: u64) u32 {
+    assert(cap <= max_bytes);
+    return std.mem.alignForward(u32, @as(u32, @intCast(cap)) + 16, 16);
+}
+
 /// A new ArrayBuffer of `len` zero bytes, resizable up to `max` when given.
 pub fn newBuffer(vm: *Vm, len: u64, max: ?u64) Error!Value {
     const cap = max orelse len;
@@ -329,12 +334,22 @@ pub fn newBuffer(vm: *Vm, len: u64, max: ?u64) Error!Value {
     const large = vm.constructing and cap >= Vm.collection_window;
     const used = vm.heap.top - vm.pinned;
     // Reuse space that prior stores already occupied before sliding another live buffer.
-    if (large and !vm.gc_retry and used >= Vm.collection_window and
+    const size = storeSize(cap);
+    const gap = vm.buffer_gap;
+    const reuse = large and gap != 0 and vm.heap.header(gap).size >= size;
+    if (!reuse and large and !vm.gc_retry and used >= Vm.collection_window and
         used + cap > @max(vm.collect_after, vm.buffer_peak)) return error.NeedGc;
-    const cell = try vm.heap.rawCell(.bytes, @intCast(cap));
+    const cell = if (reuse) blk: {
+        const left = vm.heap.header(gap).size - size;
+        vm.buffer_gap = if (left == 0) 0 else gap + size;
+        if (left != 0) vm.heap.gap(gap + size, left);
+        vm.heap.header(gap).size = size;
+        @memset(vm.heap.bytes[gap + 16 .. gap + size], 0);
+        break :blk gap;
+    } else try vm.heap.rawCell(.bytes, @intCast(cap));
     const b = try vm.newObject(vm.realm.array_buffer, .array_buffer);
     if (large) {
-        vm.buffer_peak = @max(vm.buffer_peak, @as(u32, @intCast(used + cap)));
+        if (!reuse) vm.buffer_peak = @max(vm.buffer_peak, @as(u32, @intCast(used + cap)));
         vm.collect_after = @max(vm.collect_after, vm.heap.top - vm.pinned +| Vm.collection_window);
     }
     const o = vm.obj(b);
@@ -595,7 +610,21 @@ const ctor_slow: [kind_count][]const u8 = blk: {
 fn construct(vm: *Vm, kind: Kind, args: []const Value) Error!Value {
     if (!vm.constructing) return vm.throwType("must be called with new", .{});
     const src = arg(args, 0);
-    if (!src.isObject()) return newTyped(vm, kind, try toIndex(vm, src));
+    if (!src.isObject()) {
+        const len = try toIndex(vm, src);
+        return newTyped(vm, kind, len) catch |err| {
+            // A numeric length needs only the buffer and view objects after the store.
+            // Iterable constructors can need arbitrary scratch on retry, so compact fully.
+            const bytes = len * kind.size();
+            if (err == error.NeedGc and !vm.gc_retry and vm.heap.inject == 0 and
+                bytes >= Vm.collection_window and bytes <= max_bytes and
+                vm.heap.limit -| vm.heap.top >= 2 * @sizeOf(heap_mod.Object))
+            {
+                vm.buffer_request = storeSize(bytes);
+            }
+            return err;
+        };
+    }
     const slow = ctor_slow[@backingInt(kind)];
     switch (vm.obj(src).class) {
         .array_buffer => {

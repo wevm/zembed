@@ -7,6 +7,12 @@
       "breaks": "a dead realm cell left in place holds no reference",
       "find": "        h.flags = @backingInt(heap_mod.RawKind.bytes);\n",
       "replace": ""
+    },
+    {
+      "id": "stale_buffer_gap",
+      "breaks": "a snapshot collection drops the free span before it moves live buffers",
+      "find": "    vm.buffer_gap = 0;\n",
+      "replace": "    if (vm.buffer_request != 0) vm.buffer_gap = 0;\n"
     }
   ]
 }

@@ -121,6 +121,7 @@ pub fn main(init: std.process.Init) !void {
     try loopFuel();
     try recycledCalls();
     try rotatingHeap();
+    try bufferResume();
     for (first..first + seeds) |seed| {
         runSeed(init.gpa, seed, corpus.items, trace, &totals) catch |err| {
             std.debug.print("zjs sim: seed {d} failed: {s}\n", .{ seed, @errorName(err) });
@@ -168,6 +169,37 @@ fn rotatingHeap() !void {
             return error.ExcessHeap;
         }
     }
+}
+
+/// Stop with two live views and unused space between them. A snapshot compacts that space.
+fn bufferResume() !void {
+    const source =
+        \\let last
+        \\for (let i = 1; i <= 9; i++) {
+        \\  const next = new Uint8Array((1 << 20) + 3)
+        \\  if (next[0] || next[4096] || next.at(-1)) throw Error('dirty store')
+        \\  next.fill(i)
+        \\  if (i === 6) await tools.echo(i)
+        \\  if (i > 1 && last.at(-1) !== i - 1) throw Error('lost alias')
+        \\  if (next[4096] !== i) throw Error('lost store')
+        \\  last = next.subarray(1)
+        \\}
+    ;
+    var cell = try Cell.open(.{});
+    defer cell.close();
+    cell.vm.verify_heap = true;
+    if (cell.start(cell_mod.empty_context, source) != .waiting) return error.Diverged;
+    if (cell.vm.buffer_gap == 0 or !js.gc.verify(cell.vm)) return error.MissingGap;
+    var image: std.Io.Writer.Allocating = .init(std.heap.page_allocator);
+    defer image.deinit();
+    try cell.snapshot(&image.writer);
+    var thawed = try Cell.thaw(.{}, image.written());
+    defer thawed.close();
+    for ([_]*Cell{ &cell, &thawed }) |run_cell| {
+        if (run_cell.vm.buffer_gap != 0) return error.StaleGap;
+        if (try run_cell.resolve(1, "6", false) != .done) return error.Diverged;
+    }
+    if (cell.vm.fuel != thawed.vm.fuel) return error.Diverged;
 }
 
 /// Two fresh cells without a seed draw different `Math.random` sequences, as quickjs-ng's

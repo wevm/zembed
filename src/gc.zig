@@ -1,7 +1,7 @@
 //! Mark-compact collection of the heap (LISP2 sliding): mark from the roots, give each live
 //! cell its new offset in `Header.forward`, rewrite every reference, then slide the cells down
-//! in order. Sliding keeps allocation order, so a heap's layout depends only on the program and
-//! its inputs.
+//! in order. A typed array retry can leave one gap before a live store. New buffers can use
+//! that space until the next collection. The live cells keep their relative order.
 //!
 //! It runs only between instructions, where every live value is in a root: the stack, the
 //! frames, the realm, the job queue, the pending exception, and `extra_roots`. The mark stack is
@@ -108,7 +108,9 @@ pub fn collect(vm: *Vm) void {
     clearDead(&ctx);
     if (ctx.sparse != 0) compact(&ctx);
     const before = vm.heap.top - vm.pinned;
+    vm.buffer_gap = 0;
     const live = forward(vm);
+    vm.buffer_request = 0;
     ctx.mode = .update;
     roots(&ctx);
     updateCells(&ctx);
@@ -116,7 +118,8 @@ pub fn collect(vm: *Vm) void {
     assert(vm.heap.top == live);
     // A rotating live set can keep just over half the heap. Budget one replacement
     // plus a quarter for temporaries. Grow faster only if less than a fifth died.
-    const kept = live - vm.pinned;
+    const gap = if (vm.buffer_gap == 0) 0 else vm.heap.header(vm.buffer_gap).size;
+    const kept = live - vm.pinned - gap;
     const growth = if (kept > before - before / 5) kept *| 4 else kept +| kept / 4;
     vm.collect_after = kept +| @max(growth, Vm.collection_window);
     vm.collections += 1;
@@ -537,6 +540,15 @@ fn forward(vm: *Vm) u32 {
             h.size = at - start;
             continue;
         }
+        // A gap smaller than the live store forces another collection as sizes ramp up.
+        if (vm.buffer_request != 0 and vm.buffer_gap == 0 and
+            at - to >= @max(h.size, vm.buffer_request) and
+            h.size >= Vm.collection_window and h.kind == .raw and
+            h.flags == @backingInt(heap_mod.RawKind.bytes))
+        {
+            vm.buffer_gap = to;
+            to = at;
+        }
         h.forward = to;
         to += h.size;
         at += h.size;
@@ -579,6 +591,12 @@ fn slide(vm: *Vm) void {
         const size = h.size;
         const live = h.mark != unmarked;
         if (live) {
+            if (h.forward > to) {
+                assert(to == vm.buffer_gap);
+                assert(h.forward == at);
+                heap.gap(to, at - to);
+                to = at;
+            }
             assert(h.forward == to);
             if (at != to) @memmove(heap.bytes[to..][0..size], heap.bytes[at..][0..size]);
             heap.header(to).mark = unmarked;
