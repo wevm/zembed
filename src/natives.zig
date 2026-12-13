@@ -2448,9 +2448,9 @@ fn sortStep(vm: *Vm, this: Value, args: []const Value) Error!Value {
                 const r = arg(args, 1);
                 break :blk r.isNumber() and r.asNumber() < 0;
             } else break;
-            const next = if (before) &j else &i;
-            dst[k] = src[next.*];
-            next.* += 1;
+            dst[k] = src[if (before) j else i];
+            j += @intFromBool(before);
+            i += @intFromBool(!before);
         }
         if (i < mid and j < hi) {
             return sortPending(vm, cells, src, .{ width, lo, mid, hi, i, j, k, from, 1 });

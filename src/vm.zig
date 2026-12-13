@@ -458,13 +458,13 @@ pub const Vm = struct {
         // The same bound as `reserve`, so `cap * 8` fits in 32 bits.
         if (n > max_elements) return vm.throwError(vm.realm.range_error, "invalid array length");
         const cap = @max(n, 4);
-        const elems = try vm.heap.rawCell(.values, cap * 8);
+        const elems = try vm.heap.valueBuffer(cap);
+        @memset(vm.heap.raw(Value, elems)[0..cap], .undefined);
         const a = try vm.newObject(vm.realm.array, .array);
         const o = vm.obj(a);
         o.a = elems;
         o.b = n;
         o.c = cap;
-        for (vm.heap.raw(Value, elems)[0..cap]) |*e| e.* = .undefined;
         return a;
     }
 
@@ -482,7 +482,7 @@ pub const Vm = struct {
         // Doubling stops at the bound, where `cap * 8` is 2 GiB and still fits in 32 bits.
         const cap = @min(@max(n, o.c * 2), max_elements);
         assert(cap >= n);
-        const elems = try vm.heap.rawCell(.values, cap * 8);
+        const elems = try vm.heap.valueBuffer(cap);
         const fresh = vm.obj(a);
         const old = vm.elements(a);
         const into = vm.heap.raw(Value, elems);
@@ -1453,7 +1453,7 @@ fn deleteIndexedFrom(vm: *Vm, a: Value, from: u32) Error!void {
 
 /// An append can invoke an inherited setter even on a dense array. Object.prototype keeps
 /// the indexed flag after deletion, which only sends subsequent writes to ordinary lookup.
-pub fn plainAppend(vm: *Vm) bool {
+pub fn plainAppend(vm: *Vm) callconv(heap_mod.hot) bool {
     const a = vm.heap.obj(vm.realm.array);
     const o = vm.heap.obj(vm.realm.object);
     return a.proto == vm.realm.object and o.proto == 0 and a.b == 0 and

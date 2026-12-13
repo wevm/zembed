@@ -482,15 +482,15 @@ pub const Cell = struct {
         try cell.begin();
     }
 
-    // Check a whole page with one branch per cache line pair. Most pages still
+    // Check a whole page with one branch per four cache lines. Most pages still
     // share their backing with the executable and must stay clean.
     fn changed(a: []const u8, b: []const u8) bool {
         assert(a.len == b.len);
         if (is_wasm or a.len != 4096) return !std.mem.eql(u8, a, b);
-        const Line = @Vector(16, u64);
-        const current: *align(1) const [32]Line = @ptrCast(a.ptr);
-        const template: *align(1) const [32]Line = @ptrCast(b.ptr);
-        for (0..32) |i| if (@reduce(.Or, current[i] != template[i])) return true;
+        const Line = @Vector(32, u64);
+        const current: *align(1) const [16]Line = @ptrCast(a.ptr);
+        const template: *align(1) const [16]Line = @ptrCast(b.ptr);
+        for (0..16) |i| if (@reduce(.Or, current[i] != template[i])) return true;
         return false;
     }
 

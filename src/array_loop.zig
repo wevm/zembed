@@ -250,20 +250,25 @@ pub fn resumeLoop(vm: *Vm, frame: *const state.Frame, body: []const u8, locals: 
     if (out.class != .array or out.lock != 0 or out.bits & (heap.indexed | heap.length_readonly) != 0) return;
     const items = vm.elements(src);
     if (locals[end] != Value.number(@floatFromInt(items.len))) return;
+    const slots = vm.heap.raw(Value, out.a);
     var i: u32 = @intFromFloat(locals[index].asNumber());
     var to: u32 = @intFromFloat(locals[8].asNumber());
     while (i < items.len) : (i += 1) {
         const v = items[i];
         if (!v.isNumber()) break;
         const result = math.apply(v.asNumber());
-        const write = !filter or state.toBool(vm, result);
+        const write = !filter or (result.asNumber() != 0 and !std.math.isNan(result.asNumber()));
         // Map takes four polls and filter six. createData adds its two calls and branch.
         const cost: u64 = @as(u64, if (filter) 6 else 4) + @as(u64, if (write) 3 else 0);
         if (vm.fuel < cost) break;
         if (write) {
             if (to >= out.c or to > out.b) break;
-            state.setIndex(vm, dst, to, if (filter) v else result) catch unreachable;
+            // No call can move the buffer. Only filling the last hole needs a density scan.
+            const last_hole = to + 1 == out.b and slots[to] == .hole;
+            slots[to] = if (filter) v else result;
             to += 1;
+            out.b = @max(out.b, to);
+            if (last_hole) state.settleHoles(vm, dst);
         }
         if (filter) locals[10] = v;
         vm.fuel -= cost;

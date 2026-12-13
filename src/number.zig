@@ -315,9 +315,17 @@ fn integerText(x: f64, buf: *[40]u8) ?[]const u8 {
     if (a >= 9007199254740992.0 or @trunc(a) != a) return null;
     var m: u64 = @intFromFloat(a);
     var p: u32 = 40;
-    while (m != 0) : (m /= 10) {
+    while (m >= 100) : (m /= 100) {
+        const pair: u8 = @intCast(m % 100);
+        p -= 2;
+        buf[p] = '0' + pair / 10;
+        buf[p + 1] = '0' + pair % 10;
+    }
+    p -= 1;
+    buf[p] = @intCast('0' + m % 10);
+    if (m >= 10) {
         p -= 1;
-        buf[p] = @intCast('0' + m % 10);
+        buf[p] = @intCast('0' + m / 10);
     }
     if (x < 0) {
         p -= 1;

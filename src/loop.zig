@@ -312,8 +312,8 @@ fn appendRecord(vm: *vm_mod.Vm, loop: *const Loop, regs: *const [256]f64, key: u
 fn prefixed(vm: *vm_mod.Vm, prefix: u32, x: f64) ?Value {
     if (!(@abs(x) <= 9007199254740992.0) or @trunc(x) != x) return null;
     const text = vm.heap.narrow(prefix);
-    var buf: [24]u8 = undefined;
-    const digits = std.fmt.bufPrint(&buf, "{d}", .{@as(i64, @intFromFloat(x))}) catch unreachable;
+    var buf: [40]u8 = undefined;
+    const digits = @import("number.zig").toString(x, &buf);
     assert(digits.len <= 17);
     assert(text.len <= (1 << 30) - 32);
     const at = vm.heap.stringBuffer(@intCast(text.len + digits.len), false) catch return null;

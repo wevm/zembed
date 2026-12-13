@@ -230,13 +230,17 @@ fn findBytes(hay: []const u8, pin: []const u8, from: u32) ?u32 {
     const n: u32 = @intCast(hay.len);
     const m: u32 = @intCast(pin.len);
     const end = n - m + 1;
-    const first: Bytes = @splat(pin[0]);
-    const last: Bytes = @splat(pin[m - 1]);
+    // Test two vectors per branch on native builds. Keep the mask in a register.
+    const width = if (speed) @min(2 * @as(u32, lanes), 64) else lanes;
+    const Block = @Vector(width, u8);
+    const Bits = @Int(.unsigned, width);
+    const first: Block = @splat(pin[0]);
+    const last: Block = @splat(pin[m - 1]);
     var pos = from;
-    if (vectors) while (pos + lanes <= end) : (pos += lanes) {
-        const a: Bytes = hay[pos..][0..lanes].*;
-        const b: Bytes = hay[pos + m - 1 ..][0..lanes].*;
-        var mask = @as(Mask, @bitCast(a == first)) & @as(Mask, @bitCast(b == last));
+    if (vectors) while (pos + width <= end) : (pos += width) {
+        const a: Block = hay[pos..][0..width].*;
+        const b: Block = hay[pos + m - 1 ..][0..width].*;
+        var mask = @as(Bits, @bitCast(a == first)) & @as(Bits, @bitCast(b == last));
         while (mask != 0) : (mask &= mask - 1) {
             const i = pos + @ctz(mask);
             if (std.mem.eql(u8, hay[i + 1 ..][0 .. m - 1], pin[1..])) return i;

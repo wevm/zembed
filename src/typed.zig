@@ -344,7 +344,7 @@ pub fn newBuffer(vm: *Vm, len: u64, max: ?u64) Error!Value {
         vm.buffer_gap = if (left == 0) 0 else gap + size;
         if (left != 0) vm.heap.gap(gap + size, left);
         vm.heap.header(gap).size = size;
-        @memset(vm.heap.bytes[gap + 16 .. gap + size], 0);
+        heap_mod.Heap.zero(vm.heap.bytes[gap + 16 .. gap + size]);
         break :blk gap;
     } else try vm.heap.rawCell(.bytes, @intCast(cap));
     const b = try vm.newObject(vm.realm.array_buffer, .array_buffer);

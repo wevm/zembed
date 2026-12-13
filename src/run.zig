@@ -1456,10 +1456,7 @@ fn paddedNumber(vm: *Vm, f: *Frame, bytes: []const u8, pc: u32, x: f64) ?Value {
     const front = id == builtins.nativeId("String.prototype.padStart");
     if (!front and id != builtins.nativeId("String.prototype.padEnd")) return null;
     var buf: [40]u8 = undefined;
-    const digits = if (@abs(x) <= 0x1p53 and x == @trunc(x))
-        std.fmt.bufPrint(&buf, "{d}", .{@as(i64, @intFromFloat(x))}) catch unreachable
-    else
-        @import("number.zig").toString(x, &buf);
+    const digits = @import("number.zig").toString(x, &buf);
     const n: u32 = @intCast(@max(digits.len, b[4]));
     const out = vm.heap.newString(n, false) catch return null;
     const s = vm.heap.narrow(out);

@@ -371,19 +371,32 @@ pub const Heap = struct {
         }
         // Keep the zero fill constant width for short strings and small inline objects,
         // including the padding that snapshots write.
-        if (!clear) {
+        if (builtin.mode != .small and size == 32) {
+            @memset(heap.bytes[at..][0..32], 0);
+        } else if (!clear) {
             @memset(heap.bytes[at..][0..16], 0);
             @memset(heap.bytes[at + 16 + payload .. heap.top], 0);
         } else if (builtin.mode != .small) {
             switch (size) {
-                inline 32, 48, 64, 80, 96 => |width| @memset(heap.bytes[at..][0..width], 0),
-                else => @memset(heap.bytes[at..heap.top], 0),
+                inline 48, 64, 80, 96 => |width| @memset(heap.bytes[at..][0..width], 0),
+                else => zero(heap.bytes[at..heap.top]),
             }
         } else @memset(heap.bytes[at..heap.top], 0);
         const h = heap.header(at);
         h.kind = kind;
         h.size = @intCast(size);
         return at;
+    }
+
+    /// Clear large stores in batches of four cache lines on the native host.
+    pub fn zero(bytes: []u8) void {
+        var rest = bytes;
+        if (builtin.mode != .small) {
+            while (rest.len >= 256) : (rest = rest[256..]) {
+                @memset(rest[0..256], 0);
+            }
+        }
+        @memset(rest, 0);
     }
 
     /// Commit through the last chunk the allocation touches, or to the end.
@@ -445,6 +458,13 @@ pub const Heap = struct {
     pub fn rawCell(heap: *Heap, kind: RawKind, bytes: u32) Error!u32 {
         const at = try heap.alloc(.raw, bytes);
         heap.header(at).flags = @backingInt(kind);
+        return at;
+    }
+
+    /// Fill all slots before returning to the interpreter. Only the padding needs zeroes.
+    pub fn valueBuffer(heap: *Heap, count: u32) Error!u32 {
+        const at = try heap.allocate(.raw, count * 8, false);
+        heap.header(at).flags = @backingInt(RawKind.values);
         return at;
     }
 

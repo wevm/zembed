@@ -192,6 +192,14 @@ fn ref(ctx: *Ctx, at: *u32) void {
             if (at.* < heap.frozen) return;
             const h = heap.header(at.*);
             if (h.mark != unmarked) return;
+            // Only symbols can act as weak keys among leaves. Keep those on the stack
+            // so ephemerons detects progress when a value makes another key live.
+            if ((h.kind == .string and h.flags & heap_mod.symbol_flag == 0) or
+                (h.kind == .raw and h.flags == @backingInt(heap_mod.RawKind.bytes)))
+            {
+                h.mark = traced;
+                return;
+            }
             h.mark = marked;
             if (ctx.top < ctx.vm.marks.len) {
                 ctx.vm.marks[ctx.top] = at.*;
