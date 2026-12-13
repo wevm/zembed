@@ -164,10 +164,17 @@ jobs:
           - { name: jobs, args: mutate -Dpackets=jobs }
           - { name: modules, args: mutate -Dpackets=modules }
           - { name: 'proofs', args: 'proofs -Dlean="$LEAN"', lean: true }
+          # Five runners share 14 mutations and one clean control, three processes per runner.
+          - { name: sim 0/5, args: mutate -Dpackets=sim-zjs -Dmutate-shard=0/5 -j3 }
+          - { name: sim 1/5, args: mutate -Dpackets=sim-zjs -Dmutate-shard=1/5 -j3 }
+          - { name: sim 2/5, args: mutate -Dpackets=sim-zjs -Dmutate-shard=2/5 -j3 }
+          - { name: sim 3/5, args: mutate -Dpackets=sim-zjs -Dmutate-shard=3/5 -j3 }
+          - { name: sim 4/5, args: mutate -Dpackets=sim-zjs -Dmutate-shard=4/5 -j3 }
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-java@v4
+        if: ${{ !startsWith(matrix.name, 'sim ') && !matrix.lean }}
         with:
           distribution: temurin
           java-version: '21'
@@ -177,24 +184,6 @@ jobs:
           lean: ${{ matrix.lean && 'true' || 'false' }}
       - name: zig build ${{ matrix.args }}
         run: '"$ZIG" build ${{ matrix.args }} -Dtla2tools="$TLA2TOOLS_JAR" -Djava="$JAVA_HOME/bin/java" --summary failures'
-  # Five runners share 14 mutations and one clean control, three processes per runner.
-  simulation:
-    name: simulation mutations (${{ matrix.shard }})
-    runs-on: ubuntu-24.04
-    strategy:
-      fail-fast: false
-      matrix:
-        shard: ['0/5', '1/5', '2/5', '3/5', '4/5']
-    timeout-minutes: 15
-    steps:
-      - uses: actions/checkout@v4
-      - uses: ./.github/actions/tools
-        with:
-          cache: packets
-      - name: Plant simulation bugs
-        run: |
-          "$ZIG" build mutate -Dpackets=sim-zjs -Dmutate-shard=${{ matrix.shard }} -j3 \
-            --summary failures
   # test262 over djs's active set at the commit oracle.lock pins, in four shards, each against
   # tests/test262/zjs-failures.txt with the first error line of each failure.
   test262:
