@@ -1338,6 +1338,77 @@ const Decoder = struct {
         return null;
     }
 
+    fn invariantNumber(d: *Decoder, index: u8) ?f64 {
+        const b = d.bytes;
+        if (d.pc + 2 > b.len) return null;
+        const op: bc.Op = @fromBackingInt(b[d.pc]);
+        const arg = d.pc + 1;
+        d.pc += bc.size(op);
+        if (d.pc > b.len) return null;
+        const value = switch (op) {
+            .push_i8 => return @floatFromInt(@as(i8, @bitCast(b[arg]))),
+            .push_const => d.consts[bc.readU16(b, arg)],
+            .get_loc => blk: {
+                const slot = bc.readU16(b, arg);
+                if (slot == index or slot >= first_temp) return null;
+                break :blk d.locals[slot];
+            },
+            else => return null,
+        };
+        return if (value.isNumber()) value.asNumber() else null;
+    }
+
+    // A numeric assignment can repeat without dispatch only when the value and stride
+    // stay constant. Match the entire remaining body before touching the view.
+    fn fill(d: *Decoder, v: Value, index: u8) void {
+        const guard = d.loop.code[0];
+        if (guard.op != .lt or guard.a != index or d.sp != 0 or d.leaf != null) return;
+        if (d.loop.field_count != 0 or d.literal != null or d.loop.boxed != null) return;
+        if (typed.kindOf(d.vm, v) != .uint8 or typed.isImmutable(d.vm, v)) return;
+        const bytes = (typed.span(d.vm, v) orelse return).bytes;
+        const b = d.bytes;
+        d.pc += 3;
+        var x = d.invariantNumber(index) orelse return;
+        if (d.pc >= b.len) return;
+        if (b[d.pc] != @backingInt(bc.Op.set_elem)) {
+            x += d.invariantNumber(index) orelse return;
+            if (d.pc >= b.len or b[d.pc] != @backingInt(bc.Op.add)) return;
+            d.pc += 1;
+        }
+        if (d.pc + 9 > b.len or b[d.pc] != @backingInt(bc.Op.set_elem)) return;
+        if (b[d.pc + 1] != @backingInt(bc.Op.pop)) return;
+        const read: bc.Op = @fromBackingInt(b[d.pc + 2]);
+        if (read != .get_loc and read != .reg_pair) return;
+        if (bc.readU16(b, d.pc + 3) != index) return;
+        d.pc += 5;
+        const inc = b[d.pc] == @backingInt(bc.Op.inc);
+        const stride: f64 = if (inc) 1 else d.invariantNumber(index) orelse return;
+        if (d.pc + 4 != b.len or (!inc and b[d.pc] != @backingInt(bc.Op.add))) return;
+        if (b[d.pc + 1] != @backingInt(bc.Op.set_loc) or bc.readU16(b, d.pc + 2) != index) return;
+        const start = d.regs[index];
+        const end = d.regs[guard.b];
+        if (!(start >= 0 and start < end and end <= 2147483647)) return;
+        if (@trunc(start) != start or @trunc(end) != end) return;
+        if (!(stride >= 1 and stride <= 2147483647 and @trunc(stride) == stride)) return;
+        const hi: u32 = @intFromFloat(end);
+        if (hi > bytes.len or d.vm.fuel < d.loop.cost) return;
+        const byte: u8 = @truncate(@import("number.zig").toUint32(x));
+        const lo: u32 = @intFromFloat(start);
+        const step: u32 = @intFromFloat(stride);
+        const count: u32 = @intCast(@min(1 + (hi - lo - 1) / step, d.vm.fuel / d.loop.cost));
+        const stop = lo + count * step;
+        assert(stop > lo);
+        assert(stop - step < hi);
+        if (step == 1) {
+            @memset(bytes[lo..stop], byte);
+        } else {
+            var pos = lo;
+            while (pos < stop) : (pos += step) bytes[pos] = byte;
+        }
+        d.vm.fuel -= @as(u64, count) * d.loop.cost;
+        d.locals[index] = Value.number(@floatFromInt(stop));
+    }
+
     fn view(d: *Decoder, v: Value, temp: u8) ?void {
         if (d.pc + 3 > d.bytes.len) return null;
         const operand = bc.readU16(d.bytes, d.pc + 1);
@@ -1347,8 +1418,12 @@ const Decoder = struct {
             return;
         }
         if (d.bytes[d.pc] != @backingInt(bc.Op.get_loc) or operand >= first_temp) return null;
-        if (d.pc + 3 >= d.bytes.len or d.bytes[d.pc + 3] != @backingInt(bc.Op.get_elem)) return null;
         if (d.loop.projection != null or d.n != 1 or !d.locals[operand].isNumber()) return null;
+        if (d.pc + 3 >= d.bytes.len) return null;
+        if (d.bytes[d.pc + 3] != @backingInt(bc.Op.get_elem)) {
+            d.fill(v, @intCast(operand));
+            return null;
+        }
         if (d.vm.obj(v).class == .array) {
             if (d.vm.obj(v).b == 0) return null;
             d.loop.view = .{ .items = d.vm.elements(v) };
