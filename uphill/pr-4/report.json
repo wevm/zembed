@@ -16,7 +16,7 @@
           "description": "Start a cell process at once. Restore the realm from its image and touch no memory a cell does not use.",
           "kind": "time",
           "unit": "ns",
-          "value": 919500,
+          "value": 835000,
           "item": null,
           "score": 100,
           "target": 2000000,
@@ -50,7 +50,7 @@
           "description": "Hand a nested call to the host and resume on its answer without delay.",
           "kind": "time",
           "unit": "ns",
-          "value": 29650,
+          "value": 28700,
           "item": null,
           "score": 99,
           "target": 50000,
@@ -67,7 +67,7 @@
           "description": "Run a numeric loop at the speed of the best engine. Keep dispatch and number arithmetic off the slow path.",
           "kind": "time",
           "unit": "ns",
-          "value": 768500,
+          "value": 742000,
           "item": null,
           "score": 100,
           "target": 250000000,
@@ -84,7 +84,7 @@
           "description": "Call a function at the speed of the best engine. Keep frames in the host's buffers and allocate none per call.",
           "kind": "time",
           "unit": "ns",
-          "value": 4926500,
+          "value": 4911000,
           "item": null,
           "score": 100,
           "target": 11000000,
@@ -101,7 +101,7 @@
           "description": "Parse and stringify JSON at the speed of the best engine.",
           "kind": "time",
           "unit": "ns",
-          "value": 18302500,
+          "value": 18255500,
           "item": null,
           "score": 100,
           "target": 45000000,
@@ -118,7 +118,7 @@
           "description": "Match and replace at the speed of the best engine. Build each result string once, never by repeated concatenation.",
           "kind": "time",
           "unit": "ns",
-          "value": 7768000,
+          "value": 7660500,
           "item": null,
           "score": 98,
           "target": 12000000,
@@ -135,7 +135,7 @@
           "description": "Join, split, and search strings at the speed of the best engine. Build each result string once.",
           "kind": "time",
           "unit": "ns",
-          "value": 11899000,
+          "value": 11801000,
           "item": null,
           "score": 99,
           "target": 21000000,
@@ -152,7 +152,7 @@
           "description": "Fill a Map and sort its objects at the speed of the best engine. Find a key by its hash, never by a scan.",
           "kind": "time",
           "unit": "ns",
-          "value": 136163000,
+          "value": 135141500,
           "item": null,
           "score": 100,
           "target": 370000000,
@@ -169,7 +169,7 @@
           "description": "Settle and await promises at the speed of the best engine.",
           "kind": "time",
           "unit": "ns",
-          "value": 6274000,
+          "value": 6105500,
           "item": null,
           "score": 100,
           "target": 15000000,
@@ -186,7 +186,7 @@
           "description": "Keep an empty cell's memory small. Reserve the heap and buffers without touching them.",
           "kind": "size",
           "unit": "B",
-          "value": 1933312,
+          "value": 1892352,
           "item": null,
           "score": 99,
           "target": 3500000,
@@ -203,7 +203,7 @@
           "description": "Keep a large heap compact. Lay out each object and Map entry in as few bytes as the best engine.",
           "kind": "size",
           "unit": "B",
-          "value": 23949312,
+          "value": 23912448,
           "item": null,
           "score": 95,
           "target": 30000000,
@@ -237,7 +237,7 @@
           "description": "Thaw a snapshot and continue the cell at once.",
           "kind": "time",
           "unit": "ns",
-          "value": 3325000,
+          "value": 3190000,
           "item": null,
           "score": 100,
           "target": 8000000,
@@ -281,7 +281,7 @@
           "description": "Keep each file parseable without syntax recovery.",
           "kind": "check",
           "unit": null,
-          "value": 0.9754098360655737,
+          "value": 0.976,
           "item": null,
           "score": 98,
           "target": null,
@@ -557,6 +557,24 @@
             },
             {
               "name": "specs/036-handoff/dst/head.ts",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "specs/037-store/dst/cells.ts",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "specs/037-store/dst/run.ts",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "specs/037-store/dst/sqlite.ts",
               "value": true,
               "target": null,
               "note": null
@@ -1289,6 +1307,24 @@
             },
             {
               "name": "specs/036-handoff/dst/head.ts",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "specs/037-store/dst/cells.ts",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "specs/037-store/dst/run.ts",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "specs/037-store/dst/sqlite.ts",
               "value": true,
               "target": null,
               "note": null
@@ -2548,6 +2584,12 @@
               "note": "0 assertions in 6 functions: main (0, line 5), tool (0, line 59), workspace (0, line 65)"
             },
             {
+              "name": "specs/037-store/dst/sqlite.ts",
+              "value": 0,
+              "target": null,
+              "note": "0 assertions in 6 functions: digest (0, line 7), sqlite (0, line 20), load (0, line 33)"
+            },
+            {
               "name": "src/array_loop.zig",
               "value": 0,
               "target": null,
@@ -2647,7 +2689,7 @@
               "name": "build.zig",
               "value": 0.3076923076923077,
               "target": null,
-              "note": "4 assertions in 13 functions: imageScripts (0, line 78), buildImages (0, line 101), build (0, line 124)"
+              "note": "4 assertions in 13 functions: imageScripts (0, line 79), buildImages (0, line 102), build (0, line 125)"
             },
             {
               "name": "src/symbol.zig",
@@ -3004,10 +3046,22 @@
               "note": "25 assertions in 6 functions: schedule (1, line 29), native (1, line 38), interrupt (2, line 82)"
             },
             {
+              "name": "specs/037-store/dst/cells.ts",
+              "value": 4.666666666666667,
+              "target": null,
+              "note": "28 assertions in 6 functions: bytes (0, line 73), native (1, line 18), capture (3, line 28)"
+            },
+            {
               "name": "specs/036-handoff/dst/head.ts",
               "value": 5,
               "target": null,
               "note": "10 assertions in 2 functions: publish (2, line 17), check (8, line 47)"
+            },
+            {
+              "name": "specs/037-store/dst/run.ts",
+              "value": 9.25,
+              "target": null,
+              "note": "37 assertions in 4 functions: worker (1, line 19), race (3, line 65), history (13, line 31)"
             }
           ]
         },
@@ -3017,7 +3071,7 @@
           "description": "Check one condition in each assertion: `assert(a); assert(b);`, not `assert(a and b)`.",
           "kind": "check",
           "unit": null,
-          "value": 0.9807692307692307,
+          "value": 0.9813084112149533,
           "item": null,
           "score": 98,
           "target": null,
@@ -3263,6 +3317,24 @@
             },
             {
               "name": "specs/036-handoff/dst/head.ts",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "specs/037-store/dst/cells.ts",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "specs/037-store/dst/run.ts",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "specs/037-store/dst/sqlite.ts",
               "value": true,
               "target": null,
               "note": null
@@ -3808,6 +3880,30 @@
               "note": null
             },
             {
+              "name": "specs/037-store/Os.d.ts",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "specs/037-store/dst/cells.ts",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "specs/037-store/dst/run.ts",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "specs/037-store/dst/sqlite.ts",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
               "name": "tests/sdk/os.ts",
               "value": true,
               "target": null,
@@ -3958,6 +4054,30 @@
               "note": null
             },
             {
+              "name": "specs/037-store/Os.d.ts",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "specs/037-store/dst/cells.ts",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "specs/037-store/dst/run.ts",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "specs/037-store/dst/sqlite.ts",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
               "name": "tests/sdk/os.ts",
               "value": true,
               "target": null,
@@ -4103,6 +4223,30 @@
             },
             {
               "name": "specs/036-handoff/dst/head.ts",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "specs/037-store/Os.d.ts",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "specs/037-store/dst/cells.ts",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "specs/037-store/dst/run.ts",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "specs/037-store/dst/sqlite.ts",
               "value": true,
               "target": null,
               "note": null
@@ -4932,7 +5076,7 @@
           "description": "Keep each function to 70 physical lines or fewer, including its signature.",
           "kind": "check",
           "unit": null,
-          "value": 0.8151260504201681,
+          "value": 0.819672131147541,
           "item": null,
           "score": 82,
           "target": null,
@@ -4970,7 +5114,7 @@
               "name": "build.zig",
               "value": false,
               "target": null,
-              "note": "line 124: build has 589 lines"
+              "note": "line 125: build has 589 lines"
             },
             {
               "name": "src/array_loop.zig",
@@ -5292,6 +5436,24 @@
             },
             {
               "name": "specs/036-handoff/dst/head.ts",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "specs/037-store/dst/cells.ts",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "specs/037-store/dst/run.ts",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "specs/037-store/dst/sqlite.ts",
               "value": true,
               "target": null,
               "note": null
@@ -5682,9 +5844,9 @@
           "description": "Keep each line to 100 columns or fewer.",
           "kind": "check",
           "unit": null,
-          "value": 0.6475409836065574,
+          "value": 0.656,
           "item": null,
-          "score": 65,
+          "score": 66,
           "target": null,
           "default": null,
           "note": null,
@@ -5726,7 +5888,7 @@
               "name": "build.zig",
               "value": false,
               "target": null,
-              "note": "line 28: 119 columns; line 78: 109 columns; line 80: 102 columns; line 82: 127 columns; line 83: 118 columns (and 96 more)"
+              "note": "line 28: 119 columns; line 79: 109 columns; line 81: 102 columns; line 83: 127 columns; line 84: 118 columns (and 96 more)"
             },
             {
               "name": "examples/evaluate.zig",
@@ -6150,6 +6312,24 @@
             },
             {
               "name": "specs/034-volume/dst/worker.ts",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "specs/037-store/dst/cells.ts",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "specs/037-store/dst/run.ts",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "specs/037-store/dst/sqlite.ts",
               "value": true,
               "target": null,
               "note": null
@@ -6690,6 +6870,24 @@
             },
             {
               "name": "specs/036-handoff/dst/head.ts",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "specs/037-store/dst/cells.ts",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "specs/037-store/dst/run.ts",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "specs/037-store/dst/sqlite.ts",
               "value": true,
               "target": null,
               "note": null
@@ -7349,6 +7547,30 @@
               "note": null
             },
             {
+              "name": "specs/037-store/Os.d.ts",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "specs/037-store/dst/cells.ts",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "specs/037-store/dst/run.ts",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "specs/037-store/dst/sqlite.ts",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
               "name": "tests/sdk/os.ts",
               "value": true,
               "target": null,
@@ -7499,6 +7721,30 @@
               "note": null
             },
             {
+              "name": "specs/037-store/Os.d.ts",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "specs/037-store/dst/cells.ts",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "specs/037-store/dst/run.ts",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "specs/037-store/dst/sqlite.ts",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
               "name": "tests/sdk/os.ts",
               "value": true,
               "target": null,
@@ -7518,9 +7764,9 @@
           "description": "Annotate arrays as `readonly T[]`. Keep an array mutable only where code mutates the binding or a function's result.",
           "kind": "check",
           "unit": null,
-          "value": 0.8181818181818182,
+          "value": 0.8461538461538461,
           "item": null,
-          "score": 82,
+          "score": 85,
           "target": null,
           "default": null,
           "note": null,
@@ -7644,6 +7890,30 @@
             },
             {
               "name": "specs/036-handoff/dst/head.ts",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "specs/037-store/Os.d.ts",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "specs/037-store/dst/cells.ts",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "specs/037-store/dst/run.ts",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "specs/037-store/dst/sqlite.ts",
               "value": true,
               "target": null,
               "note": null
@@ -7799,6 +8069,30 @@
               "note": null
             },
             {
+              "name": "specs/037-store/Os.d.ts",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "specs/037-store/dst/cells.ts",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "specs/037-store/dst/run.ts",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "specs/037-store/dst/sqlite.ts",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
               "name": "tests/sdk/os.ts",
               "value": true,
               "target": null,
@@ -7944,6 +8238,30 @@
             },
             {
               "name": "specs/036-handoff/dst/head.ts",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "specs/037-store/Os.d.ts",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "specs/037-store/dst/cells.ts",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "specs/037-store/dst/run.ts",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "specs/037-store/dst/sqlite.ts",
               "value": true,
               "target": null,
               "note": null
@@ -8099,6 +8417,30 @@
               "note": null
             },
             {
+              "name": "specs/037-store/Os.d.ts",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "specs/037-store/dst/cells.ts",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "specs/037-store/dst/run.ts",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "specs/037-store/dst/sqlite.ts",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
               "name": "tests/sdk/os.ts",
               "value": true,
               "target": null,
@@ -8244,6 +8586,30 @@
             },
             {
               "name": "specs/036-handoff/dst/head.ts",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "specs/037-store/Os.d.ts",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "specs/037-store/dst/cells.ts",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "specs/037-store/dst/run.ts",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "specs/037-store/dst/sqlite.ts",
               "value": true,
               "target": null,
               "note": null
@@ -8399,6 +8765,30 @@
               "note": null
             },
             {
+              "name": "specs/037-store/Os.d.ts",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "specs/037-store/dst/cells.ts",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "specs/037-store/dst/run.ts",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "specs/037-store/dst/sqlite.ts",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
               "name": "tests/sdk/os.ts",
               "value": true,
               "target": null,
@@ -8418,9 +8808,9 @@
           "description": "Give each function at most two positional parameters, a receiver and then an options bag (oxlint `eslint/max-params`).",
           "kind": "check",
           "unit": null,
-          "value": 0.9090909090909091,
+          "value": 0.9230769230769231,
           "item": null,
-          "score": 91,
+          "score": 92,
           "target": null,
           "default": null,
           "note": null,
@@ -8544,6 +8934,30 @@
             },
             {
               "name": "specs/036-handoff/dst/head.ts",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "specs/037-store/Os.d.ts",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "specs/037-store/dst/cells.ts",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "specs/037-store/dst/run.ts",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "specs/037-store/dst/sqlite.ts",
               "value": true,
               "target": null,
               "note": null
@@ -8699,6 +9113,30 @@
               "note": null
             },
             {
+              "name": "specs/037-store/Os.d.ts",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "specs/037-store/dst/cells.ts",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "specs/037-store/dst/run.ts",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "specs/037-store/dst/sqlite.ts",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
               "name": "tests/sdk/os.ts",
               "value": true,
               "target": null,
@@ -8844,6 +9282,30 @@
             },
             {
               "name": "specs/036-handoff/dst/head.ts",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "specs/037-store/Os.d.ts",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "specs/037-store/dst/cells.ts",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "specs/037-store/dst/run.ts",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "specs/037-store/dst/sqlite.ts",
               "value": true,
               "target": null,
               "note": null
@@ -8999,6 +9461,30 @@
               "note": null
             },
             {
+              "name": "specs/037-store/Os.d.ts",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "specs/037-store/dst/cells.ts",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "specs/037-store/dst/run.ts",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "specs/037-store/dst/sqlite.ts",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
               "name": "tests/sdk/os.ts",
               "value": true,
               "target": null,
@@ -9144,6 +9630,30 @@
             },
             {
               "name": "specs/036-handoff/dst/head.ts",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "specs/037-store/Os.d.ts",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "specs/037-store/dst/cells.ts",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "specs/037-store/dst/run.ts",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "specs/037-store/dst/sqlite.ts",
               "value": true,
               "target": null,
               "note": null
@@ -9299,6 +9809,30 @@
               "note": null
             },
             {
+              "name": "specs/037-store/Os.d.ts",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "specs/037-store/dst/cells.ts",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "specs/037-store/dst/run.ts",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "specs/037-store/dst/sqlite.ts",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
               "name": "tests/sdk/os.ts",
               "value": true,
               "target": null,
@@ -9449,6 +9983,30 @@
               "note": null
             },
             {
+              "name": "specs/037-store/Os.d.ts",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "specs/037-store/dst/cells.ts",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "specs/037-store/dst/run.ts",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "specs/037-store/dst/sqlite.ts",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
               "name": "tests/sdk/os.ts",
               "value": true,
               "target": null,
@@ -9594,6 +10152,30 @@
             },
             {
               "name": "specs/036-handoff/dst/head.ts",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "specs/037-store/Os.d.ts",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "specs/037-store/dst/cells.ts",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "specs/037-store/dst/run.ts",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "specs/037-store/dst/sqlite.ts",
               "value": true,
               "target": null,
               "note": null
@@ -10042,9 +10624,9 @@
           "description": "Keep each sentence in a paragraph to 25 words or fewer.",
           "kind": "check",
           "unit": null,
-          "value": 0.7916666666666666,
+          "value": 0.7959183673469388,
           "item": null,
-          "score": 79,
+          "score": 80,
           "target": null,
           "default": null,
           "note": null,
@@ -10305,6 +10887,12 @@
               "note": null
             },
             {
+              "name": "specs/037-store/README.md",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
               "name": "specs/README.md",
               "value": true,
               "target": null,
@@ -10348,7 +10936,7 @@
           "description": "Keep each paragraph to about 40 words, and never more than 50.",
           "kind": "check",
           "unit": null,
-          "value": 0.8958333333333334,
+          "value": 0.8979591836734694,
           "item": null,
           "score": 90,
           "target": null,
@@ -10611,6 +11199,12 @@
               "note": null
             },
             {
+              "name": "specs/037-store/README.md",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
               "name": "specs/README.md",
               "value": true,
               "target": null,
@@ -10654,7 +11248,7 @@
           "description": "Keep each paragraph to six sentences or fewer.",
           "kind": "check",
           "unit": null,
-          "value": 0.9583333333333334,
+          "value": 0.9591836734693877,
           "item": null,
           "score": 96,
           "target": null,
@@ -10917,6 +11511,12 @@
               "note": null
             },
             {
+              "name": "specs/037-store/README.md",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
               "name": "specs/README.md",
               "value": true,
               "target": null,
@@ -10960,9 +11560,9 @@
           "description": "Use the active voice. Avoid passive phrases such as \"is processed\" (write-good `passive`).",
           "kind": "check",
           "unit": null,
-          "value": 0.8333333333333334,
+          "value": 0.8367346938775511,
           "item": null,
-          "score": 83,
+          "score": 84,
           "target": null,
           "default": null,
           "note": null,
@@ -11223,6 +11823,12 @@
               "note": null
             },
             {
+              "name": "specs/037-store/README.md",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
               "name": "specs/README.md",
               "value": true,
               "target": null,
@@ -11266,9 +11872,9 @@
           "description": "Use the short word instead of a wordy phrase, such as \"to\" for \"in order to\" (write-good `tooWordy`).",
           "kind": "check",
           "unit": null,
-          "value": 0.22916666666666666,
+          "value": 0.22448979591836735,
           "item": null,
-          "score": 23,
+          "score": 22,
           "target": null,
           "default": null,
           "note": null,
@@ -11493,6 +12099,12 @@
               "note": "line 41: \"Retain\" is wordy or unneeded (and 2 more)"
             },
             {
+              "name": "specs/037-store/README.md",
+              "value": false,
+              "target": null,
+              "note": "line 9: \"authorize\" is wordy or unneeded (and 2 more)"
+            },
+            {
               "name": "tests/lib/README.md",
               "value": false,
               "target": null,
@@ -11572,7 +12184,7 @@
           "description": "Avoid weasel words such as \"very\" (write-good `weasel`).",
           "kind": "check",
           "unit": null,
-          "value": 0.7291666666666666,
+          "value": 0.7346938775510204,
           "item": null,
           "score": 73,
           "target": null,
@@ -11830,6 +12442,12 @@
             },
             {
               "name": "specs/035-files/README.md",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "specs/037-store/README.md",
               "value": true,
               "target": null,
               "note": null
@@ -12141,6 +12759,12 @@
               "note": null
             },
             {
+              "name": "specs/037-store/README.md",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
               "name": "specs/README.md",
               "value": true,
               "target": null,
@@ -12184,9 +12808,9 @@
           "description": "Use precise verbs such as \"returns\" or \"reports\", not get, give, hand, know, say, see, or tell.",
           "kind": "check",
           "unit": null,
-          "value": 0.7916666666666666,
+          "value": 0.7755102040816326,
           "item": null,
-          "score": 79,
+          "score": 78,
           "target": null,
           "default": null,
           "note": null,
@@ -12247,6 +12871,12 @@
               "value": false,
               "target": null,
               "note": "line 217: Conversational verb: \"Give\""
+            },
+            {
+              "name": "specs/037-store/README.md",
+              "value": false,
+              "target": null,
+              "note": "line 44: Conversational verb: \"sees\""
             },
             {
               "name": "src/lib/README.md",
@@ -12490,9 +13120,9 @@
           "description": "Use the imperative, simple present, simple past, or simple future. Do not use a progressive or perfect form.",
           "kind": "check",
           "unit": null,
-          "value": 0.9166666666666666,
+          "value": 0.8979591836734694,
           "item": null,
-          "score": 92,
+          "score": 90,
           "target": null,
           "default": null,
           "note": null,
@@ -12523,6 +13153,12 @@
               "value": false,
               "target": null,
               "note": "line 88: Possible perfect: \"have drained\""
+            },
+            {
+              "name": "specs/037-store/README.md",
+              "value": false,
+              "target": null,
+              "note": "line 86: Possible perfect: \"have committed\""
             },
             {
               "name": "README.md",
@@ -13059,6 +13695,12 @@
               "note": null
             },
             {
+              "name": "specs/037-store/README.md",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
               "name": "specs/README.md",
               "value": true,
               "target": null,
@@ -13360,6 +14002,12 @@
             },
             {
               "name": "specs/036-handoff/README.md",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "specs/037-store/README.md",
               "value": true,
               "target": null,
               "note": null
@@ -13671,6 +14319,12 @@
               "note": null
             },
             {
+              "name": "specs/037-store/README.md",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
               "name": "specs/README.md",
               "value": true,
               "target": null,
@@ -13714,9 +14368,9 @@
           "description": "Start each TypeScript file with a TSDoc `@module` comment that describes its responsibility. Start each Rust file with a `//!` comment that describes the module's responsibility.",
           "kind": "check",
           "unit": null,
-          "value": 0.96875,
+          "value": 0.8611111111111112,
           "item": null,
-          "score": 97,
+          "score": 86,
           "target": null,
           "default": null,
           "note": null,
@@ -13726,6 +14380,30 @@
           "items": [
             {
               "name": "bindings/ts/src/internal/Policy.ts",
+              "value": false,
+              "target": null,
+              "note": "no TSDoc `@module` comment before the first statement"
+            },
+            {
+              "name": "specs/037-store/Os.d.ts",
+              "value": false,
+              "target": null,
+              "note": "no TSDoc `@module` comment before the first statement"
+            },
+            {
+              "name": "specs/037-store/dst/cells.ts",
+              "value": false,
+              "target": null,
+              "note": "no TSDoc `@module` comment before the first statement"
+            },
+            {
+              "name": "specs/037-store/dst/run.ts",
+              "value": false,
+              "target": null,
+              "note": "no TSDoc `@module` comment before the first statement"
+            },
+            {
+              "name": "specs/037-store/dst/sqlite.ts",
               "value": false,
               "target": null,
               "note": "no TSDoc `@module` comment before the first statement"
@@ -13930,9 +14608,9 @@
           "description": "Document every export with TSDoc. Overloads share the comment on the first signature.",
           "kind": "check",
           "unit": null,
-          "value": 0.9545454545454546,
+          "value": 0.9615384615384616,
           "item": null,
-          "score": 95,
+          "score": 96,
           "target": null,
           "default": null,
           "note": null,
@@ -14061,6 +14739,30 @@
               "note": null
             },
             {
+              "name": "specs/037-store/Os.d.ts",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "specs/037-store/dst/cells.ts",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "specs/037-store/dst/run.ts",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "specs/037-store/dst/sqlite.ts",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
               "name": "tests/sdk/os.ts",
               "value": true,
               "target": null,
@@ -14080,9 +14782,9 @@
           "description": "Document every property of an exported type with TSDoc.",
           "kind": "check",
           "unit": null,
-          "value": 0.9545454545454546,
+          "value": 0.9615384615384616,
           "item": null,
-          "score": 95,
+          "score": 96,
           "target": null,
           "default": null,
           "note": null,
@@ -14206,6 +14908,30 @@
             },
             {
               "name": "specs/036-handoff/dst/head.ts",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "specs/037-store/Os.d.ts",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "specs/037-store/dst/cells.ts",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "specs/037-store/dst/run.ts",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "specs/037-store/dst/sqlite.ts",
               "value": true,
               "target": null,
               "note": null
@@ -15312,6 +16038,12 @@
               "note": "type must be one of [build, chore, ci, docs, feat, fix, perf, refactor, revert, style, test]: bench: print each engine ratio beside its measurement"
             },
             {
+              "name": "41a30f4",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
               "name": "f26f9f9",
               "value": true,
               "target": null,
@@ -15595,12 +16327,6 @@
             },
             {
               "name": "c514787",
-              "value": true,
-              "target": null,
-              "note": null
-            },
-            {
-              "name": "8792526",
               "value": true,
               "target": null,
               "note": null
@@ -15624,6 +16350,12 @@
           "rollup": null,
           "items": [
             {
+              "name": "41a30f4",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
               "name": "f26f9f9",
               "value": true,
               "target": null,
@@ -15913,12 +16645,6 @@
             },
             {
               "name": "c514787",
-              "value": true,
-              "target": null,
-              "note": null
-            },
-            {
-              "name": "8792526",
               "value": true,
               "target": null,
               "note": null
@@ -15942,6 +16668,12 @@
           "rollup": null,
           "items": [
             {
+              "name": "41a30f4",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
               "name": "f26f9f9",
               "value": true,
               "target": null,
@@ -16231,12 +16963,6 @@
             },
             {
               "name": "c514787",
-              "value": true,
-              "target": null,
-              "note": null
-            },
-            {
-              "name": "8792526",
               "value": true,
               "target": null,
               "note": null
@@ -16260,6 +16986,12 @@
           "rollup": null,
           "items": [
             {
+              "name": "41a30f4",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
               "name": "f26f9f9",
               "value": true,
               "target": null,
@@ -16552,12 +17284,6 @@
               "value": true,
               "target": null,
               "note": null
-            },
-            {
-              "name": "8792526",
-              "value": true,
-              "target": null,
-              "note": null
             }
           ]
         },
@@ -16577,6 +17303,12 @@
           "weight": 1,
           "rollup": null,
           "items": [
+            {
+              "name": "41a30f4",
+              "value": false,
+              "target": null,
+              "note": "footer must have leading blank line: docs(spec): define the durable Os store and check replay after driver loss"
+            },
             {
               "name": "f26f9f9",
               "value": false,
@@ -16860,12 +17592,6 @@
               "note": "footer must have leading blank line: test(bench): compare eight heap limits across 45 zembed workloads"
             },
             {
-              "name": "8792526",
-              "value": false,
-              "target": null,
-              "note": "footer must have leading blank line: refactor: share suspended frames and separate module evaluation from native calls"
-            },
-            {
               "name": "e86e503",
               "value": true,
               "target": null,
@@ -16895,6 +17621,12 @@
           "weight": 1,
           "rollup": null,
           "items": [
+            {
+              "name": "41a30f4",
+              "value": true,
+              "target": null,
+              "note": null
+            },
             {
               "name": "f26f9f9",
               "value": true,
@@ -17188,12 +17920,6 @@
               "value": true,
               "target": null,
               "note": null
-            },
-            {
-              "name": "8792526",
-              "value": true,
-              "target": null,
-              "note": null
             }
           ]
         },
@@ -17213,6 +17939,12 @@
           "weight": 1,
           "rollup": null,
           "items": [
+            {
+              "name": "41a30f4",
+              "value": true,
+              "target": null,
+              "note": null
+            },
             {
               "name": "f26f9f9",
               "value": true,
@@ -17485,12 +18217,6 @@
             },
             {
               "name": "c514787",
-              "value": true,
-              "target": null,
-              "note": null
-            },
-            {
-              "name": "8792526",
               "value": true,
               "target": null,
               "note": null
@@ -17592,7 +18318,7 @@
       "title": "Architecture",
       "subject": null,
       "description": null,
-      "score": 96,
+      "score": 95,
       "rounds": 1,
       "metrics": [
         {
@@ -17601,9 +18327,9 @@
           "description": "Do not let sibling modules use each other in a circle.",
           "kind": "check",
           "unit": null,
-          "value": 0.48484848484848486,
+          "value": 0.5,
           "item": null,
-          "score": 48,
+          "score": 50,
           "target": null,
           "default": null,
           "note": null,
@@ -17900,6 +18626,18 @@
               "note": "TypeScript source program"
             },
             {
+              "name": "specs/037-store/dst/run.ts",
+              "value": true,
+              "target": null,
+              "note": "TypeScript source program"
+            },
+            {
+              "name": "specs/037-store/dst/sqlite.ts",
+              "value": true,
+              "target": null,
+              "note": "TypeScript source program"
+            },
+            {
               "name": "src/cell/cellrun.zig",
               "value": true,
               "target": null,
@@ -18096,6 +18834,12 @@
               "value": null,
               "target": null,
               "note": "TypeScript source program: unresolved module ../../../bindings/ts/dist/index.js at specs/034-volume/dst/worker.ts:12"
+            },
+            {
+              "name": "specs/037-store/dst/cells.ts",
+              "value": null,
+              "target": null,
+              "note": "TypeScript source program: unresolved module ../../../bindings/ts/dist/index.js at specs/037-store/dst/cells.ts:8"
             },
             {
               "name": "src/bytecode.zig",
@@ -18416,6 +19160,18 @@
               "note": "TypeScript source program"
             },
             {
+              "name": "specs/037-store/dst/run.ts",
+              "value": true,
+              "target": null,
+              "note": "TypeScript source program"
+            },
+            {
+              "name": "specs/037-store/dst/sqlite.ts",
+              "value": true,
+              "target": null,
+              "note": "TypeScript source program"
+            },
+            {
               "name": "src/activation.zig",
               "value": true,
               "target": null,
@@ -18618,6 +19374,12 @@
               "value": null,
               "target": null,
               "note": "TypeScript source program: unresolved module ../../../bindings/ts/dist/index.js at specs/034-volume/dst/worker.ts:12"
+            },
+            {
+              "name": "specs/037-store/dst/cells.ts",
+              "value": null,
+              "target": null,
+              "note": "TypeScript source program: unresolved module ../../../bindings/ts/dist/index.js at specs/037-store/dst/cells.ts:8"
             },
             {
               "name": "src/bytecode.zig",
@@ -19070,6 +19832,18 @@
               "note": "TypeScript source program"
             },
             {
+              "name": "specs/037-store/dst/run.ts",
+              "value": true,
+              "target": null,
+              "note": "TypeScript source program"
+            },
+            {
+              "name": "specs/037-store/dst/sqlite.ts",
+              "value": true,
+              "target": null,
+              "note": "TypeScript source program"
+            },
+            {
               "name": "src/activation.zig",
               "value": true,
               "target": null,
@@ -19278,6 +20052,12 @@
               "value": null,
               "target": null,
               "note": "TypeScript source program: unresolved module ../../../bindings/ts/dist/index.js at specs/034-volume/dst/worker.ts:12"
+            },
+            {
+              "name": "specs/037-store/dst/cells.ts",
+              "value": null,
+              "target": null,
+              "note": "TypeScript source program: unresolved module ../../../bindings/ts/dist/index.js at specs/037-store/dst/cells.ts:8"
             },
             {
               "name": "src/bytecode.zig",
@@ -19581,7 +20361,7 @@
           "description": "Give each module a narrow interface. Show seven functions or fewer, or hide more than the module shows.",
           "kind": "check",
           "unit": null,
-          "value": 0.9550561797752809,
+          "value": 0.9560439560439561,
           "item": null,
           "score": 96,
           "target": null,
@@ -19755,6 +20535,18 @@
             },
             {
               "name": "specs/036-handoff/dst/head.ts",
+              "value": true,
+              "target": null,
+              "note": "TypeScript source program"
+            },
+            {
+              "name": "specs/037-store/dst/run.ts",
+              "value": true,
+              "target": null,
+              "note": "TypeScript source program"
+            },
+            {
+              "name": "specs/037-store/dst/sqlite.ts",
               "value": true,
               "target": null,
               "note": "TypeScript source program"
@@ -20192,6 +20984,12 @@
               "note": "TypeScript source program: unresolved module ../../../bindings/ts/dist/index.js at specs/034-volume/dst/worker.ts:12"
             },
             {
+              "name": "specs/037-store/dst/cells.ts",
+              "value": null,
+              "target": null,
+              "note": "TypeScript source program: unresolved module ../../../bindings/ts/dist/index.js at specs/037-store/dst/cells.ts:8"
+            },
+            {
               "name": "src/bytecode.zig",
               "value": null,
               "target": null,
@@ -20372,6 +21170,30 @@
               "note": null
             },
             {
+              "name": "specs/037-store/Os.d.ts",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "specs/037-store/dst/cells.ts",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "specs/037-store/dst/run.ts",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "specs/037-store/dst/sqlite.ts",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
               "name": "tests/sdk/os.ts",
               "value": true,
               "target": null,
@@ -20522,6 +21344,30 @@
               "note": null
             },
             {
+              "name": "specs/037-store/Os.d.ts",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "specs/037-store/dst/cells.ts",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "specs/037-store/dst/run.ts",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "specs/037-store/dst/sqlite.ts",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
               "name": "tests/sdk/os.ts",
               "value": true,
               "target": null,
@@ -20541,9 +21387,9 @@
           "description": "Import Node built-ins as namespaces (`import * as fs from 'node:fs'`).",
           "kind": "check",
           "unit": null,
-          "value": 0.8636363636363636,
+          "value": 0.8076923076923077,
           "item": null,
-          "score": 86,
+          "score": 81,
           "target": null,
           "default": null,
           "note": null,
@@ -20568,6 +21414,18 @@
               "value": false,
               "target": null,
               "note": "line 11: non-namespace import from 'node:sqlite'"
+            },
+            {
+              "name": "specs/037-store/dst/cells.ts",
+              "value": false,
+              "target": null,
+              "note": "line 7: non-namespace import from 'node:sqlite'"
+            },
+            {
+              "name": "specs/037-store/dst/run.ts",
+              "value": false,
+              "target": null,
+              "note": "line 7: non-namespace import from 'node:sqlite'"
             },
             {
               "name": ".github/changes.ts",
@@ -20667,6 +21525,18 @@
             },
             {
               "name": "bindings/ts/vite.config.ts",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "specs/037-store/Os.d.ts",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "specs/037-store/dst/sqlite.ts",
               "value": true,
               "target": null,
               "note": null
@@ -20822,6 +21692,30 @@
               "note": null
             },
             {
+              "name": "specs/037-store/Os.d.ts",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "specs/037-store/dst/cells.ts",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "specs/037-store/dst/run.ts",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "specs/037-store/dst/sqlite.ts",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
               "name": "tests/sdk/os.ts",
               "value": true,
               "target": null,
@@ -20967,6 +21861,30 @@
             },
             {
               "name": "specs/036-handoff/dst/head.ts",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "specs/037-store/Os.d.ts",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "specs/037-store/dst/cells.ts",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "specs/037-store/dst/run.ts",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "specs/037-store/dst/sqlite.ts",
               "value": true,
               "target": null,
               "note": null
@@ -21122,6 +22040,30 @@
               "note": null
             },
             {
+              "name": "specs/037-store/Os.d.ts",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "specs/037-store/dst/cells.ts",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "specs/037-store/dst/run.ts",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "specs/037-store/dst/sqlite.ts",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
               "name": "tests/sdk/os.ts",
               "value": true,
               "target": null,
@@ -21267,6 +22209,30 @@
             },
             {
               "name": "specs/036-handoff/dst/head.ts",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "specs/037-store/Os.d.ts",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "specs/037-store/dst/cells.ts",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "specs/037-store/dst/run.ts",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "specs/037-store/dst/sqlite.ts",
               "value": true,
               "target": null,
               "note": null
@@ -21422,6 +22388,30 @@
               "note": null
             },
             {
+              "name": "specs/037-store/Os.d.ts",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "specs/037-store/dst/cells.ts",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "specs/037-store/dst/run.ts",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "specs/037-store/dst/sqlite.ts",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
               "name": "tests/sdk/os.ts",
               "value": true,
               "target": null,
@@ -21572,6 +22562,30 @@
               "note": null
             },
             {
+              "name": "specs/037-store/Os.d.ts",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "specs/037-store/dst/cells.ts",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "specs/037-store/dst/run.ts",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "specs/037-store/dst/sqlite.ts",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
               "name": "tests/sdk/os.ts",
               "value": true,
               "target": null,
@@ -21717,6 +22731,30 @@
             },
             {
               "name": "specs/036-handoff/dst/head.ts",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "specs/037-store/Os.d.ts",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "specs/037-store/dst/cells.ts",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "specs/037-store/dst/run.ts",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "specs/037-store/dst/sqlite.ts",
               "value": true,
               "target": null,
               "note": null
@@ -21902,7 +22940,7 @@
       "subject": null,
       "metric": "wordy-words",
       "item": null,
-      "items": 37,
+      "items": 38,
       "value": false,
       "target": true,
       "gain": 5
@@ -21922,7 +22960,7 @@
       "subject": null,
       "metric": "assertion-density",
       "item": null,
-      "items": 90,
+      "items": 91,
       "value": 0,
       "target": 2,
       "gain": 4
@@ -21970,9 +23008,19 @@
     {
       "category": "documentation",
       "subject": null,
-      "metric": "sentence-words",
+      "metric": "conversational-verbs",
       "item": null,
-      "items": 10,
+      "items": 11,
+      "value": false,
+      "target": true,
+      "gain": 1
+    },
+    {
+      "category": "architecture",
+      "subject": null,
+      "metric": "node-imports",
+      "item": null,
+      "items": 5,
       "value": false,
       "target": true,
       "gain": 1
@@ -21980,7 +23028,7 @@
     {
       "category": "documentation",
       "subject": null,
-      "metric": "conversational-verbs",
+      "metric": "sentence-words",
       "item": null,
       "items": 10,
       "value": false,
@@ -22003,16 +23051,6 @@
       "metric": "passive-voice",
       "item": null,
       "items": 8,
-      "value": false,
-      "target": true,
-      "gain": 1
-    },
-    {
-      "category": "architecture",
-      "subject": null,
-      "metric": "node-imports",
-      "item": null,
-      "items": 3,
       "value": false,
       "target": true,
       "gain": 1
@@ -22078,6 +23116,16 @@
       "gain": 1
     },
     {
+      "category": "documentation",
+      "subject": null,
+      "metric": "module-docs",
+      "item": null,
+      "items": 5,
+      "value": false,
+      "target": true,
+      "gain": 1
+    },
+    {
       "category": "correctness",
       "subject": null,
       "metric": "sized-integers",
@@ -22098,11 +23146,11 @@
       "gain": 1
     },
     {
-      "category": "style",
+      "category": "documentation",
       "subject": null,
-      "metric": "mutable-arrays",
+      "metric": "paragraph-words",
       "item": null,
-      "items": 4,
+      "items": 5,
       "value": false,
       "target": true,
       "gain": 1
@@ -22110,9 +23158,19 @@
     {
       "category": "documentation",
       "subject": null,
-      "metric": "paragraph-words",
+      "metric": "verb-tenses",
       "item": null,
       "items": 5,
+      "value": false,
+      "target": true,
+      "gain": 1
+    },
+    {
+      "category": "style",
+      "subject": null,
+      "metric": "mutable-arrays",
+      "item": null,
+      "items": 4,
       "value": false,
       "target": true,
       "gain": 1
@@ -23182,6 +24240,33 @@
         "category": "correctness",
         "subject": null,
         "metric": "source-coverage",
+        "item": "specs/037-store/dst/cells.ts",
+        "change": "new",
+        "before": null,
+        "after": true
+      },
+      {
+        "category": "correctness",
+        "subject": null,
+        "metric": "source-coverage",
+        "item": "specs/037-store/dst/run.ts",
+        "change": "new",
+        "before": null,
+        "after": true
+      },
+      {
+        "category": "correctness",
+        "subject": null,
+        "metric": "source-coverage",
+        "item": "specs/037-store/dst/sqlite.ts",
+        "change": "new",
+        "before": null,
+        "after": true
+      },
+      {
+        "category": "correctness",
+        "subject": null,
+        "metric": "source-coverage",
         "item": "tests/sdk/os.ts",
         "change": "new",
         "before": null,
@@ -23201,6 +24286,33 @@
         "subject": null,
         "metric": "recursion",
         "item": "specs/036-handoff/dst/head.ts",
+        "change": "new",
+        "before": null,
+        "after": true
+      },
+      {
+        "category": "correctness",
+        "subject": null,
+        "metric": "recursion",
+        "item": "specs/037-store/dst/cells.ts",
+        "change": "new",
+        "before": null,
+        "after": true
+      },
+      {
+        "category": "correctness",
+        "subject": null,
+        "metric": "recursion",
+        "item": "specs/037-store/dst/run.ts",
+        "change": "new",
+        "before": null,
+        "after": true
+      },
+      {
+        "category": "correctness",
+        "subject": null,
+        "metric": "recursion",
+        "item": "specs/037-store/dst/sqlite.ts",
         "change": "new",
         "before": null,
         "after": true
@@ -23235,17 +24347,71 @@
       {
         "category": "correctness",
         "subject": null,
-        "metric": "compound-assertions",
-        "item": "specs/034-volume/dst/worker.ts",
+        "metric": "assertion-density",
+        "item": "specs/037-store/dst/cells.ts",
         "change": "new",
         "before": null,
-        "after": false
+        "after": 4.666666666666667
+      },
+      {
+        "category": "correctness",
+        "subject": null,
+        "metric": "assertion-density",
+        "item": "specs/037-store/dst/run.ts",
+        "change": "new",
+        "before": null,
+        "after": 9.25
+      },
+      {
+        "category": "correctness",
+        "subject": null,
+        "metric": "assertion-density",
+        "item": "specs/037-store/dst/sqlite.ts",
+        "change": "new",
+        "before": null,
+        "after": 0
       },
       {
         "category": "correctness",
         "subject": null,
         "metric": "compound-assertions",
+        "item": "specs/034-volume/dst/worker.ts",
+        "change": "new",
+        "before": null,
+        "after": false
+      },
+      {
+        "category": "correctness",
+        "subject": null,
+        "metric": "compound-assertions",
         "item": "specs/036-handoff/dst/head.ts",
+        "change": "new",
+        "before": null,
+        "after": true
+      },
+      {
+        "category": "correctness",
+        "subject": null,
+        "metric": "compound-assertions",
+        "item": "specs/037-store/dst/cells.ts",
+        "change": "new",
+        "before": null,
+        "after": true
+      },
+      {
+        "category": "correctness",
+        "subject": null,
+        "metric": "compound-assertions",
+        "item": "specs/037-store/dst/run.ts",
+        "change": "new",
+        "before": null,
+        "after": true
+      },
+      {
+        "category": "correctness",
+        "subject": null,
+        "metric": "compound-assertions",
+        "item": "specs/037-store/dst/sqlite.ts",
         "change": "new",
         "before": null,
         "after": true
@@ -23264,6 +24430,42 @@
         "subject": null,
         "metric": "explicit-any",
         "item": "specs/036-handoff/dst/head.ts",
+        "change": "new",
+        "before": null,
+        "after": true
+      },
+      {
+        "category": "correctness",
+        "subject": null,
+        "metric": "explicit-any",
+        "item": "specs/037-store/Os.d.ts",
+        "change": "new",
+        "before": null,
+        "after": true
+      },
+      {
+        "category": "correctness",
+        "subject": null,
+        "metric": "explicit-any",
+        "item": "specs/037-store/dst/cells.ts",
+        "change": "new",
+        "before": null,
+        "after": true
+      },
+      {
+        "category": "correctness",
+        "subject": null,
+        "metric": "explicit-any",
+        "item": "specs/037-store/dst/run.ts",
+        "change": "new",
+        "before": null,
+        "after": true
+      },
+      {
+        "category": "correctness",
+        "subject": null,
+        "metric": "explicit-any",
+        "item": "specs/037-store/dst/sqlite.ts",
         "change": "new",
         "before": null,
         "after": true
@@ -23299,6 +24501,42 @@
         "category": "correctness",
         "subject": null,
         "metric": "lint",
+        "item": "specs/037-store/Os.d.ts",
+        "change": "new",
+        "before": null,
+        "after": true
+      },
+      {
+        "category": "correctness",
+        "subject": null,
+        "metric": "lint",
+        "item": "specs/037-store/dst/cells.ts",
+        "change": "new",
+        "before": null,
+        "after": true
+      },
+      {
+        "category": "correctness",
+        "subject": null,
+        "metric": "lint",
+        "item": "specs/037-store/dst/run.ts",
+        "change": "new",
+        "before": null,
+        "after": true
+      },
+      {
+        "category": "correctness",
+        "subject": null,
+        "metric": "lint",
+        "item": "specs/037-store/dst/sqlite.ts",
+        "change": "new",
+        "before": null,
+        "after": true
+      },
+      {
+        "category": "correctness",
+        "subject": null,
+        "metric": "lint",
         "item": "tests/sdk/os.ts",
         "change": "new",
         "before": null,
@@ -23318,6 +24556,42 @@
         "subject": null,
         "metric": "math-random",
         "item": "specs/036-handoff/dst/head.ts",
+        "change": "new",
+        "before": null,
+        "after": true
+      },
+      {
+        "category": "correctness",
+        "subject": null,
+        "metric": "math-random",
+        "item": "specs/037-store/Os.d.ts",
+        "change": "new",
+        "before": null,
+        "after": true
+      },
+      {
+        "category": "correctness",
+        "subject": null,
+        "metric": "math-random",
+        "item": "specs/037-store/dst/cells.ts",
+        "change": "new",
+        "before": null,
+        "after": true
+      },
+      {
+        "category": "correctness",
+        "subject": null,
+        "metric": "math-random",
+        "item": "specs/037-store/dst/run.ts",
+        "change": "new",
+        "before": null,
+        "after": true
+      },
+      {
+        "category": "correctness",
+        "subject": null,
+        "metric": "math-random",
+        "item": "specs/037-store/dst/sqlite.ts",
         "change": "new",
         "before": null,
         "after": true
@@ -23353,6 +24627,33 @@
         "category": "style",
         "subject": null,
         "metric": "function-length",
+        "item": "specs/037-store/dst/cells.ts",
+        "change": "new",
+        "before": null,
+        "after": true
+      },
+      {
+        "category": "style",
+        "subject": null,
+        "metric": "function-length",
+        "item": "specs/037-store/dst/run.ts",
+        "change": "new",
+        "before": null,
+        "after": true
+      },
+      {
+        "category": "style",
+        "subject": null,
+        "metric": "function-length",
+        "item": "specs/037-store/dst/sqlite.ts",
+        "change": "new",
+        "before": null,
+        "after": true
+      },
+      {
+        "category": "style",
+        "subject": null,
+        "metric": "function-length",
         "item": "tests/sdk/os.ts",
         "change": "new",
         "before": null,
@@ -23380,6 +24681,33 @@
         "category": "style",
         "subject": null,
         "metric": "line-length",
+        "item": "specs/037-store/dst/cells.ts",
+        "change": "new",
+        "before": null,
+        "after": true
+      },
+      {
+        "category": "style",
+        "subject": null,
+        "metric": "line-length",
+        "item": "specs/037-store/dst/run.ts",
+        "change": "new",
+        "before": null,
+        "after": true
+      },
+      {
+        "category": "style",
+        "subject": null,
+        "metric": "line-length",
+        "item": "specs/037-store/dst/sqlite.ts",
+        "change": "new",
+        "before": null,
+        "after": true
+      },
+      {
+        "category": "style",
+        "subject": null,
+        "metric": "line-length",
         "item": "tests/sdk/os.ts",
         "change": "new",
         "before": null,
@@ -23399,6 +24727,33 @@
         "subject": null,
         "metric": "comment-sentences",
         "item": "specs/036-handoff/dst/head.ts",
+        "change": "new",
+        "before": null,
+        "after": true
+      },
+      {
+        "category": "style",
+        "subject": null,
+        "metric": "comment-sentences",
+        "item": "specs/037-store/dst/cells.ts",
+        "change": "new",
+        "before": null,
+        "after": true
+      },
+      {
+        "category": "style",
+        "subject": null,
+        "metric": "comment-sentences",
+        "item": "specs/037-store/dst/run.ts",
+        "change": "new",
+        "before": null,
+        "after": true
+      },
+      {
+        "category": "style",
+        "subject": null,
+        "metric": "comment-sentences",
+        "item": "specs/037-store/dst/sqlite.ts",
         "change": "new",
         "before": null,
         "after": true
@@ -23434,6 +24789,42 @@
         "category": "style",
         "subject": null,
         "metric": "enums",
+        "item": "specs/037-store/Os.d.ts",
+        "change": "new",
+        "before": null,
+        "after": true
+      },
+      {
+        "category": "style",
+        "subject": null,
+        "metric": "enums",
+        "item": "specs/037-store/dst/cells.ts",
+        "change": "new",
+        "before": null,
+        "after": true
+      },
+      {
+        "category": "style",
+        "subject": null,
+        "metric": "enums",
+        "item": "specs/037-store/dst/run.ts",
+        "change": "new",
+        "before": null,
+        "after": true
+      },
+      {
+        "category": "style",
+        "subject": null,
+        "metric": "enums",
+        "item": "specs/037-store/dst/sqlite.ts",
+        "change": "new",
+        "before": null,
+        "after": true
+      },
+      {
+        "category": "style",
+        "subject": null,
+        "metric": "enums",
         "item": "tests/sdk/os.ts",
         "change": "new",
         "before": null,
@@ -23453,6 +24844,42 @@
         "subject": null,
         "metric": "interfaces",
         "item": "specs/036-handoff/dst/head.ts",
+        "change": "new",
+        "before": null,
+        "after": true
+      },
+      {
+        "category": "style",
+        "subject": null,
+        "metric": "interfaces",
+        "item": "specs/037-store/Os.d.ts",
+        "change": "new",
+        "before": null,
+        "after": true
+      },
+      {
+        "category": "style",
+        "subject": null,
+        "metric": "interfaces",
+        "item": "specs/037-store/dst/cells.ts",
+        "change": "new",
+        "before": null,
+        "after": true
+      },
+      {
+        "category": "style",
+        "subject": null,
+        "metric": "interfaces",
+        "item": "specs/037-store/dst/run.ts",
+        "change": "new",
+        "before": null,
+        "after": true
+      },
+      {
+        "category": "style",
+        "subject": null,
+        "metric": "interfaces",
+        "item": "specs/037-store/dst/sqlite.ts",
         "change": "new",
         "before": null,
         "after": true
@@ -23488,6 +24915,42 @@
         "category": "style",
         "subject": null,
         "metric": "mutable-arrays",
+        "item": "specs/037-store/Os.d.ts",
+        "change": "new",
+        "before": null,
+        "after": true
+      },
+      {
+        "category": "style",
+        "subject": null,
+        "metric": "mutable-arrays",
+        "item": "specs/037-store/dst/cells.ts",
+        "change": "new",
+        "before": null,
+        "after": true
+      },
+      {
+        "category": "style",
+        "subject": null,
+        "metric": "mutable-arrays",
+        "item": "specs/037-store/dst/run.ts",
+        "change": "new",
+        "before": null,
+        "after": true
+      },
+      {
+        "category": "style",
+        "subject": null,
+        "metric": "mutable-arrays",
+        "item": "specs/037-store/dst/sqlite.ts",
+        "change": "new",
+        "before": null,
+        "after": true
+      },
+      {
+        "category": "style",
+        "subject": null,
+        "metric": "mutable-arrays",
         "item": "tests/sdk/os.ts",
         "change": "new",
         "before": null,
@@ -23507,6 +24970,42 @@
         "subject": null,
         "metric": "import-extensions",
         "item": "specs/036-handoff/dst/head.ts",
+        "change": "new",
+        "before": null,
+        "after": true
+      },
+      {
+        "category": "style",
+        "subject": null,
+        "metric": "import-extensions",
+        "item": "specs/037-store/Os.d.ts",
+        "change": "new",
+        "before": null,
+        "after": true
+      },
+      {
+        "category": "style",
+        "subject": null,
+        "metric": "import-extensions",
+        "item": "specs/037-store/dst/cells.ts",
+        "change": "new",
+        "before": null,
+        "after": true
+      },
+      {
+        "category": "style",
+        "subject": null,
+        "metric": "import-extensions",
+        "item": "specs/037-store/dst/run.ts",
+        "change": "new",
+        "before": null,
+        "after": true
+      },
+      {
+        "category": "style",
+        "subject": null,
+        "metric": "import-extensions",
+        "item": "specs/037-store/dst/sqlite.ts",
         "change": "new",
         "before": null,
         "after": true
@@ -23542,6 +25041,42 @@
         "category": "style",
         "subject": null,
         "metric": "type-imports",
+        "item": "specs/037-store/Os.d.ts",
+        "change": "new",
+        "before": null,
+        "after": true
+      },
+      {
+        "category": "style",
+        "subject": null,
+        "metric": "type-imports",
+        "item": "specs/037-store/dst/cells.ts",
+        "change": "new",
+        "before": null,
+        "after": true
+      },
+      {
+        "category": "style",
+        "subject": null,
+        "metric": "type-imports",
+        "item": "specs/037-store/dst/run.ts",
+        "change": "new",
+        "before": null,
+        "after": true
+      },
+      {
+        "category": "style",
+        "subject": null,
+        "metric": "type-imports",
+        "item": "specs/037-store/dst/sqlite.ts",
+        "change": "new",
+        "before": null,
+        "after": true
+      },
+      {
+        "category": "style",
+        "subject": null,
+        "metric": "type-imports",
         "item": "tests/sdk/os.ts",
         "change": "new",
         "before": null,
@@ -23561,6 +25096,42 @@
         "subject": null,
         "metric": "uppercase-constants",
         "item": "specs/036-handoff/dst/head.ts",
+        "change": "new",
+        "before": null,
+        "after": true
+      },
+      {
+        "category": "style",
+        "subject": null,
+        "metric": "uppercase-constants",
+        "item": "specs/037-store/Os.d.ts",
+        "change": "new",
+        "before": null,
+        "after": true
+      },
+      {
+        "category": "style",
+        "subject": null,
+        "metric": "uppercase-constants",
+        "item": "specs/037-store/dst/cells.ts",
+        "change": "new",
+        "before": null,
+        "after": true
+      },
+      {
+        "category": "style",
+        "subject": null,
+        "metric": "uppercase-constants",
+        "item": "specs/037-store/dst/run.ts",
+        "change": "new",
+        "before": null,
+        "after": true
+      },
+      {
+        "category": "style",
+        "subject": null,
+        "metric": "uppercase-constants",
+        "item": "specs/037-store/dst/sqlite.ts",
         "change": "new",
         "before": null,
         "after": true
@@ -23596,6 +25167,42 @@
         "category": "style",
         "subject": null,
         "metric": "optional-options",
+        "item": "specs/037-store/Os.d.ts",
+        "change": "new",
+        "before": null,
+        "after": true
+      },
+      {
+        "category": "style",
+        "subject": null,
+        "metric": "optional-options",
+        "item": "specs/037-store/dst/cells.ts",
+        "change": "new",
+        "before": null,
+        "after": true
+      },
+      {
+        "category": "style",
+        "subject": null,
+        "metric": "optional-options",
+        "item": "specs/037-store/dst/run.ts",
+        "change": "new",
+        "before": null,
+        "after": true
+      },
+      {
+        "category": "style",
+        "subject": null,
+        "metric": "optional-options",
+        "item": "specs/037-store/dst/sqlite.ts",
+        "change": "new",
+        "before": null,
+        "after": true
+      },
+      {
+        "category": "style",
+        "subject": null,
+        "metric": "optional-options",
         "item": "tests/sdk/os.ts",
         "change": "new",
         "before": null,
@@ -23615,6 +25222,42 @@
         "subject": null,
         "metric": "option-names",
         "item": "specs/036-handoff/dst/head.ts",
+        "change": "new",
+        "before": null,
+        "after": true
+      },
+      {
+        "category": "style",
+        "subject": null,
+        "metric": "option-names",
+        "item": "specs/037-store/Os.d.ts",
+        "change": "new",
+        "before": null,
+        "after": true
+      },
+      {
+        "category": "style",
+        "subject": null,
+        "metric": "option-names",
+        "item": "specs/037-store/dst/cells.ts",
+        "change": "new",
+        "before": null,
+        "after": true
+      },
+      {
+        "category": "style",
+        "subject": null,
+        "metric": "option-names",
+        "item": "specs/037-store/dst/run.ts",
+        "change": "new",
+        "before": null,
+        "after": true
+      },
+      {
+        "category": "style",
+        "subject": null,
+        "metric": "option-names",
+        "item": "specs/037-store/dst/sqlite.ts",
         "change": "new",
         "before": null,
         "after": true
@@ -23650,6 +25293,42 @@
         "category": "style",
         "subject": null,
         "metric": "positional-parameters",
+        "item": "specs/037-store/Os.d.ts",
+        "change": "new",
+        "before": null,
+        "after": true
+      },
+      {
+        "category": "style",
+        "subject": null,
+        "metric": "positional-parameters",
+        "item": "specs/037-store/dst/cells.ts",
+        "change": "new",
+        "before": null,
+        "after": true
+      },
+      {
+        "category": "style",
+        "subject": null,
+        "metric": "positional-parameters",
+        "item": "specs/037-store/dst/run.ts",
+        "change": "new",
+        "before": null,
+        "after": true
+      },
+      {
+        "category": "style",
+        "subject": null,
+        "metric": "positional-parameters",
+        "item": "specs/037-store/dst/sqlite.ts",
+        "change": "new",
+        "before": null,
+        "after": true
+      },
+      {
+        "category": "style",
+        "subject": null,
+        "metric": "positional-parameters",
         "item": "tests/sdk/os.ts",
         "change": "new",
         "before": null,
@@ -23669,6 +25348,42 @@
         "subject": null,
         "metric": "destructured-parameters",
         "item": "specs/036-handoff/dst/head.ts",
+        "change": "new",
+        "before": null,
+        "after": true
+      },
+      {
+        "category": "style",
+        "subject": null,
+        "metric": "destructured-parameters",
+        "item": "specs/037-store/Os.d.ts",
+        "change": "new",
+        "before": null,
+        "after": true
+      },
+      {
+        "category": "style",
+        "subject": null,
+        "metric": "destructured-parameters",
+        "item": "specs/037-store/dst/cells.ts",
+        "change": "new",
+        "before": null,
+        "after": true
+      },
+      {
+        "category": "style",
+        "subject": null,
+        "metric": "destructured-parameters",
+        "item": "specs/037-store/dst/run.ts",
+        "change": "new",
+        "before": null,
+        "after": true
+      },
+      {
+        "category": "style",
+        "subject": null,
+        "metric": "destructured-parameters",
+        "item": "specs/037-store/dst/sqlite.ts",
         "change": "new",
         "before": null,
         "after": true
@@ -23704,6 +25419,42 @@
         "category": "style",
         "subject": null,
         "metric": "nested-ternaries",
+        "item": "specs/037-store/Os.d.ts",
+        "change": "new",
+        "before": null,
+        "after": true
+      },
+      {
+        "category": "style",
+        "subject": null,
+        "metric": "nested-ternaries",
+        "item": "specs/037-store/dst/cells.ts",
+        "change": "new",
+        "before": null,
+        "after": true
+      },
+      {
+        "category": "style",
+        "subject": null,
+        "metric": "nested-ternaries",
+        "item": "specs/037-store/dst/run.ts",
+        "change": "new",
+        "before": null,
+        "after": true
+      },
+      {
+        "category": "style",
+        "subject": null,
+        "metric": "nested-ternaries",
+        "item": "specs/037-store/dst/sqlite.ts",
+        "change": "new",
+        "before": null,
+        "after": true
+      },
+      {
+        "category": "style",
+        "subject": null,
+        "metric": "nested-ternaries",
         "item": "tests/sdk/os.ts",
         "change": "new",
         "before": null,
@@ -23723,6 +25474,42 @@
         "subject": null,
         "metric": "inline-object-types",
         "item": "specs/036-handoff/dst/head.ts",
+        "change": "new",
+        "before": null,
+        "after": true
+      },
+      {
+        "category": "style",
+        "subject": null,
+        "metric": "inline-object-types",
+        "item": "specs/037-store/Os.d.ts",
+        "change": "new",
+        "before": null,
+        "after": true
+      },
+      {
+        "category": "style",
+        "subject": null,
+        "metric": "inline-object-types",
+        "item": "specs/037-store/dst/cells.ts",
+        "change": "new",
+        "before": null,
+        "after": true
+      },
+      {
+        "category": "style",
+        "subject": null,
+        "metric": "inline-object-types",
+        "item": "specs/037-store/dst/run.ts",
+        "change": "new",
+        "before": null,
+        "after": true
+      },
+      {
+        "category": "style",
+        "subject": null,
+        "metric": "inline-object-types",
+        "item": "specs/037-store/dst/sqlite.ts",
         "change": "new",
         "before": null,
         "after": true
@@ -23758,6 +25545,42 @@
         "category": "style",
         "subject": null,
         "metric": "function-namespaces",
+        "item": "specs/037-store/Os.d.ts",
+        "change": "new",
+        "before": null,
+        "after": true
+      },
+      {
+        "category": "style",
+        "subject": null,
+        "metric": "function-namespaces",
+        "item": "specs/037-store/dst/cells.ts",
+        "change": "new",
+        "before": null,
+        "after": true
+      },
+      {
+        "category": "style",
+        "subject": null,
+        "metric": "function-namespaces",
+        "item": "specs/037-store/dst/run.ts",
+        "change": "new",
+        "before": null,
+        "after": true
+      },
+      {
+        "category": "style",
+        "subject": null,
+        "metric": "function-namespaces",
+        "item": "specs/037-store/dst/sqlite.ts",
+        "change": "new",
+        "before": null,
+        "after": true
+      },
+      {
+        "category": "style",
+        "subject": null,
+        "metric": "function-namespaces",
         "item": "tests/sdk/os.ts",
         "change": "new",
         "before": null,
@@ -23777,6 +25600,42 @@
         "subject": null,
         "metric": "immediate-returns",
         "item": "specs/036-handoff/dst/head.ts",
+        "change": "new",
+        "before": null,
+        "after": true
+      },
+      {
+        "category": "style",
+        "subject": null,
+        "metric": "immediate-returns",
+        "item": "specs/037-store/Os.d.ts",
+        "change": "new",
+        "before": null,
+        "after": true
+      },
+      {
+        "category": "style",
+        "subject": null,
+        "metric": "immediate-returns",
+        "item": "specs/037-store/dst/cells.ts",
+        "change": "new",
+        "before": null,
+        "after": true
+      },
+      {
+        "category": "style",
+        "subject": null,
+        "metric": "immediate-returns",
+        "item": "specs/037-store/dst/run.ts",
+        "change": "new",
+        "before": null,
+        "after": true
+      },
+      {
+        "category": "style",
+        "subject": null,
+        "metric": "immediate-returns",
+        "item": "specs/037-store/dst/sqlite.ts",
         "change": "new",
         "before": null,
         "after": true
@@ -23812,6 +25671,42 @@
         "category": "style",
         "subject": null,
         "metric": "let-across-try",
+        "item": "specs/037-store/Os.d.ts",
+        "change": "new",
+        "before": null,
+        "after": true
+      },
+      {
+        "category": "style",
+        "subject": null,
+        "metric": "let-across-try",
+        "item": "specs/037-store/dst/cells.ts",
+        "change": "new",
+        "before": null,
+        "after": true
+      },
+      {
+        "category": "style",
+        "subject": null,
+        "metric": "let-across-try",
+        "item": "specs/037-store/dst/run.ts",
+        "change": "new",
+        "before": null,
+        "after": true
+      },
+      {
+        "category": "style",
+        "subject": null,
+        "metric": "let-across-try",
+        "item": "specs/037-store/dst/sqlite.ts",
+        "change": "new",
+        "before": null,
+        "after": true
+      },
+      {
+        "category": "style",
+        "subject": null,
+        "metric": "let-across-try",
         "item": "tests/sdk/os.ts",
         "change": "new",
         "before": null,
@@ -23839,6 +25734,42 @@
         "category": "style",
         "subject": null,
         "metric": "section-dividers",
+        "item": "specs/037-store/Os.d.ts",
+        "change": "new",
+        "before": null,
+        "after": true
+      },
+      {
+        "category": "style",
+        "subject": null,
+        "metric": "section-dividers",
+        "item": "specs/037-store/dst/cells.ts",
+        "change": "new",
+        "before": null,
+        "after": true
+      },
+      {
+        "category": "style",
+        "subject": null,
+        "metric": "section-dividers",
+        "item": "specs/037-store/dst/run.ts",
+        "change": "new",
+        "before": null,
+        "after": true
+      },
+      {
+        "category": "style",
+        "subject": null,
+        "metric": "section-dividers",
+        "item": "specs/037-store/dst/sqlite.ts",
+        "change": "new",
+        "before": null,
+        "after": true
+      },
+      {
+        "category": "style",
+        "subject": null,
+        "metric": "section-dividers",
         "item": "tests/sdk/os.ts",
         "change": "new",
         "before": null,
@@ -23883,6 +25814,15 @@
       {
         "category": "documentation",
         "subject": null,
+        "metric": "sentence-words",
+        "item": "specs/037-store/README.md",
+        "change": "new",
+        "before": null,
+        "after": true
+      },
+      {
+        "category": "documentation",
+        "subject": null,
         "metric": "paragraph-words",
         "item": "specs/033-kernel/README.md",
         "change": "new",
@@ -23912,6 +25852,15 @@
         "subject": null,
         "metric": "paragraph-words",
         "item": "specs/036-handoff/README.md",
+        "change": "new",
+        "before": null,
+        "after": true
+      },
+      {
+        "category": "documentation",
+        "subject": null,
+        "metric": "paragraph-words",
+        "item": "specs/037-store/README.md",
         "change": "new",
         "before": null,
         "after": true
@@ -23955,6 +25904,15 @@
       {
         "category": "documentation",
         "subject": null,
+        "metric": "paragraph-sentences",
+        "item": "specs/037-store/README.md",
+        "change": "new",
+        "before": null,
+        "after": true
+      },
+      {
+        "category": "documentation",
+        "subject": null,
         "metric": "passive-voice",
         "item": "specs/033-kernel/README.md",
         "change": "new",
@@ -23984,6 +25942,15 @@
         "subject": null,
         "metric": "passive-voice",
         "item": "specs/036-handoff/README.md",
+        "change": "new",
+        "before": null,
+        "after": true
+      },
+      {
+        "category": "documentation",
+        "subject": null,
+        "metric": "passive-voice",
+        "item": "specs/037-store/README.md",
         "change": "new",
         "before": null,
         "after": true
@@ -24027,6 +25994,15 @@
       {
         "category": "documentation",
         "subject": null,
+        "metric": "wordy-words",
+        "item": "specs/037-store/README.md",
+        "change": "new",
+        "before": null,
+        "after": false
+      },
+      {
+        "category": "documentation",
+        "subject": null,
         "metric": "weasel-words",
         "item": "specs/033-kernel/README.md",
         "change": "new",
@@ -24063,6 +26039,15 @@
       {
         "category": "documentation",
         "subject": null,
+        "metric": "weasel-words",
+        "item": "specs/037-store/README.md",
+        "change": "new",
+        "before": null,
+        "after": true
+      },
+      {
+        "category": "documentation",
+        "subject": null,
         "metric": "second-person",
         "item": "specs/033-kernel/README.md",
         "change": "new",
@@ -24092,6 +26077,15 @@
         "subject": null,
         "metric": "second-person",
         "item": "specs/036-handoff/README.md",
+        "change": "new",
+        "before": null,
+        "after": true
+      },
+      {
+        "category": "documentation",
+        "subject": null,
+        "metric": "second-person",
+        "item": "specs/037-store/README.md",
         "change": "new",
         "before": null,
         "after": true
@@ -24135,6 +26129,15 @@
       {
         "category": "documentation",
         "subject": null,
+        "metric": "conversational-verbs",
+        "item": "specs/037-store/README.md",
+        "change": "new",
+        "before": null,
+        "after": false
+      },
+      {
+        "category": "documentation",
+        "subject": null,
         "metric": "verb-tenses",
         "item": "specs/033-kernel/README.md",
         "change": "new",
@@ -24164,6 +26167,15 @@
         "subject": null,
         "metric": "verb-tenses",
         "item": "specs/036-handoff/README.md",
+        "change": "new",
+        "before": null,
+        "after": false
+      },
+      {
+        "category": "documentation",
+        "subject": null,
+        "metric": "verb-tenses",
+        "item": "specs/037-store/README.md",
         "change": "new",
         "before": null,
         "after": false
@@ -24207,6 +26219,15 @@
       {
         "category": "documentation",
         "subject": null,
+        "metric": "latin-abbreviations",
+        "item": "specs/037-store/README.md",
+        "change": "new",
+        "before": null,
+        "after": true
+      },
+      {
+        "category": "documentation",
+        "subject": null,
         "metric": "semicolons",
         "item": "specs/033-kernel/README.md",
         "change": "new",
@@ -24243,6 +26264,15 @@
       {
         "category": "documentation",
         "subject": null,
+        "metric": "semicolons",
+        "item": "specs/037-store/README.md",
+        "change": "new",
+        "before": null,
+        "after": true
+      },
+      {
+        "category": "documentation",
+        "subject": null,
         "metric": "em-dashes",
         "item": "specs/033-kernel/README.md",
         "change": "new",
@@ -24272,6 +26302,15 @@
         "subject": null,
         "metric": "em-dashes",
         "item": "specs/036-handoff/README.md",
+        "change": "new",
+        "before": null,
+        "after": true
+      },
+      {
+        "category": "documentation",
+        "subject": null,
+        "metric": "em-dashes",
+        "item": "specs/037-store/README.md",
         "change": "new",
         "before": null,
         "after": true
@@ -24293,6 +26332,42 @@
         "change": "new",
         "before": null,
         "after": true
+      },
+      {
+        "category": "documentation",
+        "subject": null,
+        "metric": "module-docs",
+        "item": "specs/037-store/Os.d.ts",
+        "change": "new",
+        "before": null,
+        "after": false
+      },
+      {
+        "category": "documentation",
+        "subject": null,
+        "metric": "module-docs",
+        "item": "specs/037-store/dst/cells.ts",
+        "change": "new",
+        "before": null,
+        "after": false
+      },
+      {
+        "category": "documentation",
+        "subject": null,
+        "metric": "module-docs",
+        "item": "specs/037-store/dst/run.ts",
+        "change": "new",
+        "before": null,
+        "after": false
+      },
+      {
+        "category": "documentation",
+        "subject": null,
+        "metric": "module-docs",
+        "item": "specs/037-store/dst/sqlite.ts",
+        "change": "new",
+        "before": null,
+        "after": false
       },
       {
         "category": "documentation",
@@ -24317,6 +26392,42 @@
         "subject": null,
         "metric": "export-docs",
         "item": "specs/036-handoff/dst/head.ts",
+        "change": "new",
+        "before": null,
+        "after": true
+      },
+      {
+        "category": "documentation",
+        "subject": null,
+        "metric": "export-docs",
+        "item": "specs/037-store/Os.d.ts",
+        "change": "new",
+        "before": null,
+        "after": true
+      },
+      {
+        "category": "documentation",
+        "subject": null,
+        "metric": "export-docs",
+        "item": "specs/037-store/dst/cells.ts",
+        "change": "new",
+        "before": null,
+        "after": true
+      },
+      {
+        "category": "documentation",
+        "subject": null,
+        "metric": "export-docs",
+        "item": "specs/037-store/dst/run.ts",
+        "change": "new",
+        "before": null,
+        "after": true
+      },
+      {
+        "category": "documentation",
+        "subject": null,
+        "metric": "export-docs",
+        "item": "specs/037-store/dst/sqlite.ts",
         "change": "new",
         "before": null,
         "after": true
@@ -24344,6 +26455,42 @@
         "subject": null,
         "metric": "property-docs",
         "item": "specs/036-handoff/dst/head.ts",
+        "change": "new",
+        "before": null,
+        "after": true
+      },
+      {
+        "category": "documentation",
+        "subject": null,
+        "metric": "property-docs",
+        "item": "specs/037-store/Os.d.ts",
+        "change": "new",
+        "before": null,
+        "after": true
+      },
+      {
+        "category": "documentation",
+        "subject": null,
+        "metric": "property-docs",
+        "item": "specs/037-store/dst/cells.ts",
+        "change": "new",
+        "before": null,
+        "after": true
+      },
+      {
+        "category": "documentation",
+        "subject": null,
+        "metric": "property-docs",
+        "item": "specs/037-store/dst/run.ts",
+        "change": "new",
+        "before": null,
+        "after": true
+      },
+      {
+        "category": "documentation",
+        "subject": null,
+        "metric": "property-docs",
+        "item": "specs/037-store/dst/sqlite.ts",
         "change": "new",
         "before": null,
         "after": true
@@ -24378,6 +26525,33 @@
       {
         "category": "architecture",
         "subject": null,
+        "metric": "module-cycle",
+        "item": "specs/037-store/dst/cells.ts",
+        "change": "new",
+        "before": null,
+        "after": null
+      },
+      {
+        "category": "architecture",
+        "subject": null,
+        "metric": "module-cycle",
+        "item": "specs/037-store/dst/run.ts",
+        "change": "new",
+        "before": null,
+        "after": true
+      },
+      {
+        "category": "architecture",
+        "subject": null,
+        "metric": "module-cycle",
+        "item": "specs/037-store/dst/sqlite.ts",
+        "change": "new",
+        "before": null,
+        "after": true
+      },
+      {
+        "category": "architecture",
+        "subject": null,
         "metric": "tangle",
         "item": "specs/034-volume/dst/worker.ts",
         "change": "new",
@@ -24389,6 +26563,33 @@
         "subject": null,
         "metric": "tangle",
         "item": "specs/036-handoff/dst/head.ts",
+        "change": "new",
+        "before": null,
+        "after": true
+      },
+      {
+        "category": "architecture",
+        "subject": null,
+        "metric": "tangle",
+        "item": "specs/037-store/dst/cells.ts",
+        "change": "new",
+        "before": null,
+        "after": null
+      },
+      {
+        "category": "architecture",
+        "subject": null,
+        "metric": "tangle",
+        "item": "specs/037-store/dst/run.ts",
+        "change": "new",
+        "before": null,
+        "after": true
+      },
+      {
+        "category": "architecture",
+        "subject": null,
+        "metric": "tangle",
+        "item": "specs/037-store/dst/sqlite.ts",
         "change": "new",
         "before": null,
         "after": true
@@ -24414,6 +26615,33 @@
       {
         "category": "architecture",
         "subject": null,
+        "metric": "field-leak",
+        "item": "specs/037-store/dst/cells.ts",
+        "change": "new",
+        "before": null,
+        "after": null
+      },
+      {
+        "category": "architecture",
+        "subject": null,
+        "metric": "field-leak",
+        "item": "specs/037-store/dst/run.ts",
+        "change": "new",
+        "before": null,
+        "after": true
+      },
+      {
+        "category": "architecture",
+        "subject": null,
+        "metric": "field-leak",
+        "item": "specs/037-store/dst/sqlite.ts",
+        "change": "new",
+        "before": null,
+        "after": true
+      },
+      {
+        "category": "architecture",
+        "subject": null,
         "metric": "shallow-module",
         "item": "specs/034-volume/dst/worker.ts",
         "change": "new",
@@ -24432,6 +26660,33 @@
       {
         "category": "architecture",
         "subject": null,
+        "metric": "shallow-module",
+        "item": "specs/037-store/dst/cells.ts",
+        "change": "new",
+        "before": null,
+        "after": null
+      },
+      {
+        "category": "architecture",
+        "subject": null,
+        "metric": "shallow-module",
+        "item": "specs/037-store/dst/run.ts",
+        "change": "new",
+        "before": null,
+        "after": true
+      },
+      {
+        "category": "architecture",
+        "subject": null,
+        "metric": "shallow-module",
+        "item": "specs/037-store/dst/sqlite.ts",
+        "change": "new",
+        "before": null,
+        "after": true
+      },
+      {
+        "category": "architecture",
+        "subject": null,
         "metric": "import-cycles",
         "item": "specs/034-volume/dst/worker.ts",
         "change": "new",
@@ -24443,6 +26698,42 @@
         "subject": null,
         "metric": "import-cycles",
         "item": "specs/036-handoff/dst/head.ts",
+        "change": "new",
+        "before": null,
+        "after": true
+      },
+      {
+        "category": "architecture",
+        "subject": null,
+        "metric": "import-cycles",
+        "item": "specs/037-store/Os.d.ts",
+        "change": "new",
+        "before": null,
+        "after": true
+      },
+      {
+        "category": "architecture",
+        "subject": null,
+        "metric": "import-cycles",
+        "item": "specs/037-store/dst/cells.ts",
+        "change": "new",
+        "before": null,
+        "after": true
+      },
+      {
+        "category": "architecture",
+        "subject": null,
+        "metric": "import-cycles",
+        "item": "specs/037-store/dst/run.ts",
+        "change": "new",
+        "before": null,
+        "after": true
+      },
+      {
+        "category": "architecture",
+        "subject": null,
+        "metric": "import-cycles",
+        "item": "specs/037-store/dst/sqlite.ts",
         "change": "new",
         "before": null,
         "after": true
@@ -24470,6 +26761,42 @@
         "subject": null,
         "metric": "namespace-imports",
         "item": "specs/036-handoff/dst/head.ts",
+        "change": "new",
+        "before": null,
+        "after": true
+      },
+      {
+        "category": "architecture",
+        "subject": null,
+        "metric": "namespace-imports",
+        "item": "specs/037-store/Os.d.ts",
+        "change": "new",
+        "before": null,
+        "after": true
+      },
+      {
+        "category": "architecture",
+        "subject": null,
+        "metric": "namespace-imports",
+        "item": "specs/037-store/dst/cells.ts",
+        "change": "new",
+        "before": null,
+        "after": true
+      },
+      {
+        "category": "architecture",
+        "subject": null,
+        "metric": "namespace-imports",
+        "item": "specs/037-store/dst/run.ts",
+        "change": "new",
+        "before": null,
+        "after": true
+      },
+      {
+        "category": "architecture",
+        "subject": null,
+        "metric": "namespace-imports",
+        "item": "specs/037-store/dst/sqlite.ts",
         "change": "new",
         "before": null,
         "after": true
@@ -24505,6 +26832,42 @@
         "category": "architecture",
         "subject": null,
         "metric": "node-imports",
+        "item": "specs/037-store/Os.d.ts",
+        "change": "new",
+        "before": null,
+        "after": true
+      },
+      {
+        "category": "architecture",
+        "subject": null,
+        "metric": "node-imports",
+        "item": "specs/037-store/dst/cells.ts",
+        "change": "new",
+        "before": null,
+        "after": false
+      },
+      {
+        "category": "architecture",
+        "subject": null,
+        "metric": "node-imports",
+        "item": "specs/037-store/dst/run.ts",
+        "change": "new",
+        "before": null,
+        "after": false
+      },
+      {
+        "category": "architecture",
+        "subject": null,
+        "metric": "node-imports",
+        "item": "specs/037-store/dst/sqlite.ts",
+        "change": "new",
+        "before": null,
+        "after": true
+      },
+      {
+        "category": "architecture",
+        "subject": null,
+        "metric": "node-imports",
         "item": "tests/sdk/os.ts",
         "change": "new",
         "before": null,
@@ -24532,6 +26895,42 @@
         "category": "architecture",
         "subject": null,
         "metric": "flat-reexports",
+        "item": "specs/037-store/Os.d.ts",
+        "change": "new",
+        "before": null,
+        "after": true
+      },
+      {
+        "category": "architecture",
+        "subject": null,
+        "metric": "flat-reexports",
+        "item": "specs/037-store/dst/cells.ts",
+        "change": "new",
+        "before": null,
+        "after": true
+      },
+      {
+        "category": "architecture",
+        "subject": null,
+        "metric": "flat-reexports",
+        "item": "specs/037-store/dst/run.ts",
+        "change": "new",
+        "before": null,
+        "after": true
+      },
+      {
+        "category": "architecture",
+        "subject": null,
+        "metric": "flat-reexports",
+        "item": "specs/037-store/dst/sqlite.ts",
+        "change": "new",
+        "before": null,
+        "after": true
+      },
+      {
+        "category": "architecture",
+        "subject": null,
+        "metric": "flat-reexports",
         "item": "tests/sdk/os.ts",
         "change": "new",
         "before": null,
@@ -24551,6 +26950,42 @@
         "subject": null,
         "metric": "dynamic-imports",
         "item": "specs/036-handoff/dst/head.ts",
+        "change": "new",
+        "before": null,
+        "after": true
+      },
+      {
+        "category": "architecture",
+        "subject": null,
+        "metric": "dynamic-imports",
+        "item": "specs/037-store/Os.d.ts",
+        "change": "new",
+        "before": null,
+        "after": true
+      },
+      {
+        "category": "architecture",
+        "subject": null,
+        "metric": "dynamic-imports",
+        "item": "specs/037-store/dst/cells.ts",
+        "change": "new",
+        "before": null,
+        "after": true
+      },
+      {
+        "category": "architecture",
+        "subject": null,
+        "metric": "dynamic-imports",
+        "item": "specs/037-store/dst/run.ts",
+        "change": "new",
+        "before": null,
+        "after": true
+      },
+      {
+        "category": "architecture",
+        "subject": null,
+        "metric": "dynamic-imports",
+        "item": "specs/037-store/dst/sqlite.ts",
         "change": "new",
         "before": null,
         "after": true
@@ -24578,6 +27013,42 @@
         "subject": null,
         "metric": "side-effect-imports",
         "item": "specs/036-handoff/dst/head.ts",
+        "change": "new",
+        "before": null,
+        "after": true
+      },
+      {
+        "category": "architecture",
+        "subject": null,
+        "metric": "side-effect-imports",
+        "item": "specs/037-store/Os.d.ts",
+        "change": "new",
+        "before": null,
+        "after": true
+      },
+      {
+        "category": "architecture",
+        "subject": null,
+        "metric": "side-effect-imports",
+        "item": "specs/037-store/dst/cells.ts",
+        "change": "new",
+        "before": null,
+        "after": true
+      },
+      {
+        "category": "architecture",
+        "subject": null,
+        "metric": "side-effect-imports",
+        "item": "specs/037-store/dst/run.ts",
+        "change": "new",
+        "before": null,
+        "after": true
+      },
+      {
+        "category": "architecture",
+        "subject": null,
+        "metric": "side-effect-imports",
+        "item": "specs/037-store/dst/sqlite.ts",
         "change": "new",
         "before": null,
         "after": true
@@ -24605,6 +27076,42 @@
         "subject": null,
         "metric": "classes",
         "item": "specs/036-handoff/dst/head.ts",
+        "change": "new",
+        "before": null,
+        "after": true
+      },
+      {
+        "category": "architecture",
+        "subject": null,
+        "metric": "classes",
+        "item": "specs/037-store/Os.d.ts",
+        "change": "new",
+        "before": null,
+        "after": true
+      },
+      {
+        "category": "architecture",
+        "subject": null,
+        "metric": "classes",
+        "item": "specs/037-store/dst/cells.ts",
+        "change": "new",
+        "before": null,
+        "after": true
+      },
+      {
+        "category": "architecture",
+        "subject": null,
+        "metric": "classes",
+        "item": "specs/037-store/dst/run.ts",
+        "change": "new",
+        "before": null,
+        "after": true
+      },
+      {
+        "category": "architecture",
+        "subject": null,
+        "metric": "classes",
+        "item": "specs/037-store/dst/sqlite.ts",
         "change": "new",
         "before": null,
         "after": true
@@ -24632,6 +27139,42 @@
         "subject": null,
         "metric": "error-names",
         "item": "specs/036-handoff/dst/head.ts",
+        "change": "new",
+        "before": null,
+        "after": true
+      },
+      {
+        "category": "architecture",
+        "subject": null,
+        "metric": "error-names",
+        "item": "specs/037-store/Os.d.ts",
+        "change": "new",
+        "before": null,
+        "after": true
+      },
+      {
+        "category": "architecture",
+        "subject": null,
+        "metric": "error-names",
+        "item": "specs/037-store/dst/cells.ts",
+        "change": "new",
+        "before": null,
+        "after": true
+      },
+      {
+        "category": "architecture",
+        "subject": null,
+        "metric": "error-names",
+        "item": "specs/037-store/dst/run.ts",
+        "change": "new",
+        "before": null,
+        "after": true
+      },
+      {
+        "category": "architecture",
+        "subject": null,
+        "metric": "error-names",
+        "item": "specs/037-store/dst/sqlite.ts",
         "change": "new",
         "before": null,
         "after": true
@@ -24659,6 +27202,42 @@
         "subject": null,
         "metric": "this-outside-classes",
         "item": "specs/036-handoff/dst/head.ts",
+        "change": "new",
+        "before": null,
+        "after": true
+      },
+      {
+        "category": "architecture",
+        "subject": null,
+        "metric": "this-outside-classes",
+        "item": "specs/037-store/Os.d.ts",
+        "change": "new",
+        "before": null,
+        "after": true
+      },
+      {
+        "category": "architecture",
+        "subject": null,
+        "metric": "this-outside-classes",
+        "item": "specs/037-store/dst/cells.ts",
+        "change": "new",
+        "before": null,
+        "after": true
+      },
+      {
+        "category": "architecture",
+        "subject": null,
+        "metric": "this-outside-classes",
+        "item": "specs/037-store/dst/run.ts",
+        "change": "new",
+        "before": null,
+        "after": true
+      },
+      {
+        "category": "architecture",
+        "subject": null,
+        "metric": "this-outside-classes",
+        "item": "specs/037-store/dst/sqlite.ts",
         "change": "new",
         "before": null,
         "after": true
@@ -24686,6 +27265,42 @@
         "subject": null,
         "metric": "module-state",
         "item": "specs/036-handoff/dst/head.ts",
+        "change": "new",
+        "before": null,
+        "after": true
+      },
+      {
+        "category": "architecture",
+        "subject": null,
+        "metric": "module-state",
+        "item": "specs/037-store/Os.d.ts",
+        "change": "new",
+        "before": null,
+        "after": true
+      },
+      {
+        "category": "architecture",
+        "subject": null,
+        "metric": "module-state",
+        "item": "specs/037-store/dst/cells.ts",
+        "change": "new",
+        "before": null,
+        "after": true
+      },
+      {
+        "category": "architecture",
+        "subject": null,
+        "metric": "module-state",
+        "item": "specs/037-store/dst/run.ts",
+        "change": "new",
+        "before": null,
+        "after": true
+      },
+      {
+        "category": "architecture",
+        "subject": null,
+        "metric": "module-state",
+        "item": "specs/037-store/dst/sqlite.ts",
         "change": "new",
         "before": null,
         "after": true
@@ -24707,19 +27322,19 @@
         "metric": "cell-start",
         "item": null,
         "change": "within noise",
-        "before": 922000,
-        "after": 919500,
+        "before": 848000,
+        "after": 835000,
         "pairs": 8,
-        "agree": 4
+        "agree": 5
       },
       {
         "category": "cells",
         "subject": null,
         "metric": "idle-rss",
         "item": null,
-        "change": "within noise",
-        "before": 1892352,
-        "after": 1933312,
+        "change": "better",
+        "before": 2138112,
+        "after": 1892352,
         "pairs": 8,
         "agree": 8
       },
@@ -24729,8 +27344,8 @@
         "metric": "cpu-loop",
         "item": null,
         "change": "within noise",
-        "before": 761000,
-        "after": 768500,
+        "before": 748500,
+        "after": 742000,
         "pairs": 8,
         "agree": 5
       },
@@ -24740,10 +27355,10 @@
         "metric": "cpu-calls",
         "item": null,
         "change": "within noise",
-        "before": 4943000,
-        "after": 4926500,
+        "before": 4924500,
+        "after": 4911000,
         "pairs": 8,
-        "agree": 5
+        "agree": 6
       },
       {
         "category": "cells",
@@ -24751,10 +27366,10 @@
         "metric": "cpu-json",
         "item": null,
         "change": "within noise",
-        "before": 18415500,
-        "after": 18302500,
+        "before": 18145500,
+        "after": 18255500,
         "pairs": 8,
-        "agree": 5
+        "agree": 6
       },
       {
         "category": "cells",
@@ -24762,10 +27377,10 @@
         "metric": "cpu-regexp",
         "item": null,
         "change": "within noise",
-        "before": 7784000,
-        "after": 7768000,
+        "before": 7674500,
+        "after": 7660500,
         "pairs": 8,
-        "agree": 3
+        "agree": 5
       },
       {
         "category": "cells",
@@ -24773,10 +27388,10 @@
         "metric": "cpu-strings",
         "item": null,
         "change": "within noise",
-        "before": 11901500,
-        "after": 11899000,
+        "before": 11772000,
+        "after": 11801000,
         "pairs": 8,
-        "agree": 5
+        "agree": 6
       },
       {
         "category": "cells",
@@ -24784,8 +27399,8 @@
         "metric": "cpu-objects",
         "item": null,
         "change": "within noise",
-        "before": 136560500,
-        "after": 136163000,
+        "before": 135214000,
+        "after": 135141500,
         "pairs": 8,
         "agree": 5
       },
@@ -24795,8 +27410,8 @@
         "metric": "work-rss",
         "item": null,
         "change": "within noise",
-        "before": 23912448,
-        "after": 23949312,
+        "before": 23949312,
+        "after": 23912448,
         "pairs": 8,
         "agree": 8
       },
@@ -24806,8 +27421,8 @@
         "metric": "cpu-promises",
         "item": null,
         "change": "within noise",
-        "before": 6269000,
-        "after": 6274000,
+        "before": 6099000,
+        "after": 6105500,
         "pairs": 8,
         "agree": 4
       },
@@ -24820,7 +27435,7 @@
         "before": 38000,
         "after": 38000,
         "pairs": 8,
-        "agree": 3
+        "agree": 2
       },
       {
         "category": "cells",
@@ -24828,8 +27443,8 @@
         "metric": "tool-call",
         "item": null,
         "change": "within noise",
-        "before": 27650,
-        "after": 29650,
+        "before": 27800,
+        "after": 28700,
         "pairs": 8,
         "agree": 3
       },
@@ -24839,8 +27454,8 @@
         "metric": "thaw",
         "item": null,
         "change": "within noise",
-        "before": 3383000,
-        "after": 3325000,
+        "before": 3185500,
+        "after": 3190000,
         "pairs": 8,
         "agree": 4
       }
