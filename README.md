@@ -58,6 +58,9 @@ zig fetch --save git+https://github.com/wevm/zembed.git
 cargo add --git https://github.com/wevm/zembed zembed
 ```
 
+On `wasm32-unknown-unknown`, install [`WasmHost`](bindings/rust/examples/cell.rs) with two clocks and a seed source before a cell starts.
+Drive timers through `Runtime::start` and `Cell::resolve`. On this target `Runtime::run` returns `Error::Timer` for pending timers.
+
 ## Concepts
 
 The [specs](specs/) explain how zembed works, from the [register stack](specs/005-register-stack/)

@@ -2,7 +2,7 @@
 const std = @import("std");
 const backend = @import("backend");
 const Cell = backend.Cell;
-const pages = std.heap.page_allocator;
+const pages = if (@import("builtin").cpu.arch.isWasm()) std.heap.wasm_allocator else std.heap.page_allocator;
 
 // Fixed pairs borrow bytes for the duration of a call. A report borrows until the next call.
 const Bytes = extern struct {

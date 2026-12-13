@@ -98,14 +98,15 @@ pub fn build(b: *std.Build) void {
     const realm_stored = b.createModule(.{ .root_source_file = realm_files.add("stored.zig", stored_zig) });
 
     // The cell, the second module consumers import, on the engine above.
+    const bare_wasm = target.result.cpu.arch.isWasm() and target.result.os.tag == .freestanding;
     const cell = b.addModule("cell", .{
         .root_source_file = b.path("src/cell/cell.zig"),
         .target = target,
         .optimize = optimize,
-        .link_libc = target.result.os.tag != .linux,
+        .link_libc = !bare_wasm and target.result.os.tag != .linux,
         .imports = &.{
             .{ .name = "js", .module = zembed },
-            .{ .name = "realm_image", .module = realm_stored },
+            .{ .name = "realm_image", .module = if (bare_wasm) realm_image else realm_stored },
             .{ .name = "cellrun", .module = b.createModule(.{ .root_source_file = b.path("src/cell/cellrun.zig"), .target = target, .optimize = optimize }) },
         },
     });
@@ -149,7 +150,7 @@ pub fn build(b: *std.Build) void {
             .root_source_file = b.path("bindings/rust/bridge.zig"),
             .target = target,
             .optimize = optimize,
-            .pic = true,
+            .pic = !bare_wasm,
             .strip = strip,
             .imports = &.{.{ .name = "backend", .module = cell }},
         }),

@@ -1,9 +1,11 @@
-//! Native JavaScript and TypeScript cells. Drive a cell one stop at a time with
-//! [`Runtime::start`], or supply asynchronous callbacks to [`Runtime::run`].
+//! Drive JavaScript and TypeScript cells with [`Runtime::start`] or [`Runtime::run`].
+//! On bare Wasm, install `WasmHost` before starting cells and drive timers through `start`.
 mod native;
 mod report;
 mod run;
 
+#[cfg(all(target_arch = "wasm32", target_os = "unknown"))]
+pub use native::WasmHost;
 pub use run::{EventHandler, RunOptions, RunResult, Tool, ToolFuture};
 pub use serde_json::{Value, json};
 use std::{collections::BTreeMap, fmt};

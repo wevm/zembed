@@ -54,9 +54,14 @@ extern "c" fn getentropy(buf: [*]u8, len: usize) c_int;
 // On Linux the kernel supplies both clocks and entropy without a dynamic loader.
 const linux_host = @import("builtin").os.tag == .linux;
 const system = if (linux_host) std.os.linux else std.c;
+const bare_wasm = is_wasm and @import("builtin").os.tag == .freestanding;
+extern fn zembed_seed() u64;
+extern fn zembed_wall_ms() f64;
+extern fn zembed_monotonic_ms() f64;
 
 /// A nonzero seed from the system, or from the clocks when the entropy call fails.
 fn drawSeed() u64 {
+    if (bare_wasm) return zembed_seed();
     var seed: u64 = 0;
     const bytes = std.mem.asBytes(&seed);
     const ok = if (linux_host)
@@ -88,6 +93,7 @@ const regexp_bytes = 1 << 18;
 
 /// The system's wall clock in whole milliseconds, which `Date` reads.
 fn wallClock() f64 {
+    if (bare_wasm) return zembed_wall_ms();
     var ts: system.timespec = undefined;
     if (system.clock_gettime(.REALTIME, &ts) != 0) return 0;
     const ms = @as(f64, @floatFromInt(ts.sec)) * 1000 + @as(f64, @floatFromInt(@divTrunc(ts.nsec, 1_000_000)));
@@ -97,6 +103,7 @@ fn wallClock() f64 {
 
 /// The system's monotonic clock in milliseconds, which `performance.now()` reads.
 fn monotonicClock() f64 {
+    if (bare_wasm) return zembed_monotonic_ms();
     var ts: system.timespec = undefined;
     if (system.clock_gettime(.MONOTONIC, &ts) != 0) return 0;
     const ms = @as(f64, @floatFromInt(ts.sec)) * 1000 + @as(f64, @floatFromInt(ts.nsec)) / 1e6;

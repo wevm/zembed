@@ -6,6 +6,49 @@
 use crate::{Error, Language, Limits, Status};
 use std::{ffi::c_void, ptr, slice};
 
+/// Clock and entropy sources for a single-threaded bare Wasm instance.
+#[cfg(all(target_arch = "wasm32", target_os = "unknown"))]
+pub struct WasmHost {
+    /// Milliseconds since the Unix epoch.
+    pub wall_ms: fn() -> f64,
+    /// Milliseconds since a stable origin.
+    pub monotonic_ms: fn() -> f64,
+    /// Fresh seed for each cell.
+    pub seed: fn() -> u64,
+}
+
+#[cfg(all(target_arch = "wasm32", target_os = "unknown"))]
+static HOST: std::sync::OnceLock<WasmHost> = std::sync::OnceLock::new();
+
+#[cfg(all(target_arch = "wasm32", target_os = "unknown"))]
+impl WasmHost {
+    /// Set the instance's sources. Repeated calls preserve the first host.
+    pub fn install(self) {
+        HOST.get_or_init(|| self);
+    }
+}
+
+#[cfg(all(target_arch = "wasm32", target_os = "unknown"))]
+// SAFETY: The private Zig bridge declares this unique symbol with the same scalar ABI.
+#[unsafe(no_mangle)]
+extern "C" fn zembed_wall_ms() -> f64 {
+    HOST.get().map_or(0.0, |host| (host.wall_ms)())
+}
+
+#[cfg(all(target_arch = "wasm32", target_os = "unknown"))]
+// SAFETY: The private Zig bridge declares this unique symbol with the same scalar ABI.
+#[unsafe(no_mangle)]
+extern "C" fn zembed_monotonic_ms() -> f64 {
+    HOST.get().map_or(0.0, |host| (host.monotonic_ms)())
+}
+
+#[cfg(all(target_arch = "wasm32", target_os = "unknown"))]
+// SAFETY: The private Zig bridge declares this unique symbol with the same scalar ABI.
+#[unsafe(no_mangle)]
+extern "C" fn zembed_seed() -> u64 {
+    HOST.get().map_or(1, |host| (host.seed)().max(1))
+}
+
 #[repr(C)]
 struct Bytes {
     ptr: *const u8,
@@ -75,6 +118,8 @@ impl Handle {
         limits: Limits,
         context: &str,
     ) -> Result<(Self, Status), Error> {
+        #[cfg(all(target_arch = "wasm32", target_os = "unknown"))]
+        HOST.get().ok_or(Error::Open)?;
         let mut ptr = spare.as_ref().map_or(ptr::null_mut(), |s| s.0);
         let mut code = -1;
         // SAFETY: The cell copies the source and consumes the context before returning.
@@ -99,6 +144,8 @@ impl Handle {
     }
 
     pub(crate) fn restore(snapshot: &[u8], limits: Limits) -> Result<(Self, Status), Error> {
+        #[cfg(all(target_arch = "wasm32", target_os = "unknown"))]
+        HOST.get().ok_or(Error::Restore)?;
         let mut ptr = ptr::null_mut();
         let mut code = -1;
         // SAFETY: Cell.thaw copies source and engine data into its own buffers.

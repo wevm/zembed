@@ -112,6 +112,17 @@ jobs:
           cargo build --locked --example parity
           cargo run --locked --example cell
 
+      - name: Rust Wasm
+        run: |
+          rustup target add wasm32-unknown-unknown
+          cargo build --locked --release --target wasm32-unknown-unknown --example cell
+          node --input-type=module <<'JS'
+          import { readFileSync } from 'node:fs'
+          const bytes = readFileSync('target/wasm32-unknown-unknown/release/examples/cell.wasm')
+          const { instance } = await WebAssembly.instantiate(bytes)
+          process.exitCode = instance.exports.main(0, 0)
+          JS
+
       - name: Check TypeScript
         working-directory: bindings/ts
         run: |

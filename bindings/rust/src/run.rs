@@ -133,6 +133,16 @@ impl Runtime {
             if cell.state.pending.len() > 256 {
                 return Ok(result.fail("More than 256 pending calls."));
             }
+            // Bare Wasm has no timer thread. The caller can settle timers through Cell.
+            #[cfg(all(target_arch = "wasm32", target_os = "unknown"))]
+            if cell
+                .state
+                .pending
+                .iter()
+                .any(|call| matches!(call, Call::Timer { .. }))
+            {
+                return Err(Error::Timer);
+            }
             work.dispatch(&cell.state.pending, &mut options.tools);
             let (id, reply) = poll_fn(|cx| work.poll(cx)).await?;
             match reply {
@@ -157,7 +167,7 @@ impl<'a> Work<'a> {
     fn dispatch(&mut self, pending: &[Call], tools: &mut BTreeMap<String, Tool<'a>>) {
         self.timers
             .retain(|id, _| pending.iter().any(|call| call.id() == *id));
-        let now = Instant::now();
+        let now = std::cell::LazyCell::new(Instant::now);
         for call in pending {
             match call {
                 Call::Tool {
@@ -180,7 +190,7 @@ impl<'a> Work<'a> {
                 }
                 Call::Timer { id, delay_ms } => {
                     let delay = Duration::from_millis(u64::from(*delay_ms));
-                    self.timers.entry(*id).or_insert(now + delay);
+                    self.timers.entry(*id).or_insert(*now + delay);
                 }
             }
         }

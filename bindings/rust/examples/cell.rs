@@ -3,6 +3,14 @@ use std::io::{self, Write};
 use zembed::{Event, Language, Output, Runtime, StartOptions, Status, json};
 
 fn main() -> io::Result<()> {
+    // This example uses a fixed clock and seed. Applications supply their platform sources.
+    #[cfg(all(target_arch = "wasm32", target_os = "unknown"))]
+    zembed::WasmHost {
+        wall_ms: || 1_700_000_000_000.0,
+        monotonic_ms: || 42.0,
+        seed: || 7,
+    }
+    .install();
     let runtime = Runtime::new();
     let tools = serde_json::value::to_raw_value(&["count"])?;
     let mut cell = runtime

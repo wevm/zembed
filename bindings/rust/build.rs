@@ -7,11 +7,18 @@ use std::{
 };
 
 fn main() -> io::Result<()> {
-    assert_eq!(
-        env::var_os("HOST"),
-        env::var_os("TARGET"),
-        "native builds only"
-    );
+    let mut zig = Command::new("zig");
+    zig.current_dir("../..").args(["build", "rust"]);
+    if env::var("TARGET").as_deref() == Ok("wasm32-unknown-unknown") {
+        zig.args(["-Dtarget=wasm32-freestanding", "-Doptimize=ReleaseSmall"]);
+    } else {
+        assert_eq!(
+            env::var_os("HOST"),
+            env::var_os("TARGET"),
+            "unsupported target"
+        );
+        zig.arg("-Doptimize=ReleaseSafe");
+    }
     let out =
         PathBuf::from(env::var_os("OUT_DIR").ok_or_else(|| io::Error::other("missing OUT_DIR"))?);
     let mut stdout = io::stdout().lock();
@@ -24,11 +31,7 @@ fn main() -> io::Result<()> {
     ] {
         writeln!(stdout, "cargo:rerun-if-changed={path}")?;
     }
-    let status = Command::new("zig")
-        .current_dir("../..")
-        .args(["build", "rust", "-Doptimize=ReleaseSafe", "--prefix"])
-        .arg(&out)
-        .status()?;
+    let status = zig.arg("--prefix").arg(&out).status()?;
     assert!(status.success(), "zig build rust failed");
     writeln!(
         stdout,
