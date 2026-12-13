@@ -6,7 +6,7 @@
 //! The cell reserves source 1 for the prelude. Both images keep its compiled function
 //! in `Realm.host` and retain the source for stack traces and Function.toString.
 //!
-//! jsimage OUT STORED PRELUDE COMPRESSED_SOURCE
+//! jsimage OUT STORED PRELUDE COMPRESSED_SOURCE [CONTRACT SCRIPT...]
 const std = @import("std");
 const js = @import("js");
 const assert = std.debug.assert;
@@ -15,8 +15,8 @@ pub fn main(init: std.process.Init) !void {
     const io = init.io;
     const gpa = init.gpa;
     const args = try init.minimal.args.toSlice(init.arena.allocator());
-    if (args.len != 5) {
-        std.debug.print("usage: jsimage OUT STORED PRELUDE COMPRESSED_SOURCE\n", .{});
+    if (args.len < 5) {
+        std.debug.print("usage: jsimage OUT STORED PRELUDE COMPRESSED_SOURCE [CONTRACT SCRIPT...]\n", .{});
         std.process.exit(2);
     }
     const memory = try gpa.alignedAlloc(u8, .@"16", 16 << 20);
@@ -48,6 +48,7 @@ pub fn main(init: std.process.Init) !void {
         .value => |f| engine.realm.host = f.payload(),
         else => return error.ScriptFailed,
     }
+    if (args.len > 5) try install(engine, io, gpa, args[5..]);
     var source: std.Io.Writer.Allocating = .init(gpa);
     defer source.deinit();
     try js.lz.compressImage(gpa, script, &source.writer);
@@ -78,4 +79,53 @@ pub fn main(init: std.process.Init) !void {
         }
         try std.Io.Dir.cwd().writeFile(io, .{ .sub_path = path, .data = out.written() });
     }
+}
+
+fn install(engine: *js.vm.Vm, io: std.Io, gpa: std.mem.Allocator, inputs: []const [:0]const u8) !void {
+    assert(inputs.len > 0);
+    assert(engine.realm.host != 0);
+    // The image tool builds one realm per process. A missing clock would silently
+    // bake the Unix epoch into every cell that uses the image.
+    const Clock = struct {
+        var read = false;
+        fn now() f64 {
+            read = true;
+            return 0;
+        }
+    };
+    engine.clock = Clock.now;
+    engine.monotonic = Clock.now;
+    engine.fuel = 10_000_000;
+    const seed = engine.random_state;
+    var identity = std.crypto.hash.sha2.Sha256.init(.{});
+    identity.update(inputs[0]);
+    identity.update(&.{0});
+    for (inputs[1..]) |path| {
+        const script = try std.Io.Dir.cwd().readFileAlloc(io, path, gpa, .limited(4 << 20));
+        defer gpa.free(script);
+        errdefer std.debug.print("image setup failed: {s}\n", .{path});
+        identity.update(&std.mem.toBytes(std.mem.nativeToLittle(u32, @intCast(script.len))));
+        identity.update(script);
+        // Source 3 marks host builtins, distinct from the engine's specialized source 0.
+        switch (js.evaluate(engine, gpa, script, .script, 3)) {
+            .value => {},
+            .syntax => |diag| {
+                std.debug.print("{s}\n", .{diag.message});
+                return error.InvalidScript;
+            },
+            .out_of_memory => return error.OutOfMemory,
+            .out_of_fuel => return error.SetupFuelExhausted,
+            else => return error.ScriptFailed,
+        }
+        if (engine.job_len != engine.job_head) return error.PendingJobs;
+        if (Clock.read) return error.ClockDuringSetup;
+        if (engine.random_state != seed) return error.RandomDuringSetup;
+    }
+    // The existing snapshot base hash covers the private prelude closure. Bind even
+    // bytecode-equivalent scripts and host contract changes without storing their source.
+    const stamp = std.fmt.bytesToHex(identity.finalResult(), .lower);
+    const host = js.heap.Value.object(engine.realm.host);
+    const key = try engine.key("imageContract");
+    const value = js.heap.Value.string(try engine.heap.utf8(&stamp));
+    try js.vm.setOwn(engine, host, key, value, js.vm.prop_hidden);
 }

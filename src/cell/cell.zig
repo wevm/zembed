@@ -733,19 +733,22 @@ pub const Cell = struct {
         js.snapshot.write(cell.vm, cell.gpa, w, cell.all.template) catch return error.WriteFailed;
     }
 
-    /// Opens a cell from `bytes`, a snapshot `snapshot` wrote, with `limits` for its memory.
-    pub fn thaw(limits: Limits, bytes: []const u8) Error!Cell {
+    /// Reject corrupt checkpoints and checkpoints from a different base image.
+    pub fn thaw(limits: Limits, bytes: []const u8) (Error || error{InvalidSnapshot})!Cell {
+        if (bytes.len < 10) return error.InvalidSnapshot;
         var cell = try create(limits, null);
         errdefer cell.close();
-        if (bytes.len < 10) return error.OutOfMemory;
         cell.run = .{
             .slice = std.mem.readInt(u64, bytes[0..8], .little),
-            .phase = std.enums.fromInt(cellrun.Phase, bytes[8]) orelse return error.OutOfMemory,
-            .stage = std.enums.fromInt(cellrun.Stage, bytes[9]) orelse return error.OutOfMemory,
+            .phase = std.enums.fromInt(cellrun.Phase, bytes[8]) orelse return error.InvalidSnapshot,
+            .stage = std.enums.fromInt(cellrun.Stage, bytes[9]) orelse return error.InvalidSnapshot,
         };
         const own = cell.vm.sources;
         const backing = if (comptime linux_host) populate else null;
-        js.snapshot.readPopulated(cell.vm, cell.all, bytes[10..], backing) catch return error.OutOfMemory;
+        js.snapshot.readPopulated(cell.vm, cell.all, bytes[10..], backing) catch |err| switch (err) {
+            error.BadSnapshot => return error.InvalidSnapshot,
+            error.OutOfMemory => return error.OutOfMemory,
+        };
         // The bytes come from outside: the cell's stop must be the one the engine stopped at.
         const kind = cell.vm.paused.kind;
         const stage = cell.run.stage;
@@ -758,7 +761,7 @@ pub const Cell = struct {
             .waiting, .done, .failed => kind == .none and stage == .none,
             .idle, .running => false,
         };
-        if (!consistent) return error.OutOfMemory;
+        if (!consistent) return error.InvalidSnapshot;
         // The sources point into `bytes`: the cell keeps its own copy of the cell's source, and
         // the realm's sources as `open` set them.
         const text = cell.vm.sources[2].text;

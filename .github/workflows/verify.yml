@@ -335,7 +335,9 @@ jobs:
       # Node 22 crashes in WASI fd_write on macOS arm64 during snapshot migration.
       - name: Install Node
         uses: actions/setup-node@v4
-        if: needs.changes.outputs.changed == 'true' && startsWith(matrix.part.args, 'test-hosts')
+        if: >-
+          needs.changes.outputs.changed == 'true' &&
+          (startsWith(matrix.part.args, 'test-hosts') || contains(matrix.part.args, 'examples'))
         with:
           node-version: '24'
 

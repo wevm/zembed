@@ -231,6 +231,22 @@ Every cell starts with a JavaScript environment, or **realm**. The [initial imag
 
 Snapshots use the same starting point. Within the initial image, zembed writes only the 16-byte blocks that differ. It stores new heap objects separately.
 
+#### Custom images
+
+Pass `-Dimage-script` once per trusted JavaScript file, in execution order. The builder runs each script once before it records the image. Bundle module imports into a classic script first. Use `globalThis` for shared names and call `tools` only from a running cell.
+
+```sh
+# Install the ledger from examples/image.js and run a cell against it.
+zig build -Dimage-script=examples/image.js -Dimage-contract=ledger-1
+echo '{"id":"a","source":"text(ledger.add(7))"}' | zig-out/bin/zembed-cell
+```
+
+For Rust, set `ZEMBED_IMAGE_SCRIPTS` to absolute paths separated by the platform path separator and `ZEMBED_IMAGE_CONTRACT` to the host contract ID. For TypeScript, build `zig build wasm` with the same flags and pass the compiled module to `Runtime.create`.
+
+Keep setup synchronous and deterministic. Setup shares 10 million fuel units and a 16 MiB heap, with at most 4 MiB per script. The builder rejects queued jobs, clock reads and calls to `Math.random`. Supply time, entropy and session data at run time.
+
+Change the contract ID when tool semantics change. Restore requires matching script bytes, order, contract and base heap. Keep the matching build for outstanding snapshots. `zig build test-image` runs the [ledger](examples/image.js) across native and Wasm [processes](examples/image.zig).
+
 <details>
 <summary>Example: deduplicate blocked issues within each workspace</summary>
 

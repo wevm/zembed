@@ -62,6 +62,31 @@ const packets = [_]Packet{
     }, .module = "src/zembed.zig" },
 };
 
+const Images = struct { stored: *std.Build.Module, compressed: *std.Build.Module };
+
+fn buildImages(b: *std.Build, tool: *std.Build.Step.Compile, scripts: []const std.Build.LazyPath, contract: []const u8) Images {
+    const run = b.addRunArtifact(tool);
+    const files = b.addWriteFiles();
+    _ = files.addCopyFile(run.addOutputFileArg("realm.img"), "realm.img");
+    _ = files.addCopyFile(run.addOutputFileArg("realm.stored"), "realm.stored");
+    run.addFileArg(b.path("src/cell/prelude.js"));
+    _ = files.addCopyFile(run.addOutputFileArg("prelude.lz"), "prelude.lz");
+    if (scripts.len != 0 or contract.len != 0) {
+        run.addArg(contract);
+        for (scripts) |script| run.addFileArg(script);
+    }
+    // Linux maps the stored heap copy-on-write at a whole-page offset. Wasm downloads
+    // only the compressed template and expands it once per instance.
+    const stored = "const data align(16 << 10) = @embedFile(\"realm.stored\").*;\n" ++
+        "pub const bytes: []const u8 = &data;\n";
+    const compressed = "pub const bytes = @embedFile(\"realm.img\");\n" ++
+        "pub const source = @embedFile(\"prelude.lz\");\n";
+    return .{
+        .stored = b.createModule(.{ .root_source_file = files.add("stored.zig", stored) }),
+        .compressed = b.createModule(.{ .root_source_file = files.add("image.zig", compressed) }),
+    };
+}
+
 pub fn build(b: *std.Build) void {
     const target = b.standardTargetOptions(.{});
     const optimize = b.standardOptimizeOption(.{});
@@ -80,22 +105,12 @@ pub fn build(b: *std.Build) void {
     // The realm image each cell restores, recorded at build time from a realm that ran
     // `builtins.js` and compiled the cell's prelude as source 1 (tools/jsimage.zig).
     const js_host = b.createModule(.{ .root_source_file = b.path("src/zembed.zig"), .target = b.graph.host, .optimize = .ReleaseSafe });
-    const jsimage_run = b.addRunArtifact(devTool(b, "jsimage", "tools/jsimage.zig", &.{.{ .name = "js", .module = js_host }}));
-    const realm_files = b.addWriteFiles();
-    _ = realm_files.addCopyFile(jsimage_run.addOutputFileArg("realm.img"), "realm.img");
-    _ = realm_files.addCopyFile(jsimage_run.addOutputFileArg("realm.stored"), "realm.stored");
-    jsimage_run.addFileArg(b.path("src/cell/prelude.js"));
-    _ = realm_files.addCopyFile(jsimage_run.addOutputFileArg("prelude.lz"), "prelude.lz");
-    // The wasm cell embeds the compressed image, which a page downloads, and native cells the
-    // stored one, which restores with one copy. The stored image sits at 16 KiB in the binary,
-    // so its heap at `stored_heap_offset` sits on whole pages, which a Linux cell maps
-    // copy-on-write.
-    const stored_zig = "const data align(16 << 10) = @embedFile(\"realm.stored\").*;\n" ++
-        "pub const bytes: []const u8 = &data;\n";
-    const compressed_zig = "pub const bytes = @embedFile(\"realm.img\");\n" ++
-        "pub const source = @embedFile(\"prelude.lz\");\n";
-    const realm_image = b.createModule(.{ .root_source_file = realm_files.add("image.zig", compressed_zig) });
-    const realm_stored = b.createModule(.{ .root_source_file = realm_files.add("stored.zig", stored_zig) });
+    const jsimage = devTool(b, "jsimage", "tools/jsimage.zig", &.{.{ .name = "js", .module = js_host }});
+    const scripts = b.option([]const std.Build.LazyPath, "image-script", "Trusted setup scripts in execution order") orelse &.{};
+    const contract = b.option([]const u8, "image-contract", "Host operation contract for snapshot compatibility") orelse "";
+    const images = buildImages(b, jsimage, scripts, contract);
+    const realm_image = images.compressed;
+    const realm_stored = images.stored;
 
     // The cell, the second module consumers import, on the engine above.
     const bare_wasm = target.result.cpu.arch.isWasm() and target.result.os.tag == .freestanding;
@@ -211,6 +226,46 @@ pub fn build(b: *std.Build) void {
     migration.addArtifactArg(native);
     migration.addArtifactArg(wasi);
     hosts.dependOn(&migration.step);
+    const invalid = b.addWriteFiles();
+    const image_test = parallel(b.addSystemCommand(&.{ "node", "--no-warnings" }));
+    for ([_][2][]const u8{
+        .{ "ClockDuringSetup", "globalThis.created = Date.now()" },
+        .{ "RandomDuringSetup", "globalThis.id = Math.random()" },
+        .{ "PendingJobs", "queueMicrotask(() => {})" },
+    }) |case| {
+        const reject = b.addRunArtifact(jsimage);
+        _ = reject.addOutputFileArg("realm.img");
+        _ = reject.addOutputFileArg("realm.stored");
+        reject.addFileArg(b.path("src/cell/prelude.js"));
+        _ = reject.addOutputFileArg("prelude.lz");
+        reject.addArg("ledger-1");
+        reject.addFileArg(invalid.add(case[0], case[1]));
+        reject.expectExitCode(1);
+        reject.expectStdErrMatch(b.fmt("error: {s}", .{case[0]}));
+        image_test.step.dependOn(&reject.step);
+    }
+    image_test.addFileArg(b.path("tests/migration/image.mjs"));
+    const setup = [_]std.Build.LazyPath{b.path("examples/image.js")};
+    const ledger = buildImages(b, jsimage, &setup, "ledger-1");
+    const changed = buildImages(b, jsimage, &setup, "ledger-2");
+    for ([_]*std.Build.Module{ ledger.stored, ledger.compressed, changed.stored }, 0..) |image, i| {
+        const portable = image == ledger.compressed;
+        const platform = if (portable) cell_wasm_target else b.graph.host;
+        const mode: std.builtin.OptimizeMode = if (portable) .ReleaseSmall else .Debug;
+        const backend = jsCellModule(b, platform, mode, image);
+        const exe = b.addExecutable(.{
+            .name = b.fmt("example-image-{d}", .{i}),
+            .root_module = b.createModule(.{
+                .root_source_file = b.path("examples/image.zig"),
+                .target = platform,
+                .optimize = mode,
+                .imports = &.{.{ .name = "cell", .module = backend }},
+            }),
+        });
+        image_test.addArtifactArg(exe);
+    }
+    examples.dependOn(&image_test.step);
+    b.step("test-image", "Exchange custom image snapshots across hosts").dependOn(&image_test.step);
     const wasm_fleet = parallel(b.addSystemCommand(&.{ "node", "--no-warnings" }));
     wasm_fleet.addFileArg(b.path("tests/migration/fleet.mjs"));
     wasm_fleet.addFileArg(cell_wasm);

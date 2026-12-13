@@ -22,6 +22,27 @@ fn main() -> io::Result<()> {
     let out =
         PathBuf::from(env::var_os("OUT_DIR").ok_or_else(|| io::Error::other("missing OUT_DIR"))?);
     let mut stdout = io::stdout().lock();
+    writeln!(stdout, "cargo:rerun-if-env-changed=ZEMBED_IMAGE_SCRIPTS")?;
+    writeln!(stdout, "cargo:rerun-if-env-changed=ZEMBED_IMAGE_CONTRACT")?;
+    if let Some(paths) = env::var_os("ZEMBED_IMAGE_SCRIPTS") {
+        for path in env::split_paths(&paths) {
+            if !path.is_absolute() || !path.is_file() {
+                return Err(io::Error::other("expected an absolute image script path"));
+            }
+            let path = path
+                .to_str()
+                .filter(|s| !s.contains(['\r', '\n']))
+                .ok_or_else(|| io::Error::other("invalid image script path"))?;
+            writeln!(stdout, "cargo:rerun-if-changed={path}")?;
+            zig.arg(format!("-Dimage-script={path}"));
+        }
+    }
+    if let Some(contract) = env::var_os("ZEMBED_IMAGE_CONTRACT") {
+        let contract = contract
+            .into_string()
+            .map_err(|_| io::Error::other("expected a UTF-8 image contract"))?;
+        zig.arg(format!("-Dimage-contract={contract}"));
+    }
     for path in [
         "bridge.zig",
         "../../src",
