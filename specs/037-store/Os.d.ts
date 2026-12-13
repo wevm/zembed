@@ -1,7 +1,7 @@
 /** Proposed host contract for private durable machines. No SDK exports yet. @module */
 
-/** Options for a private owner. The application supplies both fields before creation. */
-export type Persistence = {
+/** Top-level options for both Os.create and Os.restore on a durable private machine. */
+export type DurableOptions = {
   /** Stable across claims, jobs and restarts. Never a host path or credential. */
   id: string
   /** Host capability. Never pass it to a scoped view, guest or program. */

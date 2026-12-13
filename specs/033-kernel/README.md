@@ -32,8 +32,11 @@ methods. A job handle controls only that job. Closing an owner stops its jobs, r
 resources and invalidates its views. Repeated close has no effect.
 
 `Os.create()` starts in an empty private `/work`. `files` seeds that tree. `tools: [files()]`
-adds [text operations](../034-volume/README.md) without a VM. An attached owner instead supplies
-`mounts`, `cwd` and explicit `permissions`. Never combine live mounts with private seeds or persistence.
+adds [text operations](../034-volume/README.md) without a VM. Pass `id` and `store` together
+to [save the private machine](../037-store/README.md) across restarts.
+
+An attached owner instead supplies `mounts`, `cwd` and explicit `permissions`.
+Never combine live mounts with `files`, `id` or `store`.
 
 Private defaults allow local files and installed embedded programs. Each job tree has fresh
 scratch space at `/tmp`. Neither mode imports host paths, commands, credentials, environment,

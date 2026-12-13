@@ -12,8 +12,10 @@ survives the driver, including when the old driver merely paused.
 
 ### The durable head
 
-`Os.create()` uses memory by default. `persistence: { id, store }` names a private instance
-in the tenant's [durable store](../037-store/README.md). Creation requires an absent head.
+`Os.create()` uses memory by default. `Os.create({ id, store })` requires an absent head
+in the tenant's [durable store](../037-store/README.md). `Os.restore({ id, store })` claims
+an existing head for that instance.
+
 A live attached workspace uses its own [volume protocol](../034-volume/README.md) instead.
 
 The failure boundary is loss of the driver process, including a native host or a Wasm isolate.
@@ -69,7 +71,7 @@ parent, revision and current rights in one idle publication. Never recompute fro
 
 ### Automatic checkpoints
 
-Persistence must work without a call to `suspend()`. The host sets a finite work interval
+The driver saves checkpoints even without a call to `suspend()`. The host sets a finite work interval
 between safe points. At each boundary, stop the entire tree between kernel steps and commit
 one checkpoint. Keep the owner and the published root unchanged. A failed save permits no
 further work against the proposed state.

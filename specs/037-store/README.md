@@ -21,10 +21,7 @@ scoped view cannot select a tenant, read a checkpoint or replace a head.
 import { Os } from 'zembed'
 import { javascript } from 'zembed/programs'
 
-const config = {
-  persistence: { id: 'project-42', store },
-  programs: [javascript()],
-}
+const config = { id: 'project-42', store, programs: [javascript()] }
 const os = await Os.create(config)
 await os.spawn({ id: 'run-8', language: 'js', source: 'text(6 * 7)' })
 
@@ -34,8 +31,10 @@ const job = await next.job({ id: 'run-8' })
 const result = await job.wait()
 ```
 
-Omit `persistence` for an in-memory machine. Closing an owner never deletes its durable
-head. The private `/work` tree uses the store. Nanocode's live `/w` keeps its own worker,
+Pass `id` and `store` together or omit both for an in-memory machine. `Os.restore` requires
+both. The machine ID selects a private `/work` tree and its jobs. The job ID selects one run.
+
+Closing an owner never deletes its durable head. Nanocode's live `/w` keeps its own worker,
 [volume protocol](../034-volume/README.md) and journal outside this transaction.
 
 ### Four operations
