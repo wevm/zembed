@@ -7,7 +7,7 @@
       "title": "Cells",
       "subject": null,
       "description": "Cells on each JavaScript engine: startup, CPU on fixed workloads, memory, nested calls, snapshots, and the wasm a page loads.",
-      "score": 97,
+      "score": 98,
       "rounds": 5,
       "metrics": [
         {
@@ -16,9 +16,9 @@
           "description": "Start a cell process at once. Restore the realm from its image and touch no memory a cell does not use.",
           "kind": "time",
           "unit": "ns",
-          "value": 1144000,
+          "value": 831000,
           "item": null,
-          "score": 99,
+          "score": 100,
           "target": 2000000,
           "default": 2000000,
           "note": null,
@@ -33,7 +33,7 @@
           "description": "Keep a later cell in an open process cheap. Reuse the process's buffers instead of rebuilding them.",
           "kind": "time",
           "unit": "ns",
-          "value": 30000,
+          "value": 39000,
           "item": null,
           "score": 100,
           "target": 500000,
@@ -50,9 +50,9 @@
           "description": "Hand a nested call to the host and resume on its answer without delay.",
           "kind": "time",
           "unit": "ns",
-          "value": 19600,
+          "value": 28400,
           "item": null,
-          "score": 100,
+          "score": 99,
           "target": 50000,
           "default": 50000,
           "note": null,
@@ -67,7 +67,7 @@
           "description": "Run a numeric loop at the speed of the best engine. Keep dispatch and number arithmetic off the slow path.",
           "kind": "time",
           "unit": "ns",
-          "value": 1064000,
+          "value": 755000,
           "item": null,
           "score": 100,
           "target": 250000000,
@@ -84,9 +84,9 @@
           "description": "Call a function at the speed of the best engine. Keep frames in the host's buffers and allocate none per call.",
           "kind": "time",
           "unit": "ns",
-          "value": 6438000,
+          "value": 5268000,
           "item": null,
-          "score": 99,
+          "score": 100,
           "target": 11000000,
           "default": 11000000,
           "note": null,
@@ -101,9 +101,9 @@
           "description": "Parse and stringify JSON at the speed of the best engine.",
           "kind": "time",
           "unit": "ns",
-          "value": 22576000,
+          "value": 18244000,
           "item": null,
-          "score": 99,
+          "score": 100,
           "target": 45000000,
           "default": 45000000,
           "note": null,
@@ -118,9 +118,9 @@
           "description": "Match and replace at the speed of the best engine. Build each result string once, never by repeated concatenation.",
           "kind": "time",
           "unit": "ns",
-          "value": 8908000,
+          "value": 7583000,
           "item": null,
-          "score": 96,
+          "score": 98,
           "target": 12000000,
           "default": 12000000,
           "note": null,
@@ -135,9 +135,9 @@
           "description": "Join, split, and search strings at the speed of the best engine. Build each result string once.",
           "kind": "time",
           "unit": "ns",
-          "value": 14822000,
+          "value": 12019000,
           "item": null,
-          "score": 97,
+          "score": 99,
           "target": 21000000,
           "default": 21000000,
           "note": null,
@@ -152,7 +152,7 @@
           "description": "Fill a Map and sort its objects at the speed of the best engine. Find a key by its hash, never by a scan.",
           "kind": "time",
           "unit": "ns",
-          "value": 146971000,
+          "value": 134153000,
           "item": null,
           "score": 100,
           "target": 370000000,
@@ -169,9 +169,9 @@
           "description": "Settle and await promises at the speed of the best engine.",
           "kind": "time",
           "unit": "ns",
-          "value": 7954000,
+          "value": 6583000,
           "item": null,
-          "score": 99,
+          "score": 100,
           "target": 15000000,
           "default": 15000000,
           "note": null,
@@ -186,9 +186,9 @@
           "description": "Keep an empty cell's memory small. Reserve the heap and buffers without touching them.",
           "kind": "size",
           "unit": "B",
-          "value": 2195456,
+          "value": 2072576,
           "item": null,
-          "score": 98,
+          "score": 99,
           "target": 3500000,
           "default": 3500000,
           "note": null,
@@ -203,7 +203,7 @@
           "description": "Keep a large heap compact. Lay out each object and Map entry in as few bytes as the best engine.",
           "kind": "size",
           "unit": "B",
-          "value": 24465408,
+          "value": 24506368,
           "item": null,
           "score": 95,
           "target": 30000000,
@@ -237,9 +237,9 @@
           "description": "Thaw a snapshot and continue the cell at once.",
           "kind": "time",
           "unit": "ns",
-          "value": 4360000,
+          "value": 3401000,
           "item": null,
-          "score": 99,
+          "score": 100,
           "target": 8000000,
           "default": 8000000,
           "note": null,
@@ -281,7 +281,7 @@
           "description": "Keep each file parseable without syntax recovery.",
           "kind": "check",
           "unit": null,
-          "value": 0.9714285714285714,
+          "value": 0.9724770642201835,
           "item": null,
           "score": 97,
           "target": null,
@@ -400,6 +400,24 @@
               "note": null
             },
             {
+              "name": "bindings/ts/scripts/release.ts",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "bindings/ts/scripts/resolve.ts",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "bindings/ts/scripts/version.ts",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
               "name": "bindings/ts/scripts/wasm.ts",
               "value": true,
               "target": null,
@@ -455,6 +473,12 @@
             },
             {
               "name": "bindings/ts/src/internal/Wasm.ts",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "bindings/ts/test/release.test.ts",
               "value": true,
               "target": null,
               "note": null
@@ -1030,6 +1054,24 @@
               "note": null
             },
             {
+              "name": "bindings/ts/scripts/release.ts",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "bindings/ts/scripts/resolve.ts",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "bindings/ts/scripts/version.ts",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
               "name": "bindings/ts/scripts/wasm.ts",
               "value": true,
               "target": null,
@@ -1085,6 +1127,12 @@
             },
             {
               "name": "bindings/ts/src/internal/Wasm.ts",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "bindings/ts/test/release.test.ts",
               "value": true,
               "target": null,
               "note": null
@@ -2148,7 +2196,7 @@
           "kind": "count",
           "unit": null,
           "value": 0,
-          "item": "bindings/ts/src/Runtime.test-d.ts",
+          "item": "bindings/ts/scripts/resolve.ts",
           "score": 0,
           "target": 2,
           "default": 2,
@@ -2197,7 +2245,19 @@
               "name": "bindings/ts/examples/basic.ts",
               "value": 0,
               "target": null,
-              "note": "0 assertions in 1 functions: greet (0, line 16)"
+              "note": "0 assertions in 1 functions: greet (0, line 11)"
+            },
+            {
+              "name": "bindings/ts/scripts/release.ts",
+              "value": 0,
+              "target": null,
+              "note": "0 assertions in 4 functions: git (0, line 12), past (0, line 16), bullet (0, line 22)"
+            },
+            {
+              "name": "bindings/ts/scripts/resolve.ts",
+              "value": 0,
+              "target": null,
+              "note": "0 assertions in 1 functions: resolve (0, line 9)"
             },
             {
               "name": "bindings/ts/src/Errors.ts",
@@ -2687,7 +2747,7 @@
           "description": "Check one condition in each assertion: `assert(a); assert(b);`, not `assert(a and b)`.",
           "kind": "check",
           "unit": null,
-          "value": 0.9888888888888889,
+          "value": 0.989247311827957,
           "item": null,
           "score": 99,
           "target": null,
@@ -2783,6 +2843,24 @@
             },
             {
               "name": "bindings/ts/examples/basic.ts",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "bindings/ts/scripts/release.ts",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "bindings/ts/scripts/resolve.ts",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "bindings/ts/scripts/version.ts",
               "value": true,
               "target": null,
               "note": null
@@ -3280,6 +3358,24 @@
               "note": null
             },
             {
+              "name": "bindings/ts/scripts/release.ts",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "bindings/ts/scripts/resolve.ts",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "bindings/ts/scripts/version.ts",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
               "name": "bindings/ts/scripts/wasm.ts",
               "value": true,
               "target": null,
@@ -3335,6 +3431,12 @@
             },
             {
               "name": "bindings/ts/src/internal/Wasm.ts",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "bindings/ts/test/release.test.ts",
               "value": true,
               "target": null,
               "note": null
@@ -3376,6 +3478,24 @@
               "note": null
             },
             {
+              "name": "bindings/ts/scripts/release.ts",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "bindings/ts/scripts/resolve.ts",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "bindings/ts/scripts/version.ts",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
               "name": "bindings/ts/scripts/wasm.ts",
               "value": true,
               "target": null,
@@ -3431,6 +3551,12 @@
             },
             {
               "name": "bindings/ts/src/internal/Wasm.ts",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "bindings/ts/test/release.test.ts",
               "value": true,
               "target": null,
               "note": null
@@ -3472,6 +3598,24 @@
               "note": null
             },
             {
+              "name": "bindings/ts/scripts/release.ts",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "bindings/ts/scripts/resolve.ts",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "bindings/ts/scripts/version.ts",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
               "name": "bindings/ts/scripts/wasm.ts",
               "value": true,
               "target": null,
@@ -3527,6 +3671,12 @@
             },
             {
               "name": "bindings/ts/src/internal/Wasm.ts",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "bindings/ts/test/release.test.ts",
               "value": true,
               "target": null,
               "note": null
@@ -3625,49 +3775,49 @@
               "name": "bindings/rust/build.rs",
               "value": null,
               "target": null,
-              "note": "cargo clippy did not complete: error: failed to run custom build command for `zembed v0.1.0-dev (/home/runner/work/zembed/zembed/bindings/rust)`"
+              "note": "cargo clippy did not complete: error: failed to run custom build command for `zembed v0.0.0 (/home/runner/work/zembed/zembed/bindings/rust)`"
             },
             {
               "name": "bindings/rust/examples/cell.rs",
               "value": null,
               "target": null,
-              "note": "cargo clippy did not complete: error: failed to run custom build command for `zembed v0.1.0-dev (/home/runner/work/zembed/zembed/bindings/rust)`"
+              "note": "cargo clippy did not complete: error: failed to run custom build command for `zembed v0.0.0 (/home/runner/work/zembed/zembed/bindings/rust)`"
             },
             {
               "name": "bindings/rust/examples/parity.rs",
               "value": null,
               "target": null,
-              "note": "cargo clippy did not complete: error: failed to run custom build command for `zembed v0.1.0-dev (/home/runner/work/zembed/zembed/bindings/rust)`"
+              "note": "cargo clippy did not complete: error: failed to run custom build command for `zembed v0.0.0 (/home/runner/work/zembed/zembed/bindings/rust)`"
             },
             {
               "name": "bindings/rust/src/lib.rs",
               "value": null,
               "target": null,
-              "note": "cargo clippy did not complete: error: failed to run custom build command for `zembed v0.1.0-dev (/home/runner/work/zembed/zembed/bindings/rust)`"
+              "note": "cargo clippy did not complete: error: failed to run custom build command for `zembed v0.0.0 (/home/runner/work/zembed/zembed/bindings/rust)`"
             },
             {
               "name": "bindings/rust/src/native.rs",
               "value": null,
               "target": null,
-              "note": "cargo clippy did not complete: error: failed to run custom build command for `zembed v0.1.0-dev (/home/runner/work/zembed/zembed/bindings/rust)`"
+              "note": "cargo clippy did not complete: error: failed to run custom build command for `zembed v0.0.0 (/home/runner/work/zembed/zembed/bindings/rust)`"
             },
             {
               "name": "bindings/rust/src/report.rs",
               "value": null,
               "target": null,
-              "note": "cargo clippy did not complete: error: failed to run custom build command for `zembed v0.1.0-dev (/home/runner/work/zembed/zembed/bindings/rust)`"
+              "note": "cargo clippy did not complete: error: failed to run custom build command for `zembed v0.0.0 (/home/runner/work/zembed/zembed/bindings/rust)`"
             },
             {
               "name": "bindings/rust/src/run.rs",
               "value": null,
               "target": null,
-              "note": "cargo clippy did not complete: error: failed to run custom build command for `zembed v0.1.0-dev (/home/runner/work/zembed/zembed/bindings/rust)`"
+              "note": "cargo clippy did not complete: error: failed to run custom build command for `zembed v0.0.0 (/home/runner/work/zembed/zembed/bindings/rust)`"
             },
             {
               "name": "bindings/rust/tests/runtime.rs",
               "value": null,
               "target": null,
-              "note": "cargo clippy did not complete: error: failed to run custom build command for `zembed v0.1.0-dev (/home/runner/work/zembed/zembed/bindings/rust)`"
+              "note": "cargo clippy did not complete: error: failed to run custom build command for `zembed v0.0.0 (/home/runner/work/zembed/zembed/bindings/rust)`"
             }
           ]
         },
@@ -3691,31 +3841,31 @@
               "name": "bindings/rust/build.rs",
               "value": null,
               "target": null,
-              "note": "cargo clippy did not complete: error: failed to run custom build command for `zembed v0.1.0-dev (/home/runner/work/zembed/zembed/bindings/rust)`"
+              "note": "cargo clippy did not complete: error: failed to run custom build command for `zembed v0.0.0 (/home/runner/work/zembed/zembed/bindings/rust)`"
             },
             {
               "name": "bindings/rust/src/lib.rs",
               "value": null,
               "target": null,
-              "note": "cargo clippy did not complete: error: failed to run custom build command for `zembed v0.1.0-dev (/home/runner/work/zembed/zembed/bindings/rust)`"
+              "note": "cargo clippy did not complete: error: failed to run custom build command for `zembed v0.0.0 (/home/runner/work/zembed/zembed/bindings/rust)`"
             },
             {
               "name": "bindings/rust/src/native.rs",
               "value": null,
               "target": null,
-              "note": "cargo clippy did not complete: error: failed to run custom build command for `zembed v0.1.0-dev (/home/runner/work/zembed/zembed/bindings/rust)`"
+              "note": "cargo clippy did not complete: error: failed to run custom build command for `zembed v0.0.0 (/home/runner/work/zembed/zembed/bindings/rust)`"
             },
             {
               "name": "bindings/rust/src/report.rs",
               "value": null,
               "target": null,
-              "note": "cargo clippy did not complete: error: failed to run custom build command for `zembed v0.1.0-dev (/home/runner/work/zembed/zembed/bindings/rust)`"
+              "note": "cargo clippy did not complete: error: failed to run custom build command for `zembed v0.0.0 (/home/runner/work/zembed/zembed/bindings/rust)`"
             },
             {
               "name": "bindings/rust/src/run.rs",
               "value": null,
               "target": null,
-              "note": "cargo clippy did not complete: error: failed to run custom build command for `zembed v0.1.0-dev (/home/runner/work/zembed/zembed/bindings/rust)`"
+              "note": "cargo clippy did not complete: error: failed to run custom build command for `zembed v0.0.0 (/home/runner/work/zembed/zembed/bindings/rust)`"
             }
           ]
         },
@@ -3739,31 +3889,31 @@
               "name": "bindings/rust/build.rs",
               "value": null,
               "target": null,
-              "note": "cargo clippy did not complete: error: failed to run custom build command for `zembed v0.1.0-dev (/home/runner/work/zembed/zembed/bindings/rust)`"
+              "note": "cargo clippy did not complete: error: failed to run custom build command for `zembed v0.0.0 (/home/runner/work/zembed/zembed/bindings/rust)`"
             },
             {
               "name": "bindings/rust/src/lib.rs",
               "value": null,
               "target": null,
-              "note": "cargo clippy did not complete: error: failed to run custom build command for `zembed v0.1.0-dev (/home/runner/work/zembed/zembed/bindings/rust)`"
+              "note": "cargo clippy did not complete: error: failed to run custom build command for `zembed v0.0.0 (/home/runner/work/zembed/zembed/bindings/rust)`"
             },
             {
               "name": "bindings/rust/src/native.rs",
               "value": null,
               "target": null,
-              "note": "cargo clippy did not complete: error: failed to run custom build command for `zembed v0.1.0-dev (/home/runner/work/zembed/zembed/bindings/rust)`"
+              "note": "cargo clippy did not complete: error: failed to run custom build command for `zembed v0.0.0 (/home/runner/work/zembed/zembed/bindings/rust)`"
             },
             {
               "name": "bindings/rust/src/report.rs",
               "value": null,
               "target": null,
-              "note": "cargo clippy did not complete: error: failed to run custom build command for `zembed v0.1.0-dev (/home/runner/work/zembed/zembed/bindings/rust)`"
+              "note": "cargo clippy did not complete: error: failed to run custom build command for `zembed v0.0.0 (/home/runner/work/zembed/zembed/bindings/rust)`"
             },
             {
               "name": "bindings/rust/src/run.rs",
               "value": null,
               "target": null,
-              "note": "cargo clippy did not complete: error: failed to run custom build command for `zembed v0.1.0-dev (/home/runner/work/zembed/zembed/bindings/rust)`"
+              "note": "cargo clippy did not complete: error: failed to run custom build command for `zembed v0.0.0 (/home/runner/work/zembed/zembed/bindings/rust)`"
             }
           ]
         },
@@ -3787,31 +3937,31 @@
               "name": "bindings/rust/build.rs",
               "value": null,
               "target": null,
-              "note": "cargo clippy did not complete: error: failed to run custom build command for `zembed v0.1.0-dev (/home/runner/work/zembed/zembed/bindings/rust)`"
+              "note": "cargo clippy did not complete: error: failed to run custom build command for `zembed v0.0.0 (/home/runner/work/zembed/zembed/bindings/rust)`"
             },
             {
               "name": "bindings/rust/src/lib.rs",
               "value": null,
               "target": null,
-              "note": "cargo clippy did not complete: error: failed to run custom build command for `zembed v0.1.0-dev (/home/runner/work/zembed/zembed/bindings/rust)`"
+              "note": "cargo clippy did not complete: error: failed to run custom build command for `zembed v0.0.0 (/home/runner/work/zembed/zembed/bindings/rust)`"
             },
             {
               "name": "bindings/rust/src/native.rs",
               "value": null,
               "target": null,
-              "note": "cargo clippy did not complete: error: failed to run custom build command for `zembed v0.1.0-dev (/home/runner/work/zembed/zembed/bindings/rust)`"
+              "note": "cargo clippy did not complete: error: failed to run custom build command for `zembed v0.0.0 (/home/runner/work/zembed/zembed/bindings/rust)`"
             },
             {
               "name": "bindings/rust/src/report.rs",
               "value": null,
               "target": null,
-              "note": "cargo clippy did not complete: error: failed to run custom build command for `zembed v0.1.0-dev (/home/runner/work/zembed/zembed/bindings/rust)`"
+              "note": "cargo clippy did not complete: error: failed to run custom build command for `zembed v0.0.0 (/home/runner/work/zembed/zembed/bindings/rust)`"
             },
             {
               "name": "bindings/rust/src/run.rs",
               "value": null,
               "target": null,
-              "note": "cargo clippy did not complete: error: failed to run custom build command for `zembed v0.1.0-dev (/home/runner/work/zembed/zembed/bindings/rust)`"
+              "note": "cargo clippy did not complete: error: failed to run custom build command for `zembed v0.0.0 (/home/runner/work/zembed/zembed/bindings/rust)`"
             }
           ]
         },
@@ -3835,31 +3985,31 @@
               "name": "bindings/rust/build.rs",
               "value": null,
               "target": null,
-              "note": "cargo clippy did not complete: error: failed to run custom build command for `zembed v0.1.0-dev (/home/runner/work/zembed/zembed/bindings/rust)`"
+              "note": "cargo clippy did not complete: error: failed to run custom build command for `zembed v0.0.0 (/home/runner/work/zembed/zembed/bindings/rust)`"
             },
             {
               "name": "bindings/rust/src/lib.rs",
               "value": null,
               "target": null,
-              "note": "cargo clippy did not complete: error: failed to run custom build command for `zembed v0.1.0-dev (/home/runner/work/zembed/zembed/bindings/rust)`"
+              "note": "cargo clippy did not complete: error: failed to run custom build command for `zembed v0.0.0 (/home/runner/work/zembed/zembed/bindings/rust)`"
             },
             {
               "name": "bindings/rust/src/native.rs",
               "value": null,
               "target": null,
-              "note": "cargo clippy did not complete: error: failed to run custom build command for `zembed v0.1.0-dev (/home/runner/work/zembed/zembed/bindings/rust)`"
+              "note": "cargo clippy did not complete: error: failed to run custom build command for `zembed v0.0.0 (/home/runner/work/zembed/zembed/bindings/rust)`"
             },
             {
               "name": "bindings/rust/src/report.rs",
               "value": null,
               "target": null,
-              "note": "cargo clippy did not complete: error: failed to run custom build command for `zembed v0.1.0-dev (/home/runner/work/zembed/zembed/bindings/rust)`"
+              "note": "cargo clippy did not complete: error: failed to run custom build command for `zembed v0.0.0 (/home/runner/work/zembed/zembed/bindings/rust)`"
             },
             {
               "name": "bindings/rust/src/run.rs",
               "value": null,
               "target": null,
-              "note": "cargo clippy did not complete: error: failed to run custom build command for `zembed v0.1.0-dev (/home/runner/work/zembed/zembed/bindings/rust)`"
+              "note": "cargo clippy did not complete: error: failed to run custom build command for `zembed v0.0.0 (/home/runner/work/zembed/zembed/bindings/rust)`"
             }
           ]
         },
@@ -3883,31 +4033,31 @@
               "name": "bindings/rust/build.rs",
               "value": null,
               "target": null,
-              "note": "cargo clippy did not complete: error: failed to run custom build command for `zembed v0.1.0-dev (/home/runner/work/zembed/zembed/bindings/rust)`"
+              "note": "cargo clippy did not complete: error: failed to run custom build command for `zembed v0.0.0 (/home/runner/work/zembed/zembed/bindings/rust)`"
             },
             {
               "name": "bindings/rust/src/lib.rs",
               "value": null,
               "target": null,
-              "note": "cargo clippy did not complete: error: failed to run custom build command for `zembed v0.1.0-dev (/home/runner/work/zembed/zembed/bindings/rust)`"
+              "note": "cargo clippy did not complete: error: failed to run custom build command for `zembed v0.0.0 (/home/runner/work/zembed/zembed/bindings/rust)`"
             },
             {
               "name": "bindings/rust/src/native.rs",
               "value": null,
               "target": null,
-              "note": "cargo clippy did not complete: error: failed to run custom build command for `zembed v0.1.0-dev (/home/runner/work/zembed/zembed/bindings/rust)`"
+              "note": "cargo clippy did not complete: error: failed to run custom build command for `zembed v0.0.0 (/home/runner/work/zembed/zembed/bindings/rust)`"
             },
             {
               "name": "bindings/rust/src/report.rs",
               "value": null,
               "target": null,
-              "note": "cargo clippy did not complete: error: failed to run custom build command for `zembed v0.1.0-dev (/home/runner/work/zembed/zembed/bindings/rust)`"
+              "note": "cargo clippy did not complete: error: failed to run custom build command for `zembed v0.0.0 (/home/runner/work/zembed/zembed/bindings/rust)`"
             },
             {
               "name": "bindings/rust/src/run.rs",
               "value": null,
               "target": null,
-              "note": "cargo clippy did not complete: error: failed to run custom build command for `zembed v0.1.0-dev (/home/runner/work/zembed/zembed/bindings/rust)`"
+              "note": "cargo clippy did not complete: error: failed to run custom build command for `zembed v0.0.0 (/home/runner/work/zembed/zembed/bindings/rust)`"
             }
           ]
         },
@@ -3931,31 +4081,31 @@
               "name": "bindings/rust/build.rs",
               "value": null,
               "target": null,
-              "note": "cargo clippy did not complete: error: failed to run custom build command for `zembed v0.1.0-dev (/home/runner/work/zembed/zembed/bindings/rust)`"
+              "note": "cargo clippy did not complete: error: failed to run custom build command for `zembed v0.0.0 (/home/runner/work/zembed/zembed/bindings/rust)`"
             },
             {
               "name": "bindings/rust/src/lib.rs",
               "value": null,
               "target": null,
-              "note": "cargo clippy did not complete: error: failed to run custom build command for `zembed v0.1.0-dev (/home/runner/work/zembed/zembed/bindings/rust)`"
+              "note": "cargo clippy did not complete: error: failed to run custom build command for `zembed v0.0.0 (/home/runner/work/zembed/zembed/bindings/rust)`"
             },
             {
               "name": "bindings/rust/src/native.rs",
               "value": null,
               "target": null,
-              "note": "cargo clippy did not complete: error: failed to run custom build command for `zembed v0.1.0-dev (/home/runner/work/zembed/zembed/bindings/rust)`"
+              "note": "cargo clippy did not complete: error: failed to run custom build command for `zembed v0.0.0 (/home/runner/work/zembed/zembed/bindings/rust)`"
             },
             {
               "name": "bindings/rust/src/report.rs",
               "value": null,
               "target": null,
-              "note": "cargo clippy did not complete: error: failed to run custom build command for `zembed v0.1.0-dev (/home/runner/work/zembed/zembed/bindings/rust)`"
+              "note": "cargo clippy did not complete: error: failed to run custom build command for `zembed v0.0.0 (/home/runner/work/zembed/zembed/bindings/rust)`"
             },
             {
               "name": "bindings/rust/src/run.rs",
               "value": null,
               "target": null,
-              "note": "cargo clippy did not complete: error: failed to run custom build command for `zembed v0.1.0-dev (/home/runner/work/zembed/zembed/bindings/rust)`"
+              "note": "cargo clippy did not complete: error: failed to run custom build command for `zembed v0.0.0 (/home/runner/work/zembed/zembed/bindings/rust)`"
             }
           ]
         },
@@ -3979,13 +4129,13 @@
               "name": "bindings/rust/build.rs",
               "value": null,
               "target": null,
-              "note": "cargo clippy did not complete: error: failed to run custom build command for `zembed v0.1.0-dev (/home/runner/work/zembed/zembed/bindings/rust)`"
+              "note": "cargo clippy did not complete: error: failed to run custom build command for `zembed v0.0.0 (/home/runner/work/zembed/zembed/bindings/rust)`"
             },
             {
               "name": "bindings/rust/src/lib.rs",
               "value": null,
               "target": null,
-              "note": "cargo clippy did not complete: error: failed to run custom build command for `zembed v0.1.0-dev (/home/runner/work/zembed/zembed/bindings/rust)`"
+              "note": "cargo clippy did not complete: error: failed to run custom build command for `zembed v0.0.0 (/home/runner/work/zembed/zembed/bindings/rust)`"
             },
             {
               "name": "bindings/rust/src/native.rs",
@@ -3997,13 +4147,13 @@
               "name": "bindings/rust/src/report.rs",
               "value": null,
               "target": null,
-              "note": "cargo clippy did not complete: error: failed to run custom build command for `zembed v0.1.0-dev (/home/runner/work/zembed/zembed/bindings/rust)`"
+              "note": "cargo clippy did not complete: error: failed to run custom build command for `zembed v0.0.0 (/home/runner/work/zembed/zembed/bindings/rust)`"
             },
             {
               "name": "bindings/rust/src/run.rs",
               "value": null,
               "target": null,
-              "note": "cargo clippy did not complete: error: failed to run custom build command for `zembed v0.1.0-dev (/home/runner/work/zembed/zembed/bindings/rust)`"
+              "note": "cargo clippy did not complete: error: failed to run custom build command for `zembed v0.0.0 (/home/runner/work/zembed/zembed/bindings/rust)`"
             }
           ]
         },
@@ -4078,31 +4228,31 @@
               "name": "bindings/rust/build.rs",
               "value": null,
               "target": null,
-              "note": "cargo clippy did not complete: error: failed to run custom build command for `zembed v0.1.0-dev (/home/runner/work/zembed/zembed/bindings/rust)`"
+              "note": "cargo clippy did not complete: error: failed to run custom build command for `zembed v0.0.0 (/home/runner/work/zembed/zembed/bindings/rust)`"
             },
             {
               "name": "bindings/rust/src/lib.rs",
               "value": null,
               "target": null,
-              "note": "cargo clippy did not complete: error: failed to run custom build command for `zembed v0.1.0-dev (/home/runner/work/zembed/zembed/bindings/rust)`"
+              "note": "cargo clippy did not complete: error: failed to run custom build command for `zembed v0.0.0 (/home/runner/work/zembed/zembed/bindings/rust)`"
             },
             {
               "name": "bindings/rust/src/native.rs",
               "value": null,
               "target": null,
-              "note": "cargo clippy did not complete: error: failed to run custom build command for `zembed v0.1.0-dev (/home/runner/work/zembed/zembed/bindings/rust)`"
+              "note": "cargo clippy did not complete: error: failed to run custom build command for `zembed v0.0.0 (/home/runner/work/zembed/zembed/bindings/rust)`"
             },
             {
               "name": "bindings/rust/src/report.rs",
               "value": null,
               "target": null,
-              "note": "cargo clippy did not complete: error: failed to run custom build command for `zembed v0.1.0-dev (/home/runner/work/zembed/zembed/bindings/rust)`"
+              "note": "cargo clippy did not complete: error: failed to run custom build command for `zembed v0.0.0 (/home/runner/work/zembed/zembed/bindings/rust)`"
             },
             {
               "name": "bindings/rust/src/run.rs",
               "value": null,
               "target": null,
-              "note": "cargo clippy did not complete: error: failed to run custom build command for `zembed v0.1.0-dev (/home/runner/work/zembed/zembed/bindings/rust)`"
+              "note": "cargo clippy did not complete: error: failed to run custom build command for `zembed v0.0.0 (/home/runner/work/zembed/zembed/bindings/rust)`"
             }
           ]
         },
@@ -4126,31 +4276,31 @@
               "name": "bindings/rust/build.rs",
               "value": null,
               "target": null,
-              "note": "cargo clippy did not complete: error: failed to run custom build command for `zembed v0.1.0-dev (/home/runner/work/zembed/zembed/bindings/rust)`"
+              "note": "cargo clippy did not complete: error: failed to run custom build command for `zembed v0.0.0 (/home/runner/work/zembed/zembed/bindings/rust)`"
             },
             {
               "name": "bindings/rust/src/lib.rs",
               "value": null,
               "target": null,
-              "note": "cargo clippy did not complete: error: failed to run custom build command for `zembed v0.1.0-dev (/home/runner/work/zembed/zembed/bindings/rust)`"
+              "note": "cargo clippy did not complete: error: failed to run custom build command for `zembed v0.0.0 (/home/runner/work/zembed/zembed/bindings/rust)`"
             },
             {
               "name": "bindings/rust/src/native.rs",
               "value": null,
               "target": null,
-              "note": "cargo clippy did not complete: error: failed to run custom build command for `zembed v0.1.0-dev (/home/runner/work/zembed/zembed/bindings/rust)`"
+              "note": "cargo clippy did not complete: error: failed to run custom build command for `zembed v0.0.0 (/home/runner/work/zembed/zembed/bindings/rust)`"
             },
             {
               "name": "bindings/rust/src/report.rs",
               "value": null,
               "target": null,
-              "note": "cargo clippy did not complete: error: failed to run custom build command for `zembed v0.1.0-dev (/home/runner/work/zembed/zembed/bindings/rust)`"
+              "note": "cargo clippy did not complete: error: failed to run custom build command for `zembed v0.0.0 (/home/runner/work/zembed/zembed/bindings/rust)`"
             },
             {
               "name": "bindings/rust/src/run.rs",
               "value": null,
               "target": null,
-              "note": "cargo clippy did not complete: error: failed to run custom build command for `zembed v0.1.0-dev (/home/runner/work/zembed/zembed/bindings/rust)`"
+              "note": "cargo clippy did not complete: error: failed to run custom build command for `zembed v0.0.0 (/home/runner/work/zembed/zembed/bindings/rust)`"
             }
           ]
         },
@@ -4257,7 +4407,7 @@
       "title": "Style",
       "subject": null,
       "description": null,
-      "score": 98,
+      "score": 97,
       "rounds": 1,
       "metrics": [
         {
@@ -4266,9 +4416,9 @@
           "description": "Keep each function to 70 physical lines or fewer, including its signature.",
           "kind": "check",
           "unit": null,
-          "value": 0.8627450980392157,
+          "value": 0.8679245283018868,
           "item": null,
-          "score": 86,
+          "score": 87,
           "target": null,
           "default": null,
           "note": null,
@@ -4451,6 +4601,24 @@
               "note": null
             },
             {
+              "name": "bindings/ts/scripts/release.ts",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "bindings/ts/scripts/resolve.ts",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "bindings/ts/scripts/version.ts",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
               "name": "bindings/ts/scripts/wasm.ts",
               "value": true,
               "target": null,
@@ -4500,6 +4668,12 @@
             },
             {
               "name": "bindings/ts/src/internal/Wasm.ts",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "bindings/ts/test/release.test.ts",
               "value": true,
               "target": null,
               "note": null
@@ -4914,9 +5088,9 @@
           "description": "Keep each line to 100 columns or fewer.",
           "kind": "check",
           "unit": null,
-          "value": 0.7619047619047619,
+          "value": 0.7706422018348624,
           "item": null,
-          "score": 76,
+          "score": 77,
           "target": null,
           "default": null,
           "note": null,
@@ -5165,6 +5339,24 @@
               "note": null
             },
             {
+              "name": "bindings/ts/scripts/release.ts",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "bindings/ts/scripts/resolve.ts",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "bindings/ts/scripts/version.ts",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
               "name": "bindings/ts/scripts/wasm.ts",
               "value": true,
               "target": null,
@@ -5220,6 +5412,12 @@
             },
             {
               "name": "bindings/ts/src/internal/Wasm.ts",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "bindings/ts/test/release.test.ts",
               "value": true,
               "target": null,
               "note": null
@@ -5663,6 +5861,24 @@
               "note": null
             },
             {
+              "name": "bindings/ts/scripts/release.ts",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "bindings/ts/scripts/resolve.ts",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "bindings/ts/scripts/version.ts",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
               "name": "bindings/ts/scripts/wasm.ts",
               "value": true,
               "target": null,
@@ -5718,6 +5934,12 @@
             },
             {
               "name": "bindings/ts/src/internal/Wasm.ts",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "bindings/ts/test/release.test.ts",
               "value": true,
               "target": null,
               "note": null
@@ -6275,6 +6497,24 @@
               "note": null
             },
             {
+              "name": "bindings/ts/scripts/release.ts",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "bindings/ts/scripts/resolve.ts",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "bindings/ts/scripts/version.ts",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
               "name": "bindings/ts/scripts/wasm.ts",
               "value": true,
               "target": null,
@@ -6330,6 +6570,12 @@
             },
             {
               "name": "bindings/ts/src/internal/Wasm.ts",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "bindings/ts/test/release.test.ts",
               "value": true,
               "target": null,
               "note": null
@@ -6371,6 +6617,24 @@
               "note": null
             },
             {
+              "name": "bindings/ts/scripts/release.ts",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "bindings/ts/scripts/resolve.ts",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "bindings/ts/scripts/version.ts",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
               "name": "bindings/ts/scripts/wasm.ts",
               "value": true,
               "target": null,
@@ -6431,6 +6695,12 @@
               "note": null
             },
             {
+              "name": "bindings/ts/test/release.test.ts",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
               "name": "bindings/ts/vite.config.ts",
               "value": true,
               "target": null,
@@ -6450,9 +6720,9 @@
           "description": "Annotate arrays as `readonly T[]`. Keep an array mutable only where code mutates the binding or a function's result.",
           "kind": "check",
           "unit": null,
-          "value": 0.9230769230769231,
+          "value": 0.8235294117647058,
           "item": null,
-          "score": 92,
+          "score": 82,
           "target": null,
           "default": null,
           "note": null,
@@ -6461,13 +6731,37 @@
           "rollup": null,
           "items": [
             {
+              "name": "bindings/ts/scripts/release.ts",
+              "value": false,
+              "target": null,
+              "note": "line 12: string[]"
+            },
+            {
               "name": "bindings/ts/src/internal/Report.ts",
               "value": false,
               "target": null,
               "note": "line 25: CellEvent[]"
             },
             {
+              "name": "bindings/ts/test/release.test.ts",
+              "value": false,
+              "target": null,
+              "note": "line 13: string[] (and 1 more)"
+            },
+            {
               "name": "bindings/ts/examples/basic.ts",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "bindings/ts/scripts/resolve.ts",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "bindings/ts/scripts/version.ts",
               "value": true,
               "target": null,
               "note": null
@@ -6563,6 +6857,24 @@
               "note": null
             },
             {
+              "name": "bindings/ts/scripts/release.ts",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "bindings/ts/scripts/resolve.ts",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "bindings/ts/scripts/version.ts",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
               "name": "bindings/ts/scripts/wasm.ts",
               "value": true,
               "target": null,
@@ -6618,6 +6930,12 @@
             },
             {
               "name": "bindings/ts/src/internal/Wasm.ts",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "bindings/ts/test/release.test.ts",
               "value": true,
               "target": null,
               "note": null
@@ -6659,6 +6977,24 @@
               "note": null
             },
             {
+              "name": "bindings/ts/scripts/release.ts",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "bindings/ts/scripts/resolve.ts",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "bindings/ts/scripts/version.ts",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
               "name": "bindings/ts/scripts/wasm.ts",
               "value": true,
               "target": null,
@@ -6714,6 +7050,12 @@
             },
             {
               "name": "bindings/ts/src/internal/Wasm.ts",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "bindings/ts/test/release.test.ts",
               "value": true,
               "target": null,
               "note": null
@@ -6755,6 +7097,24 @@
               "note": null
             },
             {
+              "name": "bindings/ts/scripts/release.ts",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "bindings/ts/scripts/resolve.ts",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "bindings/ts/scripts/version.ts",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
               "name": "bindings/ts/scripts/wasm.ts",
               "value": true,
               "target": null,
@@ -6810,6 +7170,12 @@
             },
             {
               "name": "bindings/ts/src/internal/Wasm.ts",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "bindings/ts/test/release.test.ts",
               "value": true,
               "target": null,
               "note": null
@@ -6851,6 +7217,24 @@
               "note": null
             },
             {
+              "name": "bindings/ts/scripts/release.ts",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "bindings/ts/scripts/resolve.ts",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "bindings/ts/scripts/version.ts",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
               "name": "bindings/ts/scripts/wasm.ts",
               "value": true,
               "target": null,
@@ -6906,6 +7290,12 @@
             },
             {
               "name": "bindings/ts/src/internal/Wasm.ts",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "bindings/ts/test/release.test.ts",
               "value": true,
               "target": null,
               "note": null
@@ -6947,6 +7337,24 @@
               "note": null
             },
             {
+              "name": "bindings/ts/scripts/release.ts",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "bindings/ts/scripts/resolve.ts",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "bindings/ts/scripts/version.ts",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
               "name": "bindings/ts/scripts/wasm.ts",
               "value": true,
               "target": null,
@@ -7002,6 +7410,12 @@
             },
             {
               "name": "bindings/ts/src/internal/Wasm.ts",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "bindings/ts/test/release.test.ts",
               "value": true,
               "target": null,
               "note": null
@@ -7026,9 +7440,9 @@
           "description": "Give each function at most two positional parameters, a receiver and then an options bag (oxlint `eslint/max-params`).",
           "kind": "check",
           "unit": null,
-          "value": 0.9230769230769231,
+          "value": 0.8823529411764706,
           "item": null,
-          "score": 92,
+          "score": 88,
           "target": null,
           "default": null,
           "note": null,
@@ -7037,6 +7451,12 @@
           "rollup": null,
           "items": [
             {
+              "name": "bindings/ts/scripts/resolve.ts",
+              "value": false,
+              "target": null,
+              "note": "line 9: Function has too many parameters (3). Maximum allowed is 2. (eslint(max-params))"
+            },
+            {
               "name": "bindings/ts/src/internal/Wasm.ts",
               "value": false,
               "target": null,
@@ -7044,6 +7464,18 @@
             },
             {
               "name": "bindings/ts/examples/basic.ts",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "bindings/ts/scripts/release.ts",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "bindings/ts/scripts/version.ts",
               "value": true,
               "target": null,
               "note": null
@@ -7098,6 +7530,12 @@
             },
             {
               "name": "bindings/ts/src/internal/Report.ts",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "bindings/ts/test/release.test.ts",
               "value": true,
               "target": null,
               "note": null
@@ -7139,6 +7577,24 @@
               "note": null
             },
             {
+              "name": "bindings/ts/scripts/release.ts",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "bindings/ts/scripts/resolve.ts",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "bindings/ts/scripts/version.ts",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
               "name": "bindings/ts/scripts/wasm.ts",
               "value": true,
               "target": null,
@@ -7194,6 +7650,12 @@
             },
             {
               "name": "bindings/ts/src/internal/Wasm.ts",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "bindings/ts/test/release.test.ts",
               "value": true,
               "target": null,
               "note": null
@@ -7235,6 +7697,24 @@
               "note": null
             },
             {
+              "name": "bindings/ts/scripts/release.ts",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "bindings/ts/scripts/resolve.ts",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "bindings/ts/scripts/version.ts",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
               "name": "bindings/ts/scripts/wasm.ts",
               "value": true,
               "target": null,
@@ -7290,6 +7770,12 @@
             },
             {
               "name": "bindings/ts/src/internal/Wasm.ts",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "bindings/ts/test/release.test.ts",
               "value": true,
               "target": null,
               "note": null
@@ -7331,6 +7817,24 @@
               "note": null
             },
             {
+              "name": "bindings/ts/scripts/release.ts",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "bindings/ts/scripts/resolve.ts",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "bindings/ts/scripts/version.ts",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
               "name": "bindings/ts/scripts/wasm.ts",
               "value": true,
               "target": null,
@@ -7386,6 +7890,12 @@
             },
             {
               "name": "bindings/ts/src/internal/Wasm.ts",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "bindings/ts/test/release.test.ts",
               "value": true,
               "target": null,
               "note": null
@@ -7427,6 +7937,24 @@
               "note": null
             },
             {
+              "name": "bindings/ts/scripts/release.ts",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "bindings/ts/scripts/resolve.ts",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "bindings/ts/scripts/version.ts",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
               "name": "bindings/ts/scripts/wasm.ts",
               "value": true,
               "target": null,
@@ -7482,6 +8010,12 @@
             },
             {
               "name": "bindings/ts/src/internal/Wasm.ts",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "bindings/ts/test/release.test.ts",
               "value": true,
               "target": null,
               "note": null
@@ -7523,6 +8057,24 @@
               "note": null
             },
             {
+              "name": "bindings/ts/scripts/release.ts",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "bindings/ts/scripts/resolve.ts",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "bindings/ts/scripts/version.ts",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
               "name": "bindings/ts/scripts/wasm.ts",
               "value": true,
               "target": null,
@@ -7578,6 +8130,12 @@
             },
             {
               "name": "bindings/ts/src/internal/Wasm.ts",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "bindings/ts/test/release.test.ts",
               "value": true,
               "target": null,
               "note": null
@@ -7619,6 +8177,24 @@
               "note": null
             },
             {
+              "name": "bindings/ts/scripts/release.ts",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "bindings/ts/scripts/resolve.ts",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "bindings/ts/scripts/version.ts",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
               "name": "bindings/ts/scripts/wasm.ts",
               "value": true,
               "target": null,
@@ -7674,6 +8250,12 @@
             },
             {
               "name": "bindings/ts/src/internal/Wasm.ts",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "bindings/ts/test/release.test.ts",
               "value": true,
               "target": null,
               "note": null
@@ -7715,6 +8297,24 @@
               "note": null
             },
             {
+              "name": "bindings/ts/scripts/release.ts",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "bindings/ts/scripts/resolve.ts",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "bindings/ts/scripts/version.ts",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
               "name": "bindings/ts/scripts/wasm.ts",
               "value": true,
               "target": null,
@@ -7775,6 +8375,12 @@
               "note": null
             },
             {
+              "name": "bindings/ts/test/release.test.ts",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
               "name": "bindings/ts/vite.config.ts",
               "value": true,
               "target": null,
@@ -7808,31 +8414,31 @@
               "name": "bindings/rust/build.rs",
               "value": null,
               "target": null,
-              "note": "cargo clippy did not complete: error: failed to run custom build command for `zembed v0.1.0-dev (/home/runner/work/zembed/zembed/bindings/rust)`"
+              "note": "cargo clippy did not complete: error: failed to run custom build command for `zembed v0.0.0 (/home/runner/work/zembed/zembed/bindings/rust)`"
             },
             {
               "name": "bindings/rust/src/lib.rs",
               "value": null,
               "target": null,
-              "note": "cargo clippy did not complete: error: failed to run custom build command for `zembed v0.1.0-dev (/home/runner/work/zembed/zembed/bindings/rust)`"
+              "note": "cargo clippy did not complete: error: failed to run custom build command for `zembed v0.0.0 (/home/runner/work/zembed/zembed/bindings/rust)`"
             },
             {
               "name": "bindings/rust/src/native.rs",
               "value": null,
               "target": null,
-              "note": "cargo clippy did not complete: error: failed to run custom build command for `zembed v0.1.0-dev (/home/runner/work/zembed/zembed/bindings/rust)`"
+              "note": "cargo clippy did not complete: error: failed to run custom build command for `zembed v0.0.0 (/home/runner/work/zembed/zembed/bindings/rust)`"
             },
             {
               "name": "bindings/rust/src/report.rs",
               "value": null,
               "target": null,
-              "note": "cargo clippy did not complete: error: failed to run custom build command for `zembed v0.1.0-dev (/home/runner/work/zembed/zembed/bindings/rust)`"
+              "note": "cargo clippy did not complete: error: failed to run custom build command for `zembed v0.0.0 (/home/runner/work/zembed/zembed/bindings/rust)`"
             },
             {
               "name": "bindings/rust/src/run.rs",
               "value": null,
               "target": null,
-              "note": "cargo clippy did not complete: error: failed to run custom build command for `zembed v0.1.0-dev (/home/runner/work/zembed/zembed/bindings/rust)`"
+              "note": "cargo clippy did not complete: error: failed to run custom build command for `zembed v0.0.0 (/home/runner/work/zembed/zembed/bindings/rust)`"
             }
           ]
         },
@@ -10971,6 +11577,24 @@
               "note": null
             },
             {
+              "name": "bindings/ts/scripts/release.ts",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "bindings/ts/scripts/resolve.ts",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "bindings/ts/scripts/version.ts",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
               "name": "bindings/ts/scripts/wasm.ts",
               "value": true,
               "target": null,
@@ -11026,6 +11650,12 @@
             },
             {
               "name": "bindings/ts/src/internal/Wasm.ts",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "bindings/ts/test/release.test.ts",
               "value": true,
               "target": null,
               "note": null
@@ -11098,9 +11728,9 @@
           "description": "Document every export with TSDoc. Overloads share the comment on the first signature.",
           "kind": "check",
           "unit": null,
-          "value": 0.9230769230769231,
+          "value": 0.9411764705882353,
           "item": null,
-          "score": 92,
+          "score": 94,
           "target": null,
           "default": null,
           "note": null,
@@ -11116,6 +11746,24 @@
             },
             {
               "name": "bindings/ts/examples/basic.ts",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "bindings/ts/scripts/release.ts",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "bindings/ts/scripts/resolve.ts",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "bindings/ts/scripts/version.ts",
               "value": true,
               "target": null,
               "note": null
@@ -11170,6 +11818,12 @@
             },
             {
               "name": "bindings/ts/src/internal/Wasm.ts",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "bindings/ts/test/release.test.ts",
               "value": true,
               "target": null,
               "note": null
@@ -11194,9 +11848,9 @@
           "description": "Document every property of an exported type with TSDoc.",
           "kind": "check",
           "unit": null,
-          "value": 0.9230769230769231,
+          "value": 0.9411764705882353,
           "item": null,
-          "score": 92,
+          "score": 94,
           "target": null,
           "default": null,
           "note": null,
@@ -11212,6 +11866,24 @@
             },
             {
               "name": "bindings/ts/examples/basic.ts",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "bindings/ts/scripts/release.ts",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "bindings/ts/scripts/resolve.ts",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "bindings/ts/scripts/version.ts",
               "value": true,
               "target": null,
               "note": null
@@ -11266,6 +11938,12 @@
             },
             {
               "name": "bindings/ts/src/internal/Report.ts",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "bindings/ts/test/release.test.ts",
               "value": true,
               "target": null,
               "note": null
@@ -11304,31 +11982,31 @@
               "name": "bindings/rust/build.rs",
               "value": null,
               "target": null,
-              "note": "cargo clippy did not complete: error: failed to run custom build command for `zembed v0.1.0-dev (/home/runner/work/zembed/zembed/bindings/rust)`"
+              "note": "cargo clippy did not complete: error: failed to run custom build command for `zembed v0.0.0 (/home/runner/work/zembed/zembed/bindings/rust)`"
             },
             {
               "name": "bindings/rust/src/lib.rs",
               "value": null,
               "target": null,
-              "note": "cargo clippy did not complete: error: failed to run custom build command for `zembed v0.1.0-dev (/home/runner/work/zembed/zembed/bindings/rust)`"
+              "note": "cargo clippy did not complete: error: failed to run custom build command for `zembed v0.0.0 (/home/runner/work/zembed/zembed/bindings/rust)`"
             },
             {
               "name": "bindings/rust/src/native.rs",
               "value": null,
               "target": null,
-              "note": "cargo clippy did not complete: error: failed to run custom build command for `zembed v0.1.0-dev (/home/runner/work/zembed/zembed/bindings/rust)`"
+              "note": "cargo clippy did not complete: error: failed to run custom build command for `zembed v0.0.0 (/home/runner/work/zembed/zembed/bindings/rust)`"
             },
             {
               "name": "bindings/rust/src/report.rs",
               "value": null,
               "target": null,
-              "note": "cargo clippy did not complete: error: failed to run custom build command for `zembed v0.1.0-dev (/home/runner/work/zembed/zembed/bindings/rust)`"
+              "note": "cargo clippy did not complete: error: failed to run custom build command for `zembed v0.0.0 (/home/runner/work/zembed/zembed/bindings/rust)`"
             },
             {
               "name": "bindings/rust/src/run.rs",
               "value": null,
               "target": null,
-              "note": "cargo clippy did not complete: error: failed to run custom build command for `zembed v0.1.0-dev (/home/runner/work/zembed/zembed/bindings/rust)`"
+              "note": "cargo clippy did not complete: error: failed to run custom build command for `zembed v0.0.0 (/home/runner/work/zembed/zembed/bindings/rust)`"
             }
           ]
         },
@@ -11343,7 +12021,7 @@
           "score": 0,
           "target": null,
           "default": null,
-          "note": "failed to run custom build command for `zembed v0.1.0-dev (/home/runner/work/zembed/zembed/bindings/rust)`",
+          "note": "failed to run custom build command for `zembed v0.0.0 (/home/runner/work/zembed/zembed/bindings/rust)`",
           "better": "lower",
           "weight": 1,
           "rollup": null,
@@ -11726,6 +12404,12 @@
               "value": true,
               "target": null,
               "note": null
+            },
+            {
+              "name": "bindings/ts/test/release.test.ts",
+              "value": true,
+              "target": null,
+              "note": null
             }
           ]
         },
@@ -11773,6 +12457,12 @@
               "value": true,
               "target": null,
               "note": null
+            },
+            {
+              "name": "bindings/ts/test/release.test.ts",
+              "value": true,
+              "target": null,
+              "note": null
             }
           ]
         },
@@ -11800,6 +12490,12 @@
             },
             {
               "name": "bindings/ts/src/Runtime.test.ts",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "bindings/ts/test/release.test.ts",
               "value": true,
               "target": null,
               "note": null
@@ -12273,7 +12969,7 @@
           "score": null,
           "target": null,
           "default": null,
-          "note": "error: failed to run custom build command for `zembed v0.1.0-dev (/home/runner/work/zembed/zembed/bindings/rust)`",
+          "note": "error: failed to run custom build command for `zembed v0.0.0 (/home/runner/work/zembed/zembed/bindings/rust)`",
           "better": "lower",
           "weight": 1,
           "rollup": null,
@@ -12295,7 +12991,7 @@
           "description": "Start each commit header with a conventional type, such as `feat:` or `fix:`, and a subject (commitlint `type-enum`, `type-case`, `type-empty`, and `subject-empty`).",
           "kind": "check",
           "unit": null,
-          "value": 0.9722222222222222,
+          "value": 0.972972972972973,
           "item": null,
           "score": 97,
           "target": null,
@@ -12310,6 +13006,12 @@
               "value": false,
               "target": null,
               "note": "subject may not be empty: Update LICENSE-MIT (and 1 more)"
+            },
+            {
+              "name": "48cb7de",
+              "value": true,
+              "target": null,
+              "note": null
             },
             {
               "name": "401b3db",
@@ -12539,6 +13241,12 @@
           "weight": 1,
           "rollup": null,
           "items": [
+            {
+              "name": "48cb7de",
+              "value": true,
+              "target": null,
+              "note": null
+            },
             {
               "name": "401b3db",
               "value": true,
@@ -12774,6 +13482,12 @@
           "rollup": null,
           "items": [
             {
+              "name": "48cb7de",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
               "name": "401b3db",
               "value": true,
               "target": null,
@@ -13008,6 +13722,12 @@
           "rollup": null,
           "items": [
             {
+              "name": "48cb7de",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
               "name": "401b3db",
               "value": true,
               "target": null,
@@ -13231,9 +13951,9 @@
           "description": "Put a blank line before the body and the footer, and wrap them at 100 characters (commitlint `body-leading-blank`, `body-max-line-length`, and the matching footer rules).",
           "kind": "check",
           "unit": null,
-          "value": 0.16666666666666666,
+          "value": 0.16216216216216217,
           "item": null,
-          "score": 17,
+          "score": 16,
           "target": null,
           "default": null,
           "note": null,
@@ -13241,6 +13961,12 @@
           "weight": 1,
           "rollup": null,
           "items": [
+            {
+              "name": "48cb7de",
+              "value": false,
+              "target": null,
+              "note": "body's lines must not be longer than 100 characters: ci: release all three SDKs on verified pushes to main (and 1 more)"
+            },
             {
               "name": "401b3db",
               "value": false,
@@ -13476,6 +14202,12 @@
           "rollup": null,
           "items": [
             {
+              "name": "48cb7de",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
               "name": "401b3db",
               "value": true,
               "target": null,
@@ -13709,6 +14441,12 @@
           "weight": 1,
           "rollup": null,
           "items": [
+            {
+              "name": "48cb7de",
+              "value": true,
+              "target": null,
+              "note": null
+            },
             {
               "name": "401b3db",
               "value": true,
@@ -13995,7 +14733,7 @@
       "score": null,
       "error": {
         "message": "script exited with status 1",
-        "details": "\nCaused by:\n  process didn't exit successfully: `/home/runner/work/zembed/zembed/target/debug/build/zembed/749a8596a0bb3758/out/build_script_build` (exit status: 1)\n  --- stdout\n  cargo:rerun-if-changed=bridge.zig\n  cargo:rerun-if-changed=../../src\n  cargo:rerun-if-changed=../../build.zig\n  cargo:rerun-if-changed=../../build.zig.zon\n  cargo:rerun-if-changed=../../tools/jsimage.zig\n\n  --- stderr\n  Error: Os { code: 2, kind: NotFound, message: \"No such file or directory\" }\n\n      at run (/home/runner/.cache/uphill/packs/a70548c6661b0cda189a37cc7208735c6f2cc4d2/packs@deslop/metrics/Rust.ts:189:9)\n      at workspace (/home/runner/.cache/uphill/packs/a70548c6661b0cda189a37cc7208735c6f2cc4d2/packs@deslop/metrics/Rust.ts:32:17)\n      at /home/runner/.cache/uphill/packs/a70548c6661b0cda189a37cc7208735c6f2cc4d2/packs@deslop/metrics/deslop.ts:93:10\n\n::error file=../../../.cache/uphill/packs/a70548c6661b0cda189a37cc7208735c6f2cc4d2/packs@deslop/metrics/Rust.ts,line=189,col=9,title=error: cargo check --workspace --message-format=json-render-diagnostics%3A    Compiling zembed v0.1.0-dev (/home/runner/work/zembed/zembed/bindings/rust)::%0ACaused by:%0A  process didn't exit successfully: `/home/runner/work/zembed/zembed/target/debug/build/zembed/749a8596a0bb3758/out/build_script_build` (exit status: 1)%0A  --- stdout%0A  cargo:rerun-if-changed=bridge.zig%0A  cargo:rerun-if-changed=../../src%0A  cargo:rerun-if-changed=../../build.zig%0A  cargo:rerun-if-changed=../../build.zig.zon%0A  cargo:rerun-if-changed=../../tools/jsimage.zig%0A%0A  --- stderr%0A  Error: Os { code: 2, kind: NotFound, message: \"No such file or directory\" }%0A%0A      at run (/home/runner/.cache/uphill/packs/a70548c6661b0cda189a37cc7208735c6f2cc4d2/packs@deslop/metrics/Rust.ts:189:9)%0A      at workspace (/home/runner/.cache/uphill/packs/a70548c6661b0cda189a37cc7208735c6f2cc4d2/packs@deslop/metrics/Rust.ts:32:17)%0A      at /home/runner/.cache/uphill/packs/a70548c6661b0cda189a37cc7208735c6f2cc4d2/packs@deslop/metrics/deslop.ts:93:10\n\nBun v1.4.4 (Linux x64)"
+        "details": "\nCaused by:\n  process didn't exit successfully: `/home/runner/work/zembed/zembed/target/debug/build/zembed/389cbb0afb5b7e05/out/build_script_build` (exit status: 1)\n  --- stdout\n  cargo:rerun-if-changed=bridge.zig\n  cargo:rerun-if-changed=../../src\n  cargo:rerun-if-changed=../../build.zig\n  cargo:rerun-if-changed=../../build.zig.zon\n  cargo:rerun-if-changed=../../tools/jsimage.zig\n\n  --- stderr\n  Error: Os { code: 2, kind: NotFound, message: \"No such file or directory\" }\n\n      at run (/home/runner/.cache/uphill/packs/a70548c6661b0cda189a37cc7208735c6f2cc4d2/packs@deslop/metrics/Rust.ts:189:9)\n      at workspace (/home/runner/.cache/uphill/packs/a70548c6661b0cda189a37cc7208735c6f2cc4d2/packs@deslop/metrics/Rust.ts:32:17)\n      at /home/runner/.cache/uphill/packs/a70548c6661b0cda189a37cc7208735c6f2cc4d2/packs@deslop/metrics/deslop.ts:93:10\n\n::error file=../../../.cache/uphill/packs/a70548c6661b0cda189a37cc7208735c6f2cc4d2/packs@deslop/metrics/Rust.ts,line=189,col=9,title=error: cargo check --workspace --message-format=json-render-diagnostics%3A    Compiling zembed v0.0.0 (/home/runner/work/zembed/zembed/bindings/rust)::%0ACaused by:%0A  process didn't exit successfully: `/home/runner/work/zembed/zembed/target/debug/build/zembed/389cbb0afb5b7e05/out/build_script_build` (exit status: 1)%0A  --- stdout%0A  cargo:rerun-if-changed=bridge.zig%0A  cargo:rerun-if-changed=../../src%0A  cargo:rerun-if-changed=../../build.zig%0A  cargo:rerun-if-changed=../../build.zig.zon%0A  cargo:rerun-if-changed=../../tools/jsimage.zig%0A%0A  --- stderr%0A  Error: Os { code: 2, kind: NotFound, message: \"No such file or directory\" }%0A%0A      at run (/home/runner/.cache/uphill/packs/a70548c6661b0cda189a37cc7208735c6f2cc4d2/packs@deslop/metrics/Rust.ts:189:9)%0A      at workspace (/home/runner/.cache/uphill/packs/a70548c6661b0cda189a37cc7208735c6f2cc4d2/packs@deslop/metrics/Rust.ts:32:17)%0A      at /home/runner/.cache/uphill/packs/a70548c6661b0cda189a37cc7208735c6f2cc4d2/packs@deslop/metrics/deslop.ts:93:10\n\nBun v1.4.4 (Linux x64)"
       }
     }
   ],
@@ -14015,7 +14753,7 @@
       "subject": null,
       "metric": "message-body",
       "item": null,
-      "items": 30,
+      "items": 31,
       "value": false,
       "target": true,
       "gain": 9
@@ -14035,7 +14773,7 @@
       "subject": null,
       "metric": "assertion-density",
       "item": null,
-      "items": 80,
+      "items": 82,
       "value": 0,
       "target": 2,
       "gain": 7
@@ -14153,6 +14891,16 @@
     {
       "category": "style",
       "subject": null,
+      "metric": "mutable-arrays",
+      "item": null,
+      "items": 3,
+      "value": false,
+      "target": true,
+      "gain": 1
+    },
+    {
+      "category": "style",
+      "subject": null,
       "metric": "function-length",
       "item": null,
       "items": 14,
@@ -14166,26 +14914,6 @@
       "metric": "verb-tenses",
       "item": null,
       "items": 3,
-      "value": false,
-      "target": true,
-      "gain": 1
-    },
-    {
-      "category": "documentation",
-      "subject": null,
-      "metric": "export-docs",
-      "item": "bindings/ts/src/index.ts",
-      "items": 1,
-      "value": false,
-      "target": true,
-      "gain": 1
-    },
-    {
-      "category": "documentation",
-      "subject": null,
-      "metric": "property-docs",
-      "item": "bindings/ts/src/internal/Wasm.ts",
-      "items": 1,
       "value": false,
       "target": true,
       "gain": 1
