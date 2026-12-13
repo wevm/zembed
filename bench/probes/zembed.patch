@@ -1,0 +1,16 @@
+diff --git a/src/gc.zig b/src/gc.zig
+index 52f3077..598d760 100644
+--- a/src/gc.zig
++++ b/src/gc.zig
+@@ -122,2 +122,3 @@ pub fn collect(vm: *Vm) void {
+     vm.collections += 1;
++    std.debug.print("gc major {d} {d}\n", .{ live, vm.heap.populated });
+     vm.heap.inject_hold = true;
+diff --git a/src/heap.zig b/src/heap.zig
+index 7c52f96..7d6f767 100644
+--- a/src/heap.zig
++++ b/src/heap.zig
+@@ -387,2 +387,3 @@ pub const Heap = struct {
+         heap.populated = end;
++        std.debug.print("gc commit 0 {d}\n", .{end});
+         assert(heap.populated >= heap.top);

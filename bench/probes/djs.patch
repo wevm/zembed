@@ -1,0 +1,27 @@
+diff --git a/crates/djs-cli/src/run.rs b/crates/djs-cli/src/run.rs
+index 488536e5..6d1a8cb8 100644
+--- a/crates/djs-cli/src/run.rs
++++ b/crates/djs-cli/src/run.rs
+@@ -487,2 +487,4 @@ fn drive(
+                         let _ = writeln!(out, "{}", parts.join(" "));
++                        out.flush().unwrap();
++                        std::io::stdin().read_line(&mut String::new()).unwrap();
+                         Ok(Value::UNDEFINED)
+diff --git a/crates/djs-core/src/heap/gc.rs b/crates/djs-core/src/heap/gc.rs
+index 300f9fb9..29c69033 100644
+--- a/crates/djs-core/src/heap/gc.rs
++++ b/crates/djs-core/src/heap/gc.rs
+@@ -268,2 +268,6 @@ impl Heap {
+         let r = self.collect_uncharged();
++        if let Ok(stats) = &r {
++            extern crate std;
++            std::eprintln!("gc major {} {}", stats.after, self.arena.capacity());
++        }
+         self.resume_work(work);
+@@ -334,2 +338,6 @@ impl Heap {
+         let r = self.collect_minor_uncharged();
++        if let Ok(stats) = &r {
++            extern crate std;
++            std::eprintln!("gc minor {} {}", stats.after, self.arena.capacity());
++        }
+         self.resume_work(work);

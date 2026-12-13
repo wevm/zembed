@@ -133,11 +133,13 @@ const Ctx = struct {
     dir: []const u8,
     rounds: u32,
     out: *std.Io.Writer,
+    samples: ?*std.Io.Writer = null,
 };
 
 /// One process: spawn to exit, peak resident set, and what each cell printed.
 const Outcome = struct {
     ok: bool,
+    cpu_ms: f64,
     wall_ms: f64,
     rss_bytes: f64,
     /// The text each cell printed, in request order.
@@ -211,7 +213,22 @@ pub fn main(init: std.process.Init) !void {
         return printTable(io, lines.written());
     }
     if (bench) {
+        if (init.environ_map.get("ZEMBED_HEAPS")) |file| {
+            if (engines.items.len != 1 or baseline != null or filter.len != 0) usage();
+            try sweep(&ctx, engines.items[0]);
+            return std.Io.Dir.cwd().writeFile(io, .{ .sub_path = file, .data = lines.written() });
+        }
+        var samples: std.Io.Writer.Allocating = .init(arena);
+        const path = init.environ_map.get("ZEMBED_SAMPLES");
+        if (path != null) {
+            ctx.samples = &samples.writer;
+            try samples.writer.writeAll("case,engine,round,cells,cpu_ms,peak_mib,wall_ms\n");
+        }
         const result = try benchmark(&ctx, engines.items, snap, baseline, filter);
+        if (path) |file| try std.Io.Dir.cwd().writeFile(io, .{
+            .sub_path = file,
+            .data = samples.written(),
+        });
         try printTable(io, lines.written());
         if (result.regressed) return error.SessionRegression;
         return;
@@ -299,6 +316,49 @@ fn printTable(io: std.Io, text: []const u8) !void {
 }
 
 const tracked = [_]Workload{startup} ++ workloads;
+const scripts = tracked ++ suite.extra;
+
+fn sweep(ctx: *Ctx, engine: Engine) !void {
+    assert(engine.file_args == null);
+    assert(ctx.rounds > 0);
+    const limits = [_]u32{ 4, 8, 16, 20, 24, 32, 64, 128 };
+    const rows = sessions.rows ++ sessions.soak;
+    try ctx.out.writeAll("case,heap_mib,round,status,cpu_ms,peak_mib\n");
+    for (0..scripts.len + rows.len) |i| {
+        const name = if (i < scripts.len) scripts[i].name else rows[i - scripts.len].name;
+        for (0..ctx.rounds) |round| {
+            for (0..limits.len) |slot| {
+                const mib = limits[(slot + round) % limits.len];
+                var buf: [16]u8 = undefined;
+                const bytes = try std.fmt.bufPrint(&buf, "{d}", .{mib << 20});
+                const argv = &.{ engine.path, "--memory-bytes", bytes };
+                try ctx.out.print("{s},{d},{d},", .{ name, mib, round + 1 });
+                if (i < scripts.len) {
+                    var scratch: std.heap.ArenaAllocator = .init(std.heap.page_allocator);
+                    defer scratch.deinit();
+                    var inner = ctx.*;
+                    inner.arena = scratch.allocator();
+                    const w = scripts[i];
+                    const got = runCells(&inner, argv, &.{w.source}) catch |err| switch (err) {
+                        error.HeapLimit => {
+                            try ctx.out.writeAll("oom,,\n");
+                            continue;
+                        },
+                        else => return err,
+                    };
+                    if (!check(engine, name, got, w.expect)) return error.WrongResult;
+                    if (got.rss_bytes == 0) return error.MissingPeakRss;
+                    try ctx.out.print("ok,{d:.3},{d:.6}\n", .{
+                        got.cpu_ms, got.rss_bytes / (1 << 20),
+                    });
+                } else {
+                    const got = try sessions.run(ctx.io, argv, rows[i - scripts.len]);
+                    try ctx.out.print("ok,{d:.3},{d:.6}\n", .{ got.cpu_ms, got.rss_mib });
+                }
+            }
+        }
+    }
+}
 
 const Snapshot = struct { size: u64, ms: f64 };
 
@@ -389,12 +449,11 @@ fn readme(ctx: *Ctx, engines: []const Engine, snap: []const u8) !void {
 }
 
 fn compare(ctx: *Ctx, engines: []const Engine, filter: []const u8) !bool {
-    const all = tracked ++ suite.extra;
     const out = ctx.out;
     var matched = false;
     const walls = try ctx.arena.alloc(f64, ctx.rounds * engines.len);
     const rss = try ctx.arena.alloc(f64, walls.len);
-    for (&all) |*w| {
+    for (&scripts) |*w| {
         if (std.mem.indexOf(u8, w.name, filter) == null) continue;
         if (!matched) {
             try out.print("\nMedian of {d} runs, including startup and compile\n", .{ctx.rounds});
@@ -434,7 +493,8 @@ fn compareSessions(
     const count: u32 = if (baseline == null) 1 else 2;
     const cpu = try ctx.arena.alloc(f64, ctx.rounds * count);
     const rss = try ctx.arena.alloc(f64, cpu.len);
-    for (sessions.rows) |row| {
+    const rows = if (std.mem.startsWith(u8, filter, "soak")) &sessions.soak else &sessions.rows;
+    for (rows) |row| {
         if (std.mem.indexOf(u8, row.name, filter) == null) continue;
         if (!result.matched) {
             try out.print("Code Mode: medians over {d} runs per build\n", .{ctx.rounds});
@@ -446,12 +506,16 @@ fn compareSessions(
         for (0..ctx.rounds) |round| {
             for (0..count) |slot| {
                 const i = (round + slot) % count;
-                const got = sessions.run(ctx.io, paths[i], row) catch |err| {
+                const got = sessions.run(ctx.io, &.{paths[i]}, row) catch |err| {
                     std.debug.print("{s}: {s}, round {d}\n", .{ row.name, paths[i], round + 1 });
                     return err;
                 };
                 cpu[i * ctx.rounds + round] = got.cpu_ms;
                 rss[i * ctx.rounds + round] = got.rss_mib;
+                if (ctx.samples) |csv| try csv.print("{s},{s},{d},{d},{d:.3},{d:.6},\n", .{
+                    row.name,  if (i == 0) "zembed" else "baseline", round + 1,
+                    row.cells, got.cpu_ms,                           got.rss_mib,
+                });
             }
         }
         const ms = median(cpu[0..ctx.rounds]);
@@ -488,6 +552,9 @@ fn sample(ctx: *Ctx, engines: []const Engine, w: *const Workload, walls: []f64, 
             const got = try runScratch(&inner, engine, &.{w.source});
             if (!check(engine, w.name, got, w.expect)) return error.WrongResult;
             if (got.rss_bytes == 0) return error.MissingPeakRss;
+            if (ctx.samples) |csv| try csv.print("{s},{s},{d},1,{d:.3},{d:.6},{d:.6}\n", .{
+                w.name, engine.id, round + 1, got.cpu_ms, got.rss_bytes / (1 << 20), got.wall_ms,
+            });
             walls[i * ctx.rounds + round] = got.wall_ms;
             rss[i * ctx.rounds + round] = got.rss_bytes;
         }
@@ -540,11 +607,10 @@ fn measureWorkloads(ctx: *Ctx, engine: Engine) !void {
 fn measureSnapZjs(ctx: *Ctx, snap: []const u8) !Snapshot {
     const source = try writeScratch(ctx, "snap.js", snap_cell);
     const image = try std.fs.path.join(ctx.arena, &.{ ctx.dir, "zjs.snapshot" });
-    const wrote = try runArgv(ctx, &.{ snap, "write", source, image });
-    if (!wrote.ok) return error.SnapshotFailed;
-    const size = try fileSize(ctx, image);
     const walls = try ctx.arena.alloc(f64, ctx.rounds);
-    for (walls) |*w| {
+    for (walls, 1..) |*w, round| {
+        const wrote = try runArgv(ctx, &.{ snap, "write", source, image });
+        if (!wrote.ok) return error.SnapshotFailed;
         const got = try runArgv(ctx, &.{ snap, "resume", image });
         const text = reportText(ctx.arena, got.stdout) orelse "";
         if (!got.ok or !std.mem.eql(u8, text, snap_text)) {
@@ -552,8 +618,9 @@ fn measureSnapZjs(ctx: *Ctx, snap: []const u8) !Snapshot {
             return error.WrongResult;
         }
         w.* = got.wall_ms;
+        if (ctx.samples) |csv| try snapshotSamples(csv, "zembed", round, wrote, got);
     }
-    return .{ .size = size, .ms = median(walls) };
+    return .{ .size = try fileSize(ctx, image), .ms = median(walls) };
 }
 
 /// `snapshot-size` and `thaw` on djs: `djs run --snapshot-after 1`, then spawn to exit of
@@ -566,11 +633,10 @@ fn measureSnapDjs(ctx: *Ctx, engine: Engine) !Snapshot {
     const argv = [_][]const u8{
         engine.path, "run", "--body", "--tools", answers, "--snapshot-after", "1", image, source,
     };
-    const wrote = try runArgv(ctx, &argv);
-    if (!wrote.ok) return error.SnapshotFailed;
-    const size = try fileSize(ctx, image);
     const walls = try ctx.arena.alloc(f64, ctx.rounds);
-    for (walls) |*w| {
+    for (walls, 1..) |*w, round| {
+        const wrote = try runArgv(ctx, &argv);
+        if (!wrote.ok) return error.SnapshotFailed;
         const got = try runArgv(ctx, &.{ engine.path, "resume", "--tools", answers, image });
         const text = std.mem.trim(u8, got.stdout, " \r\n");
         if (!got.ok or !std.mem.eql(u8, text, snap_text)) {
@@ -578,8 +644,25 @@ fn measureSnapDjs(ctx: *Ctx, engine: Engine) !Snapshot {
             return error.WrongResult;
         }
         w.* = got.wall_ms;
+        if (ctx.samples) |csv| try snapshotSamples(csv, engine.id, round, wrote, got);
     }
-    return .{ .size = size, .ms = median(walls) };
+    return .{ .size = try fileSize(ctx, image), .ms = median(walls) };
+}
+
+fn snapshotSamples(
+    csv: *std.Io.Writer,
+    id: []const u8,
+    round: u64,
+    write: Plain,
+    thaw: Plain,
+) !void {
+    assert(write.ok);
+    assert(thaw.ok);
+    for ([_][]const u8{ "write", "thaw" }, [_]Plain{ write, thaw }) |action, got| {
+        try csv.print("snapshot-{s},{s},{d},1,{d:.3},{d:.6},{d:.6}\n", .{
+            action, id, round, got.cpu_ms, got.rss_bytes / (1 << 20), got.wall_ms,
+        });
+    }
 }
 
 /// Whether a run printed `want` from its one cell, printing why not.
@@ -616,7 +699,7 @@ fn runEngine(ctx: *Ctx, engine: Engine, sources: []const []const u8) !Outcome {
 }
 
 fn runScratch(ctx: *Ctx, engine: Engine, sources: []const []const u8) !Outcome {
-    const file_args = engine.file_args orelse return runCells(ctx, engine.path, sources);
+    const file_args = engine.file_args orelse return runCells(ctx, &.{engine.path}, sources);
     assert(sources.len == 1);
     const text = try std.mem.concat(ctx.arena, u8, &.{ file_prelude, sources[0] });
     const file = try writeScratch(ctx, "cell.js", text);
@@ -627,6 +710,7 @@ fn runScratch(ctx: *Ctx, engine: Engine, sources: []const []const u8) !Outcome {
     texts[0] = std.mem.trim(u8, got.stdout, " \r\n");
     return .{
         .ok = got.ok,
+        .cpu_ms = got.cpu_ms,
         .wall_ms = got.wall_ms,
         .rss_bytes = got.rss_bytes,
         .texts = texts,
@@ -634,7 +718,7 @@ fn runScratch(ctx: *Ctx, engine: Engine, sources: []const []const u8) !Outcome {
     };
 }
 
-const Plain = struct { ok: bool, wall_ms: f64, rss_bytes: f64, stdout: []const u8 };
+const Plain = struct { ok: bool, cpu_ms: f64, wall_ms: f64, rss_bytes: f64, stdout: []const u8 };
 
 /// Runs `argv` to its end and returns what it wrote to stdout.
 fn runArgv(ctx: *Ctx, argv: []const []const u8) !Plain {
@@ -664,6 +748,7 @@ fn runArgvIn(arena: std.mem.Allocator, io: std.Io, argv: []const []const u8) !Pl
     const rss = child.resource_usage_statistics.getMaxRss() orelse 0;
     return .{
         .ok = term == .exited and term.exited == 0,
+        .cpu_ms = try sessions.cpuMs(child),
         .wall_ms = @as(f64, @floatFromInt(wall)) / 1e6,
         .rss_bytes = @floatFromInt(rss),
         .stdout = stdout,
@@ -672,11 +757,11 @@ fn runArgvIn(arena: std.mem.Allocator, io: std.Io, argv: []const []const u8) !Pl
 
 /// Runs each source as a cell in one cell process, settling every nested call with its
 /// input, then closes stdin and waits for the exit.
-fn runCells(ctx: *Ctx, path: []const u8, sources: []const []const u8) !Outcome {
+fn runCells(ctx: *Ctx, argv: []const []const u8, sources: []const []const u8) !Outcome {
     assert(sources.len > 0);
     const spawn_ns = nowNs(ctx.io);
     var child = try std.process.spawn(ctx.io, .{
-        .argv = &.{path},
+        .argv = argv,
         .stdin = .pipe,
         .stdout = .pipe,
         .stderr = .inherit,
@@ -688,11 +773,15 @@ fn runCells(ctx: *Ctx, path: []const u8, sources: []const []const u8) !Outcome {
     var writer = child.stdin.?.writerStreaming(ctx.io, &out_buf);
     const texts = try ctx.arena.alloc([]const u8, sources.len);
     const cell_ms = try ctx.arena.alloc(f64, sources.len);
+    var heap_limit = false;
     var ok = true;
     for (sources, texts, cell_ms, 0..) |source, *text, *ms, n| {
         const start_ns = nowNs(ctx.io);
         text.* = runCell(ctx, &reader.interface, &writer.interface, source, n) catch |err| blk: {
-            std.debug.print("cell-metrics: {s}: {s}\n", .{ path, @errorName(err) });
+            heap_limit = err == error.HeapLimit;
+            if (!heap_limit) std.debug.print("cell-metrics: {s}: {s}\n", .{
+                argv[0], @errorName(err),
+            });
             ok = false;
             break :blk "";
         };
@@ -702,10 +791,12 @@ fn runCells(ctx: *Ctx, path: []const u8, sources: []const []const u8) !Outcome {
     child.stdin.?.close(ctx.io);
     child.stdin = null;
     const term = try child.wait(ctx.io);
+    if (heap_limit and term == .exited and term.exited == 0) return error.HeapLimit;
     const wall = nowNs(ctx.io) - spawn_ns;
     const rss = child.resource_usage_statistics.getMaxRss() orelse 0;
     return .{
         .ok = ok and term == .exited and term.exited == 0,
+        .cpu_ms = try sessions.cpuMs(child),
         .wall_ms = @as(f64, @floatFromInt(wall)) / 1e6,
         .rss_bytes = @floatFromInt(rss),
         .texts = texts,
@@ -730,6 +821,12 @@ fn runCell(
         const status = reply.object.get("status").?.integer;
         const report = reply.object.get("report") orelse return error.NoReport;
         if (status == 1) return outputText(ctx.arena, report);
+        if (status == 2) {
+            const message = (report.object.get("error") orelse return error.CellFailed).string;
+            const reason = std.mem.sliceTo(message, '\n');
+            if (std.mem.eql(u8, reason, "out of memory") or
+                std.mem.eql(u8, reason, "InternalError: out of memory")) return error.HeapLimit;
+        }
         if (status != 0) return error.CellFailed;
         const calls = (report.object.get("calls") orelse return error.Stuck).array.items;
         if (calls.len == 0) return error.Stuck;

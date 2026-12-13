@@ -1,0 +1,17 @@
+diff --git a/quickjs-libc.c b/quickjs-libc.c
+index 1fbc2a4..2ac4946 100644
+--- a/quickjs-libc.c
++++ b/quickjs-libc.c
+@@ -4172,2 +4172,4 @@ static JSValue js_print(JSContext *ctx, JSValueConst this_val,
+     putchar('\n');
++    fflush(stdout);
++    getchar();
+     return JS_UNDEFINED;
+diff --git a/quickjs.c b/quickjs.c
+index 5e5f328..9d18189 100644
+--- a/quickjs.c
++++ b/quickjs.c
+@@ -7065,2 +7065,3 @@ void JS_RunGC(JSRuntime *rt)
+     JS_RunGCInternal(rt, TRUE);
++    fprintf(stderr, "gc cycle %zu 0\n", rt->malloc_ctx.malloc_state.malloc_size);
+ }

@@ -1,0 +1,20 @@
+diff --git a/crates/ibex-heap/src/gc.rs b/crates/ibex-heap/src/gc.rs
+index bbfb3b1..368ad0a 100644
+--- a/crates/ibex-heap/src/gc.rs
++++ b/crates/ibex-heap/src/gc.rs
+@@ -959,2 +959,3 @@ impl Heap {
+         self.minor_telemetry.record(t0.elapsed().as_nanos() as u64);
++        eprintln!("gc minor {} 0", self.charged_bytes());
+         self.assert_structural_invariants();
+@@ -1364,2 +1365,3 @@ impl Heap {
+         self.major_telemetry.record(t0.elapsed().as_nanos() as u64);
++        eprintln!("gc major {} 0", self.charged_bytes());
+         self.assert_structural_invariants();
+diff --git a/crates/ibex-vm/src/console.rs b/crates/ibex-vm/src/console.rs
+index 46aef49..6217b0f 100644
+--- a/crates/ibex-vm/src/console.rs
++++ b/crates/ibex-vm/src/console.rs
+@@ -92,2 +92,3 @@ fn emit_console_line(vm: &mut Vm, level: ConsoleLevel, line: &str, raw_print: bo
+     }
++    std::io::stdin().read_line(&mut String::new()).unwrap();
+ }

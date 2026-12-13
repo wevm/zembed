@@ -391,7 +391,8 @@ Each instruction names its operands through a fixed window in its frame. Native 
 
 ### Performance
 
-zembed recorded the lowest median elapsed time and peak resident memory on all 26 [local workloads](bench/README.md).
+The tables below cover 26 workloads on `0a8d8d0` plus the strided byte reduction. zembed led all 26 on median elapsed time and peak resident memory.
+The separate [29-script comparison](bench/README.md) measures `780eaa2` and includes object rotation, buffer rotation and log search.
 The suite compares zembed with djs, Ibex and QuickJS. The design tables above cover QuickJS-NG instead.
 
 These figures come from the 16-round run on one Linux x86-64 core. Each sample includes process startup, compilation, execution and exit. Peak RSS includes the engine and allocator.

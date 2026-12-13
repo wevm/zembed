@@ -49,13 +49,20 @@ pub const rows = [_]Row{
     .{ .name = "session-store-long", .source = counter, .cells = 1000 },
 };
 
+// Opt in separately from the thirteen rows that CI pairs against the reference build.
+pub const soak = [_]Row{
+    .{ .name = "soak-counter", .source = counter, .cells = 50000 },
+    .{ .name = "soak-objects", .source = objects, .cells = 1000, .expect = 50083894 },
+    .{ .name = "soak-tools", .source = serial, .cells = 1000, .expect = 707264 },
+};
+
 const Sample = struct { cpu_ms: f64, rss_mib: f64 };
 
-pub fn run(io: std.Io, path: []const u8, row: Row) !Sample {
+pub fn run(io: std.Io, argv: []const []const u8, row: Row) !Sample {
     assert(row.cells > 0);
-    assert(row.cells <= 1000);
+    assert(row.cells <= 50000);
     var child = try std.process.spawn(io, .{
-        .argv = &.{path},
+        .argv = argv,
         .stdin = .pipe,
         .stdout = .pipe,
         .stderr = .inherit,
@@ -73,15 +80,19 @@ pub fn run(io: std.Io, path: []const u8, row: Row) !Sample {
     if (try session.in.takeDelimiter('\n') != null) return error.ExtraReply;
     const term = try child.wait(io);
     if (term != .exited or term.exited != 0) return error.CellFailed;
-    const stats = child.resource_usage_statistics;
-    const ru = stats.rusage orelse return error.MissingUsage;
-    const rss = stats.getMaxRss() orelse return error.MissingPeakRss;
-    const us = (ru.utime.sec + ru.stime.sec) * 1000000 + ru.utime.usec + ru.stime.usec;
-    if (rss == 0 or us <= 0) return error.MissingUsage;
+    const rss = child.resource_usage_statistics.getMaxRss() orelse return error.MissingPeakRss;
+    if (rss == 0) return error.MissingUsage;
     return .{
-        .cpu_ms = @as(f64, @floatFromInt(us)) / 1000,
+        .cpu_ms = try cpuMs(child),
         .rss_mib = @as(f64, @floatFromInt(rss)) / (1 << 20),
     };
+}
+
+pub fn cpuMs(child: std.process.Child) !f64 {
+    const ru = child.resource_usage_statistics.rusage orelse return error.MissingUsage;
+    const us = (ru.utime.sec + ru.stime.sec) * 1000000 + ru.utime.usec + ru.stime.usec;
+    if (us <= 0) return error.MissingUsage;
+    return @as(f64, @floatFromInt(us)) / 1000;
 }
 
 const Session = struct {
