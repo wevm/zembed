@@ -1,13 +1,13 @@
 {
   "version": 1,
-  "score": 80,
+  "score": 79,
   "categories": [
     {
       "name": "cells",
       "title": "Cells",
       "subject": "zembed",
       "description": "Cells on each JavaScript engine: startup, CPU on fixed workloads, memory, nested calls, snapshots, and the wasm a page loads.",
-      "score": 98,
+      "score": 97,
       "rounds": 5,
       "metrics": [
         {
@@ -16,9 +16,9 @@
           "description": "Start a cell process at once. Restore the realm from its image and touch no memory a cell does not use.",
           "kind": "time",
           "unit": "ns",
-          "value": 1056000,
+          "value": 1248000,
           "item": null,
-          "score": 99,
+          "score": 98,
           "target": 2000000,
           "default": 2000000,
           "note": null,
@@ -33,7 +33,7 @@
           "description": "Keep a later cell in an open process cheap. Reuse the process's buffers instead of rebuilding them.",
           "kind": "time",
           "unit": "ns",
-          "value": 23000,
+          "value": 34000,
           "item": null,
           "score": 100,
           "target": 500000,
@@ -50,9 +50,9 @@
           "description": "Hand a nested call to the host and resume on its answer without delay.",
           "kind": "time",
           "unit": "ns",
-          "value": 18200,
+          "value": 28800,
           "item": null,
-          "score": 100,
+          "score": 99,
           "target": 50000,
           "default": 50000,
           "note": null,
@@ -67,7 +67,7 @@
           "description": "Run a numeric loop at the speed of the best engine. Keep dispatch and number arithmetic off the slow path.",
           "kind": "time",
           "unit": "ns",
-          "value": 33139000,
+          "value": 45841000,
           "item": null,
           "score": 100,
           "target": 250000000,
@@ -84,9 +84,9 @@
           "description": "Call a function at the speed of the best engine. Keep frames in the host's buffers and allocate none per call.",
           "kind": "time",
           "unit": "ns",
-          "value": 4764000,
+          "value": 7608000,
           "item": null,
-          "score": 100,
+          "score": 97,
           "target": 11000000,
           "default": 11000000,
           "note": null,
@@ -101,9 +101,9 @@
           "description": "Parse and stringify JSON at the speed of the best engine.",
           "kind": "time",
           "unit": "ns",
-          "value": 17427000,
+          "value": 26809000,
           "item": null,
-          "score": 100,
+          "score": 99,
           "target": 45000000,
           "default": 45000000,
           "note": null,
@@ -118,9 +118,9 @@
           "description": "Match and replace at the speed of the best engine. Build each result string once, never by repeated concatenation.",
           "kind": "time",
           "unit": "ns",
-          "value": 6732000,
+          "value": 10533000,
           "item": null,
-          "score": 99,
+          "score": 93,
           "target": 12000000,
           "default": 12000000,
           "note": null,
@@ -135,9 +135,9 @@
           "description": "Join, split, and search strings at the speed of the best engine. Build each result string once.",
           "kind": "time",
           "unit": "ns",
-          "value": 11921000,
+          "value": 17425000,
           "item": null,
-          "score": 99,
+          "score": 95,
           "target": 21000000,
           "default": 21000000,
           "note": null,
@@ -152,9 +152,9 @@
           "description": "Fill a Map and sort its objects at the speed of the best engine. Find a key by its hash, never by a scan.",
           "kind": "time",
           "unit": "ns",
-          "value": 113367000,
+          "value": 182802000,
           "item": null,
-          "score": 100,
+          "score": 99,
           "target": 370000000,
           "default": 370000000,
           "note": null,
@@ -169,9 +169,9 @@
           "description": "Settle and await promises at the speed of the best engine.",
           "kind": "time",
           "unit": "ns",
-          "value": 6076000,
+          "value": 9413000,
           "item": null,
-          "score": 100,
+          "score": 98,
           "target": 15000000,
           "default": 15000000,
           "note": null,
@@ -186,7 +186,7 @@
           "description": "Keep an empty cell's memory small. Reserve the heap and buffers without touching them.",
           "kind": "size",
           "unit": "B",
-          "value": 2027520,
+          "value": 2097152,
           "item": null,
           "score": 99,
           "target": 3500000,
@@ -203,7 +203,7 @@
           "description": "Keep a large heap compact. Lay out each object and Map entry in as few bytes as the best engine.",
           "kind": "size",
           "unit": "B",
-          "value": 24449024,
+          "value": 24440832,
           "item": null,
           "score": 95,
           "target": 30000000,
@@ -237,9 +237,9 @@
           "description": "Thaw a snapshot and continue the cell at once.",
           "kind": "time",
           "unit": "ns",
-          "value": 3595000,
+          "value": 5089000,
           "item": null,
-          "score": 100,
+          "score": 98,
           "target": 8000000,
           "default": 8000000,
           "note": null,
@@ -2178,7 +2178,7 @@
       "title": "Documentation",
       "subject": null,
       "description": null,
-      "score": 71,
+      "score": 69,
       "rounds": 1,
       "metrics": [
         {
@@ -2441,7 +2441,7 @@
               "name": "README.md",
               "value": false,
               "target": null,
-              "note": "line 17: \"several\" is a weasel word (and 2 more)"
+              "note": "line 40: \"several\" is a weasel word (and 1 more)"
             },
             {
               "name": "spec/jobs/DESIGN.md",
@@ -2475,9 +2475,9 @@
           "description": "Write about the code, not the reader. Avoid \"you\", \"your\", and \"yourself\".",
           "kind": "check",
           "unit": null,
-          "value": 1,
+          "value": 0.8,
           "item": null,
-          "score": 100,
+          "score": 80,
           "target": null,
           "default": null,
           "note": null,
@@ -2487,9 +2487,9 @@
           "items": [
             {
               "name": "README.md",
-              "value": true,
+              "value": false,
               "target": null,
-              "note": null
+              "note": "line 15: Second person: \"your\""
             },
             {
               "name": "bench/README.md",
@@ -2777,7 +2777,7 @@
               "name": "README.md",
               "value": false,
               "target": null,
-              "note": "line 350: Emoji: \"✅\" (and 23 more)"
+              "note": "line 346: Emoji: \"✅\" (and 23 more)"
             },
             {
               "name": "bench/README.md",
@@ -5398,7 +5398,7 @@
       "title": "Commits",
       "subject": null,
       "description": null,
-      "score": 89,
+      "score": 90,
       "rounds": 1,
       "metrics": [
         {
@@ -5407,9 +5407,9 @@
           "description": "Start each commit header with a conventional type, such as `feat:` or `fix:`, and a subject (commitlint `type-enum`, `type-case`, `type-empty`, and `subject-empty`).",
           "kind": "check",
           "unit": null,
-          "value": 1,
+          "value": 0.9166666666666666,
           "item": null,
-          "score": 100,
+          "score": 92,
           "target": null,
           "default": null,
           "note": null,
@@ -5417,6 +5417,18 @@
           "weight": 1,
           "rollup": null,
           "items": [
+            {
+              "name": "28efdf5",
+              "value": false,
+              "target": null,
+              "note": "subject may not be empty: Update LICENSE-MIT (and 1 more)"
+            },
+            {
+              "name": "c84b93f",
+              "value": true,
+              "target": null,
+              "note": null
+            },
             {
               "name": "9c8c451",
               "value": true,
@@ -5496,6 +5508,18 @@
           "rollup": null,
           "items": [
             {
+              "name": "c84b93f",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "28efdf5",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
               "name": "9c8c451",
               "value": true,
               "target": null,
@@ -5573,6 +5597,18 @@
           "weight": 1,
           "rollup": null,
           "items": [
+            {
+              "name": "c84b93f",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "28efdf5",
+              "value": true,
+              "target": null,
+              "note": null
+            },
             {
               "name": "9c8c451",
               "value": true,
@@ -5652,6 +5688,18 @@
           "rollup": null,
           "items": [
             {
+              "name": "c84b93f",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "28efdf5",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
               "name": "9c8c451",
               "value": true,
               "target": null,
@@ -5719,9 +5767,9 @@
           "description": "Put a blank line before the body and the footer, and wrap them at 100 characters (commitlint `body-leading-blank`, `body-max-line-length`, and the matching footer rules).",
           "kind": "check",
           "unit": null,
-          "value": 0.1,
+          "value": 0.25,
           "item": null,
-          "score": 10,
+          "score": 25,
           "target": null,
           "default": null,
           "note": null,
@@ -5784,6 +5832,18 @@
               "note": "footer must have leading blank line: docs: show applied Code Mode tasks in the README concepts"
             },
             {
+              "name": "c84b93f",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "28efdf5",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
               "name": "e4c10f0",
               "value": true,
               "target": null,
@@ -5807,6 +5867,18 @@
           "weight": 1,
           "rollup": null,
           "items": [
+            {
+              "name": "c84b93f",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "28efdf5",
+              "value": true,
+              "target": null,
+              "note": null
+            },
             {
               "name": "9c8c451",
               "value": true,
@@ -5885,6 +5957,18 @@
           "weight": 1,
           "rollup": null,
           "items": [
+            {
+              "name": "c84b93f",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "28efdf5",
+              "value": true,
+              "target": null,
+              "note": null
+            },
             {
               "name": "9c8c451",
               "value": true,
@@ -7979,6 +8063,16 @@
     {
       "category": "documentation",
       "subject": null,
+      "metric": "second-person",
+      "item": "README.md",
+      "items": 1,
+      "value": false,
+      "target": true,
+      "gain": 2
+    },
+    {
+      "category": "documentation",
+      "subject": null,
       "metric": "conversational-verbs",
       "item": "spec/cellrun/DESIGN.md",
       "items": 1,
@@ -8005,6 +8099,26 @@
       "value": false,
       "target": true,
       "gain": 2
+    },
+    {
+      "category": "cells",
+      "subject": "zembed",
+      "metric": "wasm-size",
+      "item": null,
+      "items": 1,
+      "value": 401647,
+      "target": 275000,
+      "gain": 1
+    },
+    {
+      "category": "commits",
+      "subject": null,
+      "metric": "commit-type",
+      "item": "28efdf5",
+      "items": 1,
+      "value": false,
+      "target": true,
+      "gain": 1
     },
     {
       "category": "commits",
@@ -8094,16 +8208,6 @@
       "items": 1,
       "value": false,
       "target": true,
-      "gain": 1
-    },
-    {
-      "category": "cells",
-      "subject": "zembed",
-      "metric": "wasm-size",
-      "item": null,
-      "items": 1,
-      "value": 401647,
-      "target": 275000,
       "gain": 1
     },
     {
