@@ -1,25 +1,34 @@
-name: docs
+name: Docs
 on:
   push:
     branches: [main]
+
 # One push to gh-pages at a time, beside Uphill's reports there.
 concurrency:
   cancel-in-progress: false
   group: gh-pages
+
 jobs:
   # The reference from the engine's doc comments, at docs/ on the gh-pages branch, which GitHub
   # Pages serves at https://wevm.github.io/zembed/docs/.
   docs:
+    name: API docs
     runs-on: ubuntu-24.04
     timeout-minutes: 10
+
     steps:
-      - uses: actions/checkout@v4
-      - uses: ./.github/actions/tools
+      - name: Clone repository
+        uses: actions/checkout@v4
+
+      - name: Install tools
+        uses: ./.github/actions/tools
         with:
           cache: docs
-      - name: zig build docs
+
+      - name: Build docs
         run: '"$ZIG" build docs --summary failures'
-      - name: Publish to gh-pages
+
+      - name: Publish docs
         run: |
           git config user.name 'github-actions[bot]'
           git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
@@ -31,5 +40,6 @@ jobs:
           git add -A docs .nojekyll
           git diff --cached --quiet || git commit -q -m "docs: publish ${GITHUB_SHA::7}"
           git push -q origin HEAD:gh-pages
+
 permissions:
   contents: write
