@@ -149,13 +149,14 @@ fn normal(acc: *const [limbs]u64, n: u32) u64 {
 fn sumExact(vm: *Vm, this: Value, args: []const Value) Error!Value {
     _ = this;
     const list = arg(args, 0);
-    assert(list.isObject() and vm.obj(list).class == .array);
+    assert(list.isObject());
+    assert(vm.obj(list).class == .array);
     var s: Sum = .{};
     for (vm.elements(list)) |v| {
         if (!v.isNumber()) return vm.throwType("not a number", .{});
         s.add(v.asNumber());
     }
     const r = s.result();
-    assert(s.state != .finite or !std.math.isNan(r));
+    if (s.state == .finite) assert(!std.math.isNan(r));
     return Value.number(r);
 }

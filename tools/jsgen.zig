@@ -361,7 +361,7 @@ pub const Gen = struct {
                 g.typedLeaf(big);
                 g.p("], {s}); ", .{offs[g.below(offs.len)]});
             },
-            // quickjs-ng's reverse scan of an Int8Array compares each byte with a 16-bit copy of
+            // The reverse scan of an Int8Array compares each byte with a 16-bit copy of
             // the value, so `lastIndexOf(-1)` returns -1 (`js_typed_array_indexOf`, `scan8`, in
             // quickjs-ng 0.18.0 `quickjs.c`). An Int8Array searches through Array.prototype.
             8 => g.p("out([a.indexOf(a[{d}]), a.includes(a[1]), {s}, a.length, a.byteLength].join()); ", .{
@@ -586,8 +586,11 @@ pub const Gen = struct {
         if (g.below(3) == 0) g.w("throw 'end'; ");
         g.w("return 'done' } finally { log.push('fin') } } ");
         switch (g.below(3)) {
-            0 => g.p("for await (const v of gen({d})) {{ log.push(v); if (v === {d}) break }} ", .{ g.below(4), g.below(3) }),
-            // quickjs-ng 0.18.0 never settles a `return()` after requests queued on a generator
+            0 => g.p("for await (const v of gen({d})) {{ log.push(v); if (v === {d}) break }} ", .{
+                g.below(4),
+                g.below(3),
+            }),
+            // Version 0.18.0 never settles a `return()` after requests queued on a generator
             // that completes, so the queued requests here are all `next()`. It also never
             // settles requests queued on a generator that completes at its first `next()`,
             // where djs and node do, so the generator yields at least once.

@@ -40,14 +40,8 @@ pub const Buffers = struct {
     regexp: []u8,
 };
 
-pub const Outcome = union(enum) {
-    value: Value,
-    threw: Value,
-    syntax: compiler.Diagnostic,
-    out_of_fuel,
-    exited,
-    out_of_memory,
-};
+const execution = @import("execution.zig");
+pub const Outcome = execution.Outcome;
 
 pub const InitError = error{ OutOfMemory, BuiltinsFailed };
 
@@ -206,7 +200,7 @@ pub fn restore(
 ) RestoreError!void {
     if (bytes.len < image_header) return error.BadImage;
     const word = struct {
-        fn at(b: []const u8, i: usize) u32 {
+        fn at(b: []const u8, i: u32) u32 {
             return std.mem.readInt(u32, b[i * 4 ..][0..4], .little);
         }
     }.at;
@@ -227,7 +221,8 @@ pub fn restore(
         if (realm_heap.len != top) return error.BadImage;
         // A host that mapped the stored heap over its memory passes that memory itself.
         const from = try engine.heap.bind(buffers.template, top);
-        if (realm_heap.ptr != buffers.memory.ptr) @memcpy(buffers.memory[from..top], realm_heap[from..]);
+        if (realm_heap.ptr != buffers.memory.ptr)
+            @memcpy(buffers.memory[from..top], realm_heap[from..]);
     } else try expandImage(bytes, buffers.memory[0..top]);
     engine.heap.top = top;
     engine.pinned = top;
@@ -241,123 +236,9 @@ pub fn restore(
     assert(engine.heap.top % 16 == 0);
 }
 
-/// Compiles `src` as source `source` and runs it to completion. A module's value is its
-/// promise.
-pub fn evaluate(engine: *Vm, gpa: std.mem.Allocator, src: []const u8, kind: compiler.Kind, source: u32) Outcome {
-    const closure = switch (compile(engine, gpa, src, kind, source)) {
-        .value => |f| f,
-        else => |other| return other,
-    };
-    // A script's `this` is the global object, strict or not, and a module's is undefined
-    // (ECMA-262 16.1.6, ScriptEvaluation, and 16.2.1.6.4, InitializeEnvironment).
-    const this: Value = if (kind == .script) Value.object(engine.realm.global) else .undefined;
-    return call(engine, closure, this, &.{});
-}
-
-/// Compiles `src` as source `source` into a function that runs it, without running it.
-pub fn compile(engine: *Vm, gpa: std.mem.Allocator, src: []const u8, kind: compiler.Kind, source: u32) Outcome {
-    // The Function constructors compile with the allocator the host compiles with.
-    engine.compile_gpa = gpa;
-    var diag: compiler.Diagnostic = .{};
-    var attempt: u32 = 0;
-    const code = while (attempt < 2) : (attempt += 1) {
-        break compiler.compile(gpa, &engine.heap, src, kind, source, &diag) catch |err| switch (err) {
-            error.Syntax => return .{ .syntax = diag },
-            error.OutOfMemory => return .out_of_memory,
-            error.NeedGc => {
-                gc.collect(engine);
-                continue;
-            },
-        };
-    } else return .out_of_memory;
-    const closure = newClosure(engine, code) catch {
-        gc.collect(engine);
-        return .out_of_memory;
-    };
-    assert(closure.isObject());
-    return .{ .value = closure };
-}
-
-fn newClosure(engine: *Vm, code: u32) vm.Error!Value {
-    const f = try engine.newObject(engine.realm.function, .closure);
-    const caps = try engine.heap.rawCell(.values, 0);
-    const o = engine.obj(f);
-    o.a = code;
-    o.b = caps;
-    return f;
-}
-
-/// Calls `f` with `this` and `args` from the host and runs it until it returns.
-pub fn call(engine: *Vm, f: Value, this: Value, args: []const Value) Outcome {
-    const floor = engine.fp;
-    const base = engine.sp;
-    if (base + args.len + 2 >= engine.stack.len) return .{ .threw = .undefined };
-    engine.stack[base] = this;
-    engine.stack[base + 1] = f;
-    @memcpy(engine.stack[base + 2 ..][0..args.len], args);
-    engine.sp = base + 2 + @as(u32, @intCast(args.len));
-    if (!vm.isCallable(engine, f)) {
-        engine.sp = base;
-        return .{ .threw = .undefined };
-    }
-    if (engine.obj(f).class == .native) {
-        const result = builtins.invokeNative(engine, f, this, args) catch |err| {
-            if (err == error.NeedJs) vm.conversionError(engine);
-            engine.sp = base;
-            return .{ .threw = engine.exception };
-        };
-        engine.sp = base;
-        return .{ .value = result };
-    }
-    var retried = false;
-    while (true) {
-        // The stack is a root, so after a collection it holds the moved callee and `this`,
-        // where the parameters still name the cells' old offsets.
-        const callee = engine.stack[base + 1];
-        const self = engine.stack[base];
-        run.enter(engine, callee, self, base, base + 2, @intCast(args.len), vm.flag_host) catch |err| switch (err) {
-            error.NeedGc => {
-                if (retried) {
-                    engine.sp = base;
-                    return .out_of_memory;
-                }
-                gc.collect(engine);
-                retried = true;
-                continue;
-            },
-            error.Throw, error.NeedJs => {
-                if (err == error.NeedJs) vm.conversionError(engine);
-                engine.sp = base;
-                return .{ .threw = engine.exception };
-            },
-        };
-        break;
-    }
-    return finish(engine, floor, base);
-}
-
-fn finish(engine: *Vm, floor: u32, base: u32) Outcome {
-    const status = run.run(engine, floor);
-    switch (status) {
-        .done => {
-            assert(engine.sp == base + 1);
-            engine.sp = base;
-            return .{ .value = engine.stack[base] };
-        },
-        .threw => {
-            engine.sp = base;
-            return .{ .threw = engine.exception };
-        },
-        .out_of_fuel => {
-            engine.paused = .{ .kind = .call, .floor = floor, .base = base };
-            return .out_of_fuel;
-        },
-        .exited => {
-            engine.sp = base;
-            return .exited;
-        },
-    }
-}
+pub const evaluate = execution.evaluate;
+pub const compile = execution.compile;
+pub const call = execution.call;
 
 /// Runs queued jobs until the queue is empty.
 pub fn runJobs(engine: *Vm) vm.Status {
@@ -376,7 +257,7 @@ pub fn proceed(engine: *Vm) Outcome {
     engine.paused = .{};
     switch (paused.kind) {
         .none => unreachable,
-        .call => return finish(engine, paused.floor, paused.base),
+        .call => return execution.finish(engine, paused.floor, paused.base),
         .jobs => {
             // The job that stopped finishes first, then the queue drains as `runJobs` drains it.
             const status = switch (run.run(engine, 0)) {

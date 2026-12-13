@@ -30,7 +30,8 @@ const prelude =
     \\globalThis.__out = []
     \\globalThis.print = (...a) => { __out.push(a.map(String).join(' ')) }
     \\globalThis.__threw = (e) => { __out.push('threw ' + (e && e.name)) }
-    \\globalThis.__watch = (p) => p.then(() => __out.push('fulfilled'), (e) => __out.push('rejected ' + (e && e.name)))
+    \\globalThis.__watch = (p) => p.then(
+    \\  () => __out.push('fulfilled'), (e) => __out.push('rejected ' + (e && e.name)))
 ;
 
 const File = struct { name: []const u8, text: []const u8 };
@@ -141,7 +142,8 @@ fn normalize(a: std.mem.Allocator, dir: []const u8, specifier: []const u8) ![]co
 }
 
 fn runZjs(a: std.mem.Allocator, case: Case) ![]const u8 {
-    var c = cell_mod.Cell.open(.{ .memory_bytes = 64 << 20, .seed = 1 }) catch return "zjs: out of memory at open";
+    var c = cell_mod.Cell.open(.{ .memory_bytes = 64 << 20, .seed = 1 }) catch
+        return "zjs: out of memory at open";
     defer c.close();
     const vm = c.vm;
     vm.fuel = std.math.maxInt(u64);

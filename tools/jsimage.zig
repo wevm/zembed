@@ -33,7 +33,14 @@ pub fn main(init: std.process.Init) !void {
     defer gpa.free(regexp);
     const engine = try gpa.create(js.vm.Vm);
     defer gpa.destroy(engine);
-    const buffers: js.Buffers = .{ .memory = memory, .stack = stack, .frames = frames, .handlers = handlers, .marks = marks, .regexp = regexp };
+    const buffers: js.Buffers = .{
+        .memory = memory,
+        .stack = stack,
+        .frames = frames,
+        .handlers = handlers,
+        .marks = marks,
+        .regexp = regexp,
+    };
     try js.init(engine, gpa, buffers);
     const script = try std.Io.Dir.cwd().readFileAlloc(io, args[3], gpa, .unlimited);
     defer gpa.free(script);

@@ -220,7 +220,8 @@ fn load(
     var names: std.ArrayList([]const u8) = .empty;
     var it = dir.iterate();
     while (try it.next(io)) |entry| {
-        if (std.mem.endsWith(u8, entry.name, ".js")) try names.append(arena, try arena.dupe(u8, entry.name));
+        if (std.mem.endsWith(u8, entry.name, ".js"))
+            try names.append(arena, try arena.dupe(u8, entry.name));
     }
     std.mem.sort([]const u8, names.items, {}, lessThan);
     for (names.items) |name| {
@@ -266,7 +267,11 @@ fn splitRecorded(
 }
 
 /// `entry` with the replies gathered for it, which leaves `replies` empty.
-fn finish(arena: std.mem.Allocator, entry: Recorded, replies: *std.ArrayList([]const u8)) !Recorded {
+fn finish(
+    arena: std.mem.Allocator,
+    entry: Recorded,
+    replies: *std.ArrayList([]const u8),
+) !Recorded {
     assert(entry.replies.len == 0);
     const owned = try replies.toOwnedSlice(arena);
     assert(replies.items.len == 0);
@@ -385,7 +390,10 @@ fn replay(
     assert(replies.len > 0);
     assert(replies.len <= max_rounds);
     var req: std.Io.Writer.Allocating = .init(arena);
-    try req.writer.print("{{\"id\":\"c{d}\",\"source\":{f}}}", .{ n, std.json.fmt(case.source, .{}) });
+    try req.writer.print(
+        "{{\"id\":\"c{d}\",\"source\":{f}}}",
+        .{ n, std.json.fmt(case.source, .{}) },
+    );
     var line = req.written();
     var pending: std.ArrayList([]u8) = .empty;
     for (replies, 0..) |want, round| {
@@ -414,7 +422,12 @@ fn dropLine(arena: std.mem.Allocator, n: usize) ![]u8 {
 }
 
 /// Appends a request that settles each call a waiting completion names.
-fn settleLines(arena: std.mem.Allocator, reply: []const u8, n: usize, out: *std.ArrayList([]u8)) !void {
+fn settleLines(
+    arena: std.mem.Allocator,
+    reply: []const u8,
+    n: usize,
+    out: *std.ArrayList([]u8),
+) !void {
     const parsed = try std.json.parseFromSliceLeaky(std.json.Value, arena, reply, .{});
     const report = parsed.object.get("report") orelse return;
     const calls = report.object.get("calls") orelse return;

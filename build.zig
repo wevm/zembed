@@ -193,7 +193,7 @@ pub fn build(b: *std.Build) void {
         b.step("unicode", "Write src/unicode.bin from the UCD files in -Ducd=DIR").dependOn(&unicode_run.step);
     } else b.step("unicode", "Write src/unicode.bin from the UCD files in -Ducd=DIR").dependOn(&b.addFail("the unicode step needs -Ducd=DIR").step);
 
-    // test262 over djs's active set, against tests/test262/zjs-failures.txt, and ES module graphs
+    // Run test262 over djs's active set, against tests/test262/zjs-failures.txt, and ES module graphs
     // against their recorded output (tools/jsmod.zig). Both load modules through the engine's
     // linker, which their roots turn on with `zjs_modules`.
     {

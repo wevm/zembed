@@ -799,7 +799,7 @@ pub fn acosh(x: f64) f64 {
 pub fn atanh(x: f64) f64 {
     const xa = @abs(x);
     assert(!(xa < 0.0));
-    assert(std.math.isNan(x) or xa == @abs(x));
+    if (!std.math.isNan(x)) assert(xa == @abs(x));
     const t = if (xa < 0.5) blk: {
         if (xa < 0x1.0p-28) return x;
         const t2 = xa + xa;
@@ -956,8 +956,8 @@ fn atanRatio(n: Dd, d: Dd) Dd {
 /// Returns the correctly rounded atan(x), except on inputs no 2^-84 bound decides.
 pub fn atan(x: f64) f64 {
     const a = @abs(x);
-    assert(std.math.isNan(x) or a >= 0.0);
-    assert(std.math.isNan(x) or std.math.copysign(a, x) == x);
+    if (!std.math.isNan(x)) assert(a >= 0.0);
+    if (!std.math.isNan(x)) assert(std.math.copysign(a, x) == x);
     if (std.math.isNan(x)) return x + x;
     // Below 2^-27, x^3 / 3 is less than half an ulp of x, and above 2^60, 1 / x is less than
     // half an ulp of pi/2.
@@ -1040,8 +1040,8 @@ fn oneMinusSquare(x: f64) Dd {
 /// Returns the correctly rounded asin(x), except on inputs no 2^-84 bound decides.
 pub fn asin(x: f64) f64 {
     const a = @abs(x);
-    assert(std.math.isNan(x) or a >= 0.0);
-    assert(std.math.isNan(x) or std.math.copysign(a, x) == x);
+    if (!std.math.isNan(x)) assert(a >= 0.0);
+    if (!std.math.isNan(x)) assert(std.math.copysign(a, x) == x);
     if (std.math.isNan(x)) return x + x;
     if (a > 1.0) return (x - x) / (x - x);
     if (a == 1.0) return std.math.copysign(dd_pi_2.hi, x);
@@ -1056,8 +1056,8 @@ pub fn asin(x: f64) f64 {
 /// Returns the correctly rounded acos(x), except on inputs no 2^-84 bound decides.
 pub fn acos(x: f64) f64 {
     const a = @abs(x);
-    assert(std.math.isNan(x) or a >= 0.0);
-    assert(std.math.isNan(x) or std.math.copysign(a, x) == x);
+    if (!std.math.isNan(x)) assert(a >= 0.0);
+    if (!std.math.isNan(x)) assert(std.math.copysign(a, x) == x);
     if (std.math.isNan(x)) return x + x;
     if (a > 1.0) return (x - x) / (x - x);
     if (x == 1.0) return 0.0;

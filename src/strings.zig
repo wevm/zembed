@@ -286,7 +286,7 @@ fn lastIndexOf(vm: *Vm, this: Value, args: []const Value) Error!Value {
         from = i + 1;
         if (from > n) break;
     }
-    assert(last == null or last.? <= start);
+    if (last != null) assert(last.? <= start);
     return num(if (last) |i| @floatFromInt(i) else -1);
 }
 
@@ -463,7 +463,7 @@ const Mask = @Int(.unsigned, lanes);
 /// `lo + 25`.
 fn asciiScan(bytes: []const u8, lo: u8) struct { high: bool, letters: bool } {
     assert(bytes.len < 1 << 31);
-    assert(lo == 'a' or lo == 'A');
+    if (lo != 'a') assert(lo == 'A');
     const n: u32 = @intCast(bytes.len);
     var high: Bytes = @splat(0);
     var letters: Bytes = @splat(0);
@@ -1255,7 +1255,8 @@ fn guardHolds(vm: *Vm, this: Value, args: []const Value) Error!Value {
     const o = arg(args, 0);
     const guard = arg(args, 1);
     assert(o.isObject());
-    assert(guard.isObject() and vm.obj(guard).class == .array);
+    assert(guard.isObject());
+    assert(vm.obj(guard).class == .array);
     const ps = vm_mod.props(vm, o.payload());
     if (vm.obj(guard).b != ps.len * 4) return Value.boolean(false);
     const g = vm.elements(guard);
@@ -1280,7 +1281,7 @@ fn guardMoved(vm: *Vm, guard: Value, ps: []const heap_mod.Prop) Value {
     const g = vm.elements(guard);
     assert(g.len == ps.len * 4);
     for (ps) |p| {
-        var j: usize = 0;
+        var j: u32 = 0;
         while (j < ps.len and !guardEntryHolds(vm, g[j * 4 ..][0..4], p)) j += 1;
         if (j == ps.len) return Value.boolean(false);
     }
@@ -1434,6 +1435,14 @@ fn references(vm: *Vm, rep: u32, groups: u32, first: u32, buf: []Reference) ?[]c
 
 const Span = struct { from: u32, len: u32 };
 
+// A leading sentinel distinguishes a reference to group zero from no reference.
+fn spanKey(refs: []const Reference, n: u32, budget: u64) u64 {
+    if (!speed or refs.len >= 8 or n < 1024 or budget == std.math.maxInt(u64)) return 0;
+    var key: u64 = 1;
+    for (refs) |ref| key = (key << 8) | ref.group;
+    return key;
+}
+
 /// Keep only the match and its referenced spans, then write the result once.
 fn replaceSpans(vm: *Vm, r: Value, s: u32, rep: u32, refs: []const Reference) Error!Value {
     const program = programOf(vm, r);
@@ -1448,11 +1457,8 @@ fn replaceSpans(vm: *Vm, r: Value, s: u32, rep: u32, refs: []const Reference) Er
     const stride: u32 = @intCast(1 + refs.len);
     const n = vm.heap.strLen(s);
     const budget = vm.fuel +| vm.fuel_overdraft;
-    // The ordered group numbers, not the replacement text, determine the saved spans.
-    // Keep the sentinel byte to distinguish a leading $& from no reference.
-    var key: u64 = 1;
-    if (speed and refs.len < 8 and n >= 1024 and budget != std.math.maxInt(u64)) {
-        for (refs) |ref| key = (key << 8) | ref.group;
+    const key = spanKey(refs, n, budget);
+    if (key != 0) {
         for (&vm.matches) |*m| {
             if (m.epoch != vm.collections or m.program != vm.obj(r).a or m.groups != key) continue;
             if (m.steps > budget or !sameSubject(vm, s, m.subject)) continue;
@@ -1461,7 +1467,7 @@ fn replaceSpans(vm: *Vm, r: Value, s: u32, rep: u32, refs: []const Reference) Er
             const spans = vm.heap.raw(Span, m.spans)[0..m.used];
             return finishSpans(vm, r, s, rep, refs, spans, total);
         }
-    } else key = 0;
+    }
     var cell = try vm.heap.rawCell(.bytes, 64 * @sizeOf(Span));
     var spans = vm.heap.raw(Span, cell);
     var used: u32 = 0;

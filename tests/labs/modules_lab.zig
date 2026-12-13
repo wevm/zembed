@@ -58,7 +58,8 @@ const Modules = struct {
     fn fromNode(node: graph.Node) Modules {
         const kinds = node.get("kind");
         var m: Modules = .{ .n = @intCast(graph.tupleLen(kinds)) };
-        assert(m.n >= 1 and m.n <= max_n);
+        assert(m.n >= 1);
+        assert(m.n <= max_n);
         for (0..m.n) |i| {
             const k = graph.element(kinds, i);
             m.kind[i] = std.meta.stringToEnum(Kind, k) orelse std.debug.panic("kind {s}", .{k});
@@ -99,7 +100,7 @@ const Modules = struct {
 
 /// The requests in a value such as `<<<<2>>, <<1, 2>>>>`.
 fn parseDeps(value: []const u8, m: *Modules) void {
-    assert(std.mem.startsWith(u8, value, "<<<<") or std.mem.eql(u8, value, "<<>>"));
+    if (!std.mem.startsWith(u8, value, "<<<<")) assert(std.mem.eql(u8, value, "<<>>"));
     var i: u32 = 0;
     var at: usize = 2;
     while (i < m.n) : (i += 1) {

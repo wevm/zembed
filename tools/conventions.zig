@@ -46,8 +46,8 @@ pub fn main(init: std.process.Init) !void {
 }
 
 /// Counts the named test declarations at the start of a line, leaving out fuzz tests.
-fn unitTests(text: []const u8) usize {
-    var count: usize = 0;
+fn unitTests(text: []const u8) u32 {
+    var count: u32 = 0;
     var lines = std.mem.splitScalar(u8, text, '\n');
     while (lines.next()) |raw| {
         const line = std.mem.trimStart(u8, raw, " ");

@@ -10,9 +10,15 @@ An import graph can contain shared dependencies and cycles. Import paths therefo
 
 ### Identity and scope
 
-The realm owns the module registry. This specification starts after linking succeeds. Each record retains its evaluation status, traversal indices, cycle root, asynchronous dependencies and any failure. The realm snapshot includes the registry.
+The host loader resolves import names to opaque keys and supplies source. Each realm keeps separate registries for JavaScript and JSON. The same key can name one record in each. The realm snapshot includes both registries.
 
-`evaluate` returns a promise for the evaluation. For an asynchronous or evaluated record with a cycle root, evaluation proceeds through that root. If the selected record already owns a promise capability, the engine returns its promise without starting another walk.
+The loader registers each compiled module before it follows requests. A cycle can then refer to an existing record. If loading or linking fails, the loader removes the records it added during that attempt. Records from earlier loads survive.
+
+**Linking** connects imports to exported bindings. A **box** is a shared storage location for a binding. The importing environment points to the exporter's box, so a later assignment changes the value both read. A JSON record instead exposes the parsed value as its default export.
+
+The [host entry](../../src/module.zig) starts evaluation through a [call](../../src/execution.zig). The [native operations](../../src/module_natives.zig) serve the JavaScript linker and dynamic imports inside an existing call. The laws below assume successful linking.
+
+`evaluate` returns a promise for the evaluation. A **cycle root** represents a group of mutually reachable modules. Repeat requests for asynchronous or evaluated records use that root when present. If the selected record already owns a promise, the engine returns it without another walk.
 
 ### Traversal and cycles
 
@@ -36,12 +42,12 @@ Fulfillment decrements the counts of eligible parents. The engine collects newly
 
 ## Laws and invariants
 
-`M` identifies **module evaluation** laws. M1, M2, M3 and M5 are state invariants. M4 requires progress once every external await gate settles and the host eventually drains continuously enabled jobs.
+`M` identifies **module evaluation** laws. M1, M2, M3 and M5 are state invariants. A **gate** represents an external promise that the host can settle. M4 requires progress once every gate settles and the host eventually drains continuously enabled jobs.
 
 - **M1. A module's body runs at most once.** Inv `RunsOnce`. Mutation `spec:rerun_async`, `code:rerun_async`. Test `jsmod:tla-shared-dependency-runs-once`.
 - **M2. A body starts only after each module it imports outside its cycle completed.** Inv `DepsFirst`. Mutation `spec:no_wait`, `code:no_wait`. Test `jsmod:tla-dependency-before-parent`.
-- **M3. An evaluation promise fulfills only once every module its root reaches completed, and rejects only with the error of a module its root reaches that failed.** Inv `SettlesRight`. Mutation `spec:resolve_on_error`, `code:resolve_on_error`. Test `jsmod:sync-throw-rejects`.
-- **M4. Once every gate is settled, every evaluation promise settles.** Property `EverySettles` under weak fairness of the drain. Mutation `spec:drop_released`, `code:drop_released`. Test `jsmod:tla-release-parent`.
+- **M3. Fulfillment requires completion of all modules reachable from the root. Rejection requires an error from a failed reachable module.** Inv `SettlesRight`. Mutation `spec:resolve_on_error`, `code:resolve_on_error`. Test `jsmod:sync-throw-rejects`.
+- **M4. Once the host settles every gate, every evaluation promise settles.** Property `EverySettles` under weak fairness of the drain. Mutation `spec:drop_released`, `code:drop_released`. Test `jsmod:tla-release-parent`.
 - **M5. Evaluating a module again returns the promise its first evaluation returned.** Inv `OnePromise`. Mutation `spec:fresh_promise`, `code:fresh_promise`. Test `jsmod:import-twice-one-promise`.
 
 ## Alternatives
@@ -56,7 +62,9 @@ The [model](tla/Modules.tla) enumerates linked graphs with synchronous, throwing
 
 The [lab configuration](tla/modules-lab.cfg) covers 225 combinations of graphs and bodies with two modules and up to two imports each. The [wide configuration](tla/modules-wide.cfg) permits three modules with one import each. Witnesses cover cycles, release after `await` and persistent errors.
 
-The [lab](../../tests/labs/modules_lab.zig) compares execution logs, queue length, promise identity, state and errors on every lab edge and 300 seeded paths of at most 40 steps. The [graph corpus](../../tests/js/modules.txt) covers `failed-parent-without-cycle-root`, which requires four modules and exceeds the model bounds.
+The [lab](../../tests/labs/modules_lab.zig) compares execution logs, queue length, promise identity, state and errors. It checks every lab edge and 300 seeded paths of at most 40 steps.
+
+The [graph corpus](../../tests/js/modules.txt) covers `live-binding`, `json-key-apart-from-js-key` and `star-ambiguous-import` outside the evaluation model. The four modules in `failed-parent-without-cycle-root` exceed the model bounds. A second parent must still run when the first fails before it acquires a cycle root.
 
 ```sh
 # Check the model and walk its state graph with the engine.

@@ -12,7 +12,7 @@ const std = @import("std");
 const assert = std.debug.assert;
 const heap_mod = @import("heap.zig");
 const vm_mod = @import("vm.zig");
-const promise = @import("promise.zig");
+const frames = @import("activation.zig");
 const run_mod = @import("run.zig");
 const bc = @import("bytecode.zig");
 const builtins = @import("builtins.zig");
@@ -43,7 +43,7 @@ pub fn start(vm: *Vm, next: u32) Error!void {
     const proto_v = try vm_mod.getProp(vm, Value.object(f.closure), try vm.key("prototype"));
     const proto = if (proto_v.isObject()) proto_v.payload() else vm.realm.generator;
     const gen = try vm.newObject(proto, .generator);
-    const act = try promise.suspendFrame(vm, f, next, vm.sp);
+    const act = try frames.suspendFrame(vm, f, next, vm.sp);
     vm.obj(gen).value = act;
     vm.obj(gen).c = state_start;
     run_mod.finishFrame(vm, gen);
@@ -74,7 +74,7 @@ pub fn saveYield(vm: *Vm, next: u32, dst: u32) Error!void {
         assert(m[2] == 0);
         m[0] = next;
         @memcpy(vm.heap.raw(Value, a.a)[5..][0..n], vm.stack[f.base..][0..n]);
-    } else vm.obj(gen).value = try promise.suspendFrame(vm, f, next, dst);
+    } else vm.obj(gen).value = try frames.suspendFrame(vm, f, next, dst);
     vm.obj(gen).c = state_yield;
 }
 
@@ -84,7 +84,7 @@ pub fn yieldRaw(vm: *Vm, pc: u32, r: Value, ready: u32) Error!void {
     const f = vm.frame();
     assert(f.flags & vm_mod.flag_generator != 0);
     const result = vm.stack[vm.sp - 1];
-    const act = try promise.suspendFrame(vm, f, pc, vm.sp);
+    const act = try frames.suspendFrame(vm, f, pc, vm.sp);
     const gen = Value.object(f.derived);
     vm.obj(gen).value = act;
     vm.obj(gen).c = state_delegating;
@@ -132,7 +132,7 @@ fn markDone(vm: *Vm, gen: Value) void {
 }
 
 /// `{ value, done }`.
-pub fn iterResult(vm: *Vm, value: Value, done: bool) Error!Value {
+fn iterResult(vm: *Vm, value: Value, done: bool) Error!Value {
     const r = try vm.newPlainObject(vm.realm.object, 2);
     vm.obj(r).count = 2;
     const props = vm_mod.props(vm, r.payload());
@@ -151,7 +151,7 @@ pub fn nextFrame(vm: *Vm, this: Value, x: Value, at: Return) bool {
     const meta = vm.heap.raw(u32, act.b);
     const n = meta[1];
     const vs = vm.heap.raw(Value, act.a);
-    if (meta[2] != 0 or vm.fp >= vm.frames.len or !promise.fits(vm, at.sp, vs, n)) return false;
+    if (meta[2] != 0 or vm.fp >= vm.frames.len or !frames.fits(vm, at.sp, vs, n)) return false;
     assert(!vm.in_native);
     // Move the live registers and clear the suspension in one pass. A collection in the
     // resumed body must not see an extra reference to a dead local in the activation.
@@ -215,7 +215,7 @@ pub fn resumeGen(vm: *Vm, this: Value, mode: Mode, x: Value, at: Return, flags: 
     };
     if (at.listed) vm.pushVia(@backingInt(special));
     vm.in_native = false;
-    try promise.resumeFrame(vm, o.value, vm_mod.flag_generator | flags, this.payload());
+    try frames.resumeFrame(vm, o.value, vm_mod.flag_generator | flags, this.payload());
     vm.frames[vm.fp - 2].pc = next;
     if (vm.frame().handlers == vm.nh) {
         // The resumed stack now owns these references. Do not pin dead locals until yield.

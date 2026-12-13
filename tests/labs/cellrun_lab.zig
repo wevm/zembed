@@ -66,8 +66,17 @@ const Lab = struct {
     }
 
     /// The engine returned. Returns false when the plan is not the stop `want` names.
-    fn ran(lab: *Lab, outcome: cellrun.Outcome, settled: cellrun.Settled, want: cellrun.Phase) bool {
-        const event: cellrun.Event = .{ .ran = .{ .outcome = outcome, .left = lab.left(), .settled = settled } };
+    fn ran(
+        lab: *Lab,
+        outcome: cellrun.Outcome,
+        settled: cellrun.Settled,
+        want: cellrun.Phase,
+    ) bool {
+        const event: cellrun.Event = .{ .ran = .{
+            .outcome = outcome,
+            .left = lab.left(),
+            .settled = settled,
+        } };
         const plan = cellrun.step(&lab.state, event);
         if (plan != .stop or plan.stop.phase != want) return false;
         lab.budget_failed = plan.stop.reason == .budget;
@@ -103,7 +112,10 @@ const Lab = struct {
             return true;
         }
         if (is(label, "ReturnValue")) {
-            const plan = cellrun.step(&lab.state, .{ .ran = .{ .outcome = .value, .left = lab.left() } });
+            const plan = cellrun.step(
+                &lab.state,
+                .{ .ran = .{ .outcome = .value, .left = lab.left() } },
+            );
             return plan == .run and plan.run.stage == .jobs and plan.run.fuel == null;
         }
         if (is(label, "DrainPending")) return lab.ran(.value, .pending, .waiting);
@@ -113,20 +125,38 @@ const Lab = struct {
         if (is(label, "Exited")) return lab.ran(.exited, .pending, .done);
         if (is(label, "OutOfFuel")) {
             const stage = lab.state.stage;
-            const plan = cellrun.step(&lab.state, .{ .ran = .{ .outcome = .out_of_fuel, .left = lab.left() } });
+            const plan = cellrun.step(
+                &lab.state,
+                .{ .ran = .{ .outcome = .out_of_fuel, .left = lab.left() } },
+            );
             if (plan != .stop) return false;
-            if (plan.stop.phase == .paused) lab.engine_at = stage else lab.budget_failed = plan.stop.reason == .budget;
+            if (plan.stop.phase == .paused) {
+                lab.engine_at = stage;
+            } else {
+                lab.budget_failed = plan.stop.reason == .budget;
+            }
             return true;
         }
-        if (is(label, "Snapshot")) {
+        return lab.persistence(label);
+    }
+
+    fn persistence(lab: *Lab, label: []const u8) bool {
+        if (std.mem.eql(u8, label, "Snapshot")) {
             const at = lab.state.phase;
             if (cellrun.step(&lab.state, .snapshot) != .write) return false;
-            lab.saved = .{ .state = lab.state, .fuel = lab.fuel, .overdraft = lab.overdraft, .spent = lab.spent, .engine_at = lab.engine_at, .resolves = lab.resolves };
+            lab.saved = .{
+                .state = lab.state,
+                .fuel = lab.fuel,
+                .overdraft = lab.overdraft,
+                .spent = lab.spent,
+                .engine_at = lab.engine_at,
+                .resolves = lab.resolves,
+            };
             lab.last_kind = "snapshot";
             lab.last_at = at;
             return true;
         }
-        if (is(label, "Thaw")) {
+        if (std.mem.eql(u8, label, "Thaw")) {
             const s = lab.saved orelse return false;
             lab.state = s.state;
             lab.fuel = s.fuel;
@@ -156,7 +186,11 @@ fn refines(lab: Lab, node: graph.Node, buf: []u8) ?[]const u8 {
     if (!std.mem.eql(u8, reason, node.get("reason"))) return "reason";
     if (!std.mem.eql(u8, @tagName(lab.engine_at), node.get("engineAt"))) return "engineAt";
     if (lab.resumed != node.boolean("resumed")) return "resumed";
-    const host = std.fmt.bufPrint(buf, "[kind |-> \\\"{s}\\\", at |-> \\\"{s}\\\"]", .{ lab.last_kind, @tagName(lab.last_at) }) catch unreachable;
+    const host = std.fmt.bufPrint(
+        buf,
+        "[kind |-> \\\"{s}\\\", at |-> \\\"{s}\\\"]",
+        .{ lab.last_kind, @tagName(lab.last_at) },
+    ) catch unreachable;
     if (!std.mem.eql(u8, host, node.get("lastHost"))) return "lastHost";
     if (lab.resolves != node.int("resolves")) return "resolves";
     if (lab.crashes != node.int("crashes")) return "crashes";
@@ -174,7 +208,8 @@ fn probe(lab: Lab) ?[]const u8 {
     if (s.phase != .paused and !refused(s, .{ .proceed = left })) return "proceed";
     if (s.phase != .waiting and !refused(s, .{ .resolve = left })) return "resolve";
     if ((s.phase == .idle or s.phase == .running) and !refused(s, .snapshot)) return "snapshot";
-    if (s.phase != .running and !refused(s, .{ .ran = .{ .outcome = .value, .left = left } })) return "ran";
+    if (s.phase != .running and !refused(s, .{ .ran = .{ .outcome = .value, .left = left } }))
+        return "ran";
     return null;
 }
 
@@ -219,7 +254,12 @@ fn report(g: graph.Graph, path: []const usize, at: usize, field: []const u8, lab
 }
 
 /// The shortest path from the initial state to `target`, written into `out`.
-fn pathInto(g: graph.Graph, out: *std.ArrayList(usize), arena: std.mem.Allocator, target: usize) !void {
+fn pathInto(
+    g: graph.Graph,
+    out: *std.ArrayList(usize),
+    arena: std.mem.Allocator,
+    target: usize,
+) !void {
     out.clearRetainingCapacity();
     var at = target;
     while (g.parent[at]) |e| : (at = g.edges[e].from) try out.append(arena, e);

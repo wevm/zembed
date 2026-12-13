@@ -129,4 +129,6 @@ zig build cell-metrics
 zig build cell-metrics -Dcell-metrics-djs=/tmp/djs/target/release/djs -Dcell-metrics-ibex=/tmp/ibex/target/release/ibex
 ```
 
-Uphill runs the same command 5 times in CI, scores each row against the best engine's value in `.agents/uphill/uphill.baseline.yaml`, and publishes the report that the README's badge reads. CI builds neither djs nor ibex, so their rows appear only in a run that names their binaries. `zig build budget` checks the byte sizes of `zembed-cell` and `zembed-cell.wasm` against `bench/budgets.zon` in every `verify`.
+Uphill runs the first command 5 times in CI. It scores each row against the best engine's value in `.agents/uphill/uphill.baseline.yaml` and publishes the report behind the README badge. Only runs that name the djs and ibex binaries include their rows.
+
+Each `verify` runs `zig build budget` to check the sizes of `zembed-cell` and `zembed-cell.wasm` against `bench/budgets.zon`.

@@ -46,14 +46,32 @@ A normal return from module evaluation or settlement starts the job drain withou
 
 An unknown call ID returns the cell to `waiting`. An explicit exit produces `done`. An uncaught exception or an out-of-memory outcome produces `failed`.
 
+### Process boundary
+
+The [native process](../../src/cell/main.zig) exposes a narrower protocol than `Cell`.
+Each line carries one JSON request. A string identifies the cell. A numeric call ID
+selects one outstanding request within that cell. The optional start context is itself
+a string containing JSON.
+
+Settlement requires compact framing. The process extracts the result bytes between
+the first `,"value":` and the last `,"failed":` rather than serializing a parsed value.
+The sender must preserve those delimiters and field order. Whitespace that separates a
+comma from the following field name can change the result even in valid JSON.
+
+Only a wait can return a snapshot here. The process omits it if the writer fails or
+the record exceeds 8 MiB before Base64 encoding.
+
+On thaw, the [prelude](../../src/cell/prelude.js) reports all pending calls and the
+cell's own stores, with empty output. It does not repeat earlier output or settle any call.
+
 ## Laws and invariants
 
 `C` identifies **cell protocol** laws. The number is a stable reference shared by the model, implementation and tests. C1 through C5 are state invariants. C6 constrains transitions out of terminal states. C7 concerns eventual termination.
 
 - **C1. A run never holds more fuel than a slice, when the cell runs in slices.** Inv `FuelBounded`. Mutation `spec:fuel_past_slice`, `code:fuel_past_slice`. Test `sim:zjs`.
 - **C2. The fuel the engine holds, its overdraft, and what it spent make the budget, across pauses, snapshots, and thaws.** Inv `BudgetConserved`. Mutation `spec:lose_overdraft`, `code:lose_overdraft`. Test `sim:zjs`.
-- **C3. A paused cell has budget left, and a cell fails on its budget only when none is left.** Inv `PauseIffBudget`. Mutation `spec:pause_without_budget`, `code:pause_without_budget`. Test `sim:zjs`.
-- **C4. A host call happens only at a stop that allows it: a settlement while waiting, a proceed while paused, and a snapshot at a stop. The cell refuses any other and changes nothing.** Inv `OnlyAtStops`. Mutation `spec:resolve_while_paused`, `code:resolve_while_paused`. Test `sim:zjs`.
+- **C3. A paused cell has budget left, and a cell fails on its budget only when none remains.** Inv `PauseIffBudget`. Mutation `spec:pause_without_budget`, `code:pause_without_budget`. Test `sim:zjs`.
+- **C4. The host may settle while waiting, proceed while paused, and snapshot at any stop. The cell refuses other calls without changes.** Inv `OnlyAtStops`. Mutation `spec:resolve_while_paused`, `code:resolve_while_paused`. Test `sim:zjs`.
 - **C5. A paused cell continues the stage the engine stopped in, also after a thaw.** Inv `ResumesStage`. Mutation `spec:forget_stage`, `code:forget_stage`. Test `sim:zjs`.
 - **C6. An ended cell stays ended.** Property `EndsAreFinal`. Mutation `spec:proceed_after_end`, `code:proceed_after_end`. Test `sim:zjs`.
 - **C7. Every cell ends.** Property `CellEnds` under weak fairness of the host's calls and the engine's returns. Mutation `spec:slice_zero_starves`, `code:slice_zero_starves`. Test `sim:zjs`.
@@ -68,8 +86,10 @@ An engine-wide slice policy would couple dispatch to the host's scheduling decis
 
 - **Fuel equivalence.** [Lean `sliced_matches_unsliced`](lean/Fuel.lean) proves equal outcomes for every finite list of modeled steps, every budget and every positive slice. It assumes the same step sequence. It does not prove that Zig charges each instruction correctly.
 - **Model conformance.** The [fuel lab](../../tests/labs/fuel_lab.zig) compares the executable model with the Zig protocol over 47,775 cases. The [protocol lab](../../tests/labs/cellrun_lab.zig) checks transitions against the cell state graph.
-- **Bounded termination.** The [TLA+ model](tla/Cellrun.tla) assumes weak fairness for start, proceed, resolve and engine actions. The [configurations](tla/check.tsv) bound crashes and host settlements. C7 does not guarantee termination if a host withholds a result indefinitely.
-- **Simulation.** The [shared runner](../../tests/sim/zjs.zig) compares uninterrupted execution with seeded slices, snapshots, restores and collections. [Cell mutations](dst/zjs_cell.mutations.json) include loss of the saved stage. A seed exercises one schedule, not every schedule.
+- **Bounded termination.** The [TLA+ model](tla/Cellrun.tla) assumes weak fairness for host calls and engine returns, not crashes or spends. The [base configuration](tla/cellrun.cfg) allows four fuel units, slices of two, one settlement and one crash. C7 excludes a host that withholds a result indefinitely.
+- **Witnesses.** The [verdict table](tla/check.tsv) checks that thaw can lead to completion or another pause during jobs. A separate witness reaches budget failure. The `thaw_loses_stage` mutation tests C5 across a crash.
+- **Simulation.** The [shared runner](../../tests/sim/zjs.zig) compares reference execution with three schedules per seed, including slices, snapshots, restores and collections. [Cell mutations](dst/zjs_cell.mutations.json) include loss of the saved stage. These schedules do not enumerate every interruption.
+- **Process framing.** The [session driver](../../bench/sessions.zig) sends compact settlements. Its parallel case settles 64 calls in reverse order and checks a weighted sum. It does not test arbitrary JSON layouts.
 
 ```sh
 # Check the model and walk its state graph with the engine.

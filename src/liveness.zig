@@ -34,17 +34,17 @@ pub fn prune(h: *heap.Heap, code: u32, resume_pc: u32, slots: []heap.Value, scra
             if (v.isObject() and h.header(v.payload()).kind == .object and
                 h.obj(v.payload()).class == .box) continue;
             if (v.isObject() or v.isString() or v.isBigInt() or v.isSymbol())
-                candidates |= bit(i);
+                candidates |= bit(@intCast(i));
         }
         if (candidates == 0) continue;
         const keep = solve(bytes, order[0..count], live, start, resume_pc);
         for (group, 0..) |*v, i| {
-            if (candidates & ~keep & bit(i) != 0) v.* = .undefined;
+            if (candidates & ~keep & bit(@intCast(i)) != 0) v.* = .undefined;
         }
     }
 }
 
-fn bit(i: usize) u32 {
+fn bit(i: u32) u32 {
     return @as(u32, 1) << @truncate(i);
 }
 

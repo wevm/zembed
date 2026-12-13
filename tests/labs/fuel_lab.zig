@@ -43,7 +43,11 @@ fn run(program: Program, budget: u64, slice: u64) Res {
                     over = f.overdraft;
                 }
                 if (r.stage == .jobs) {
-                    plan = cellrun.step(&state, .{ .ran = .{ .outcome = .value, .left = fuel + over, .settled = .fulfilled } });
+                    plan = cellrun.step(&state, .{ .ran = .{
+                        .outcome = .value,
+                        .left = fuel + over,
+                        .settled = .fulfilled,
+                    } });
                     continue;
                 }
                 const outcome: cellrun.Outcome = while (pc < program.len) {
@@ -63,7 +67,10 @@ fn run(program: Program, budget: u64, slice: u64) Res {
                     }
                     pc += 1;
                 } else .value;
-                plan = cellrun.step(&state, .{ .ran = .{ .outcome = outcome, .left = fuel + over } });
+                plan = cellrun.step(&state, .{ .ran = .{
+                    .outcome = outcome,
+                    .left = fuel + over,
+                } });
             },
             .stop => |s| switch (s.phase) {
                 .paused => plan = cellrun.step(&state, .{ .proceed = fuel + over }),
@@ -99,39 +106,14 @@ pub fn main(init: std.process.Init) !void {
     // Every case once, with the Zig result each line must match.
     var cases: std.Io.Writer.Allocating = .init(gpa);
     var expected: std.Io.Writer.Allocating = .init(gpa);
-    var program: [max_len]u8 = undefined;
-    var count: u32 = 0;
-    var len: u32 = 0;
-    while (len <= max_len) : (len += 1) {
-        // Programs of `len` steps, each step one of 4 kinds, counted in base 4.
-        const total = std.math.pow(u32, 4, len);
-        var code: u32 = 0;
-        while (code < total) : (code += 1) {
-            var rest = code;
-            for (program[0..len]) |*s| {
-                s.* = @intCast(rest % 4);
-                rest /= 4;
-            }
-            var budget: u64 = 0;
-            while (budget <= max_budget) : (budget += 1) {
-                const unsliced = run(program[0..len], budget, 0);
-                var slice: u64 = 0;
-                while (slice <= max_slice) : (slice += 1) {
-                    try cases.writer.print("{d} {d}", .{ slice, budget });
-                    for (program[0..len]) |s| if (s == 0) try cases.writer.writeAll(" i") else try cases.writer.print(" {d}", .{s});
-                    try cases.writer.writeByte('\n');
-                    try render(&expected.writer, unsliced);
-                    try expected.writer.writeByte(' ');
-                    if (slice == 0) try expected.writer.writeByte('-') else try render(&expected.writer, run(program[0..len], budget, slice));
-                    try expected.writer.writeByte('\n');
-                    count += 1;
-                }
-            }
-        }
-    }
+    const count = try generate(&cases.writer, &expected.writer);
     const path = "/tmp/zembed-fuel-cases.txt";
     try std.Io.Dir.cwd().writeFile(io, .{ .sub_path = path, .data = cases.written() });
-    const result = try std.process.run(gpa, io, .{ .argv = &.{ args[1], "--run", args[2], path }, .stdout_limit = .limited(64 << 20) });
+    const result = try std.process.run(
+        gpa,
+        io,
+        .{ .argv = &.{ args[1], "--run", args[2], path }, .stdout_limit = .limited(64 << 20) },
+    );
     if (!result.term.success()) {
         std.debug.print("lean failed: {s}\n", .{result.stderr});
         std.process.exit(1);
@@ -152,4 +134,47 @@ pub fn main(init: std.process.Init) !void {
     }
     std.debug.print("fuel lab: {d} cases, {d} mismatches\n", .{ count, mismatches });
     if (mismatches > 0) std.process.exit(1);
+}
+
+fn generate(cases: *std.Io.Writer, expected: *std.Io.Writer) !u32 {
+    var program: [max_len]u8 = undefined;
+    var count: u32 = 0;
+    var len: u32 = 0;
+    while (len <= max_len) : (len += 1) {
+        // Programs of `len` steps, each step one of 4 kinds, counted in base 4.
+        const total = std.math.pow(u32, 4, len);
+        var code: u32 = 0;
+        while (code < total) : (code += 1) {
+            var rest = code;
+            for (program[0..len]) |*s| {
+                s.* = @intCast(rest % 4);
+                rest /= 4;
+            }
+            var budget: u64 = 0;
+            while (budget <= max_budget) : (budget += 1) {
+                const unsliced = run(program[0..len], budget, 0);
+                var slice: u64 = 0;
+                while (slice <= max_slice) : (slice += 1) {
+                    try cases.print("{d} {d}", .{ slice, budget });
+                    for (program[0..len]) |s| {
+                        if (s == 0) {
+                            try cases.writeAll(" i");
+                        } else {
+                            try cases.print(" {d}", .{s});
+                        }
+                    }
+                    try cases.writeByte('\n');
+                    try render(expected, unsliced);
+                    try expected.writeByte(' ');
+                    if (slice == 0)
+                        try expected.writeByte('-')
+                    else
+                        try render(expected, run(program[0..len], budget, slice));
+                    try expected.writeByte('\n');
+                    count += 1;
+                }
+            }
+        }
+    }
+    return count;
 }

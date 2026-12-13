@@ -85,7 +85,8 @@ pub fn advanceGenerator(vm: *Vm, end: u32, pc: u32) ?Step {
     if (o.c == user_ready) {
         if (o.a == 0 or vm.in_native) return null;
         const method = vm.heap.obj(o.a);
-        if (method.class != .native or method.a != @backingInt(builtins.Special.gen_next)) return null;
+        if (method.class != .native or method.a != @backingInt(builtins.Special.gen_next))
+            return null;
         const at = generator.Return{ .sp = end - 1, .next = pc, .listed = false };
         if (!generator.nextFrame(vm, o.value, .undefined, at)) return null;
         o.c = user_stepping;
@@ -97,7 +98,8 @@ pub fn advanceGenerator(vm: *Vm, end: u32, pc: u32) ?Step {
     const obj = vm.obj(result);
     if (obj.class != .plain or obj.bits != 0 or obj.count != 2) return null;
     const fields = vm_mod.props(vm, result.payload());
-    if (fields[0].key != vm.realm.result_value or fields[1].key != vm.realm.result_done) return null;
+    if (fields[0].key != vm.realm.result_value or fields[1].key != vm.realm.result_done)
+        return null;
     if (fields[0].flags != 0 or fields[1].flags != 0 or fields[1].value != .false) return null;
     o.c = user_ready;
     vm.stack[end - 1] = Value.number(0);
@@ -164,7 +166,10 @@ pub fn step(vm: *Vm, end: u32, pc: u32, list: ?Value) Error!Step {
             try callInto(vm, end, r, Value.object(o.a), pc, user_stepping);
             return .called;
         },
-        user_stepping, user_getting_done, user_getting_value => return finishStep(vm, end, r, list, pc),
+        user_stepping,
+        user_getting_done,
+        user_getting_value,
+        => return finishStep(vm, end, r, list, pc),
         else => {
             assert(o.c == user_done);
             return .done;
@@ -204,7 +209,8 @@ fn finishStep(vm: *Vm, end: u32, r: Value, list: ?Value, pc: u32) Error!Step {
         if (!res.isObject()) {
             return fail(vm, r, "iterator must return an object");
         }
-        const done = try readOrCall(vm, end, r, res, "done", pc, user_getting_done) orelse return .called;
+        const done = try readOrCall(vm, end, r, res, "done", pc, user_getting_done) orelse
+            return .called;
         return afterDone(vm, end, r, res, done, list, pc);
     }
     const got = vm.stack[end - 1];
@@ -230,7 +236,15 @@ fn finishStep(vm: *Vm, end: u32, r: Value, list: ?Value, pc: u32) Error!Step {
     return out;
 }
 
-fn afterDone(vm: *Vm, end: u32, r: Value, res: Value, done: Value, list: ?Value, pc: u32) Error!Step {
+fn afterDone(
+    vm: *Vm,
+    end: u32,
+    r: Value,
+    res: Value,
+    done: Value,
+    list: ?Value,
+    pc: u32,
+) Error!Step {
     assert(res.isObject());
     if (vm_mod.toBool(vm, done)) {
         vm.obj(r).c = user_done;
@@ -238,7 +252,8 @@ fn afterDone(vm: *Vm, end: u32, r: Value, res: Value, done: Value, list: ?Value,
         return .done;
     }
     vm.obj(r).c = user_stepping;
-    const v = try readOrCall(vm, end, r, res, "value", pc, user_getting_value) orelse return .called;
+    const v = try readOrCall(vm, end, r, res, "value", pc, user_getting_value) orelse
+        return .called;
     return takeValue(vm, end, r, v, list);
 }
 
@@ -253,7 +268,15 @@ fn takeValue(vm: *Vm, end: u32, r: Value, v: Value, list: ?Value) Error!Step {
 /// `res[name]`, or null while its JavaScript getter runs in a frame that returns into the slot
 /// and moves the record to `state`. A collection that interrupts the call leaves the record as
 /// it was.
-fn readOrCall(vm: *Vm, end: u32, r: Value, res: Value, comptime name: []const u8, pc: u32, state: u32) Error!?Value {
+fn readOrCall(
+    vm: *Vm,
+    end: u32,
+    r: Value,
+    res: Value,
+    comptime name: []const u8,
+    pc: u32,
+    state: u32,
+) Error!?Value {
     assert(res.isObject());
     assert(vm.obj(r).c == user_stepping);
     const found = try vm_mod.lookup(vm, res, try vm.key(name));
@@ -261,7 +284,8 @@ fn readOrCall(vm: *Vm, end: u32, r: Value, res: Value, comptime name: []const u8
         .accessor => |a| vm.obj(a).value,
         .value, .proxy => return try readResult(vm, r, res, name),
     };
-    if (getter == .undefined or vm.obj(getter).class == .native) return try readResult(vm, r, res, name);
+    if (getter == .undefined or vm.obj(getter).class == .native)
+        return try readResult(vm, r, res, name);
     vm.obj(r).c = state;
     vm.obj(r).b = res.payload();
     vm.obj(r).bits |= heap_mod.b_cell;
@@ -431,7 +455,8 @@ fn delegateCall(vm: *Vm, end: u32, r: Value, pc: u32) Error!bool {
         return returnFrom(vm, end, received);
     }
     // The record stays open, so the unwind closes the iterator before this error leaves.
-    if (mode == 2 and m.isNullish()) return vm.throwType("iterator does not have a throw method", .{});
+    if (mode == 2 and m.isNullish())
+        return vm.throwType("iterator does not have a throw method", .{});
     if (!vm_mod.isCallable(vm, m)) {
         return fail(vm, r, "not a function");
     }

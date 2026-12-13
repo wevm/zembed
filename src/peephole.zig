@@ -87,7 +87,7 @@ fn thread(code: []u8, insns: []const Insn) void {
         }
         setTarget(code, insn.pc, t);
     }
-    assert(insns.len == 0 or insns[0].pc == 0);
+    if (insns.len != 0) assert(insns[0].pc == 0);
 }
 
 fn markTargets(code: []const u8, insns: []Insn) void {
@@ -96,7 +96,7 @@ fn markTargets(code: []const u8, insns: []Insn) void {
         const t = targetOf(code, insn.pc);
         if (find(insns, t)) |i| insns[i].target = true;
     }
-    assert(insns.len == 0 or insns[0].pc == 0);
+    if (insns.len != 0) assert(insns[0].pc == 0);
 }
 
 fn find(insns: []const Insn, pc: u32) ?u32 {
@@ -170,7 +170,7 @@ fn drop(code: []const u8, insns: []Insn) void {
         while (j < end and !insns[j].keep) j += 1;
         if (j == end) insn.keep = false;
     }
-    assert(insns.len == 0 or insns[0].pc == 0);
+    if (insns.len != 0) assert(insns[0].pc == 0);
 }
 
 /// Fold adjacent register reads only within one source position and basic block. Retain the
@@ -185,7 +185,22 @@ fn registers(code: []u8, insns: []Insn, lines: []const u32) void {
         const op = insns[k].op;
         switch (op) {
             .inc, .dec => if (pair) continue,
-            .add, .sub, .mul, .div, .mod, .band, .bor, .bxor, .shl, .sar, .shr, .lt, .le, .gt, .ge => if (!pair) continue,
+            .add,
+            .sub,
+            .mul,
+            .div,
+            .mod,
+            .band,
+            .bor,
+            .bxor,
+            .shl,
+            .sar,
+            .shr,
+            .lt,
+            .le,
+            .gt,
+            .ge,
+            => if (!pair) continue,
             else => continue,
         }
         while (line < lines.len and lines[line] <= first.pc) line += 2;
@@ -204,7 +219,12 @@ fn registers(code: []u8, insns: []Insn, lines: []const u32) void {
         } else {
             assert(first.pc + 4 <= insns[k].pc + 1);
             first.op = .reg_math;
-            code[first.pc..][0..4].* = .{ @backingInt(first.op), @intCast(a), @intCast(b), @backingInt(op) };
+            code[first.pc..][0..4].* = .{
+                @backingInt(first.op),
+                @intCast(a),
+                @intCast(b),
+                @backingInt(op),
+            };
             insns[j].keep = false;
             insns[k].keep = false;
         }
@@ -241,8 +261,8 @@ fn write(code: []const u8, insns: []const Insn, map: []const u32, out: []u8) voi
 /// source, as `Compiler.mark` does.
 fn moveLines(lines: *std.ArrayList(u32), map: []const u32) void {
     const items = lines.items;
-    var n: usize = 0;
-    var i: usize = 0;
+    var n: u32 = 0;
+    var i: u32 = 0;
     while (i < items.len) : (i += 2) {
         const pc = map[items[i]];
         if (n >= 2 and items[n - 2] == pc) {

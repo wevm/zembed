@@ -133,7 +133,12 @@ fn domExceptionCtor(vm: *Vm, this: Value, args: []const Value) Error!Value {
 
 /// Throws an `InvalidCharacterError` DOMException from the running native.
 fn throwInvalid(vm: *Vm, message: []const u8) Error {
-    const e = try newDomException(vm, try vm.key("InvalidCharacterError"), try vm.key(message), true);
+    const e = try newDomException(
+        vm,
+        try vm.key("InvalidCharacterError"),
+        try vm.key(message),
+        true,
+    );
     return vm.throwValue(e);
 }
 
@@ -175,7 +180,8 @@ fn btoa(vm: *Vm, this: Value, args: []const Value) Error!Value {
     const n = vm.heap.strLen(s);
     var i: u32 = 0;
     while (i < n) : (i += 1) {
-        if (vm.heap.unit(s, i) > 0xff) return throwInvalid(vm, "String contains an invalid character");
+        if (vm.heap.unit(s, i) > 0xff)
+            return throwInvalid(vm, "String contains an invalid character");
     }
     if (n > (1 << 28)) return vm.throwError(vm.realm.range_error, "output too large");
     const out = try vm.heap.newString(4 * ((n + 2) / 3), false);

@@ -1,16 +1,18 @@
 # 011. Promises and the job queue
 
-**A promise owns its settlement state and pending reactions. The job queue orders runnable work across promises.**
+**A promise holds a future result and its pending handlers, while the job queue orders runnable work across promises.**
 
 ## Motivation
 
-Settlement fixes an outcome synchronously. Invoking a handler can execute arbitrary JavaScript and must wait until the current script yields. The engine must preserve both the order of registrations on a single promise and the order in which reactions become runnable across promises.
+**Settlement** fixes an outcome synchronously. Invoking a handler can execute arbitrary JavaScript and must wait until the current script yields. The engine must preserve both registration order on one promise and the order in which handlers become runnable across promises.
 
 ## Design
 
 ### Resolution and settlement
 
-A promise starts pending. Fulfillment and rejection are terminal states. A resolving pair shares a one-use guard. The first invocation consumes the guard even when adoption of a thenable leaves the promise pending. The settlement path separately checks that the promise remains pending.
+A promise starts pending. Fulfillment supplies a value and rejection supplies a reason. Both states are terminal.
+
+The resolve and reject functions share a one-use guard. Resolving with a **thenable**, an object with a callable `then`, can leave the promise pending while it adopts the object's eventual outcome. The first invocation still consumes the guard. Settlement separately checks that the promise remains pending.
 
 ```text
                      +-- fulfill(value) --> fulfilled
@@ -20,7 +22,7 @@ pending -------------+
 
 ### Transfer to the queue
 
-A reaction stores two handlers, a target and a kind. A job stores the selected handler, its argument, the target and a dispatch tag. Each record occupies four value slots.
+A **reaction** records what to do on either outcome. It stores two handlers, a target and a kind. A **job** stores the selected handler, its argument, the target and a dispatch tag. Each record occupies four value slots.
 
 | Operation | Pending promise | Settled promise |
 | --- | --- | --- |
@@ -31,7 +33,9 @@ Settlement reserves capacity for the entire batch before it changes the promise.
 
 ### Checkpoints
 
-The host drains the queue between scripts. Each job runs in enqueue order. Jobs created during a checkpoint join the tail of the same queue. A fuel stop suspends the drain under the [cell protocol](../018-cells/README.md).
+A **checkpoint** drains the queue between scripts. Each job runs in enqueue order. Jobs created during a checkpoint join the tail of the same queue. A fuel stop suspends the drain under the [cell protocol](../018-cells/README.md).
+
+An `await` reaction retains an [activation](../../src/activation.zig), the suspended frame's registers and handlers. Its job restores that frame and supplies the fulfillment value or throws the rejection reason. The [generator](../010-generators/README.md) uses the same storage without the promise queue for synchronous yields.
 
 For a thenable whose `then` requires a JavaScript getter or proxy, the engine defers the read to the adoption job. ECMA-262 specifies the read during resolution. This difference can change when getter side effects occur.
 
@@ -41,8 +45,8 @@ For a thenable whose `then` requires a JavaScript getter or proxy, the engine de
 
 - **J1. A promise settles at most once: resolving or rejecting a settled promise changes nothing.** Property `SettlesOnce`. Mutation `spec:settle_twice`, `code:reject_after_resolve`. Test `jsdiff:jobs-already-resolved`.
 - **J2. A reaction runs at most once, only after its promise settled, and with the handler for the state it settled in.** Inv `RunsOnceAfterSettle`. Mutation `spec:wrong_handler`, `code:wrong_handler`. Test `jsdiff:jobs-handler`.
-- **J3. Jobs run in the order they were queued, and a promise queues its reactions in the order they were registered.** Inv `InOrder`. Mutation `spec:lifo`, `code:lifo`. Test `jsdiff:jobs-order`.
-- **J4. No reaction of a settled promise is lost: it ran or is queued.** Inv `NoLostReaction`. Mutation `spec:drop_last`, `code:drop_last`. Test `jsdiff:jobs-all-run`.
+- **J3. Jobs run in queue order, and a promise queues reactions in registration order.** Inv `InOrder`. Mutation `spec:lifo`, `code:lifo`. Test `jsdiff:jobs-order`.
+- **J4. Each reaction of a settled promise either ran or remains in the queue.** Inv `NoLostReaction`. Mutation `spec:drop_last`, `code:drop_last`. Test `jsdiff:jobs-all-run`.
 - **J5. Every reaction of a settled promise runs.** Property `EveryReactionRuns` under weak fairness of the checkpoint. Mutation `spec:stuck_queue`, `code:stuck_queue`. Test `jsdiff:jobs-last`.
 
 ## Alternatives
