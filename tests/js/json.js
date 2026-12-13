@@ -199,3 +199,17 @@ JSON.parse('\u00e9')
 JSON.parse('[1,\r2 3]')
 //@ reviver-47
 JSON.parse('{"\ud83d\ude00": 1 2}')
+//@ json-integer-array
+const prefix = '[' + '12,-7,'.repeat(200)
+const values = JSON.parse(prefix + '-0,999999999999999]')
+text([values.length, values[399], 1 / values[400], values[401]].join(':'))
+for (const tail of ['-', '01', '-00', '1,', '1 2']) {
+  try { JSON.parse(prefix + tail + ']'); text('accepted') }
+  catch (e) { text(e.name) }
+}
+//= 402:-7:-Infinity:999999999999999
+//= SyntaxError
+//= SyntaxError
+//= SyntaxError
+//= SyntaxError
+//= SyntaxError

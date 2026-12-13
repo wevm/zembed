@@ -255,6 +255,22 @@ fn loopFuel() Failure!void {
         \\for (const item of items()) sum += item.y - item.x
         \\const a = xs.map(o => o.n).filter(x => x % 7).map(x => x * 5).sort((a,b) => a-b)
         \\text([sum, count, m.get(380).x, a[91], a.reduce((a,b) => a+b, 0)].join(':'))
+        \\function checksum(start, end, m) {
+        \\  let s = 17, j = start
+        \\  for (; j < end; j++) s = (s + j * j) % m
+        \\  return s + ':' + j
+        \\}
+        \\let scaled = 7
+        \\for (let j = 11; j <= 730; j++) scaled += j * 19
+        \\text([checksum(9, 703, 97), checksum(95000001, 95000500, 101), scaled].join(':'))
+        \\function scan(values, s) {
+        \\  for (let j = 3; j < values.length; j++) s += values[j]
+        \\  return s
+        \\}
+        \\const values = Array(503).fill(3)
+        \\Object.defineProperty(values, 411, { get() { values[412] = -5; return 9 } })
+        \\const bytes = new Uint8Array(8317).fill(255)
+        \\text([scan(values, 0), scan(bytes, 0), scan(bytes, 2 ** 53)].join(':'))
     ;
     var report: [256]u8 = undefined;
     var reference: []const u8 = &.{};

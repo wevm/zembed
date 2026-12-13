@@ -85,7 +85,7 @@ const Loop = struct {
     fields: [8]*Value = undefined,
     field_count: u8 = 0,
     accumulator: ?*Value = null,
-    view: ?[]const u8 = null,
+    view: ?union(enum) { bytes: []const u8, items: []const Value } = null,
     projection: ?Projection = null,
     virtual: bool = false,
     boxed: ?u8 = null,
@@ -116,6 +116,8 @@ pub noinline fn run(vm: *vm_mod.Vm, bytes: []const u8, locals: [*]Value, consts:
     } else if (loop.view != null or loop.projection != null or (n == 4 and code[1].op == .band)) {
         if (reduce(vm, &loop, n, &regs, locals)) return;
         if (loop.view != null or loop.projection != null) return;
+    } else if (n >= 3 and n <= 5 and foldSeries(&loop, n, &regs, locals, fuel)) {
+        return;
     } else if (n == 3 and foldCounter(&loop, &regs, locals, fuel)) {
         return;
     }
@@ -170,6 +172,68 @@ pub noinline fn run(vm: *vm_mod.Vm, bytes: []const u8, locals: [*]Value, consts:
         const dest = if (loop.boxed == i.dst) &vm.obj(locals[i.dst]).value else &locals[i.dst];
         dest.* = Value.number(regs[i.dst]);
     }
+}
+
+// Sum nonnegative integer terms over the whole iterations this slice can afford. Moving
+// a remainder outside the sum requires every original multiply and add to be exact.
+fn foldSeries(loop: *const Loop, n: u32, regs: *const [256]f64, locals: [*]Value, fuel: *u64) bool {
+    if (loop.field_count != 0) return false;
+    const code = loop.code[0..n];
+    const index = code[0].a;
+    const step = code[n - 1];
+    const last = code[n - 2];
+    const sum = last.dst;
+    if (code[0].op != .lt and code[0].op != .le) return false;
+    if (step.op != .inc or step.a != index or step.dst != index) return false;
+    if (index >= first_temp or sum >= first_temp or index == sum) return false;
+    if (code[0].b == index or code[0].b == sum) return false;
+    const mod = last.op == .mod;
+    if (mod and (n < 4 or last.b == index or last.b == sum)) return false;
+    const pos = n - 2 - @as(u32, @intFromBool(mod));
+    const add = code[pos];
+    if (add.op != .add or add.a != sum) return false;
+    if (mod and (add.dst < first_temp or last.a != add.dst)) return false;
+    var factor: f64 = 1;
+    var square = false;
+    if (pos == 2) {
+        const mul = code[1];
+        if (mul.op != .mul or mul.dst < first_temp or add.b != mul.dst) return false;
+        if (mul.a != index and mul.b != index) return false;
+        const other = if (mul.a == index) mul.b else mul.a;
+        if (other == sum) return false;
+        square = other == index;
+        factor = regs[other];
+    } else if (pos != 1 or add.b != index) return false;
+
+    const start = regs[index];
+    const end = regs[code[0].b];
+    const initial = regs[sum];
+    const divisor = if (mod) regs[last.b] else 1;
+    if (!(start >= 1 and start < end and end <= 0x7fffffff)) return false;
+    if (!(initial >= 0 and initial <= 0x1p53 and factor > 0 and factor <= 0xffffffff)) return false;
+    if (!(divisor >= 1 and divisor <= 0x1p53)) return false;
+    for ([_]f64{ start, end, initial, factor, divisor }) |v| if (@trunc(v) != v) return false;
+    const distance: u64 = @intFromFloat(end - start);
+    const count = @min(distance + @intFromBool(code[0].op == .le), fuel.* / loop.cost);
+    if (count == 0) return false;
+    const lo: u128 = @intFromFloat(start);
+    const hi = lo + count - 1;
+    const scale: u128 = @intFromFloat(factor);
+    const seed: u128 = @intFromFloat(initial);
+    const m: u128 = @intFromFloat(divisor);
+    // At most 31 bits of index and 32 of scale. Even the cubic numerator fits in 96 bits.
+    if (mod and hi * (if (square) hi else scale) + @max(seed, m - 1) > 1 << 53) return false;
+    const total = seed + if (square)
+        (hi * (hi + 1) * (2 * hi + 1) - (lo - 1) * lo * (2 * lo - 1)) / 6
+    else
+        (lo + hi) * count * scale / 2;
+    if (!mod and total > 1 << 53) return false;
+    assert(hi <= 0x7fffffff);
+    assert(count * loop.cost <= fuel.*);
+    locals[sum] = Value.number(@floatFromInt(if (mod) total % m else total));
+    locals[index] = Value.number(@floatFromInt(hi + 1));
+    fuel.* -= count * loop.cost;
+    return true;
 }
 
 // Keep the induction variable and accumulator in machine registers. Addition still rounds
@@ -359,9 +423,23 @@ fn reduce(vm: *vm_mod.Vm, loop: *const Loop, n: u32, regs: *[256]f64, locals: [*
             }
         }
     } else if (load.op == .get_elem) {
-        const view = loop.view.?;
-        if (stop > view.len) return false;
-        for (view[lo..stop]) |v| sum += @floatFromInt(v);
+        switch (loop.view.?) {
+            .bytes => |bytes| {
+                if (stop > bytes.len) return false;
+                sum = sumBytes(bytes[lo..stop], sum);
+            },
+            .items => |items| {
+                if (stop > items.len) return false;
+                // A hole, accessor or coercion belongs to the original loop test.
+                for (items[lo..stop], lo..) |item, pos| {
+                    if (!item.isNumber()) {
+                        stop = @intCast(pos);
+                        break;
+                    }
+                    sum += item.asNumber();
+                }
+            },
+        }
     } else {
         if (load.op != .band or load.b == index or load.b == fold.dst) return false;
         const mask = @import("number.zig").toUint32(regs[load.b]);
@@ -373,6 +451,30 @@ fn reduce(vm: *vm_mod.Vm, loop: *const Loop, n: u32, regs: *[256]f64, locals: [*
     locals[index] = Value.number(@floatFromInt(stop));
     fuel.* -= @as(u64, stop - lo) * loop.cost;
     return true;
+}
+
+fn sumBytes(bytes: []const u8, initial: f64) f64 {
+    const width = std.simd.suggestVectorLength(u8) orelse 1;
+    var sum = initial;
+    var rest = bytes;
+    // A 32-bit view contributes less than 2^40. Fractional or large sums still round
+    // after each byte. Keep each lane below 256 * 255 before widening the reduction.
+    if (width > 1 and @abs(initial) <= 0x1p52 and @trunc(initial) == initial) {
+        assert(bytes.len <= 0xffffffff);
+        while (rest.len >= width) {
+            var lanes: @Vector(width, u16) = @splat(0);
+            const blocks = @min(rest.len / width, 256);
+            assert(blocks > 0);
+            for (0..blocks) |_| {
+                const chunk: @Vector(width, u8) = rest[0..width].*;
+                lanes += chunk;
+                rest = rest[width..];
+            }
+            sum += @floatFromInt(@reduce(.Add, @as(@Vector(width, u32), lanes)));
+        }
+    }
+    for (rest) |v| sum += @floatFromInt(v);
+    return sum;
 }
 
 /// Only the intrinsic getter can be hoisted. An own property, proxy or custom getter must
@@ -785,6 +887,10 @@ const Decoder = struct {
                 d.loop.projection = .{ .items = d.vm.elements(v), .index = @intCast(index) };
                 r = d.loop.projection.?.field(key.payload(), false) orelse return null;
                 d.pc += 7;
+            } else if (d.bytes[d.pc] == @backingInt(bc.Op.get_loc) and
+                d.pc + 3 < d.bytes.len and d.bytes[d.pc + 3] == @backingInt(bc.Op.get_elem))
+            {
+                d.view(v, temp) orelse return null;
             } else return d.stringTable(v);
         } else if (typed.isTyped(d.vm, v)) {
             d.view(v, temp) orelse return null;
@@ -1224,9 +1330,14 @@ const Decoder = struct {
         if (d.bytes[d.pc] != @backingInt(bc.Op.get_loc) or operand >= first_temp) return null;
         if (d.pc + 3 >= d.bytes.len or d.bytes[d.pc + 3] != @backingInt(bc.Op.get_elem)) return null;
         if (d.loop.projection != null or d.n != 1 or !d.locals[operand].isNumber()) return null;
-        const kind = typed.kindOf(d.vm, v);
-        if (kind != .uint8 and kind != .uint8c) return null;
-        d.loop.view = (typed.span(d.vm, v) orelse return null).bytes;
+        if (d.vm.obj(v).class == .array) {
+            if (d.vm.obj(v).b == 0) return null;
+            d.loop.view = .{ .items = d.vm.elements(v) };
+        } else {
+            const kind = typed.kindOf(d.vm, v);
+            if (kind != .uint8 and kind != .uint8c) return null;
+            d.loop.view = .{ .bytes = (typed.span(d.vm, v) orelse return null).bytes };
+        }
         d.loop.code[d.n] = .{ .op = .get_elem, .a = @intCast(operand), .b = 0, .dst = temp };
         d.n += 1;
         d.pc += 4;
