@@ -78,6 +78,8 @@ jobs:
           git config user.name 'github-actions[bot]'
           git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
           git add CHANGELOG.md README.md Cargo.lock bindings/rust/Cargo.toml bindings/ts/package.json build.zig.zon
+          # GitHub rejects tags that reintroduce workflows superseded while the SDKs built.
+          git rm -r --cached .github/workflows
           git commit -m "chore: release $TAG"
           git tag "$TAG"
           git push origin "refs/tags/$TAG"
