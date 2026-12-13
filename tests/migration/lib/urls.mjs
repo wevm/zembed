@@ -38,24 +38,17 @@ function run([input, base, fields, key, value]) {
 }
 
 export function urls(check) {
-  const file = new URL('./url/departures.json', import.meta.url)
-  const departures = JSON.parse(fs.readFileSync(file, 'utf8'))
-  let failures = 0
   for (const [name, count] of Object.entries({
     urltestdata: 987, 'urltestdata-javascript-only': 3, setters_tests: 284,
     toascii: 87, IdnaTestV2: 2675,
   })) {
     const rows = vectors(name)
     assert.equal(rows.length, count, name)
-    const known = departures[name]
-    for (const id of Object.keys(known)) assert.ok(Number(id) < count)
     for (let i = 0; i < rows.length; i += 12) {
       const batch = rows.slice(i, i + 12)
-      const expected = batch.map((_, j) => known[i + j] ?? null)
+      const expected = Array(batch.length).fill(null)
       check(`// ${name} ${i}\ntext(${JSON.stringify(batch)}.map(${run}))`, JSON.stringify(expected))
     }
-    process.stderr.write(`${name}: ${Object.keys(known).length}/${count} known failures\n`)
-    failures += Object.keys(known).length
+    process.stderr.write(`${name}: ${count} passed\n`)
   }
-  return failures
 }

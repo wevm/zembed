@@ -73,18 +73,14 @@ The [matrix](matrices.mjs) compares whole and split UTF-8 decoding against the h
 The Node image also checks `isAscii`, `isUtf8`, `readUInt16BE`, `readInt16LE` and `writeUInt16LE` on those same inputs.
 These inputs do not count as upstream cases.
 
-## The gate detects both regressions and unexpected passes
+## The gate requires every selected case to pass
 
-Of 4,197 WPT cases, 3,018 pass. The [URL departures](url/departures.json) record 1,174 failures by zero-based vector index after filtering and first differing field.
-`accepted` and `rejected` mark constructor differences. IDNA accounts for 1,139 failures in `IdnaTestV2` alone.
+The runner checks all 4,197 WPT cases without a failure allowance.
+The URL constructor checks distinguish a `TypeError` from any other exception.
 
-Three FormData tests expect live iteration. Two Response tests cannot construct multipart bodies in the unbound cells.
-The runner checks the exact callback titles and errors. Remove each departure when its case passes on both hosts.
-
-```sh
-# Fail on any departure after the full run.
-ZEMBED_WPT_STRICT=1 zig build test-lib -Dlib=web
-```
+Multipart boundaries require random bytes. Only `response-init-contenttype` uses the
+[native SDK driver](../entropy.zig) and a separate Wasm cell with host entropy.
+Neither grants filesystem or network access.
 
 Opaque paths encode only the last space before a query or fragment.
 Both `path/posix` spellings resolve through `require` and `import()`.

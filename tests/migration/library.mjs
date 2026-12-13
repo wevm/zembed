@@ -6,7 +6,7 @@ import * as wasi from 'node:wasi'
 import { matrices } from './lib/matrices.mjs'
 import { urls } from './lib/urls.mjs'
 
-const [, , lib, binary, wasm] = process.argv
+const [, , lib, binary, wasm, entropy] = process.argv
 const host = new wasi.WASI({ version: 'preview1' })
 const module = new WebAssembly.Module(fs.readFileSync(wasm))
 const instance = new WebAssembly.Instance(module, { ...host.getImportObject(), zembed: { sync } })
@@ -19,14 +19,22 @@ const capacity = 32 << 10
 const ptr = vm.zcc_allocate(capacity)
 assert.ok(ptr)
 
-// A connected workspace grants no file operations. Temporary files must still work.
+// Only the multipart cell has an entropy provider. Neither host grants file access.
+let multipart
 function sync(ctx, addr, len, out, capacity) {
-  assert.equal(ctx, cell)
   const [op, input] = JSON.parse(Buffer.from(vm.memory.buffer, addr, len).toString())
-  assert.equal(input, null)
-  assert.ok(op === 'info' || op === 'policy', op)
-  const info = { connected: true, cwd: '/project', env: { PROJECT: 'local' } }
-  const bytes = Buffer.from(JSON.stringify(op === 'info' ? info : {}))
+  let answer
+  if (op === 'bytes') {
+    assert.equal(ctx, multipart)
+    assert.equal(input, 8)
+    answer = [...crypto.getRandomValues(new Uint8Array(input))]
+  } else {
+    assert.equal(input, null)
+    assert.ok(op === 'info' || op === 'policy', op)
+    const info = { connected: true, cwd: '/project', env: { PROJECT: 'local' } }
+    answer = op === 'policy' ? {} : ctx === cell ? info : { connected: false, env: {} }
+  }
+  const bytes = Buffer.from(JSON.stringify(answer))
   assert.ok(bytes.length <= capacity)
   new Uint8Array(vm.memory.buffer, out, bytes.length).set(bytes)
   return bytes.length
@@ -40,8 +48,8 @@ function put(value, offset = 0) {
 }
 
 const context = put('{"stored":[],"room":1048576}')
-function report(status) {
-  const data = Buffer.from(vm.memory.buffer, vm.zcc_report(cell) >>> 0, vm.zcc_report_len(cell))
+function report(status, handle = cell) {
+  const data = Buffer.from(vm.memory.buffer, vm.zcc_report(handle) >>> 0, vm.zcc_report_len(handle))
   return { status, report: JSON.parse(data.toString()) }
 }
 
@@ -49,7 +57,6 @@ const requests = []
 const expected = []
 let runs = 0
 let callbacks = 0
-let failures = 0
 let comparisonsRun = 0
 
 // Bound each process transcript. Keep consecutive isolation checks in the same process.
@@ -87,8 +94,8 @@ function fixture(name) {
 }
 
 // Run promise tests serially and count completions, not registrations.
-function wpt(name, count, departures = []) {
-  check(`// ${name}
+function wpt(name, count) {
+  const source = `// ${name}
     let completed = 0
     const failures = []
     const pending = []
@@ -123,10 +130,21 @@ function wpt(name, count, departures = []) {
       try { await run() } catch (error) { failures.push([title, error.message]) }
       completed++
     }
-    text([completed, failures])`, JSON.stringify([count, departures]))
+    text([completed, failures])`
+  const text = JSON.stringify([count, []])
+  if (name === 'response-init-contenttype') {
+    multipart = vm.zcc_open(8 << 20, 1000000n)
+    assert.ok(multipart)
+    vm.zcc_bind(multipart)
+    const status = vm.zcc_start(multipart, ptr, context, ptr + 64, put(source, 64))
+    assert.deepEqual(report(status, multipart), {
+      status: 1, report: { calls: [], output: [{ text, type: 'text' }] },
+    })
+    vm.zcc_close(multipart)
+    assert.equal(child.execFileSync(entropy, [source], {encoding: 'utf8', timeout: 10000}), text)
+    runs++
+  } else check(source, text)
   callbacks += count
-  failures += departures.length
-  if (departures.length) process.stderr.write(`${name}: ${departures.length}/${count} failures\n`)
 }
 
 const sha256 = 'ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad'
@@ -142,6 +160,8 @@ else {
   check(`text(['data:a  #b', 'data:a  ?b', 'data:a  b', 'data:a  '].map(s => new URL(s).href))`,
     '["data:a %20#b","data:a %20?b","data:a  b","data:a"]')
   wpt('headers-normalize', 3)
+  check(`const h = new Headers([['X', 'z'], ['Set-Cookie', 'b=1'], ['x', 'a'], ['set-cookie', 'a=2']])
+    text([...h])`, '[["set-cookie","b=1"],["set-cookie","a=2"],["x","z, a"]]')
   wpt('textdecoder-fatal', 35)
   wpt('api-surrogates-utf8', 6)
   wpt('Blob-array-buffer', 5)
@@ -152,17 +172,28 @@ else {
   wpt('formdata/get', 6)
   wpt('formdata/has', 3)
   wpt('formdata/set', 7)
-  wpt('formdata/iteration', 3, [
-    ['Iteration skips elements removed while iterating', '{"actual":3,"expected":2}'],
-    ['Removing elements already iterated over causes an element to be skipped during iteration',
-      '{"actual":4,"expected":3}'],
-    ['Appending a value pair during iteration causes it to be reached during iteration',
-      '{"actual":4,"expected":5}'],
-  ])
-  wpt('response-init-contenttype', 18, [
-    ['Can override Content-Type for Response with FormData body', 'not a function'],
-    ['Default Content-Type for Response with FormData body', 'not a function'],
-  ])
+  wpt('formdata/iteration', 3)
+  check(`for (const C of [FormData, URLSearchParams, Headers]) {
+    const list = new C()
+    list.append('a', '1')
+    list.append('b', '2')
+    const keys = list.keys(), values = list.values(), entries = list.entries()
+    keys.next(); values.next(); entries.next()
+    list.delete('b')
+    list.append('c', '3')
+    list.set('c', '4')
+    if (keys.next().value !== 'c' || values.next().value !== '4') throw Error(C.name)
+    const pair = entries.next().value
+    pair[1] = 'changed'
+    if (list.get('c') !== '4' || !entries.next().done) throw Error(C.name)
+    list.append('d', '5')
+    if (entries.next().value[0] !== 'd') throw Error(C.name)
+    const seen = []
+    list.forEach((v, k) => { seen.push(k); list.delete('c') })
+    if (seen.join() !== 'a,d') throw Error(C.name)
+  }
+  text('live')`, 'live')
+  wpt('response-init-contenttype', 18)
   wpt('response-static-error', 2)
   wpt('response-static-json', 16)
   check(`const controller = new AbortController()
@@ -195,10 +226,10 @@ else {
     if (requests.length >= 48) replay()
     check(source, expectedText)
   }
-  failures += urls(batch)
+  urls(batch)
   matrices(batch, lib)
   replay()
-  process.stderr.write(`${callbacks} WPT callbacks, ${failures} total WPT failures including URLs\n`)
+  process.stderr.write(`${callbacks} WPT callbacks passed\n`)
   process.stderr.write('65536 two-byte inputs matched Node\n')
 }
 
@@ -342,4 +373,3 @@ vm.zcc_free(ptr, capacity)
 vm.zcc_close(cell)
 if (comparisonsRun) process.stderr.write(`${comparisonsRun} Node fixture comparisons\n`)
 process.stderr.write(`${lib}: ${runs} cells each on native and Wasm\n`)
-if (process.env.ZEMBED_WPT_STRICT === '1') assert.equal(failures, 0, 'WPT failures')

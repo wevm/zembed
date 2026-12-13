@@ -4,6 +4,7 @@ The Web and Node scripts come from [Nanocode's image](https://github.com/nanocod
 Nanocode offers them under [MIT](LICENSE-MIT) or [Apache 2.0](LICENSE-APACHE).
 The [Noble bundle](noble/README.md) retains the MIT licenses for
 [hashes](noble/LICENSE-hashes) and [ciphers](noble/LICENSE-ciphers).
+The [URL mapping tables](idna/README.md) use Unicode 18.0.0.
 
 `imageScripts` in `build.zig` follows the order in Nanocode's `crates/runtime/code-mode-engine/build.rs`.
 It omits Nanocode's value helpers, tool setup, journal and startup hooks.
