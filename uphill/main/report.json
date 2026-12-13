@@ -7,7 +7,7 @@
       "title": "Cells",
       "subject": "zembed",
       "description": "Cells on each JavaScript engine: startup, CPU on fixed workloads, memory, nested calls, snapshots, and the wasm a page loads.",
-      "score": 98,
+      "score": 97,
       "rounds": 5,
       "metrics": [
         {
@@ -16,9 +16,9 @@
           "description": "Start a cell process at once. Restore the realm from its image and touch no memory a cell does not use.",
           "kind": "time",
           "unit": "ns",
-          "value": 893000,
+          "value": 1159000,
           "item": null,
-          "score": 100,
+          "score": 99,
           "target": 2000000,
           "default": 2000000,
           "note": null,
@@ -33,7 +33,7 @@
           "description": "Keep a later cell in an open process cheap. Reuse the process's buffers instead of rebuilding them.",
           "kind": "time",
           "unit": "ns",
-          "value": 60000,
+          "value": 223000,
           "item": null,
           "score": 100,
           "target": 500000,
@@ -50,9 +50,9 @@
           "description": "Hand a nested call to the host and resume on its answer without delay.",
           "kind": "time",
           "unit": "ns",
-          "value": 37000,
+          "value": 26000,
           "item": null,
-          "score": 97,
+          "score": 99,
           "target": 50000,
           "default": 50000,
           "note": null,
@@ -67,7 +67,7 @@
           "description": "Run a numeric loop at the speed of the best engine. Keep dispatch and number arithmetic off the slow path.",
           "kind": "time",
           "unit": "ns",
-          "value": 34123000,
+          "value": 38872000,
           "item": null,
           "score": 100,
           "target": 250000000,
@@ -84,7 +84,7 @@
           "description": "Call a function at the speed of the best engine. Keep frames in the host's buffers and allocate none per call.",
           "kind": "time",
           "unit": "ns",
-          "value": 5731000,
+          "value": 6568000,
           "item": null,
           "score": 99,
           "target": 11000000,
@@ -101,9 +101,9 @@
           "description": "Parse and stringify JSON at the speed of the best engine.",
           "kind": "time",
           "unit": "ns",
-          "value": 19824000,
+          "value": 22967000,
           "item": null,
-          "score": 100,
+          "score": 99,
           "target": 45000000,
           "default": 45000000,
           "note": null,
@@ -118,9 +118,9 @@
           "description": "Match and replace at the speed of the best engine. Build each result string once, never by repeated concatenation.",
           "kind": "time",
           "unit": "ns",
-          "value": 7648000,
+          "value": 8936000,
           "item": null,
-          "score": 98,
+          "score": 96,
           "target": 12000000,
           "default": 12000000,
           "note": null,
@@ -135,9 +135,9 @@
           "description": "Join, split, and search strings at the speed of the best engine. Build each result string once.",
           "kind": "time",
           "unit": "ns",
-          "value": 13237000,
+          "value": 15479000,
           "item": null,
-          "score": 98,
+          "score": 97,
           "target": 21000000,
           "default": 21000000,
           "note": null,
@@ -152,7 +152,7 @@
           "description": "Fill a Map and sort its objects at the speed of the best engine. Find a key by its hash, never by a scan.",
           "kind": "time",
           "unit": "ns",
-          "value": 130158000,
+          "value": 140622000,
           "item": null,
           "score": 100,
           "target": 370000000,
@@ -169,9 +169,9 @@
           "description": "Settle and await promises at the speed of the best engine.",
           "kind": "time",
           "unit": "ns",
-          "value": 7158000,
+          "value": 7785000,
           "item": null,
-          "score": 100,
+          "score": 99,
           "target": 15000000,
           "default": 15000000,
           "note": null,
@@ -186,7 +186,7 @@
           "description": "Keep an empty cell's memory small. Reserve the heap and buffers without touching them.",
           "kind": "size",
           "unit": "B",
-          "value": 2093056,
+          "value": 2064384,
           "item": null,
           "score": 99,
           "target": 3500000,
@@ -203,7 +203,7 @@
           "description": "Keep a large heap compact. Lay out each object and Map entry in as few bytes as the best engine.",
           "kind": "size",
           "unit": "B",
-          "value": 24375296,
+          "value": 24346624,
           "item": null,
           "score": 95,
           "target": 30000000,
@@ -237,9 +237,9 @@
           "description": "Thaw a snapshot and continue the cell at once.",
           "kind": "time",
           "unit": "ns",
-          "value": 3510000,
+          "value": 4216000,
           "item": null,
-          "score": 100,
+          "score": 99,
           "target": 8000000,
           "default": 8000000,
           "note": null,
@@ -2777,7 +2777,7 @@
               "name": "README.md",
               "value": false,
               "target": null,
-              "note": "line 430: Emoji: \"✅\" (and 23 more)"
+              "note": "line 438: Emoji: \"✅\" (and 23 more)"
             },
             {
               "name": "bench/README.md",
@@ -5398,7 +5398,7 @@
       "title": "Commits",
       "subject": null,
       "description": null,
-      "score": 91,
+      "score": 90,
       "rounds": 1,
       "metrics": [
         {
@@ -5417,6 +5417,12 @@
           "weight": 1,
           "rollup": null,
           "items": [
+            {
+              "name": "aa276d5",
+              "value": true,
+              "target": null,
+              "note": null
+            },
             {
               "name": "d08760c",
               "value": true,
@@ -5460,6 +5466,12 @@
           "rollup": null,
           "items": [
             {
+              "name": "aa276d5",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
               "name": "d08760c",
               "value": true,
               "target": null,
@@ -5501,6 +5513,12 @@
           "weight": 1,
           "rollup": null,
           "items": [
+            {
+              "name": "aa276d5",
+              "value": true,
+              "target": null,
+              "note": null
+            },
             {
               "name": "d08760c",
               "value": true,
@@ -5544,6 +5562,12 @@
           "rollup": null,
           "items": [
             {
+              "name": "aa276d5",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
               "name": "d08760c",
               "value": true,
               "target": null,
@@ -5575,9 +5599,9 @@
           "description": "Put a blank line before the body and the footer, and wrap them at 100 characters (commitlint `body-leading-blank`, `body-max-line-length`, and the matching footer rules).",
           "kind": "check",
           "unit": null,
-          "value": 0.25,
+          "value": 0.2,
           "item": null,
-          "score": 25,
+          "score": 20,
           "target": null,
           "default": null,
           "note": null,
@@ -5585,6 +5609,12 @@
           "weight": 1,
           "rollup": null,
           "items": [
+            {
+              "name": "aa276d5",
+              "value": false,
+              "target": null,
+              "note": "footer must have leading blank line: docs: diagram the caller and callee register windows"
+            },
             {
               "name": "d08760c",
               "value": false,
@@ -5628,6 +5658,12 @@
           "rollup": null,
           "items": [
             {
+              "name": "aa276d5",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
               "name": "d08760c",
               "value": true,
               "target": null,
@@ -5669,6 +5705,12 @@
           "weight": 1,
           "rollup": null,
           "items": [
+            {
+              "name": "aa276d5",
+              "value": true,
+              "target": null,
+              "note": null
+            },
             {
               "name": "d08760c",
               "value": true,
@@ -7563,6 +7605,16 @@
       "value": false,
       "target": true,
       "gain": 4
+    },
+    {
+      "category": "commits",
+      "subject": null,
+      "metric": "message-body",
+      "item": "aa276d5",
+      "items": 1,
+      "value": false,
+      "target": true,
+      "gain": 3
     },
     {
       "category": "commits",
