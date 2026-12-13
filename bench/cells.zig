@@ -1,5 +1,6 @@
 //! `zig build bench` compares local workloads on fresh engines in rotating order. It reports
-//! elapsed time and peak RSS only for checked results. `cell-metrics` keeps the Uphill subset and
+//! elapsed time for scripts, process CPU for sessions and peak RSS for both after checking
+//! each result. `cell-metrics` keeps the Uphill subset and
 //! writes the measurements as metric lines for Uphill, one subject per engine: `zembed` (the
 //! zembed engine, `zembed-cell`), `djs` (Earendil's `djs` CLI at
 //! the revision `-Dcell-metrics-djs=` names), and `ibex` (Expo's `ibex` CLI, which
@@ -21,6 +22,7 @@
 //! without it.
 const std = @import("std");
 const assert = std.debug.assert;
+const sessions = @import("sessions.zig");
 const suite = @import("workloads.zig");
 const Workload = suite.Workload;
 
@@ -153,6 +155,7 @@ pub fn main(init: std.process.Init) !void {
     var snap: []const u8 = "";
     var rounds: u32 = 1;
     var bench = false;
+    var baseline: ?[]const u8 = null;
     var filter: []const u8 = "";
     var i: u32 = 1;
     while (i + 1 < args.len) : (i += 2) {
@@ -171,6 +174,8 @@ pub fn main(init: std.process.Init) !void {
             try engines.append(arena, .{ .id = "quickjs", .path = value, .file_args = &.{"-m"} });
         } else if (std.mem.eql(u8, flag, "--filter")) {
             filter = value;
+        } else if (std.mem.eql(u8, flag, "--session-baseline")) {
+            baseline = value;
         } else if (std.mem.eql(u8, flag, "--bench")) {
             bench = true;
             rounds = std.fmt.parseInt(u32, value, 10) catch usage();
@@ -196,12 +201,10 @@ pub fn main(init: std.process.Init) !void {
     var lines: std.Io.Writer.Allocating = .init(arena);
     var ctx: Ctx = .{ .io = io, .arena = arena, .dir = dir, .rounds = rounds, .out = &lines.writer };
     if (bench) {
-        try compare(&ctx, engines.items, filter);
-        if (filter.len == 0) {
-            try ctx.out.writeAll("\nCell lifecycle\n");
-            for (engines.items) |engine| try lifecycle(&ctx, engine, snap);
-        }
-        return printTable(io, lines.written());
+        const result = try benchmark(&ctx, engines.items, snap, baseline, filter);
+        try printTable(io, lines.written());
+        if (result.regressed) return error.SessionRegression;
+        return;
     }
     for (engines.items) |engine| {
         try measureWorkloads(&ctx, engine);
@@ -211,6 +214,27 @@ pub fn main(init: std.process.Init) !void {
         try ctx.out.print("{s}: wasm-size {d}B\n", .{ entry[0], try gzipBytes(&ctx, entry[1]) });
     }
     try emit(io, init.environ_map, lines.written());
+}
+
+fn benchmark(
+    ctx: *Ctx,
+    engines: []const Engine,
+    snap: []const u8,
+    baseline: ?[]const u8,
+    filter: []const u8,
+) !SessionResult {
+    assert(engines.len > 0);
+    assert(ctx.rounds > 0);
+    if (engines[0].file_args != null) usage();
+    if (baseline != null and (ctx.rounds < 9 or engines.len != 1)) usage();
+    const result = try compareSessions(ctx, engines[0].path, baseline, filter);
+    const local = baseline == null and try compare(ctx, engines, filter);
+    if (!local and !result.matched) return error.NoMatchingWorkload;
+    if (local and filter.len == 0) {
+        try ctx.out.writeAll("\nCell lifecycle\n");
+        for (engines) |engine| try lifecycle(ctx, engine, snap);
+    }
+    return result;
 }
 
 fn validateEngines(engines: []const Engine) void {
@@ -232,7 +256,9 @@ fn usage() noreturn {
     std.debug.print(
         "usage: cell-metrics --zjs PATH --snap PATH [--djs PATH] [--ibex PATH] " ++
             "[--wasm ID=PATH]... [--rounds N]\n" ++
-            "zig build bench -- [--rounds N] [--filter TEXT] [--djs PATH] [--ibex PATH] [--qjs PATH]\n",
+            "zig build bench -- [--rounds N] [--filter TEXT] " ++
+            "[--djs PATH] [--ibex PATH] [--qjs PATH]\n" ++
+            "zig build bench -- --session-baseline PATH --rounds N (at least 9)\n",
         .{},
     );
     std.process.exit(2);
@@ -261,21 +287,23 @@ fn printTable(io: std.Io, text: []const u8) !void {
 
 const tracked = [_]Workload{startup} ++ workloads;
 
-fn compare(ctx: *Ctx, engines: []const Engine, filter: []const u8) !void {
+fn compare(ctx: *Ctx, engines: []const Engine, filter: []const u8) !bool {
     const all = tracked ++ suite.extra;
     const out = ctx.out;
-    try out.print("Median of {d} runs, including startup and compile\n", .{ctx.rounds});
-    try out.print("{s:<21}", .{"Workload"});
-    for (engines) |engine| try out.print(" | {s:>18}", .{engine.id});
-    try out.print("\n{s:<21}", .{""});
-    for (engines) |_| try out.writeAll(" |        ms  RSS MiB");
-    try out.writeByte('\n');
+    var matched = false;
     const walls = try ctx.arena.alloc(f64, ctx.rounds * engines.len);
     const rss = try ctx.arena.alloc(f64, walls.len);
-    var matched = false;
     for (&all) |*w| {
         if (std.mem.indexOf(u8, w.name, filter) == null) continue;
-        matched = true;
+        if (!matched) {
+            try out.print("\nMedian of {d} runs, including startup and compile\n", .{ctx.rounds});
+            try out.print("{s:<21}", .{"Workload"});
+            for (engines) |engine| try out.print(" | {s:>18}", .{engine.id});
+            try out.print("\n{s:<21}", .{""});
+            for (engines) |_| try out.writeAll(" |        ms  RSS MiB");
+            try out.writeByte('\n');
+            matched = true;
+        }
         try sample(ctx, engines, w, walls, rss);
         try out.print("{s:<21}", .{w.name});
         for (0..engines.len) |i| {
@@ -286,7 +314,62 @@ fn compare(ctx: *Ctx, engines: []const Engine, filter: []const u8) !void {
         }
         try out.writeByte('\n');
     }
-    if (!matched) return error.NoMatchingWorkload;
+    return matched;
+}
+
+const SessionResult = struct { matched: bool = false, regressed: bool = false };
+
+fn compareSessions(
+    ctx: *Ctx,
+    path: []const u8,
+    baseline: ?[]const u8,
+    filter: []const u8,
+) !SessionResult {
+    assert(ctx.rounds <= 1000);
+    assert(path.len > 0);
+    const out = ctx.out;
+    var result: SessionResult = .{};
+    const paths = [_][]const u8{ path, baseline orelse "" };
+    const count: u32 = if (baseline == null) 1 else 2;
+    const cpu = try ctx.arena.alloc(f64, ctx.rounds * count);
+    const rss = try ctx.arena.alloc(f64, cpu.len);
+    for (sessions.rows) |row| {
+        if (std.mem.indexOf(u8, row.name, filter) == null) continue;
+        if (!result.matched) {
+            try out.print("Code Mode: medians over {d} runs per build\n", .{ctx.rounds});
+            try out.print("{s:<19} | cells |  CPU ms RSS MiB", .{"Session"});
+            if (baseline != null) try out.writeAll(" | baseline ms  MiB");
+            try out.writeByte('\n');
+            result.matched = true;
+        }
+        for (0..ctx.rounds) |round| {
+            for (0..count) |slot| {
+                const i = (round + slot) % count;
+                const got = sessions.run(ctx.io, paths[i], row) catch |err| {
+                    std.debug.print("{s}: {s}, round {d}\n", .{ row.name, paths[i], round + 1 });
+                    return err;
+                };
+                cpu[i * ctx.rounds + round] = got.cpu_ms;
+                rss[i * ctx.rounds + round] = got.rss_mib;
+            }
+        }
+        const ms = median(cpu[0..ctx.rounds]);
+        const mib = median(rss[0..ctx.rounds]);
+        try out.print("{s:<19} | {d:5} | {d:7.3} {d:7.2}", .{ row.name, row.cells, ms, mib });
+        if (baseline != null) {
+            const base_ms = median(cpu[ctx.rounds..]);
+            const base_mib = median(rss[ctx.rounds..]);
+            try out.print(" | {d:8.3} {d:7.2}", .{ base_ms, base_mib });
+            // Absolute floors protect sub-millisecond starts and page placement noise.
+            const slow = ms - base_ms > @max(0.25, base_ms * 0.2);
+            const large = mib - base_mib > @max(0.5, base_mib * 0.2);
+            if (slow) try out.writeAll(" CPU regression");
+            if (large) try out.writeAll(" RSS regression");
+            result.regressed = result.regressed or slow or large;
+        }
+        try out.writeByte('\n');
+    }
+    return result;
 }
 
 /// Rotate first place. Release each sample's buffers before the next child inherits them.

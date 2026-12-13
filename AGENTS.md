@@ -321,7 +321,7 @@ These rules govern Markdown, code comments, doc comments, error messages, commit
 ### Voice
 
 - No semicolons and no em dashes in prose. `zig build tidy` checks `AGENTS.md`, `README.md`, `CHANGELOG.md`, `bench/README.md`, and `specs/`. Inline code and code blocks are exempt.
-- Plain technical words. Do not use emoji.
+- Use plain technical words.
 - Write about the code, not the reader. No second person.
 - Describe behavior in technical terms, not by the experience it produces. Prefer precise verbs (returns, sends, rejects, emits, throws) over conversational ones (hands, gets, gives, tells, knows).
 - State invariants and reasons the code cannot show. Leave out justification the code already makes plain.
@@ -343,7 +343,7 @@ Apply its writing rules, not its dictionary.
 
 ### Documents
 
-- Headings use sentence case. Headings in `specs/` state takeaways. Headings in `AGENTS.md` are short labels. No questions or gerunds.
+- Headings use sentence case. Numbered specs follow `specs/template.md`. Define the engine contract independently of test cases. Headings in `AGENTS.md` are short labels. No questions or gerunds.
 - `README.md` follows this order: Overview, Quick Prompt, Usage, Concepts, Walkthrough. Open with what zembed is and why an application embeds it. Keep feature mechanics in the walkthrough. Describe only what ships today. Copy each `zig` block verbatim from a program in `examples/`.
 - Keep a paragraph to one topic. In a record, at most six sentences. In a guide or README, two or three sentences and at most 50 words.
 - Use bullets for enumerable content, tables for comparisons and mappings, and a numbered list for steps. Start each item of a list of topics with a bold label.
