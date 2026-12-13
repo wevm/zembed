@@ -1,6 +1,6 @@
 {
   "version": 1,
-  "score": 80,
+  "score": 79,
   "categories": [
     {
       "name": "cells",
@@ -16,7 +16,7 @@
           "description": "Start a cell process at once. Restore the realm from its image and touch no memory a cell does not use.",
           "kind": "time",
           "unit": "ns",
-          "value": 920000,
+          "value": 893000,
           "item": null,
           "score": 100,
           "target": 2000000,
@@ -33,7 +33,7 @@
           "description": "Keep a later cell in an open process cheap. Reuse the process's buffers instead of rebuilding them.",
           "kind": "time",
           "unit": "ns",
-          "value": 59000,
+          "value": 60000,
           "item": null,
           "score": 100,
           "target": 500000,
@@ -50,7 +50,7 @@
           "description": "Hand a nested call to the host and resume on its answer without delay.",
           "kind": "time",
           "unit": "ns",
-          "value": 36100,
+          "value": 37000,
           "item": null,
           "score": 97,
           "target": 50000,
@@ -67,7 +67,7 @@
           "description": "Run a numeric loop at the speed of the best engine. Keep dispatch and number arithmetic off the slow path.",
           "kind": "time",
           "unit": "ns",
-          "value": 34355000,
+          "value": 34123000,
           "item": null,
           "score": 100,
           "target": 250000000,
@@ -84,7 +84,7 @@
           "description": "Call a function at the speed of the best engine. Keep frames in the host's buffers and allocate none per call.",
           "kind": "time",
           "unit": "ns",
-          "value": 5780000,
+          "value": 5731000,
           "item": null,
           "score": 99,
           "target": 11000000,
@@ -101,7 +101,7 @@
           "description": "Parse and stringify JSON at the speed of the best engine.",
           "kind": "time",
           "unit": "ns",
-          "value": 19992000,
+          "value": 19824000,
           "item": null,
           "score": 100,
           "target": 45000000,
@@ -118,7 +118,7 @@
           "description": "Match and replace at the speed of the best engine. Build each result string once, never by repeated concatenation.",
           "kind": "time",
           "unit": "ns",
-          "value": 7728000,
+          "value": 7648000,
           "item": null,
           "score": 98,
           "target": 12000000,
@@ -135,7 +135,7 @@
           "description": "Join, split, and search strings at the speed of the best engine. Build each result string once.",
           "kind": "time",
           "unit": "ns",
-          "value": 13073000,
+          "value": 13237000,
           "item": null,
           "score": 98,
           "target": 21000000,
@@ -152,7 +152,7 @@
           "description": "Fill a Map and sort its objects at the speed of the best engine. Find a key by its hash, never by a scan.",
           "kind": "time",
           "unit": "ns",
-          "value": 131458000,
+          "value": 130158000,
           "item": null,
           "score": 100,
           "target": 370000000,
@@ -169,7 +169,7 @@
           "description": "Settle and await promises at the speed of the best engine.",
           "kind": "time",
           "unit": "ns",
-          "value": 7220000,
+          "value": 7158000,
           "item": null,
           "score": 100,
           "target": 15000000,
@@ -186,9 +186,9 @@
           "description": "Keep an empty cell's memory small. Reserve the heap and buffers without touching them.",
           "kind": "size",
           "unit": "B",
-          "value": 2269184,
+          "value": 2093056,
           "item": null,
-          "score": 98,
+          "score": 99,
           "target": 3500000,
           "default": 3500000,
           "note": null,
@@ -203,7 +203,7 @@
           "description": "Keep a large heap compact. Lay out each object and Map entry in as few bytes as the best engine.",
           "kind": "size",
           "unit": "B",
-          "value": 24358912,
+          "value": 24375296,
           "item": null,
           "score": 95,
           "target": 30000000,
@@ -237,7 +237,7 @@
           "description": "Thaw a snapshot and continue the cell at once.",
           "kind": "time",
           "unit": "ns",
-          "value": 3503000,
+          "value": 3510000,
           "item": null,
           "score": 100,
           "target": 8000000,
@@ -2178,7 +2178,7 @@
       "title": "Documentation",
       "subject": null,
       "description": null,
-      "score": 68,
+      "score": 66,
       "rounds": 1,
       "metrics": [
         {
@@ -2331,9 +2331,9 @@
           "description": "Use the active voice. Avoid passive phrases such as \"is processed\" (write-good `passive`).",
           "kind": "check",
           "unit": null,
-          "value": 0.4,
+          "value": 0.2,
           "item": null,
-          "score": 40,
+          "score": 20,
           "target": null,
           "default": null,
           "note": null,
@@ -2341,6 +2341,12 @@
           "weight": 1,
           "rollup": null,
           "items": [
+            {
+              "name": "README.md",
+              "value": false,
+              "target": null,
+              "note": "line 310: \"are numbered\" may be passive voice"
+            },
             {
               "name": "spec/cellrun/DESIGN.md",
               "value": false,
@@ -2358,12 +2364,6 @@
               "value": false,
               "target": null,
               "note": "line 34: \"is settled\" may be passive voice"
-            },
-            {
-              "name": "README.md",
-              "value": true,
-              "target": null,
-              "note": null
             },
             {
               "name": "bench/README.md",
@@ -2777,7 +2777,7 @@
               "name": "README.md",
               "value": false,
               "target": null,
-              "note": "line 396: Emoji: \"✅\" (and 23 more)"
+              "note": "line 430: Emoji: \"✅\" (and 23 more)"
             },
             {
               "name": "bench/README.md",
@@ -5398,7 +5398,7 @@
       "title": "Commits",
       "subject": null,
       "description": null,
-      "score": 92,
+      "score": 91,
       "rounds": 1,
       "metrics": [
         {
@@ -5417,6 +5417,12 @@
           "weight": 1,
           "rollup": null,
           "items": [
+            {
+              "name": "d08760c",
+              "value": true,
+              "target": null,
+              "note": null
+            },
             {
               "name": "a1e16b8",
               "value": true,
@@ -5454,6 +5460,12 @@
           "rollup": null,
           "items": [
             {
+              "name": "d08760c",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
               "name": "a1e16b8",
               "value": true,
               "target": null,
@@ -5489,6 +5501,12 @@
           "weight": 1,
           "rollup": null,
           "items": [
+            {
+              "name": "d08760c",
+              "value": true,
+              "target": null,
+              "note": null
+            },
             {
               "name": "a1e16b8",
               "value": true,
@@ -5526,6 +5544,12 @@
           "rollup": null,
           "items": [
             {
+              "name": "d08760c",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
               "name": "a1e16b8",
               "value": true,
               "target": null,
@@ -5551,9 +5575,9 @@
           "description": "Put a blank line before the body and the footer, and wrap them at 100 characters (commitlint `body-leading-blank`, `body-max-line-length`, and the matching footer rules).",
           "kind": "check",
           "unit": null,
-          "value": 0.3333333333333333,
+          "value": 0.25,
           "item": null,
-          "score": 33,
+          "score": 25,
           "target": null,
           "default": null,
           "note": null,
@@ -5561,6 +5585,12 @@
           "weight": 1,
           "rollup": null,
           "items": [
+            {
+              "name": "d08760c",
+              "value": false,
+              "target": null,
+              "note": "footer must have leading blank line: docs: explain frame-relative register windows with a build budget"
+            },
             {
               "name": "a1e16b8",
               "value": false,
@@ -5598,6 +5628,12 @@
           "rollup": null,
           "items": [
             {
+              "name": "d08760c",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
               "name": "a1e16b8",
               "value": true,
               "target": null,
@@ -5633,6 +5669,12 @@
           "weight": 1,
           "rollup": null,
           "items": [
+            {
+              "name": "d08760c",
+              "value": true,
+              "target": null,
+              "note": null
+            },
             {
               "name": "a1e16b8",
               "value": true,
@@ -7503,26 +7545,6 @@
       "gain": 5
     },
     {
-      "category": "commits",
-      "subject": null,
-      "metric": "message-body",
-      "item": "a1e16b8",
-      "items": 1,
-      "value": false,
-      "target": true,
-      "gain": 4
-    },
-    {
-      "category": "commits",
-      "subject": null,
-      "metric": "message-body",
-      "item": "a008fae",
-      "items": 1,
-      "value": false,
-      "target": true,
-      "gain": 4
-    },
-    {
       "category": "style",
       "subject": null,
       "metric": "workflow-keys",
@@ -7543,6 +7565,36 @@
       "gain": 4
     },
     {
+      "category": "commits",
+      "subject": null,
+      "metric": "message-body",
+      "item": "d08760c",
+      "items": 1,
+      "value": false,
+      "target": true,
+      "gain": 3
+    },
+    {
+      "category": "commits",
+      "subject": null,
+      "metric": "message-body",
+      "item": "a1e16b8",
+      "items": 1,
+      "value": false,
+      "target": true,
+      "gain": 3
+    },
+    {
+      "category": "commits",
+      "subject": null,
+      "metric": "message-body",
+      "item": "a008fae",
+      "items": 1,
+      "value": false,
+      "target": true,
+      "gain": 3
+    },
+    {
       "category": "documentation",
       "subject": null,
       "metric": "sentence-words",
@@ -7617,6 +7669,16 @@
       "subject": null,
       "metric": "paragraph-words",
       "item": "spec/modules/DESIGN.md",
+      "items": 1,
+      "value": false,
+      "target": true,
+      "gain": 2
+    },
+    {
+      "category": "documentation",
+      "subject": null,
+      "metric": "passive-voice",
+      "item": "README.md",
       "items": 1,
       "value": false,
       "target": true,
