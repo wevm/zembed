@@ -116,8 +116,13 @@ pub fn build(b: *std.Build) void {
     // The cell for JavaScript hosts, wasm32-wasi since the cell reads the clock through libc.
     const cell_wasm_target = b.resolveTargetQuery(.{ .cpu_arch = .wasm32, .os_tag = .wasi });
     const wasm_backend = jsCellModule(b, cell_wasm_target, .ReleaseSmall, realm_image);
-    const cell_wasm = cellWasm(b, wasm_opt, wasm_backend, false);
-    const typed_wasm = cellWasm(b, wasm_opt, wasm_backend, true);
+    const cell_wasm = cellWasm(b, wasm_opt, wasm_backend, .plain);
+    const typed_wasm = cellWasm(b, wasm_opt, wasm_backend, .typed);
+    const latency = b.addSystemCommand(&.{ "node", "--no-warnings" });
+    latency.addFileArg(b.path("bench/compilation.mjs"));
+    latency.addFileArg(cellWasm(b, wasm_opt, wasm_backend, .timed));
+    latency.has_side_effects = true;
+    b.step("type-latency", "Measure type erasure inside the Wasm compiler").dependOn(&latency.step);
     const typed_step = b.step("wasm-ts", "Build the cell with both JavaScript and TypeScript");
     typed_step.dependOn(&b.addInstallBinFile(typed_wasm, "zembed-cell-ts.wasm").step);
     b.addNamedLazyPath("zembed-cell-ts.wasm", typed_wasm);
@@ -181,8 +186,22 @@ pub fn build(b: *std.Build) void {
     typed.addArtifactArg(diff_zembed);
     typed.addFileArg(cell_wasm);
     typed.addFileArg(typed_wasm);
+    if (b.option([]const u8, "type-oracles", "Directory with djs and ibex checkouts")) |dir| {
+        typed.addArg(dir);
+        typed.setCwd(b.path("."));
+    }
     test_step.dependOn(&typed.step);
     b.step("typescript", "Check typed cells on native and Wasm hosts").dependOn(&typed.step);
+    const pairs = hostTool(b, "type-pairs", "tests/migration/pairs.zig", &.{
+        .{ .name = "cell", .module = host_cell },
+    });
+    const parity = parallel(b.addSystemCommand(&.{ "node", "--no-warnings" }));
+    parity.addFileArg(b.path("tests/migration/parity.mjs"));
+    parity.addArtifactArg(pairs);
+    parity.setCwd(b.path("."));
+    parity.addArg(b.option([]const u8, "type-seed", "First TypeScript seed") orelse "0");
+    parity.addArg(b.option([]const u8, "type-count", "TypeScript cells to compare") orelse "4096");
+    b.step("type-parity", "Compare typed cells with tsc").dependOn(&parity.step);
     const jsdiff_exe = devTool(b, "jsdiff", "tools/jsdiff.zig", &.{});
     const jsdiff_run = parallel(b.addRunArtifact(jsdiff_exe));
     jsdiff_run.addArtifactArg(diff_zembed);
@@ -487,7 +506,7 @@ fn cellWasm(
     b: *std.Build,
     wasm_opt: []const u8,
     backend: *std.Build.Module,
-    typescript: bool,
+    mode: enum { plain, typed, timed },
 ) std.Build.LazyPath {
     const cell_wasm = b.addExecutable(.{
         .name = "zembed-cell",
@@ -499,7 +518,8 @@ fn cellWasm(
         }),
     });
     const features = b.addOptions();
-    features.addOption(bool, "typescript", typescript);
+    features.addOption(bool, "typescript", mode != .plain);
+    features.addOption(bool, "timed", mode == .timed);
     cell_wasm.root_module.addOptions("features", features);
     cell_wasm.root_module.single_threaded = true;
     cell_wasm.root_module.strip = true;

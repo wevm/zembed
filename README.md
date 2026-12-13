@@ -47,7 +47,7 @@ Use [`zembed`](examples/evaluate.zig) to call JavaScript functions from Zig. Use
 
 Set `"language":"ts"` on a `zembed-cell` start request. `zig build wasm-ts` builds `zembed-cell-ts.wasm` with both `zcc_start_ts` and `zcc_start`. Both take the same arguments. The smaller `zig build wasm` artifact supports JavaScript alone.
 
-Cells accept annotations, optional parameters, aliases, interfaces with data fields, arrays, tuples, unions, intersections, generics, `as`, `satisfies`, `!`, `import type` and `export type`. The subset excludes enums, namespaces, parameter properties, JSX, mapped types and conditional types. Dynamic code stays JavaScript.
+Cells accept annotations, aliases, interfaces, tuples, generics, overloads, predicates, class modifiers, `as`, `satisfies`, `!`, angle casts and type-only imports and exports. Types include function, mapped, conditional and template literal types. Runtime enums, namespaces, parameter properties and JSX fall outside the subset. Dynamic code stays JavaScript.
 
 ## Concepts
 

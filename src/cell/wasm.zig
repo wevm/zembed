@@ -27,6 +27,7 @@
 const std = @import("std");
 const Cell = @import("backend").Cell;
 pub const zjs_typescript = @import("features").typescript;
+pub const time_compile = @import("features").timed;
 
 const gpa = std.heap.wasm_allocator;
 

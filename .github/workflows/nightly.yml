@@ -4,6 +4,27 @@ on:
     - cron: '41 15 * * *'
   workflow_dispatch:
 jobs:
+  typescript:
+    runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [0, 1, 2, 3, 4, 5, 6, 7]
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: ./.github/actions/tools
+        with:
+          cache: typescript
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - name: Compare two million cells per day with the TypeScript compiler
+        run: |
+          npm install --prefix "$RUNNER_TEMP" --ignore-scripts typescript@6.0.3
+          first=$(( ( $(date -u +%s) / 86400 % 2147 * 8 + ${{ matrix.shard }} ) * 250000 ))
+          NODE_PATH="$RUNNER_TEMP/node_modules" "$ZIG" build type-parity \
+            -Dtype-seed="$first" -Dtype-count=250000
   # The simulation over 50 times its seeds, from a seed drawn from the date, in 10 shards.
   sim:
     name: sim (${{ matrix.shard }})

@@ -560,7 +560,14 @@ pub const Cell = struct {
         cell.clearGlobals() catch return cell.fail("out of memory");
         engine.extra_roots[1] = cell.global("__zc") catch return cell.fail("out of memory");
         const kind: js.compiler.Kind = if (language == .ts) .typescript_module else .module;
+        const probe = struct {
+            extern "probe" fn tick(mark: u32) void;
+        };
+        const root = @import("root");
+        const timed = @hasDecl(root, "time_compile") and root.time_compile;
+        if (timed) probe.tick(0);
         const compiled = js.compile(engine, scratch, cell.source, kind, 2);
+        if (timed) probe.tick(1);
         if (compiled == .value) {
             if (same) cell.prepared = Prepared.capture(cell, compiled.value);
             return cell.launch(compiled.value, context);

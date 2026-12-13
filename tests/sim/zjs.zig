@@ -56,6 +56,7 @@ const widen_every = 512;
 const max_injected = 1024;
 
 const Plan = struct {
+    language: cell_mod.Language = .js,
     budget: u64,
     slice: u64,
     /// Out of 8, the chance of a snapshot and thaw at each stop.
@@ -313,6 +314,7 @@ fn runSeed(gpa: std.mem.Allocator, seed: u64, corpus: []const []const u8, trace:
     var arena_state: std.heap.ArenaAllocator = .init(gpa);
     defer arena_state.deinit();
     const arena = arena_state.allocator();
+    try typedStops(arena, seed);
     const source = if (seed % 2 == 1 and corpus.len > 0) corpus[(seed / 2) % corpus.len] else blk: {
         var g: jsgen.Gen = .init(arena, seed);
         const n = 3 + g.rng.random().uintLessThan(u32, 10);
@@ -385,6 +387,25 @@ fn runSeed(gpa: std.mem.Allocator, seed: u64, corpus: []const []const u8, trace:
     }
 }
 
+/// A separate draw keeps the schedules of the JavaScript corpus stable.
+fn typedStops(arena: std.mem.Allocator, seed: u64) Failure!void {
+    var prng: std.Random.DefaultPrng = .init(seed);
+    const rng = prng.random();
+    const plain = "const f=x=>x; let n=0; for(let i=0;i<3;i++)n+=await tools.echo(f(i)); text(n)";
+    const typed = "const f=<T>(x:T):T=>x; let n:number=0; for(let i:number=0;i<3;i++)" ++
+        "n+=await tools.echo(f<number>(i)) as number; text(n!)";
+    const base: Plan = .{ .budget = 100000, .slice = 0, .thaw_odds = 0, .gc_odds = 0 };
+    const want = try run(arena, plain, base, rng);
+    var plan = base;
+    plan.language = .ts;
+    plan.slice = 1 + rng.uintLessThan(u64, 128);
+    plan.thaw_odds = 4;
+    plan.gc_odds = 4;
+    const got = try run(arena, typed, plan, rng);
+    if (want.totals.waits != 3 or want.spent == 0 or want.spent != got.spent) return error.Diverged;
+    _ = try compare(want.lines.items, got.lines.items, plan);
+}
+
 /// Whether `got` equals `want`. Returns true for a run on a smaller heap that it skipped, since
 /// one of the two ran out of memory.
 fn compare(want: []const []const u8, got: []const []const u8, plan: Plan) Failure!bool {
@@ -425,7 +446,7 @@ fn run(arena: std.mem.Allocator, source: []const u8, plan: Plan, rng: std.Random
     cell.vm.heap.inject_odds = plan.inject_odds;
     cell.vm.heap.inject_left = max_injected;
     fixClock(&cell);
-    var state = cell.start(cell_mod.empty_context, source);
+    var state = cell.startWithLanguage(cell_mod.empty_context, source, plan.language);
     var queue: std.ArrayList(Call) = .empty;
     var steps: u32 = 0;
     while (steps < max_steps) : (steps += 1) {

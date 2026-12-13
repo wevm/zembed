@@ -3,6 +3,12 @@
   "file": "src/cell/cell.zig",
   "code": [
     {
+      "id": "typed_slice",
+      "breaks": "a typed cell keeps its language under slicing",
+      "find": "if (language == .ts) .typescript_module else .module;",
+      "replace": "if (language == .ts and cell.run.slice == 0) .typescript_module else .module;"
+    },
+    {
       "id": "stale_context",
       "breaks": "a recycled module reads the current stored values",
       "find": "return cell.launch(image.closure, context);",

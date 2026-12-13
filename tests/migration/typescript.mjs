@@ -38,7 +38,12 @@ function wasm(request) {
   assert.ok(c)
   const start = request.language === 'ts' ? vm.zcc_start_ts : vm.zcc_start
   const src = put(Buffer.from(request.source))
-  const status = start(c, ...context, ...src)
+  let status = start(c, ...context, ...src)
+  for (const reply of request.answers ?? []) {
+    const bytes = put(Buffer.from(JSON.stringify(reply.value)))
+    status = vm.zcc_resolve(c, reply.call, ...bytes, 0)
+    vm.zcc_free(...bytes)
+  }
   const result = { status, report: report(c) }
   if (request.snapshot) {
     const packed = vm.zcc_snapshot(c)
@@ -76,6 +81,9 @@ const cases = [
   [`const type=1; text(type < 3 && 5 > 4 ? 42 : 0)`, '42'],
   [`const v: Array<Array<number>>=[[42]]; text(v[0][0] >> 1)`, '21'],
   [`type A = ${'A<'.repeat(255)}number${'>'.repeat(255)};text(42)`, '42'],
+  [`const n=1; text(${'n<'.repeat(180)}n${'>'.repeat(180)})`, '1'],
+  [`let n=0; const k=Symbol(); class C { declare [++n]; [k]:number=42;
+    #id<T>(x:T){return x} get(){return this.#id<number>(this[k])} } text(new C().get()+n)`, '42'],
 ]
 for (const [source, expected] of cases) {
   const request = { source, language: 'ts' }
@@ -86,6 +94,7 @@ for (const [source, expected] of cases) {
 for (const source of [
   'enum E { A }', 'namespace X {}', 'class C { constructor(public x: number) {} }',
   'const node = <p/>', 'type Bad = {x:};', 'const x: = 1', 'type T = [number,,string]',
+  'class C extends Array<number {}',
   `type T = ${'T<'.repeat(256)}number${'>'.repeat(256)}`]) {
   const request = { language: 'ts', source: `tools.bad()\n${source}` }
   const [result] = native(request)
@@ -96,7 +105,7 @@ for (const source of [
 }
 
 for (const run of [request => native(request)[0], wasm]) {
-  const nested = `text(${'n<'.repeat(180)}n${'>'.repeat(180)})`
+  const nested = `text(${'n<'.repeat(180)}n)`
   assert.match(run({ language: 'ts', source: nested }).report.error, /type syntax too complex/)
   const source = 'const x: number = 1; throw Error(42)'
   assert.match(run({ language: 'ts', source }).report.error, /<cell>:1:27\)/)
@@ -142,3 +151,21 @@ assert.deepEqual(report(cell).calls, calls)
 assert.equal(vm.zcc_resolve(cell, 1, ...put(Buffer.from('21')), 0), 1)
 assert.deepEqual(report(cell), done('42').report)
 vm.zcc_close(cell)
+
+if (process.argv[5]) {
+  const { upstream } = await import('./upstream.mjs')
+  upstream(process.argv[5], request => {
+    const replies = []
+    const output = []
+    for (let i = 0; i < 32; i++) {
+      const result = native(request, ...replies).at(-1)
+      assert.deepEqual(wasm({ ...request, answers: replies }), result, request.source)
+      output.push(...result.report.output)
+      if (result.status !== 0) return { ...result, report: { ...result.report, output } }
+      const [call] = result.report.calls
+      assert.equal(call.tool, 'echo')
+      replies.push({ call: call.id, value: JSON.parse(call.input), failed: false })
+    }
+    assert.fail('too many tool calls')
+  })
+}
