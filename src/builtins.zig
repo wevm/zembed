@@ -78,7 +78,24 @@ pub const table = [_]Native{
     @import("module_natives.zig").table ++ [_]Native{
     .{ .path = "__intrinsics.cellCall", .len = 3, .f = cellCall },
     .{ .path = "__intrinsics.cellSettle", .len = 3, .f = cellSettle },
+    .{ .path = "%ImageSha256%", .len = 1, .f = imageSha256 },
 };
+
+fn imageSha256(vm: *Vm, _: Value, args: []const Value) Error!Value {
+    const host = @import("root");
+    if (@hasDecl(host, "zembed_custom_image") and !host.zembed_custom_image)
+        return vm.throwType("no custom image", .{});
+    const input = arg(args, 0);
+    if (!typed.isTyped(vm, input) or typed.kindOf(vm, input) != .uint8)
+        return vm.throwType("expected a Uint8Array", .{});
+    const view = typed.span(vm, input) orelse return vm.throwType("invalid input view", .{});
+    const Hash = std.crypto.hash.sha2.Sha256;
+    var digest: [Hash.digest_length]u8 = undefined;
+    Hash.hash(view.bytes, &digest, .{});
+    const result = try typed.newTyped(vm, .uint8, digest.len);
+    @memcpy(typed.span(vm, result).?.bytes, &digest);
+    return result;
+}
 
 // The cell prelude owns one private slot. A second concurrent call or a JS getter
 // takes the ordinary executor path. Publish only after the last allocation.

@@ -30,6 +30,7 @@
 //!   report lists every call at a wait (`Cell.writeWaiting`), or 0. A pause has no report.
 const std = @import("std");
 const Cell = @import("backend").Cell;
+pub const zembed_custom_image = @import("features").custom_image;
 pub const zembed_typescript = @import("features").typescript;
 pub const time_compile = @import("features").timed;
 

@@ -97,6 +97,9 @@ fn install(engine: *js.vm.Vm, io: std.Io, gpa: std.mem.Allocator, inputs: []cons
     engine.monotonic = Clock.now;
     engine.fuel = 10_000_000;
     const seed = engine.random_state;
+    const sha = "__zembedSha256";
+    const hash = try js.builtins.newNative(engine, js.builtins.nativeId("%ImageSha256%"));
+    try js.vm.setOwn(engine, .object(engine.realm.global), try engine.key(sha), hash, js.vm.prop_hidden);
     var identity = std.crypto.hash.sha2.Sha256.init(.{});
     identity.update(inputs[0]);
     identity.update(&.{0});
@@ -121,7 +124,9 @@ fn install(engine: *js.vm.Vm, io: std.Io, gpa: std.mem.Allocator, inputs: []cons
         if (Clock.read) return error.ClockDuringSetup;
         if (engine.random_state != seed) return error.RandomDuringSetup;
     }
+    // Evaluation can move both the global and its keys during collection.
     const global = js.heap.Value.object(engine.realm.global);
+    js.vm.deleteOwn(engine, global.payload(), try engine.key(sha));
     const loader = try engine.key("__zembedImport");
     if (js.vm.findOwn(engine, global.payload(), loader) != null) {
         const callback = try js.vm.getProp(engine, global, loader);

@@ -140,11 +140,12 @@ pub fn build(b: *std.Build) void {
     const cell_wasm_target = b.resolveTargetQuery(.{ .cpu_arch = .wasm32, .os_tag = .wasi });
     const wasm_backend = jsCellModule(b, cell_wasm_target, .ReleaseSmall, realm_image);
     const pack = devTool(b, "pack", "tools/pack.zig", &.{.{ .name = "js", .module = js_host }});
-    const cell_wasm = cellWasm(b, wasm_opt, wasm_backend, pack, .plain);
-    const typed_wasm = cellWasm(b, wasm_opt, wasm_backend, pack, .typed);
+    const custom = scripts.len != 0;
+    const cell_wasm = cellWasm(b, wasm_opt, wasm_backend, pack, .plain, custom);
+    const typed_wasm = cellWasm(b, wasm_opt, wasm_backend, pack, .typed, custom);
     const latency = b.addSystemCommand(&.{ "node", "--no-warnings" });
     latency.addFileArg(b.path("bench/compilation.mjs"));
-    latency.addFileArg(cellWasm(b, wasm_opt, wasm_backend, pack, .timed));
+    latency.addFileArg(cellWasm(b, wasm_opt, wasm_backend, pack, .timed, custom));
     latency.has_side_effects = true;
     b.step("type-latency", "Measure type erasure inside the Wasm compiler").dependOn(&latency.step);
     const typed_step = b.step("wasm-ts", "Build the cell with both JavaScript and TypeScript");
@@ -637,6 +638,7 @@ fn cellWasm(
     backend: *std.Build.Module,
     pack: *std.Build.Step.Compile,
     mode: enum { plain, typed, timed },
+    custom: bool,
 ) std.Build.LazyPath {
     const cell_wasm = b.addExecutable(.{
         .name = "zembed-cell",
@@ -648,6 +650,7 @@ fn cellWasm(
         }),
     });
     const features = b.addOptions();
+    features.addOption(bool, "custom_image", custom);
     features.addOption(bool, "typescript", mode != .plain);
     features.addOption(bool, "timed", mode == .timed);
     cell_wasm.root_module.addOptions("features", features);

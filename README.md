@@ -249,6 +249,8 @@ Keep setup synchronous and deterministic. Setup shares 10 million fuel units and
 
 To serve bundled modules, assign an async function to `globalThis.__zembedImport` during setup. The builder removes the global and keeps the function. A cell's `import(specifier, options)` calls it with those arguments. The function must return a promise for the module namespace. The cell never reads module files.
 
+During setup, a script can capture `globalThis.__zembedSha256`. It hashes the bytes of a `Uint8Array` view and returns a fresh 32-byte `Uint8Array`. The builder removes the global before cells run.
+
 Change the contract ID when tool semantics change. Restore requires matching script bytes, order, contract and base heap. Keep the matching build for outstanding snapshots. `zig build test-image` runs the [ledger](examples/image.js) across native and Wasm [processes](examples/image.zig).
 
 <details>
