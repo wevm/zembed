@@ -41,6 +41,8 @@ Use [`zembed`](examples/evaluate.zig) to call JavaScript functions from Zig. Use
 
 ## Concepts
 
+In Code Mode, an agent writes one script to combine several tool calls. In these examples, the host answers `tools.*` calls with sample data. The script sends only the result back through `text()`.
+
 ### Execution as data
 
 Most applications store the result of a computation. A zembed [snapshot](src/snapshot.zig) stores the computation itself, including its variables, call frames, pending work and remaining budget.
@@ -63,6 +65,23 @@ The host restores snapshot $S$ and supplies input $I$, such as a tool result. At
                   output
 ```
 
+<details>
+<summary>Example: validate a config change and wait for approval</summary>
+
+```js
+// Check the exact revision that the reviewer will see.
+const config = await tools.readConfig({ service: 'checkout' }) // { rev: 42, replicas: 2 }
+const patch = { service: 'checkout', base: config.rev, replicas: config.replicas + 1 }
+const errors = await tools.validate(patch) // []
+if (errors.length) text(errors)
+else if (await tools.approve(patch)) text(await tools.apply(patch))
+else text('No change')
+```
+
+The host can save the cell at `approve` and shut down. On approval, the cell submits the same patch without reading the config again.
+
+</details>
+
 ### Preemptible snapshots
 
 An `await` offers a natural place to pause. A long calculation might never reach one.
@@ -83,6 +102,27 @@ The host can limit a turn to a slice of work. When the slice ends, the cell can 
     +-------------+           +-------------+
 ```
 
+<details>
+<summary>Example: count server errors by route across replicas</summary>
+
+```js
+// Each log line holds an HTTP status and a route, such as "503 /cart".
+const files = await tools.listLogs({ deploy: 'v42' }) // ['east.log', 'west.log']
+const failures = {}
+for (const file of files) {
+  const log = await tools.readLog({ file })
+  for (const line of log.split('\n')) {
+    const [status, route] = line.split(' ')
+    if (status.startsWith('5')) failures[route] = (failures[route] ?? 0) + 1
+  }
+}
+text(failures)
+```
+
+If each replica logs one `503 /cart`, the agent receives `{"/cart":2}`. A worker can resume halfway through a file with the counts intact.
+
+</details>
+
 ### Portable execution
 
 A native process and a WebAssembly instance use different memory addresses. A [snapshot](src/snapshot.zig) stores heap references as offsets and writes fields as little-endian words. No process pointer crosses the boundary.
@@ -99,6 +139,21 @@ A native process and a WebAssembly instance use different memory addresses. A [s
 
 Both hosts need a compatible snapshot format and the same [initial realm](#shared-realms). The receiving host supplies its own buffers and clock.
 
+<details>
+<summary>Example: move a release check from a laptop to a worker</summary>
+
+```js
+// Pin the build to the commit under review, even if the branch moves.
+const sha = await tools.head({ pull: 218 }) // 'a31f07c'
+const run = await tools.startBuild({ sha }) // 914
+const jobs = await tools.waitForBuild({ run })
+text({ sha, failed: jobs.filter(job => job.status === 'failed').map(job => job.name) })
+```
+
+The native host saves the cell at `waitForBuild`. A WASI worker supplies the job results for run 914 without starting another build.
+
+</details>
+
 ### Fuel conservation
 
 The host sets a total work budget in **fuel** and a slice for each turn. A shorter slice lets other cells run sooner. It should cost the script no extra fuel.
@@ -114,6 +169,26 @@ The host sets a total work budget in **fuel** and a slice for each turn. A short
 ```
 
 An optimized loop charges for the calls and branches it takes. The [fuel model](spec/cellrun/Fuel.lean) proves that splitting the same work across slices preserves its total cost.
+
+<details>
+<summary>Example: flag teams over their travel budgets</summary>
+
+```js
+// Compare expenses and limits in cents. Return only the overages.
+const month = '2026-11'
+const teams = await tools.travelLimits({ month })
+const over = []
+for (const team of teams) {
+  const charges = await tools.expenses({ team: team.id, month })
+  const spent = charges.reduce((sum, charge) => sum + charge.cents, 0)
+  if (spent > team.limit) over.push({ team: team.id, cents: spent - team.limit })
+}
+text(over)
+```
+
+For the same teams and charges, a host can split the sums across shorter slices without spending more fuel. The number of expense lookups stays the same.
+
+</details>
 
 ### Shared realms
 
@@ -132,6 +207,24 @@ Every cell starts with a JavaScript environment, or **realm**. The [initial imag
 ```
 
 Snapshots use the same starting point. Within the initial image, zembed writes only the 16-byte blocks that differ. It stores new heap objects separately.
+
+<details>
+<summary>Example: deduplicate blocked issues within each workspace</summary>
+
+```js
+// One cell per workspace. An issue can appear on several boards.
+const boards = await tools.listBoards()
+const blocked = new Set()
+for (const board of boards) {
+  const issues = await tools.blockedIssues({ board })
+  for (const issue of issues) blocked.add(issue.id)
+}
+text([...blocked])
+```
+
+Two workspaces can both have issue 17. Their cells share the initial `Set` implementation, but each cell counts its own issue once.
+
+</details>
 
 ### Shape-delta compression
 
@@ -156,6 +249,21 @@ The [snapshot encoder](src/snapshot.zig) groups allocations by layout. It stores
 
 The diagram illustrates the pattern with field values. The encoder works on heap words without inspecting JavaScript property names.
 
+<details>
+<summary>Example: find pending orders that never shipped</summary>
+
+```js
+// Keep only the fields needed to check fulfillment.
+const orders = await tools.pendingOrders({ warehouse: 'SEA' })
+const rows = orders.map(order => ({ id: order.id, due: order.shipBy }))
+const shipped = new Set(await tools.shippedIds({ ids: rows.map(row => row.id) }))
+text(rows.filter(row => !shipped.has(row.id)))
+```
+
+At `shippedIds`, the snapshot holds many `{ id, due }` pairs. Consecutive order IDs and repeated ship dates produce small or zero differences.
+
+</details>
+
 ### Frame-relative register windows
 
 Each call has a **frame** on the same stack. The [interpreter](src/run.zig) adds the register number to the frame's base to find a stack slot:
@@ -174,6 +282,25 @@ Callee base B -> | Callee register 0 | B + 0
 ```
 
 The [compiler](src/registers.zig) records each instruction's register window relative to the frame's base. Switching bases lets the callee use register 0 without overwriting the caller's register 0.
+
+<details>
+<summary>Example: find the slowest service in a failed checkout</summary>
+
+```js
+// Each call compares one span against the slowest span so far.
+function slower(a, b) {
+  const duration = b.end - b.start
+  return duration > a.end - a.start ? b : a
+}
+const trace = await tools.failedTrace({ route: '/checkout' }) // 'tr_82'
+const spans = await tools.serviceSpans({ trace })
+if (spans.length) text({ trace, service: spans.reduce(slower).service })
+else text('No service spans')
+```
+
+The caller keeps `trace` live while `slower` uses its own slots for the two spans and their comparison. Each call returns the span to keep.
+
+</details>
 
 ### Transient tiering
 
@@ -194,6 +321,25 @@ The native interpreter builds temporary [register programs](src/loop.zig) for el
 How does the next worker recover an object that the optimizer never built? For some loops, zembed reserves the last iteration of a batch for ordinary execution. The original instructions construct the object.
 
 For variable costs, the [trace](src/trace.zig) holds one iteration back until the next passes its checks and fits the fuel budget. The snapshot keeps the program state and leaves the trace behind.
+
+<details>
+<summary>Example: estimate the impact of a shorter timeout</summary>
+
+```js
+// Count only requests that pass today but would fail under the proposal.
+const limits = await tools.timeoutChange({ service: 'search' }) // { from: 800, to: 500 }
+const samples = await tools.latenciesMs({ service: 'search' }) // [90, 500, 620, 800, 920]
+let affected = 0
+for (let i = 0; i < samples.length; i++) {
+  const ms = samples[i]
+  if (ms > limits.to && ms <= limits.from) affected++
+}
+text({ affected, total: samples.length }) // { affected: 2, total: 5 }
+```
+
+On a long sample, the native interpreter can optimize a hot loop. A new worker needs only the saved loop state and data to finish the count.
+
+</details>
 
 ## Comparison
 
