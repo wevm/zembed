@@ -119,6 +119,7 @@ pub fn main(init: std.process.Init) !void {
     try retryAwait();
     try loopFuel();
     try recycledCalls();
+    try rotatingHeap();
     for (first..first + seeds) |seed| {
         runSeed(init.gpa, seed, corpus.items, trace, &totals) catch |err| {
             std.debug.print("zjs sim: seed {d} failed: {s}\n", .{ seed, @errorName(err) });
@@ -130,6 +131,38 @@ pub fn main(init: std.process.Init) !void {
             "{d} collections, {d} waits, {d} runs out of memory on a small heap\n",
         .{ seeds, first, corpus.items.len, totals.pauses, totals.thaws, totals.collections, totals.waits, totals.out_of_memory },
     );
+}
+
+/// The Linux host commits through the highest allocation, even after a collection.
+/// Allow 20 MiB for two buffers of at most 8 MiB and 10 MiB for five batches of rows.
+fn rotatingHeap() !void {
+    const buffers =
+        \\let last
+        \\for (let i = 0; i < 16; i++) {
+        \\  const next = new Uint8Array((1 + i % 8) << 20)
+        \\  for (let j = 0; j < next.length; j += 4096) next[j] = i + 1
+        \\  if (i && last[last.length - 4096] !== i) throw Error('lost buffer')
+        \\  last = next
+        \\}
+    ;
+    const batches =
+        \\const ring = []
+        \\for (let k = 0; k < 24; k++) {
+        \\  const rows = []
+        \\  for (let i = 0; i < 5000; i++) rows.push({i, k, label: 'item' + i})
+        \\  if (k >= 4 && ring[k % 4][4999].k !== k - 4) throw Error('lost row')
+        \\  ring[k % 4] = rows
+        \\}
+    ;
+    for ([_][]const u8{ buffers, batches }, [_]u32{ 20, 10 }) |source, mib| {
+        var cell = try Cell.open(.{});
+        defer cell.close();
+        if (cell.start(cell_mod.empty_context, source) != .done) return error.Diverged;
+        const heap = &cell.vm.heap;
+        if (heap.populate != null and heap.populated - cell.vm.pinned > mib << 20) {
+            return error.ExcessHeap;
+        }
+    }
 }
 
 /// Two fresh cells without a seed draw different `Math.random` sequences, as quickjs-ng's

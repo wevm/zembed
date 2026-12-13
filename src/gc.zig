@@ -114,9 +114,10 @@ pub fn collect(vm: *Vm) void {
     updateCells(&ctx);
     slide(vm);
     assert(vm.heap.top == live);
-    // Amortize a walk over at least as many new bytes as the previous live set.
+    // A rotating live set can keep just over half the heap. Budget one replacement
+    // plus a quarter for temporaries. Grow faster only if less than a fifth died.
     const kept = live - vm.pinned;
-    const growth = if (kept > before / 2) kept *| 4 else kept;
+    const growth = if (kept > before - before / 5) kept *| 4 else kept +| kept / 4;
     vm.collect_after = kept +| @max(growth, Vm.collection_window);
     vm.collections += 1;
     vm.heap.inject_hold = true;
@@ -528,10 +529,16 @@ fn forward(vm: *Vm) u32 {
     var to: u32 = at;
     while (at < heap.top) {
         const h = heap.header(at);
-        if (h.mark != unmarked) {
-            h.forward = to;
-            to += h.size;
+        if (h.mark == unmarked) {
+            // Update and slide can skip a whole discarded batch in one step.
+            const start = at;
+            at += h.size;
+            while (at < heap.top and heap.header(at).mark == unmarked) at += heap.header(at).size;
+            h.size = at - start;
+            continue;
         }
+        h.forward = to;
+        to += h.size;
         at += h.size;
     }
     assert(to <= heap.top);
