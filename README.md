@@ -158,23 +158,22 @@ The diagram illustrates the pattern with field values. The encoder works on heap
 
 ### Frame-relative register windows
 
-Each function call has a **frame**. Its registers are numbered slots for arguments, locals and temporary values. The [interpreter](src/run.zig) counts from the frame's base, so register 0 can hold a different value in each call.
-
-The [compiler](src/registers.zig) records where each instruction's window ends relative to that base. For an ordinary function call, the first argument already sits where the callee's window starts.
-
-When `remaining(500, 30)` calls `cost(30)`, both frames use the same stack. At 8 cents per minute, `cost` returns 240 cents. Each frame counts register 0 from its own base:
+Each call has a **frame** on the same stack. The [interpreter](src/run.zig) adds the register number to the frame's base to find a stack slot:
 
 ```text
-                            Stack during cost(30)
-                            +---------------------+
-remaining base A --> A + 0  | budget  = 500       | remaining register 0
-                     A + 1  | minutes = 30        | remaining register 1
-                            |         ...         |
-                            | cost (then 240)     | return slot
-                            +---------------------+
-     cost base B --> B + 0  | minutes = 30        | cost register 0
-                            +---------------------+
+                   Shared stack
+                 +-------------------+
+Caller base A -> | Caller register 0 | A + 0
+                 | Caller register 1 | A + 1
+                 |        ...        |
+                 +-------------------+
+Callee base B -> | Callee register 0 | B + 0
+                 | Callee register 1 | B + 1
+                 |        ...        |
+                 +-------------------+
 ```
+
+The [compiler](src/registers.zig) records each instruction's register window relative to the frame's base. Switching bases lets the callee use register 0 without overwriting the caller's register 0.
 
 ### Transient tiering
 
