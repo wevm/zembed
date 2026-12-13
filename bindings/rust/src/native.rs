@@ -69,12 +69,13 @@ impl Drop for Handle {
 
 impl Handle {
     pub(crate) fn start(
+        spare: Option<Self>,
         source: &str,
         language: Language,
         limits: Limits,
         context: &str,
     ) -> Result<(Self, Status), Error> {
-        let mut ptr = ptr::null_mut();
+        let mut ptr = spare.as_ref().map_or(ptr::null_mut(), |s| s.0);
         let mut code = -1;
         // SAFETY: The cell copies the source and consumes the context before returning.
         let rc = unsafe {
@@ -90,7 +91,11 @@ impl Handle {
         if rc != 0 {
             return Err(Error::Open);
         }
-        Ok((Self(ptr), status(code)?))
+        let handle = match spare {
+            Some(old) if old.0 == ptr => old,
+            _ => Self(ptr),
+        };
+        Ok((handle, status(code)?))
     }
 
     pub(crate) fn restore(snapshot: &[u8], limits: Limits) -> Result<(Self, Status), Error> {

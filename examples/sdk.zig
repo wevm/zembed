@@ -11,8 +11,9 @@ pub fn main(init: std.process.Init) !void {
     defer bytes.deinit();
     {
         var cell = try runtime.start(.{
+            .all_tools = "[\"lookup\"]",
             .language = .ts,
-            .source = "const n: number = await tools.lookup(); text(n)",
+            .source = "const n: number = await tools[ALL_TOOLS[0]](); text(n)",
         });
         defer cell.deinit();
         try cell.snapshot(&bytes.writer);
@@ -20,6 +21,7 @@ pub fn main(init: std.process.Init) !void {
     var restored = try runtime.restore(bytes.written());
     defer restored.deinit();
     const call = restored.state().pending[0];
+    if (!std.mem.eql(u8, call.tool, "lookup")) return error.Unexpected;
     try restored.resolve(.{ .id = call.id, .value = "42" });
     if (restored.state().status != .done) return error.Unexpected;
 

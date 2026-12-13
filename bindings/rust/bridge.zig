@@ -29,7 +29,7 @@ const Limits = extern struct {
 };
 
 export fn zembed_start(
-    out: **Cell,
+    out: *?*Cell,
     state: *i32,
     limits: Limits,
     language: u32,
@@ -41,12 +41,20 @@ export fn zembed_start(
         1 => .ts,
         else => return -1,
     };
-    const cell = pages.create(Cell) catch return -1;
-    cell.* = Cell.open(limits.native()) catch {
-        pages.destroy(cell);
-        return -1;
+    const cell = if (out.* != null and std.meta.eql(out.*.?.limits, limits.native())) reuse: {
+        const previous = out.*.?;
+        previous.recycle() catch return -1;
+        break :reuse previous;
+    } else fresh: {
+        const allocated = pages.create(Cell) catch return -1;
+        allocated.* = Cell.open(limits.native()) catch {
+            pages.destroy(allocated);
+            return -1;
+        };
+        out.* = allocated;
+        break :fresh allocated;
     };
-    out.* = cell;
+    cell.tuple_reports = true;
     state.* = @backingInt(cell.startWithLanguage(context.slice(), source.slice(), lang));
     return 0;
 }
@@ -58,6 +66,7 @@ export fn zembed_restore(out: **Cell, state: *i32, limits: Limits, snapshot: Byt
         pages.destroy(cell);
         return -1;
     };
+    cell.tuple_reports = true;
     if (cell.run.phase == .paused) {
         state.* = @backingInt(backend.State.paused);
     } else if (cell.writeWaiting()) {

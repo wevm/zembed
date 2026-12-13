@@ -149,9 +149,12 @@ pub fn build(b: *std.Build) void {
             .target = target,
             .optimize = optimize,
             .pic = true,
+            .strip = strip,
             .imports = &.{.{ .name = "backend", .module = cell }},
         }),
     });
+    rust.link_function_sections = true;
+    if (strip and target.result.os.tag == .linux) rust.root_module.unwind_tables = .none;
     rust.bundle_compiler_rt = true;
     b.step("rust", "Build the native Rust bridge").dependOn(&b.addInstallArtifact(rust, .{}).step);
 

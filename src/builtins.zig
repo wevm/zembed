@@ -85,6 +85,8 @@ pub const table = [_]Native{
 fn cellCall(vm: *Vm, _: Value, args: []const Value) Error!Value {
     const slot = vm.elements(vm.extra_roots[3]);
     if (slot[0] != .undefined) return .undefined;
+    // A preceding store must enter the ordered report before this call.
+    if (slot[6] != .undefined) return .undefined;
     const input = if (args[2] == .undefined) Value.null else args[2];
     const text = try json.run(vm, input, .{ .gap = 0, .replacer_keys = .undefined }, 0) orelse return .undefined;
     if (!text.isString()) return .undefined;

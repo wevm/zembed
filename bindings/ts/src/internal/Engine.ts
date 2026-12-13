@@ -169,6 +169,7 @@ export async function create(
           'TypeScript requires the TypeScript module.',
         )
       const context = JSON.stringify({
+        all_tools: options.allTools,
         ordered: true,
         room: limit(storageBytes, 0xffffffff),
         stored: Object.entries(stored).map((entry) => ({

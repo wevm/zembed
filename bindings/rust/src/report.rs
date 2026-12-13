@@ -51,7 +51,18 @@ fn group(value: Option<&Value>) -> Result<std::slice::Iter<'_, Value>, Error> {
     }
 }
 
-pub(crate) fn decode(bytes: &[u8]) -> Result<(Vec<Event>, Option<String>), Error> {
+pub(crate) fn decode(bytes: &[u8], events: &mut Vec<Event>) -> Result<Option<String>, Error> {
+    if bytes.starts_with(b"[") {
+        let event = if bytes.get(1) == Some(&b'"') {
+            let (key, value) = serde_json::from_slice(bytes).map_err(|_| InvalidReport)?;
+            Event::Store { key, value }
+        } else {
+            let (id, tool, input) = serde_json::from_slice(bytes).map_err(|_| InvalidReport)?;
+            Event::Call(Call::Tool { id, tool, input })
+        };
+        events.push(event);
+        return Ok(None);
+    }
     let data: Value = serde_json::from_slice(bytes).map_err(|_| InvalidReport)?;
     let data = data.as_object().ok_or(InvalidReport)?;
     let error = data
@@ -78,7 +89,6 @@ pub(crate) fn decode(bytes: &[u8]) -> Result<(Vec<Event>, Option<String>), Error
             };
         &fallback
     };
-    let mut events = Vec::new();
     for kind in order.bytes() {
         events.push(match kind {
             b'c' => call(calls.next().ok_or(InvalidReport)?)?,
@@ -98,5 +108,5 @@ pub(crate) fn decode(bytes: &[u8]) -> Result<(Vec<Event>, Option<String>), Error
     if calls.len() + outputs.len() + stores.len() + cleared.len() != 0 {
         return Err(InvalidReport);
     }
-    Ok((events, error))
+    Ok(error)
 }

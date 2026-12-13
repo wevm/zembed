@@ -19,10 +19,7 @@
   // Initialization replaces itself with the first call id before user code runs.
   slot[11] = (context) => {
     const data = JSON.parse(context)
-    if (data.ordered) {
-      order = []
-      slot[5] = true
-    }
+    if (data.ordered) order = []
     if (data.all_tools !== undefined) g.ALL_TOOLS = data.all_tools
     left = data.room
     for (const entry of data.stored) values.set(entry.key, entry.value)
@@ -52,6 +49,7 @@
     if (slot[6] !== undefined) {
       const entry = { key: slot[6], value: slot[7] }
       writes.push(entry)
+      if (order) order.push('s')
       slots.set(entry.key, entry)
       slot[6] = undefined
     }
@@ -129,7 +127,8 @@
         if (order) {
           report.order = order.join('')
           order = []
-        } else slot[5] = false
+        }
+        slot[5] = false
         return JSON.stringify(report)
       },
       resolve(id, value, failed) {
@@ -207,15 +206,15 @@
     left -= size
     values.set(key, json)
     own.set(key, json)
+    if (!slot[5] && slot[6] === undefined) {
+      slot[6] = key
+      slot[7] = json
+      return
+    }
     if (order) {
       overlap()
       order.push('s')
       writes.push({ key, value: json })
-      return
-    }
-    if (!slot[5] && slot[6] === undefined) {
-      slot[6] = key
-      slot[7] = json
       return
     }
     overlap()

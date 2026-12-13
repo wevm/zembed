@@ -339,6 +339,8 @@ pub const Cell = struct {
     memory: []align(16) u8,
     buffers: []u8,
     report_bytes: std.ArrayList(u8) = .empty,
+    /// A single call or store can travel as a tuple with its JSON value inline.
+    tuple_reports: bool = false,
     source: []u8 = &.{},
     language: Language = .js,
     prepared: ?Prepared = null,
@@ -898,7 +900,7 @@ pub const Cell = struct {
         const fuel = engine.fuel;
         engine.fuel = std.math.maxInt(u64);
         defer engine.fuel = fuel;
-        const reported = cell.runReport();
+        const reported = cell.runReport(error_text == null);
         if (error_text == null) return reported;
         if (!reported) {
             cell.report_bytes.clearRetainingCapacity();
@@ -939,14 +941,36 @@ pub const Cell = struct {
         try out.append(gpa, '}');
     }
 
+    // Only one new effect can omit the order vector. Error reports need the object envelope.
+    fn tupleReport(cell: *Cell, slot: []Value, call: bool) !void {
+        const out = &cell.report_bytes;
+        const heap = &cell.vm.heap;
+        assert(cell.tuple_reports);
+        assert(slot[5] != .true);
+        out.clearRetainingCapacity();
+        try out.append(cell.gpa, '[');
+        if (call) try out.print(cell.gpa, "{d},", .{@as(u64, @intFromFloat(slot[0].asNumber()))});
+        try escapeJson(cell.gpa, heap, slot[if (call) 1 else 6].payload(), out);
+        try out.append(cell.gpa, ',');
+        var aw: std.Io.Writer.Allocating = .fromArrayList(cell.gpa, out);
+        defer out.* = aw.toArrayList();
+        try heap.writeUtf8(slot[if (call) 2 else 7].payload(), &aw.writer);
+        try aw.writer.writeByte(']');
+        if (call) slot[4] = .true else @memset(slot[6..8], .undefined);
+    }
+
     /// Runs `__zc.report()` and copies its text out. False when there is no report to read.
-    fn runReport(cell: *Cell) bool {
+    fn runReport(cell: *Cell, success: bool) bool {
         const engine = cell.vm;
         if (engine.extra_roots[1] == .undefined) return false;
         if (engine.extra_roots[3].isObject()) {
             const slot = engine.elements(engine.extra_roots[3]);
             if (slot[5] != .true and (slot[6] == .undefined or (slot[6].isString() and slot[7].isString()))) {
-                cell.simpleReport(slot) catch return false;
+                const call = slot[0] != .undefined and slot[4] != .true;
+                const store = slot[6] != .undefined;
+                if (!is_wasm and cell.tuple_reports and success and call != store) {
+                    cell.tupleReport(slot, call) catch return false;
+                } else cell.simpleReport(slot) catch return false;
                 return true;
             }
         }

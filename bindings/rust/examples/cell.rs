@@ -4,9 +4,11 @@ use zembed::{Event, Language, Output, Runtime, StartOptions, Status, json};
 
 fn main() -> io::Result<()> {
     let runtime = Runtime::new();
+    let tools = serde_json::value::to_raw_value(&["count"])?;
     let mut cell = runtime
         .start(StartOptions {
-            source: "const n: number = await tools.count({path: 'src'}); text(n + 1)",
+            all_tools: Some(&tools),
+            source: "const n: number = await tools[ALL_TOOLS[0]]({path: 'src'}); text(n + 1)",
             language: Language::Ts,
             ..Default::default()
         })
