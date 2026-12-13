@@ -139,7 +139,7 @@ pub fn main(init: std.process.Init) !void {
 fn rotatingHeap() !void {
     const buffers =
         \\let last
-        \\for (let i = 0; i < 16; i++) {
+        \\for (let i = 0; i < 32; i++) {
         \\  const next = new Uint8Array((1 + i % 8) << 20)
         \\  for (let j = 0; j < next.length; j += 4096) next[j] = i + 1
         \\  if (i && last[last.length - 4096] !== i) throw Error('lost buffer')
@@ -159,6 +159,10 @@ fn rotatingHeap() !void {
         var cell = try Cell.open(.{});
         defer cell.close();
         if (cell.start(cell_mod.empty_context, source) != .done) return error.Diverged;
+        // Allow one collection per allocation on the first ramp and four per ramp after it.
+        if (std.mem.eql(u8, source, buffers) and cell.vm.collections > 8 + 3 * 4) {
+            return error.ExcessCollections;
+        }
         const heap = &cell.vm.heap;
         if (heap.populate != null and heap.populated - cell.vm.pinned > mib << 20) {
             return error.ExcessHeap;
@@ -307,7 +311,10 @@ fn loopFuel() Failure!void {
         \\text([scan(values, 0), scan(bytes, 0), scan(bytes, 2 ** 53)].join(':'))
         \\let pos = 3, total = 2 ** 53, stride = 17
         \\for (; pos < bytes.length; pos += stride) total += bytes[pos]
-        \\text(pos + ':' + total)
+        \\const view = bytes.subarray(6), value = 259.5
+        \\let j = 4
+        \\for (; j < view.length; j += stride) view[j] = 1 + value
+        \\text([pos, total, j, scan(bytes, 0)].join(':'))
     ;
     var report: [256]u8 = undefined;
     var reference: []const u8 = &.{};

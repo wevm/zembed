@@ -328,11 +328,13 @@ pub fn newBuffer(vm: *Vm, len: u64, max: ?u64) Error!Value {
     // stores may need to move. A direct host call to a native method has no retry.
     const large = vm.constructing and cap >= Vm.collection_window;
     const used = vm.heap.top - vm.pinned;
+    // Reuse space that prior stores already occupied before sliding another live buffer.
     if (large and !vm.gc_retry and used >= Vm.collection_window and
-        used + cap > vm.collect_after) return error.NeedGc;
+        used + cap > @max(vm.collect_after, vm.buffer_peak)) return error.NeedGc;
     const cell = try vm.heap.rawCell(.bytes, @intCast(cap));
     const b = try vm.newObject(vm.realm.array_buffer, .array_buffer);
     if (large) {
+        vm.buffer_peak = @max(vm.buffer_peak, @as(u32, @intCast(used + cap)));
         vm.collect_after = @max(vm.collect_after, vm.heap.top - vm.pinned +| Vm.collection_window);
     }
     const o = vm.obj(b);
