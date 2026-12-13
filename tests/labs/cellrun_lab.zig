@@ -1,4 +1,4 @@
-//! Conformance lab for `src/cell/cellrun.zig` against `spec/cellrun/Cellrun.tla`.
+//! Conformance lab for `src/cell/cellrun.zig` against `specs/018-cells/tla/Cellrun.tla`.
 //!
 //! Usage: cellrun_lab <graph.dot> <Budget> <Slice>
 //!

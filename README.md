@@ -42,6 +42,9 @@ Use [`zembed`](examples/evaluate.zig) to call JavaScript functions from Zig. Use
 
 ## Concepts
 
+The [specs](specs/) explain how zembed works, from the [register stack](specs/005-register-stack/)
+to the [job queue](specs/011-promises/).
+
 In Code Mode, an agent combines tool calls in one script. In these examples, the host answers `tools.*` calls with sample data. The script sends only the result back through `text()`.
 
 ### Execution as data
@@ -169,7 +172,7 @@ The host sets a total work budget in **fuel** and a slice for each turn. A short
                      snapshot
 ```
 
-An optimized loop charges for the calls and branches it takes. The [fuel model](spec/cellrun/Fuel.lean) proves that splitting the same work across slices preserves its total cost.
+An optimized loop charges for the calls and branches it takes. The [fuel model](specs/018-cells/lean/Fuel.lean) proves that splitting the same work across slices preserves its total cost.
 
 <details>
 <summary>Example: flag teams over their travel budgets</summary>
@@ -398,4 +401,4 @@ Run `zig build bench` for zembed alone. The [benchmark guide](bench/README.md) l
 
 ---
 
-[Benchmarks](bench/README.md) · [Proofs](spec/) · [Contributing](AGENTS.md) · [djs](src/LICENSE-djs) · [MIT](LICENSE-MIT) or [Apache-2.0](LICENSE-APACHE)
+[Benchmarks](bench/README.md) · [Specs](specs/) · [Contributing](AGENTS.md) · [djs](src/LICENSE-djs) · [MIT](LICENSE-MIT) or [Apache-2.0](LICENSE-APACHE)

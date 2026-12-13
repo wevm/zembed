@@ -4,7 +4,7 @@
 //! an event, `step` answers with a `Plan`, and the cell carries out the plan on the engine. Pure:
 //! no I/O, no clock, no allocation.
 //!
-//! Model: `spec/cellrun/Cellrun.tla`. Laws: `spec/cellrun/DESIGN.md` (C1 to C7). Each rule below
+//! Model: `specs/018-cells/tla/Cellrun.tla`. Laws: `specs/018-cells/README.md` (C1 to C7). Each rule below
 //! names its law.
 //!
 //! A run is one engine call: the cell's module, the prelude's `resolve` for a settled nested

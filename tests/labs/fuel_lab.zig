@@ -1,5 +1,5 @@
 //! Conformance of the run protocol's fuel (`src/cell/cellrun.zig`) with the executable model in
-//! `spec/cellrun/Fuel.lean`, whose theorem `sliced_matches_unsliced` proves that a sliced run
+//! `specs/018-cells/lean/Fuel.lean`, whose theorem `sliced_matches_unsliced` proves that a sliced run
 //! ends as an unsliced one. The lab enumerates every program of up to `max_len` steps over an
 //! instruction and matches of 1 to 3 units, every budget up to `max_budget`, and every slice up
 //! to `max_slice`, and drives each through `cellrun.step` on an engine model. Lean answers the

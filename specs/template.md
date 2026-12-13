@@ -1,0 +1,30 @@
+# 000. Title
+
+<!-- Define the abstraction and its scope in one bold sentence. Keep the six headings in order. -->
+
+## Motivation
+
+<!-- State the constraints the engine must satisfy together. Omit scenarios and sample programs. -->
+
+## Design
+
+<!-- Define terms, representation, transitions and failure behavior. Use ### for subsections. -->
+<!-- Show the general layout in ASCII or the state machine in Mermaid. -->
+
+## Laws and invariants
+
+<!-- Define any ID prefix. Distinguish state invariants, transition rules and progress guarantees. -->
+<!-- State the assumptions for progress. Preserve existing law IDs and their checks. -->
+
+## Alternatives
+
+<!-- Compare viable designs under the same constraints. Separate derived costs from measurements. -->
+
+## Verification
+
+<!-- Map claims to proofs, bounded checks, tests or measurements. State assumptions and gaps. -->
+<!-- Keep concrete test cases here. Link shared runners and include reproduction commands. -->
+
+## References
+
+<!-- Link the implementation, related specs and primary sources. -->
