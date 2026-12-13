@@ -7,7 +7,7 @@
       "title": "Cells",
       "subject": null,
       "description": "Cells on each JavaScript engine: startup, CPU on fixed workloads, memory, nested calls, snapshots, and the wasm a page loads.",
-      "score": 98,
+      "score": 97,
       "rounds": 5,
       "metrics": [
         {
@@ -16,9 +16,9 @@
           "description": "Start a cell process at once. Restore the realm from its image and touch no memory a cell does not use.",
           "kind": "time",
           "unit": "ns",
-          "value": 772000,
+          "value": 1210000,
           "item": null,
-          "score": 100,
+          "score": 99,
           "target": 2000000,
           "default": 2000000,
           "note": null,
@@ -33,7 +33,7 @@
           "description": "Keep a later cell in an open process cheap. Reuse the process's buffers instead of rebuilding them.",
           "kind": "time",
           "unit": "ns",
-          "value": 37000,
+          "value": 31000,
           "item": null,
           "score": 100,
           "target": 500000,
@@ -50,9 +50,9 @@
           "description": "Hand a nested call to the host and resume on its answer without delay.",
           "kind": "time",
           "unit": "ns",
-          "value": 28600,
+          "value": 21000,
           "item": null,
-          "score": 99,
+          "score": 100,
           "target": 50000,
           "default": 50000,
           "note": null,
@@ -67,7 +67,7 @@
           "description": "Run a numeric loop at the speed of the best engine. Keep dispatch and number arithmetic off the slow path.",
           "kind": "time",
           "unit": "ns",
-          "value": 704000,
+          "value": 1094000,
           "item": null,
           "score": 100,
           "target": 250000000,
@@ -84,9 +84,9 @@
           "description": "Call a function at the speed of the best engine. Keep frames in the host's buffers and allocate none per call.",
           "kind": "time",
           "unit": "ns",
-          "value": 5247000,
+          "value": 6873000,
           "item": null,
-          "score": 100,
+          "score": 98,
           "target": 11000000,
           "default": 11000000,
           "note": null,
@@ -101,9 +101,9 @@
           "description": "Parse and stringify JSON at the speed of the best engine.",
           "kind": "time",
           "unit": "ns",
-          "value": 17868000,
+          "value": 23515000,
           "item": null,
-          "score": 100,
+          "score": 99,
           "target": 45000000,
           "default": 45000000,
           "note": null,
@@ -118,9 +118,9 @@
           "description": "Match and replace at the speed of the best engine. Build each result string once, never by repeated concatenation.",
           "kind": "time",
           "unit": "ns",
-          "value": 7543000,
+          "value": 9164000,
           "item": null,
-          "score": 98,
+          "score": 96,
           "target": 12000000,
           "default": 12000000,
           "note": null,
@@ -135,9 +135,9 @@
           "description": "Join, split, and search strings at the speed of the best engine. Build each result string once.",
           "kind": "time",
           "unit": "ns",
-          "value": 11836000,
+          "value": 15036000,
           "item": null,
-          "score": 99,
+          "score": 97,
           "target": 21000000,
           "default": 21000000,
           "note": null,
@@ -152,7 +152,7 @@
           "description": "Fill a Map and sort its objects at the speed of the best engine. Find a key by its hash, never by a scan.",
           "kind": "time",
           "unit": "ns",
-          "value": 132346000,
+          "value": 150277000,
           "item": null,
           "score": 100,
           "target": 370000000,
@@ -169,9 +169,9 @@
           "description": "Settle and await promises at the speed of the best engine.",
           "kind": "time",
           "unit": "ns",
-          "value": 6578000,
+          "value": 8255000,
           "item": null,
-          "score": 100,
+          "score": 99,
           "target": 15000000,
           "default": 15000000,
           "note": null,
@@ -186,7 +186,7 @@
           "description": "Keep an empty cell's memory small. Reserve the heap and buffers without touching them.",
           "kind": "size",
           "unit": "B",
-          "value": 2236416,
+          "value": 2187264,
           "item": null,
           "score": 98,
           "target": 3500000,
@@ -203,7 +203,7 @@
           "description": "Keep a large heap compact. Lay out each object and Map entry in as few bytes as the best engine.",
           "kind": "size",
           "unit": "B",
-          "value": 24559616,
+          "value": 24518656,
           "item": null,
           "score": 95,
           "target": 30000000,
@@ -237,9 +237,9 @@
           "description": "Thaw a snapshot and continue the cell at once.",
           "kind": "time",
           "unit": "ns",
-          "value": 3341000,
+          "value": 4563000,
           "item": null,
-          "score": 100,
+          "score": 99,
           "target": 8000000,
           "default": 8000000,
           "note": null,
@@ -2215,7 +2215,7 @@
               "name": "bench/workloads.zig",
               "value": 0,
               "target": null,
-              "note": "0 assertions in 3 functions: shape (0, line 116), objects (0, line 131), bytes (0, line 146)"
+              "note": "0 assertions in 3 functions: shape (0, line 138), objects (0, line 153), bytes (0, line 168)"
             },
             {
               "name": "bindings/rust/examples/parity.rs",
@@ -2488,12 +2488,6 @@
               "note": "1 assertions in 2 functions: fail (0, line 45), main (1, line 14)"
             },
             {
-              "name": "bench/cells.zig",
-              "value": 0.5,
-              "target": null,
-              "note": "16 assertions in 32 functions: main (0, line 149), validateEngines (0, line 250), lifecycle (0, line 257)"
-            },
-            {
               "name": "src/cell/wasm.zig",
               "value": 0.5,
               "target": null,
@@ -2510,6 +2504,12 @@
               "value": 0.5714285714285714,
               "target": null,
               "note": "8 assertions in 14 functions: domExceptionCtor (0, line 124), throwInvalid (0, line 135), getField (0, line 147)"
+            },
+            {
+              "name": "bench/cells.zig",
+              "value": 0.5882352941176471,
+              "target": null,
+              "note": "20 assertions in 34 functions: main (0, line 151), validateEngines (0, line 267), lifecycle (0, line 274)"
             },
             {
               "name": "src/cell/cell.zig",
@@ -2680,6 +2680,12 @@
               "note": "38 assertions in 25 functions: roots (0, line 128), value (0, line 150), ref (0, line 184)"
             },
             {
+              "name": "bench/sessions.zig",
+              "value": 1.6666666666666667,
+              "target": null,
+              "note": "10 assertions in 6 functions: cpuMs (0, line 91), run (2, line 61), cell (2, line 103)"
+            },
+            {
               "name": "src/regexp.zig",
               "value": 1.7300613496932515,
               "target": null,
@@ -2696,12 +2702,6 @@
               "value": 1.8333333333333333,
               "target": null,
               "note": "11 assertions in 6 functions: decide (1, line 123), begin (1, line 152), refuel (2, line 103)"
-            },
-            {
-              "name": "bench/sessions.zig",
-              "value": 2,
-              "target": null,
-              "note": "10 assertions in 5 functions: run (2, line 54), cell (2, line 92), wait (2, line 135)"
             },
             {
               "name": "bindings/rust/build.rs",
@@ -4430,7 +4430,7 @@
               "name": "bench/cells.zig",
               "value": false,
               "target": null,
-              "note": "line 149: main has 79 lines"
+              "note": "line 151: main has 94 lines"
             },
             {
               "name": "bindings/ts/src/Runtime.test.ts",
@@ -5102,7 +5102,7 @@
               "name": "bench/cells.zig",
               "value": false,
               "target": null,
-              "note": "line 273: 102 columns; line 387: 101 columns"
+              "note": "line 290: 102 columns; line 447: 101 columns"
             },
             {
               "name": "bindings/rust/src/native.rs",
@@ -8731,7 +8731,7 @@
       "title": "Documentation",
       "subject": null,
       "description": null,
-      "score": 87,
+      "score": 88,
       "rounds": 1,
       "metrics": [
         {
@@ -8740,9 +8740,9 @@
           "description": "Keep each sentence in a paragraph to 25 words or fewer.",
           "kind": "check",
           "unit": null,
-          "value": 0.7222222222222222,
+          "value": 0.7692307692307693,
           "item": null,
-          "score": 72,
+          "score": 77,
           "target": null,
           "default": null,
           "note": null,
@@ -8750,12 +8750,6 @@
           "weight": 1,
           "rollup": null,
           "items": [
-            {
-              "name": "bench/README.md",
-              "value": false,
-              "target": null,
-              "note": "line 88: 26 words (limit 25): \"On 2026-12-13, the four engines ran eight rounds and then 16 rounds on Linux x8…\""
-            },
             {
               "name": "specs/006-function-calls/README.md",
               "value": false,
@@ -8812,6 +8806,30 @@
             },
             {
               "name": "README.md",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "bench/METHOD.md",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "bench/README.md",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "bench/heaps.md",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "bench/results.md",
               "value": true,
               "target": null,
               "note": null
@@ -8974,9 +8992,9 @@
           "description": "Keep each paragraph to about 40 words, and never more than 50.",
           "kind": "check",
           "unit": null,
-          "value": 0.9722222222222222,
+          "value": 0.9230769230769231,
           "item": null,
-          "score": 97,
+          "score": 92,
           "target": null,
           "default": null,
           "note": null,
@@ -8985,19 +9003,37 @@
           "rollup": null,
           "items": [
             {
+              "name": "README.md",
+              "value": false,
+              "target": null,
+              "note": "line 398: 54 words (limit 50): \"The tables below cover 26 workloads on  …  plus the strided byte reduction. zem…\""
+            },
+            {
+              "name": "bench/METHOD.md",
+              "value": false,
+              "target": null,
+              "note": "line 90: 60 words (limit 50): \"Time series plot median RSS or cumulative CPU against median sample time. Objec…\""
+            },
+            {
               "name": "specs/005-register-stack/README.md",
               "value": false,
               "target": null,
               "note": "line 125: 56 words (limit 50): \"Let $D_{\\max}$ denote the function's maximum temporary depth. The current layou…\""
             },
             {
-              "name": "README.md",
+              "name": "bench/README.md",
               "value": true,
               "target": null,
               "note": null
             },
             {
-              "name": "bench/README.md",
+              "name": "bench/heaps.md",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "bench/results.md",
               "value": true,
               "target": null,
               "note": null
@@ -9225,7 +9261,25 @@
               "note": null
             },
             {
+              "name": "bench/METHOD.md",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
               "name": "bench/README.md",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "bench/heaps.md",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "bench/results.md",
               "value": true,
               "target": null,
               "note": null
@@ -9442,9 +9496,9 @@
           "description": "Use the active voice. Avoid passive phrases such as \"is processed\" (write-good `passive`).",
           "kind": "check",
           "unit": null,
-          "value": 0.7777777777777778,
+          "value": 0.7948717948717948,
           "item": null,
-          "score": 78,
+          "score": 79,
           "target": null,
           "default": null,
           "note": null,
@@ -9507,7 +9561,25 @@
               "note": null
             },
             {
+              "name": "bench/METHOD.md",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
               "name": "bench/README.md",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "bench/heaps.md",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "bench/results.md",
               "value": true,
               "target": null,
               "note": null
@@ -9676,9 +9748,9 @@
           "description": "Use the short word instead of a wordy phrase, such as \"to\" for \"in order to\" (write-good `tooWordy`).",
           "kind": "check",
           "unit": null,
-          "value": 0.1111111111111111,
+          "value": 0.20512820512820512,
           "item": null,
-          "score": 11,
+          "score": 21,
           "target": null,
           "default": null,
           "note": null,
@@ -9686,12 +9758,6 @@
           "weight": 1,
           "rollup": null,
           "items": [
-            {
-              "name": "bench/README.md",
-              "value": false,
-              "target": null,
-              "note": "line 57: \"evaluate\" is wordy or unneeded"
-            },
             {
               "name": "specs/000-overview/README.md",
               "value": false,
@@ -9885,6 +9951,30 @@
               "note": null
             },
             {
+              "name": "bench/METHOD.md",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "bench/README.md",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "bench/heaps.md",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "bench/results.md",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
               "name": "specs/011-promises/README.md",
               "value": true,
               "target": null,
@@ -9910,9 +10000,9 @@
           "description": "Avoid weasel words such as \"very\" (write-good `weasel`).",
           "kind": "check",
           "unit": null,
-          "value": 0.6666666666666666,
+          "value": 0.6923076923076923,
           "item": null,
-          "score": 67,
+          "score": 69,
           "target": null,
           "default": null,
           "note": null,
@@ -9999,7 +10089,25 @@
               "note": null
             },
             {
+              "name": "bench/METHOD.md",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
               "name": "bench/README.md",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "bench/heaps.md",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "bench/results.md",
               "value": true,
               "target": null,
               "note": null
@@ -10161,7 +10269,25 @@
               "note": null
             },
             {
+              "name": "bench/METHOD.md",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
               "name": "bench/README.md",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "bench/heaps.md",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "bench/results.md",
               "value": true,
               "target": null,
               "note": null
@@ -10378,9 +10504,9 @@
           "description": "Use precise verbs such as \"returns\" or \"reports\", not get, give, hand, know, say, see, or tell.",
           "kind": "check",
           "unit": null,
-          "value": 0.7777777777777778,
+          "value": 0.7948717948717948,
           "item": null,
-          "score": 78,
+          "score": 79,
           "target": null,
           "default": null,
           "note": null,
@@ -10443,7 +10569,25 @@
               "note": null
             },
             {
+              "name": "bench/METHOD.md",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
               "name": "bench/README.md",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "bench/heaps.md",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "bench/results.md",
               "value": true,
               "target": null,
               "note": null
@@ -10612,7 +10756,7 @@
           "description": "Use the imperative, simple present, simple past, or simple future. Do not use a progressive or perfect form.",
           "kind": "check",
           "unit": null,
-          "value": 0.9166666666666666,
+          "value": 0.9230769230769231,
           "item": null,
           "score": 92,
           "target": null,
@@ -10647,7 +10791,25 @@
               "note": null
             },
             {
+              "name": "bench/METHOD.md",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
               "name": "bench/README.md",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "bench/heaps.md",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "bench/results.md",
               "value": true,
               "target": null,
               "note": null
@@ -10863,7 +11025,25 @@
               "note": null
             },
             {
+              "name": "bench/METHOD.md",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
               "name": "bench/README.md",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "bench/heaps.md",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "bench/results.md",
               "value": true,
               "target": null,
               "note": null
@@ -11097,7 +11277,25 @@
               "note": null
             },
             {
+              "name": "bench/METHOD.md",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
               "name": "bench/README.md",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "bench/heaps.md",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "bench/results.md",
               "value": true,
               "target": null,
               "note": null
@@ -11331,7 +11529,25 @@
               "note": null
             },
             {
+              "name": "bench/METHOD.md",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
               "name": "bench/README.md",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "bench/heaps.md",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "bench/results.md",
               "value": true,
               "target": null,
               "note": null
@@ -12979,7 +13195,7 @@
           "description": "Start each commit header with a conventional type, such as `feat:` or `fix:`, and a subject (commitlint `type-enum`, `type-case`, `type-empty`, and `subject-empty`).",
           "kind": "check",
           "unit": null,
-          "value": 0.9523809523809523,
+          "value": 0.9545454545454546,
           "item": null,
           "score": 95,
           "target": null,
@@ -13116,7 +13332,19 @@
               "note": null
             },
             {
+              "name": "c514787",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
               "name": "8792526",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "966b24e",
               "value": true,
               "target": null,
               "note": null
@@ -13380,7 +13608,19 @@
               "note": null
             },
             {
+              "name": "c514787",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
               "name": "8792526",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "966b24e",
               "value": true,
               "target": null,
               "note": null
@@ -13650,7 +13890,19 @@
               "note": null
             },
             {
+              "name": "c514787",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
               "name": "8792526",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "966b24e",
               "value": true,
               "target": null,
               "note": null
@@ -13920,7 +14172,19 @@
               "note": null
             },
             {
+              "name": "c514787",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
               "name": "8792526",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "966b24e",
               "value": true,
               "target": null,
               "note": null
@@ -14059,7 +14323,7 @@
           "description": "Put a blank line before the body and the footer, and wrap them at 100 characters (commitlint `body-leading-blank`, `body-max-line-length`, and the matching footer rules).",
           "kind": "check",
           "unit": null,
-          "value": 0.14285714285714285,
+          "value": 0.13636363636363635,
           "item": null,
           "score": 14,
           "target": null,
@@ -14190,10 +14454,22 @@
               "note": "footer must have leading blank line: docs(spec): publish 32 numbered engine specifications (#1)"
             },
             {
+              "name": "c514787",
+              "value": false,
+              "target": null,
+              "note": "footer must have leading blank line: test(bench): compare eight heap limits across 45 zembed workloads"
+            },
+            {
               "name": "8792526",
               "value": false,
               "target": null,
               "note": "footer must have leading blank line: refactor: share suspended frames and separate module evaluation from native calls"
+            },
+            {
+              "name": "966b24e",
+              "value": false,
+              "target": null,
+              "note": "footer must have leading blank line: test(bench): compare Code Mode CPU and memory over time"
             },
             {
               "name": "7a4ccf1",
@@ -14460,7 +14736,19 @@
               "note": null
             },
             {
+              "name": "c514787",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
               "name": "8792526",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "966b24e",
               "value": true,
               "target": null,
               "note": null
@@ -14718,7 +15006,19 @@
               "note": null
             },
             {
+              "name": "c514787",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
               "name": "8792526",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "966b24e",
               "value": true,
               "target": null,
               "note": null
@@ -18640,7 +18940,7 @@
       "subject": null,
       "metric": "message-body",
       "item": null,
-      "items": 36,
+      "items": 38,
       "value": false,
       "target": true,
       "gain": 10
@@ -18650,7 +18950,7 @@
       "subject": null,
       "metric": "wordy-words",
       "item": null,
-      "items": 32,
+      "items": 31,
       "value": false,
       "target": true,
       "gain": 5
@@ -18670,7 +18970,7 @@
       "subject": null,
       "metric": "assertion-density",
       "item": null,
-      "items": 82,
+      "items": 83,
       "value": 0,
       "target": 2,
       "gain": 4
@@ -18710,10 +19010,10 @@
       "subject": null,
       "metric": "sentence-words",
       "item": null,
-      "items": 10,
+      "items": 9,
       "value": false,
       "target": true,
-      "gain": 2
+      "gain": 1
     },
     {
       "category": "documentation",
