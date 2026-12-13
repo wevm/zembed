@@ -1,0 +1,46 @@
+{
+  "Getting started": {
+    "install": "Installation",
+    "cells": "First cell",
+    "tools": "Host tools",
+    "typescript": "TypeScript"
+  },
+  "Inputs and effects": {
+    "storage": "Stored values",
+    "events": "Events",
+    "timers": "Timers"
+  },
+  "Manual execution": {
+    "states": "Cell states",
+    "snapshots": "Snapshots",
+    "restore": "Restore",
+    "rejection": "Rejection",
+    "recovery": "Recovery"
+  },
+  "Scheduling": {
+    "slices": "Slices",
+    "fuel": "Limits",
+    "cancellation": "Cancellation"
+  },
+  "Host environment": {
+    "libraries": "Libraries",
+    "permissions": "Permissions",
+    "workspace": "Files and network",
+    "sources": "Clocks and data",
+    "realms": "Realms",
+    "images": "Custom images",
+    "portability": "Portability"
+  },
+  "Native hosts": {
+    "zig": "Zig",
+    "rust": "Rust",
+    "cli": "Cell process"
+  },
+  "Reference": {
+    "api": "SDK reference",
+    "errors": "Diagnostics",
+    "compression": "Compression",
+    "registers": "Registers",
+    "loops": "Hot loops"
+  }
+}
