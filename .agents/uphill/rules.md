@@ -44,7 +44,6 @@ Cells on each JavaScript engine: startup, CPU on fixed workloads, memory, nested
 - Write "for example" and "that is" instead of "e.g.", "i.e.", and "etc.".
 - Do not use semicolons in prose. Split the sentence, or use a comma, colon, or parenthesis.
 - Do not use em dashes in prose. Split the sentence, or use a comma, colon, or parenthesis.
-- Do not use emoji in prose.
 
 ## Testing
 

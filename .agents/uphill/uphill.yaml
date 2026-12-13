@@ -1,7 +1,7 @@
 # zembed's metrics, scored by Uphill (wevm/uphill). The `cells` category is zembed's own:
 # `zig build cell-metrics` runs the same cells on the engine and, once CELL_METRICS_ARGS names
 # their binaries, djs and ibex, and writes one subject per engine, such as
-# `zjs: cell-start 1.56ms`. Uphill runs it 5 times and takes the median of each time and peak
+# `zembed: cell-start 1.56ms`. Uphill runs it 5 times and takes the median of each time and peak
 # memory. `zig build conventions` adds the no-unit-tests check to the testing category. The packs
 # at the end score the source against TigerStyle, the commit and prose conventions in AGENTS.md,
 # and deslop's architecture lints.
@@ -18,7 +18,14 @@ timeout: 20m
 cells:
   title: "Cells"
   description: "Cells on each JavaScript engine: startup, CPU on fixed workloads, memory, nested calls, snapshots, and the wasm a page loads."
-  run: "${ZIG:-zig} build cell-metrics -Dwasm-opt=${WASM_OPT:-wasm-opt} $CELL_METRICS_ARGS"
+  # A single engine shares the packs' default subject. Keep names for engine comparisons.
+  run: |
+    set -e
+    "${ZIG:-zig}" build cell-metrics -Dwasm-opt="${WASM_OPT:-wasm-opt}" $CELL_METRICS_ARGS
+    if [ -z "$CELL_METRICS_ARGS" ]; then
+      sed -i.bak 's/^zembed: //' "$UPHILL_METRICS"
+      rm "$UPHILL_METRICS.bak"
+    fi
   # Spawn to exit of a process that runs `text(1)`.
   cell-start: { title: "Cell startup", weight: 15, description: "Start a cell process at once. Restore the realm from its image and touch no memory a cell does not use." }
   # A later `text(1)` in a process that already ran one.
@@ -57,6 +64,8 @@ style:
   whitespace: false
 
 documentation:
+  # The comparison table marks supported and unsupported features with check marks and crosses.
+  emoji: false
   # Headings use sentence case, and spec/ headings state takeaways (AGENTS.md,
   # Documents). The pack checks Title Case and fewer than four words.
   heading-case: false

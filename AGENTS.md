@@ -319,7 +319,7 @@ These rules govern Markdown, code comments, doc comments, error messages, commit
 ### Voice
 
 - No semicolons and no em dashes in prose. `zig build tidy` checks `AGENTS.md`, `README.md`, `CHANGELOG.md`, `bench/README.md`, and `spec/`. Inline code and code blocks are exempt.
-- Plain technical words. Do not use emoji.
+- Use plain technical words.
 - Write about the code, not the reader. No second person.
 - Describe behavior in technical terms, not by the experience it produces. Prefer precise verbs (returns, sends, rejects, emits, throws) over conversational ones (hands, gets, gives, tells, knows).
 - State invariants and reasons the code cannot show. Leave out justification the code already makes plain.

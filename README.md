@@ -8,7 +8,7 @@
 <p align="center">A resumable JavaScript engine for Code Mode.</p>
 
 <p align="center">
-  <a href="https://wevm.github.io/zembed/uphill/main/"><img alt="Uphill score" src="https://img.shields.io/endpoint?url=https%3A%2F%2Fwevm.github.io%2Fzembed%2Fuphill%2Fmain%2Fbadge.json"></a>
+  <a href="https://wevm.github.io/zembed/uphill/main/"><img alt="Uphill score" src="https://wevm.github.io/zembed/uphill/main/badges/score.svg"></a>
 </p>
 
 <p align="center">
@@ -17,7 +17,7 @@
 
 ## Overview
 
-Run agent-written JavaScript inside your app. Pause mid-loop, save the execution state, and resume in another process without starting over.
+Run agent-written JavaScript inside an app. Pause mid-loop, save the execution state, and resume in another process without starting over.
 
 zembed runs each script in a **cell**. The host controls its memory, execution budget and I/O.
 
@@ -42,7 +42,7 @@ Use [`zembed`](examples/evaluate.zig) to call JavaScript functions from Zig. Use
 
 ## Concepts
 
-In Code Mode, an agent writes one script to combine several tool calls. In these examples, the host answers `tools.*` calls with sample data. The script sends only the result back through `text()`.
+In Code Mode, an agent combines tool calls in one script. In these examples, the host answers `tools.*` calls with sample data. The script sends only the result back through `text()`.
 
 ### Execution as data
 
@@ -261,7 +261,7 @@ const shipped = new Set(await tools.shippedIds({ ids: rows.map(row => row.id) })
 text(rows.filter(row => !shipped.has(row.id)))
 ```
 
-At `shippedIds`, the snapshot holds many `{ id, due }` pairs. Consecutive order IDs and repeated ship dates produce small or zero differences.
+At `shippedIds`, the snapshot holds `{ id, due }` pairs. Consecutive order IDs and repeated ship dates produce small or zero differences.
 
 </details>
 
