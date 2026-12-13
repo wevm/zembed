@@ -13,10 +13,16 @@
   let writes = []
   const slots = new Map()
   let left
+  // SDK reports preserve interleaving without duplicating payloads in the wire format.
+  let order
   // The host snapshots the pristine module before it supplies any session data.
   // Initialization replaces itself with the first call id before user code runs.
   slot[11] = (context) => {
     const data = JSON.parse(context)
+    if (data.ordered) {
+      order = []
+      slot[5] = true
+    }
     if (data.all_tools !== undefined) g.ALL_TOOLS = data.all_tools
     left = data.room
     for (const entry of data.stored) values.set(entry.key, entry.value)
@@ -36,7 +42,10 @@
     slot[5] = true
     if (slot[0] !== undefined) {
       const call = { id: slot[0], input: slot[2], tool: slot[1] }
-      if (!slot[4]) pending.push(call)
+      if (!slot[4]) {
+        pending.push(call)
+        if (order) order.push('c')
+      }
       waiters.set(call.id, { call, promise: slot[3] })
       slot[0] = slot[3] = undefined
     }
@@ -98,6 +107,7 @@
     if (!['auto', 'low', 'high', 'original'].includes(detail))
       throw new TypeError('image detail must be one of: auto, low, high, original')
     slot[5] = true
+    if (order) { overlap(); order.push('o') }
     output.push({ detail, image_url: url, type: 'image' })
   }
 
@@ -116,7 +126,10 @@
         }
         if (yielded) report.yield = true
         yielded = false
-        slot[5] = false
+        if (order) {
+          report.order = order.join('')
+          order = []
+        } else slot[5] = false
         return JSON.stringify(report)
       },
       resolve(id, value, failed) {
@@ -159,6 +172,7 @@
             const call = { id, input: JSON.stringify(input === undefined ? null : input), tool: name }
             overlap()
             pending.push(call)
+            if (order) order.push('c')
             waiters.set(id, { call, promise: undefined, reject, resolve })
           })
         }
@@ -173,7 +187,9 @@
   g.ALL_TOOLS = []
   g.text = (value) => {
     slot[5] = true
-    output.push({ text: stringify(value), type: 'text' })
+    const text = stringify(value)
+    if (order) { overlap(); order.push('o') }
+    output.push({ text, type: 'text' })
   }
   g.image = image
   // Each value the cell stored, which a thaw reports again: the host applies a cell's writes
@@ -191,6 +207,12 @@
     left -= size
     values.set(key, json)
     own.set(key, json)
+    if (order) {
+      overlap()
+      order.push('s')
+      writes.push({ key, value: json })
+      return
+    }
     if (!slot[5] && slot[6] === undefined) {
       slot[6] = key
       slot[7] = json
@@ -217,6 +239,7 @@
     const id = slot[11]++
     const timeout = nextTimeout++
     overlap()
+    if (order) order.push('c')
     timeouts.set(timeout, id)
     const entry = { id, input: String(Number.isFinite(ms) && ms > 0 ? Math.trunc(ms) : 0), timer: true, tool: 'setTimeout' }
     waiters.set(id, { call: pending[pending.push(entry) - 1], callback, timeout })
@@ -232,10 +255,12 @@
     waiters.delete(id)
     dropped.add(id)
     slot[5] = true
+    if (order) { overlap(); order.push('t') }
     cleared.push(id)
   }
   g.yield_control = () => {
     slot[5] = true
+    if (order) { overlap(); order.push('y') }
     yielded = true
   }
   g.exit = exit

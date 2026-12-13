@@ -29,16 +29,66 @@ Read https://github.com/wevm/zembed#readme, then show me how to run JavaScript i
 
 ## Usage
 
-Zig applications can import the engine directly. Other applications can load [`zembed-cell.wasm`](src/cell/wasm.zig) in a WASI runtime or exchange JSON lines with the [`zembed-cell`](src/cell/main.zig) process.
+The [TypeScript](bindings/ts/examples/basic.ts), [Rust](bindings/rust/examples/cell.rs) and [Zig](examples/sdk.zig) SDKs share one cell API. `runtime.run` drives a cell through tool calls, timers and CPU slices. The host supplies the tools and decides which writes to keep.
 
-With Zig 0.17.1, run both examples from the repository root:
+```ts
+// Run a typed guest on the TypeScript host.
+import { Runtime } from 'zembed'
 
-```sh
-# Run evaluate.zig and cell.zig.
-zig build examples
+const runtime = await Runtime.create({ typescript: true })
+const result = await runtime.run({
+  language: 'ts',
+  source: `
+    const greeting: string = await tools.greet(load('name'))
+    store('greeting', greeting)
+    text(greeting)
+  `,
+  stored: { name: 'Ada' },
+  tools: { greet: (name) => `Hello, ${name}!` },
+})
+console.log(JSON.stringify(result))
 ```
 
-Use [`zembed`](examples/evaluate.zig) to call JavaScript functions from Zig. Use [`cell`](examples/cell.zig) to pause and resume a module that calls back into the host.
+### Build the hosts
+
+The Zig SDK uses the `sdk` module. Rust links the native cell through Cargo with Zig 0.17.1 on `PATH`. TypeScript loads WebAssembly and accepts a precompiled module through `Runtime.create({ module })`.
+
+```sh
+# Run the native examples from the repository root.
+zig build examples
+cargo run --example cell
+
+# Build both wasm variants with Binaryen and run the package example on Node 24.
+zig build wasm wasm-ts
+pnpm --dir bindings/ts install --frozen-lockfile
+pnpm --dir bindings/ts build
+pnpm --dir bindings/ts example
+```
+
+For direct access, Zig exposes the [`zembed`](examples/evaluate.zig) engine and the [low-level cell](examples/cell.zig). Other hosts can load the [WASI reactor](src/cell/wasm.zig) or exchange JSON lines with the [`zembed-cell`](src/cell/main.zig) process.
+
+### Control execution
+
+Use `runtime.start` for manual dispatch. Inspect `state.events` for new effects and `state.pending` for outstanding calls. At a wait, `resolve` or `reject` settles one call by ID. At a CPU pause, `proceed` spends another slice from the same budget.
+
+```ts
+// Save a waiting cell and answer its original call without dispatching it twice.
+const cell = runtime.start({ source: `text(await tools.lookup())` })
+const snapshot = cell.snapshot()
+cell.close()
+const restored = runtime.restore({ snapshot })
+try {
+  const call = restored.state.pending[0]
+  if (!call) throw new Error('Expected a pending call.')
+  console.log(JSON.stringify(restored.resolve({ id: call.id, value: 42 })))
+} finally {
+  restored.close()
+}
+```
+
+Transfer snapshots between SDKs from the same revision. After restore from a CPU pause, outstanding calls reappear at the next wait. Keep a separate record of external effects. Restore never executes a host tool.
+
+`run` permits 256 outstanding calls and 16 MiB of output. It returns `failed` for guest errors and stops on host cancellation. Manual hosts choose when to cancel or save a cell.
 
 ### Erasable TypeScript
 

@@ -8,6 +8,42 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
   group: verify-${{ github.ref }}
 jobs:
+  sdk:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: ./.github/actions/tools
+        with:
+          cache: sdk
+      - uses: wevm/actions/vendor/pnpm/action-setup/viem-wagmi@6b4fb98f9c9354b9cad7356d3b096dd3065093a2 # v1.0.5
+        with:
+          package_json_file: bindings/ts/package.json
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - name: Build the SDK hosts
+        run: |
+          echo "$(dirname "$ZIG")" >> "$GITHUB_PATH"
+          "$ZIG" build wasm wasm-ts sdk-parity -Dwasm-opt="$WASM_OPT"
+      - name: Check the native crate
+        run: |
+          cargo fmt --check
+          cargo clippy --locked --all-targets -- -D warnings
+          cargo test --locked --all-targets
+          cargo build --locked --example parity
+          cargo run --locked --example cell
+      - name: Check the TypeScript package
+        working-directory: bindings/ts
+        run: |
+          pnpm install --frozen-lockfile
+          pnpm build
+          pnpm check
+          pnpm check:types
+          pnpm test:coverage
+          pnpm example
+      - name: Exchange snapshots across all three SDKs
+        run: node tests/sdk/parity.ts
   typescript:
     runs-on: ubuntu-24.04
     timeout-minutes: 10

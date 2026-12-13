@@ -2,9 +2,9 @@
 # `zig build cell-metrics` runs the same cells on the engine and, once CELL_METRICS_ARGS names
 # their binaries, djs and ibex, and writes one subject per engine, such as
 # `zembed: cell-start 1.56ms`. Uphill runs it 5 times and takes the median of each time and peak
-# memory. `zig build conventions` adds the no-unit-tests check to the testing category. The packs
+# memory. `zig build conventions` adds the no-unit-tests check to Zig testing. The packs
 # at the end score the source against TigerStyle, the commit and prose conventions in AGENTS.md,
-# and deslop's architecture lints.
+# deslop's architecture lints, and the TypeScript and Rust binding conventions.
 #
 # Each metric's `description` is its rule: `uphill rules --write` writes them with their targets
 # to rules.md beside this file, which AGENTS.md loads. The comment above a metric says what it
@@ -54,9 +54,19 @@ cells:
 
 # The packs' categories merge with these by name. Each `false` drops a pack metric that misreads
 # zembed or contradicts AGENTS.md, for the reason above it.
+correctness:
+  # The pack reads only a root tsconfig.json. Run pnpm check:types in bindings/ts instead.
+  type-errors: false
+  compiler-options: false
+
 style:
-  # zig fmt owns formatting.
+  # zig fmt, rustfmt and the package's oxfmt own formatting.
   indentation: false
+  # Uphill merges the two format checks. The root formatter misses bindings/ts/vite.config.ts.
+  # Run pnpm check and cargo fmt --check in the SDK jobs instead.
+  formatted: false
+  # TypeScript names modules after their PascalCase namespaces.
+  file-names: false
   # function-length scores the 70-line limit. Exact lines per function score nothing, and their
   # baselines, one per function, change with every edit.
   function-lines: false
@@ -71,16 +81,27 @@ documentation:
   heading-case: false
   heading-words: false
 
-testing:
-  # tools/conventions.zig writes zembed's check here.
+zig-testing:
+  # The Rust pack owns testing.unit-tests. Keep the Zig producer in its own category.
+  title: "Zig testing"
   run: "${ZIG:-zig} build conventions"
   # One item per Zig file under src, which passes without a named test outside the fuzz tests.
   unit-tests:
     title: "No unit tests"
-    description: "Write no unit tests. Test through a host: a jsdiff case, a module graph, test262, an example, or the simulation (AGENTS.md, Testing)."
+    description: "Write no unit tests. Test through a host: a jsdiff case, a module graph, test262, a public binding, an example, or the simulation (AGENTS.md, Testing)."
+
+testing:
+  # Whole-result comparisons use toStrictEqual or assert_eq! as well as inline snapshots.
+  inline-snapshots: false
+
+configuration:
+  # The engine embeds JavaScript builtins and runs JavaScript fixtures outside bindings/ts.
+  javascript-files: false
 
 packs:
   - { pack: wevm/uphill/packs/tigerstyle@ef989147759bc4e0fe867560588bdd5f997115ac, install: true } # main
   - { pack: wevm/uphill/packs/git@ef989147759bc4e0fe867560588bdd5f997115ac, install: true } # main
   - { pack: wevm/uphill/packs/writing-docs@ef989147759bc4e0fe867560588bdd5f997115ac, install: true } # main
   - { pack: wevm/uphill/packs/deslop@a70548c6661b0cda189a37cc7208735c6f2cc4d2, install: true } # main
+  - { pack: wevm/uphill/packs/typescript@ef989147759bc4e0fe867560588bdd5f997115ac, categories: [correctness, style, architecture, documentation, testing, configuration], install: true } # main
+  - { pack: wevm/uphill/packs/rust@a70548c6661b0cda189a37cc7208735c6f2cc4d2, install: true } # main

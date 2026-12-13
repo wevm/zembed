@@ -1,0 +1,406 @@
+//! Native JavaScript and TypeScript cells. Drive a cell one stop at a time with
+//! [`Runtime::start`], or supply asynchronous callbacks to [`Runtime::run`].
+mod native;
+mod report;
+mod run;
+
+pub use run::{EventHandler, RunOptions, RunResult, Tool, ToolFuture};
+pub use serde_json::{Value, json};
+use std::{collections::BTreeMap, fmt};
+
+/// Limits apply to one cell. The engine reserves at least 1 MiB of heap.
+#[derive(Debug, Clone, Copy)]
+#[repr(C)]
+pub struct Limits {
+    /// Heap capacity in bytes. Defaults to 64 MiB.
+    pub memory_bytes: u64,
+    /// Zero disables the total fuel budget.
+    pub max_checks: u64,
+    /// Fuel per slice. Zero disables pauses.
+    pub slice: u64,
+}
+
+impl Default for Limits {
+    fn default() -> Self {
+        Self {
+            memory_bytes: 64 << 20,
+            max_checks: 1_000_000,
+            slice: 0,
+        }
+    }
+}
+
+/// Source syntax for a new cell.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub enum Language {
+    /// Parse a JavaScript module.
+    #[default]
+    Js,
+    /// Erase types without type checking.
+    Ts,
+}
+
+/// Persistent JSON values by key.
+pub type Stored = BTreeMap<String, Value>;
+
+/// Inputs for one module with optional top-level await.
+#[derive(Debug, Clone)]
+pub struct StartOptions<'a> {
+    /// UTF-8 source code.
+    pub source: &'a str,
+    /// JavaScript by default.
+    pub language: Language,
+    /// Heap and execution budgets.
+    pub limits: Limits,
+    /// Initial values for `load`.
+    pub stored: Stored,
+    /// Room for new writes, in the prelude's units of key and JSON string length.
+    pub storage_bytes: u32,
+}
+
+impl Default for StartOptions<'_> {
+    fn default() -> Self {
+        Self {
+            source: "",
+            language: Language::Js,
+            limits: Limits::default(),
+            stored: Stored::new(),
+            storage_bytes: 1 << 20,
+        }
+    }
+}
+
+/// The current stop of a cell.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Status {
+    /// Settle one pending call.
+    Waiting,
+    /// Continue with another fuel slice.
+    Paused,
+    /// The module finished successfully.
+    Done,
+    /// The module failed. Read `State::error`.
+    Failed,
+}
+
+/// A request from a cell to its host.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Call {
+    /// A promise from the `tools` proxy.
+    Tool {
+        /// Cell-local identifier.
+        id: u32,
+        /// Property name on `tools`.
+        tool: String,
+        /// JSON input or null for no argument.
+        input: Value,
+    },
+    /// A callback from `setTimeout`.
+    Timer {
+        /// Call identifier, distinct from the JavaScript timer handle.
+        id: u32,
+        /// Delay in whole milliseconds.
+        delay_ms: u32,
+    },
+}
+
+impl Call {
+    /// Return the id for settlement.
+    pub fn id(&self) -> u32 {
+        match self {
+            Self::Tool { id, .. } | Self::Timer { id, .. } => *id,
+        }
+    }
+}
+
+/// One `text` or `image` call.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Output {
+    /// Text after guest serialization.
+    Text(String),
+    /// An inline image.
+    Image {
+        /// Data URL including the scheme.
+        data_url: String,
+        /// Requested detail level.
+        detail: String,
+    },
+}
+
+/// One effect in a cell report.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Event {
+    /// New host request.
+    Call(Call),
+    /// Text or image from the module.
+    Output(Output),
+    /// Write to persistent storage.
+    Store {
+        /// Storage key.
+        key: String,
+        /// New JSON value.
+        value: Value,
+    },
+    /// Timer call id to discard.
+    Cleared(u32),
+    /// Explicit `yield_control` request.
+    Yield,
+}
+
+/// A guest exception or a diagnostic from the engine.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Failure {
+    /// Diagnostic without stack frames.
+    pub message: String,
+    /// Full diagnostic when the engine reports a stack.
+    pub stack: Option<String>,
+}
+
+impl From<String> for Failure {
+    fn from(message: String) -> Self {
+        match message.split_once("\n    at ") {
+            Some((summary, _)) => Self {
+                message: summary.into(),
+                stack: Some(message),
+            },
+            None => Self {
+                message,
+                stack: None,
+            },
+        }
+    }
+}
+
+/// Host-visible state after a step.
+#[derive(Debug, Clone, PartialEq)]
+pub struct State {
+    /// Reason the cell stopped.
+    pub status: Status,
+    /// Only the last step's events. A pause emits none.
+    pub events: Vec<Event>,
+    /// Calls still open across all steps, excluding cleared timers.
+    pub pending: Vec<Call>,
+    /// Failure diagnostic for a failed module.
+    pub error: Option<Failure>,
+}
+
+/// Host errors. A script exception instead sets `State::error` and `Status::Failed`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Error {
+    /// Native cell allocation failed.
+    Open,
+    /// Snapshot data failed validation or exceeds available memory.
+    Restore,
+    /// The cell cannot write a snapshot.
+    Snapshot,
+    /// No call awaits this answer.
+    UnknownCall,
+    /// Only a paused cell accepts `proceed`.
+    NotPaused,
+    /// Native data does not match the report format.
+    InvalidReport,
+    /// One native report exceeds 16 MiB.
+    ReportLimit,
+    /// The host interrupted an automatic run.
+    Canceled,
+    /// The host cannot schedule a timer.
+    Timer,
+    /// The requested delay exceeds the 32-bit millisecond limit.
+    TimerLimit,
+}
+
+impl fmt::Display for Error {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            Self::Open => "cannot allocate cell",
+            Self::Restore => "cannot restore snapshot",
+            Self::Snapshot => "cannot snapshot cell",
+            Self::UnknownCall => "cell does not wait on this call",
+            Self::NotPaused => "cell is not paused",
+            Self::InvalidReport => "invalid cell report",
+            Self::ReportLimit => "report exceeds 16 MiB",
+            Self::Canceled => "run canceled",
+            Self::Timer => "cannot start timer",
+            Self::TimerLimit => "invalid timer delay",
+        })
+    }
+}
+
+impl std::error::Error for Error {}
+
+/// Native host for independent cells.
+#[derive(Default, Debug)]
+pub struct Runtime;
+
+impl Runtime {
+    /// Create a host without allocating a cell.
+    pub fn new() -> Self {
+        Self
+    }
+
+    /// Run a module to the first pause, wait or end. The cell owns a copy of its source.
+    ///
+    /// # Errors
+    /// Returns an error on allocation or report decoding failure.
+    pub fn start(&self, options: StartOptions<'_>) -> Result<Cell, Error> {
+        let stored: Vec<_> = options
+            .stored
+            .into_iter()
+            .map(|(key, value)| json!({"key": key, "value": value.to_string()}))
+            .collect();
+        let context = json!({"stored": stored, "room": options.storage_bytes, "ordered": true});
+        let (handle, status) = native::Handle::start(
+            options.source,
+            options.language,
+            options.limits,
+            &context.to_string(),
+        )?;
+        Cell::new(handle, status, false)
+    }
+
+    /// Restore raw snapshot bytes with the default heap. The snapshot carries slice and fuel.
+    ///
+    /// # Errors
+    /// Returns an error for invalid snapshots or insufficient heap space.
+    pub fn restore(&self, snapshot: &[u8]) -> Result<Cell, Error> {
+        self.restore_with_limits(snapshot, Limits::default())
+    }
+
+    /// Select a larger heap for snapshots whose live data exceeds the default heap.
+    ///
+    /// # Errors
+    /// Returns an error for invalid snapshots or insufficient heap space.
+    pub fn restore_with_limits(&self, snapshot: &[u8], limits: Limits) -> Result<Cell, Error> {
+        let (handle, status) = native::Handle::restore(snapshot, limits)?;
+        let mut cell = Cell::new(handle, status, status == Status::Paused)?;
+        cell.state.events.clear();
+        Ok(cell)
+    }
+}
+
+/// An independent cell. Dropping the cell releases all native memory, even at a pause.
+pub struct Cell {
+    handle: native::Handle,
+    state: State,
+    recover_pending: bool,
+}
+
+impl Cell {
+    fn new(handle: native::Handle, status: Status, recover_pending: bool) -> Result<Self, Error> {
+        let mut cell = Self {
+            handle,
+            state: State {
+                status,
+                events: vec![],
+                pending: vec![],
+                error: None,
+            },
+            recover_pending,
+        };
+        cell.update(status)?;
+        Ok(cell)
+    }
+
+    /// Borrow the last stop until the next step.
+    pub fn state(&self) -> &State {
+        &self.state
+    }
+
+    /// Fulfill a tool promise or fire a timer.
+    ///
+    /// # Errors
+    /// Returns an error for an unknown call or invalid report.
+    pub fn resolve(&mut self, id: u32, value: impl Into<Value>) -> Result<&State, Error> {
+        self.settle(id, &value.into(), false)
+    }
+
+    /// Reject a tool promise with an error inside the cell.
+    ///
+    /// # Errors
+    /// Returns an error for an unknown call or invalid report.
+    pub fn reject(&mut self, id: u32, reason: impl Into<Value>) -> Result<&State, Error> {
+        self.settle(id, &reason.into(), true)
+    }
+
+    fn settle(&mut self, id: u32, value: &Value, failed: bool) -> Result<&State, Error> {
+        if self.state.status != Status::Waiting {
+            return Err(Error::UnknownCall);
+        }
+        let index = self
+            .state
+            .pending
+            .iter()
+            .position(|call| call.id() == id)
+            .ok_or(Error::UnknownCall)?;
+        let status = self.handle.settle(id, &value.to_string(), failed)?;
+        self.state.pending.remove(index);
+        self.update(status)
+    }
+
+    /// Resume execution for one slice.
+    ///
+    /// # Errors
+    /// Returns an error outside a pause or on an invalid report.
+    pub fn proceed(&mut self) -> Result<&State, Error> {
+        if self.state.status != Status::Paused {
+            return Err(Error::NotPaused);
+        }
+        let status = self.handle.proceed()?;
+        self.update(status)
+    }
+
+    /// Return the raw portable snapshot of a waiting or paused cell.
+    ///
+    /// # Errors
+    /// Returns an error after termination or when the snapshot exceeds 8 MiB.
+    pub fn snapshot(&mut self) -> Result<Vec<u8>, Error> {
+        if !matches!(self.state.status, Status::Waiting | Status::Paused) {
+            return Err(Error::Snapshot);
+        }
+        self.handle.snapshot()
+    }
+
+    fn update(&mut self, status: Status) -> Result<&State, Error> {
+        self.state.events.clear();
+        self.state.status = status;
+        if status == Status::Paused {
+            return Ok(&self.state);
+        }
+        // Never permit a second settlement after a report failed to decode.
+        self.state.status = Status::Failed;
+        let (events, error) = report::decode(self.handle.report(false)?)?;
+        if status != Status::Waiting {
+            self.state.pending.clear();
+        } else if self.recover_pending {
+            // A pause inside a settlement can hide other calls from before the snapshot.
+            let (waiting, _) = report::decode(self.handle.report(true)?)?;
+            self.state.pending = waiting
+                .into_iter()
+                .filter_map(|event| match event {
+                    Event::Call(call) => Some(call),
+                    _ => None,
+                })
+                .collect();
+            self.recover_pending = false;
+        } else {
+            for event in &events {
+                match event {
+                    Event::Call(call) => self.state.pending.push(call.clone()),
+                    Event::Cleared(id) => self.state.pending.retain(|call| call.id() != *id),
+                    _ => (),
+                }
+            }
+        }
+        let stalled = status == Status::Waiting && self.state.pending.is_empty();
+        self.state.status = if stalled { Status::Failed } else { status };
+        self.state.events = events;
+        self.state.error = if stalled {
+            Some(Failure::from(
+                "The cell waits without a pending call.".to_owned(),
+            ))
+        } else {
+            error.map(Failure::from)
+        };
+        Ok(&self.state)
+    }
+}

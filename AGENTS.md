@@ -75,6 +75,8 @@ Pick every row the change touches. The checks in a row are the minimum, not the 
 | Module evaluation (`module.zig`, `modules.js`) | the engine row, and `spec lab mutate -Dpackets=modules` | the same |
 | The run protocol (`src/cell/cellrun.zig`) | `spec lab mutate -Dpackets=cellrun`, `proofs`, `sim` | the same, and the fuel lab's cases |
 | The cell (`src/cell`) | `examples`, `jsdiff`, `sim`, `mutate -Dpackets=sim-zjs` | the command and its output |
+| Public host APIs or their bridges | [Host parity](#host-apis), [TypeScript](bindings/ts/AGENTS.md) and [Rust](bindings/rust/AGENTS.md) checks plus the Zig SDK examples | Shared cases, example output and any host differences |
+| Uphill metrics or pins | `uphill rules --write`, then `uphill check` | The generated diff and any skipped metrics |
 | The snapshot format (`snapshot.zig`) | `sim`, `fuzz-snapshot --fuzz=10K`, `mutate -Dpackets=sim-zjs` | inputs searched, failures |
 | A parser of outside bytes | its fuzz target with a committed corpus | inputs searched, the oracle |
 | Anything that can change size or speed | `budget`, `cell-metrics` on Linux | the bench table |
@@ -288,6 +290,23 @@ Citation keys:
 - **Bun:** `main` is now Rust with zero `.zig` files. Its Zig rules are cited from tag `bun-v1.3.14` (`0d9b296a`). Its `#` private fields belong to Bun's Zig fork, not upstream.
 - **Not sourced:** bloaty and tracy appear in none of the files read, and poop appears only as benchmark output in the release notes. zig.guide, Mach, River, http.zig, zap, zig-gamedev, and zig-clap were not consulted.
 - **Revisions read:** tigerbeetle/tigerbeetle `a2a3c706`, ghostty-org/ghostty `5ebe501a`, oven-sh/bun `67d1f55f` plus tag `bun-v1.3.14`, mitchellh/libxev `451a2bc0`, zigtools/zls `37521c98`, vercel-labs/fx `1ed36ddd`, zempo `9b5e9a56`, and the Zig 0.17.1 tarball.
+
+## Host APIs
+
+- **One contract.** Mirror the Zig, TypeScript and Rust APIs in the same change. Match defaults, limits, status codes, events, errors and snapshot behavior. Use each language's casing. Document language constraints in both affected modules and the commit body.
+- **One engine.** Keep execution, fuel, snapshot validation and call state in Zig. Bindings translate the wire format and drive the host. Never dispatch an outstanding call again on restore.
+- **One comparison.** Drive the public APIs with the same cell sources, limits and host replies. Compare each stop, output, pending call and stored value. Name any normalization and explain why it preserves the contract. Test snapshot transfer across hosts, not just round trips on one host.
+- **Examples.** Pair each shared feature with runnable examples in `examples/`, `bindings/ts/examples/` and `bindings/rust/examples/`. Show the call through a runtime or cell in the README. Copy whole lines from the examples.
+- **Uphill.** Apply the language rules in `.agents/uphill/rules.md` to their own bindings. Run `npx --yes uphill@0.0.14` from the root with Bun, Cargo, Clippy and rustfmt available. The TypeScript pack reads the Git index. The Rust pack requires a root Cargo workspace with `bindings/rust` as a member.
+
+```sh
+# Build all three hosts from the root and check all nine snapshot paths.
+zig build sdk-parity wasm wasm-ts
+cargo build --example parity
+pnpm --dir bindings/ts install --frozen-lockfile
+pnpm --dir bindings/ts build
+node tests/sdk/parity.ts
+```
 
 ## Testing
 

@@ -1,0 +1,572 @@
+//! Host-facing cells over the cell run protocol. The backend owns execution and snapshots.
+//! The host owns tool calls, timer deadlines and any effects it commits from a report.
+const std = @import("std");
+const backend = @import("backend");
+const assert = std.debug.assert;
+const Allocator = std.mem.Allocator;
+const Io = std.Io;
+const Arena = std.heap.ArenaAllocator;
+const max_pending = 256;
+const max_output = 16 << 20;
+
+pub const Limits = backend.Limits;
+pub const Language = backend.Language;
+pub const Status = backend.State;
+pub const Error = backend.Error || error{
+    InvalidJson,
+    InvalidReport,
+    InvalidSnapshot,
+    ReportLimit,
+    TimerLimit,
+};
+
+/// Values and tool inputs use JSON text. Keys, names and error messages use plain UTF-8.
+pub const Stored = struct { key: []const u8, value: []const u8 };
+pub const Call = struct {
+    id: u32,
+    tool: []const u8,
+    input: []const u8,
+    /// Only a timer has a delay. A tool may also have the name `setTimeout`.
+    timer_ms: ?u32 = null,
+};
+pub const Image = struct { data_url: []const u8, detail: []const u8 };
+pub const Output = union(enum) { text: []const u8, image: Image };
+pub const Event = union(enum) {
+    call: Call,
+    output: Output,
+    store: Stored,
+    cleared: u32,
+    yield,
+};
+/// The full diagnostic includes the message and guest frames when the VM supplies them.
+pub const Failure = struct {
+    message: []const u8,
+    stack: ?[]const u8 = null,
+
+    fn from(text: []const u8) Failure {
+        const end = std.mem.indexOf(u8, text, "\n    at ") orelse return .{ .message = text };
+        return .{ .message = text[0..end], .stack = text };
+    }
+};
+
+pub const State = struct {
+    status: Status,
+    events: []const Event = &.{},
+    pending: []const Call = &.{},
+    @"error": ?Failure = null,
+};
+
+pub const Options = struct {
+    source: []const u8,
+    language: Language = .js,
+    limits: Limits = .{},
+    stored: []const Stored = &.{},
+    /// Room for writes in addition to the initial values.
+    storage_bytes: u32 = 1 << 20,
+    /// Only `run` dispatches callbacks. A manual host reads `state` instead.
+    host: Host = .{},
+};
+
+pub const Runtime = struct {
+    allocator: Allocator,
+    config: Config,
+
+    pub const Config = struct {
+        max_report_bytes: u32 = 16 << 20,
+        restore_memory_bytes: u64 = (Limits{}).memory_bytes,
+    };
+
+    /// Cells and results borrow the allocator, not the runtime.
+    pub fn init(allocator: Allocator, config: Config) Runtime {
+        return .{ .allocator = allocator, .config = config };
+    }
+
+    pub fn deinit(runtime: *Runtime) void {
+        runtime.* = undefined;
+    }
+
+    /// Starts an independent cell. The caller owns it and may release the options on return.
+    pub fn start(runtime: Runtime, options: Options) Error!Cell {
+        const gpa = runtime.allocator;
+        for (options.stored) |entry| {
+            if (!std.unicode.utf8ValidateSlice(entry.key)) return error.InvalidJson;
+            if (!try std.json.validate(gpa, entry.value)) return error.InvalidJson;
+        }
+        const context = try std.json.Stringify.valueAlloc(gpa, .{
+            .ordered = true,
+            .room = options.storage_bytes,
+            .stored = options.stored,
+        }, .{});
+        defer gpa.free(context);
+        var cell = Cell.init(runtime, try backend.Cell.open(options.limits));
+        errdefer cell.deinit();
+        try cell.update(cell.raw.startWithLanguage(context, options.source, options.language));
+        return cell;
+    }
+
+    /// Restores a raw cell snapshot without retaining the bytes. The caller owns the cell.
+    /// A waiting cell recovers outstanding calls without replaying any events.
+    pub fn restore(runtime: Runtime, snapshot: []const u8) Error!Cell {
+        const limits: Limits = .{ .memory_bytes = runtime.config.restore_memory_bytes };
+        var cell = Cell.init(runtime, try backend.Cell.thaw(limits, snapshot));
+        errdefer cell.deinit();
+        switch (cell.raw.run.phase) {
+            .waiting => {
+                if (!cell.raw.writeWaiting()) return error.InvalidReport;
+                try cell.update(.waiting);
+                cell.current.events = &.{};
+            },
+            .paused => cell.recover_pending = true,
+            else => return error.InvalidSnapshot,
+        }
+        return cell;
+    }
+
+    /// Drives a cell through terminal status. Cancellation propagates through `io` at each
+    /// slice and wait. A zero slice selects 10,000 checks for cancellation.
+    /// A run accepts up to 256 pending calls and 16 MiB of output.
+    /// The caller owns the result and must call `deinit`.
+    pub fn run(runtime: Runtime, io: Io, options: Options) (Error || Io.Cancelable)!Result {
+        try io.checkCancel();
+        var start_options = options;
+        if (start_options.limits.slice == 0) start_options.limits.slice = 10_000;
+        var cell = try runtime.start(start_options);
+        defer cell.deinit();
+        var driver = try Driver.init(runtime, io, options.host);
+        defer driver.deinit();
+        var result: Result = .{ .arena = .init(runtime.allocator) };
+        errdefer result.deinit();
+        var budget: u32 = max_output;
+        for (options.stored) |entry| try result.store(entry);
+        drive: while (true) {
+            try io.checkCancel();
+            const current = cell.state();
+            for (current.events) |event| {
+                if (options.host.on_event) |notify| try notify(options.host.context, event);
+                switch (event) {
+                    .output => |item| if (!try result.append(item, &budget)) {
+                        result.status = .failed;
+                        result.@"error" = .{ .message = "Output exceeds 16 MiB." };
+                        break :drive;
+                    },
+                    .store => |entry| try result.store(entry),
+                    else => {},
+                }
+            }
+            switch (current.status) {
+                .paused => try cell.proceed(),
+                .waiting => {
+                    if (current.pending.len > max_pending) {
+                        result.status = .failed;
+                        result.@"error" = .{ .message = "More than 256 pending calls." };
+                        break;
+                    }
+                    try driver.step(&cell);
+                },
+                .done, .failed => {
+                    result.status = current.status;
+                    if (current.@"error") |failure| {
+                        const text = failure.stack orelse failure.message;
+                        result.@"error" = .from(try result.arena.allocator().dupe(u8, text));
+                    }
+                    break;
+                },
+            }
+        }
+        result.output = result.items.items;
+        result.stored = result.entries.items;
+        return result;
+    }
+};
+
+pub const Cell = struct {
+    runtime: Runtime,
+    raw: backend.Cell,
+    scratch: Arena,
+    calls: std.ArrayList(Call) = .empty,
+    current: State = .{ .status = .paused },
+    recover_pending: bool = false,
+
+    fn init(runtime: Runtime, raw: backend.Cell) Cell {
+        return .{ .runtime = runtime, .raw = raw, .scratch = .init(runtime.allocator) };
+    }
+
+    pub fn deinit(cell: *Cell) void {
+        while (cell.calls.items.len != 0) cell.remove(@intCast(cell.calls.items.len - 1));
+        cell.calls.deinit(cell.runtime.allocator);
+        cell.scratch.deinit();
+        cell.raw.close();
+        cell.* = undefined;
+    }
+
+    /// The cell owns these slices until the next step or deinit. After a report error only
+    /// deinit remains valid. Invalid JSON, unknown calls and wrong phases do not advance it.
+    pub fn state(cell: *const Cell) State {
+        return cell.current;
+    }
+
+    pub const Resolution = struct { id: u32, value: []const u8 = "null" };
+    pub const Rejection = struct { id: u32, message: []const u8 };
+
+    /// Settles one call with a JSON value. A timer needs only its id.
+    pub fn resolve(cell: *Cell, answer: Resolution) Error!void {
+        if (!try std.json.validate(cell.runtime.allocator, answer.value)) return error.InvalidJson;
+        try cell.settle(answer.id, answer.value, false);
+    }
+
+    /// Rejects one tool promise with a plain error message.
+    pub fn reject(cell: *Cell, answer: Rejection) Error!void {
+        if (!std.unicode.utf8ValidateSlice(answer.message)) return error.InvalidJson;
+        const gpa = cell.runtime.allocator;
+        const value = try std.json.Stringify.valueAlloc(gpa, answer.message, .{});
+        defer gpa.free(value);
+        try cell.settle(answer.id, value, true);
+    }
+
+    pub fn proceed(cell: *Cell) Error!void {
+        try cell.update(try cell.raw.proceed());
+    }
+
+    /// Writes only the backend snapshot. The caller owns and flushes the writer.
+    pub fn snapshot(cell: *Cell, writer: *Io.Writer) Io.Writer.Error!void {
+        if (cell.current.status != .paused and cell.current.status != .waiting)
+            return error.WriteFailed;
+        try cell.raw.snapshot(writer);
+    }
+
+    fn settle(cell: *Cell, id: u32, value: []const u8, failed: bool) Error!void {
+        if (cell.current.status != .waiting) return error.UnknownCall;
+        const index = cell.find(id) orelse return error.UnknownCall;
+        const status = try cell.raw.resolve(id, value, failed);
+        cell.remove(index);
+        try cell.update(status);
+    }
+
+    fn find(cell: *const Cell, id: u32) ?u32 {
+        for (cell.calls.items, 0..) |call, i| if (call.id == id) return @intCast(i);
+        return null;
+    }
+
+    fn remove(cell: *Cell, index: u32) void {
+        assert(index < cell.calls.items.len);
+        const call = cell.calls.orderedRemove(index);
+        cell.runtime.allocator.free(call.tool);
+        cell.runtime.allocator.free(call.input);
+    }
+
+    // Workers borrow these strings until settlement, even across intervening reports.
+    fn remember(cell: *Cell, call: Call) Error!void {
+        const gpa = cell.runtime.allocator;
+        const tool = try gpa.dupe(u8, call.tool);
+        errdefer gpa.free(tool);
+        const input = try gpa.dupe(u8, call.input);
+        errdefer gpa.free(input);
+        try cell.calls.append(gpa, .{
+            .id = call.id,
+            .tool = tool,
+            .input = input,
+            .timer_ms = call.timer_ms,
+        });
+    }
+
+    fn update(cell: *Cell, status: Status) Error!void {
+        _ = cell.scratch.reset(.retain_capacity);
+        cell.current = .{ .status = status };
+        // A pause leaves the previous report in the backend buffer.
+        if (status == .paused) {
+            cell.current.pending = cell.calls.items;
+            return;
+        }
+        const report = try cell.readReport();
+        cell.current.events = try report.events(cell.scratch.allocator());
+        if (report.@"error") |text| cell.current.@"error" = .from(text);
+        if (status != .waiting) return;
+
+        if (cell.recover_pending) {
+            // The VM cannot enumerate waiters in the middle of an instruction.
+            if (!cell.raw.writeWaiting()) return error.InvalidReport;
+            const waiting = try cell.readReport();
+            for (waiting.calls) |call| try cell.remember(try call.decode());
+            cell.recover_pending = false;
+        } else {
+            for (report.cleared) |id| {
+                if (cell.find(id)) |i| {
+                    if (cell.calls.items[i].timer_ms == null) return error.InvalidReport;
+                    cell.remove(i);
+                }
+            }
+            for (report.calls) |call| {
+                if (call.timer and std.mem.indexOfScalar(u32, report.cleared, call.id) != null)
+                    continue;
+                try cell.remember(try call.decode());
+            }
+        }
+        if (cell.calls.items.len == 0) {
+            cell.current.status = .failed;
+            cell.current.@"error" = .{ .message = "The cell waits without a pending call." };
+        }
+        cell.current.pending = cell.calls.items;
+    }
+
+    fn readReport(cell: *Cell) Error!Report {
+        const bytes = cell.raw.report();
+        if (bytes.len > cell.runtime.config.max_report_bytes) return error.ReportLimit;
+        return std.json.parseFromSliceLeaky(Report, cell.scratch.allocator(), bytes, .{
+            .allocate = .alloc_always,
+        }) catch |err| switch (err) {
+            error.OutOfMemory => error.OutOfMemory,
+            else => error.InvalidReport,
+        };
+    }
+};
+
+const Report = struct {
+    calls: []const Request = &.{},
+    output: []const Item = &.{},
+    stores: []const Stored = &.{},
+    cleared: []const u32 = &.{},
+    yield: bool = false,
+    order: ?[]const u8 = null,
+    @"error": ?[]const u8 = null,
+
+    const Request = struct {
+        id: u32,
+        tool: []const u8,
+        input: []const u8,
+        timer: bool = false,
+
+        fn decode(request: Request) Error!Call {
+            var call: Call = .{ .id = request.id, .tool = request.tool, .input = request.input };
+            if (request.timer) {
+                call.timer_ms = std.fmt.parseInt(u32, request.input, 10) catch
+                    return error.TimerLimit;
+            }
+            return call;
+        }
+    };
+
+    const Item = struct {
+        type: enum { text, image },
+        text: ?[]const u8 = null,
+        image_url: ?[]const u8 = null,
+        detail: ?[]const u8 = null,
+
+        fn decode(item: Item) Error!Output {
+            return switch (item.type) {
+                .text => .{ .text = item.text orelse return error.InvalidReport },
+                .image => .{ .image = .{
+                    .data_url = item.image_url orelse return error.InvalidReport,
+                    .detail = item.detail orelse return error.InvalidReport,
+                } },
+            };
+        }
+    };
+
+    fn events(report: Report, gpa: Allocator) Error![]const Event {
+        const lengths = [_]u32{
+            @intCast(report.calls.len),   @intCast(report.output.len), @intCast(report.stores.len),
+            @intCast(report.cleared.len),
+            if (report.order) |order|
+                @intCast(std.mem.countScalar(u8, order, 'y'))
+            else
+                @intFromBool(report.yield),
+        };
+        const tags = "costy";
+        var total: u32 = 0;
+        for (lengths) |length| total += length;
+        const order = report.order orelse blk: {
+            const grouped = try gpa.alloc(u8, total);
+            var offset: u32 = 0;
+            for (lengths, tags) |length, tag| {
+                @memset(grouped[offset..][0..length], tag);
+                offset += length;
+            }
+            assert(offset == total);
+            break :blk grouped;
+        };
+        if (order.len != total) return error.InvalidReport;
+        const items = try gpa.alloc(Event, total);
+        var positions: [tags.len]u32 = @splat(0);
+        for (order, items) |tag, *item| {
+            const k = std.mem.indexOfScalar(u8, tags, tag) orelse return error.InvalidReport;
+            const i = positions[k];
+            if (i >= lengths[k]) return error.InvalidReport;
+            positions[k] += 1;
+            item.* = switch (tag) {
+                'c' => .{ .call = try report.calls[i].decode() },
+                'o' => .{ .output = try report.output[i].decode() },
+                's' => .{ .store = report.stores[i] },
+                't' => .{ .cleared = report.cleared[i] },
+                'y' => .yield,
+                else => unreachable,
+            };
+        }
+        return items;
+    }
+};
+
+/// A tool returns JSON or a plain rejection message. The host keeps the bytes alive until
+/// `run` returns, or borrows the call's input, which stays valid through settlement.
+pub const Answer = union(enum) { value: []const u8, message: []const u8 };
+
+pub const Host = struct {
+    context: ?*anyopaque = null,
+    /// Tools may run concurrently. They must honor cancellation through the supplied I/O.
+    tool: ?*const fn (?*anyopaque, Io, Call) Io.Cancelable!Answer = null,
+    /// The control thread delivers each event once. Event slices last through this call.
+    on_event: ?*const fn (?*anyopaque, Event) Io.Cancelable!void = null,
+};
+
+/// Owns output and final storage, including the initial values, until `deinit`.
+pub const Result = struct {
+    status: Status = .done,
+    output: []const Output = &.{},
+    stored: []const Stored = &.{},
+    @"error": ?Failure = null,
+    arena: Arena,
+    items: std.ArrayList(Output) = .empty,
+    entries: std.ArrayList(Stored) = .empty,
+    keys: std.StringHashMapUnmanaged(u32) = .empty,
+
+    pub fn deinit(result: *Result) void {
+        result.arena.deinit();
+        result.* = undefined;
+    }
+
+    fn append(result: *Result, item: Output, budget: *u32) Error!bool {
+        const amount = @max(1, switch (item) {
+            .text => |text| text.len,
+            .image => |image| image.data_url.len,
+        });
+        if (amount > budget.*) return false;
+        budget.* -= @intCast(amount);
+        const gpa = result.arena.allocator();
+        try result.items.append(gpa, switch (item) {
+            .text => |text| .{ .text = try gpa.dupe(u8, text) },
+            .image => |image| .{ .image = .{
+                .data_url = try gpa.dupe(u8, image.data_url),
+                .detail = try gpa.dupe(u8, image.detail),
+            } },
+        });
+        return true;
+    }
+
+    fn store(result: *Result, entry: Stored) Error!void {
+        const gpa = result.arena.allocator();
+        const value = try gpa.dupe(u8, entry.value);
+        const slot = try result.keys.getOrPut(gpa, entry.key);
+        if (slot.found_existing) {
+            assert(slot.value_ptr.* < result.entries.items.len);
+            result.entries.items[slot.value_ptr.*].value = value;
+            return;
+        }
+        slot.key_ptr.* = try gpa.dupe(u8, entry.key);
+        slot.value_ptr.* = @intCast(result.entries.items.len);
+        try result.entries.append(gpa, .{ .key = slot.key_ptr.*, .value = value });
+        assert(result.keys.count() == result.entries.items.len);
+    }
+};
+
+// Workers publish one answer per live tool. Only the control thread touches the cell.
+// Timers share one deadline wait, so a cleared timer never occupies a worker.
+const Driver = struct {
+    gpa: Allocator,
+    io: Io,
+    host: Host,
+    workers: Io.Group = .init,
+    wake: Io.Event = .unset,
+    answers: Io.Queue(Completion),
+    buffer: []Completion,
+    timers: std.ArrayList(Timer) = .empty,
+
+    const Timer = struct { id: u32, deadline: Io.Clock.Timestamp };
+    const Completion = struct { id: u32, answer: Io.Cancelable!Answer };
+
+    fn init(runtime: Runtime, io: Io, host: Host) Error!Driver {
+        const buffer = try runtime.allocator.alloc(Completion, max_pending);
+        return .{
+            .gpa = runtime.allocator,
+            .io = io,
+            .host = host,
+            .answers = .init(buffer),
+            .buffer = buffer,
+        };
+    }
+
+    fn deinit(driver: *Driver) void {
+        driver.workers.cancel(driver.io);
+        driver.gpa.free(driver.buffer);
+        driver.timers.deinit(driver.gpa);
+    }
+
+    fn invoke(driver: *Driver, call: Call) Io.Cancelable!void {
+        assert(call.timer_ms == null);
+        const tool = driver.host.tool.?;
+        const answer = tool(driver.host.context, driver.io, call);
+        driver.answers.putOneUncancelable(driver.io, .{
+            .id = call.id,
+            .answer = answer,
+        }) catch unreachable;
+        driver.wake.set(driver.io);
+    }
+
+    fn step(driver: *Driver, cell: *Cell) (Error || Io.Cancelable)!void {
+        assert(cell.current.status == .waiting);
+        assert(cell.calls.items.len != 0);
+        var i: u32 = 0;
+        while (i < driver.timers.items.len) {
+            if (cell.find(driver.timers.items[i].id) == null) {
+                _ = driver.timers.orderedRemove(i);
+            } else i += 1;
+        }
+        for (cell.current.events) |event| {
+            if (event != .call) continue;
+            const index = cell.find(event.call.id) orelse continue;
+            const call = cell.calls.items[index];
+            if (call.timer_ms) |delay| {
+                try driver.timers.append(driver.gpa, .{
+                    .id = call.id,
+                    .deadline = .fromNow(driver.io, .{
+                        .clock = .awake,
+                        .raw = .fromMilliseconds(delay),
+                    }),
+                });
+            } else if (driver.host.tool != null) {
+                driver.workers.async(driver.io, invoke, .{ driver, call });
+            }
+        }
+        if (driver.host.tool == null) {
+            for (cell.current.pending) |call| {
+                if (call.timer_ms != null) continue;
+                const message = try driver.gpa.print("Unknown tool: {s}", .{call.tool});
+                defer driver.gpa.free(message);
+                return cell.reject(.{ .id = call.id, .message = message });
+            }
+        }
+        var next: ?Timer = null;
+        for (driver.timers.items) |timer| {
+            if (next == null or timer.deadline.compare(.lt, next.?.deadline)) next = timer;
+        }
+        const timeout: Io.Timeout = if (next) |timer| .{ .deadline = timer.deadline } else .none;
+        while (true) {
+            // Reset before reading the queue. A worker that races the read sets it again.
+            driver.wake.reset();
+            var ready: [1]Completion = undefined;
+            const n = driver.answers.get(driver.io, &ready, 0) catch |err| switch (err) {
+                error.Canceled => return error.Canceled,
+                error.Closed => unreachable,
+            };
+            if (n != 0) {
+                const id = ready[0].id;
+                return switch (try ready[0].answer) {
+                    .value => |value| cell.resolve(.{ .id = id, .value = value }),
+                    .message => |message| cell.reject(.{ .id = id, .message = message }),
+                };
+            }
+            driver.wake.waitTimeout(driver.io, timeout) catch |err| switch (err) {
+                error.Canceled => return error.Canceled,
+                error.Timeout => return cell.resolve(.{ .id = next.?.id }),
+            };
+        }
+    }
+};

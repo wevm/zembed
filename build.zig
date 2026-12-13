@@ -109,6 +109,12 @@ pub fn build(b: *std.Build) void {
             .{ .name = "cellrun", .module = b.createModule(.{ .root_source_file = b.path("src/cell/cellrun.zig"), .target = target, .optimize = optimize }) },
         },
     });
+    const sdk = b.addModule("sdk", .{
+        .root_source_file = b.path("src/sdk/root.zig"),
+        .target = target,
+        .optimize = optimize,
+        .imports = &.{.{ .name = "backend", .module = cell }},
+    });
     const zembed_cell = b.addExecutable(.{ .name = "zembed-cell", .root_module = b.createModule(.{ .root_source_file = b.path("src/cell/main.zig"), .target = target, .optimize = optimize, .imports = &.{.{ .name = "backend", .module = cell }} }) });
     zembed_cell.root_module.strip = strip;
     // Linux cells build JS traces from VM frames. Keep native unwinding for debug builds.
@@ -140,16 +146,42 @@ pub fn build(b: *std.Build) void {
     // ZLS does, so it never reads the tables below or builds the oracle.
     if (!b.isRoot()) return;
 
+    const rust = b.addLibrary(.{
+        .name = "zembed",
+        .root_module = b.createModule(.{
+            .root_source_file = b.path("bindings/rust/bridge.zig"),
+            .target = target,
+            .optimize = optimize,
+            .pic = true,
+            .imports = &.{.{ .name = "backend", .module = cell }},
+        }),
+    });
+    rust.bundle_compiler_rt = true;
+    b.step("rust", "Build the native Rust bridge").dependOn(&b.addInstallArtifact(rust, .{}).step);
+
     const check = b.step("check", "Compile everything, run nothing");
     const check_shard = b.option([]const u8, "check-shard", "Compile only programs I, I+N, and so on, as I/N (default 0/1)");
     var checks: Check = .{ .step = check, .shard = parseShard(check_shard orelse "0/1") };
     checks.add(&zembed_cell.step);
     const test_step = b.step("test", "Run the snapshot reader's corpus and the module graphs");
 
+    const sdk_parity = b.addExecutable(.{
+        .name = "sdk-parity",
+        .root_module = b.createModule(.{
+            .root_source_file = b.path("tests/sdk/parity.zig"),
+            .target = target,
+            .optimize = optimize,
+            .imports = &.{.{ .name = "sdk", .module = sdk }},
+        }),
+    });
+    b.step("sdk-parity", "Install the Zig SDK transcript host").dependOn(
+        &b.addInstallArtifact(sdk_parity, .{}).step,
+    );
+
     // Each program in examples/, built against the public modules and run.
     const examples = b.step("examples", "Build and run each example");
-    for ([_][]const u8{ "evaluate", "cell" }) |name| {
-        const exe = b.addExecutable(.{ .name = b.fmt("example-{s}", .{name}), .root_module = b.createModule(.{ .root_source_file = b.path(b.fmt("examples/{s}.zig", .{name})), .target = target, .optimize = optimize, .imports = &.{ .{ .name = "zembed", .module = zembed }, .{ .name = "cell", .module = cell } } }) });
+    for ([_][]const u8{ "evaluate", "cell", "sdk" }) |name| {
+        const exe = b.addExecutable(.{ .name = b.fmt("example-{s}", .{name}), .root_module = b.createModule(.{ .root_source_file = b.path(b.fmt("examples/{s}.zig", .{name})), .target = target, .optimize = optimize, .imports = &.{ .{ .name = "zembed", .module = zembed }, .{ .name = "cell", .module = cell }, .{ .name = "sdk", .module = sdk } } }) });
         checks.add(&exe.step);
         examples.dependOn(&parallel(b.addRunArtifact(exe)).step);
     }
@@ -535,10 +567,11 @@ fn cellWasm(
     cell_wasm.entry = .disabled;
     cell_wasm.rdynamic = true;
     cell_wasm.wasi_exec_model = .reactor;
+    // Repeat size passes to a fixed point. The typed SDK saves another 1,496 bytes.
     const run = b.addSystemCommand(&.{
-        wasm_opt,                   "-Oz",                               "--strip-debug",           "--strip-producers",
-        "--enable-bulk-memory-opt", "--enable-call-indirect-overlong",   "--enable-extended-const", "--enable-multivalue",
-        "--enable-mutable-globals", "--enable-nontrapping-float-to-int", "--enable-sign-ext",
+        wasm_opt,                            "-Oz",                             "--converge",              "--strip-debug",       "--strip-producers",
+        "--enable-bulk-memory-opt",          "--enable-call-indirect-overlong", "--enable-extended-const", "--enable-multivalue", "--enable-mutable-globals",
+        "--enable-nontrapping-float-to-int", "--enable-sign-ext",
     });
     run.addArtifactArg(cell_wasm);
     run.addArg("-o");

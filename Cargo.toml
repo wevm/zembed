@@ -1,0 +1,39 @@
+[workspace]
+members = ["bindings/rust"]
+resolver = "3"
+
+[workspace.package]
+rust-version = "1.85"
+
+[workspace.dependencies]
+# The bridge carries nested JSON values and escaped guest strings in each cell report.
+serde_json = "1"
+
+[workspace.lints.rust]
+missing_docs = "warn"
+unreachable_pub = "warn"
+unsafe_code = "deny"
+
+[workspace.lints.clippy]
+all = { level = "warn", priority = -1 }
+pedantic = { level = "warn", priority = -1 }
+dbg_macro = "warn"
+expect_used = "warn"
+indexing_slicing = "warn"
+module_name_repetitions = "allow"
+must_use_candidate = "allow"
+panic = "warn"
+print_stderr = "warn"
+print_stdout = "warn"
+similar_names = "allow"
+todo = "warn"
+too_many_lines = "allow"
+undocumented_unsafe_blocks = "warn"
+unimplemented = "warn"
+unwrap_used = "warn"
+
+[profile.release]
+opt-level = 3
+lto = "fat"
+codegen-units = 1
+strip = "symbols"

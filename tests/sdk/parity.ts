@@ -1,0 +1,120 @@
+/**
+ * Exchange real snapshots across all nine SDK pairs. Every worker checks the same
+ * hand-computed transcript, including the absence of duplicate events on restore.
+ * @module
+ */
+import * as assert from 'node:assert/strict'
+import * as child from 'node:child_process'
+import { Runtime, type State } from '../../bindings/ts/dist/index.js'
+
+const runtime = await Runtime.create({ typescript: true })
+const cases = [
+  {
+    source: `
+      const first = tools.a(7)
+      text('between')
+      const second = tools.b(11).catch(error => error.message)
+      store('key', 3)
+      yield_control()
+      const n: number = await first
+      text([n, await second, load('key')])`,
+    slice: 0,
+    start: 'waiting[1,2,]a:1:7|text:between|b:2:11|key=3|yield|',
+    resume: 'waiting[1,2,]waiting[1,]done[]text:[42,"denied",3]|',
+  },
+  {
+    source: `
+      let total: number = 0
+      for (let i = 1; i <= 5000; ++i) total += i
+      text(total + await tools.offset(1))`,
+    slice: 500,
+    start: 'paused[]',
+    resume: 'paused[]waiting[1,]offset:1:1|done[]text:12502542|',
+  },
+  {
+    source: `
+      const id = setTimeout(() => text('unexpected'), 123)
+      clearTimeout(id)
+      text(await tools.b(0).catch(() => 'caught'))`,
+    slice: 0,
+    start: 'waiting[2,]setTimeout:1:123|clear:1|b:2:0|',
+    resume: 'waiting[2,]done[]text:caught|',
+  },
+] as const
+
+type Scenario = (typeof cases)[number]
+type Worker = (scenario: Scenario, snapshot?: Uint8Array) => {
+  line: string
+  bytes: Uint8Array
+}
+
+function native(path: string): Worker {
+  return (scenario, snapshot) => {
+    const bytes = child.execFileSync(path, [scenario.source, String(scenario.slice)], {
+      input: snapshot ?? new Uint8Array(),
+      maxBuffer: 9 << 20,
+      timeout: 10000,
+    })
+    const end = bytes.indexOf(10)
+    assert.ok(end >= 0)
+    return { bytes: bytes.subarray(end + 1), line: bytes.toString('utf8', 0, end) }
+  }
+}
+
+function describe(state: State) {
+  let line = `${state.status}[${state.pending.map(call => `${call.id},`).join('')}]`
+  for (const event of state.events) {
+    switch (event.type) {
+      case 'tool': line += `${event.name}:${event.id}:${JSON.stringify(event.input)}|`; break
+      case 'timer': line += `setTimeout:${event.id}:${event.delayMs}|`; break
+      case 'timer-cleared': line += `clear:${event.id}|`; break
+      case 'text': line += `text:${event.text}|`; break
+      case 'store': line += `${event.key}=${JSON.stringify(event.value)}|`; break
+      case 'yield': line += 'yield|'; break
+      case 'image': assert.fail('Unexpected image.')
+    }
+  }
+  return line
+}
+
+const wasm: Worker = (scenario, snapshot) => {
+  const cell = snapshot ? runtime.restore({ snapshot }) : runtime.start({
+    language: 'ts', limits: { slice: scenario.slice }, source: scenario.source,
+  })
+  try {
+    let line = describe(cell.state)
+    if (!snapshot) return { bytes: cell.snapshot(), line }
+    for (let step = 0; step < 1024; step++) {
+      const state = cell.state
+      if (state.status === 'paused') cell.proceed()
+      else if (state.status === 'waiting') {
+        const call = state.pending.at(-1)
+        assert.ok(call)
+        if (call.id === 2) cell.reject({ id: call.id, message: 'denied' })
+        else cell.resolve({ id: call.id, value: 42 })
+      } else return { bytes: new Uint8Array(), line }
+      if (cell.state.status !== 'paused') line += describe(cell.state)
+    }
+    assert.fail('Too many steps.')
+  } finally {
+    cell.close()
+  }
+}
+
+const workers = {
+  rust: native('target/debug/examples/parity'),
+  wasm,
+  zig: native('zig-out/bin/sdk-parity'),
+}
+for (const scenario of cases) {
+  for (const [from, start] of Object.entries(workers)) {
+    const checkpoint = start(scenario)
+    assert.equal(checkpoint.line, scenario.start, from)
+    assert.ok(checkpoint.bytes.length > 0)
+    for (const [to, restore] of Object.entries(workers)) {
+      const result = restore(scenario, checkpoint.bytes)
+      assert.equal(result.line, scenario.resume, `${from} to ${to}`)
+    }
+  }
+}
+process.stdout.write(`Differential (3): ${cases.length} scenarios across all nine SDK pairs.\n`)

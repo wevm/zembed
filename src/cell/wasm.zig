@@ -11,6 +11,10 @@
 //! - `zcc_allocate(len) -> ptr` and `zcc_free(ptr, len)`: memory for arguments.
 //! - `zcc_open(memory_bytes, max_checks) -> cell` and `zcc_close(cell)`: a cell with
 //!   `Cell.Limits` of these values.
+//! - `zcc_open_sliced` takes a third argument, the fuel per slice. A pause returns 3.
+//!   `zcc_proceed(cell)` continues it or returns -1 at any other stop.
+//! - `zcc_waiting(cell)` replaces the report with all outstanding calls at a wait. After
+//!   restore from a pause, earlier calls become visible only once the cell waits again.
 //! - `zcc_recycle(cell) -> 0 or -1`: `Cell.recycle`, which makes a cell that ended a fresh one
 //!   with the same limits, or -1 when it fails and the host closes the cell.
 //! - `zcc_start(cell, context, context_len, source, len) -> state`: `Cell.start`, with `State`
@@ -20,10 +24,10 @@
 //!   cell does not wait on.
 //! - `zcc_report(cell) -> ptr` and `zcc_report_len(cell) -> len`: `Cell.report`, valid until the
 //!   cell's next call.
-//! - `zcc_snapshot(cell) -> (len << 32) | ptr`: `Cell.snapshot` of a cell that waits, in memory
+//! - `zcc_snapshot(cell) -> (len << 32) | ptr`: a waiting or paused cell, in memory
 //!   the host frees with `zcc_free(ptr, len)`, or 0 when the cell cannot write one.
 //! - `zcc_thaw(memory_bytes, max_checks, bytes, len) -> cell`: `Cell.thaw` of a snapshot, whose
-//!   report lists every call it waits on (`Cell.writeWaiting`), or 0.
+//!   report lists every call at a wait (`Cell.writeWaiting`), or 0. A pause has no report.
 const std = @import("std");
 const Cell = @import("backend").Cell;
 pub const zjs_typescript = @import("features").typescript;
@@ -52,12 +56,21 @@ export fn zcc_free(ptr: ?[*]u8, len: u32) void {
 }
 
 export fn zcc_open(memory_bytes: u32, max_checks: u64) ?*Cell {
+    return zcc_open_sliced(memory_bytes, max_checks, 0);
+}
+
+export fn zcc_open_sliced(memory_bytes: u32, max_checks: u64, slice: u64) ?*Cell {
     const cell = gpa.create(Cell) catch return null;
-    cell.* = Cell.open(.{ .memory_bytes = memory_bytes, .max_checks = max_checks }) catch {
+    cell.* = Cell.open(.{ .memory_bytes = memory_bytes, .max_checks = max_checks, .slice = slice }) catch {
         gpa.destroy(cell);
         return null;
     };
     return cell;
+}
+
+export fn zcc_proceed(cell: *Cell) i32 {
+    const state = cell.proceed() catch return -1;
+    return @intCast(@backingInt(state));
 }
 
 export fn zcc_recycle(cell: *Cell) i32 {
@@ -81,7 +94,7 @@ export fn zcc_start(
         @backingInt(cell.start(bytesOf(context, context_len), bytesOf(source, len))),
     );
     std.debug.assert(state >= 0);
-    std.debug.assert(state <= 2);
+    std.debug.assert(state <= 3);
     return state;
 }
 
@@ -105,12 +118,16 @@ export fn zcc_resolve(cell: *Cell, id: u32, json: ?[*]const u8, len: u32, failed
     const state = cell.resolve(id, bytesOf(json, len), failed != 0) catch return -1;
     const value: i32 = @intCast(@backingInt(state));
     std.debug.assert(value >= 0);
-    std.debug.assert(value <= 2);
+    std.debug.assert(value <= 3);
     return value;
 }
 
 export fn zcc_report(cell: *Cell) [*]const u8 {
     return cell.report().ptr;
+}
+
+export fn zcc_waiting(cell: *Cell) i32 {
+    return if (cell.writeWaiting()) 0 else -1;
 }
 
 export fn zcc_report_len(cell: *Cell) u32 {
@@ -143,6 +160,7 @@ export fn zcc_thaw(memory_bytes: u32, max_checks: u64, bytes: ?[*]const u8, len:
             gpa.destroy(cell);
             return null;
         };
+        if (cell.run.phase == .paused) return cell;
         if (!cell.writeWaiting()) {
             cell.close();
             gpa.destroy(cell);
