@@ -367,7 +367,7 @@ On a long sample, the native interpreter can optimize a hot loop. A new worker n
 
 Each instruction names its operands through a fixed window in its frame. Native and Wasm use the same windows, including across a pause. The [collector](src/liveness.zig) drops references in locals that no continuation reads.
 
-This build writes snapshot 10 against realm image 8. The new tool prelude changes the realm hash. Finish image 7 jobs on their original engine before retiring it. A checksum detects corruption, but hosts must authenticate snapshots before loading them.
+Snapshot compatibility can change between builds before launch. A checksum detects corruption, but hosts must authenticate snapshots before loading them.
 
 ### Performance
 

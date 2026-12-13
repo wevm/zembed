@@ -3,18 +3,25 @@
 // with resolve, so a cell suspends between host round trips with no thread and no callback.
 // `context` is JSON from the engine: the session's stored values, the bytes left for more, and
 // the deferred tools' `ALL_TOOLS` entries.
-(function (g, exit, context, slot, callHost, settle) {
+(function (g, exit, slot, callHost, settle) {
   'use strict'
   let pending = []
   const waiters = new Map()
   let output = []
-  const { all_tools: allTools = [], room, stored } = JSON.parse(context)
   // Each value as JSON text, so `load` returns a fresh copy, as a structured clone would.
-  const values = new Map(stored.map((entry) => [entry.key, entry.value]))
+  const values = new Map()
   let writes = []
   const slots = new Map()
-  let left = room
-  slot[11] = 1
+  let left
+  // The host snapshots the pristine module before it supplies any session data.
+  // Initialization replaces itself with the first call id before user code runs.
+  slot[11] = (context) => {
+    const data = JSON.parse(context)
+    if (data.all_tools !== undefined) g.ALL_TOOLS = data.all_tools
+    left = data.room
+    for (const entry of data.stored) values.set(entry.key, entry.value)
+    slot[11] = 1
+  }
   let yielded = false
   // `setTimeout` ids, each with the call id its timer travels as, and the cleared timers' call
   // ids, which the host settles without running anything.
@@ -162,8 +169,8 @@
     },
   )
   slot[8] = g.tools
-  // The host lists tools left out of `exec`'s description here, each `{ name, description }`.
-  g.ALL_TOOLS = allTools
+  // Reserve the global in enumeration order, even when the host supplies no tools.
+  g.ALL_TOOLS = []
   g.text = (value) => {
     slot[5] = true
     output.push({ text: stringify(value), type: 'text' })
@@ -232,4 +239,4 @@
     yielded = true
   }
   g.exit = exit
-})(globalThis, __zc_exit, __zc_context, __zc_slot, __zc_call, __zc_settle)
+})(globalThis, __zc_exit, __zc_slot, __zc_call, __zc_settle)

@@ -22,12 +22,10 @@ const Prelude = struct {
     // The single-threaded wasm host expands this once alongside the realm.
     var decoded: [source_size]u8 = undefined;
 };
-const prelude: []const u8 = if (@hasDecl(realm_image, "stored_source"))
-    realm_image.bytes[js.image_header..][0..source_size]
-else if (@hasDecl(realm_image, "source"))
+const prelude: []const u8 = if (@hasDecl(realm_image, "source"))
     &Prelude.decoded
 else
-    @embedFile("prelude.js");
+    realm_image.bytes[js.image_header..][0..source_size];
 
 /// The cell's memory. Natively the page allocator commits the heap's pages as it touches them,
 /// and in `zembed-cell.wasm` the wasm allocator grows linear memory, whose new pages the
@@ -273,7 +271,6 @@ const Layout = struct {
 // One private image for a repeated module. Only the trusted prelude and compiler have
 // run at this point. Never retain a user instruction's effects or a pending promise.
 const Prepared = struct {
-    context: []const u8,
     bytes: []u8,
     closure: Value,
     host: Value,
@@ -284,10 +281,12 @@ const Prepared = struct {
     pages: [16]u32,
     count: u32,
 
-    fn capture(cell: *Cell, context: []const u8, closure: Value) ?Prepared {
+    fn capture(cell: *Cell, closure: Value) ?Prepared {
         const vm = cell.vm;
         const top = vm.heap.top;
-        if (vm.collections != 0 or top - vm.pinned > 64 << 10 or context.len > 4096) return null;
+        if (vm.collections != 0 or top - vm.pinned > 64 << 10) return null;
+        assert(closure.isObject());
+        assert(vm.fp == 0);
         const perf = js.vm.props(vm, vm.realm.performance);
         const origin = for (perf) |*p| {
             if (p.value == Value.number(vm.time_origin) and vm.heap.strIs(p.key, "timeOrigin"))
@@ -304,30 +303,28 @@ const Prepared = struct {
             count += 1;
         }
         const len = count * 1024 + (top - vm.pinned);
-        const bytes = cell.gpa.alloc(u8, len + context.len) catch return null;
+        const bytes = cell.gpa.alloc(u8, len) catch return null;
         for (offsets[0..count], 0..) |off, i| {
             const src = cell.memory[off..@min(off + 1024, vm.pinned)];
             @memcpy(bytes[i * 1024 ..][0..src.len], src);
         }
         @memcpy(bytes[count * 1024 .. len], cell.memory[vm.pinned..top]);
-        @memcpy(bytes[len..], context);
-        return .{ .context = bytes[len..], .bytes = bytes, .closure = closure, .host = vm.extra_roots[1], .slot = vm.extra_roots[3], .fuel = cell.fuel - vm.fuel, .origin = @intCast(origin), .top = top, .pages = offsets, .count = count };
+        return .{ .bytes = bytes, .closure = closure, .host = vm.extra_roots[1], .slot = vm.extra_roots[3], .fuel = cell.fuel - vm.fuel, .origin = @intCast(origin), .top = top, .pages = offsets, .count = count };
     }
 
     fn load(image: *const Prepared, cell: *Cell) void {
         const vm = cell.vm;
         assert(vm.collections == 0);
         assert(vm.fp == 0);
+        @memcpy(cell.memory[vm.pinned..image.top], image.bytes[image.count * 1024 ..]);
+        vm.heap.top = image.top;
         for (image.pages[0..image.count], 0..) |off, i| {
             const dst = cell.memory[off..@min(off + 1024, vm.pinned)];
             @memcpy(dst, image.bytes[i * 1024 ..][0..dst.len]);
         }
-        const added = cell.memory[vm.pinned..image.top];
-        @memcpy(added, image.bytes[image.count * 1024 ..][0..added.len]);
         // The fresh clock and random seed belong to this run, never to the image.
         const origin: *Value = @ptrCast(@alignCast(cell.memory.ptr + image.origin));
         origin.* = Value.number(vm.time_origin);
-        vm.heap.top = image.top;
         vm.extra_roots[1] = image.host;
         vm.extra_roots[3] = image.slot;
         vm.fuel -= image.fuel;
@@ -523,44 +520,55 @@ pub const Cell = struct {
             std.mem.eql(u8, cell.source, source) and engine.heap.inject == 0 and engine.fuel == cell.fuel;
         if (!same) {
             const copy = cell.gpa.dupe(u8, source) catch return cell.fail("out of memory");
+            if (cell.prepared) |image| cell.gpa.free(image.bytes);
+            cell.prepared = null;
             cell.gpa.free(cell.source);
             cell.source = copy;
         }
         engine.sources[1] = .{ .name = "<prelude>", .text = prelude };
         engine.sources[2] = .{ .name = "<cell>", .text = cell.source };
         if (!is_wasm) if (cell.prepared) |*image| {
-            if (same and engine.fuel >= image.fuel and std.mem.eql(u8, image.context, context)) {
+            if (engine.fuel >= image.fuel) {
                 image.load(cell);
-                return cell.launch(image.closure);
+                return cell.launch(image.closure, context);
             }
             cell.gpa.free(image.bytes);
             cell.prepared = null;
         };
-        cell.setGlobals(context) catch return cell.fail("out of memory");
-        // The image holds the prelude compiled, so only a realm without it compiles it here.
-        const ran = if (engine.realm.host != 0)
-            js.call(engine, Value.object(engine.realm.host), .undefined, &.{})
-        else
-            js.evaluate(engine, scratch, prelude, .script, 1);
-        switch (ran) {
+        cell.setGlobals() catch return cell.fail("out of memory");
+        assert(engine.realm.host != 0);
+        switch (js.call(engine, Value.object(engine.realm.host), .undefined, &.{})) {
             .value => {},
             .threw => |e| return cell.failWith(e),
-            .syntax => |d| return cell.syntaxError(d, prelude, "<prelude>"),
             else => return cell.fail("out of memory"),
         }
         cell.clearGlobals() catch return cell.fail("out of memory");
         engine.extra_roots[1] = cell.global("__zc") catch return cell.fail("out of memory");
         const compiled = js.compile(engine, scratch, cell.source, .module, 2);
-        if (same and compiled == .value) cell.prepared = Prepared.capture(cell, context, compiled.value);
-        if (compiled == .value) return cell.launch(compiled.value);
+        if (compiled == .value) {
+            if (same) cell.prepared = Prepared.capture(cell, compiled.value);
+            return cell.launch(compiled.value, context);
+        }
         const plan = cellrun.step(&cell.run, .{ .start = cell.left() });
         cell.setFuel(plan);
         return cell.after(compiled);
     }
 
-    fn launch(cell: *Cell, closure: Value) State {
+    fn launch(cell: *Cell, closure: Value, context: []const u8) State {
+        const engine = cell.vm;
+        // Context initialization can collect and move the module before its first instruction.
+        engine.extra_roots[2] = closure;
+        const input = engine.heap.utf8(context) catch return cell.fail("out of memory");
+        const configure = engine.elements(engine.extra_roots[3])[11];
+        switch (js.call(engine, configure, .undefined, &.{Value.string(input)})) {
+            .value => {},
+            .threw => |e| return cell.failWith(e),
+            else => return cell.fail("out of memory"),
+        }
+        const module = engine.extra_roots[2];
+        engine.extra_roots[2] = .undefined;
         cell.setFuel(cellrun.step(&cell.run, .{ .start = cell.left() }));
-        return cell.after(js.call(cell.vm, closure, .undefined, &.{}));
+        return cell.after(js.call(engine, module, .undefined, &.{}));
     }
 
     /// The budget the cell has left: the engine's fuel and its overdraft.
@@ -644,7 +652,7 @@ pub const Cell = struct {
                 return if (st.phase == .done) .done else .waiting;
             },
             .failed => return switch (outcome) {
-                .syntax => |d| cell.syntaxError(d, cell.source, "<cell>"),
+                .syntax => |d| cell.syntaxError(d),
                 .threw => |e| cell.failWith(e),
                 .out_of_memory => cell.fail("out of memory"),
                 // A module that settled rejected.
@@ -837,12 +845,11 @@ pub const Cell = struct {
         return js.vm.getProp(engine, Value.object(engine.realm.global), try engine.key(name));
     }
 
-    fn setGlobals(cell: *Cell, context: []const u8) js.vm.Error!void {
+    fn setGlobals(cell: *Cell) js.vm.Error!void {
         const engine = cell.vm;
         const g = Value.object(engine.realm.global);
         const exit = try js.builtins.newNative(engine, js.builtins.nativeId("__intrinsics.exit"));
         try js.vm.setOwn(engine, g, try engine.key("__zc_exit"), exit, js.vm.prop_hidden);
-        try js.vm.setOwn(engine, g, try engine.key("__zc_context"), Value.string(try engine.heap.utf8(context)), js.vm.prop_hidden);
         engine.extra_roots[3] = try engine.newArray(12);
         try js.vm.setOwn(engine, g, try engine.key("__zc_slot"), engine.extra_roots[3], js.vm.prop_hidden);
         inline for (.{ "__zc_call", "__zc_settle" }, .{ "__intrinsics.cellCall", "__intrinsics.cellSettle" }) |key, name| {
@@ -853,7 +860,6 @@ pub const Cell = struct {
     fn clearGlobals(cell: *Cell) js.vm.Error!void {
         const engine = cell.vm;
         js.vm.deleteOwn(engine, engine.realm.global, try engine.key("__zc_exit"));
-        js.vm.deleteOwn(engine, engine.realm.global, try engine.key("__zc_context"));
         inline for (.{ "__zc_slot", "__zc_call", "__zc_settle" }) |key| js.vm.deleteOwn(engine, engine.realm.global, try engine.key(key));
     }
 
@@ -952,14 +958,14 @@ pub const Cell = struct {
         return .failed;
     }
 
-    fn syntaxError(cell: *Cell, d: js.compiler.Diagnostic, src: []const u8, name: []const u8) State {
+    fn syntaxError(cell: *Cell, d: js.compiler.Diagnostic) State {
         const engine = cell.vm;
-        const pos = Vm.position(src, d.at);
+        const pos = Vm.position(cell.source, d.at);
         var buf: [512]u8 = undefined;
         const text = if (d.bare)
             std.fmt.bufPrint(&buf, "{s}: {s}", .{ d.name, d.message }) catch "SyntaxError"
         else
-            std.fmt.bufPrint(&buf, "SyntaxError: {s}\n    at {s}:{d}:{d}\n", .{ d.message, name, pos.line, pos.col }) catch "SyntaxError";
+            std.fmt.bufPrint(&buf, "SyntaxError: {s}\n    at <cell>:{d}:{d}\n", .{ d.message, pos.line, pos.col }) catch "SyntaxError";
         const s = engine.heap.utf8(text) catch return cell.fail("out of memory");
         if (!cell.writeReport(Value.string(s))) return cell.fail("out of memory");
         return .failed;

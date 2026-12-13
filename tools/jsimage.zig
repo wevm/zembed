@@ -3,11 +3,10 @@
 //! the realm instead of building it (`js.restore`). It writes the image twice: compressed to
 //! OUT, for the wasm cell, and stored to STORED, for native cells.
 //!
-//! With a script and a source index, it also compiles the script, without running it, into
-//! the function that `Realm.host` keeps, so a cell that runs the same prelude each time skips
-//! compiling it.
+//! The cell reserves source 1 for the prelude. Both images keep its compiled function
+//! in `Realm.host` and retain the source for stack traces and Function.toString.
 //!
-//! jsimage OUT STORED [SCRIPT SOURCE_INDEX [COMPRESSED_SOURCE]]
+//! jsimage OUT STORED PRELUDE COMPRESSED_SOURCE
 const std = @import("std");
 const js = @import("js");
 const assert = std.debug.assert;
@@ -16,8 +15,8 @@ pub fn main(init: std.process.Init) !void {
     const io = init.io;
     const gpa = init.gpa;
     const args = try init.minimal.args.toSlice(init.arena.allocator());
-    if (args.len != 3 and args.len != 5 and args.len != 6) {
-        std.debug.print("usage: jsimage OUT STORED [SCRIPT SOURCE_INDEX [COMPRESSED_SOURCE]]\n", .{});
+    if (args.len != 5) {
+        std.debug.print("usage: jsimage OUT STORED PRELUDE COMPRESSED_SOURCE\n", .{});
         std.process.exit(2);
     }
     const memory = try gpa.alignedAlloc(u8, .@"16", 16 << 20);
@@ -36,21 +35,16 @@ pub fn main(init: std.process.Init) !void {
     defer gpa.destroy(engine);
     const buffers: js.Buffers = .{ .memory = memory, .stack = stack, .frames = frames, .handlers = handlers, .marks = marks, .regexp = regexp };
     try js.init(engine, gpa, buffers);
-    const script = if (args.len >= 5) try std.Io.Dir.cwd().readFileAlloc(io, args[3], gpa, .unlimited) else "";
+    const script = try std.Io.Dir.cwd().readFileAlloc(io, args[3], gpa, .unlimited);
     defer gpa.free(script);
-    if (args.len >= 5) {
-        const index = try std.fmt.parseInt(u32, args[4], 10);
-        switch (js.compile(engine, gpa, script, .script, index)) {
-            .value => |f| engine.realm.host = f.payload(),
-            else => return error.ScriptFailed,
-        }
+    switch (js.compile(engine, gpa, script, .script, 1)) {
+        .value => |f| engine.realm.host = f.payload(),
+        else => return error.ScriptFailed,
     }
-    if (args.len == 6) {
-        var source: std.Io.Writer.Allocating = .init(gpa);
-        defer source.deinit();
-        try js.lz.compress(gpa, script, &source.writer, 512);
-        try std.Io.Dir.cwd().writeFile(io, .{ .sub_path = args[5], .data = source.written() });
-    }
+    var source: std.Io.Writer.Allocating = .init(gpa);
+    defer source.deinit();
+    try js.lz.compress(gpa, script, &source.writer, 512);
+    try std.Io.Dir.cwd().writeFile(io, .{ .sub_path = args[4], .data = source.written() });
     // A collection before writing leaves out what building the realm left behind.
     js.gc.collect(engine);
     const scratch = try gpa.alloc(u8, engine.heap.top);
@@ -61,11 +55,11 @@ pub fn main(init: std.process.Init) !void {
         defer out.deinit();
         try js.writeImage(engine, gpa, &out.writer, stored);
         assert(out.written().len > 0);
-        if (stored and args.len == 6) {
+        if (stored) {
             // Reuse the alignment gap for Function.toString and exception locations.
             if (script.len > js.stored_heap_offset - js.image_header) return error.PreludeTooLong;
             @memcpy(out.written()[js.image_header..][0..script.len], script);
-        } else if (!stored) {
+        } else {
             // A cell may thaw a native snapshot on wasm. Both must hash the same realm.
             const decoded = try js.decodeImage(gpa, out.written());
             defer gpa.free(decoded);

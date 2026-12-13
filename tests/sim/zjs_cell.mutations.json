@@ -5,8 +5,8 @@
     {
       "id": "stale_context",
       "breaks": "a recycled module reads the current stored values",
-      "find": "and std.mem.eql(u8, image.context, context)",
-      "replace": ""
+      "find": "return cell.launch(image.closure, context);",
+      "replace": "return cell.launch(image.closure, empty_context);"
     },
     {
       "id": "stage_not_saved",

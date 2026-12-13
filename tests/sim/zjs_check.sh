@@ -20,7 +20,7 @@ esac
 # and the sim embeds the stored one, as native cells do.
 # Exit 3, a mutant that does not build, which mutate counts as missed, not caught.
 "$zig" build-exe -O Debug --cache-dir "$out/cache" --dep js -Mroot=tools/jsimage.zig -Mjs="$out/js/zembed.zig" -femit-bin="$out/jsimage" >/dev/null 2>&1 || exit 3
-"$out/jsimage" "$out/realm.img" "$out/realm.stored" src/cell/prelude.js 1 >/dev/null 2>&1 || exit 3
+"$out/jsimage" "$out/realm.img" "$out/realm.stored" src/cell/prelude.js "$out/prelude.lz" >/dev/null 2>&1 || exit 3
 printf 'const data align(16 << 10) = @embedFile("realm.stored").*;\npub const bytes: []const u8 = &data;\n' > "$out/image.zig"
 # The image tool builds Debug, which compiles fastest and records the same image. The sim builds
 # ReleaseSafe, which keeps every safety check: a clean run of 200 seeds took 85 s this way, 205 s
