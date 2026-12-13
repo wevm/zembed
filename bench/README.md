@@ -1,132 +1,69 @@
-# Benchmarks
+# Code Mode benchmarks
 
-`zig build bench` runs 26 local scripts and 13 Code Mode sessions on zembed. No other engine or upstream harness is necessary.
-Pass any combination of CLI binaries to compare the same scripts side by side.
+| Lowest median across 29 scripts | zembed `4cc3a59` | djs `21eda41a` | QuickJS `1febd3c` |
+| :--- | ---: | ---: | ---: |
+| CPU time | **26** | 0 | 3 |
+| Elapsed time | **26** | 0 | 3 |
+| Peak resident memory | **27** | 0 | 2 |
 
-```sh
-# Run three rounds on zembed, then focus on seven memory workloads.
-zig build bench
-zig build bench -- --filter memory --rounds 5
+Medians of nine runs per case on one Linux x86-64 CPU. All 783 script results matched the expected output.
 
-# Compare four installed engines. Rotate each through first place twice.
-zig build bench -- --rounds 8 --djs djs --ibex ibex --qjs qjs
-```
+[All medians](results.md) · [Method and builds](METHOD.md) · [Raw samples](samples.csv)
 
-The local script table reports median elapsed milliseconds and median peak resident memory in MiB.
-Each sample starts a fresh process and includes startup, compilation, execution and exit.
-RSS includes the engine and allocator. It does not measure live JavaScript bytes alone.
+## CPU time per script
 
-`--filter` matches part of a workload name and skips the separate lifecycle report.
-`--rounds` accepts 1 through 1,000. The runner rejects a wrong answer or an empty selection.
-`zig build test` checks the answers once without a speed threshold.
+| Process CPU (ms) | zembed | djs | QuickJS |
+| :--- | ---: | ---: | ---: |
+| Start and print 1 | **0.397** | 1.477 | 1.400 |
+| 3 million loop iterations | **39.109** | 184.612 | 86.271 |
+| 40,000 JSON rows | **19.996** | 36.382 | 65.288 |
+| 50,000 promise waits | **6.067** | 11.649 | 21.581 |
+| Sort 100,000 objects | **136.993** | 342.701 | 196.039 |
+| Search a log line 1,000 times | **4.620** | 21.464 | 131.779 |
+| Insert 100,000 map entries, keep 1,000 | 13.085 | 32.883 | **12.946** |
+| Rotate 160 batches of 5,000 objects | 165.538 | 232.218 | **157.630** |
+| Cycle through 64 buffers | 82.382 | 115.587 | **58.276** |
 
-## Code Mode sessions
+## QuickJS uses less memory when buffers and objects rotate
 
-The [session driver](sessions.zig) adapts the 12 workloads from the comparison with [Nanocode](https://github.com/nanocodexyz/nanocode/tree/8c114a505122ef5da8d3b5e00e1005ba52d43121) and adds a 1,000-cell counter.
-Each sample starts one `zembed-cell` and checks every reply. The table reports median process CPU (user plus system) and peak RSS, including startup.
+| Peak RSS (MiB) | zembed | djs | QuickJS |
+| :--- | ---: | ---: | ---: |
+| Start and print 1 | **2.11** | 4.95 | 3.92 |
+| Sort 100,000 objects | **23.40** | 28.11 | 24.83 |
+| Rotate 160 batches of 5,000 objects | 18.73 | 9.66 | **7.44** |
+| Touch one 16 MiB buffer | **18.27** | 21.29 | 19.74 |
+| Cycle through 64 buffers of 1 to 8 MiB | 62.59 | 26.44 | **21.93** |
 
-| Rows | Work per process |
-| --- | --- |
-| `cold`, `warm` | Store 42 once or 100 times. |
-| `numeric`, `loops` | Sum 500,000 integers once or 20 times. |
-| `heap`, `objects` | Build and read 10,000 labeled objects once or 20 times. |
-| `sequential`, `tools` | Await 128 echoes in order once or 20 times. |
-| `parallel` | Settle 64 calls in reverse order and check the weighted sum. |
-| `yield` | Check both texts, the yield flag and the stored result. |
-| `store`, `store-long` | Increment the stored counter across 100 or 1,000 cells with identical source. |
-| `journal` | Record 128 answers and replay them against the next cell's calls. |
+![Resident memory over elapsed milliseconds for each engine during object and buffer rotation](streams.png)
 
-The session rows measure the stock cell protocol, including its JSON work. They exclude Nanocode's Rust adapter, hold and release events, and journal implementation.
-The file CLIs cannot reuse a cell process, so these rows compare zembed builds only.
+Each line tracks one separate run. Dots mark the last sample before exit. [Trace data](trace.csv)
 
-```sh
-# Run just the stateful rows, then compare every session with the CI reference.
-zig build bench -- --filter session-store --rounds 12
-git worktree add --detach ../reference 70127847dfbd54e400569898edb430450827efd6
-(cd ../reference && zig build -Doptimize=ReleaseSafe)
-zig build bench -- --session-baseline ../reference/zig-out/bin/zembed-cell --rounds 12
-```
+## Long sessions on zembed
 
-`--session-baseline` requires at least nine rounds and alternates which binary runs first. CI runs 12 pairs per row on Linux.
-A median increase above 20% fails the row if the increase also exceeds 0.25 ms for CPU or 0.5 MiB for RSS.
+| Work in one process | Cells | Total CPU (ms) | Peak RSS (MiB) |
+| :--- | ---: | ---: | ---: |
+| 50,000 increments of one stored counter | 50,000 | 446.580 | 2.30 |
+| 10 million labeled objects | 1,000 | 1,315.638 | 3.62 |
+| 128,000 sequential tool calls | 1,000 | 333.679 | 2.38 |
 
-## Local scripts
+![Cumulative CPU seconds and current RSS over elapsed seconds in three zembed sessions](sessions.png)
 
-The [local scripts](workloads.zig) adapt workload ideas, so their scores do not reproduce upstream tables.
+The djs and QuickJS file commands start a new process per script. Only zembed runs the persistent cell protocol here. [Long-session samples](soak.csv)
 
-- **Ibex:** `app-` tests one, two and four object shapes, schema validation and generator iteration.
-- **djs:** `array-` covers push and pop, callbacks and numeric sort.
-- **QuickJS:** `micro-` covers arithmetic, property updates, closures and UTF-16 replacement.
-- **Memory:** `memory-live-` keeps 1,000 to 100,000 objects reachable. `memory-u8-` writes and reads every 4 KiB of 1, 4 and 16 MiB buffers. `memory-map-churn` inserts 100,000 entries and keeps the last 1,000.
+## All 13 standard sessions on zembed
 
-On Linux x86-64, zembed led all 26 elapsed and peak RSS medians in separate runs of eight and
-16 rounds on core 2 on 2026-12-12. The [engine table](#the-engines) lists the builds.
-The 16-round run produced these memory figures. Results depend on the machine and workload.
-
-| Peak RSS (MiB) | zembed | djs | Ibex | QuickJS |
-| --- | ---: | ---: | ---: | ---: |
-| Empty cell | 2.20 | 4.89 | 11.12 | 3.90 |
-| Map churn | 3.55 | 5.51 | 16.26 | 4.11 |
-| 1,000 live objects | 2.29 | 4.99 | 11.20 | 4.05 |
-| 10,000 live objects | 3.13 | 5.93 | 11.33 | 4.98 |
-| 100,000 live objects | 11.51 | 12.65 | 18.30 | 13.76 |
-| 1 MiB buffer | 3.23 | 5.87 | 12.04 | 4.77 |
-| 4 MiB buffer | 6.23 | 8.89 | 14.99 | 7.58 |
-| 16 MiB buffer | 18.36 | 21.21 | 27.16 | 19.71 |
-
-## Memory across cells
-
-`zig build cell-memory -Dcells=10000` opens up to 10,000 Linux cells with 64 MiB heap limits.
-Each sets a distinct prototype property, waits on the host, resumes, then checks isolation after recycle.
-The limits reserve address space. Linux commits pages on demand.
-
-The table reports median process PSS in MiB over three alternating pairs on Linux x86-64.
-PSS divides a shared page among its mappings. RSS counts the same page once per mapping.
-
-| Cells | Wait, `ec7fd12` | Wait, shared | Recycle, `ec7fd12` | Recycle, shared |
-| ---: | ---: | ---: | ---: | ---: |
-| 1 | 2.56 | 2.49 | 3.06 | 2.50 |
-| 100 | 11.41 | 8.38 | 58.39 | 8.01 |
-| 1,000 | 517.91 | 61.37 | 561.37 | 57.48 |
-| 10,000 | 5,582.79 | 591.21 | 5,591.09 | 552.17 |
-
-`zig build test` checks 512 Linux x86-64 cells and 128 cells inside one WASI instance.
-The Linux check also holds up to eight 4 MiB arrays and requires recycle to release at least
-3.5 MiB per array. The WASI check repeats the fleet and bounds linear memory growth.
-
-After `zig build wasm`, run `node --no-warnings tests/migration/fleet.mjs zig-out/bin/zembed-cell.wasm 512`.
-With 1 MiB heap limits, median Node RSS after the second recycle fell from 626 to 159 MiB
-over three pairs. Linear memory fell from 2,585 to 2,066 MiB. Separate instances do not share a template.
-
-## Cell metrics and lifecycle
-
-The [runner](cells.zig) shares the startup and CPU scripts with `zig build cell-metrics`.
-Only `cell-metrics` reports the Wasm download size. Lifecycle rows require a matching host protocol.
-
-- **Cell startup and peak memory, empty cell.** A process that runs `text(1)`, and its peak resident set.
-- **Warm cell.** The median of 20 `text(1)` calls after the first in one `zembed-cell` process.
-- **Nested call round trip.** 200 awaited host calls in a row, per call, over the `zembed-cell` protocol.
-- **CPU rows.** Seven fixed workloads in `bench/cells.zig`: a numeric loop, function calls, JSON, regular expressions, strings, a Map of 100,000 objects that it sorts, and promises.
-- **Peak memory, 100,000 objects.** The peak resident set of the objects workload.
-- **Snapshot size and thaw.** A cell that holds 20,000 objects and waits on a call writes a snapshot, then a fresh process thaws it, settles the call, and finishes. `bench/cell_snap.zig` drives zembed, and `djs run --snapshot-after` and `djs resume` drive djs. ibex snapshots a whole realm, not a cell paused on a call.
-- **Cell wasm download.** `zembed-cell.wasm` through `wasm-opt -Oz`, at gzip level 9.
-
-## The engines
-
-| Engine | Revision | Build | How a cell runs |
-| --- | --- | --- | --- |
-| zembed | this repository | ReleaseSafe, stripped | `zembed-cell` |
-| djs | earendil-works/djs `21eda41a` | `cargo build --release` | `djs run --body FILE` |
-| Ibex | expo/ibex `97a44c3` | `cargo build --release -p ibex-standalone --bin ibex` | `ibex run --bundler native FILE` |
-| QuickJS | bellard/quickjs `1febd3c` | `make qjs` | `qjs -m FILE` |
-
-## Uphill
-
-```sh
-# zembed only
-zig build cell-metrics
-# All three engines, with djs and ibex built from their pinned revisions
-zig build cell-metrics -Dcell-metrics-djs=/tmp/djs/target/release/djs -Dcell-metrics-ibex=/tmp/ibex/target/release/ibex
-```
-
-Uphill runs the same command 5 times in CI, scores each row against the best engine's value in `.agents/uphill/uphill.baseline.yaml`, and publishes the report that the README's badge reads. CI builds neither djs nor ibex, so their rows appear only in a run that names their binaries. `zig build budget` checks the byte sizes of `zembed-cell` and `zembed-cell.wasm` against `bench/budgets.zon` in every `verify`.
+| Session | Cells | Work per cell | Total CPU (ms) | Peak RSS (MiB) |
+| :--- | ---: | :--- | ---: | ---: |
+| Cold | 1 | Store 42 | 0.333 | 2.16 |
+| Warm | 100 | Store 42 | 1.177 | 2.30 |
+| Numeric | 1 | Sum 500,000 integers | 0.609 | 2.16 |
+| Loops | 20 | Sum 500,000 integers | 5.942 | 2.30 |
+| Heap | 1 | Build and read 10,000 objects | 2.012 | 3.48 |
+| Objects | 20 | Build and read 10,000 objects | 28.969 | 3.61 |
+| Sequential | 1 | Await 128 echoes | 0.760 | 2.25 |
+| Tools | 20 | Await 128 echoes | 7.690 | 2.39 |
+| Parallel | 1 | Settle 64 calls in reverse | 0.831 | 2.30 |
+| Yield | 1 | Emit text before and after yield | 0.306 | 2.18 |
+| Store | 100 | Increment one counter | 1.371 | 2.30 |
+| Store-long | 1,000 | Increment one counter | 9.700 | 2.30 |
+| Journal | 2 | Record 128 answers, then replay | 1.613 | 2.38 |

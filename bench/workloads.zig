@@ -111,6 +111,28 @@ pub const extra = [_]Workload{
     },
     objects(1000), objects(10000), objects(100000),
     bytes(1),      bytes(4),       bytes(16),
+    .{
+        .name = "stream-batches",
+        .source = @embedFile("batches.js"),
+        // Per batch: sum of 0 through 4999, 38,890 label bytes and 5000 batch ids.
+        .expect = "2069422400:156:item4999",
+    },
+    .{
+        .name = "stream-pages",
+        .source = @embedFile("pages.js"),
+        // Each MiB contributes 256 copies of k+1, plus k from the previous buffer.
+        .expect = "2484192",
+    },
+    .{
+        .name = "stream-search",
+        .source =
+        \\const line = 'info: completed task '.repeat(5000) + 'error: 42'
+        \\let sum = 0
+        \\for (let i = 0; i < 1000; i++) sum += line.indexOf('error:', i)
+        \\text(sum)
+        ,
+        .expect = "105000000",
+    },
 };
 
 fn shape(comptime n: u32) Workload {

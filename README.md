@@ -370,7 +370,7 @@ Each instruction names its operands through a fixed window in its frame. Native 
 
 ### Performance
 
-zembed recorded the lowest median elapsed time and peak resident memory on all 26 [local workloads](bench/README.md). The result held in separate runs of eight and 16 rounds. The suite compares zembed with djs, Ibex and QuickJS. The design tables above cover QuickJS-NG instead.
+The [Code Mode benchmarks](bench/README.md) compare 29 scripts on zembed, djs and QuickJS and report 16 zembed sessions. The earlier four-engine run below also includes Ibex. The design tables above cover QuickJS-NG instead.
 
 These figures come from the 16-round run on one Linux x86-64 core. Each sample includes process startup, compilation, execution and exit. Peak RSS includes the engine and allocator.
 
@@ -394,7 +394,7 @@ The [snapshot benchmark](bench/cell_snap.zig) keeps 20,000 objects live while a 
 | Snapshot size | 296,474 bytes | 603,178 bytes |
 | Restore and finish | 4.69 ms | 38.07 ms |
 
-Run `zig build bench` for zembed alone. The [benchmark guide](bench/README.md) lists engine revisions and commands for the four-way comparison.
+Run `zig build bench` for zembed alone. The [benchmark guide](bench/METHOD.md) lists engine revisions and commands for comparisons.
 
 ---
 

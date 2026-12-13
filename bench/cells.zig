@@ -133,11 +133,13 @@ const Ctx = struct {
     dir: []const u8,
     rounds: u32,
     out: *std.Io.Writer,
+    samples: ?*std.Io.Writer = null,
 };
 
 /// One process: spawn to exit, peak resident set, and what each cell printed.
 const Outcome = struct {
     ok: bool,
+    cpu_ms: f64,
     wall_ms: f64,
     rss_bytes: f64,
     /// The text each cell printed, in request order.
@@ -201,7 +203,17 @@ pub fn main(init: std.process.Init) !void {
     var lines: std.Io.Writer.Allocating = .init(arena);
     var ctx: Ctx = .{ .io = io, .arena = arena, .dir = dir, .rounds = rounds, .out = &lines.writer };
     if (bench) {
+        var samples: std.Io.Writer.Allocating = .init(arena);
+        const path = init.environ_map.get("ZEMBED_SAMPLES");
+        if (path != null) {
+            ctx.samples = &samples.writer;
+            try samples.writer.writeAll("case,engine,round,cells,cpu_ms,peak_mib,wall_ms\n");
+        }
         const result = try benchmark(&ctx, engines.items, snap, baseline, filter);
+        if (path) |file| try std.Io.Dir.cwd().writeFile(io, .{
+            .sub_path = file,
+            .data = samples.written(),
+        });
         try printTable(io, lines.written());
         if (result.regressed) return error.SessionRegression;
         return;
@@ -333,7 +345,8 @@ fn compareSessions(
     const count: u32 = if (baseline == null) 1 else 2;
     const cpu = try ctx.arena.alloc(f64, ctx.rounds * count);
     const rss = try ctx.arena.alloc(f64, cpu.len);
-    for (sessions.rows) |row| {
+    const rows = if (std.mem.startsWith(u8, filter, "soak")) &sessions.soak else &sessions.rows;
+    for (rows) |row| {
         if (std.mem.indexOf(u8, row.name, filter) == null) continue;
         if (!result.matched) {
             try out.print("Code Mode: medians over {d} runs per build\n", .{ctx.rounds});
@@ -351,6 +364,10 @@ fn compareSessions(
                 };
                 cpu[i * ctx.rounds + round] = got.cpu_ms;
                 rss[i * ctx.rounds + round] = got.rss_mib;
+                if (ctx.samples) |csv| try csv.print("{s},{s},{d},{d},{d:.3},{d:.6},\n", .{
+                    row.name,  if (i == 0) "zembed" else "baseline", round + 1,
+                    row.cells, got.cpu_ms,                           got.rss_mib,
+                });
             }
         }
         const ms = median(cpu[0..ctx.rounds]);
@@ -387,6 +404,9 @@ fn sample(ctx: *Ctx, engines: []const Engine, w: *const Workload, walls: []f64, 
             const got = try runScratch(&inner, engine, &.{w.source});
             if (!check(engine, w.name, got, w.expect)) return error.WrongResult;
             if (got.rss_bytes == 0) return error.MissingPeakRss;
+            if (ctx.samples) |csv| try csv.print("{s},{s},{d},1,{d:.3},{d:.6},{d:.6}\n", .{
+                w.name, engine.id, round + 1, got.cpu_ms, got.rss_bytes / (1 << 20), got.wall_ms,
+            });
             walls[i * ctx.rounds + round] = got.wall_ms;
             rss[i * ctx.rounds + round] = got.rss_bytes;
         }
@@ -528,6 +548,7 @@ fn runScratch(ctx: *Ctx, engine: Engine, sources: []const []const u8) !Outcome {
     texts[0] = std.mem.trim(u8, got.stdout, " \r\n");
     return .{
         .ok = got.ok,
+        .cpu_ms = got.cpu_ms,
         .wall_ms = got.wall_ms,
         .rss_bytes = got.rss_bytes,
         .texts = texts,
@@ -535,7 +556,7 @@ fn runScratch(ctx: *Ctx, engine: Engine, sources: []const []const u8) !Outcome {
     };
 }
 
-const Plain = struct { ok: bool, wall_ms: f64, rss_bytes: f64, stdout: []const u8 };
+const Plain = struct { ok: bool, cpu_ms: f64, wall_ms: f64, rss_bytes: f64, stdout: []const u8 };
 
 /// Runs `argv` to its end and returns what it wrote to stdout.
 fn runArgv(ctx: *Ctx, argv: []const []const u8) !Plain {
@@ -565,6 +586,7 @@ fn runArgvIn(arena: std.mem.Allocator, io: std.Io, argv: []const []const u8) !Pl
     const rss = child.resource_usage_statistics.getMaxRss() orelse 0;
     return .{
         .ok = term == .exited and term.exited == 0,
+        .cpu_ms = try sessions.cpuMs(child),
         .wall_ms = @as(f64, @floatFromInt(wall)) / 1e6,
         .rss_bytes = @floatFromInt(rss),
         .stdout = stdout,
@@ -607,6 +629,7 @@ fn runCells(ctx: *Ctx, path: []const u8, sources: []const []const u8) !Outcome {
     const rss = child.resource_usage_statistics.getMaxRss() orelse 0;
     return .{
         .ok = ok and term == .exited and term.exited == 0,
+        .cpu_ms = try sessions.cpuMs(child),
         .wall_ms = @as(f64, @floatFromInt(wall)) / 1e6,
         .rss_bytes = @floatFromInt(rss),
         .texts = texts,
