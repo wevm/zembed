@@ -12,6 +12,7 @@
 //! 6. No semicolons or em dashes in Markdown prose outside code (AGENTS.md, Prose).
 //! 7. Every `zig` block of `README.md` is lines copied whole from a program in `examples`,
 //!    which `zig build examples` runs, so each example in the README runs as shown.
+//! 8. Each numbered spec follows the section order in `specs/template.md`.
 //!
 //! zempo's `src/tidy.zig` does the same job.
 const std = @import("std");
@@ -55,11 +56,15 @@ pub fn main(init: std.process.Init) !void {
         root,
         &docs,
     );
+    const template = try std.Io.Dir.cwd().readFileAlloc(io, "specs/template.md", arena, .limited(16 << 20));
     for (docs.items) |path| {
         if (!std.mem.endsWith(u8, path, ".md")) continue;
         files += 1;
         const text = try std.Io.Dir.cwd().readFileAlloc(io, path, arena, .limited(16 << 20));
-        problems += checkProse(path, text);
+        const chapter = std.mem.startsWith(u8, path, "specs/") and
+            std.mem.endsWith(u8, path, "/README.md") and
+            std.mem.countScalar(u8, path, '/') == 2;
+        problems += checkProse(path, text, if (chapter) template else null);
     }
     var programs: std.ArrayList([]const u8) = .empty;
     for ([_][]const u8{"examples"}) |root| try collect(
@@ -154,8 +159,16 @@ fn checkZig(path: []const u8, text: []const u8) usize {
     return problems;
 }
 
-fn checkProse(path: []const u8, text: []const u8) usize {
+fn nextSection(lines: *std.mem.SplitIterator(u8, .scalar)) ?[]const u8 {
+    while (lines.next()) |line| {
+        if (std.mem.startsWith(u8, line, "## ")) return line;
+    }
+    return null;
+}
+
+fn checkProse(path: []const u8, text: []const u8, template: ?[]const u8) usize {
     var problems: usize = 0;
+    var sections = std.mem.splitScalar(u8, template orelse "", '\n');
     var lines = std.mem.splitScalar(u8, text, '\n');
     var number: usize = 0;
     var fenced = false;
@@ -166,6 +179,10 @@ fn checkProse(path: []const u8, text: []const u8) usize {
             continue;
         }
         if (fenced) continue;
+        if (template != null and std.mem.startsWith(u8, line, "## ")) {
+            const expected = nextSection(&sections) orelse "end of specs/template.md";
+            if (!std.mem.eql(u8, expected, line)) return problems + report(path, number, expected, line);
+        }
         const prose = withoutCode(line);
         if (std.mem.indexOf(u8, prose, "\u{2014}") != null) problems += report(
             path,
@@ -180,6 +197,7 @@ fn checkProse(path: []const u8, text: []const u8) usize {
             ";",
         );
     }
+    if (nextSection(&sections)) |missing| problems += report(path, number, missing, "end of spec");
     return problems;
 }
 

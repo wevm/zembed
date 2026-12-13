@@ -2,6 +2,11 @@
 
 **A call changes the meaning of register zero. The argument stays where it is.**
 
+## Motivation
+
+While `addOne` runs, `total` must keep the left operand of `+` alive. Copying the arguments
+into a separate array for every call would add work proportional to the argument count.
+
 In `total`, register zero holds 37. A moment later, inside `addOne`, register zero holds 4.
 Both values still occupy the same stack. The interpreter simply counts from a different slot.
 
@@ -12,6 +17,10 @@ function addOne(x) { return x + 1 }
 
 total(37) // 42
 ```
+
+## Design
+
+### The argument becomes the parameter
 
 Each row follows one stack slot. The numbers are illustrative. Read across to track a value,
 or follow `r0` to find the active frame's first register.
@@ -27,8 +36,6 @@ slot    base = 8    -->   base = 11   -->   base = 8
       +-------------+   +-------------+   +-------------+
 ```
 
-## The argument becomes the parameter
-
 A **register** is a numbered position in an array of JavaScript values. A **frame** records
 where a call starts counting, which instruction comes next and where the result belongs.
 The host supplies the value stack and the frame array separately.
@@ -40,7 +47,7 @@ The argument already occupies the right place for `x`.
 On return, 5 replaces the function in slot 10. Slots 9 and 10 now hold both operands of `+`.
 The interpreter can finish the addition without reading `n` again.
 
-## The compiler assigns the same slot on both paths
+### The compiler sets the window before execution
 
 Each instruction has a **window** of fixed slots followed by temporary values. The compiler
 computes its end from the number of fixed slots and the expression depth before the instruction.
@@ -52,6 +59,12 @@ $$
 
 In the first column, 8 + 1 + 3 = 12. The end is exclusive, so slot 11 holds the last value.
 
+## Invariants
+
+The callee must preserve the caller's live operands and return its result to the designated slot.
+In the example, slot 9 must still hold 37 when slot 10 receives 5.
+
+Every path to an instruction must agree on the expression depth.
 For `n + (flag ? left() : right())`, either branch leaves one result above `n`'s value.
 Both results land in the same slot. No move is necessary at the join. If the paths disagree
 on depth, the compiler rejects the program with `InvalidCode`.
@@ -60,7 +73,9 @@ The window tells the interpreter where to find operands. It cannot tell the coll
 locals the program will read again. The collector checks locals separately and keeps temporary
 operands that a retry or a suspended caller might need.
 
-## The cost of one more slot
+## Alternatives
+
+### The cost of one more slot
 
 A separate map lets the interpreter look up the bound by bytecode offset. A wider bound never
 moves a jump target or a source location. The price is a second read and a sharp size threshold.
@@ -77,7 +92,9 @@ These totals exclude heap headers and alignment.
 A sparse table would save space for functions with few wide entries. It would also need a way
 to locate each entry. The dense table keeps the address calculation to a fixed stride.
 
-## A return across processes
+## Verification
+
+### A return across processes
 
 The [migration test](../../tests/migration/main.zig) replaces the small call with
 `37 + sum(...)`. Halfway through the sum, the local accumulator holds 12,502,500.
@@ -117,7 +134,7 @@ does not establish coverage of the exact 254 and 255 bounds in the compiler.
 
 </details>
 
-## Implementation
+## References
 
 | Responsibility | Source |
 | --- | --- |

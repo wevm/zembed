@@ -1,6 +1,6 @@
 # 000. Title
 
-<!-- Open with the idea in plain language. Use the spec number from the index. -->
+<!-- Open with one bold sentence. Keep all six headings in order. Use ### for chapter-specific headings. -->
 
 ## Motivation
 
@@ -25,4 +25,4 @@
 
 ## References
 
-<!-- Link the implementation, related specs and primary sources. Omit unused sections. -->
+<!-- Link the implementation, related specs and primary sources. -->
