@@ -7,7 +7,7 @@
       "title": "Cells",
       "subject": null,
       "description": "Cells on each JavaScript engine: startup, CPU on fixed workloads, memory, nested calls, snapshots, and the wasm a page loads.",
-      "score": 96,
+      "score": 95,
       "rounds": 5,
       "metrics": [
         {
@@ -16,9 +16,9 @@
           "description": "Start a cell process at once. Restore the realm from its image and touch no memory a cell does not use.",
           "kind": "time",
           "unit": "ns",
-          "value": 1314000,
+          "value": 1554000,
           "item": null,
-          "score": 98,
+          "score": 96,
           "target": 2000000,
           "default": 2000000,
           "note": null,
@@ -33,7 +33,7 @@
           "description": "Keep a later cell in an open process cheap. Reuse the process's buffers instead of rebuilding them.",
           "kind": "time",
           "unit": "ns",
-          "value": 37000,
+          "value": 36000,
           "item": null,
           "score": 100,
           "target": 500000,
@@ -50,7 +50,7 @@
           "description": "Hand a nested call to the host and resume on its answer without delay.",
           "kind": "time",
           "unit": "ns",
-          "value": 25500,
+          "value": 28200,
           "item": null,
           "score": 99,
           "target": 50000,
@@ -67,7 +67,7 @@
           "description": "Run a numeric loop at the speed of the best engine. Keep dispatch and number arithmetic off the slow path.",
           "kind": "time",
           "unit": "ns",
-          "value": 1234000,
+          "value": 1437000,
           "item": null,
           "score": 100,
           "target": 250000000,
@@ -84,9 +84,9 @@
           "description": "Call a function at the speed of the best engine. Keep frames in the host's buffers and allocate none per call.",
           "kind": "time",
           "unit": "ns",
-          "value": 8790000,
+          "value": 10129000,
           "item": null,
-          "score": 95,
+          "score": 92,
           "target": 11000000,
           "default": 11000000,
           "note": null,
@@ -101,9 +101,9 @@
           "description": "Parse and stringify JSON at the speed of the best engine.",
           "kind": "time",
           "unit": "ns",
-          "value": 26535000,
+          "value": 30562000,
           "item": null,
-          "score": 99,
+          "score": 98,
           "target": 45000000,
           "default": 45000000,
           "note": null,
@@ -118,9 +118,9 @@
           "description": "Match and replace at the speed of the best engine. Build each result string once, never by repeated concatenation.",
           "kind": "time",
           "unit": "ns",
-          "value": 11490000,
+          "value": 13336000,
           "item": null,
-          "score": 91,
+          "score": 86,
           "target": 12000000,
           "default": 12000000,
           "note": null,
@@ -135,9 +135,9 @@
           "description": "Join, split, and search strings at the speed of the best engine. Build each result string once.",
           "kind": "time",
           "unit": "ns",
-          "value": 19979000,
+          "value": 22632000,
           "item": null,
-          "score": 91,
+          "score": 87,
           "target": 21000000,
           "default": 21000000,
           "note": null,
@@ -152,9 +152,9 @@
           "description": "Fill a Map and sort its objects at the speed of the best engine. Find a key by its hash, never by a scan.",
           "kind": "time",
           "unit": "ns",
-          "value": 170144000,
+          "value": 200939000,
           "item": null,
-          "score": 100,
+          "score": 99,
           "target": 370000000,
           "default": 370000000,
           "note": null,
@@ -169,9 +169,9 @@
           "description": "Settle and await promises at the speed of the best engine.",
           "kind": "time",
           "unit": "ns",
-          "value": 11013000,
+          "value": 10217000,
           "item": null,
-          "score": 97,
+          "score": 98,
           "target": 15000000,
           "default": 15000000,
           "note": null,
@@ -186,7 +186,7 @@
           "description": "Keep an empty cell's memory small. Reserve the heap and buffers without touching them.",
           "kind": "size",
           "unit": "B",
-          "value": 2134016,
+          "value": 2015232,
           "item": null,
           "score": 99,
           "target": 3500000,
@@ -203,7 +203,7 @@
           "description": "Keep a large heap compact. Lay out each object and Map entry in as few bytes as the best engine.",
           "kind": "size",
           "unit": "B",
-          "value": 24416256,
+          "value": 24453120,
           "item": null,
           "score": 95,
           "target": 30000000,
@@ -237,9 +237,9 @@
           "description": "Thaw a snapshot and continue the cell at once.",
           "kind": "time",
           "unit": "ns",
-          "value": 5258000,
+          "value": 5625000,
           "item": null,
-          "score": 98,
+          "score": 97,
           "target": 8000000,
           "default": 8000000,
           "note": null,
@@ -254,7 +254,7 @@
           "description": "Keep the cell's wasm small. Link only the builtins a cell uses, and build with `wasm-opt -Oz`.",
           "kind": "size",
           "unit": "B",
-          "value": 401630,
+          "value": 401796,
           "item": null,
           "score": 71,
           "target": 275000,
@@ -313,7 +313,7 @@
               "name": "src/gc.zig",
               "value": false,
               "target": null,
-              "note": "line 383: objectFields has 83 lines"
+              "note": "line 384: objectFields has 83 lines"
             },
             {
               "name": "src/json.zig",
@@ -895,7 +895,7 @@
               "name": "tests/sim/zjs.zig",
               "value": false,
               "target": null,
-              "note": "line 4: 126 columns; line 74: 120 columns; line 131: 129 columns; line 230: 102 columns; line 293: 125 columns (and 20 more)"
+              "note": "line 4: 126 columns; line 74: 120 columns; line 132: 129 columns; line 263: 102 columns; line 326: 125 columns (and 20 more)"
             },
             {
               "name": "tools/jsgen.zig",
@@ -3005,7 +3005,7 @@
               "name": "specs/007-garbage-collection/README.md",
               "value": false,
               "target": null,
-              "note": "line 113: \"are tagged\" may be passive voice (and 2 more)"
+              "note": "line 122: \"are tagged\" may be passive voice (and 2 more)"
             },
             {
               "name": "specs/020-instruction-retry/README.md",
@@ -3275,7 +3275,7 @@
               "name": "specs/007-garbage-collection/README.md",
               "value": false,
               "target": null,
-              "note": "line 75: \"apparent\" is wordy or unneeded (and 6 more)"
+              "note": "line 84: \"apparent\" is wordy or unneeded (and 6 more)"
             },
             {
               "name": "specs/008-shared-realms/README.md",
@@ -3479,7 +3479,7 @@
               "name": "specs/007-garbage-collection/README.md",
               "value": false,
               "target": null,
-              "note": "line 147: \"many\" is a weasel word (and 1 more)"
+              "note": "line 156: \"many\" is a weasel word (and 1 more)"
             },
             {
               "name": "specs/010-generators/README.md",
@@ -6457,7 +6457,7 @@
               "name": "src/typed.zig",
               "value": false,
               "target": null,
-              "note": "line 459: usize; line 949: usize; line 949: usize; line 963: usize; line 963: usize"
+              "note": "line 463: usize; line 953: usize; line 953: usize; line 967: usize; line 967: usize"
             },
             {
               "name": "src/vm.zig",
@@ -7273,7 +7273,7 @@
               "name": "src/gc.zig",
               "value": 1.52,
               "target": null,
-              "note": "38 assertions in 25 functions: roots (0, line 127), value (0, line 149), ref (0, line 183)"
+              "note": "38 assertions in 25 functions: roots (0, line 128), value (0, line 150), ref (0, line 184)"
             },
             {
               "name": "src/regexp.zig",
@@ -7825,7 +7825,7 @@
           "description": "Start each commit header with a conventional type, such as `feat:` or `fix:`, and a subject (commitlint `type-enum`, `type-case`, `type-empty`, and `subject-empty`).",
           "kind": "check",
           "unit": null,
-          "value": 0.96,
+          "value": 0.9615384615384616,
           "item": null,
           "score": 96,
           "target": null,
@@ -7840,6 +7840,12 @@
               "value": false,
               "target": null,
               "note": "subject may not be empty: Update LICENSE-MIT (and 1 more)"
+            },
+            {
+              "name": "53ed361",
+              "value": true,
+              "target": null,
+              "note": null
             },
             {
               "name": "6d47cdd",
@@ -8003,6 +8009,12 @@
           "weight": 1,
           "rollup": null,
           "items": [
+            {
+              "name": "53ed361",
+              "value": true,
+              "target": null,
+              "note": null
+            },
             {
               "name": "6d47cdd",
               "value": true,
@@ -8172,6 +8184,12 @@
           "rollup": null,
           "items": [
             {
+              "name": "53ed361",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
               "name": "6d47cdd",
               "value": true,
               "target": null,
@@ -8340,6 +8358,12 @@
           "rollup": null,
           "items": [
             {
+              "name": "53ed361",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
               "name": "6d47cdd",
               "value": true,
               "target": null,
@@ -8497,9 +8521,9 @@
           "description": "Put a blank line before the body and the footer, and wrap them at 100 characters (commitlint `body-leading-blank`, `body-max-line-length`, and the matching footer rules).",
           "kind": "check",
           "unit": null,
-          "value": 0.24,
+          "value": 0.23076923076923078,
           "item": null,
-          "score": 24,
+          "score": 23,
           "target": null,
           "default": null,
           "note": null,
@@ -8507,6 +8531,12 @@
           "weight": 1,
           "rollup": null,
           "items": [
+            {
+              "name": "53ed361",
+              "value": false,
+              "target": null,
+              "note": "footer must have leading blank line: perf(engine): collect before large buffers and limit growth for rotating objects"
+            },
             {
               "name": "6d47cdd",
               "value": false,
@@ -8676,6 +8706,12 @@
           "rollup": null,
           "items": [
             {
+              "name": "53ed361",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
               "name": "6d47cdd",
               "value": true,
               "target": null,
@@ -8843,6 +8879,12 @@
           "weight": 1,
           "rollup": null,
           "items": [
+            {
+              "name": "53ed361",
+              "value": true,
+              "target": null,
+              "note": null
+            },
             {
               "name": "6d47cdd",
               "value": true,
@@ -10882,10 +10924,10 @@
       "subject": null,
       "metric": "message-body",
       "item": null,
-      "items": 19,
+      "items": 20,
       "value": false,
       "target": true,
-      "gain": 8
+      "gain": 9
     },
     {
       "category": "documentation",
@@ -10973,7 +11015,7 @@
       "metric": "wasm-size",
       "item": null,
       "items": 1,
-      "value": 401630,
+      "value": 401796,
       "target": 275000,
       "gain": 1
     },
@@ -11275,7 +11317,7 @@
       "item": null,
       "change": "new",
       "before": null,
-      "after": 401630
+      "after": 401796
     },
     {
       "category": "style",
