@@ -16,7 +16,7 @@
           "description": "Start a cell process at once. Restore the realm from its image and touch no memory a cell does not use.",
           "kind": "time",
           "unit": "ns",
-          "value": 1194000,
+          "value": 1073000,
           "item": null,
           "score": 99,
           "target": 2000000,
@@ -33,7 +33,7 @@
           "description": "Keep a later cell in an open process cheap. Reuse the process's buffers instead of rebuilding them.",
           "kind": "time",
           "unit": "ns",
-          "value": 28000,
+          "value": 33000,
           "item": null,
           "score": 100,
           "target": 500000,
@@ -50,9 +50,9 @@
           "description": "Hand a nested call to the host and resume on its answer without delay.",
           "kind": "time",
           "unit": "ns",
-          "value": 20400,
+          "value": 25800,
           "item": null,
-          "score": 100,
+          "score": 99,
           "target": 50000,
           "default": 50000,
           "note": null,
@@ -67,7 +67,7 @@
           "description": "Run a numeric loop at the speed of the best engine. Keep dispatch and number arithmetic off the slow path.",
           "kind": "time",
           "unit": "ns",
-          "value": 1086000,
+          "value": 978000,
           "item": null,
           "score": 100,
           "target": 250000000,
@@ -84,9 +84,9 @@
           "description": "Call a function at the speed of the best engine. Keep frames in the host's buffers and allocate none per call.",
           "kind": "time",
           "unit": "ns",
-          "value": 6508000,
+          "value": 7499000,
           "item": null,
-          "score": 99,
+          "score": 98,
           "target": 11000000,
           "default": 11000000,
           "note": null,
@@ -101,7 +101,7 @@
           "description": "Parse and stringify JSON at the speed of the best engine.",
           "kind": "time",
           "unit": "ns",
-          "value": 22645000,
+          "value": 24944000,
           "item": null,
           "score": 99,
           "target": 45000000,
@@ -118,9 +118,9 @@
           "description": "Match and replace at the speed of the best engine. Build each result string once, never by repeated concatenation.",
           "kind": "time",
           "unit": "ns",
-          "value": 9073000,
+          "value": 10802000,
           "item": null,
-          "score": 96,
+          "score": 93,
           "target": 12000000,
           "default": 12000000,
           "note": null,
@@ -135,9 +135,9 @@
           "description": "Join, split, and search strings at the speed of the best engine. Build each result string once.",
           "kind": "time",
           "unit": "ns",
-          "value": 15514000,
+          "value": 17562000,
           "item": null,
-          "score": 97,
+          "score": 94,
           "target": 21000000,
           "default": 21000000,
           "note": null,
@@ -152,7 +152,7 @@
           "description": "Fill a Map and sort its objects at the speed of the best engine. Find a key by its hash, never by a scan.",
           "kind": "time",
           "unit": "ns",
-          "value": 155903000,
+          "value": 177505000,
           "item": null,
           "score": 100,
           "target": 370000000,
@@ -169,9 +169,9 @@
           "description": "Settle and await promises at the speed of the best engine.",
           "kind": "time",
           "unit": "ns",
-          "value": 8051000,
+          "value": 10386000,
           "item": null,
-          "score": 99,
+          "score": 97,
           "target": 15000000,
           "default": 15000000,
           "note": null,
@@ -186,9 +186,9 @@
           "description": "Keep an empty cell's memory small. Reserve the heap and buffers without touching them.",
           "kind": "size",
           "unit": "B",
-          "value": 2195456,
+          "value": 2048000,
           "item": null,
-          "score": 98,
+          "score": 99,
           "target": 3500000,
           "default": 3500000,
           "note": null,
@@ -203,7 +203,7 @@
           "description": "Keep a large heap compact. Lay out each object and Map entry in as few bytes as the best engine.",
           "kind": "size",
           "unit": "B",
-          "value": 24518656,
+          "value": 24477696,
           "item": null,
           "score": 95,
           "target": 30000000,
@@ -237,7 +237,7 @@
           "description": "Thaw a snapshot and continue the cell at once.",
           "kind": "time",
           "unit": "ns",
-          "value": 4583000,
+          "value": 4534000,
           "item": null,
           "score": 99,
           "target": 8000000,
@@ -2322,7 +2322,7 @@
       "title": "Documentation",
       "subject": null,
       "description": null,
-      "score": 85,
+      "score": 83,
       "rounds": 1,
       "metrics": [
         {
@@ -2331,9 +2331,9 @@
           "description": "Keep each sentence in a paragraph to 25 words or fewer.",
           "kind": "check",
           "unit": null,
-          "value": 0.8055555555555556,
+          "value": 0.7222222222222222,
           "item": null,
-          "score": 81,
+          "score": 72,
           "target": null,
           "default": null,
           "note": null,
@@ -2354,6 +2354,24 @@
               "note": "line 11: 26 words (limit 25): \"Copying them all into a second region would make the cost of entry depend on th…\""
             },
             {
+              "name": "specs/008-shared-realms/README.md",
+              "value": false,
+              "target": null,
+              "note": "line 113: 39 words (limit 25): \"Within $[F, P)$ it records consecutive runs of changed 16-byte blocks. Restore …\" (and 1 more)"
+            },
+            {
+              "name": "specs/010-generators/README.md",
+              "value": false,
+              "target": null,
+              "note": "line 39: 27 words (limit 25): \"Let $B$ be the frame base, $E$ the exclusive save bound, $N=E-B$ the saved regi…\""
+            },
+            {
+              "name": "specs/024-binary-data/README.md",
+              "value": false,
+              "target": null,
+              "note": "line 115: 42 words (limit 25): \"A numeric key selects an element only for an integer in $[0, n)$ other than neg…\""
+            },
+            {
               "name": "specs/025-numbers/README.md",
               "value": false,
               "target": null,
@@ -2363,25 +2381,25 @@
               "name": "specs/026-strings/README.md",
               "value": false,
               "target": null,
-              "note": "line 37: 27 words (limit 25): \"Wide storage need not contain a unit above 255. A result can inherit width from…\""
+              "note": "line 37: 27 words (limit 25): \"Wide storage need not contain a unit above 255. A result can inherit width from…\" (and 1 more)"
             },
             {
               "name": "specs/028-json/README.md",
               "value": false,
               "target": null,
-              "note": "line 168: 27 words (limit 25): \"Outside wasm it first tries a compact object of 6 to 256 bytes with up to eight…\""
+              "note": "line 180: 27 words (limit 25): \"Outside wasm it first tries a compact object of 6 to 256 bytes with up to eight…\""
             },
             {
               "name": "specs/030-restore-validation/README.md",
               "value": false,
               "target": null,
-              "note": "line 55: 32 words (limit 25): \"The first walk starts at offset 16. Each header must name a known kind and a si…\" (and 1 more)"
+              "note": "line 58: 32 words (limit 25): \"The first walk starts at offset 16. Each header must name a known kind and a si…\" (and 1 more)"
             },
             {
               "name": "specs/031-prepared-modules/README.md",
               "value": false,
               "target": null,
-              "note": "line 57: 33 words (limit 25): \"…  requires all of the following for a repeat: native execution, cell-owned sto…\" (and 1 more)"
+              "note": "line 114: 34 words (limit 25): \"It copies the appended bytes back to $[P, T)$, sets the heap top to $T$ and ove…\" (and 1 more)"
             },
             {
               "name": "README.md",
@@ -2432,19 +2450,7 @@
               "note": null
             },
             {
-              "name": "specs/008-shared-realms/README.md",
-              "value": true,
-              "target": null,
-              "note": null
-            },
-            {
               "name": "specs/009-objects/README.md",
-              "value": true,
-              "target": null,
-              "note": null
-            },
-            {
-              "name": "specs/010-generators/README.md",
               "value": true,
               "target": null,
               "note": null
@@ -2528,12 +2534,6 @@
               "note": null
             },
             {
-              "name": "specs/024-binary-data/README.md",
-              "value": true,
-              "target": null,
-              "note": null
-            },
-            {
               "name": "specs/027-regular-expressions/README.md",
               "value": true,
               "target": null,
@@ -2565,9 +2565,9 @@
           "description": "Keep each paragraph to about 40 words, and never more than 50.",
           "kind": "check",
           "unit": null,
-          "value": 1,
+          "value": 0.9722222222222222,
           "item": null,
-          "score": 100,
+          "score": 97,
           "target": null,
           "default": null,
           "note": null,
@@ -2575,6 +2575,12 @@
           "weight": 1,
           "rollup": null,
           "items": [
+            {
+              "name": "specs/005-register-stack/README.md",
+              "value": false,
+              "target": null,
+              "note": "line 125: 56 words (limit 50): \"Let $D_{\\max}$ denote the function's maximum temporary depth. The current layou…\""
+            },
             {
               "name": "README.md",
               "value": true,
@@ -2613,12 +2619,6 @@
             },
             {
               "name": "specs/004-bytecode/README.md",
-              "value": true,
-              "target": null,
-              "note": null
-            },
-            {
-              "name": "specs/005-register-stack/README.md",
               "value": true,
               "target": null,
               "note": null
@@ -3047,43 +3047,43 @@
               "name": "specs/000-overview/README.md",
               "value": false,
               "target": null,
-              "note": "line 59: \"is deferred\" may be passive voice (and 1 more)"
+              "note": "line 60: \"is deferred\" may be passive voice (and 1 more)"
             },
             {
               "name": "specs/007-garbage-collection/README.md",
               "value": false,
               "target": null,
-              "note": "line 122: \"are tagged\" may be passive voice (and 2 more)"
+              "note": "line 131: \"are tagged\" may be passive voice (and 2 more)"
             },
             {
               "name": "specs/020-instruction-retry/README.md",
               "value": false,
               "target": null,
-              "note": "line 61: \"is set\" may be passive voice"
+              "note": "line 62: \"is set\" may be passive voice"
             },
             {
               "name": "specs/024-binary-data/README.md",
               "value": false,
               "target": null,
-              "note": "line 160: \"are derived\" may be passive voice"
+              "note": "line 178: \"are derived\" may be passive voice"
             },
             {
               "name": "specs/025-numbers/README.md",
               "value": false,
               "target": null,
-              "note": "line 148: \"is set\" may be passive voice (and 2 more)"
+              "note": "line 166: \"is set\" may be passive voice (and 2 more)"
             },
             {
               "name": "specs/026-strings/README.md",
               "value": false,
               "target": null,
-              "note": "line 206: \"are derived\" may be passive voice"
+              "note": "line 220: \"are derived\" may be passive voice"
             },
             {
               "name": "specs/028-json/README.md",
               "value": false,
               "target": null,
-              "note": "line 193: \"are derived\" may be passive voice"
+              "note": "line 205: \"are derived\" may be passive voice"
             },
             {
               "name": "specs/029-realm-images/README.md",
@@ -3267,9 +3267,9 @@
           "description": "Use the short word instead of a wordy phrase, such as \"to\" for \"in order to\" (write-good `tooWordy`).",
           "kind": "check",
           "unit": null,
-          "value": 0.1388888888888889,
+          "value": 0.1111111111111111,
           "item": null,
-          "score": 14,
+          "score": 11,
           "target": null,
           "default": null,
           "note": null,
@@ -3287,13 +3287,13 @@
               "name": "specs/000-overview/README.md",
               "value": false,
               "target": null,
-              "note": "line 90: \"sufficient\" is wordy or unneeded (and 1 more)"
+              "note": "line 91: \"sufficient\" is wordy or unneeded (and 1 more)"
             },
             {
               "name": "specs/001-values/README.md",
               "value": false,
               "target": null,
-              "note": "line 59: \"magnitude\" is wordy or unneeded (and 6 more)"
+              "note": "line 72: \"magnitude\" is wordy or unneeded (and 6 more)"
             },
             {
               "name": "specs/002-heap/README.md",
@@ -3305,25 +3305,31 @@
               "name": "specs/003-compiler/README.md",
               "value": false,
               "target": null,
-              "note": "line 8: \"retain\" is wordy or unneeded (and 2 more)"
+              "note": "line 8: \"retain\" is wordy or unneeded (and 3 more)"
             },
             {
               "name": "specs/004-bytecode/README.md",
               "value": false,
               "target": null,
-              "note": "line 103: \"It is\" is wordy or unneeded (and 1 more)"
+              "note": "line 116: \"It is\" is wordy or unneeded (and 1 more)"
             },
             {
               "name": "specs/005-register-stack/README.md",
               "value": false,
               "target": null,
-              "note": "line 60: \"subsequent\" is wordy or unneeded (and 4 more)"
+              "note": "line 60: \"subsequent\" is wordy or unneeded (and 5 more)"
+            },
+            {
+              "name": "specs/006-function-calls/README.md",
+              "value": false,
+              "target": null,
+              "note": "line 55: \"maximum\" is wordy or unneeded"
             },
             {
               "name": "specs/007-garbage-collection/README.md",
               "value": false,
               "target": null,
-              "note": "line 84: \"apparent\" is wordy or unneeded (and 6 more)"
+              "note": "line 93: \"apparent\" is wordy or unneeded (and 6 more)"
             },
             {
               "name": "specs/008-shared-realms/README.md",
@@ -3335,7 +3341,7 @@
               "name": "specs/009-objects/README.md",
               "value": false,
               "target": null,
-              "note": "line 82: \"Retain\" is wordy or unneeded"
+              "note": "line 96: \"Retain\" is wordy or unneeded"
             },
             {
               "name": "specs/010-generators/README.md",
@@ -3353,13 +3359,13 @@
               "name": "specs/013-fuel/README.md",
               "value": false,
               "target": null,
-              "note": "line 34: \"maximum\" is wordy or unneeded (and 5 more)"
+              "note": "line 38: \"maximum\" is wordy or unneeded (and 5 more)"
             },
             {
               "name": "specs/014-transient-tiering/README.md",
               "value": false,
               "target": null,
-              "note": "line 105: \"designate\" is wordy or unneeded"
+              "note": "line 109: \"designate\" is wordy or unneeded"
             },
             {
               "name": "specs/015-snapshots/README.md",
@@ -3401,13 +3407,13 @@
               "name": "specs/021-loop-specialization/README.md",
               "value": false,
               "target": null,
-              "note": "line 66: \"magnitude\" is wordy or unneeded (and 3 more)"
+              "note": "line 82: \"magnitude\" is wordy or unneeded (and 6 more)"
             },
             {
               "name": "specs/022-reconstructive-execution/README.md",
               "value": false,
               "target": null,
-              "note": "line 58: \"previously\" is wordy or unneeded (and 2 more)"
+              "note": "line 65: \"previously\" is wordy or unneeded (and 2 more)"
             },
             {
               "name": "specs/023-arrays-and-collections/README.md",
@@ -3425,13 +3431,13 @@
               "name": "specs/025-numbers/README.md",
               "value": false,
               "target": null,
-              "note": "line 11: \"retain\" is wordy or unneeded (and 23 more)"
+              "note": "line 11: \"retain\" is wordy or unneeded (and 22 more)"
             },
             {
               "name": "specs/026-strings/README.md",
               "value": false,
               "target": null,
-              "note": "line 36: \"terminate\" is wordy or unneeded (and 6 more)"
+              "note": "line 36: \"terminate\" is wordy or unneeded (and 7 more)"
             },
             {
               "name": "specs/027-regular-expressions/README.md",
@@ -3443,7 +3449,7 @@
               "name": "specs/028-json/README.md",
               "value": false,
               "target": null,
-              "note": "line 25: \"therefore\" is wordy or unneeded (and 4 more)"
+              "note": "line 25: \"therefore\" is wordy or unneeded (and 5 more)"
             },
             {
               "name": "specs/029-realm-images/README.md",
@@ -3455,22 +3461,16 @@
               "name": "specs/030-restore-validation/README.md",
               "value": false,
               "target": null,
-              "note": "line 46: \"multiple\" is wordy or unneeded (and 7 more)"
+              "note": "line 49: \"multiple\" is wordy or unneeded (and 8 more)"
             },
             {
               "name": "specs/031-prepared-modules/README.md",
               "value": false,
               "target": null,
-              "note": "line 23: \"It is\" is wordy or unneeded (and 4 more)"
+              "note": "line 23: \"It is\" is wordy or unneeded (and 3 more)"
             },
             {
               "name": "README.md",
-              "value": true,
-              "target": null,
-              "note": null
-            },
-            {
-              "name": "specs/006-function-calls/README.md",
               "value": true,
               "target": null,
               "note": null
@@ -3521,19 +3521,19 @@
               "name": "specs/004-bytecode/README.md",
               "value": false,
               "target": null,
-              "note": "line 46: \"many\" is a weasel word"
+              "note": "line 59: \"many\" is a weasel word"
             },
             {
               "name": "specs/007-garbage-collection/README.md",
               "value": false,
               "target": null,
-              "note": "line 156: \"many\" is a weasel word (and 1 more)"
+              "note": "line 179: \"many\" is a weasel word (and 1 more)"
             },
             {
               "name": "specs/010-generators/README.md",
               "value": false,
               "target": null,
-              "note": "line 70: \"few\" is a weasel word"
+              "note": "line 71: \"few\" is a weasel word"
             },
             {
               "name": "specs/017-embedding/README.md",
@@ -3545,7 +3545,7 @@
               "name": "specs/019-dispatch/README.md",
               "value": false,
               "target": null,
-              "note": "line 46: \"several\" is a weasel word (and 1 more)"
+              "note": "line 45: \"several\" is a weasel word (and 1 more)"
             },
             {
               "name": "specs/020-instruction-retry/README.md",
@@ -3575,13 +3575,13 @@
               "name": "specs/027-regular-expressions/README.md",
               "value": false,
               "target": null,
-              "note": "line 156: \"many\" is a weasel word"
+              "note": "line 170: \"many\" is a weasel word"
             },
             {
               "name": "specs/028-json/README.md",
               "value": false,
               "target": null,
-              "note": "line 193: \"many\" is a weasel word"
+              "note": "line 205: \"many\" is a weasel word"
             },
             {
               "name": "README.md",
@@ -4001,13 +4001,13 @@
               "name": "specs/014-transient-tiering/README.md",
               "value": false,
               "target": null,
-              "note": "line 98: Conversational verb: \"hand\""
+              "note": "line 102: Conversational verb: \"hand\""
             },
             {
               "name": "specs/019-dispatch/README.md",
               "value": false,
               "target": null,
-              "note": "line 106: Conversational verb: \"hands\""
+              "note": "line 105: Conversational verb: \"hands\""
             },
             {
               "name": "specs/020-instruction-retry/README.md",
@@ -4203,9 +4203,9 @@
           "description": "Use the imperative, simple present, simple past, or simple future. Do not use a progressive or perfect form.",
           "kind": "check",
           "unit": null,
-          "value": 0.9722222222222222,
+          "value": 0.9166666666666666,
           "item": null,
-          "score": 97,
+          "score": 92,
           "target": null,
           "default": null,
           "note": null,
@@ -4214,10 +4214,22 @@
           "rollup": null,
           "items": [
             {
+              "name": "specs/002-heap/README.md",
+              "value": false,
+              "target": null,
+              "note": "line 111: Possible perfect: \"has unused\""
+            },
+            {
               "name": "specs/014-transient-tiering/README.md",
               "value": false,
               "target": null,
               "note": "line 43: Possible perfect: \"have changed\""
+            },
+            {
+              "name": "specs/021-loop-specialization/README.md",
+              "value": false,
+              "target": null,
+              "note": "line 95: Possible perfect: \"have closed\""
             },
             {
               "name": "README.md",
@@ -4239,12 +4251,6 @@
             },
             {
               "name": "specs/001-values/README.md",
-              "value": true,
-              "target": null,
-              "note": null
-            },
-            {
-              "name": "specs/002-heap/README.md",
               "value": true,
               "target": null,
               "note": null
@@ -4347,12 +4353,6 @@
             },
             {
               "name": "specs/020-instruction-retry/README.md",
-              "value": true,
-              "target": null,
-              "note": null
-            },
-            {
-              "name": "specs/021-loop-specialization/README.md",
               "value": true,
               "target": null,
               "note": null
@@ -7909,7 +7909,7 @@
           "description": "Start each commit header with a conventional type, such as `feat:` or `fix:`, and a subject (commitlint `type-enum`, `type-case`, `type-empty`, and `subject-empty`).",
           "kind": "check",
           "unit": null,
-          "value": 0.96875,
+          "value": 0.9696969696969697,
           "item": null,
           "score": 97,
           "target": null,
@@ -7924,6 +7924,12 @@
               "value": false,
               "target": null,
               "note": "subject may not be empty: Update LICENSE-MIT (and 1 more)"
+            },
+            {
+              "name": "0a8d8d0",
+              "value": true,
+              "target": null,
+              "note": null
             },
             {
               "name": "d1f4c36",
@@ -8129,6 +8135,12 @@
           "weight": 1,
           "rollup": null,
           "items": [
+            {
+              "name": "0a8d8d0",
+              "value": true,
+              "target": null,
+              "note": null
+            },
             {
               "name": "d1f4c36",
               "value": true,
@@ -8340,6 +8352,12 @@
           "rollup": null,
           "items": [
             {
+              "name": "0a8d8d0",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
               "name": "d1f4c36",
               "value": true,
               "target": null,
@@ -8550,6 +8568,12 @@
           "rollup": null,
           "items": [
             {
+              "name": "0a8d8d0",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
               "name": "d1f4c36",
               "value": true,
               "target": null,
@@ -8749,9 +8773,9 @@
           "description": "Put a blank line before the body and the footer, and wrap them at 100 characters (commitlint `body-leading-blank`, `body-max-line-length`, and the matching footer rules).",
           "kind": "check",
           "unit": null,
-          "value": 0.1875,
+          "value": 0.18181818181818182,
           "item": null,
-          "score": 19,
+          "score": 18,
           "target": null,
           "default": null,
           "note": null,
@@ -8759,6 +8783,12 @@
           "weight": 1,
           "rollup": null,
           "items": [
+            {
+              "name": "0a8d8d0",
+              "value": false,
+              "target": null,
+              "note": "footer must have leading blank line: docs(specs): illustrate execution paths and typeset mathematical bounds"
+            },
             {
               "name": "d1f4c36",
               "value": false,
@@ -8970,6 +9000,12 @@
           "rollup": null,
           "items": [
             {
+              "name": "0a8d8d0",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
               "name": "d1f4c36",
               "value": true,
               "target": null,
@@ -9179,6 +9215,12 @@
           "weight": 1,
           "rollup": null,
           "items": [
+            {
+              "name": "0a8d8d0",
+              "value": true,
+              "target": null,
+              "note": null
+            },
             {
               "name": "d1f4c36",
               "value": true,
@@ -11260,7 +11302,7 @@
       "subject": null,
       "metric": "message-body",
       "item": null,
-      "items": 26,
+      "items": 27,
       "value": false,
       "target": true,
       "gain": 9
@@ -11270,7 +11312,7 @@
       "subject": null,
       "metric": "wordy-words",
       "item": null,
-      "items": 31,
+      "items": 32,
       "value": false,
       "target": true,
       "gain": 7
@@ -11318,6 +11360,16 @@
     {
       "category": "documentation",
       "subject": null,
+      "metric": "sentence-words",
+      "item": null,
+      "items": 10,
+      "value": false,
+      "target": true,
+      "gain": 2
+    },
+    {
+      "category": "documentation",
+      "subject": null,
       "metric": "passive-voice",
       "item": null,
       "items": 8,
@@ -11336,16 +11388,6 @@
       "gain": 2
     },
     {
-      "category": "documentation",
-      "subject": null,
-      "metric": "sentence-words",
-      "item": null,
-      "items": 7,
-      "value": false,
-      "target": true,
-      "gain": 2
-    },
-    {
       "category": "cells",
       "subject": null,
       "metric": "wasm-size",
@@ -11359,6 +11401,16 @@
       "category": "architecture",
       "subject": null,
       "metric": "shallow-module",
+      "item": null,
+      "items": 3,
+      "value": false,
+      "target": true,
+      "gain": 1
+    },
+    {
+      "category": "documentation",
+      "subject": null,
+      "metric": "verb-tenses",
       "item": null,
       "items": 3,
       "value": false,
