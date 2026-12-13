@@ -373,7 +373,7 @@ fn reduce(vm: *vm_mod.Vm, loop: *const Loop, n: u32, regs: *[256]f64, locals: [*
     const load, const fold, const inc = loop.code[n - 3 ..][0..3].*;
     const index = test_op.a;
     if (test_op.op != .lt or index >= first_temp) return false;
-    if (inc.op != .inc or inc.a != index or inc.dst != index) return false;
+    if (inc.a != index or inc.dst != index) return false;
     if (fold.op != .add or fold.a != fold.dst or fold.b != load.dst) return false;
     if (fold.dst >= first_temp or fold.dst == index or fold.dst == test_op.b) return false;
     if (load.dst < first_temp) return false;
@@ -384,6 +384,25 @@ fn reduce(vm: *vm_mod.Vm, loop: *const Loop, n: u32, regs: *[256]f64, locals: [*
     if (@trunc(start) != start or @trunc(end) != end) return false;
     const lo: u32 = @intFromFloat(start);
     const hi: u32 = @intFromFloat(end);
+    if (inc.op != .inc) {
+        if (inc.op != .add or inc.b == index or inc.b == fold.dst) return false;
+        if (load.op != .get_elem or loop.view == null or loop.view.? != .bytes) return false;
+        const bytes = loop.view.?.bytes;
+        const stride = regs[inc.b];
+        if (hi > bytes.len or !(stride >= 1 and stride <= 2147483647)) return false;
+        if (@trunc(stride) != stride) return false;
+        // Preserve the overshoot and round each addition even for sparse reads.
+        var pos = lo;
+        var total = regs[fold.dst];
+        while (pos < hi and fuel.* >= loop.cost) : (pos += @intFromFloat(stride)) {
+            total += @floatFromInt(bytes[pos]);
+            fuel.* -= loop.cost;
+        }
+        if (pos == lo) return true;
+        locals[index] = Value.number(@floatFromInt(pos));
+        locals[fold.dst] = Value.number(total);
+        return true;
+    }
     const count: u32 = @intCast(@min(hi - lo, fuel.* / loop.cost));
     if (count == 0) return true;
     var stop = lo + count;

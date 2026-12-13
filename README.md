@@ -12,7 +12,7 @@
 </p>
 
 <p align="center">
-  <a href="#overview">Overview</a> · <a href="#quick-prompt">Quick Prompt</a> · <a href="#usage">Usage</a> · <a href="#concepts">Concepts</a> · <a href="#comparison">Comparison</a>
+  <a href="#overview">Overview</a> · <a href="#quick-prompt">Quick Prompt</a> · <a href="#usage">Usage</a> · <a href="#installation">Installation</a> · <a href="#concepts">Concepts</a> · <a href="#comparison">Comparison</a>
 </p>
 
 ## Overview
@@ -29,80 +29,34 @@ Read https://github.com/wevm/zembed#readme, then show me how to run JavaScript i
 
 ## Usage
 
-The [TypeScript](bindings/ts/examples/basic.ts), [Rust](bindings/rust/examples/cell.rs) and [Zig](examples/sdk.zig) SDKs share one cell API. `runtime.run` drives a cell through tool calls, timers and CPU slices. The host supplies the tools and decides which writes to keep.
+Pass a script and its tools to `runtime.run`. The cell can call only the tools the host supplies.
 
 ```ts
-// Run a typed guest on the TypeScript host.
+// Run a cell with one tool.
 import { Runtime } from 'zembed'
 
-const runtime = await Runtime.create({ typescript: true })
+const runtime = await Runtime.create()
 const result = await runtime.run({
-  language: 'ts',
-  source: `
-    const greeting: string = await tools.greet(load('name'))
-    store('greeting', greeting)
-    text(greeting)
-  `,
-  stored: { name: 'Ada' },
+  source: `text(await tools.greet('Ada'))`,
   tools: { greet: (name) => `Hello, ${name}!` },
 })
-console.log(JSON.stringify(result))
+console.log(result.output) // [{ type: 'text', text: 'Hello, Ada!' }]
 ```
 
-### Build the hosts
+## Installation
 
-The Zig SDK uses the `sdk` module. Rust links the native cell through Cargo with Zig 0.17.1 on `PATH`. TypeScript loads WebAssembly and accepts a precompiled module through `Runtime.create({ module })`.
+The [TypeScript](bindings/ts/examples/basic.ts), [Zig](examples/sdk.zig) and [Rust](bindings/rust/examples/cell.rs) SDKs share one [release](https://github.com/wevm/zembed/releases). Zig and Rust require Zig 0.17.1 on `PATH`.
 
 ```sh
-# Run the native examples from the repository root.
-zig build examples
-cargo run --example cell
+# TypeScript (npm, from the first release).
+npm install zembed
 
-# Build both wasm variants with Binaryen and run the package example on Node 24.
-zig build wasm wasm-ts
-pnpm --dir bindings/ts install --frozen-lockfile
-pnpm --dir bindings/ts build
-pnpm --dir bindings/ts example
+# Zig. Import the dependency's `sdk` module in build.zig.
+zig fetch --save git+https://github.com/wevm/zembed.git
+
+# Rust.
+cargo add --git https://github.com/wevm/zembed zembed
 ```
-
-For direct access, Zig exposes the [`zembed`](examples/evaluate.zig) engine and the [low-level cell](examples/cell.zig). Other hosts can load the [WASI reactor](src/cell/wasm.zig) or exchange JSON lines with the [`zembed-cell`](src/cell/main.zig) process.
-
-### Control execution
-
-Use `runtime.start` for manual dispatch. Inspect `state.events` for new effects and `state.pending` for outstanding calls. At a wait, `resolve` or `reject` settles one call by ID. At a CPU pause, `proceed` spends another slice from the same budget.
-
-```ts
-// Save a waiting cell and answer its original call without dispatching it twice.
-const cell = runtime.start({ source: `text(await tools.lookup())` })
-const snapshot = cell.snapshot()
-cell.close()
-const restored = runtime.restore({ snapshot })
-try {
-  const call = restored.state.pending[0]
-  if (!call) throw new Error('Expected a pending call.')
-  console.log(JSON.stringify(restored.resolve({ id: call.id, value: 42 })))
-} finally {
-  restored.close()
-}
-```
-
-Transfer snapshots between SDKs from the same revision. After restore from a CPU pause, outstanding calls reappear at the next wait. Keep a separate record of external effects. Restore never executes a host tool.
-
-`run` permits 256 outstanding calls and 16 MiB of output. It returns `failed` for guest errors and stops on host cancellation. Manual hosts choose when to cancel or save a cell.
-
-### Erasable TypeScript
-
-`Cell.start` runs JavaScript. The [cell example](examples/cell.zig) opts into TypeScript for the initial module. The compiler erases types without checking values. A snapshot resumes compiled code with no second parse.
-
-```zig
-    // `tools.lookup` is a nested call: the promise waits until the host resolves call 1.
-    const source = "const n: number = await tools.lookup({ key: 'answer' }); text(`answer: ${n}`)";
-    const state = cell.startWithLanguage(cell_mod.empty_context, source, .ts);
-```
-
-Set `"language":"ts"` on a `zembed-cell` start request. `zig build wasm-ts` builds `zembed-cell-ts.wasm` with both `zcc_start_ts` and `zcc_start`. Both take the same arguments. The smaller `zig build wasm` artifact supports JavaScript alone.
-
-Cells accept annotations, aliases, interfaces, tuples, generics, overloads, predicates, class modifiers, `as`, `satisfies`, `!`, angle casts and type-only imports and exports. Types include function, mapped, conditional and template literal types. Runtime enums, namespaces, parameter properties and JSX fall outside the subset. Dynamic code stays JavaScript.
 
 ## Concepts
 
@@ -442,27 +396,29 @@ The suite compares zembed with djs, Ibex and QuickJS. The design tables above co
 
 These figures come from the 16-round run on one Linux x86-64 core. Each sample includes process startup, compilation, execution and exit. Peak RSS includes the engine and allocator.
 
-| Workload | zembed | djs | Ibex | QuickJS |
-| :--- | ---: | ---: | ---: | ---: |
-| Cell startup | 1.04 ms | 2.00 ms | 9.75 ms | 1.98 ms |
-| Numeric loop | 1.41 ms | 275.78 ms | 81.96 ms | 122.18 ms |
-| Function calls | 7.52 ms | 13.36 ms | 15.35 ms | 8.03 ms |
-| JSON | 26.60 ms | 51.03 ms | 37.76 ms | 94.18 ms |
-| Schema validation | 11.46 ms | 44.88 ms | 17.43 ms | 26.38 ms |
-| Generators | 2.15 ms | 39.38 ms | 20.96 ms | 8.68 ms |
-| Array pipeline | 10.75 ms | 21.67 ms | 32.15 ms | 16.94 ms |
-| Map churn | 19.32 ms | 49.68 ms | 22.96 ms | 19.67 ms |
-| 16 MiB buffer | 6.64 ms | 11.55 ms | 16.07 ms | 9.01 ms |
-| Empty cell memory | 2.12 MiB | 4.93 MiB | 11.23 MiB | 3.95 MiB |
-| Map churn memory | 3.54 MiB | 5.55 MiB | 16.30 MiB | 4.12 MiB |
-| 100,000 live objects | 11.43 MiB | 12.67 MiB | 18.32 MiB | 13.76 MiB |
+Each percentage compares unrounded medians and uses the lowest result among the other engines as its baseline.
+
+| Workload | zembed | djs | Ibex | QuickJS | zembed vs best alternative |
+| :--- | ---: | ---: | ---: | ---: | :--- |
+| Cell startup | 0.96 ms | 2.03 ms | 9.83 ms | 1.95 ms | 51% less time vs QuickJS |
+| Numeric loop | 1.33 ms | 269.22 ms | 79.92 ms | 121.00 ms | 98% less time vs Ibex |
+| Function calls | 7.53 ms | 13.35 ms | 14.93 ms | 8.03 ms | 6% less time vs QuickJS |
+| JSON | 25.97 ms | 50.22 ms | 37.07 ms | 92.24 ms | 30% less time vs Ibex |
+| Schema validation | 11.43 ms | 44.69 ms | 17.22 ms | 26.35 ms | 34% less time vs Ibex |
+| Generators | 2.29 ms | 43.92 ms | 22.95 ms | 9.71 ms | 76% less time vs QuickJS |
+| Array pipeline | 10.72 ms | 21.70 ms | 32.28 ms | 16.89 ms | 37% less time vs QuickJS |
+| Map churn | 19.04 ms | 49.16 ms | 22.59 ms | 19.39 ms | 2% less time vs QuickJS |
+| 16 MiB buffer | 6.34 ms | 11.10 ms | 15.68 ms | 8.86 ms | 28% less time vs QuickJS |
+| Empty cell memory | 2.12 MiB | 4.95 MiB | 11.08 MiB | 3.91 MiB | 46% less memory vs QuickJS |
+| Map churn memory | 3.54 MiB | 5.61 MiB | 16.31 MiB | 4.11 MiB | 14% less memory vs QuickJS |
+| 100,000 live objects | 11.43 MiB | 12.71 MiB | 18.33 MiB | 13.77 MiB | 10% less memory vs djs |
 
 The [snapshot benchmark](bench/cell_snap.zig) keeps 20,000 objects live while a cell waits on a call. A fresh process restores the snapshot, settles the call and finishes the run.
 
-| Operation | zembed | djs |
-| :--- | ---: | ---: |
-| Snapshot size | 298,415 bytes | 603,178 bytes |
-| Restore and finish | 4.51 ms | 35.23 ms |
+| Operation | zembed | djs | zembed vs best alternative |
+| :--- | ---: | ---: | :--- |
+| Snapshot size | 298,415 bytes | 603,178 bytes | 51% fewer bytes vs djs |
+| Restore and finish | 4.50 ms | 34.92 ms | 87% less time vs djs |
 
 Run `zig build bench` for zembed alone. The [benchmark guide](bench/README.md) lists engine revisions and commands for the four-way comparison.
 

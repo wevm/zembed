@@ -1,6 +1,8 @@
 {
   "compilerOptions": {
     "module": "nodenext",
+    "moduleResolution": "nodenext",
+    "resolveJsonModule": true,
     "target": "esnext",
     "paths": { "zembed": ["./src/index.ts"] },
     "types": ["node", "vite-plus/test/globals"],

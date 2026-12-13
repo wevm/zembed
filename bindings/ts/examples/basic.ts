@@ -1,27 +1,26 @@
 /**
- * Runs a TypeScript cell with one host tool and an initial stored value.
+ * Run a cell with one tool, then resume a separate cell from a snapshot.
  * @module
  */
+// Run a cell with one tool.
 import { Runtime } from 'zembed'
 
-const runtime = await Runtime.create({ typescript: true })
+const runtime = await Runtime.create()
 const result = await runtime.run({
-  language: 'ts',
-  source: `
-    const greeting: string = await tools.greet(load('name'))
-    store('greeting', greeting)
-    text(greeting)
-  `,
-  stored: { name: 'Ada' },
+  source: `text(await tools.greet('Ada'))`,
   tools: { greet: (name) => `Hello, ${name}!` },
 })
-console.log(JSON.stringify(result))
+console.log(result.output) // [{ type: 'text', text: 'Hello, Ada!' }]
 
 // Save a waiting cell and answer its original call without dispatching it twice.
-const cell = runtime.start({ source: `text(await tools.lookup())` })
+const typed = await Runtime.create({ typescript: true })
+const cell = typed.start({
+  language: 'ts',
+  source: `const n: number = await tools.lookup(); text(n)`,
+})
 const snapshot = cell.snapshot()
 cell.close()
-const restored = runtime.restore({ snapshot })
+const restored = typed.restore({ snapshot })
 try {
   const call = restored.state.pending[0]
   if (!call) throw new Error('Expected a pending call.')
