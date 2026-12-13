@@ -363,16 +363,6 @@ On a long sample, the native interpreter can optimize a hot loop. A new worker n
 
 ## Comparison
 
-### JavaScript conformance
-
-zembed passes all 39,365 tests in the [active selection](tools/test262.zig) from djs at `21eda41a`.
-The selection excludes 14,232 tests from [Test262 at `7ab7fafa`](https://github.com/tc39/test262/tree/7ab7fafa0003f73fc85c1b95d88094d33f7eb8bd).
-
-```sh
-# Run the pinned selection from a local Test262 checkout.
-zig build test262 -Dtest262=vendor/test262
-```
-
 ### Execution and persistence
 
 | Capability | [zembed](src/snapshot.zig) | [djs](https://github.com/earendil-works/djs/blob/21eda41a/ARCH.md) | [Ibex](https://github.com/expo/ibex/blob/d1f0cea/crates/ibex-vm/src/snapshot.rs) | [QuickJS-NG](https://github.com/quickjs-ng/quickjs/blob/a71d444b/quickjs.h) |
