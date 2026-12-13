@@ -1,5 +1,43 @@
 # Changelog
 
+## 0.2.0
+
+### Features
+
+- Reused space before live typed array stores.
+- Refreshed Code Mode measurements and overlaid engine comparisons.
+
+### Breaking changes
+
+- Reported omitted tool arguments directly to SDK hosts.
+
+## 0.1.0
+
+### Breaking changes
+
+- Reused Rust cell buffers and streamline ordered SDK reports.
+
+## 0.0.1
+
+### Features
+
+- Batched byte stores and reused the previous large buffer footprint.
+- Fused strided byte sums within the current fuel slice.
+- Added Zig, TypeScript and Rust cell SDKs.
+- Kept numeric typed array access in fast dispatch.
+- Collected before large buffers and limited growth for rotating objects.
+- Skipped repeated type probes in comparison chains.
+- Batched snapshot hash links in groups of eight.
+- Folded exact series and accelerated byte and JSON array sums.
+- Extended type erasure and gated compiler parity.
+- Compiled erasable TypeScript in opt-in modules.
+- Reused prepared modules across changes to session state.
+- Reused compiled modules and accelerated loops and tool waits.
+
+### Fixes
+
+- Retained the adopted promise across await retries.
+
 ## Initial engine
 
 - Added the JavaScript engine, its cell, and their verification suites.
