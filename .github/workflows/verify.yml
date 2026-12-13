@@ -65,7 +65,7 @@ jobs:
           npm install --prefix "$RUNNER_TEMP" --ignore-scripts typescript@6.0.3
       - name: Compare both hosts with upstream and generated cells with TypeScript
         run: |
-          NODE_PATH="$RUNNER_TEMP/node_modules" "$ZIG" build typescript type-parity budget \
+          NODE_PATH="$RUNNER_TEMP/node_modules" "$ZIG" build typescript type-parity \
             -Dtype-oracles="$RUNNER_TEMP" -Dtype-count=16384 -Dwasm-opt="$WASM_OPT"
           "$ZIG" build type-latency -Dwasm-opt="$WASM_OPT"
   # Uphill (wevm/uphill) runs `zig build cell-metrics` 5 times through .agents/uphill/uphill.yaml
@@ -148,11 +148,7 @@ jobs:
       - name: Compare process CPU and peak RSS
         run: |
           "$ZIG" build bench -- --rounds 12 --session-baseline "$PWD/reference/zig-out/bin/zembed-cell"
-  # Each proof packet's TLC verdict rows and lab walks, the planted bugs the labs and the
-  # simulation catch, the Lean proof with its planted bugs and the fuel lab, and test262 in
-  # shards. Linux runners have 2 vCPUs, so each job holds what measured under 4 minutes there.
-  # The checks are the same on every platform, so Linux alone runs them. Each sim shard plants
-  # one bug beside the clean run, since two took more than 5 minutes.
+  # Full bounds include the gate rows. Zig names each failed mutation in the build summary.
   packets:
     name: packets (${{ matrix.name }})
     runs-on: ubuntu-24.04
@@ -160,27 +156,11 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { name: 'cellrun jobs modules, spec', args: 'spec' }
-          - { name: 'cellrun jobs modules, lab', args: 'lab' }
-          - { name: 'cellrun 0/2', args: 'mutate -Dpackets=cellrun -Dmutate-shard=0/2' }
-          - { name: 'cellrun 1/2', args: 'mutate -Dpackets=cellrun -Dmutate-shard=1/2' }
-          - { name: 'jobs 0/3', args: 'mutate -Dpackets=jobs -Dmutate-shard=0/3' }
-          - { name: 'jobs 1/3', args: 'mutate -Dpackets=jobs -Dmutate-shard=1/3' }
-          - { name: 'jobs 2/3', args: 'mutate -Dpackets=jobs -Dmutate-shard=2/3' }
-          - { name: 'modules 0/3', args: 'mutate -Dpackets=modules -Dmutate-shard=0/3' }
-          - { name: 'modules 1/3', args: 'mutate -Dpackets=modules -Dmutate-shard=1/3' }
-          - { name: 'modules 2/3', args: 'mutate -Dpackets=modules -Dmutate-shard=2/3' }
-          - { name: 'sim zjs 0/11', args: 'mutate -Dpackets=sim-zjs -Dmutate-shard=0/11' }
-          - { name: 'sim zjs 1/11', args: 'mutate -Dpackets=sim-zjs -Dmutate-shard=1/11' }
-          - { name: 'sim zjs 2/11', args: 'mutate -Dpackets=sim-zjs -Dmutate-shard=2/11' }
-          - { name: 'sim zjs 3/11', args: 'mutate -Dpackets=sim-zjs -Dmutate-shard=3/11' }
-          - { name: 'sim zjs 4/11', args: 'mutate -Dpackets=sim-zjs -Dmutate-shard=4/11' }
-          - { name: 'sim zjs 5/11', args: 'mutate -Dpackets=sim-zjs -Dmutate-shard=5/11' }
-          - { name: 'sim zjs 6/11', args: 'mutate -Dpackets=sim-zjs -Dmutate-shard=6/11' }
-          - { name: 'sim zjs 7/11', args: 'mutate -Dpackets=sim-zjs -Dmutate-shard=7/11' }
-          - { name: 'sim zjs 8/11', args: 'mutate -Dpackets=sim-zjs -Dmutate-shard=8/11' }
-          - { name: 'sim zjs 9/11', args: 'mutate -Dpackets=sim-zjs -Dmutate-shard=9/11' }
-          - { name: 'sim zjs 10/11', args: 'mutate -Dpackets=sim-zjs -Dmutate-shard=10/11' }
+          - { name: spec, args: spec -Dfull }
+          - { name: lab, args: lab -Dfull }
+          - { name: cellrun, args: mutate -Dpackets=cellrun }
+          - { name: jobs, args: mutate -Dpackets=jobs }
+          - { name: modules, args: mutate -Dpackets=modules }
           - { name: 'proofs', args: 'proofs -Dlean="$LEAN"', lean: true }
     timeout-minutes: 15
     steps:
@@ -195,7 +175,25 @@ jobs:
           lean: ${{ matrix.lean && 'true' || 'false' }}
       - name: zig build ${{ matrix.args }}
         run: '"$ZIG" build ${{ matrix.args }} -Dtla2tools="$TLA2TOOLS_JAR" -Djava="$JAVA_HOME/bin/java" --summary failures'
-  # test262 over djs's active set at the commit oracle.lock pins, in eight shards, each against
+  # Five runners share 14 mutations and one clean control, three processes per runner.
+  simulation:
+    name: simulation mutations (${{ matrix.shard }})
+    runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: ['0/5', '1/5', '2/5', '3/5', '4/5']
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: ./.github/actions/tools
+        with:
+          cache: packets
+      - name: Plant simulation bugs
+        run: |
+          "$ZIG" build mutate -Dpackets=sim-zjs -Dmutate-shard=${{ matrix.shard }} -j3 \
+            --summary failures
+  # test262 over djs's active set at the commit oracle.lock pins, in four shards, each against
   # tests/test262/zjs-failures.txt with the first error line of each failure.
   test262:
     name: test262 (${{ matrix.shard }})
@@ -203,7 +201,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        shard: ['0/8', '1/8', '2/8', '3/8', '4/8', '5/8', '6/8', '7/8']
+        shard: ['0/4', '1/4', '2/4', '3/4']
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@v4
@@ -218,43 +216,28 @@ jobs:
           git -C vendor/test262 checkout -q FETCH_HEAD
       - name: zig build test262
         run: '"$ZIG" build test262 -Dtest262-shard=${{ matrix.shard }} --summary failures'
-  # Everything `verify` runs, split so each part stays under 5 minutes on 2 vCPUs, on Linux and
-  # macOS. The sim also runs 200 seeds drawn from the commit hash, as TigerBeetle's CI seeds its
-  # VOPR from the commit, so each commit explores new schedules and a failure replays from its
-  # seed. `check` compiles in three parts.
+  # Group verify by shared binaries: the native cell, wasm hosts, tools and simulation.
   verify:
     name: verify (${{ matrix.os }}, ${{ matrix.part }})
     strategy:
       fail-fast: false
       matrix:
         os: [ubuntu-24.04, macos-15]
-        part: [check 0/3, check 1/3, check 2/3, test examples, 'tidy trace wasm budget', jsdiff, sim]
-        include:
-          - { part: check 0/3, steps: check -Dcheck-shard=0/3 }
-          - { part: check 1/3, steps: check -Dcheck-shard=1/3 }
-          - { part: check 2/3, steps: check -Dcheck-shard=2/3 }
-          - { part: test examples, steps: test examples }
-          - { part: 'tidy trace wasm budget', steps: tidy trace wasm budget }
-          - { part: jsdiff, steps: jsdiff }
+        part: [check-tools examples tidy trace, test-native jsdiff, test-hosts wasm budget, sim]
     runs-on: ${{ matrix.os }}
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@v4
       - uses: ./.github/actions/tools
         with:
-          cache: verify-${{ matrix.steps || matrix.part }}
+          cache: verify-${{ matrix.part }}
       # Node 22 crashes in WASI fd_write on macOS arm64 during snapshot migration.
       - uses: actions/setup-node@v4
-        if: matrix.part == 'test examples'
+        if: startsWith(matrix.part, 'test-hosts')
         with:
           node-version: '24'
-      - name: Seed from the commit
-        run: echo "SEED=$(( 0x$(echo "$GITHUB_SHA" | cut -c1-8) ))" >> "$GITHUB_ENV"
       - name: zig build ${{ matrix.part }}
-        if: matrix.part != 'sim'
-        run: '"$ZIG" build ${{ matrix.steps }} -Dwasm-opt="$WASM_OPT" --summary failures'
-      - name: zig build sim, gate seeds and commit seeds
+        run: '"$ZIG" build ${{ matrix.part }} -Dwasm-opt="$WASM_OPT" --summary failures'
+      - name: Run 200 additional seeds from the commit
         if: matrix.part == 'sim'
-        run: |
-          "$ZIG" build sim --summary failures
-          "$ZIG" build sim -Dseed="$SEED" -Dseeds=200 --summary failures
+        run: '"$ZIG" build sim -Dseed=$((16#${GITHUB_SHA:0:8})) -Dseeds=200 --summary failures'
