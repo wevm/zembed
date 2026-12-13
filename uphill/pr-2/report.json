@@ -1,13 +1,13 @@
 {
   "version": 1,
-  "score": 93,
+  "score": 94,
   "categories": [
     {
       "name": "cells",
       "title": "Cells",
       "subject": null,
       "description": "Cells on each JavaScript engine: startup, CPU on fixed workloads, memory, nested calls, snapshots, and the wasm a page loads.",
-      "score": 96,
+      "score": 97,
       "rounds": 8,
       "metrics": [
         {
@@ -16,9 +16,9 @@
           "description": "Start a cell process at once. Restore the realm from its image and touch no memory a cell does not use.",
           "kind": "time",
           "unit": "ns",
-          "value": 1373000,
+          "value": 1101000,
           "item": null,
-          "score": 97,
+          "score": 99,
           "target": 2000000,
           "default": 2000000,
           "note": null,
@@ -33,7 +33,7 @@
           "description": "Keep a later cell in an open process cheap. Reuse the process's buffers instead of rebuilding them.",
           "kind": "time",
           "unit": "ns",
-          "value": 38000,
+          "value": 33000,
           "item": null,
           "score": 100,
           "target": 500000,
@@ -50,7 +50,7 @@
           "description": "Hand a nested call to the host and resume on its answer without delay.",
           "kind": "time",
           "unit": "ns",
-          "value": 25650,
+          "value": 26450,
           "item": null,
           "score": 99,
           "target": 50000,
@@ -67,7 +67,7 @@
           "description": "Run a numeric loop at the speed of the best engine. Keep dispatch and number arithmetic off the slow path.",
           "kind": "time",
           "unit": "ns",
-          "value": 1286500,
+          "value": 1014000,
           "item": null,
           "score": 100,
           "target": 250000000,
@@ -84,9 +84,9 @@
           "description": "Call a function at the speed of the best engine. Keep frames in the host's buffers and allocate none per call.",
           "kind": "time",
           "unit": "ns",
-          "value": 8528500,
+          "value": 7682000,
           "item": null,
-          "score": 96,
+          "score": 97,
           "target": 11000000,
           "default": 11000000,
           "note": null,
@@ -101,7 +101,7 @@
           "description": "Parse and stringify JSON at the speed of the best engine.",
           "kind": "time",
           "unit": "ns",
-          "value": 26551500,
+          "value": 25110000,
           "item": null,
           "score": 99,
           "target": 45000000,
@@ -118,9 +118,9 @@
           "description": "Match and replace at the speed of the best engine. Build each result string once, never by repeated concatenation.",
           "kind": "time",
           "unit": "ns",
-          "value": 12162500,
+          "value": 11092000,
           "item": null,
-          "score": 89,
+          "score": 92,
           "target": 12000000,
           "default": 12000000,
           "note": null,
@@ -135,9 +135,9 @@
           "description": "Join, split, and search strings at the speed of the best engine. Build each result string once.",
           "kind": "time",
           "unit": "ns",
-          "value": 19984000,
+          "value": 18066500,
           "item": null,
-          "score": 91,
+          "score": 94,
           "target": 21000000,
           "default": 21000000,
           "note": null,
@@ -152,7 +152,7 @@
           "description": "Fill a Map and sort its objects at the speed of the best engine. Find a key by its hash, never by a scan.",
           "kind": "time",
           "unit": "ns",
-          "value": 178795000,
+          "value": 181895000,
           "item": null,
           "score": 100,
           "target": 370000000,
@@ -169,9 +169,9 @@
           "description": "Settle and await promises at the speed of the best engine.",
           "kind": "time",
           "unit": "ns",
-          "value": 9923000,
+          "value": 10417000,
           "item": null,
-          "score": 98,
+          "score": 97,
           "target": 15000000,
           "default": 15000000,
           "note": null,
@@ -186,7 +186,7 @@
           "description": "Keep an empty cell's memory small. Reserve the heap and buffers without touching them.",
           "kind": "size",
           "unit": "B",
-          "value": 2080768,
+          "value": 2064384,
           "item": null,
           "score": 99,
           "target": 3500000,
@@ -203,7 +203,7 @@
           "description": "Keep a large heap compact. Lay out each object and Map entry in as few bytes as the best engine.",
           "kind": "size",
           "unit": "B",
-          "value": 24498176,
+          "value": 24485888,
           "item": null,
           "score": 95,
           "target": 30000000,
@@ -237,9 +237,9 @@
           "description": "Thaw a snapshot and continue the cell at once.",
           "kind": "time",
           "unit": "ns",
-          "value": 5460000,
+          "value": 4741000,
           "item": null,
-          "score": 98,
+          "score": 99,
           "target": 8000000,
           "default": 8000000,
           "note": null,
@@ -254,7 +254,7 @@
           "description": "Keep the cell's wasm small. Link only the builtins a cell uses, and build with `wasm-opt -Oz`.",
           "kind": "size",
           "unit": "B",
-          "value": 402609,
+          "value": 402624,
           "item": null,
           "score": 71,
           "target": 275000,
@@ -1675,13 +1675,13 @@
               "name": "src/typed.zig",
               "value": false,
               "target": null,
-              "note": "line 463: usize; line 953: usize; line 953: usize; line 967: usize; line 967: usize"
+              "note": "line 465: usize; line 955: usize; line 955: usize; line 969: usize; line 969: usize"
             },
             {
               "name": "src/vm.zig",
               "value": false,
               "target": null,
-              "note": "line 239: usize; line 1141: usize"
+              "note": "line 239: usize; line 1143: usize"
             },
             {
               "name": "tests/labs/cellrun_lab.zig",
@@ -2425,7 +2425,7 @@
               "name": "build.zig",
               "value": 0.3636363636363637,
               "target": null,
-              "note": "4 assertions in 11 functions: build (0, line 65), jsCellModule (0, line 555), cellWasm (0, line 573)"
+              "note": "4 assertions in 11 functions: build (0, line 65), jsCellModule (0, line 551), cellWasm (0, line 569)"
             },
             {
               "name": "src/snapshot_fuzz.zig",
@@ -2476,12 +2476,6 @@
               "note": "5 assertions in 11 functions: isProxyFn (0, line 93), chainHasProxy (0, line 98), boundTarget (0, line 103)"
             },
             {
-              "name": "bench/cells.zig",
-              "value": 0.4666666666666667,
-              "target": null,
-              "note": "14 assertions in 30 functions: main (0, line 149), validateEngines (0, line 241), lifecycle (0, line 248)"
-            },
-            {
               "name": "src/strings.zig",
               "value": 0.4782608695652174,
               "target": null,
@@ -2492,6 +2486,12 @@
               "value": 0.5,
               "target": null,
               "note": "1 assertions in 2 functions: fail (0, line 45), main (1, line 14)"
+            },
+            {
+              "name": "bench/cells.zig",
+              "value": 0.5,
+              "target": null,
+              "note": "16 assertions in 32 functions: main (0, line 149), validateEngines (0, line 250), lifecycle (0, line 257)"
             },
             {
               "name": "src/cell/wasm.zig",
@@ -2519,9 +2519,9 @@
             },
             {
               "name": "src/loop.zig",
-              "value": 0.5757575757575758,
+              "value": 0.6,
               "target": null,
-              "note": "19 assertions in 33 functions: field (0, line 26), load (0, line 41), foldCounter (0, line 241)"
+              "note": "21 assertions in 35 functions: field (0, line 26), load (0, line 41), foldCounter (0, line 241)"
             },
             {
               "name": "src/builtins.zig",
@@ -2557,7 +2557,7 @@
               "name": "src/vm.zig",
               "value": 0.6804123711340206,
               "target": null,
-              "note": "66 assertions in 97 functions: throwError (0, line 392), throwType (0, line 397), newError (0, line 403)"
+              "note": "66 assertions in 97 functions: throwError (0, line 394), throwType (0, line 399), newError (0, line 405)"
             },
             {
               "name": "src/cell/main.zig",
@@ -4416,9 +4416,9 @@
           "description": "Keep each function to 70 physical lines or fewer, including its signature.",
           "kind": "check",
           "unit": null,
-          "value": 0.8679245283018868,
+          "value": 0.8584905660377359,
           "item": null,
-          "score": 87,
+          "score": 86,
           "target": null,
           "default": null,
           "note": null,
@@ -4426,6 +4426,12 @@
           "weight": 1,
           "rollup": null,
           "items": [
+            {
+              "name": "bench/cells.zig",
+              "value": false,
+              "target": null,
+              "note": "line 149: main has 79 lines"
+            },
             {
               "name": "bindings/ts/src/Runtime.test.ts",
               "value": false,
@@ -4436,7 +4442,7 @@
               "name": "build.zig",
               "value": false,
               "target": null,
-              "note": "line 65: build has 488 lines"
+              "note": "line 65: build has 484 lines"
             },
             {
               "name": "src/array_loop.zig",
@@ -4466,7 +4472,7 @@
               "name": "src/loop.zig",
               "value": false,
               "target": null,
-              "note": "line 99: run has 77 lines; line 344: reduce has 130 lines; line 845: load has 91 lines; line 1112: feedback has 96 lines; line 1365: call has 89 lines (and 1 more)"
+              "note": "line 99: run has 77 lines; line 344: reduce has 130 lines; line 845: load has 91 lines; line 1112: feedback has 96 lines; line 1440: call has 89 lines (and 1 more)"
             },
             {
               "name": "src/lz.zig",
@@ -4518,12 +4524,6 @@
             },
             {
               "name": "bench/cell_snap.zig",
-              "value": true,
-              "target": null,
-              "note": null
-            },
-            {
-              "name": "bench/cells.zig",
               "value": true,
               "target": null,
               "note": null
@@ -5088,9 +5088,9 @@
           "description": "Keep each line to 100 columns or fewer.",
           "kind": "check",
           "unit": null,
-          "value": 0.7706422018348624,
+          "value": 0.7614678899082569,
           "item": null,
-          "score": 77,
+          "score": 76,
           "target": null,
           "default": null,
           "note": null,
@@ -5098,6 +5098,12 @@
           "weight": 1,
           "rollup": null,
           "items": [
+            {
+              "name": "bench/cells.zig",
+              "value": false,
+              "target": null,
+              "note": "line 273: 102 columns; line 387: 101 columns"
+            },
             {
               "name": "bindings/rust/src/native.rs",
               "value": false,
@@ -5108,7 +5114,7 @@
               "name": "build.zig",
               "value": false,
               "target": null,
-              "note": "line 28: 119 columns; line 69: 123 columns; line 70: 129 columns; line 73: 137 columns; line 74: 156 columns (and 86 more)"
+              "note": "line 28: 119 columns; line 69: 123 columns; line 70: 129 columns; line 73: 137 columns; line 74: 156 columns (and 85 more)"
             },
             {
               "name": "examples/evaluate.zig",
@@ -5162,7 +5168,7 @@
               "name": "src/loop.zig",
               "value": false,
               "target": null,
-              "note": "line 99: 103 columns; line 257: 104 columns; line 524: 159 columns; line 536: 102 columns; line 551: 108 columns (and 45 more)"
+              "note": "line 99: 103 columns; line 257: 104 columns; line 524: 159 columns; line 536: 102 columns; line 551: 108 columns (and 44 more)"
             },
             {
               "name": "src/natives.zig",
@@ -5216,7 +5222,7 @@
               "name": "src/vm.zig",
               "value": false,
               "target": null,
-              "note": "line 77: 105 columns; line 565: 140 columns; line 592: 105 columns; line 754: 110 columns; line 761: 112 columns (and 20 more)"
+              "note": "line 77: 105 columns; line 567: 140 columns; line 594: 105 columns; line 756: 110 columns; line 763: 112 columns (and 20 more)"
             },
             {
               "name": "tests/labs/fuel_lab.zig",
@@ -5228,7 +5234,7 @@
               "name": "tests/sim/zjs.zig",
               "value": false,
               "target": null,
-              "note": "line 4: 126 columns; line 75: 120 columns; line 133: 129 columns; line 264: 102 columns; line 330: 125 columns (and 20 more)"
+              "note": "line 4: 126 columns; line 75: 120 columns; line 133: 129 columns; line 268: 102 columns; line 337: 125 columns (and 20 more)"
             },
             {
               "name": "tools/jsgen.zig",
@@ -5256,12 +5262,6 @@
             },
             {
               "name": "bench/cell_snap.zig",
-              "value": true,
-              "target": null,
-              "note": null
-            },
-            {
-              "name": "bench/cells.zig",
               "value": true,
               "target": null,
               "note": null
@@ -6442,12 +6442,6 @@
           "weight": 1,
           "rollup": null,
           "items": [
-            {
-              "name": ".github/workflows/docs.yml",
-              "value": true,
-              "target": null,
-              "note": null
-            },
             {
               "name": ".github/workflows/nightly.yml",
               "value": true,
@@ -8760,7 +8754,7 @@
               "name": "bench/README.md",
               "value": false,
               "target": null,
-              "note": "line 85: 26 words (limit 25): \"On 2026-12-13, the four engines ran eight rounds and then 16 rounds on Linux x8…\""
+              "note": "line 88: 26 words (limit 25): \"On 2026-12-13, the four engines ran eight rounds and then 16 rounds on Linux x8…\""
             },
             {
               "name": "specs/006-function-calls/README.md",
@@ -9696,7 +9690,7 @@
               "name": "bench/README.md",
               "value": false,
               "target": null,
-              "note": "line 54: \"evaluate\" is wordy or unneeded"
+              "note": "line 57: \"evaluate\" is wordy or unneeded"
             },
             {
               "name": "specs/000-overview/README.md",
@@ -12985,9 +12979,9 @@
           "description": "Start each commit header with a conventional type, such as `feat:` or `fix:`, and a subject (commitlint `type-enum`, `type-case`, `type-empty`, and `subject-empty`).",
           "kind": "check",
           "unit": null,
-          "value": 0.975609756097561,
+          "value": 0.9555555555555556,
           "item": null,
-          "score": 98,
+          "score": 96,
           "target": null,
           "default": null,
           "note": null,
@@ -12996,10 +12990,34 @@
           "rollup": null,
           "items": [
             {
+              "name": "9aa8848",
+              "value": false,
+              "target": null,
+              "note": "type must be one of [build, chore, ci, docs, feat, fix, perf, refactor, revert, style, test]: bench: print each engine ratio beside its measurement"
+            },
+            {
               "name": "28efdf5",
               "value": false,
               "target": null,
               "note": "subject may not be empty: Update LICENSE-MIT (and 1 more)"
+            },
+            {
+              "name": "b1bcd63",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "b38c435",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "314f46d",
+              "value": true,
+              "target": null,
+              "note": null
             },
             {
               "name": "647fea2",
@@ -13259,6 +13277,30 @@
           "weight": 1,
           "rollup": null,
           "items": [
+            {
+              "name": "b1bcd63",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "b38c435",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "9aa8848",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "314f46d",
+              "value": true,
+              "target": null,
+              "note": null
+            },
             {
               "name": "647fea2",
               "value": true,
@@ -13524,6 +13566,30 @@
           "rollup": null,
           "items": [
             {
+              "name": "b1bcd63",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "b38c435",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "9aa8848",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "314f46d",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
               "name": "647fea2",
               "value": true,
               "target": null,
@@ -13788,6 +13854,30 @@
           "rollup": null,
           "items": [
             {
+              "name": "b1bcd63",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "b38c435",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "9aa8848",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "314f46d",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
               "name": "647fea2",
               "value": true,
               "target": null,
@@ -14041,9 +14131,9 @@
           "description": "Put a blank line before the body and the footer, and wrap them at 100 characters (commitlint `body-leading-blank`, `body-max-line-length`, and the matching footer rules).",
           "kind": "check",
           "unit": null,
-          "value": 0.14634146341463414,
+          "value": 0.13333333333333333,
           "item": null,
-          "score": 15,
+          "score": 13,
           "target": null,
           "default": null,
           "note": null,
@@ -14051,6 +14141,30 @@
           "weight": 1,
           "rollup": null,
           "items": [
+            {
+              "name": "b1bcd63",
+              "value": false,
+              "target": null,
+              "note": "footer must have leading blank line: ci: remove API docs generation and publishing"
+            },
+            {
+              "name": "b38c435",
+              "value": false,
+              "target": null,
+              "note": "footer must have leading blank line: ci: expose pinned Zig to Cargo in the metrics job"
+            },
+            {
+              "name": "9aa8848",
+              "value": false,
+              "target": null,
+              "note": "footer must have leading blank line: bench: print each engine ratio beside its measurement"
+            },
+            {
+              "name": "314f46d",
+              "value": false,
+              "target": null,
+              "note": "footer must have leading blank line: perf: batch byte stores and reuse the previous large buffer footprint"
+            },
             {
               "name": "647fea2",
               "value": false,
@@ -14316,6 +14430,30 @@
           "rollup": null,
           "items": [
             {
+              "name": "b1bcd63",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "b38c435",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "9aa8848",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "314f46d",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
               "name": "647fea2",
               "value": true,
               "target": null,
@@ -14580,6 +14718,24 @@
           "rollup": null,
           "items": [
             {
+              "name": "b1bcd63",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "b38c435",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "9aa8848",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
               "name": "647fea2",
               "value": true,
               "target": null,
@@ -14818,6 +14974,12 @@
               "value": true,
               "target": null,
               "note": null
+            },
+            {
+              "name": "314f46d",
+              "value": null,
+              "target": null,
+              "note": "no known verb form for the opening word: batch"
             },
             {
               "name": "97352cf",
@@ -18604,10 +18766,10 @@
       "subject": null,
       "metric": "message-body",
       "item": null,
-      "items": 35,
+      "items": 39,
       "value": false,
       "target": true,
-      "gain": 9
+      "gain": 10
     },
     {
       "category": "documentation",
@@ -18715,7 +18877,7 @@
       "metric": "wasm-size",
       "item": null,
       "items": 1,
-      "value": 402609,
+      "value": 402624,
       "target": 275000,
       "gain": 1
     },
@@ -18724,7 +18886,7 @@
       "subject": null,
       "metric": "line-length",
       "item": null,
-      "items": 25,
+      "items": 26,
       "value": false,
       "target": true,
       "gain": 1
@@ -18778,6 +18940,16 @@
       "value": false,
       "target": true,
       "gain": 1
+    },
+    {
+      "category": "style",
+      "subject": null,
+      "metric": "function-length",
+      "item": null,
+      "items": 15,
+      "value": false,
+      "target": true,
+      "gain": 1
     }
   ],
   "changes": [
@@ -18797,7 +18969,7 @@
       "item": null,
       "change": "new",
       "before": null,
-      "after": 402609
+      "after": 402624
     },
     {
       "category": "correctness",
@@ -19764,12 +19936,12 @@
     }
   ],
   "comparison": {
-    "reference": "origin/main (48cb7de)",
+    "reference": "origin/main (b38c435)",
     "scores": [
       {
         "category": "cells",
         "subject": null,
-        "score": 96,
+        "score": 97,
         "error": null
       },
       {
@@ -19835,6 +20007,15 @@
         "category": "style",
         "subject": null,
         "metric": "workflow-keys",
+        "item": ".github/workflows/docs.yml",
+        "change": "gone",
+        "before": true,
+        "after": null
+      },
+      {
+        "category": "style",
+        "subject": null,
+        "metric": "workflow-keys",
         "item": ".github/workflows/main.yml",
         "change": "gone",
         "before": true,
@@ -19848,21 +20029,21 @@
         "metric": "cell-start",
         "item": null,
         "change": "within noise",
-        "before": 1365500,
-        "after": 1373000,
+        "before": 1089500,
+        "after": 1101000,
         "pairs": 8,
-        "agree": 5
+        "agree": 7
       },
       {
         "category": "cells",
         "subject": null,
         "metric": "idle-rss",
         "item": null,
-        "change": "within noise",
-        "before": 2080768,
-        "after": 2080768,
+        "change": "better",
+        "before": 2240512,
+        "after": 2064384,
         "pairs": 8,
-        "agree": 0
+        "agree": 8
       },
       {
         "category": "cells",
@@ -19870,10 +20051,10 @@
         "metric": "cpu-loop",
         "item": null,
         "change": "within noise",
-        "before": 1275000,
-        "after": 1286500,
+        "before": 993500,
+        "after": 1014000,
         "pairs": 8,
-        "agree": 3
+        "agree": 6
       },
       {
         "category": "cells",
@@ -19881,10 +20062,10 @@
         "metric": "cpu-calls",
         "item": null,
         "change": "within noise",
-        "before": 8537500,
-        "after": 8528500,
+        "before": 7636500,
+        "after": 7682000,
         "pairs": 8,
-        "agree": 4
+        "agree": 5
       },
       {
         "category": "cells",
@@ -19892,10 +20073,10 @@
         "metric": "cpu-json",
         "item": null,
         "change": "within noise",
-        "before": 26397500,
-        "after": 26551500,
+        "before": 25177500,
+        "after": 25110000,
         "pairs": 8,
-        "agree": 6
+        "agree": 5
       },
       {
         "category": "cells",
@@ -19903,10 +20084,10 @@
         "metric": "cpu-regexp",
         "item": null,
         "change": "within noise",
-        "before": 12087500,
-        "after": 12162500,
+        "before": 11118500,
+        "after": 11092000,
         "pairs": 8,
-        "agree": 5
+        "agree": 6
       },
       {
         "category": "cells",
@@ -19914,10 +20095,10 @@
         "metric": "cpu-strings",
         "item": null,
         "change": "within noise",
-        "before": 20009500,
-        "after": 19984000,
+        "before": 17735000,
+        "after": 18066500,
         "pairs": 8,
-        "agree": 4
+        "agree": 6
       },
       {
         "category": "cells",
@@ -19925,10 +20106,10 @@
         "metric": "cpu-objects",
         "item": null,
         "change": "within noise",
-        "before": 178909000,
-        "after": 178795000,
+        "before": 182266000,
+        "after": 181895000,
         "pairs": 8,
-        "agree": 4
+        "agree": 3
       },
       {
         "category": "cells",
@@ -19936,10 +20117,10 @@
         "metric": "work-rss",
         "item": null,
         "change": "within noise",
-        "before": 24498176,
-        "after": 24498176,
+        "before": 24551424,
+        "after": 24485888,
         "pairs": 8,
-        "agree": 0
+        "agree": 8
       },
       {
         "category": "cells",
@@ -19947,10 +20128,10 @@
         "metric": "cpu-promises",
         "item": null,
         "change": "within noise",
-        "before": 10018500,
-        "after": 9923000,
+        "before": 10366000,
+        "after": 10417000,
         "pairs": 8,
-        "agree": 5
+        "agree": 6
       },
       {
         "category": "cells",
@@ -19958,10 +20139,10 @@
         "metric": "warm-cell",
         "item": null,
         "change": "within noise",
-        "before": 38000,
-        "after": 38000,
+        "before": 33000,
+        "after": 33000,
         "pairs": 8,
-        "agree": 3
+        "agree": 0
       },
       {
         "category": "cells",
@@ -19969,10 +20150,10 @@
         "metric": "tool-call",
         "item": null,
         "change": "within noise",
-        "before": 25700,
-        "after": 25650,
+        "before": 26400,
+        "after": 26450,
         "pairs": 8,
-        "agree": 3
+        "agree": 4
       },
       {
         "category": "cells",
@@ -19980,10 +20161,10 @@
         "metric": "thaw",
         "item": null,
         "change": "within noise",
-        "before": 5501500,
-        "after": 5460000,
+        "before": 4729500,
+        "after": 4741000,
         "pairs": 8,
-        "agree": 6
+        "agree": 5
       }
     ]
   }
