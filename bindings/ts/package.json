@@ -21,7 +21,7 @@
   "packageManager": "pnpm@12.18.0",
   "[!start-pkg]": "",
   "name": "zembed",
-  "version": "0.0.0",
+  "version": "0.3.0",
   "license": "MIT OR Apache-2.0",
   "description": "Run JavaScript and TypeScript cells on zembed",
   "repository": {
