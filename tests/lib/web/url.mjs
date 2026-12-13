@@ -1,9 +1,10 @@
 /** @module Exercise the URL branches of WPT without a document or network. */
 import * as assert from 'node:assert/strict'
 import * as fs from 'node:fs'
+import { wpt } from '../harness/wpt.mjs'
 
 function vectors(name) {
-  const file = new URL(`./url/${name}.json`, import.meta.url)
+  const file = new URL(`../fixtures/wpt/url/resources/${name}.json`, import.meta.url)
   const data = JSON.parse(fs.readFileSync(file, 'utf8'))
   if (name === 'setters_tests') {
     return Object.entries(data).filter(([key]) => key !== 'comment').flatMap(([key, rows]) =>
@@ -37,7 +38,14 @@ function run([input, base, fields, key, value]) {
   return null
 }
 
-export function urls(check) {
+export function url(check) {
+  wpt(check, 'url/urlsearchparams-getall', 2)
+  wpt(check, 'url/urlsearchparams-set', 2)
+  wpt(check, 'url/urlsearchparams-sort', 17)
+  wpt(check, 'url/urlsearchparams-delete', 8)
+  check(`text(['data:a  #b', 'data:a  ?b', 'data:a  b', 'data:a  '].map(s => new URL(s).href))`,
+    '["data:a %20#b","data:a %20?b","data:a  b","data:a"]')
+
   for (const [name, count] of Object.entries({
     urltestdata: 987, 'urltestdata-javascript-only': 3, setters_tests: 284,
     toascii: 87, IdnaTestV2: 2675,

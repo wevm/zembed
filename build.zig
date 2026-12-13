@@ -301,7 +301,7 @@ pub fn build(b: *std.Build) void {
     examples.dependOn(&image_test.step);
     b.step("test-image", "Exchange custom image snapshots across hosts").dependOn(&image_test.step);
     const library_test = parallel(b.addSystemCommand(&.{ "node", "--no-warnings" }));
-    library_test.addFileArg(b.path("tests/migration/library.mjs"));
+    library_test.addFileArg(b.path("tests/lib/run.mjs"));
     library_test.addArg(@tagName(lib));
     library_test.addArtifactArg(zembed_cell);
     library_test.addFileArg(cell_wasm);
@@ -309,7 +309,7 @@ pub fn build(b: *std.Build) void {
         const entropy = b.addExecutable(.{
             .name = "library-entropy",
             .root_module = b.createModule(.{
-                .root_source_file = b.path("tests/migration/entropy.zig"),
+                .root_source_file = b.path("tests/lib/harness/entropy.zig"),
                 .target = target,
                 .optimize = optimize,
                 .imports = &.{.{ .name = "sdk", .module = sdk }},
