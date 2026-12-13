@@ -83,19 +83,23 @@ The [local scripts](workloads.zig) adapt workload ideas, so their scores do not 
 - **Memory:** `memory-live-` keeps 1,000 to 100,000 objects reachable. `memory-u8-` writes and reads every 4 KiB of 1, 4 and 16 MiB buffers. `memory-map-churn` inserts 100,000 entries and keeps the last 1,000.
 
 On 2026-12-13, the [four engines](#the-engines) ran eight rounds and then 16 rounds on Linux x86-64 core 2.
+The zembed build used `0a8d8d0` plus the strided byte reduction.
 In both runs, zembed recorded the lowest median elapsed time and peak RSS on all 26 workloads.
-The table reports the 16-round run.
+
+Both tables in the [performance comparison](../README.md#performance) and the table below use the 16-round run.
+For each refresh, divide the difference by the best alternative's median before rounding either result.
+Report equal medians as ties and higher zembed medians as more time, memory or bytes.
 
 | Peak RSS (MiB) | zembed | djs | Ibex | QuickJS |
 | --- | ---: | ---: | ---: | ---: |
-| Empty cell | 2.12 | 4.93 | 11.23 | 3.95 |
-| Map churn | 3.54 | 5.55 | 16.30 | 4.12 |
-| 1,000 live objects | 2.22 | 5.03 | 11.27 | 4.06 |
-| 10,000 live objects | 3.05 | 5.99 | 11.38 | 4.95 |
-| 100,000 live objects | 11.43 | 12.67 | 18.32 | 13.76 |
-| 1 MiB buffer | 3.16 | 5.82 | 12.05 | 4.77 |
-| 4 MiB buffer | 6.16 | 8.94 | 15.09 | 7.58 |
-| 16 MiB buffer | 18.16 | 21.34 | 27.16 | 19.71 |
+| Empty cell | 2.12 | 4.95 | 11.08 | 3.91 |
+| Map churn | 3.54 | 5.61 | 16.31 | 4.11 |
+| 1,000 live objects | 2.22 | 5.09 | 11.27 | 4.05 |
+| 10,000 live objects | 3.05 | 6.01 | 11.37 | 4.98 |
+| 100,000 live objects | 11.43 | 12.71 | 18.33 | 13.77 |
+| 1 MiB buffer | 3.16 | 5.85 | 12.04 | 4.77 |
+| 4 MiB buffer | 6.16 | 8.95 | 15.14 | 7.59 |
+| 16 MiB buffer | 18.16 | 21.30 | 27.21 | 19.69 |
 
 ## Memory across cells
 
