@@ -387,35 +387,32 @@ Each instruction names its operands through a fixed window in its frame. Native 
 
 ### Performance
 
-On 2026-12-13, 20 numeric cells took 0.824 ms of CPU, down from 8.069 ms at `8792526`.
-The [Code Mode results](bench/README.md#code-mode-sessions) cover 16 alternating pairs on one Linux x86-64 core.
-Writing a snapshot of 20,000 objects took 19.10 ms instead of 21.27 ms, including startup and object creation.
-
-#### Four-engine comparison on 2026-12-12
-
-zembed recorded the lowest median elapsed time and peak resident memory on all 26 [local workloads](bench/README.md). The result held in separate runs of eight and 16 rounds. The suite compares zembed with djs, Ibex and QuickJS. The design tables above cover QuickJS-NG instead.
+zembed recorded the lowest median elapsed time and peak resident memory on all 26 [local workloads](bench/README.md).
+The suite compares zembed with djs, Ibex and QuickJS. The design tables above cover QuickJS-NG instead.
 
 These figures come from the 16-round run on one Linux x86-64 core. Each sample includes process startup, compilation, execution and exit. Peak RSS includes the engine and allocator.
 
 | Workload | zembed | djs | Ibex | QuickJS |
 | :--- | ---: | ---: | ---: | ---: |
-| Cell startup | 1.13 ms | 2.16 ms | 10.03 ms | 2.09 ms |
-| Numeric loop | 45.38 ms | 285.23 ms | 70.37 ms | 117.97 ms |
-| Function calls | 8.48 ms | 14.39 ms | 16.32 ms | 9.89 ms |
-| JSON | 29.71 ms | 50.95 ms | 39.78 ms | 103.99 ms |
-| Schema validation | 11.96 ms | 51.38 ms | 17.96 ms | 29.37 ms |
-| Generators | 2.15 ms | 46.83 ms | 21.56 ms | 10.15 ms |
-| Array pipeline | 10.72 ms | 24.51 ms | 36.67 ms | 18.64 ms |
-| Empty cell memory | 2.20 MiB | 4.89 MiB | 11.12 MiB | 3.90 MiB |
-| Map churn memory | 3.55 MiB | 5.51 MiB | 16.26 MiB | 4.11 MiB |
-| 100,000 live objects | 11.51 MiB | 12.65 MiB | 18.30 MiB | 13.76 MiB |
+| Cell startup | 1.04 ms | 2.00 ms | 9.75 ms | 1.98 ms |
+| Numeric loop | 1.41 ms | 275.78 ms | 81.96 ms | 122.18 ms |
+| Function calls | 7.52 ms | 13.36 ms | 15.35 ms | 8.03 ms |
+| JSON | 26.60 ms | 51.03 ms | 37.76 ms | 94.18 ms |
+| Schema validation | 11.46 ms | 44.88 ms | 17.43 ms | 26.38 ms |
+| Generators | 2.15 ms | 39.38 ms | 20.96 ms | 8.68 ms |
+| Array pipeline | 10.75 ms | 21.67 ms | 32.15 ms | 16.94 ms |
+| Map churn | 19.32 ms | 49.68 ms | 22.96 ms | 19.67 ms |
+| 16 MiB buffer | 6.64 ms | 11.55 ms | 16.07 ms | 9.01 ms |
+| Empty cell memory | 2.12 MiB | 4.93 MiB | 11.23 MiB | 3.95 MiB |
+| Map churn memory | 3.54 MiB | 5.55 MiB | 16.30 MiB | 4.12 MiB |
+| 100,000 live objects | 11.43 MiB | 12.67 MiB | 18.32 MiB | 13.76 MiB |
 
 The [snapshot benchmark](bench/cell_snap.zig) keeps 20,000 objects live while a cell waits on a call. A fresh process restores the snapshot, settles the call and finishes the run.
 
 | Operation | zembed | djs |
 | :--- | ---: | ---: |
-| Snapshot size | 296,474 bytes | 603,178 bytes |
-| Restore and finish | 4.69 ms | 38.07 ms |
+| Snapshot size | 298,415 bytes | 603,178 bytes |
+| Restore and finish | 4.51 ms | 35.23 ms |
 
 Run `zig build bench` for zembed alone. The [benchmark guide](bench/README.md) lists engine revisions and commands for the four-way comparison.
 
