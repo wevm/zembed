@@ -13,8 +13,9 @@ pub fn main(init: std.process.Init) !void {
     defer gpa.free(storage);
     var cell = try cell_mod.Cell.initInPlace(limits, storage);
     // `tools.lookup` is a nested call: the promise waits until the host resolves call 1.
-    const source = "const n = await tools.lookup({ key: 'answer' }); text(`answer: ${n}`)";
-    if (cell.start(cell_mod.empty_context, source) != .waiting) return error.Unexpected;
+    const source = "const n: number = await tools.lookup({ key: 'answer' }); text(`answer: ${n}`)";
+    const state = cell.startWithLanguage(cell_mod.empty_context, source, .ts);
+    if (state != .waiting) return error.Unexpected;
     if (std.mem.indexOf(u8, cell.report(), "\"tool\":\"lookup\"") == null) return error.Unexpected;
 
     // The snapshot holds the whole paused cell, so the first cell can close.

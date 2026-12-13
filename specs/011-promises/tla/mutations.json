@@ -1,0 +1,57 @@
+{
+  "about": "Planted bugs in src/promise.zig, one per law of specs/011-promises/README.md. Each must be caught by the lab, and by the jsdiff case in its `check`. tools/mutate.zig applies one at a time to a copy and requires a failure.",
+  "file": "src/promise.zig",
+  "code": [
+    {
+      "id": "reject_after_resolve",
+      "breaks": "J1",
+      "file": "src/builtins.zig",
+      "find": "    const box = vm.obj(vm.current_native).value;\n    if (vm.obj(box).b != 0) return .undefined;\n    try promise.reject(vm, vm.obj(box).value, arg(args, 0));",
+      "replace": "    const box = vm.obj(vm.current_native).value;\n    try promise.reject(vm, vm.obj(box).value, arg(args, 0));",
+      "check": [
+        "jsdiff",
+        "-Djscase=jobs-already-resolved"
+      ]
+    },
+    {
+      "id": "wrong_handler",
+      "breaks": "J2",
+      "find": "    if (kind != 0) return .undefined;\n    return if (state == 1) on_ok else on_err;",
+      "replace": "    if (kind != 0) return .undefined;\n    return if (state == 2) on_ok else on_err;",
+      "check": [
+        "jsdiff",
+        "-Djscase=jobs-handler"
+      ]
+    },
+    {
+      "id": "lifo",
+      "breaks": "J3",
+      "find": "        const r = vm.heap.raw(Value, vm.obj(p).a)[i * 4 ..][0..4];",
+      "replace": "        const r = vm.heap.raw(Value, vm.obj(p).a)[(n - 1 - i) * 4 ..][0..4];",
+      "check": [
+        "jsdiff",
+        "-Djscase=jobs-order"
+      ]
+    },
+    {
+      "id": "drop_last",
+      "breaks": "J4",
+      "find": "    try reserveJobs(vm, n);\n    const fresh = vm.obj(p);\n    var i: u32 = 0;\n    while (i < n) : (i += 1) {",
+      "replace": "    try reserveJobs(vm, n);\n    const fresh = vm.obj(p);\n    var i: u32 = 0;\n    while (i + 1 < n) : (i += 1) {",
+      "check": [
+        "jsdiff",
+        "-Djscase=jobs-all-run"
+      ]
+    },
+    {
+      "id": "stuck_queue",
+      "breaks": "J5",
+      "find": "    var retried = false;\n    while (vm.job_head < vm.job_len) {",
+      "replace": "    var retried = false;\n    while (vm.job_head + 1 < vm.job_len) {",
+      "check": [
+        "jsdiff",
+        "-Djscase=jobs-last"
+      ]
+    }
+  ]
+}

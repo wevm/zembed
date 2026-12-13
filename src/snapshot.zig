@@ -172,7 +172,7 @@ fn earlier(heap: []const u8, last: *const [slots]u32, at: u32) u32 {
 /// there is one.
 fn deltaEncode(heap: []const u8, out: []u8, pinned: u32) void {
     assert(heap.len - pinned == out.len);
-    assert(pinned == 0 or pinned >= 16);
+    if (pinned != 0) assert(pinned >= 16);
     @memcpy(out, heap[pinned..]);
     var last: [slots]u32 = @splat(0);
     var at: u32 = @max(pinned, 16);
@@ -261,7 +261,12 @@ pub fn read(engine: *Vm, buffers: anytype, snapshot: []const u8) ReadError!void 
 }
 
 /// A host can commit the destination pages in bulk before the decoder writes them.
-pub fn readPopulated(engine: *Vm, buffers: anytype, snapshot: []const u8, comptime populate: ?*const fn ([]u8) void) ReadError!void {
+pub fn readPopulated(
+    engine: *Vm,
+    buffers: anytype,
+    snapshot: []const u8,
+    comptime populate: ?*const fn ([]u8) void,
+) ReadError!void {
     if (snapshot.len < 8) return error.BadSnapshot;
     const bytes = snapshot[0 .. snapshot.len - 8];
     const sum = std.mem.readInt(u64, snapshot[bytes.len..][0..8], .little);
@@ -301,24 +306,33 @@ pub fn readPopulated(engine: *Vm, buffers: anytype, snapshot: []const u8, compti
     const words = (top / 16 + 31) / 32;
     var decoder: Decoder = .{ .index = engine.marks[@min(words, engine.marks.len)..], .rest = top };
     if (!gc.verifyHeap(engine, &decoder)) return error.BadSnapshot;
-    if (!@import("restore.zig").valid(engine, decoder.index[0..decoder.count], decoder.rest)) return error.BadSnapshot;
+    if (!@import("restore.zig").valid(engine, decoder.index[0..decoder.count], decoder.rest))
+        return error.BadSnapshot;
     assert(engine.heap.top == top);
     assert(engine.sp <= engine.stack.len);
 }
 
 /// Reads what `writeRealm` and `writeRest` wrote into `heap`, whose first `pinned` bytes hold
 /// the realm image the caller restored.
-fn readHeap(r: *Reader, heap: []u8, pinned: u32, arena: *heap_mod.Heap, comptime populate: ?*const fn ([]u8) void) ReadError!void {
+fn readHeap(
+    r: *Reader,
+    heap: []u8,
+    pinned: u32,
+    arena: *heap_mod.Heap,
+    comptime populate: ?*const fn ([]u8) void,
+) ReadError!void {
     if (pinned > heap.len or pinned % 16 != 0) return error.BadSnapshot;
     const base_sum = try r.int(u64);
     const base = if (arena.template.len == 0) heap[0..pinned] else arena.template;
-    if (base.len != pinned or std.hash.Wyhash.hash(checksum_seed, base) != base_sum) return error.BadSnapshot;
+    if (base.len != pinned or std.hash.Wyhash.hash(checksum_seed, base) != base_sum)
+        return error.BadSnapshot;
     const runs = try r.int(u32);
     // Each run takes at least eight bytes of the snapshot, so the loop ends with its input.
     for (0..runs) |_| {
         const start = try r.int(u32);
         const len = try r.int(u32);
-        if (start < arena.frozen or start % 16 != 0 or len > pinned or start > pinned - len) return error.BadSnapshot;
+        if (start < arena.frozen or start % 16 != 0 or len > pinned or start > pinned - len)
+            return error.BadSnapshot;
         @memcpy(heap[start..][0..len], try r.slice(len));
     }
     const packed_len = try r.int(u32);
@@ -411,7 +425,8 @@ const Reader = struct {
             .@"enum" => |e| {
                 if (T == Value) return @fromBackingInt(try r.int(u64));
                 const raw = try r.int(e.tag_type);
-                inline for (e.field_names, e.field_values) |name, v| if (v == raw) return @field(T, name);
+                inline for (e.field_names, e.field_values) |name, v|
+                    if (v == raw) return @field(T, name);
                 return error.BadSnapshot;
             },
             else => @compileError("no snapshot encoding for " ++ @typeName(T)),

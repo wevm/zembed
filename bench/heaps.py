@@ -11,7 +11,8 @@ def load(name):
 
 
 def report():
-    cases = dict.fromkeys(row['case'] for row in load('samples.csv') + load('soak.csv'))
+    cases = dict.fromkeys(row['case'] for row in load('samples.csv') + load('soak.csv')
+                          if not row['case'].startswith('snapshot-'))
     groups = {}
     for row in load('heaps.csv'):
         key = row['case'], int(row['heap_mib'])
@@ -20,7 +21,7 @@ def report():
     if len(limits) != 8 or len(groups) != len(cases) * len(limits):
         raise ValueError('Incomplete heap sweep')
 
-    print('# zembed heap limits at `4cc3a59`\n')
+    print('# zembed heap limits at `780eaa2`\n')
     print('Medians of eight runs per workload and heap limit. The default is 64 MiB.')
     print('OOM means all eight runs exhausted the heap.\n')
     print('[Raw samples](heaps.csv) · [Reproduce](METHOD.md#compare-heap-limits)\n')

@@ -217,7 +217,8 @@ fn superSpread(vm: *Vm, end: u32, next: u32) Error!bool {
 fn superDone(vm: *Vm, end: u32, next: u32) Error!bool {
     const obj = vm.stack[end - 1];
     const f = vm.frame();
-    if (f.this != .hole) return vm.throwError(vm.realm.reference_error, "this can be initialized only once");
+    if (f.this != .hole)
+        return vm.throwError(vm.realm.reference_error, "this can be initialized only once");
     const closure = vm.obj(Value.object(f.closure));
     const parent = closure.proto;
     var proto: ?Value = null;
@@ -254,7 +255,14 @@ fn getSuper(vm: *Vm, end: u32, k: u32, method: bool, next: u32) Error!bool {
 
 /// Places what a lookup found at stack index `ret_sp`: its value, or the result of calling its
 /// getter on `receiver`. Returns true when a getter frame now runs.
-pub fn deliver(vm: *Vm, found: vm_mod.Found, receiver: Value, k: u32, ret_sp: u32, next: u32) Error!bool {
+pub fn deliver(
+    vm: *Vm,
+    found: vm_mod.Found,
+    receiver: Value,
+    k: u32,
+    ret_sp: u32,
+    next: u32,
+) Error!bool {
     switch (found) {
         .proxy => |p| {
             const f = try vm_mod.getProp(vm, Value.object(vm.realm.js), try vm.key("proxyGet"));

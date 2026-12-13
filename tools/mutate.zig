@@ -21,7 +21,7 @@
 //! With `--tree`, each mutation names in `check` the `zig build` arguments of the integration
 //! checks that must catch it, such as `["scenarios", "-Dscenario=queue-steer"]`. A module that
 //! the hosts reach only through `core` cannot be swapped by one `-M` flag, so the tracked files
-//! are copied to `/tmp/zembed-mutant-tree`, the mutant is written in place there, and the build runs
+//! enter `/tmp/zembed-mutant-tree`. The tool patches and builds
 //! in that copy. Each distinct check must pass on the unpatched copy first. A compile error in
 //! the build's output counts as a mutant that does not build. A mutation that no host can reach
 //! holds the reason in `unreachable`, and the run prints it instead of planting it. `--shard I/N`
@@ -259,9 +259,9 @@ fn tree(
         }
     }
 
-    var missed: usize = 0;
-    var skipped: usize = 0;
-    var planted: usize = 0;
+    var missed: u32 = 0;
+    var skipped: u32 = 0;
+    var planted: u32 = 0;
     for (table.code, 0..) |m, index| {
         if (index % shard.count != shard.index) continue;
         planted += 1;

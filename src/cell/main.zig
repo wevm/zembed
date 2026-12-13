@@ -1,8 +1,9 @@
 //! `zembed-cell`: runs cells in their own process, on the zembed engine (`cell.zig`). It reads
 //! one JSON request per line on stdin, `{"id":...,"source":...,"context":...}` to start a cell,
-//! `{"id":...,"call":N,"value":...,"failed":false}` to settle a nested call, and `{"drop":id}`, and writes
-//! one line per cell operation on stdout: `{"status":N,"report":...}`, the operation's
+//! `{"id":...,"call":N,"value":...,"failed":false}` to settle a nested call, and `{"drop":id}`.
+//! It writes one line per cell operation on stdout: `{"status":N,"report":...}`, the operation's
 //! completion. The host times the cell. End of input ends the process.
+//! A start defaults to `"language":"js"`. `"language":"ts"` enables type erasure.
 //!
 //! A start or resolve with `"snapshot":true` adds `"snapshot":"<base64>"` to a waiting cell's
 //! line, the cell's `Cell.snapshot`. `{"id":...,"thaw":"<base64>"}` opens the cell from such a
@@ -91,6 +92,7 @@ pub fn main(init: std.process.Init.Minimal) !void {
             id: ?[]const u8 = null,
             drop: ?[]const u8 = null,
             source: ?[]const u8 = null,
+            language: []const u8 = "js",
             context: ?[]const u8 = null,
             call: ?u32 = null,
             failed: bool = false,
@@ -128,13 +130,21 @@ pub fn main(init: std.process.Init.Minimal) !void {
             cells.appendAssumeCapacity(.{ .id = owned, .cell = cell });
             break :thawed .{ cell_mod.State.waiting, cells.items.len - 1 };
         } else if (request.source) |source| started: {
+            const language = std.meta.stringToEnum(cell_mod.Language, request.language) orelse {
+                try reply(out, 2, "{\"error\":\"unsupported cell language\"}", null);
+                continue;
+            };
             try cells.ensureUnusedCapacity(gpa, 1);
             const owned = try gpa.dupe(u8, id);
             errdefer gpa.free(owned);
             cells.appendAssumeCapacity(.{ .id = owned, .cell = try fresh(&idle, limits) });
             const at = cells.items.len - 1;
             break :started .{
-                cells.items[at].cell.start(request.context orelse cell_mod.empty_context, source),
+                cells.items[at].cell.startWithLanguage(
+                    request.context orelse cell_mod.empty_context,
+                    source,
+                    language,
+                ),
                 at,
             };
         } else resolved: {

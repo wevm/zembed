@@ -56,6 +56,7 @@ const widen_every = 512;
 const max_injected = 1024;
 
 const Plan = struct {
+    language: cell_mod.Language = .js,
     budget: u64,
     slice: u64,
     /// Out of 8, the chance of a snapshot and thaw at each stop.
@@ -119,6 +120,7 @@ pub fn main(init: std.process.Init) !void {
     try retryAwait();
     try loopFuel();
     try recycledCalls();
+    try rotatingHeap();
     for (first..first + seeds) |seed| {
         runSeed(init.gpa, seed, corpus.items, trace, &totals) catch |err| {
             std.debug.print("zjs sim: seed {d} failed: {s}\n", .{ seed, @errorName(err) });
@@ -130,6 +132,38 @@ pub fn main(init: std.process.Init) !void {
             "{d} collections, {d} waits, {d} runs out of memory on a small heap\n",
         .{ seeds, first, corpus.items.len, totals.pauses, totals.thaws, totals.collections, totals.waits, totals.out_of_memory },
     );
+}
+
+/// The Linux host commits through the highest allocation, even after a collection.
+/// Allow 20 MiB for two buffers of at most 8 MiB and 10 MiB for five batches of rows.
+fn rotatingHeap() !void {
+    const buffers =
+        \\let last
+        \\for (let i = 0; i < 16; i++) {
+        \\  const next = new Uint8Array((1 + i % 8) << 20)
+        \\  for (let j = 0; j < next.length; j += 4096) next[j] = i + 1
+        \\  if (i && last[last.length - 4096] !== i) throw Error('lost buffer')
+        \\  last = next
+        \\}
+    ;
+    const batches =
+        \\const ring = []
+        \\for (let k = 0; k < 24; k++) {
+        \\  const rows = []
+        \\  for (let i = 0; i < 5000; i++) rows.push({i, k, label: 'item' + i})
+        \\  if (k >= 4 && ring[k % 4][4999].k !== k - 4) throw Error('lost row')
+        \\  ring[k % 4] = rows
+        \\}
+    ;
+    for ([_][]const u8{ buffers, batches }, [_]u32{ 20, 10 }) |source, mib| {
+        var cell = try Cell.open(.{});
+        defer cell.close();
+        if (cell.start(cell_mod.empty_context, source) != .done) return error.Diverged;
+        const heap = &cell.vm.heap;
+        if (heap.populate != null and heap.populated - cell.vm.pinned > mib << 20) {
+            return error.ExcessHeap;
+        }
+    }
 }
 
 /// Two fresh cells without a seed draw different `Math.random` sequences, as quickjs-ng's
@@ -255,6 +289,22 @@ fn loopFuel() Failure!void {
         \\for (const item of items()) sum += item.y - item.x
         \\const a = xs.map(o => o.n).filter(x => x % 7).map(x => x * 5).sort((a,b) => a-b)
         \\text([sum, count, m.get(380).x, a[91], a.reduce((a,b) => a+b, 0)].join(':'))
+        \\function checksum(start, end, m) {
+        \\  let s = 17, j = start
+        \\  for (; j < end; j++) s = (s + j * j) % m
+        \\  return s + ':' + j
+        \\}
+        \\let scaled = 7
+        \\for (let j = 11; j <= 730; j++) scaled += j * 19
+        \\text([checksum(9, 703, 97), checksum(95000001, 95000500, 101), scaled].join(':'))
+        \\function scan(values, s) {
+        \\  for (let j = 3; j < values.length; j++) s += values[j]
+        \\  return s
+        \\}
+        \\const values = Array(503).fill(3)
+        \\Object.defineProperty(values, 411, { get() { values[412] = -5; return 9 } })
+        \\const bytes = new Uint8Array(8317).fill(255)
+        \\text([scan(values, 0), scan(bytes, 0), scan(bytes, 2 ** 53)].join(':'))
     ;
     var report: [256]u8 = undefined;
     var reference: []const u8 = &.{};
@@ -313,6 +363,7 @@ fn runSeed(gpa: std.mem.Allocator, seed: u64, corpus: []const []const u8, trace:
     var arena_state: std.heap.ArenaAllocator = .init(gpa);
     defer arena_state.deinit();
     const arena = arena_state.allocator();
+    try typedStops(arena, seed);
     const source = if (seed % 2 == 1 and corpus.len > 0) corpus[(seed / 2) % corpus.len] else blk: {
         var g: jsgen.Gen = .init(arena, seed);
         const n = 3 + g.rng.random().uintLessThan(u32, 10);
@@ -336,24 +387,7 @@ fn runSeed(gpa: std.mem.Allocator, seed: u64, corpus: []const []const u8, trace:
     if (trace) for (reference.lines.items) |line| std.debug.print("  ref {s}\n", .{line});
     var k: u32 = 0;
     while (k < schedules) : (k += 1) {
-        const plan: Plan = .{
-            .budget = budget,
-            .slice = switch (rng.uintLessThan(u32, 4)) {
-                0 => 1 + rng.uintLessThan(u64, 8),
-                1 => 1 + rng.uintLessThan(u64, 200),
-                2 => 1 + rng.uintLessThan(u64, 5_000),
-                else => 1 + rng.uintLessThan(u64, 100_000),
-            },
-            .thaw_odds = rng.uintLessThan(u32, 9),
-            .gc_odds = rng.uintLessThan(u32, 5),
-            // Half the schedules run on a small heap, which collects at other steps.
-            .memory = if (rng.boolean()) default_memory else (1 + rng.uintLessThan(u64, 8)) << 20,
-            // A quarter of the schedules fail allocations at random, which reaches each
-            // collect-and-retry path that a full heap reaches only by chance.
-            // Odds from 1 to 1024 in 4096, spread evenly over their logarithm, since a retry
-            // meets no injected failure and so every rate finishes.
-            .inject_odds = if (rng.uintLessThan(u32, 4) == 0) @as(u32, 1) << rng.uintLessThan(u5, 11) else 0,
-        };
+        const plan = schedule(rng, budget);
         const got = try run(arena, source, plan, rng);
         if (trace) std.debug.print(
             "  schedule {d}: slice {d}, thaw {d}/8, gc {d}/8, heap {d}, inject {d}/4096, {d} pauses\n",
@@ -383,6 +417,25 @@ fn runSeed(gpa: std.mem.Allocator, seed: u64, corpus: []const []const u8, trace:
             return error.Diverged;
         }
     }
+}
+
+/// A separate draw keeps the schedules of the JavaScript corpus stable.
+fn typedStops(arena: std.mem.Allocator, seed: u64) Failure!void {
+    var prng: std.Random.DefaultPrng = .init(seed);
+    const rng = prng.random();
+    const plain = "const f=x=>x; let n=0; for(let i=0;i<3;i++)n+=await tools.echo(f(i)); text(n)";
+    const typed = "const f=<T>(x:T):T=>x; let n:number=0; for(let i:number=0;i<3;i++)" ++
+        "n+=await tools.echo(f<number>(i)) as number; text(n!)";
+    const base: Plan = .{ .budget = 100000, .slice = 0, .thaw_odds = 0, .gc_odds = 0 };
+    const want = try run(arena, plain, base, rng);
+    var plan = base;
+    plan.language = .ts;
+    plan.slice = 1 + rng.uintLessThan(u64, 128);
+    plan.thaw_odds = 4;
+    plan.gc_odds = 4;
+    const got = try run(arena, typed, plan, rng);
+    if (want.totals.waits != 3 or want.spent == 0 or want.spent != got.spent) return error.Diverged;
+    _ = try compare(want.lines.items, got.lines.items, plan);
 }
 
 /// Whether `got` equals `want`. Returns true for a run on a smaller heap that it skipped, since
@@ -425,7 +478,7 @@ fn run(arena: std.mem.Allocator, source: []const u8, plan: Plan, rng: std.Random
     cell.vm.heap.inject_odds = plan.inject_odds;
     cell.vm.heap.inject_left = max_injected;
     fixClock(&cell);
-    var state = cell.start(cell_mod.empty_context, source);
+    var state = cell.startWithLanguage(cell_mod.empty_context, source, plan.language);
     var queue: std.ArrayList(Call) = .empty;
     var steps: u32 = 0;
     while (steps < max_steps) : (steps += 1) {
@@ -567,10 +620,10 @@ fn readCorpus(io: std.Io, arena: std.mem.Allocator, out: *std.ArrayList([]const 
         const text = try dir.readFileAlloc(io, name, arena, .limited(16 << 20));
         var lines = std.mem.splitScalar(u8, text, '\n');
         var header: ?[]const u8 = null;
-        var start: usize = 0;
-        var at: usize = 0;
+        var start: u32 = 0;
+        var at: u32 = 0;
         while (lines.next()) |line| {
-            const next = at + line.len + 1;
+            const next = at + @as(u32, @intCast(line.len)) + 1;
             defer at = next;
             if (!std.mem.startsWith(u8, line, "//@ ")) continue;
             if (header) |h| try out.append(arena, try caseOf(arena, h, text[start..at]));
@@ -595,4 +648,25 @@ fn caseOf(arena: std.mem.Allocator, header: []const u8, body: []const u8) ![]con
     const out = try std.mem.concat(arena, u8, &.{ joined, "; ", body });
     assert(out.len > body.len);
     return out;
+}
+
+fn schedule(rng: std.Random, budget: u64) Plan {
+    return .{
+        .budget = budget,
+        .slice = switch (rng.uintLessThan(u32, 4)) {
+            0 => 1 + rng.uintLessThan(u64, 8),
+            1 => 1 + rng.uintLessThan(u64, 200),
+            2 => 1 + rng.uintLessThan(u64, 5_000),
+            else => 1 + rng.uintLessThan(u64, 100_000),
+        },
+        .thaw_odds = rng.uintLessThan(u32, 9),
+        .gc_odds = rng.uintLessThan(u32, 5),
+        // Half the schedules run on a small heap, which collects at other steps.
+        .memory = if (rng.boolean()) default_memory else (1 + rng.uintLessThan(u64, 8)) << 20,
+        // A quarter of the schedules fail allocations at random, which reaches each
+        // collect-and-retry path that a full heap reaches only by chance.
+        // Odds from 1 to 1024 in 4096, spread evenly over their logarithm, since a retry
+        // meets no injected failure and so every rate finishes.
+        .inject_odds = if (rng.uintLessThan(u32, 4) == 0) @as(u32, 1) << rng.uintLessThan(u5, 11) else 0,
+    };
 }

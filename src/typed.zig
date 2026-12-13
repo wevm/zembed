@@ -296,7 +296,8 @@ fn relative(vm: *Vm, v: Value, len: u32, default: u32) Error!u32 {
     const x = try toInteger(vm, v);
     const n: i64 = len;
     const r = if (x < 0) @max(0, n + x) else @min(x, n);
-    assert(r >= 0 and r <= n);
+    assert(r >= 0);
+    assert(r <= n);
     return @intCast(r);
 }
 
@@ -323,12 +324,16 @@ pub fn newBuffer(vm: *Vm, len: u64, max: ?u64) Error!Value {
     const cap = max orelse len;
     assert(len <= cap);
     if (cap > max_bytes) return vm.throwError(vm.realm.range_error, "invalid array buffer length");
+    // Retry a constructor before it commits a large store. At the next loop edge both
+    // stores may need to move. A direct host call to a native method has no retry.
+    const large = vm.constructing and cap >= Vm.collection_window;
+    const used = vm.heap.top - vm.pinned;
+    if (large and !vm.gc_retry and used >= Vm.collection_window and
+        used + cap > vm.collect_after) return error.NeedGc;
     const cell = try vm.heap.rawCell(.bytes, @intCast(cap));
     const b = try vm.newObject(vm.realm.array_buffer, .array_buffer);
-    // A large backing store contains no references. Allow one store to survive the
-    // next loop without forcing a walk, but never defer a series of discarded stores.
-    if (cap >= Vm.collection_window and vm.collect_after == Vm.collection_window) {
-        vm.collect_after +|= @intCast(cap);
+    if (large) {
+        vm.collect_after = @max(vm.collect_after, vm.heap.top - vm.pinned +| Vm.collection_window);
     }
     const o = vm.obj(b);
     o.a = cell;

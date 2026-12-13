@@ -15,6 +15,7 @@
 //!   with the same limits, or -1 when it fails and the host closes the cell.
 //! - `zcc_start(cell, context, context_len, source, len) -> state`: `Cell.start`, with `State`
 //!   as its value.
+//! - `zcc_start_ts` accepts the same arguments in `zembed-cell-ts.wasm` and erases types.
 //! - `zcc_resolve(cell, id, json, len, failed) -> state`: `Cell.resolve`, or -1 for a call the
 //!   cell does not wait on.
 //! - `zcc_report(cell) -> ptr` and `zcc_report_len(cell) -> len`: `Cell.report`, valid until the
@@ -25,6 +26,8 @@
 //!   report lists every call it waits on (`Cell.writeWaiting`), or 0.
 const std = @import("std");
 const Cell = @import("backend").Cell;
+pub const zjs_typescript = @import("features").typescript;
+pub const time_compile = @import("features").timed;
 
 const gpa = std.heap.wasm_allocator;
 
@@ -80,6 +83,22 @@ export fn zcc_start(
     std.debug.assert(state >= 0);
     std.debug.assert(state <= 2);
     return state;
+}
+
+comptime {
+    if (zjs_typescript) @export(&startTyped, .{ .name = "zcc_start_ts" });
+}
+
+/// The TypeScript build offers the same ABI for both languages.
+fn startTyped(
+    cell: *Cell,
+    context: ?[*]const u8,
+    context_len: u32,
+    source: ?[*]const u8,
+    len: u32,
+) callconv(.c) i32 {
+    const state = cell.startWithLanguage(bytesOf(context, context_len), bytesOf(source, len), .ts);
+    return @intCast(@backingInt(state));
 }
 
 export fn zcc_resolve(cell: *Cell, id: u32, json: ?[*]const u8, len: u32, failed: u32) i32 {

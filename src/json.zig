@@ -174,7 +174,11 @@ const Parser = struct {
         if (!e.isObject() or !p.vm.obj(e).value.isString()) return err;
         var buf: [64]u8 = undefined;
         const where = p.place(@min(p.tok.start, p.len));
-        const line = std.fmt.bufPrint(&buf, "    at <input>:{d}:{d}\n", .{ where[0], where[1] }) catch return err;
+        const line = std.fmt.bufPrint(
+            &buf,
+            "    at <input>:{d}:{d}\n",
+            .{ where[0], where[1] },
+        ) catch return err;
         // A collection runs the step again, which parses up to this error once more.
         const head = try p.vm.heap.utf8(line);
         const stack = try p.vm.heap.concat(head, p.vm.obj(e).value.payload());
@@ -254,7 +258,7 @@ const Parser = struct {
     fn unexpected(p: *Parser) Error {
         if (p.tok.kind == .eof) return p.endOfInput();
         assert(p.tok.end > p.tok.start);
-        assert(p.tok.kind == .ident or p.tok.kind == .char);
+        if (p.tok.kind != .ident) assert(p.tok.kind == .char);
         var buf: [max_message + 1]u8 = undefined;
         const prefix = "unexpected token: '";
         @memcpy(buf[0..prefix.len], prefix);
@@ -530,10 +534,15 @@ pub fn parse(vm: *Vm, s: u32) Error!Value {
         .items = vm.heap.raw(Value, o.a)[0..o.c],
     };
     defer o.b = p.used;
+    if (!small and p.narrow and p.len >= 1024) {
+        if (try integerArray(vm, vm.heap.narrow(s))) |array| return array;
+    }
     const cache = &vm.json_tokens;
     if (!small and p.len >= 1024 and !vm.gc_retry and vm.heap.inject == 0) {
-        const same = cache.epoch == vm.collections and cache.source != 0 and vm.heap.strEql(cache.source, s);
-        if (same and cache.count != 0) return replay(&p, vm.heap.raw(Value, cache.cell)[0..cache.count]);
+        const same = cache.epoch == vm.collections and cache.source != 0 and
+            vm.heap.strEql(cache.source, s);
+        if (same and cache.count != 0)
+            return replay(&p, vm.heap.raw(Value, cache.cell)[0..cache.count]);
         // One speculative tape per collection. A different source must repeat first.
         const record = cache.source == 0 or cache.epoch != vm.collections or same;
         cache.* = .{ .epoch = vm.collections, .source = s };
@@ -543,7 +552,7 @@ pub fn parse(vm: *Vm, s: u32) Error!Value {
         }
     }
     if (p.narrow) p.bytes = vm.heap.narrow(s) else p.units = vm.heap.wideUnits(s);
-    assert(!p.narrow or p.bytes.len == p.len);
+    if (p.narrow) assert(p.bytes.len == p.len);
     // The innermost open container's first member, its depth, and whether it is an array.
     var start: u32 = 0;
     var depth: u32 = 0;
@@ -581,7 +590,10 @@ pub fn parse(vm: *Vm, s: u32) Error!Value {
                 if (!small and p.tape.len != 0) {
                     cache.count = p.recorded;
                     // Leave space to replay the tape before collection discards it.
-                    vm.collect_after = @max(vm.collect_after, vm.heap.top - vm.pinned +| Vm.collection_window);
+                    vm.collect_after = @max(
+                        vm.collect_after,
+                        vm.heap.top - vm.pinned +| Vm.collection_window,
+                    );
                 }
                 return v;
             }
@@ -605,10 +617,45 @@ pub fn parse(vm: *Vm, s: u32) Error!Value {
     }
 }
 
+// Count compact integer arrays before allocation. The result needs neither a copy of
+// each token nor a growing stack of pending values. Leave diagnostics to the full parser.
+fn integerArray(vm: *Vm, bytes: []const u8) Error!?Value {
+    assert(bytes.len >= 1024);
+    const end = bytes.len - 1;
+    if (bytes[0] != '[' or bytes[end] != ']') return null;
+    var count: u32 = 0;
+    var pos: u32 = 1;
+    while (true) {
+        pos += @intFromBool(bytes[pos] == '-');
+        const digits = pos;
+        while (isDigit(bytes[pos])) pos += 1;
+        if (digits == pos or pos - digits > 15) return null;
+        if (bytes[digits] == '0' and pos != digits + 1) return null;
+        count += 1;
+        if (pos == end) break;
+        if (bytes[pos] != ',') return null;
+        pos += 1;
+    }
+    const array = try vm.newArray(count);
+    pos = 1;
+    for (vm.elements(array)) |*item| {
+        const negative = bytes[pos] == '-';
+        pos += @intFromBool(negative);
+        var n: u64 = 0;
+        while (isDigit(bytes[pos])) : (pos += 1) n = n * 10 + (bytes[pos] - '0');
+        const x: f64 = @floatFromInt(n);
+        item.* = Value.number(if (negative) -x else x);
+        pos += 1;
+    }
+    assert(pos == bytes.len);
+    return array;
+}
+
 /// Decode a compact record of small integers straight from a host buffer. Validate
 /// before allocating. Other spellings and larger records take the full parser.
 pub fn integerRecord(vm: *Vm, bytes: []const u8) Error!?Value {
-    if (bytes.len < 6 or bytes.len > 256 or bytes[0] != '{' or bytes[bytes.len - 1] != '}') return null;
+    if (bytes.len < 6 or bytes.len > 256 or bytes[0] != '{' or bytes[bytes.len - 1] != '}')
+        return null;
     var keys: [heap_mod.max_inline][]const u8 = undefined;
     var pairs: [heap_mod.max_inline * 2]Value = undefined;
     var pos: u32 = 1;
@@ -617,7 +664,8 @@ pub fn integerRecord(vm: *Vm, bytes: []const u8) Error!?Value {
         pos += 1;
         const start = pos;
         while (bytes[pos] != '"') : (pos += 1) {
-            if (bytes[pos] < 32 or bytes[pos] >= 128 or bytes[pos] == '\\' or pos + 1 == bytes.len) return null;
+            if (bytes[pos] < 32 or bytes[pos] >= 128 or bytes[pos] == '\\' or pos + 1 == bytes.len)
+                return null;
         }
         key.* = bytes[start..pos];
         if (bytes[pos + 1] != ':') return null;
@@ -670,7 +718,8 @@ fn closeContainer(p: *Parser, start: *u32, is_array: *bool) Error!Value {
     assert(from <= p.used);
     const items = p.items[from..p.used];
     const out = try container(p.vm, items, is_array.*);
-    if (!small) p.record(Value.object(1 + (p.used - from) * 2 + @as(u32, @intFromBool(is_array.*))));
+    if (!small)
+        p.record(Value.object(1 + (p.used - from) * 2 + @as(u32, @intFromBool(is_array.*))));
     const marker: u32 = @intFromFloat(p.items[from - 1].asNumber());
     p.used = from - 1;
     start.* = marker / 2;
@@ -693,7 +742,10 @@ fn closeObject(vm: *Vm, items: []const Value) Error!Value {
     if (pairs == 0) return vm.newObject(vm.realm.object, .plain);
     // A small object holds its members inline (`heap.inline_props`), a larger one in a props
     // cell of exact size.
-    const o = try vm.newPlainObject(vm.realm.object, if (pairs <= heap_mod.max_inline) pairs else 0);
+    const o = try vm.newPlainObject(
+        vm.realm.object,
+        if (pairs <= heap_mod.max_inline) pairs else 0,
+    );
     if (pairs > heap_mod.max_inline) {
         const cell = try vm.heap.rawCell(.props, pairs * @sizeOf(heap_mod.Prop));
         vm.obj(o).props = cell;
@@ -821,7 +873,13 @@ fn rawJSON(vm: *Vm, this: Value, args: []const Value) Error!Value {
         else => return err,
     };
     const o = try vm.newObject(0, .plain);
-    try vm_mod.setOwn(vm, o, try vm.key("rawJSON"), Value.string(s), vm_mod.prop_readonly | vm_mod.prop_nonconfig);
+    try vm_mod.setOwn(
+        vm,
+        o,
+        try vm.key("rawJSON"),
+        Value.string(s),
+        vm_mod.prop_readonly | vm_mod.prop_nonconfig,
+    );
     vm.obj(o).bits |= heap_mod.is_raw_json;
     vm.obj(o).lock = heap_mod.lock_closed | heap_mod.lock_sealed | heap_mod.lock_frozen;
     assert(vm.obj(o).proto == 0);
@@ -873,7 +931,7 @@ const Sink = struct {
             s.len += 1;
             return;
         }
-        assert(!s.write or s.out != 0);
+        if (s.write) assert(s.out != 0);
         if (s.write) {
             assert(s.len < s.vm.heap.strLen(s.out));
             if (s.vm.heap.strWide(s.out)) s.vm.heap.wideUnits(s.out)[s.len] = u else {
@@ -909,7 +967,7 @@ const Sink = struct {
         assert(text.len > 0);
         const before = s.len;
         s.latin1(text);
-        assert(s.failed or s.len == before + text.len);
+        if (!s.failed) assert(s.len == before + text.len);
     }
 };
 
@@ -928,8 +986,8 @@ fn stringifyFn(vm: *Vm, this: Value, args: []const Value) Error!Value {
     const self = vm.current_native;
     const keys = arg(args, 1);
     const space = arg(args, 2);
-    assert(keys == .undefined or vm.obj(keys).class == .array);
-    assert(space == .undefined or space.isString());
+    if (keys != .undefined) assert(vm.obj(keys).class == .array);
+    if (space != .undefined) assert(space.isString());
     const gap_str: u32 = if (space.isString()) space.payload() else 0;
     const gap_len: u32 = if (gap_str != 0) @min(10, vm.heap.strLen(gap_str)) else 0;
     const gap: u32 = if (gap_len > 0) gap_len | (1 << 31) else 0;
@@ -943,15 +1001,15 @@ fn unboxFn(vm: *Vm, this: Value, args: []const Value) Error!Value {
     const v = arg(args, 0);
     if (!v.isObject()) return v;
     const o = vm.obj(v);
-    assert(o.class != .box or !o.value.isObject());
+    if (o.class == .box) assert(!o.value.isObject());
     assert(v.payload() != 0);
     return if (o.class == .box) o.value else v;
 }
 
 /// `JSON.stringify(v)` for a host: a `toJSON` method in JavaScript throws a TypeError here.
 pub fn stringify(vm: *Vm, v: Value, options: Options, gap_str: u32) Error!Value {
-    assert(options.gap & (1 << 31) == 0 or gap_str != 0);
-    assert(options.replacer_keys == .undefined or options.replacer_keys.isObject());
+    if (options.gap & (1 << 31) != 0) assert(gap_str != 0);
+    if (options.replacer_keys != .undefined) assert(options.replacer_keys.isObject());
     return try run(vm, v, options, gap_str) orelse
         vm.throwType("toJSON methods are not supported", .{});
 }
@@ -1096,7 +1154,7 @@ fn prepareObject(vm: *Vm, v: Value, sink: *Sink) Error!?Value {
         assert(iso.len > 0);
         return Value.string(try vm.heap.latin1(iso));
     }
-    assert(o.class != .box or !o.value.isObject());
+    if (o.class == .box) assert(!o.value.isObject());
     if (o.class == .box) return o.value;
     return v;
 }
@@ -1126,7 +1184,7 @@ fn toJsonOf(vm: *Vm, v: Value, sink: *Sink) Error!vm_mod.Found {
 }
 
 fn serializable(vm: *Vm, v: Value) bool {
-    assert(v != .hole or !vm_mod.isCallable(vm, v));
+    if (v == .hole) assert(!vm_mod.isCallable(vm, v));
     if (v.isObject()) return !vm_mod.isCallable(vm, v);
     return v != .undefined and !v.isSymbol();
 }
@@ -1189,7 +1247,7 @@ fn quote(vm: *Vm, s: u32, sink: *Sink) void {
         }
     }
     sink.unit('"');
-    assert(sink.failed or sink.len >= n + 2);
+    if (!sink.failed) assert(sink.len >= n + 2);
 }
 
 /// The rest of `quote` for a Latin-1 string, which holds no surrogate: copies each run that
@@ -1224,7 +1282,7 @@ fn quoteLatin1(text: []const u8, sink: *Sink) void {
     }
     if (text.len > start) sink.latin1(text[start..]);
     sink.unit('"');
-    assert(sink.failed or sink.len >= before + text.len + 1);
+    if (!sink.failed) assert(sink.len >= before + text.len + 1);
 }
 
 fn quotedEscape(u: u16, sink: *Sink) void {
@@ -1242,7 +1300,7 @@ fn quotedEscape(u: u16, sink: *Sink) void {
             sink.ascii(std.fmt.bufPrint(&buf, "\\u{x:0>4}", .{u}) catch unreachable);
         },
     }
-    assert(sink.failed or sink.len >= before + 2);
+    if (!sink.failed) assert(sink.len >= before + 2);
     assert(sink.len <= before + 6);
 }
 
@@ -1262,8 +1320,8 @@ fn open(vm: *Vm, v: Value, options: Options, sink: *Sink) Error!Level {
         }
         break :keys try iter.ownKeys(vm, target);
     };
-    assert(is_array or keys == .null or keys.isObject());
-    assert(sink.failed or sink.len > 0);
+    if (!is_array and keys != .null) assert(keys.isObject());
+    if (!sink.failed) assert(sink.len > 0);
     return .{ .v = v, .keys = keys, .i = 0, .any = false };
 }
 
@@ -1276,7 +1334,8 @@ fn plainData(vm: *Vm, v: Value, sink: *const Sink) bool {
     for (vm_mod.props(vm, v.payload())) |p| {
         if (p.flags & vm_mod.prop_accessor != 0) return false;
         // A direct walk only writes keys of plain data objects, never index keys.
-        if (!small and sink.prefixes[vm_mod.ownSlot(p.key, 0) % sink.prefixes.len].key == p.key) continue;
+        if (!small and
+            sink.prefixes[vm_mod.ownSlot(p.key, 0) % sink.prefixes.len].key == p.key) continue;
         if (vm_mod.arrayIndex(vm, p.key) != null) return false;
     }
     assert(vm.obj(v).class == .plain);
@@ -1294,7 +1353,7 @@ fn memberCount(vm: *Vm, level: *const Level) callconv(heap_mod.hot) u32 {
 fn newline(options: Options, gap_str: u32, depth: u32, sink: *Sink) void {
     assert(options.gap != 0);
     assert(options.gap & 0x7FFF_FFFF <= 10);
-    assert(options.gap & (1 << 31) == 0 or gap_str != 0);
+    if (options.gap & (1 << 31) != 0) assert(gap_str != 0);
     sink.unit('\n');
     var d: u32 = 0;
     while (d < depth) : (d += 1) {
@@ -1410,7 +1469,7 @@ fn nextChild(
 fn close(vm: *Vm, level: *Level, options: Options, gap_str: u32, depth: u32, sink: *Sink) void {
     const is_array = vm.obj(level.v).class == .array;
     assert(level.i >= memberCount(vm, level));
-    assert(level.any or level.i == 0 or !is_array);
+    if (!level.any and level.i != 0) assert(!is_array);
     if (level.any and options.gap != 0) newline(options, gap_str, depth, sink);
     sink.unit(if (is_array) ']' else '}');
 }

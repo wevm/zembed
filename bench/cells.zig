@@ -201,7 +201,8 @@ pub fn main(init: std.process.Init) !void {
     defer std.Io.Dir.cwd().deleteTree(io, dir) catch {};
 
     var lines: std.Io.Writer.Allocating = .init(arena);
-    var ctx: Ctx = .{ .io = io, .arena = arena, .dir = dir, .rounds = rounds, .out = &lines.writer };
+    const writer = &lines.writer;
+    var ctx: Ctx = .{ .io = io, .arena = arena, .dir = dir, .rounds = rounds, .out = writer };
     if (bench) {
         if (init.environ_map.get("ZEMBED_HEAPS")) |file| {
             if (engines.items.len != 1 or baseline != null or filter.len != 0) usage();
@@ -506,11 +507,10 @@ fn measureWorkloads(ctx: *Ctx, engine: Engine) !void {
 fn measureSnapZjs(ctx: *Ctx, snap: []const u8) !void {
     const source = try writeScratch(ctx, "snap.js", snap_cell);
     const image = try std.fs.path.join(ctx.arena, &.{ ctx.dir, "zjs.snapshot" });
-    const wrote = try runArgv(ctx, &.{ snap, "write", source, image });
-    if (!wrote.ok) return error.SnapshotFailed;
-    const size = try fileSize(ctx, image);
     const walls = try ctx.arena.alloc(f64, ctx.rounds);
-    for (walls) |*w| {
+    for (walls, 1..) |*w, round| {
+        const wrote = try runArgv(ctx, &.{ snap, "write", source, image });
+        if (!wrote.ok) return error.SnapshotFailed;
         const got = try runArgv(ctx, &.{ snap, "resume", image });
         const text = reportText(ctx.arena, got.stdout) orelse "";
         if (!got.ok or !std.mem.eql(u8, text, snap_text)) {
@@ -518,7 +518,9 @@ fn measureSnapZjs(ctx: *Ctx, snap: []const u8) !void {
             return error.WrongResult;
         }
         w.* = got.wall_ms;
+        if (ctx.samples) |csv| try snapshotSamples(csv, "zembed", round, wrote, got);
     }
+    const size = try fileSize(ctx, image);
     try ctx.out.print("zembed: snapshot-size {d}B\n", .{size});
     try ctx.out.print("zembed: thaw {d:.3}ms\n", .{median(walls)});
 }
@@ -533,11 +535,10 @@ fn measureSnapDjs(ctx: *Ctx, engine: Engine) !void {
     const argv = [_][]const u8{
         engine.path, "run", "--body", "--tools", answers, "--snapshot-after", "1", image, source,
     };
-    const wrote = try runArgv(ctx, &argv);
-    if (!wrote.ok) return error.SnapshotFailed;
-    const size = try fileSize(ctx, image);
     const walls = try ctx.arena.alloc(f64, ctx.rounds);
-    for (walls) |*w| {
+    for (walls, 1..) |*w, round| {
+        const wrote = try runArgv(ctx, &argv);
+        if (!wrote.ok) return error.SnapshotFailed;
         const got = try runArgv(ctx, &.{ engine.path, "resume", "--tools", answers, image });
         const text = std.mem.trim(u8, got.stdout, " \r\n");
         if (!got.ok or !std.mem.eql(u8, text, snap_text)) {
@@ -545,9 +546,27 @@ fn measureSnapDjs(ctx: *Ctx, engine: Engine) !void {
             return error.WrongResult;
         }
         w.* = got.wall_ms;
+        if (ctx.samples) |csv| try snapshotSamples(csv, engine.id, round, wrote, got);
     }
+    const size = try fileSize(ctx, image);
     try ctx.out.print("djs: snapshot-size {d}B\n", .{size});
     try ctx.out.print("djs: thaw {d:.3}ms\n", .{median(walls)});
+}
+
+fn snapshotSamples(
+    csv: *std.Io.Writer,
+    id: []const u8,
+    round: u64,
+    write: Plain,
+    thaw: Plain,
+) !void {
+    assert(write.ok);
+    assert(thaw.ok);
+    for ([_][]const u8{ "write", "thaw" }, [_]Plain{ write, thaw }) |action, got| {
+        try csv.print("snapshot-{s},{s},{d},1,{d:.3},{d:.6},{d:.6}\n", .{
+            action, id, round, got.cpu_ms, got.rss_bytes / (1 << 20), got.wall_ms,
+        });
+    }
 }
 
 /// Whether a run printed `want` from its one cell, printing why not.
@@ -695,7 +714,7 @@ fn runCell(
     r: *std.Io.Reader,
     w: *std.Io.Writer,
     source: []const u8,
-    n: usize,
+    n: u64,
 ) ![]const u8 {
     try w.print("{{\"id\":\"c{d}\",\"source\":{f}}}\n", .{ n, std.json.fmt(source, .{}) });
     try w.flush();
@@ -721,7 +740,7 @@ fn runCell(
         );
         try w.flush();
         // Each settlement answers with one reply, and only the last can be final.
-        var k: usize = 1;
+        var k: u32 = 1;
         while (k < calls.len) : (k += 1) _ = try r.takeDelimiter('\n') orelse return error.Closed;
     }
     return error.Stuck;

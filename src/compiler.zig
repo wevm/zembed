@@ -1,5 +1,7 @@
 //! A single pass from tokens to bytecode builds no syntax tree. The parser uses
 //! recursive descent with precedence climbing, bounded at `max_depth` nested constructs.
+//! TypeScript modules accept a bounded subset for cell data and calls. Types erase in
+//! place. JSX and declarations that require new runtime semantics fall outside it.
 //!
 //! Names resolve when scopes close. Each identifier use records a `Ref` on the innermost open
 //! scope and emits a `ref_*` placeholder. When a scope closes, a ref whose name the scope
@@ -51,7 +53,12 @@ pub const max_depth = 256;
 
 pub const Error = error{ OutOfMemory, NeedGc, Syntax };
 
-pub const Kind = enum { module, script };
+pub const Kind = enum { module, script, typescript_module };
+
+const typescript = blk: {
+    const root = @import("root");
+    break :blk !@hasDecl(root, "zjs_typescript") or root.zjs_typescript;
+};
 
 /// Where and why compilation failed. `at` is a byte offset into the source.
 pub const Diagnostic = struct {
@@ -321,6 +328,13 @@ pub const Compiler = struct {
     /// clean parse the source fails at module load.
     import_name: ?[]const u8 = null,
     is_module: bool = false,
+    typed: bool = false,
+    // A return annotation at the start of a ternary arm competes with its colon.
+    arm_start: ?u32 = null,
+    // Lookahead restores the lexer but never refunds its work.
+    type_work: u32 = 0,
+    // Half-open source interval where no `<` can start type arguments, even after rewind.
+    comparisons: if (typescript) struct { start: u32 = 0, end: u32 = 0 } else struct {} = .{},
     /// Whether this compiles a script, whose top-level `var` and function declarations
     /// become properties of the global object.
     is_script: bool = false,
@@ -331,7 +345,7 @@ pub const Compiler = struct {
     /// The name a function expression starting at `at` takes, from `const name = ...`.
     hint: ?struct { name: []const u8, at: u32 } = null,
     /// The function that took `hint`'s name, which `namedValue` keeps only when it is the whole value.
-    hinted: ?*Func = null,
+    hinted: ?struct { func: *Func, end: u32 } = null,
     /// What a dynamic function's compilation checks and records, or null for other source.
     dynamic: ?Dynamic = null,
     /// The heap cell that holds the source of code compiled at run time, which each function
@@ -482,7 +496,7 @@ pub const Compiler = struct {
         // `object_rest` counts its constant keys in the low byte (`objectPattern`).
         const counted: u16 = if (op == .object_rest) operand & 0xff else operand;
         const pops: u32 = e.pop + if (e.dynamic) @as(u32, counted) else 0;
-        assert(c.func.depth >= pops or op == .make_array);
+        if (c.func.depth < pops) assert(op == .make_array);
         c.func.depth = c.func.depth - @min(pops, c.func.depth) + e.push;
         c.func.max_depth = @max(c.func.max_depth, c.func.depth);
     }
@@ -1183,6 +1197,541 @@ inline fn same(a: []const u8, b: []const u8) bool {
 /// no diagnostic was set at the save, which `forget` restores after a failed lookahead.
 const Saved = struct { lex: lexer.Lexer, tok: Token, prev_end: u32, word: []const u8, diag_clear: bool };
 
+/// Erasable cell syntax only. Types move the lexer, never the emitter or scope.
+/// In particular no enum, namespace or parameter property may create a runtime value.
+const Ts = struct {
+    // Assertions preserve inferred names without extending Function.toString().
+    fn assertion(p: Parser) Error!void {
+        const before = p.c.prev_end;
+        try p.advance();
+        try read(p);
+        if (p.c.hinted) |*hint| {
+            if (onlyParens(p.c.lex.src[hint.end..before])) hint.end = p.c.prev_end;
+        }
+    }
+
+    fn annotation(p: Parser) Error!void {
+        if (try p.eat(":")) try read(p);
+    }
+
+    fn parameterType(p: Parser, rest: bool) Error!void {
+        const optional = !rest and try p.eat("?");
+        try annotation(p);
+        if (optional and p.is("=")) return p.unexpected();
+    }
+
+    fn isDeclaration(p: Parser) bool {
+        if (!p.is("type") and !p.is("interface") and !p.is("declare")) return false;
+        var lex = p.c.lex;
+        const name = lex.next();
+        return !name.newline and name.kind == .ident;
+    }
+
+    fn declarationItem(p: Parser) Error!void {
+        if (try p.eat("declare")) return ambient(p);
+        const alias = p.is("type");
+        try p.advance();
+        _ = try p.identName();
+        if (p.is("<")) try parameters(p);
+        if (alias) {
+            try p.expect("=");
+            try read(p);
+            return p.semicolon();
+        }
+        if (try p.eat("extends")) {
+            while (true) {
+                try read(p);
+                if (!try p.eat(",")) break;
+            }
+        }
+        if (!p.is("{")) return p.unexpected();
+        try read(p);
+    }
+
+    fn ambient(p: Parser) Error!void {
+        if (p.is("var") or p.is("let") or (p.is("const") and !nextIs(p, "enum"))) {
+            try p.advance();
+            while (true) {
+                _ = try p.bindingName();
+                try annotation(p);
+                if (!try p.eat(",")) break;
+            }
+            return p.semicolon();
+        }
+        if (try p.eat("function")) {
+            _ = try p.bindingName();
+            if (!try signature(p)) return p.unexpected();
+            return;
+        }
+        if (try p.eat("class")) {
+            _ = try p.bindingName();
+            if (p.is("<")) try parameters(p);
+            if (try p.eat("extends")) try read(p);
+            try implements(p);
+            if (!p.is("{")) return p.unexpected();
+            return read(p);
+        }
+        if (try p.eat("const")) try p.expect("enum") else if (try p.eat("global")) {
+            return skipBlock(p);
+        } else if (!try p.eat("enum") and !try p.eat("namespace") and !try p.eat("module")) {
+            return p.unexpected();
+        }
+        if (p.c.tok.kind == .string) try p.advance() else _ = try p.identName();
+        try skipBlock(p);
+    }
+
+    fn implements(p: Parser) Error!void {
+        if (!try p.eat("implements")) return;
+        while (true) {
+            try read(p);
+            if (!try p.eat(",")) return;
+        }
+    }
+
+    /// Probe a signature before a function allocates slots or emits parameter initializers.
+    fn signature(p: Parser) Error!bool {
+        const saved = p.save();
+        const ok = signatureOnly(p) catch |err| switch (err) {
+            error.Syntax => false,
+            else => return err,
+        };
+        if (!ok) {
+            p.restore(saved);
+            p.forget(saved);
+        }
+        return ok;
+    }
+
+    fn signatureOnly(p: Parser) Error!bool {
+        if (p.is("<")) try parameters(p);
+        try p.expect("(");
+        while (!p.is(")")) {
+            const rest = try p.eat("...");
+            _ = try p.identName();
+            try parameterType(p, rest);
+            if (!try p.eat(",")) break;
+        }
+        try p.expect(")");
+        try annotation(p);
+        if (p.is("{")) return false;
+        try p.semicolon();
+        return true;
+    }
+
+    fn fieldType(p: Parser) Error!void {
+        if (!try p.eat("?")) _ = try p.eat("!");
+        try annotation(p);
+    }
+
+    fn modifiers(p: Parser) Error!bool {
+        var erased = false;
+        while (p.is("readonly") or p.is("override") or p.is("declare") or p.is("abstract") or
+            p.is("public") or p.is("private") or p.is("protected"))
+        {
+            if (!modifier(p)) break;
+            erased = erased or p.is("declare") or p.is("abstract");
+            try p.advance();
+        }
+        return erased;
+    }
+
+    fn indexSignature(p: Parser) Error!bool {
+        if (!p.is("[")) return false;
+        const saved = p.save();
+        try p.advance();
+        if (p.c.tok.kind != .ident or !nextIs(p, ":")) {
+            p.restore(saved);
+            return false;
+        }
+        try p.advance();
+        try p.advance();
+        try read(p);
+        try p.expect("]");
+        try p.expect(":");
+        try read(p);
+        try p.semicolon();
+        return true;
+    }
+
+    /// `import type from 'x'` imports a value named type. Leave it to the loader.
+    fn moduleItemAhead(p: Parser, importing: bool) Error!bool {
+        const saved = p.save();
+        try p.advance();
+        if (!importing and isDeclaration(p)) {
+            try declarationItem(p);
+            return true;
+        }
+        if (!try p.eat("type") or (importing and p.is("from") and !nextIs(p, "from"))) {
+            p.restore(saved);
+            return false;
+        }
+        const star = try p.eat("*");
+        if (star) {
+            if (importing or p.is("as")) {
+                try p.expect("as");
+                _ = try p.identName();
+            }
+        } else if (try p.eat("{")) {
+            while (!p.is("}")) {
+                _ = try p.identName();
+                if (try p.eat("as")) _ = try p.identName();
+                if (!try p.eat(",")) break;
+            }
+            try p.expect("}");
+        } else if (importing) {
+            _ = try p.identName();
+        } else return p.unexpected();
+        if (importing or star or p.is("from")) {
+            try p.expect("from");
+            if (p.c.tok.kind != .string) return p.unexpected();
+            try p.advance();
+        }
+        try p.semicolon();
+        return true;
+    }
+
+    fn parameters(p: Parser) Error!void {
+        try p.expect("<");
+        while (true) {
+            _ = try p.eat("in");
+            if (p.is("out") and !nextIs(p, ">") and !nextIs(p, ",")) try p.advance();
+            _ = try p.eat("const");
+            _ = try p.identName();
+            if (try p.eat("extends")) try read(p);
+            if (try p.eat("=")) try read(p);
+            if (!try p.eat(",") or p.is(">")) break;
+        }
+        try closeAngle(p);
+    }
+
+    /// Commit at calls, tags and expression boundaries, never before a right operand.
+    fn callTypes(p: Parser) Error!void {
+        if (comparison(p)) return;
+        const saved = p.save();
+        const call_follows = typeArguments(p) catch |err| switch (err) {
+            error.Syntax => false,
+            else => return err,
+        };
+        if (!call_follows) {
+            p.restore(saved);
+            p.forget(saved);
+        }
+    }
+
+    /// In `a < b < c`, one scan rules out every opener instead of probing each suffix.
+    /// Stop at anything that could quote a delimiter or nest it. Each `>` can close
+    /// at most one `<`. Keep the first possible match and everything after it.
+    fn comparison(p: Parser) bool {
+        const c = p.c;
+        const start = c.tok.start;
+        if (start >= c.comparisons.start and start < c.comparisons.end) return true;
+        const src = c.lex.src;
+        var at = c.tok.end;
+        const limit = at +| (max_depth * 4);
+        var depth: u32 = 1;
+        var closed = false;
+        while (at < src.len) : (at += 1) {
+            if (at == limit) return false;
+            switch (src[at]) {
+                ';', ')', ']', '}' => break,
+                '(', '[', '{', '/', '\'', '"', '`' => return false,
+                '<' => depth += 1,
+                '>' => {
+                    depth -= 1;
+                    if (depth == 0) return false;
+                    closed = true;
+                },
+                else => {},
+            }
+        }
+        var end = at;
+        if (closed) {
+            var right: u32 = 0;
+            while (at > start) {
+                at -= 1;
+                if (src[at] == '>') right += 1;
+                if (src[at] == '<' and right > 0) {
+                    right -= 1;
+                    end = at;
+                }
+            }
+        }
+        assert(start < end);
+        assert(end <= src.len);
+        c.comparisons = .{ .start = start, .end = end };
+        return true;
+    }
+
+    fn typeArguments(p: Parser) Error!bool {
+        try p.expect("<");
+        while (true) {
+            try read(p);
+            if (!try p.eat(",")) break;
+        }
+        try p.expect(">");
+        return p.is("(") or p.is(";") or p.is(")") or p.is(",") or p.is("]") or
+            p.is("}") or p.c.tok.kind == .eof or p.c.tok.kind == .template_full or
+            p.c.tok.kind == .template_head;
+    }
+
+    /// Rescan the suffix of `>>`, `>=` or `>>=` as an ordinary token.
+    fn closeAngle(p: Parser) Error!void {
+        const c = p.c;
+        if (c.tok.kind != .punct or p.text()[0] != '>') return p.unexpected();
+        c.tok.end = c.tok.start + 1;
+        c.lex.at = c.tok.end;
+        try p.advance();
+    }
+
+    fn label(p: Parser) Error!bool {
+        if (p.c.tok.kind != .ident or (!nextIs(p, ":") and !nextIs(p, "?"))) return false;
+        const saved = p.save();
+        try p.advance();
+        _ = try p.eat("?");
+        if (try p.eat(":")) return true;
+        p.restore(saved);
+        return false;
+    }
+
+    fn typeHead(p: Parser) Error!void {
+        if (p.is("|") or p.is("&")) try p.advance();
+        while (p.is("readonly") or p.is("typeof") or p.is("keyof") or
+            (p.is("unique") and nextIs(p, "symbol")) or (p.is("abstract") and nextIs(p, "new")))
+            try p.advance();
+        if (try p.eat("-")) {
+            if (p.c.tok.kind != .number and p.c.tok.kind != .bigint) return p.unexpected();
+        }
+        if (try p.eat("new")) {
+            if (!p.is("(") and !p.is("<")) return p.unexpected();
+        }
+        if (try p.eat("<")) {
+            while (true) {
+                _ = try p.identName();
+                if (!try p.eat(",")) break;
+            }
+            try closeAngle(p);
+            if (!p.is("(")) return p.unexpected();
+        }
+    }
+
+    fn reference(p: Parser) Error!bool {
+        if (p.is("asserts") and !nextIs(p, ")")) try p.advance();
+        const infer = try p.eat("infer");
+        const name = try p.identName();
+        if (same(name, "import")) {
+            try p.expect("(");
+            if (p.c.tok.kind != .string) return p.unexpected();
+            try p.advance();
+            try p.expect(")");
+        }
+        while (try p.eat(".")) _ = try p.identName();
+        if (infer and try p.eat("extends")) return true;
+        return !p.c.tok.newline and try p.eat("is");
+    }
+
+    const Types = struct {
+        frames: [max_depth]u8 = undefined,
+        n: u32 = 0,
+
+        fn push(s: *Types, p: Parser, tag: u8) Error!void {
+            if (s.n == max_depth) return p.c.fail(p.c.tok.start, "type nesting limit");
+            s.frames[s.n] = tag;
+            s.n += 1;
+        }
+
+        fn top(s: *Types) u8 {
+            return if (s.n == 0) 0 else s.frames[s.n - 1];
+        }
+
+        fn field(s: *Types, p: Parser) Error!void {
+            if (p.is("+") or p.is("-")) {
+                try p.advance();
+                try p.expect("readonly");
+            }
+            if (modifier(p) and (p.is("readonly") or p.is("get") or p.is("set")))
+                try p.advance();
+            if (try p.eat("[")) {
+                _ = try p.identName();
+                if (!try p.eat(":")) try p.expect("in");
+                return s.push(p, 'k');
+            }
+            if (!p.is("(") and !p.is("<")) {
+                switch (p.c.tok.kind) {
+                    .string, .number, .ident, .escaped_ident => try p.advance(),
+                    else => return p.unexpected(),
+                }
+                _ = try p.eat("?");
+            }
+            if (p.is("(") or p.is("<")) return s.push(p, 'm');
+            try p.expect(":");
+        }
+
+        fn begin(s: *Types, p: Parser) Error!bool {
+            if (s.n == max_depth) return p.c.fail(p.c.tok.start, "type nesting limit");
+            try typeHead(p);
+            if (try p.eat("{")) {
+                if (try p.eat("}")) return false;
+                try s.push(p, '{');
+                try s.field(p);
+                return true;
+            }
+            if (try p.eat("[")) {
+                if (try p.eat("]")) return false;
+                try s.push(p, '[');
+                _ = try p.eat("...");
+                _ = try label(p);
+                return true;
+            }
+            if (try p.eat("(")) {
+                if (try p.eat(")")) return s.signatureEnd(p);
+                const rest = try p.eat("...");
+                const named = try label(p);
+                try s.push(p, if (rest or named) 'f' else '(');
+                return true;
+            }
+            switch (p.c.tok.kind) {
+                .ident, .escaped_ident => {
+                    const name = p.text();
+                    if (try reference(p)) return true;
+                    if (!p.c.tok.newline and p.is("<") and !primitive(name)) {
+                        try p.advance();
+                        try s.push(p, '<');
+                        return true;
+                    }
+                },
+                .template_head => {
+                    try s.push(p, '`');
+                    try p.advance();
+                    return true;
+                },
+                .number, .bigint, .string, .template_full => try p.advance(),
+                else => return p.unexpected(),
+            }
+            return false;
+        }
+
+        fn signatureEnd(s: *Types, p: Parser) Error!bool {
+            if (s.top() == 'm') {
+                s.n -= 1;
+                return p.eat(":");
+            }
+            try p.expect("=>");
+            return true;
+        }
+
+        fn finish(s: *Types, p: Parser) Error!bool {
+            const tag = s.top();
+            s.n -= 1;
+            switch (tag) {
+                '{' => {
+                    if (!try separator(p)) return p.unexpected();
+                    if (try p.eat("}")) return false;
+                    try s.push(p, '{');
+                    try s.field(p);
+                    return true;
+                },
+                'k', 'r' => {
+                    if (tag == 'k' and try p.eat("as")) {
+                        try s.push(p, 'r');
+                        return true;
+                    }
+                    try p.expect("]");
+                    if (p.is("+") or p.is("-")) try p.advance();
+                    _ = try p.eat("?");
+                    try p.expect(":");
+                    return true;
+                },
+                '?' => {
+                    try p.expect("?");
+                    try s.push(p, ':');
+                    return true;
+                },
+                ':' => {
+                    try p.expect(":");
+                    return true;
+                },
+                '`' => {
+                    if (!p.is("}")) return p.unexpected();
+                    p.c.tok = p.c.lex.template();
+                    const more = p.c.tok.kind == .template_head;
+                    if (!more and p.c.tok.kind != .template_full) return p.unexpected();
+                    if (more) try s.push(p, '`');
+                    try p.advance();
+                    return more;
+                },
+                'i' => try p.expect("]"),
+                'm' => return p.unexpected(),
+                else => return s.listEnd(p, tag),
+            }
+            return false;
+        }
+
+        fn listEnd(s: *Types, p: Parser, tag: u8) Error!bool {
+            if (tag == '[') _ = try p.eat("?");
+            if (try p.eat(",") and !(tag == '[' and p.is("]")) and !(tag == 'f' and p.is(")"))) {
+                try s.push(p, tag);
+                if (tag != '<') {
+                    _ = try p.eat("...");
+                    _ = try label(p);
+                }
+                return true;
+            }
+            if (tag == '<') try closeAngle(p) else if (tag == '[') try p.expect("]") else {
+                try p.expect(")");
+                if (tag == 'f' or s.top() == 'm') return s.signatureEnd(p);
+            }
+            return false;
+        }
+    };
+
+    fn modifier(p: Parser) bool {
+        if (p.c.tok.kind != .ident) return false;
+        var lex = p.c.lex;
+        const t = lex.next();
+        if (t.newline) return false;
+        return t.kind == .ident or t.kind == .private_name or t.kind == .string or
+            t.kind == .number or nextIs(p, "[") or nextIs(p, "*");
+    }
+
+    fn separator(p: Parser) Error!bool {
+        return try p.eat(";") or try p.eat(",") or p.is("}") or p.c.tok.newline;
+    }
+
+    /// In `x as number < y`, the primitive can take no type arguments.
+    fn primitive(name: []const u8) bool {
+        const names = [_][]const u8{
+            "any",    "never",   "unknown", "undefined", "object", "number",
+            "string", "boolean", "bigint",  "symbol",    "void",   "null",
+            "const",
+        };
+        for (names) |word| if (same(word, name)) return true;
+        return false;
+    }
+
+    /// The stack holds the continuation after each nested type. Every iteration
+    /// consumes a token or pops one of at most `max_depth` entries.
+    fn read(p: Parser) Error!void {
+        var stack: Types = .{};
+        while (true) {
+            if (try stack.begin(p)) continue;
+            while (true) {
+                if (!p.c.tok.newline and try p.eat("[")) {
+                    if (try p.eat("]")) continue;
+                    try stack.push(p, 'i');
+                    break;
+                }
+                if (try p.eat("|") or try p.eat("&")) break;
+                if (!p.c.tok.newline and try p.eat("extends")) {
+                    try stack.push(p, '?');
+                    break;
+                }
+                if (stack.n == 0) return;
+                if (try stack.finish(p)) break;
+            }
+        }
+    }
+};
+
 const Parser = struct {
     c: *Compiler,
 
@@ -1202,6 +1751,10 @@ const Parser = struct {
     }
 
     fn advance(p: Parser) Error!void {
+        if (typescript and p.c.typed) {
+            if (p.c.type_work == 0) return p.c.fail(p.c.tok.start, "type syntax too complex");
+            p.c.type_work -= 1;
+        }
         p.c.prev_end = p.c.tok.end;
         p.c.tok = p.c.lex.next();
         if (p.c.tok.kind == .invalid) return p.c.fail(p.c.tok.start, p.c.tok.message);
@@ -1290,7 +1843,7 @@ const Parser = struct {
     /// Drops the diagnostic a failed lookahead from `s` set, so a later error reports itself.
     fn forget(p: Parser, s: Saved) void {
         if (s.diag_clear) p.c.diag.* = .{};
-        assert(!s.diag_clear or p.c.diag.message.len == 0);
+        if (s.diag_clear) assert(p.c.diag.message.len == 0);
     }
 
     /// Ends a statement: a semicolon, or automatic insertion before a newline, `}`, or the end.
@@ -1340,14 +1893,13 @@ const Parser = struct {
 
     /// Skips tokens until a `,` or a closing bracket at depth 0, without consuming it.
     fn skipBalanced(p: Parser) Error!void {
-        return p.skipUntil(false);
+        return p.skipUntil(.comma);
     }
 
-    /// Skips tokens to the next `,` or closing bracket outside any bracket, or with
-    /// `closing_only`, to the next closing bracket, as the end of a block's statements. An
-    /// arrow function is one value, so a default such as `y = () => 1` skips whole.
-    fn skipUntil(p: Parser, closing_only: bool) Error!void {
+    /// Only a colon outside brackets and nested conditionals can end a ternary arm.
+    fn skipUntil(p: Parser, stop: enum { comma, closing, colon }) Error!void {
         var depth: u32 = 0;
+        var questions: u32 = 0;
         var prev_value = false;
         // Bit `d` holds whether a `/` after the bracket closing depth `d + 1` starts a regular
         // expression: after the `)` of an `if`, `while`, `for`, or `with` head, or the `}` of a
@@ -1362,7 +1914,21 @@ const Parser = struct {
                 const s = p.text();
                 const closes = std.mem.eql(u8, s, ")") or std.mem.eql(u8, s, "]") or std.mem.eql(u8, s, "}");
                 const ends = std.mem.eql(u8, s, ",");
-                if (depth == 0 and (closes or (ends and !closing_only))) return;
+                if (depth == 0 and (closes or (ends and stop != .closing))) return;
+                if (typescript and depth == 0 and stop == .colon) {
+                    if (same(s, ";")) return;
+                    if (same(s, "?")) questions += 1;
+                    if (same(s, ":")) {
+                        if (questions == 0) return;
+                        questions -= 1;
+                    }
+                }
+                if (typescript and p.c.typed and depth == 0 and stop == .comma and
+                    prev_value and same(s, "<"))
+                {
+                    try Ts.callTypes(p);
+                    if (p.c.tok.start != t.start) continue;
+                }
                 if (s[0] == '(' or s[0] == '[' or s[0] == '{') {
                     const bit: u64 = if (depth < 64 and opensStatement(p, prev, s[0])) 1 else 0;
                     if (depth < 64) regex_after = (regex_after & ~(@as(u64, 1) << @intCast(depth))) |
@@ -1388,7 +1954,7 @@ const Parser = struct {
     /// `if`, `while`, `for`, or `with`, or a block, which follows `)`, `{`, `}`, `;`, `=>`,
     /// `else`, `do`, `try`, or `finally`, or starts the skipped tokens.
     fn opensStatement(p: Parser, prev: ?Token, open: u8) bool {
-        assert(open == '(' or open == '[' or open == '{');
+        if (open != '(' and open != '[') assert(open == '{');
         if (open == '[') return false;
         const t = prev orelse return open == '{';
         assert(t.end >= t.start);
@@ -1443,13 +2009,16 @@ pub fn compile(
         .diag = diag,
         .arena = .init(gpa),
         .source = source,
-        .is_module = kind == .module,
+        .is_module = kind != .script,
+        .typed = kind == .typescript_module,
+        .type_work = if (typescript) @as(u32, @intCast(src.len)) *| 16 +| 256 else 0,
         .is_script = kind == .script,
     };
     defer c.arena.deinit();
     const p: Parser = .{ .c = &c };
     try p.advance();
-    const top = try openTop(&c, kind == .module);
+    if (!typescript and c.typed) return c.fail(0, "TypeScript unavailable");
+    const top = try openTop(&c, c.is_module);
     while (c.tok.kind != .eof) try statement(p);
     try c.emit(.push_undefined);
     try c.emit(.ret);
@@ -1914,6 +2483,7 @@ fn usingDeclaration(p: Parser, is_async: bool) Error!void {
         if (c.tok.kind != .ident or isReserved(p.text())) return c.fail(at, "variable name expected");
         const name = p.text();
         try p.advance();
+        if (typescript and c.typed) try Ts.annotation(p);
         if (!try p.eat("=")) return c.fail(c.tok.start, "missing initializer for variable");
         try c.emitRef("%using", .get);
         try namedValue(p, name);
@@ -1932,6 +2502,9 @@ fn statement(p: Parser) Error!void {
     const depth = c.func.depth;
     const item = c.item;
     c.item = false;
+    if (typescript and c.typed and Ts.isDeclaration(p)) return Ts.declarationItem(p);
+    if (typescript and c.typed and p.is("abstract") and !nextNewline(p) and nextIs(p, "class"))
+        try p.advance();
     if (p.is("@")) {
         // The decorators of a class declaration, evaluated before its heritage.
         try decorators(p);
@@ -2002,6 +2575,7 @@ fn moduleItem(p: Parser, item: bool) Error!void {
     }
     const allowed = c.is_module and (item or (!modules and c.scope.parent == null));
     if (!allowed) return c.fail(c.tok.start, "unsupported syntax");
+    if (typescript and c.typed and try Ts.moduleItemAhead(p, is_import)) return;
     if (is_import) return importDeclaration(p);
     if (modules) return exportDeclaration(p);
     return c.fail(c.tok.start, "unsupported syntax");
@@ -2396,6 +2970,10 @@ fn declaration(p: Parser) Error!void {
         const simple = p.c.tok.kind == .ident;
         const name = p.text();
         try skipPattern(p);
+        if (typescript and p.c.typed) {
+            if (!p.c.tok.newline and p.is("!") and nextIs(p, ":")) try p.advance();
+            try Ts.annotation(p);
+        }
         if (try p.eat("=")) {
             if (simple) try namedValue(p, name) else try assignment(p);
         } else if (kind == .@"const") {
@@ -2429,6 +3007,7 @@ fn patternDeclaration(p: Parser, kind: DeclKind) Error!void {
     c.func.depth += 1;
     c.func.max_depth = @max(c.func.max_depth, c.func.depth);
     try bindPattern(p, kind);
+    if (typescript and c.typed) try Ts.annotation(p);
     const done = try c.emitJump(.jump);
     if (!p.is("=")) return c.fail(c.tok.start, "missing initializer for variable");
     try p.advance();
@@ -2578,9 +3157,9 @@ fn namedValue(p: Parser, name: []const u8) Error!void {
     c.hinted = null;
     try assignment(p);
     c.hint = null;
-    const f = c.hinted orelse return;
-    assert(f.text_end <= c.prev_end);
-    if (!onlyParens(c.lex.src[f.text_end..c.prev_end])) f.name = try c.utf16("");
+    const hint = c.hinted orelse return;
+    assert(hint.end <= c.prev_end);
+    if (!onlyParens(c.lex.src[hint.end..c.prev_end])) hint.func.name = try c.utf16("");
 }
 
 /// Whether `text` holds only closing parentheses, white space, and comments.
@@ -2945,7 +3524,7 @@ fn forUpdateLast(p: Parser, head: *Scope, top: u32, exit: u32) Error!void {
     const c = p.c;
     const update_at = p.save();
     // The update may be a comma expression, so the scan stops only at the closing `)`.
-    try p.skipUntil(true);
+    try p.skipUntil(.closing);
     try p.expect(")");
     const loop = try pushLoop(p, 0, false);
     try substatement(p);
@@ -3438,7 +4017,7 @@ fn hasFinally(p: Parser) Error!bool {
 
 fn skipBlock(p: Parser) Error!void {
     try p.expect("{");
-    try p.skipUntil(true);
+    try p.skipUntil(.closing);
     try p.expect("}");
     assert(p.c.prev_end > 0);
 }
@@ -3449,6 +4028,7 @@ fn catchClause(p: Parser) Error!void {
     if (try p.eat("(")) {
         const simple = c.tok.kind == .ident;
         try bindPattern(p, .let);
+        if (typescript and c.typed) try Ts.annotation(p);
         if (simple and scope.decls.items.len == 1) scope.catch_param = scope.decls.items[0];
         try p.expect(")");
     } else try c.emit(.pop);
@@ -3693,7 +4273,10 @@ fn conditional(p: Parser) Error!Target {
     try materialize(p, t);
     try p.advance();
     const otherwise = try c.emitJump(.jump_false);
+    const outer = c.arm_start;
+    if (typescript and c.typed) c.arm_start = c.tok.start;
     try assignment(p);
+    if (typescript and c.typed) c.arm_start = outer;
     const done = try c.emitJump(.jump);
     c.func.depth -= 1;
     try p.expect(":");
@@ -3736,7 +4319,14 @@ fn binary(p: Parser, min: Prec) Error!Target {
     // ECMA-262 13.13: `??` takes no unparenthesized `&&` or `||` on either side.
     var coalesced = false;
     var logical = false;
-    while (findBinop(p)) |b| {
+    while (true) {
+        if (typescript and c.typed and c.tok.kind == .ident and !c.tok.newline and
+            @backingInt(min) < @backingInt(Prec.relational) and (p.is("as") or p.is("satisfies")))
+        {
+            try Ts.assertion(p);
+            continue;
+        }
+        const b = findBinop(p) orelse break;
         const right_assoc = b.prec == .exponent;
         if (@backingInt(b.prec) < @backingInt(min) or
             (@backingInt(b.prec) == @backingInt(min) and !right_assoc)) break;
@@ -3773,6 +4363,15 @@ fn unary(p: Parser) Error!Target {
     const c = p.c;
     try c.enter();
     defer c.leave();
+    if (typescript and c.typed) while (p.is("<")) {
+        const start = c.tok.start;
+        try p.advance();
+        try Ts.read(p);
+        try Ts.closeAngle(p);
+        if (c.hint) |*hint| if (hint.at == start) {
+            hint.at = c.tok.start;
+        };
+    };
     const t = c.tok;
     if (t.kind == .punct or t.kind == .ident) {
         const s = p.text();
@@ -3888,6 +4487,17 @@ fn callMember(p: Parser) Error!Target {
     var t: Target = if (p.is("new")) try newExpression(p) else try primary(p);
     var chain: std.ArrayList(u32) = .empty;
     while (true) {
+        if (typescript and c.typed) {
+            if (!c.tok.newline and p.is("!")) {
+                const before = c.prev_end;
+                try p.advance();
+                if (c.hinted) |*hint| {
+                    if (onlyParens(c.lex.src[hint.end..before])) hint.end = c.prev_end;
+                }
+                continue;
+            }
+            if (p.is("<")) try Ts.callTypes(p);
+        }
         if (try p.eat(".")) {
             try materialize(p, t);
             if (c.tok.kind == .private_name) {
@@ -3896,6 +4506,7 @@ fn callMember(p: Parser) Error!Target {
                 try p.advance();
             } else t = .{ .field = try memberName(p) };
         } else if (try p.eat("?.")) {
+            if (typescript and c.typed and p.is("<")) try Ts.callTypes(p);
             if (p.is("(") and (t == .field or t == .elem)) {
                 try optionalMethodCall(p, t, &chain);
                 t = .value;
@@ -4159,6 +4770,7 @@ fn newExpression(p: Parser) Error!Target {
         } else break;
     }
     try materialize(p, t);
+    if (typescript and c.typed and p.is("<")) try Ts.callTypes(p);
     if (!p.is("(")) {
         try c.emitU8(.new, 0);
         return .value;
@@ -4171,7 +4783,7 @@ fn newExpression(p: Parser) Error!Target {
 fn arrowAhead(p: Parser) Error!?bool {
     const c = p.c;
     const t = c.tok;
-    if (t.kind != .ident and !p.is("(")) return null;
+    if (t.kind != .ident and !p.is("(") and !(typescript and c.typed and p.is("<"))) return null;
     const saved = p.save();
     defer p.restore(saved);
     var is_async = false;
@@ -4180,7 +4792,16 @@ fn arrowAhead(p: Parser) Error!?bool {
         if (c.tok.newline) return null;
         if (p.is("=>")) return false;
         is_async = true;
-        if (c.tok.kind != .ident and !p.is("(")) return null;
+        if (c.tok.kind != .ident and !p.is("(") and
+            !(typescript and c.typed and p.is("<"))) return null;
+    }
+    if (typescript and c.typed and p.is("<")) {
+        Ts.parameters(p) catch |err| {
+            if (err != error.Syntax) return err;
+            p.forget(saved);
+            return null;
+        };
+        if (!p.is("(")) return null;
     }
     if (c.tok.kind == .ident) {
         if (isReserved(p.text())) return null;
@@ -4197,6 +4818,24 @@ fn arrowAhead(p: Parser) Error!?bool {
         if (p.is(",")) try p.advance();
     }
     try p.advance();
+    if (typescript and c.typed and p.is(":")) {
+        Ts.annotation(p) catch |err| {
+            if (err != error.Syntax) return err;
+            p.forget(saved);
+            return null;
+        };
+        // In `q ? (a) : b => b`, the colon belongs to the conditional. A typed
+        // arrow in the first arm must leave another colon after its body.
+        if (p.is("=>") and !c.tok.newline and c.arm_start == t.start) {
+            try p.advance();
+            p.skipUntil(.colon) catch |err| {
+                if (err != error.Syntax) return err;
+                p.forget(saved);
+                return null;
+            };
+            return if (p.is(":")) is_async else null;
+        }
+    }
     return if (p.is("=>") and !c.tok.newline) is_async else null;
 }
 
@@ -4524,6 +5163,7 @@ fn property(p: Parser, data_key: *?u16) Error!bool {
     if (try p.eat("[")) {
         try assignment(p);
         try p.expect("]");
+        if (typescript and c.typed and p.is("<")) try Ts.parameters(p);
         if ((is_generator or is_async) and !p.is("(")) return p.unexpected();
         if (p.is("(")) {
             const k = try function(p, .{
@@ -4546,6 +5186,7 @@ fn property(p: Parser, data_key: *?u16) Error!bool {
     const name_tok = c.tok;
     const key = try propertyKey(p);
     const name = c.lex.src[name_tok.start..name_tok.end];
+    if (typescript and c.typed and p.is("<")) try Ts.parameters(p);
     if ((is_generator or is_async) and !p.is("(")) return p.unexpected();
     if (kind != 0 or p.is("(")) {
         const fn_name = try accessorName(c, kind, if (name_tok.kind == .ident) name else "");
@@ -4616,6 +5257,7 @@ fn functionDeclaration(p: Parser, is_async: bool, start: u32) Error!void {
     const is_generator = try p.eat("*");
     const at = c.tok.start;
     const name = try p.functionName();
+    if (typescript and c.typed and !is_generator and try Ts.signature(p)) return;
     const k = try function(p, .{ .start = start, .loc = loc, .kind = .declaration, .is_async = is_async, .is_generator = is_generator, .name = name });
     const d = try c.declare(c.scope, name, .function, at);
     try c.scope.hoisted.append(c.alloc(), .{ .decl = d, .func = k });
@@ -4686,7 +5328,9 @@ fn function(p: Parser, options: FnOptions) Error!u16 {
     c.scope = body;
     f.text_start = options.start;
     const params_at = c.tok.start;
+    if (typescript and c.typed and p.is("<")) try Ts.parameters(p);
     try functionHead(p, f, body);
+    if (typescript and c.typed) try Ts.annotation(p);
     f.await_head = false;
     // ECMA-262 15.4.1: a getter has no parameters and a setter has exactly one, not a rest.
     if (options.accessor == 1 and f.nparams != 0) return c.fail(params_at, "invalid getter");
@@ -4695,7 +5339,7 @@ fn function(p: Parser, options: FnOptions) Error!u16 {
     }
     try functionBody(p, f);
     f.text_end = c.prev_end;
-    if (took_hint) c.hinted = f;
+    if (took_hint) c.hinted = .{ .func = f, .end = f.text_end };
     const body_end = f.code.items.len;
     try c.closeScope();
     // A generator's `return` resumes at its code's final `ret` (`generator.finalRet`), so one
@@ -4722,6 +5366,12 @@ fn functionHead(p: Parser, f: *Func, body: *Scope) Error!void {
         return;
     }
     try p.expect("(");
+    // A receiver annotation reserves no argument slot and does not affect length.
+    if (typescript and c.typed and !f.is_arrow and !f.is_class and try p.eat("this")) {
+        try p.expect(":");
+        try Ts.read(p);
+        if (!p.is(")")) try p.expect(",");
+    }
     const list = p.save();
     var n: u16 = 0;
     var counting = true;
@@ -4741,6 +5391,7 @@ fn functionHead(p: Parser, f: *Func, body: *Scope) Error!void {
             f.simple = false;
             try skipPattern(p);
         }
+        if (typescript and c.typed) try Ts.parameterType(p, rest);
         // A rest parameter comes last, with no initializer or trailing comma (ECMA-262 15.1).
         if (rest and !p.is(")")) return c.fail(c.tok.start, "rest parameter must be last");
         if (p.is("=")) {
@@ -4769,10 +5420,20 @@ fn functionHead(p: Parser, f: *Func, body: *Scope) Error!void {
         try c.emit(.nop);
     }
     p.restore(list);
+    try initializeParameters(p, f, body);
+}
+
+fn initializeParameters(p: Parser, f: *Func, body: *Scope) Error!void {
+    const c = p.c;
+    const n = f.nparams;
     const sources = try holeParameters(c, f, body, n);
-    i = 0;
+    var i: u16 = 0;
     f.in_params = true;
-    while (!p.is(")")) : (i += 1) try parameter(p, f, i, sources[i]);
+    while (!p.is(")")) : (i += 1) {
+        if (i == n) return p.unexpected();
+        try parameter(p, f, i, sources[i]);
+    }
+    if (i != n) return p.unexpected();
     f.in_params = false;
     // A dynamic function's parameters end at the `)` its constructor wrote (`Dynamic`).
     if (c.dynamic) |d| if (f.parent != null and f.parent.?.parent == null and c.tok.start != d.params_close) {
@@ -4812,6 +5473,7 @@ fn parameter(p: Parser, f: *Func, i: u16, source: u16) Error!void {
     f.decls.items[i].used = true;
     if (c.tok.kind == .ident) {
         const name = try p.bindingName();
+        if (typescript and c.typed) try Ts.parameterType(p, false);
         if (p.is("=")) {
             try c.emitU16(.ref_get, source);
             try defaultValue(p, name);
@@ -4824,6 +5486,7 @@ fn parameter(p: Parser, f: *Func, i: u16, source: u16) Error!void {
         try c.emitU16(.ref_get, source);
         const pattern = p.save();
         try skipPattern(p);
+        if (typescript and c.typed) try Ts.parameterType(p, false);
         if (p.is("=")) try defaultValue(p, "");
         const after = p.save();
         p.restore(pattern);
@@ -4873,7 +5536,7 @@ fn functionBody(p: Parser, f: *Func) Error!void {
         try f.code.append(c.alloc(), @backingInt(Op.ret));
     }
     assert(c.scope == f.body.?);
-    assert(!f.is_generator or f.code.items[f.code.items.len - 1] == @backingInt(Op.ret));
+    if (f.is_generator) assert(f.code.items[f.code.items.len - 1] == @backingInt(Op.ret));
 }
 
 /// A class statement declares its `let` binding after the body parses, so a redefinition
@@ -5052,7 +5715,8 @@ const DecElem = struct {
     fn flags(e: DecElem) u8 {
         const private: u8 = if (e.key == .private) 16 else 0;
         const static: u8 = if (e.is_static) 8 else 0;
-        assert(e.kind >= 1 and e.kind <= 5);
+        assert(e.kind >= 1);
+        assert(e.kind <= 5);
         return e.kind | static | private;
     }
 };
@@ -5082,7 +5746,7 @@ fn classExpression(p: Parser, outer_name: []const u8, decorated: bool) Error!voi
     var inner: ?u16 = null;
     const scope = try c.openScope(false);
     const class_decs = if (decorated) try hiddenConst(c, scope, "%cdecs") else null;
-    if (c.tok.kind == .ident and !p.is("extends") and !p.is("{")) {
+    if (c.tok.kind == .ident and !p.is("extends") and !(typescript and c.typed and p.is("implements"))) {
         const at = c.tok.start;
         name = try p.bindingName();
         inner = try c.declare(scope, name, .@"const", at);
@@ -5093,8 +5757,13 @@ fn classExpression(p: Parser, outer_name: []const u8, decorated: bool) Error!voi
         }
     }
     c.hint = null;
+    if (typescript and c.typed and p.is("<")) try Ts.parameters(p);
     const derived = try p.eat("extends");
     if (derived) try materialize(p, try callMember(p));
+    if (typescript and c.typed) {
+        if (derived and p.is("<")) _ = try Ts.typeArguments(p);
+        try Ts.implements(p);
+    }
     const make_at = c.here();
     try c.emitU16U8(.make_class, 0, @intFromBool(derived));
     if (derived) c.func.depth -= 1;
@@ -5131,7 +5800,7 @@ fn classExpression(p: Parser, outer_name: []const u8, decorated: bool) Error!voi
     const ctor_func = c.funcs.items[c.func.consts.items[k].func];
     ctor_func.text_start = start;
     ctor_func.text_end = c.prev_end;
-    if (took_hint) c.hinted = ctor_func;
+    if (took_hint) c.hinted = .{ .func = ctor_func, .end = ctor_func.text_end };
     std.mem.writeInt(u16, c.func.code.items[make_at + 1 ..][0..2], k, .little);
     if (fields.func != null) try c.emitU16(.set_fields, try fields.close(p));
     try c.emit(.pop);
@@ -5347,30 +6016,46 @@ fn classElement(p: Parser, ctx: ElementContext) Error!void {
         try decorators(p);
         m.decs = try hiddenConst(c, ctx.scope, "%decs");
     }
-    if (p.is("static") and !nextIs(p, "(") and !nextIs(p, "=")) {
+    var erased = typescript and c.typed and try Ts.modifiers(p);
+    if (p.is("static") and !nextIs(p, "(") and !nextIs(p, "=") and
+        (!(typescript and c.typed) or Ts.modifier(p) or nextIs(p, "{")))
+    {
         try p.advance();
         m.is_static = true;
+        if (typescript and c.typed) erased = try Ts.modifiers(p) or erased;
         if (p.is("{")) {
             if (m.decs != null) return c.fail(c.tok.start, "decorators are not allowed here");
             return staticBlock(p, ctx);
         }
     }
     m.start = c.tok.start;
+    if (typescript and c.typed and try Ts.indexSignature(p)) return;
+    // An ambient key must not evaluate its expression or allocate a field.
+    if (typescript and erased and try p.eat("[")) {
+        try p.skipBalanced();
+        try p.expect("]");
+        if (try Ts.signature(p)) return;
+        try Ts.fieldType(p);
+        return p.semicolon();
+    }
     if (accessorAhead(p)) return autoAccessor(p, ctx, m);
     try memberPrefix(p, &m);
     const key_tok = c.tok;
     const key_text = p.text();
     const key_at = p.save();
     if (c.tok.kind == .private_name) {
-        try p.advance();
-        p.restore(key_at);
-        if (nextIs(p, "(")) return privateMethod(p, ctx, m);
+        if (erased) return p.unexpected();
+        if (nextIs(p, "(") or (typescript and c.typed and nextIs(p, "<")))
+            return privateMethod(p, ctx, m);
         return classField(p, ctx, m);
     }
     if (try p.eat("[")) {
         if (m.is_static) try c.emit(.swap);
         try assignment(p);
         try p.expect("]");
+        if (typescript and c.typed) {
+            if (p.is("<")) try Ts.parameters(p) else try Ts.fieldType(p);
+        }
         if (!p.is("(")) return computedField(p, ctx, m);
         return computedMethod(p, ctx, m);
     }
@@ -5379,6 +6064,15 @@ fn classElement(p: Parser, ctx: ElementContext) Error!void {
     const named_proto = try keyIs(p, "prototype");
     const key = try propertyKey(p);
     const is_ctor = !m.is_static and named_ctor;
+    if (typescript and c.typed) {
+        _ = try p.eat("?");
+        if (!is_ctor and p.is("<")) try Ts.parameters(p);
+        if (p.is("(") and try Ts.signature(p)) return;
+        if (erased) {
+            try Ts.fieldType(p);
+            return p.semicolon();
+        }
+    }
     if (!p.is("(")) {
         if (m.is_generator) return p.unexpected();
         if (named_ctor or (m.is_static and named_proto)) {
@@ -5416,6 +6110,7 @@ fn classElement(p: Parser, ctx: ElementContext) Error!void {
 
 /// Reads a member's `async`, `get` or `set`, and `*` prefixes into `m`.
 fn memberPrefix(p: Parser, m: *Member) Error!void {
+    if (typescript and p.c.typed and p.c.tok.kind == .ident and !Ts.modifier(p)) return;
     if (p.is("async") and !nextIs(p, "(") and !nextIs(p, "=") and !nextNewline(p)) {
         try p.advance();
         m.is_async = true;
@@ -5430,7 +6125,7 @@ fn memberPrefix(p: Parser, m: *Member) Error!void {
     }
     if (m.kind == 0 and try p.eat("*")) m.is_generator = true;
     assert(m.kind <= 2);
-    assert(!m.is_generator or m.kind == 0);
+    if (m.is_generator) assert(m.kind == 0);
 }
 
 /// `[key]() { ... }` with the evaluated key on the stack: defines the method under it. A
@@ -5519,6 +6214,7 @@ fn classField(p: Parser, ctx: ElementContext, m: Member) Error!void {
     const name = p.text();
     const k: u16 = if (private) 0 else try propertyKey(p);
     if (private) try p.advance();
+    if (typescript and c.typed) try Ts.fieldType(p);
     try c.emitRef("this", .get);
     if (try p.eat("=")) try assignment(p) else try c.emit(.push_undefined);
     try fieldInits(c, rec);
@@ -5634,7 +6330,7 @@ fn fieldRecord(
     kind: u8,
 ) Error![]const u8 {
     const decs = m.decs orelse return "";
-    assert(kind == 4 or kind == 5);
+    if (kind != 4) assert(kind == 5);
     const name = try c.alloc().print("%rec{d}", .{c.func.decls.items.len});
     const d = try c.declare(ctx.scope, name, .@"const", c.tok.start);
     try ctx.decorated.append(c.alloc(), .{
@@ -5687,6 +6383,7 @@ fn autoAccessor(p: Parser, ctx: ElementContext, m: Member) Error!void {
     if (c.tok.kind == .private_name) {
         try privateAccessor(p, ctx, m, .{ getter, setter }, &e);
     } else e.key = try publicAccessor(p, ctx, m, .{ getter, setter }, &e);
+    if (typescript and c.typed) try Ts.fieldType(p);
     const rec = try fieldRecord(c, ctx, m, e.key, 4);
     if (rec.len > 0) {
         const last = &ctx.decorated.items[ctx.decorated.items.len - 1];

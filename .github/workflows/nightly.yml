@@ -4,6 +4,27 @@ on:
     - cron: '41 15 * * *'
   workflow_dispatch:
 jobs:
+  typescript:
+    runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [0, 1, 2, 3, 4, 5, 6, 7]
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: ./.github/actions/tools
+        with:
+          cache: typescript
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - name: Compare two million cells per day with the TypeScript compiler
+        run: |
+          npm install --prefix "$RUNNER_TEMP" --ignore-scripts typescript@6.0.3
+          first=$(( ( $(date -u +%s) / 86400 % 2147 * 8 + ${{ matrix.shard }} ) * 250000 ))
+          NODE_PATH="$RUNNER_TEMP/node_modules" "$ZIG" build type-parity \
+            -Dtype-seed="$first" -Dtype-count=250000
   # The simulation over 50 times its seeds, from a seed drawn from the date, in 10 shards.
   sim:
     name: sim (${{ matrix.shard }})
@@ -20,17 +41,21 @@ jobs:
           cache: nightly
       - name: zig build sim
         run: '"$ZIG" build sim -Dseed=$(( $(date +%s) / 86400 * 1000000 )) -Dseeds=20000 -Dsim-shard=${{ matrix.shard }} --summary failures'
-  # The snapshot reader past its checksum. `zig build --fuzz` exits 0 when a test fails, so the
-  # step reads the output.
-  fuzz-snapshot:
+  # Zig can exit 0 after a fuzz failure, so check the report too.
+  fuzz:
     runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        target: [fuzz-snapshot, fuzz-typescript]
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
       - uses: ./.github/actions/tools
         with:
           cache: nightly
-      - name: Fuzz the snapshot reader
+      - name: zig build ${{ matrix.target }}
         run: |
-          "$ZIG" build fuzz-snapshot --fuzz=10K 2>&1 | tee fuzz-snapshot.log
-          if grep -qE 'failed with error|failed without output|terminated with signal' fuzz-snapshot.log; then exit 1; fi
+          set -o pipefail
+          "$ZIG" build ${{ matrix.target }} --fuzz=10K 2>&1 | tee fuzz.log
+          ! grep -qE 'failed with error|failed without output|terminated with signal' fuzz.log

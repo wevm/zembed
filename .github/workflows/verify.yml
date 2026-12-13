@@ -8,6 +8,30 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
   group: verify-${{ github.ref }}
 jobs:
+  typescript:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: ./.github/actions/tools
+        with:
+          cache: typescript
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - name: Fetch the compiler tests at the oracle pins
+        run: |
+          for repo in djs ibex; do
+            read -r url rev < <(awk -v name="$repo" '$1 == name { print $2, $3 }' oracle.lock)
+            git init -q "$RUNNER_TEMP/$repo"
+            git -C "$RUNNER_TEMP/$repo" fetch -q --depth=1 "$url" "$rev"
+          done
+          npm install --prefix "$RUNNER_TEMP" --ignore-scripts typescript@6.0.3
+      - name: Compare both hosts with upstream and generated cells with TypeScript
+        run: |
+          NODE_PATH="$RUNNER_TEMP/node_modules" "$ZIG" build typescript type-parity budget \
+            -Dtype-oracles="$RUNNER_TEMP" -Dtype-count=16384 -Dwasm-opt="$WASM_OPT"
+          "$ZIG" build type-latency -Dwasm-opt="$WASM_OPT"
   # Uphill (wevm/uphill) runs `zig build cell-metrics` 5 times through .agents/uphill/uphill.yaml
   # and scores each engine, then runs `zig build conventions` and the packs that file pins over the
   # source. It gates nothing: bench/budgets.zon does. The action publishes each report to the

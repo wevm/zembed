@@ -1,69 +1,129 @@
 # Code Mode benchmarks
 
-| Lowest median across 29 scripts | zembed `4cc3a59` | djs `21eda41a` | QuickJS `1febd3c` |
-| :--- | ---: | ---: | ---: |
-| CPU time | **26** | 0 | 3 |
-| Elapsed time | **26** | 0 | 3 |
-| Peak resident memory | **27** | 0 | 2 |
+| Lowest median across 29 scripts | zembed `780eaa2` | djs `21eda41a` | Ibex `97a44c3` | QuickJS `1febd3c` |
+| :--- | ---: | ---: | ---: | ---: |
+| CPU time | **27** | 0 | 2 | 0 |
+| Elapsed time | **27** | 0 | 2 | 0 |
+| Peak resident memory | **28** | 0 | 0 | 1 |
 
-Medians of nine runs per case on one Linux x86-64 CPU. All 783 script results matched the expected output.
+All 1,392 script runs matched the expected output. Each engine ran each script 12 times on the same Linux x86-64 core. The counts rank medians, including close results like map churn (13.265 vs 13.271 ms elapsed).
 
-[All medians](results.md) · [Heap limits at `4cc3a59`](heaps.md) · [Method and builds](METHOD.md) · [Raw samples](samples.csv)
+[All medians](results.md) · [Eight heap limits](heaps.md) · [Method and builds](METHOD.md) · [Raw samples](samples.csv)
 
-## CPU time per script
+## CPU time: zembed leads on 27 scripts, Ibex on both rotations
 
-| Process CPU (ms) | zembed | djs | QuickJS |
-| :--- | ---: | ---: | ---: |
-| Start and print 1 | **0.397** | 1.477 | 1.400 |
-| 3 million loop iterations | **39.109** | 184.612 | 86.271 |
-| 40,000 JSON rows | **19.996** | 36.382 | 65.288 |
-| 50,000 promise waits | **6.067** | 11.649 | 21.581 |
-| Sort 100,000 objects | **136.993** | 342.701 | 196.039 |
-| Search a log line 1,000 times | **4.620** | 21.464 | 131.779 |
-| Insert 100,000 map entries, keep 1,000 | 13.085 | 32.883 | **12.946** |
-| Rotate 160 batches of 5,000 objects | 165.538 | 232.218 | **157.630** |
-| Cycle through 64 buffers | 82.382 | 115.587 | **58.276** |
+![CPU time by live object count](charts/memory-live-cpu_ms.png)
 
-## QuickJS uses less memory when buffers and objects rotate
+| Process CPU (ms) | zembed | djs | Ibex | QuickJS |
+| :--- | ---: | ---: | ---: | ---: |
+| Start and print 1 | **0.361** | 1.418 | 6.868 | 1.290 |
+| 3 million loop iterations | **0.507** | 173.221 | 54.934 | 80.871 |
+| 40,000 JSON rows | **17.406** | 34.177 | 23.547 | 61.578 |
+| 50,000 promise waits | **5.864** | 11.619 | 15.462 | 21.606 |
+| Sort 100,000 objects | **130.994** | 323.286 | 204.276 | 182.564 |
+| Search a log line 1,000 times | **4.740** | 21.738 | 63.613 | 136.014 |
+| Insert 100,000 map entries, keep 1,000 | **12.896** | 33.793 | 15.299 | 13.159 |
+| Rotate 160 batches of 5,000 objects | 131.764 | 227.174 | **70.567** | 156.229 |
+| Cycle through 64 buffers | 81.444 | 107.790 | **38.629** | 54.925 |
 
-| Peak RSS (MiB) | zembed | djs | QuickJS |
-| :--- | ---: | ---: | ---: |
-| Start and print 1 | **2.11** | 4.95 | 3.92 |
-| Sort 100,000 objects | **23.40** | 28.11 | 24.83 |
-| Rotate 160 batches of 5,000 objects | 18.73 | 9.66 | **7.44** |
-| Touch one 16 MiB buffer | **18.27** | 21.29 | 19.74 |
-| Cycle through 64 buffers of 1 to 8 MiB | 62.59 | 26.44 | **21.93** |
+## Peak RSS: zembed leads on 28 scripts, QuickJS on object rotation
 
-![Resident memory over elapsed milliseconds for each engine during object and buffer rotation](streams.png)
+![Peak resident memory by buffer size](charts/memory-u8-peak_mib.png)
 
-Each line tracks one separate run. Dots mark the last sample before exit. [Trace data](trace.csv)
+| Peak RSS (MiB) | zembed | djs | Ibex | QuickJS |
+| :--- | ---: | ---: | ---: | ---: |
+| Start and print 1 | **2.141** | 4.928 | 10.945 | 3.916 |
+| Sort 100,000 objects | **23.434** | 28.162 | 30.543 | 24.840 |
+| Rotate 160 batches of 5,000 objects | 9.707 | 9.660 | 34.004 | **7.383** |
+| Touch one 16 MiB buffer | **18.301** | 21.328 | 27.023 | 19.740 |
+| Cycle through 64 buffers of 1 to 8 MiB | **17.252** | 26.436 | 36.982 | 21.920 |
+
+## Memory after 51.2 million objects or 9,216 buffers
+
+| Median RSS during 1 s idle (MiB) | zembed | djs | Ibex | QuickJS |
+| :--- | ---: | ---: | ---: | ---: |
+| Object rotation | 10.45 | 9.83 | 34.23 | **7.21** |
+| Buffer rotation | 17.30 | 26.68 | 37.01 | **3.94** |
+
+![Resident memory over elapsed time during buffer rotation](charts/pages.png)
+
+![Resident memory over elapsed time during object rotation](charts/batches.png)
+
+Each line ends after one idle second, before shutdown.
+
+[Buffer CPU](charts/pages-cpu.png) · [Object CPU](charts/batches-cpu.png) · [Trace data](trace.csv) · [Method](METHOD.md#reproduce-the-memory-traces)
+
+## 20 MiB was the smallest tested heap that ran all 45 workloads
+
+| zembed heap limit (MiB) | 4 | 8 | 16 | 20 | 24 | 32 | 64 (default) | 128 |
+| :--- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Passed out of 45 | 40 | 41 | 43 | 45 | 45 | 45 | 45 | 45 |
+| Buffer rotation peak RSS (MiB) | OOM | OOM | 17.25 | 17.25 | 17.25 | 17.25 | 17.25 | 17.25 |
+| Object rotation peak RSS (MiB) | 5.58 | 9.58 | 9.70 | 9.70 | 9.70 | 9.71 | 9.70 | 9.71 |
+
+All 16 sessions passed at 4 MiB. At 16 MiB, the object sort and the 16 MiB array still ran out of heap.
+
+[Rotation CPU](charts/heap-cpu_ms.png) · [Rotation peak RSS](charts/heap-peak_mib.png) · [All 2,880 runs](heaps.md)
 
 ## Long sessions on zembed
 
 | Work in one process | Cells | Total CPU (ms) | Peak RSS (MiB) |
 | :--- | ---: | ---: | ---: |
-| 50,000 increments of one stored counter | 50,000 | 446.580 | 2.30 |
-| 10 million labeled objects | 1,000 | 1,315.638 | 3.62 |
-| 128,000 sequential tool calls | 1,000 | 333.679 | 2.38 |
+| 50,000 increments of one stored counter | 50,000 | 441.946 | 2.34 |
+| 10 million labeled objects | 1,000 | 1,330.095 | 3.65 |
+| 128,000 sequential tool calls | 1,000 | 335.011 | 2.42 |
 
-![Cumulative CPU seconds and current RSS over elapsed seconds in three zembed sessions](sessions.png)
+Only zembed runs the persistent cell protocol here. The other three commands start a new process per script. [Long-session samples](soak.csv)
 
-The djs and QuickJS file commands start a new process per script. Only zembed runs the persistent cell protocol here. [Long-session samples](soak.csv)
+Extended traces: 400,000 counter cells, 3,000 object cells and 10,000 tool cells. [CPU over time](charts/sessions-cpu.png) · [RSS over time](charts/sessions-rss.png)
 
 ## All 13 standard sessions on zembed
 
 | Session | Cells | Work per cell | Total CPU (ms) | Peak RSS (MiB) |
 | :--- | ---: | :--- | ---: | ---: |
-| Cold | 1 | Store 42 | 0.333 | 2.16 |
-| Warm | 100 | Store 42 | 1.177 | 2.30 |
-| Numeric | 1 | Sum 500,000 integers | 0.609 | 2.16 |
-| Loops | 20 | Sum 500,000 integers | 5.942 | 2.30 |
-| Heap | 1 | Build and read 10,000 objects | 2.012 | 3.48 |
-| Objects | 20 | Build and read 10,000 objects | 28.969 | 3.61 |
-| Sequential | 1 | Await 128 echoes | 0.760 | 2.25 |
-| Tools | 20 | Await 128 echoes | 7.690 | 2.39 |
-| Parallel | 1 | Settle 64 calls in reverse | 0.831 | 2.30 |
-| Yield | 1 | Emit text before and after yield | 0.306 | 2.18 |
-| Store | 100 | Increment one counter | 1.371 | 2.30 |
-| Store-long | 1,000 | Increment one counter | 9.700 | 2.30 |
-| Journal | 2 | Record 128 answers, then replay | 1.613 | 2.38 |
+| Cold | 1 | Store 42 | 0.275 | 2.20 |
+| Warm | 100 | Store 42 | 1.072 | 2.34 |
+| Numeric | 1 | Sum 500,000 integers | 0.279 | 2.20 |
+| Loops | 20 | Sum 500,000 integers | 0.527 | 2.34 |
+| Heap | 1 | Build and read 10,000 objects | 1.858 | 3.51 |
+| Objects | 20 | Build and read 10,000 objects | 27.464 | 3.65 |
+| Sequential | 1 | Await 128 echoes | 0.682 | 2.28 |
+| Tools | 20 | Await 128 echoes | 7.150 | 2.42 |
+| Parallel | 1 | Settle 64 calls in reverse | 0.755 | 2.33 |
+| Yield | 1 | Emit text before and after yield | 0.292 | 2.21 |
+| Store | 100 | Increment one counter | 1.223 | 2.34 |
+| Store-long | 1,000 | Increment one counter | 9.507 | 2.34 |
+| Journal | 2 | Record 128 answers, then replay | 1.112 | 2.42 |
+
+## Snapshots with 20,000 live objects
+
+| Operation | zembed | djs |
+| :--- | ---: | ---: |
+| Start, build objects and write (ms elapsed) | **13.333** | 16.914 |
+| Snapshot size (bytes) | **298,415** | 603,178 |
+| Restore and finish in a fresh process (ms elapsed) | **3.358** | 26.000 |
+
+Both engines paused on a tool call. All 24 restores returned `20001`. [Write by run](charts/snapshot-write.png) · [Restore by run](charts/snapshot-thaw.png)
+
+## Memory across live cells
+
+| Native cells | Waiting PSS (MiB) | After recycle PSS (MiB) |
+| ---: | ---: | ---: |
+| 1 | 2.45 | 2.54 |
+| 100 | 8.79 | 8.85 |
+| 1,000 | 65.40 | 65.47 |
+| 10,000 | 631.61 | 631.68 |
+
+PSS counts shared pages once. In a separate Wasm run with 512 cells, Node used 164.16 MiB RSS after the second recycle.
+
+## Cell and compiler costs
+
+| zembed operation | Result |
+| :--- | ---: |
+| Warm cell, median of 20 | 11 µs |
+| Host call, 200 sequential calls per cell | 6.4 µs per call |
+| JavaScript Wasm module, gzip level 9 | 401,948 bytes |
+| Typed filter, TypeScript / JavaScript compile time | 1.233× |
+| 32 comparisons, TypeScript / JavaScript compile time | 1.074× |
+
+[Runner output](measurements.txt) · [Fleet and compiler probes](METHOD.md#other-measurements)

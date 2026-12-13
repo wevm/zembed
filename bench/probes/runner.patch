@@ -1,0 +1,26 @@
+--- a/sessions.zig
++++ b/sessions.zig
+@@ -53,5 +53,5 @@
+ pub const soak = [_]Row{
+-    .{ .name = "soak-counter", .source = counter, .cells = 50000 },
+-    .{ .name = "soak-objects", .source = objects, .cells = 1000, .expect = 50083894 },
+-    .{ .name = "soak-tools", .source = serial, .cells = 1000, .expect = 707264 },
++    .{ .name = "soak-counter", .source = counter, .cells = 400000 },
++    .{ .name = "soak-objects", .source = objects, .cells = 3000, .expect = 50083894 },
++    .{ .name = "soak-tools", .source = serial, .cells = 10000, .expect = 707264 },
+ };
+@@ -62,3 +62,3 @@
+     assert(row.cells > 0);
+-    assert(row.cells <= 50000);
++    assert(row.cells <= 400000);
+     var child = try std.process.spawn(io, .{
+@@ -76,3 +76,9 @@
+     var session = Session{ .in = &reader.interface, .out = &writer.interface };
++    var byte: [1]u8 = undefined;
++    var gate = std.Io.File.stdin().readerStreaming(io, &byte);
++    std.debug.print("ready {d}\n", .{child.id.?});
++    _ = try gate.interface.takeByte();
+     for (0..row.cells) |i| try session.cell(row, @intCast(i));
++    std.debug.print("done\n", .{});
++    _ = try gate.interface.takeByte();
+     child.stdin.?.close(io);

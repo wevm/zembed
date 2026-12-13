@@ -2,6 +2,8 @@
 // `zembed-cell` and `zembed-cell.wasm` after `wasm-opt -Oz`. Raise one only for a change that has
 // to grow, with the cause in the commit body.
 .{
-    .cell_bytes = 2_150_000,
+    // The native cell includes both parsers. Code size varies with the runner's CPU.
+    .cell_bytes = 2_175_000,
     .wasm_bytes = 780_000,
+    .typed_wasm_bytes = 796_000,
 }

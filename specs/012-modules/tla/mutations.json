@@ -1,0 +1,56 @@
+{
+  "about": "Planted bugs in src/modules.js, one per law of specs/012-modules/README.md. Each must be caught by the lab, and by the jsmod case in its `check`. tools/mutate.zig applies one at a time to a copy and requires a failure.",
+  "file": "src/modules.js",
+  "code": [
+    {
+      "id": "rerun_async",
+      "breaks": "M1",
+      "find": "    if (m.status === EVALUATING_ASYNC || m.status === EVALUATED) {\n      if (m.hasError) throw m.error",
+      "replace": "    if (m.status === EVALUATED) {\n      if (m.hasError) throw m.error",
+      "check": [
+        "jsmod",
+        "-Djsmod-case=tla-shared-dependency-runs-once"
+      ]
+    },
+    {
+      "id": "no_wait",
+      "breaks": "M2",
+      "find": "    if (m.pending > 0 || m.meta.tla) {",
+      "replace": "    if (m.meta.tla) {",
+      "check": [
+        "jsmod",
+        "-Djsmod-case=tla-dependency-before-parent"
+      ]
+    },
+    {
+      "id": "resolve_on_error",
+      "breaks": "M3",
+      "find": "      c.reject(e)\n      return c.promise",
+      "replace": "      c.resolve(undefined)\n      return c.promise",
+      "check": [
+        "jsmod",
+        "-Djsmod-case=sync-throw-rejects"
+      ]
+    },
+    {
+      "id": "drop_released",
+      "breaks": "M4",
+      "find": "    for (const x of list) {",
+      "replace": "    for (const x of list.slice(1)) {",
+      "check": [
+        "jsmod",
+        "-Djsmod-case=tla-release-parent"
+      ]
+    },
+    {
+      "id": "fresh_promise",
+      "breaks": "M5",
+      "find": "    if (m.capability !== undefined) return m.capability.promise\n",
+      "replace": "",
+      "check": [
+        "jsmod",
+        "-Djsmod-case=import-twice-one-promise"
+      ]
+    }
+  ]
+}

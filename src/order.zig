@@ -60,7 +60,7 @@ fn own(vm: *Vm, at: u32, name: []const u8) ?Value {
 fn reorder(vm: *Vm, at: u32, names: []const u8) void {
     const props = vm_mod.props(vm, at);
     const before = props.len;
-    var cursor: usize = 0;
+    var cursor: u32 = 0;
     var it = std.mem.splitScalar(u8, names, ',');
     while (it.next()) |name| {
         const j = for (props[cursor..], cursor..) |p, i| {

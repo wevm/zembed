@@ -40,7 +40,24 @@ zig build examples
 
 Use [`zembed`](examples/evaluate.zig) to call JavaScript functions from Zig. Use [`cell`](examples/cell.zig) to pause and resume a module that calls back into the host.
 
+### Erasable TypeScript
+
+`Cell.start` runs JavaScript. The [cell example](examples/cell.zig) opts into TypeScript for the initial module. The compiler erases types without checking values. A snapshot resumes compiled code with no second parse.
+
+```zig
+    // `tools.lookup` is a nested call: the promise waits until the host resolves call 1.
+    const source = "const n: number = await tools.lookup({ key: 'answer' }); text(`answer: ${n}`)";
+    const state = cell.startWithLanguage(cell_mod.empty_context, source, .ts);
+```
+
+Set `"language":"ts"` on a `zembed-cell` start request. `zig build wasm-ts` builds `zembed-cell-ts.wasm` with both `zcc_start_ts` and `zcc_start`. Both take the same arguments. The smaller `zig build wasm` artifact supports JavaScript alone.
+
+Cells accept annotations, aliases, interfaces, tuples, generics, overloads, predicates, class modifiers, `as`, `satisfies`, `!`, angle casts and type-only imports and exports. Types include function, mapped, conditional and template literal types. Runtime enums, namespaces, parameter properties and JSX fall outside the subset. Dynamic code stays JavaScript.
+
 ## Concepts
+
+The [specs](specs/) explain how zembed works, from the [register stack](specs/005-register-stack/)
+to the [job queue](specs/011-promises/).
 
 In Code Mode, an agent combines tool calls in one script. In these examples, the host answers `tools.*` calls with sample data. The script sends only the result back through `text()`.
 
@@ -169,7 +186,7 @@ The host sets a total work budget in **fuel** and a slice for each turn. A short
                      snapshot
 ```
 
-An optimized loop charges for the calls and branches it takes. The [fuel model](spec/cellrun/Fuel.lean) proves that splitting the same work across slices preserves its total cost.
+An optimized loop charges for the calls and branches it takes. The [fuel model](specs/018-cells/lean/Fuel.lean) proves that splitting the same work across slices preserves its total cost.
 
 <details>
 <summary>Example: flag teams over their travel budgets</summary>
@@ -370,32 +387,30 @@ Each instruction names its operands through a fixed window in its frame. Native 
 
 ### Performance
 
-The [Code Mode benchmarks](bench/README.md) compare 29 scripts on zembed, djs and QuickJS and report 16 zembed sessions. The earlier four-engine run below also includes Ibex. The design tables above cover QuickJS-NG instead.
+On 2026-12-13, zembed `780eaa2` recorded the lowest median elapsed time on 27 of 29 [scripts](bench/results.md) and the lowest peak RSS on 28. Ibex ran both rotation scripts fastest. QuickJS used the least memory for rotating objects. The design tables above cover QuickJS-NG instead.
 
-These figures come from the 16-round run on one Linux x86-64 core. Each sample includes process startup, compilation, execution and exit. Peak RSS includes the engine and allocator.
+Each engine ran each script 12 times on one Linux x86-64 core. Elapsed time includes startup, compilation, execution and exit.
 
 | Workload | zembed | djs | Ibex | QuickJS |
 | :--- | ---: | ---: | ---: | ---: |
-| Cell startup | 1.13 ms | 2.16 ms | 10.03 ms | 2.09 ms |
-| Numeric loop | 45.38 ms | 285.23 ms | 70.37 ms | 117.97 ms |
-| Function calls | 8.48 ms | 14.39 ms | 16.32 ms | 9.89 ms |
-| JSON | 29.71 ms | 50.95 ms | 39.78 ms | 103.99 ms |
-| Schema validation | 11.96 ms | 51.38 ms | 17.96 ms | 29.37 ms |
-| Generators | 2.15 ms | 46.83 ms | 21.56 ms | 10.15 ms |
-| Array pipeline | 10.72 ms | 24.51 ms | 36.67 ms | 18.64 ms |
-| Empty cell memory | 2.20 MiB | 4.89 MiB | 11.12 MiB | 3.90 MiB |
-| Map churn memory | 3.55 MiB | 5.51 MiB | 16.26 MiB | 4.11 MiB |
-| 100,000 live objects | 11.51 MiB | 12.65 MiB | 18.30 MiB | 13.76 MiB |
+| Cell startup | 0.705 ms | 1.532 ms | 7.010 ms | 1.394 ms |
+| Numeric loop | 0.882 ms | 173.567 ms | 55.119 ms | 80.999 ms |
+| JSON | 17.766 ms | 34.328 ms | 23.711 ms | 61.748 ms |
+| Object rotation | 132.213 ms | 227.374 ms | 70.743 ms | 156.396 ms |
+| Buffer rotation | 81.805 ms | 108.059 ms | 38.958 ms | 55.138 ms |
+| Object rotation peak RSS | 9.71 MiB | 9.66 MiB | 34.00 MiB | 7.38 MiB |
+| Buffer rotation peak RSS | 17.25 MiB | 26.44 MiB | 36.98 MiB | 21.92 MiB |
 
 The [snapshot benchmark](bench/cell_snap.zig) keeps 20,000 objects live while a cell waits on a call. A fresh process restores the snapshot, settles the call and finishes the run.
 
 | Operation | zembed | djs |
 | :--- | ---: | ---: |
-| Snapshot size | 296,474 bytes | 603,178 bytes |
-| Restore and finish | 4.69 ms | 38.07 ms |
+| Start, build objects and write | 13.333 ms | 16.914 ms |
+| Snapshot size | 298,415 bytes | 603,178 bytes |
+| Restore and finish | 3.358 ms | 26.000 ms |
 
-Run `zig build bench` for zembed alone. The [benchmark guide](bench/METHOD.md) lists engine revisions and commands for comparisons.
+Run `zig build bench` for zembed alone. The [benchmark guide](bench/METHOD.md) lists engine revisions and commands for the four-way comparison.
 
 ---
 
-[Benchmarks](bench/README.md) · [Proofs](spec/) · [Contributing](AGENTS.md) · [djs](src/LICENSE-djs) · [MIT](LICENSE-MIT) or [Apache-2.0](LICENSE-APACHE)
+[Benchmarks](bench/README.md) · [Specs](specs/) · [Contributing](AGENTS.md) · [djs](src/LICENSE-djs) · [MIT](LICENSE-MIT) or [Apache-2.0](LICENSE-APACHE)

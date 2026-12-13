@@ -59,9 +59,18 @@ pub fn setup(vm: *Vm) Error!void {
         try vm_mod.setOwn(vm, ctor, try vm.key(w[1]), Value.symbol(s), hidden);
     }
     vm.realm.sym_registry = (try vm.newObject(0, .plain)).payload();
-    const to_primitive = try builtins.newNative(vm, builtins.nativeId("Symbol.prototype.@@toPrimitive"));
+    const to_primitive = try builtins.newNative(
+        vm,
+        builtins.nativeId("Symbol.prototype.@@toPrimitive"),
+    );
     const fixed = vm_mod.prop_hidden | vm_mod.prop_readonly;
-    try vm_mod.setOwn(vm, Value.object(vm.realm.symbol), vm.realm.sym_to_primitive, to_primitive, fixed);
+    try vm_mod.setOwn(
+        vm,
+        Value.object(vm.realm.symbol),
+        vm.realm.sym_to_primitive,
+        to_primitive,
+        fixed,
+    );
     assert(vm.realm.sym_iterator != 0);
 }
 

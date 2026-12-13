@@ -71,7 +71,8 @@ const Dir = struct {
     fn next(d: *Dir) ?Entry {
         if (d.at >= dir_end) return null;
         const kind = blob[d.at];
-        assert(kind >= kind_leaf and kind <= kind_explicit);
+        assert(kind >= kind_leaf);
+        assert(kind <= kind_explicit);
         const start = d.at + 1;
         const end = std.mem.indexOfScalarPos(u8, blob, start, 0).?;
         var e: Entry = .{ .kind = kind, .names = blob[start..end], .index = d.counts[kind] };
@@ -176,7 +177,7 @@ fn appendBinary(gpa: std.mem.Allocator, points: *std.ArrayList(u32), first: Entr
 fn appendXor(gpa: std.mem.Allocator, out: *std.ArrayList(Range), points: []u32) Error!void {
     std.mem.sortUnstable(u32, points, {}, std.sort.asc(u32));
     var open: ?u32 = null;
-    var i: usize = 0;
+    var i: u32 = 0;
     while (i < points.len) {
         const point = points[i];
         var count: u32 = 0;
@@ -197,7 +198,7 @@ fn appendDifference(
     a: []const Range,
     b: []const Range,
 ) Error!void {
-    var j: usize = 0;
+    var j: u32 = 0;
     for (a) |range| {
         var low = range[0];
         while (j < b.len and b[j][1] < low) j += 1;

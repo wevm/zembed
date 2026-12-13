@@ -114,9 +114,10 @@ pub fn collect(vm: *Vm) void {
     updateCells(&ctx);
     slide(vm);
     assert(vm.heap.top == live);
-    // Amortize a walk over at least as many new bytes as the previous live set.
+    // A rotating live set can keep just over half the heap. Budget one replacement
+    // plus a quarter for temporaries. Grow faster only if less than a fifth died.
     const kept = live - vm.pinned;
-    const growth = if (kept > before / 2) kept *| 4 else kept;
+    const growth = if (kept > before - before / 5) kept *| 4 else kept +| kept / 4;
     vm.collect_after = kept +| @max(growth, Vm.collection_window);
     vm.collections += 1;
     vm.heap.inject_hold = true;
@@ -137,7 +138,8 @@ fn roots(ctx: *Ctx) void {
         ref(ctx, &f.promise);
         ref(ctx, &f.derived);
     }
-    inline for (@typeInfo(vm_mod.Realm).@"struct".field_names) |name| ref(ctx, &@field(vm.realm, name));
+    inline for (@typeInfo(vm_mod.Realm).@"struct".field_names) |name|
+        ref(ctx, &@field(vm.realm, name));
     ref(ctx, &vm.jobs);
     ref(ctx, &vm.pending_derived);
     value(ctx, &vm.exception);
@@ -278,7 +280,7 @@ fn clearDead(ctx: *Ctx) void {
 /// Whether Map or Set `o` holds enough deleted entries to compact: at least 16, and at least
 /// as many as live ones, so a collection pays for each compaction with the deletes before it.
 fn sparse(o: *const heap_mod.Object) bool {
-    assert(o.class == .map or o.class == .set);
+    if (o.class != .map) assert(o.class == .set);
     assert(o.c <= o.b);
     return o.a != 0 and o.b - o.c >= 16 and o.b - o.c >= o.c;
 }
@@ -441,7 +443,13 @@ fn objectFields(ctx: *Ctx, at: u32) void {
                 const h = &ctx.vm.heap;
                 const values = h.raw(Value, o.a);
                 const meta = h.raw(u32, o.b);
-                liveness.prune(h, values[1].payload(), meta[0], values[5..][0..meta[1]], ctx.vm.marks[ctx.top..]);
+                liveness.prune(
+                    h,
+                    values[1].payload(),
+                    meta[0],
+                    values[5..][0..meta[1]],
+                    ctx.vm.marks[ctx.top..],
+                );
             }
             ref(ctx, &o.a);
             ref(ctx, &o.b);
@@ -493,7 +501,8 @@ fn entriesFit(vm: *Vm, o: *const heap_mod.Object) bool {
     if (o.a == 0) return o.b == 0;
     if (o.a % 16 != 0 or o.a < 16 or o.a >= heap.top) return false;
     const h = heap.header(o.a);
-    if (h.kind != .raw or h.flags != @backingInt(heap_mod.RawKind.values) or h.size < 16) return false;
+    if (h.kind != .raw or h.flags != @backingInt(heap_mod.RawKind.values) or h.size < 16)
+        return false;
     return @as(u64, o.b) * 16 <= h.size - 16;
 }
 
@@ -520,10 +529,16 @@ fn forward(vm: *Vm) u32 {
     var to: u32 = at;
     while (at < heap.top) {
         const h = heap.header(at);
-        if (h.mark != unmarked) {
-            h.forward = to;
-            to += h.size;
+        if (h.mark == unmarked) {
+            // Update and slide can skip a whole discarded batch in one step.
+            const start = at;
+            at += h.size;
+            while (at < heap.top and heap.header(at).mark == unmarked) at += heap.header(at).size;
+            h.size = at - start;
+            continue;
         }
+        h.forward = to;
+        to += h.size;
         at += h.size;
     }
     assert(to <= heap.top);

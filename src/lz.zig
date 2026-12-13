@@ -79,7 +79,12 @@ comptime {
 /// compresses in bounded memory.
 pub const CompressError = std.mem.Allocator.Error || std.Io.Writer.Error;
 
-pub fn compress(gpa: std.mem.Allocator, src: []const u8, w: *std.Io.Writer, comptime chain_depth: u32) CompressError!void {
+pub fn compress(
+    gpa: std.mem.Allocator,
+    src: []const u8,
+    w: *std.Io.Writer,
+    comptime chain_depth: u32,
+) CompressError!void {
     const bits = bitsFor(src.len);
     const head = try gpa.alloc(u32, @as(usize, 1) << bits);
     defer gpa.free(head);
@@ -112,12 +117,34 @@ pub fn compress(gpa: std.mem.Allocator, src: []const u8, w: *std.Io.Writer, comp
             cand = chain[cand % ring];
         }
         const insert_end = if (best_len >= min_match) i + best_len else i + 1;
-        while (i < insert_end) : (i += 1) {
-            if (i + min_match > src.len) continue;
+        const stop = @min(insert_end, src.len - (min_match - 1));
+        // Eight consecutive four-byte keys span eleven bytes. Keep the scalar loop for
+        // size builds, the tail and any block that would straddle the ring boundary.
+        const batch = @import("builtin").mode != .small;
+        while (batch and stop - i >= 8 and i % ring <= ring - 8) : (i += 8) {
+            const links = chain[i % ring ..][0..8];
+            const block = src[i..][0 .. 8 + min_match - 1];
+            // Zero words share a hash. Each link after the first names its predecessor.
+            if (std.mem.readInt(u64, block[0..8], .little) == 0 and
+                std.mem.readInt(u32, block[7..11], .little) == 0)
+            {
+                const pos: u32 = @intCast(i);
+                links.* = .{ head[0], pos, pos + 1, pos + 2, pos + 3, pos + 4, pos + 5, pos + 6 };
+                head[0] = pos + 7;
+                continue;
+            }
+            inline for (0..8) |j| {
+                const h = hash(block[j..], bits);
+                links[j] = head[h];
+                head[h] = @intCast(i + j);
+            }
+        }
+        while (i < stop) : (i += 1) {
             const h = hash(src[i..], bits);
             chain[i % ring] = head[h];
             head[h] = @intCast(i);
         }
+        i = insert_end;
         if (best_len >= min_match) {
             const start = insert_end - best_len;
             const m: Match = .{ .len = best_len, .offset = start - best_at };

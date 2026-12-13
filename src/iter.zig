@@ -123,7 +123,8 @@ fn forInNeedsJs(vm: *Vm, v: Value) Error!bool {
         if (o.class == .typed and typed.length(vm, Value.object(at)) > 0) return true;
         if (o.class == .box and o.value.isString()) return true;
         for (vm_mod.props(vm, at)) |p| {
-            if (p.flags & (vm_mod.prop_hidden | vm_mod.prop_private) == 0 and !vm.heap.isSym(p.key)) return true;
+            if (p.flags & (vm_mod.prop_hidden | vm_mod.prop_private) == 0 and !vm.heap.isSym(p.key))
+                return true;
         }
         at = o.proto;
     }
@@ -193,8 +194,10 @@ fn keysOf(vm: *Vm, v: Value, hidden: bool) Error!Value {
 fn functionNames(vm: *Vm, f: Value, list: Value) Error!void {
     const o = vm.obj(f);
     // A deleted `length` or `name` is gone, and one redefined in place keeps its position.
-    if (o.bits & heap_mod.length_deleted == 0) try vm.arrayPush(list, Value.string(try vm.key("length")));
-    if (o.bits & heap_mod.name_deleted == 0) try vm.arrayPush(list, Value.string(try vm.key("name")));
+    if (o.bits & heap_mod.length_deleted == 0)
+        try vm.arrayPush(list, Value.string(try vm.key("length")));
+    if (o.bits & heap_mod.name_deleted == 0)
+        try vm.arrayPush(list, Value.string(try vm.key("name")));
     if (o.class != .closure) return;
     const k = try vm.key("prototype");
     const has = vm_mod.hasPrototype(vm.heap.code(o.a).flags) or
@@ -224,7 +227,8 @@ fn mergeIndexKeys(vm: *Vm, list: Value, mid: u32) Error!void {
             b += 1;
         }
     }
-    assert(a == mid and b == total);
+    assert(a == mid);
+    assert(b == total);
     @memcpy(keys, out);
 }
 
@@ -268,7 +272,10 @@ pub fn next(vm: *Vm, source: Value, position: *Value) Error!?Value {
         .map, .set => return collectionNext(vm, source, position, if (o.class == .map) 2 else 1),
         .iter => return iterNext(vm, source),
         .typed => {
-            const s = typed.span(vm, source) orelse return vm.throwType("ArrayBuffer is detached or resized", .{});
+            const s = typed.span(vm, source) orelse return vm.throwType(
+                "ArrayBuffer is detached or resized",
+                .{},
+            );
             if (at >= s.len) return null;
             const v = try typed.load(vm, typed.kindOf(vm, source), s.bytes, at);
             position.* = Value.number(@floatFromInt(at + 1));
@@ -350,7 +357,10 @@ fn iterStep(vm: *Vm, it: Value) Error!?Value {
 /// The next step of an array iterator over a typed array, which throws once the array is out
 /// of bounds, as %ArrayIteratorPrototype%.next does (ECMA-262 23.1.5.1).
 fn typedStep(vm: *Vm, it: Value, source: Value, mode: u32) Error!?Value {
-    const s = typed.span(vm, source) orelse return vm.throwType("ArrayBuffer is detached or resized", .{});
+    const s = typed.span(vm, source) orelse return vm.throwType(
+        "ArrayBuffer is detached or resized",
+        .{},
+    );
     const at = vm.obj(it).b;
     if (at >= s.len) return null;
     const index = Value.number(@floatFromInt(at));
@@ -401,7 +411,8 @@ pub fn appendRest(vm: *Vm, list: Value, source: Value, from: *Value) Error!void 
     // An array, a Map, a Set, or an iterator over one says how many values remain at most, so
     // the list grows once instead of doubling.
     const room = remaining(vm, source, position);
-    if (room > 0) try vm.reserve(list, @intCast(@min(@as(u64, before) + room, vm_mod.max_elements)));
+    if (room > 0)
+        try vm.reserve(list, @intCast(@min(@as(u64, before) + room, vm_mod.max_elements)));
     while (try next(vm, source, &position)) |v| try vm.arrayPush(list, v);
 }
 
@@ -428,8 +439,9 @@ fn remaining(vm: *Vm, source: Value, position: Value) u32 {
 /// The diagnostic for iterating `v`: reading `Symbol.iterator` of null or undefined fails
 /// first, and any other value has no iterator.
 fn notIterable(vm: *Vm, v: Value) vm_mod.Error {
-    assert(v.isNullish() or !vm_mod.isCallable(vm, vm_mod.getProp(vm, v, vm.realm.sym_iterator) catch .undefined));
+    if (!v.isNullish()) assert(!vm_mod.isCallable(vm, vm_mod.getProp(vm, v, vm.realm.sym_iterator) catch .undefined));
     if (v == .null) return vm.throwType("cannot read property 'Symbol.iterator' of null", .{});
-    if (v == .undefined) return vm.throwType("cannot read property 'Symbol.iterator' of undefined", .{});
+    if (v == .undefined)
+        return vm.throwType("cannot read property 'Symbol.iterator' of undefined", .{});
     return vm.throwType("value is not iterable", .{});
 }

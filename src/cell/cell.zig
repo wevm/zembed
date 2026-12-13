@@ -331,6 +331,8 @@ const Prepared = struct {
     }
 };
 
+pub const Language = enum { js, ts };
+
 pub const Cell = struct {
     vm: *Vm,
     gpa: std.mem.Allocator,
@@ -338,6 +340,7 @@ pub const Cell = struct {
     buffers: []u8,
     report_bytes: std.ArrayList(u8) = .empty,
     source: []u8 = &.{},
+    language: Language = .js,
     prepared: ?Prepared = null,
     fuel: u64,
     /// The run protocol: which stop the cell is at and what a paused cell continues.
@@ -515,15 +518,27 @@ pub const Cell = struct {
 
     /// Runs the prelude, then `source` as an async module, until it finishes or waits.
     pub fn start(cell: *Cell, context: []const u8, source: []const u8) State {
+        return cell.startWithLanguage(context, source, .js);
+    }
+
+    /// Only the initial module accepts types. A thaw continues the compiled closure.
+    pub fn startWithLanguage(
+        cell: *Cell,
+        context: []const u8,
+        source: []const u8,
+        language: Language,
+    ) State {
         const engine = cell.vm;
-        const same = !is_wasm and cell.owned != null and cell.source.len != 0 and
-            std.mem.eql(u8, cell.source, source) and engine.heap.inject == 0 and engine.fuel == cell.fuel;
+        const same = !is_wasm and cell.language == language and cell.owned != null and
+            cell.source.len != 0 and std.mem.eql(u8, cell.source, source) and
+            engine.heap.inject == 0 and engine.fuel == cell.fuel;
         if (!same) {
             const copy = cell.gpa.dupe(u8, source) catch return cell.fail("out of memory");
             if (cell.prepared) |image| cell.gpa.free(image.bytes);
             cell.prepared = null;
             cell.gpa.free(cell.source);
             cell.source = copy;
+            cell.language = language;
         }
         engine.sources[1] = .{ .name = "<prelude>", .text = prelude };
         engine.sources[2] = .{ .name = "<cell>", .text = cell.source };
@@ -544,7 +559,15 @@ pub const Cell = struct {
         }
         cell.clearGlobals() catch return cell.fail("out of memory");
         engine.extra_roots[1] = cell.global("__zc") catch return cell.fail("out of memory");
-        const compiled = js.compile(engine, scratch, cell.source, .module, 2);
+        const kind: js.compiler.Kind = if (language == .ts) .typescript_module else .module;
+        const probe = struct {
+            extern "probe" fn tick(mark: u32) void;
+        };
+        const root = @import("root");
+        const timed = @hasDecl(root, "time_compile") and root.time_compile;
+        if (timed) probe.tick(0);
+        const compiled = js.compile(engine, scratch, cell.source, kind, 2);
+        if (timed) probe.tick(1);
         if (compiled == .value) {
             if (same) cell.prepared = Prepared.capture(cell, compiled.value);
             return cell.launch(compiled.value, context);

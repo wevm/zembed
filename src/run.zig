@@ -15,6 +15,7 @@ const vm_mod = @import("vm.zig");
 const builtins = @import("builtins.zig");
 const ops = @import("ops.zig");
 const promise = @import("promise.zig");
+const frames = @import("activation.zig");
 const gc = @import("gc.zig");
 const members = @import("members.zig");
 const protocol = @import("protocol.zig");
@@ -1253,7 +1254,7 @@ fn ownData(vm: *Vm, base: Value, key: Value, literal: ?*const Value) callconv(he
         return Value.number(@floatFromInt(o.b));
     }
     if (o.bits & heap_mod.is_arguments != 0) return null;
-    assert(key.isString() or key.isSymbol());
+    if (!key.isString()) assert(key.isSymbol());
     const guess = vm.own_cache[vm_mod.ownSlot(key.payload(), o.count)];
     if (o.props != 0 and guess < o.count) {
         const all: [*]const heap_mod.Prop = @ptrCast(@alignCast(&vm.heap.bytes[o.props + 16]));
@@ -1322,7 +1323,7 @@ fn inherited(vm: *Vm, f: *vm_mod.Frame, bytes: []const u8, pc: u32, base: Value)
     var found: Found = .{};
     const v = protoData(vm, base, entry, &found) orelse return null;
     const key = found.key;
-    assert(key == 0 or vm.heap.strEql(key, entry.payload()));
+    if (key != 0) assert(vm.heap.strEql(key, entry.payload()));
     const moved = key != 0 and key != entry.payload();
     if (moved and f.cached_consts >= vm.pinned) {
         const private: [*]Value = @ptrCast(@alignCast(vm.heap.bytes.ptr + f.cached_consts));
@@ -1390,7 +1391,7 @@ fn paddedNumber(vm: *Vm, f: *Frame, bytes: []const u8, pc: u32, x: f64) ?Value {
 const Found = struct { key: u32 = 0, holder: u32 = 0, index: u32 = 0 };
 
 fn protoData(vm: *Vm, base: Value, key: Value, found: *Found) ?Value {
-    assert(key.isString() or key.isSymbol());
+    if (!key.isString()) assert(key.isSymbol());
     const k = key.payload();
     if (!base.isObject() and !base.isString()) return null;
     var at: u32 = if (base.isObject()) base.payload() else vm.realm.string;
@@ -1886,7 +1887,7 @@ fn doAwait(vm: *Vm, dst: u32, next: u32) Error!void {
     // Adoption may already have queued a call to `then`. A collection during suspension
     // must retry with that promise instead of adopting the original value again.
     vm.stack[dst] = awaited;
-    const activation = try promise.suspendFrame(vm, f, next, dst);
+    const activation = try frames.suspendFrame(vm, f, next, dst);
     try promise.addReaction(vm, awaited, .undefined, .undefined, activation, 1);
     const fresh = vm.frame();
     // A job's handler that awaits completes the job with its promise now.

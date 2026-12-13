@@ -1,0 +1,132 @@
+Code Mode: medians over 12 runs per build
+Session             | cells |  CPU ms RSS MiB
+session-cold        |     1 |   0.275    2.20
+session-warm        |   100 |   1.072    2.34
+session-numeric     |     1 |   0.279    2.20
+session-heap        |     1 |   1.858    3.51
+session-sequential  |     1 |   0.682    2.28
+session-parallel    |     1 |   0.755    2.33
+session-yield       |     1 |   0.292    2.21
+session-store       |   100 |   1.223    2.34
+session-journal     |     2 |   1.112    2.42
+session-loops       |    20 |   0.527    2.34
+session-objects     |    20 |  27.464    3.65
+session-tools       |    20 |   7.150    2.42
+session-store-long  |  1000 |   9.507    2.34
+
+Median of 12 runs, including startup and compile
+Workload              |             zembed |                djs |               ibex |            quickjs
+                      |        ms  RSS MiB |        ms  RSS MiB |        ms  RSS MiB |        ms  RSS MiB
+cell-start            |     0.705     2.14 |     1.532     4.93 |     7.010    10.95 |     1.394     3.92
+cpu-loop              |     0.882     2.14 |   173.567     4.98 |    55.119    10.97 |    80.999     3.90
+cpu-calls             |     5.288     2.14 |     9.221     5.08 |    10.296    11.00 |     5.504     3.97
+cpu-json              |    17.766     4.95 |    34.328     7.18 |    23.711    17.14 |    61.748     5.28
+cpu-regexp            |     7.674     4.74 |     8.891     6.60 |    11.777    12.65 |     9.136     5.45
+cpu-strings           |    11.774     7.06 |    16.543     9.18 |    20.875    18.14 |    13.591     7.98
+cpu-objects           |   131.538    23.43 |   323.721    28.16 |   204.724    30.54 |   182.912    24.84
+cpu-promises          |     6.211     3.08 |    11.731     5.32 |    15.598    14.01 |    21.738     3.91
+app-shapes-1          |     1.324     2.16 |    13.773     5.04 |    11.701    10.93 |     9.719     3.98
+app-shapes-2          |     1.272     2.15 |    30.944     5.02 |    11.756    10.87 |     9.639     3.90
+app-shapes-4          |     1.300     2.16 |    32.412     5.08 |    11.876    10.86 |     9.605     3.93
+app-schema            |     7.513     2.19 |    29.671     5.33 |    11.411    12.35 |    17.139     3.94
+app-generator         |     1.376     2.15 |    26.247     5.32 |    13.589    13.67 |     5.844     3.95
+array-pipeline        |     7.249     3.63 |    14.736     7.18 |    22.582    12.91 |    11.390     4.85
+array-stack           |     1.690     2.15 |    27.610     5.05 |    11.646    10.96 |    10.392     3.96
+micro-float           |     2.982     2.14 |    11.463     4.97 |    10.147    10.98 |     7.886     3.92
+micro-properties      |     3.529     2.15 |    13.570     5.08 |    11.945    14.19 |     8.259     3.94
+micro-closures        |     1.148     2.16 |     6.274     5.28 |     8.280    12.39 |     7.015     3.96
+micro-utf16           |     1.736     2.88 |     2.547     5.40 |     7.683    11.42 |     4.404     5.28
+memory-map-churn      |    13.265     3.56 |    33.943     5.57 |    15.426    16.02 |    13.271     4.11
+memory-live-1000      |     0.856     2.24 |     1.657     5.05 |     7.063    11.00 |     1.660     4.04
+memory-live-10000     |     1.941     3.07 |     3.707     6.00 |     7.534    11.11 |     3.202     5.00
+memory-live-100000    |     8.036    11.45 |    21.547    12.66 |    13.652    18.08 |    22.622    13.75
+memory-u8-1MiB        |     1.128     3.18 |     1.961     5.86 |     7.151    11.81 |     1.753     4.77
+memory-u8-4MiB        |     2.034     6.24 |     3.230     9.00 |     8.080    14.88 |     2.639     7.60
+memory-u8-16MiB       |     4.537    18.30 |     8.449    21.33 |    11.140    27.02 |     6.534    19.74
+stream-batches        |   132.213     9.71 |   227.374     9.66 |    70.743    34.00 |   156.396     7.38
+stream-pages          |    81.805    17.25 |   108.059    26.44 |    38.958    36.98 |    55.138    21.92
+stream-search         |     5.136     2.41 |    21.902     5.07 |    63.770    11.35 |   136.228     4.07
+
+Cell lifecycle
+zembed: warm-cell 0.011ms
+zembed: tool-call 0.0064ms
+zembed: snapshot-size 298415B
+zembed: thaw 3.358ms
+djs: snapshot-size 603178B
+djs: thaw 26.000ms
+zembed: cell-start 0.889ms
+zembed: idle-rss 2248704B
+zembed: cpu-loop 0.768ms
+zembed: cpu-calls 6.074ms
+zembed: cpu-json 19.906ms
+zembed: cpu-regexp 7.690ms
+zembed: cpu-strings 12.656ms
+zembed: cpu-objects 142.274ms
+zembed: work-rss 24571904B
+zembed: cpu-promises 6.714ms
+zembed: warm-cell 0.012ms
+zembed: tool-call 0.0070ms
+zembed: snapshot-size 298415B
+zembed: thaw 3.700ms
+djs: cell-start 1.890ms
+djs: idle-rss 5181440B
+djs: cpu-loop 183.276ms
+djs: cpu-calls 10.048ms
+djs: cpu-json 35.999ms
+djs: cpu-regexp 9.102ms
+djs: cpu-strings 17.797ms
+djs: cpu-objects 353.619ms
+djs: work-rss 29523968B
+djs: cpu-promises 12.890ms
+djs: snapshot-size 603178B
+djs: thaw 27.355ms
+ibex: cell-start 8.098ms
+ibex: idle-rss 11407360B
+ibex: cpu-loop 59.023ms
+ibex: cpu-calls 11.121ms
+ibex: cpu-json 26.656ms
+ibex: cpu-regexp 14.464ms
+ibex: cpu-strings 25.055ms
+ibex: cpu-objects 228.668ms
+ibex: work-rss 32014336B
+ibex: cpu-promises 17.677ms
+zembed: wasm-size 401948B
+base Rss: 1084 KiB Pss: 1084 KiB Private_Dirty: 364 KiB
+1 cells, 51392 ns/open
+open Rss: 1504 KiB Pss: 1436 KiB Private_Dirty: 384 KiB
+waiting Rss: 2600 KiB Pss: 2508 KiB Private_Dirty: 464 KiB
+recycle Rss: 2796 KiB Pss: 2596 KiB Private_Dirty: 468 KiB
+burst Rss: 6920 KiB Pss: 6720 KiB Private_Dirty: 4592 KiB
+reset Rss: 2840 KiB Pss: 2640 KiB Private_Dirty: 512 KiB
+closed Rss: 2344 KiB Pss: 2340 KiB Private_Dirty: 404 KiB
+base Rss: 1192 KiB Pss: 1192 KiB Private_Dirty: 408 KiB
+100 cells, 16939 ns/open
+open Rss: 18772 KiB Pss: 3536 KiB Private_Dirty: 2408 KiB
+waiting Rss: 45476 KiB Pss: 8996 KiB Private_Dirty: 6848 KiB
+recycle Rss: 50340 KiB Pss: 9064 KiB Private_Dirty: 6848 KiB
+burst Rss: 83332 KiB Pss: 42056 KiB Private_Dirty: 39840 KiB
+reset Rss: 50692 KiB Pss: 9416 KiB Private_Dirty: 7200 KiB
+closed Rss: 2388 KiB Pss: 2384 KiB Private_Dirty: 448 KiB
+base Rss: 1572 KiB Pss: 1572 KiB Private_Dirty: 788 KiB
+1000 cells, 18038 ns/open
+open Rss: 175480 KiB Pss: 21936 KiB Private_Dirty: 20788 KiB
+waiting Rss: 434604 KiB Pss: 66972 KiB Private_Dirty: 64824 KiB
+recycle Rss: 482732 KiB Pss: 67040 KiB Private_Dirty: 64824 KiB
+burst Rss: 515724 KiB Pss: 100032 KiB Private_Dirty: 97816 KiB
+reset Rss: 483084 KiB Pss: 67392 KiB Private_Dirty: 65176 KiB
+closed Rss: 2764 KiB Pss: 2760 KiB Private_Dirty: 824 KiB
+base Rss: 5368 KiB Pss: 5368 KiB Private_Dirty: 4584 KiB
+10000 cells, 20480 ns/open
+open Rss: 1742544 KiB Pss: 205732 KiB Private_Dirty: 204584 KiB
+waiting Rss: 4326432 KiB Pss: 646768 KiB Private_Dirty: 644620 KiB
+recycle Rss: 4806564 KiB Pss: 646840 KiB Private_Dirty: 644624 KiB
+burst Rss: 4839556 KiB Pss: 679832 KiB Private_Dirty: 677616 KiB
+reset Rss: 4806916 KiB Pss: 647192 KiB Private_Dirty: 644976 KiB
+closed Rss: 6564 KiB Pss: 6560 KiB Private_Dirty: 4624 KiB
+base: 512 cells, 53756 KiB RSS, 16768 KiB linear
+waiting: 512 cells, 159704 KiB RSS, 2115520 KiB linear
+recycled: 512 cells, 165400 KiB RSS, 2115904 KiB linear
+waiting: 512 cells, 167832 KiB RSS, 2115904 KiB linear
+recycled: 512 cells, 168096 KiB RSS, 2115968 KiB linear
+typed filter: median typed / plain compile time: 1.233
+32 comparisons: median typed / plain compile time: 1.074
