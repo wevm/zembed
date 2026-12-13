@@ -34,4 +34,13 @@
 - [031 · Prepared modules](031-prepared-modules/README.md)
 - [032 · Sandbox](032-sandbox/README.md)
 
+## Proposed Os contracts
+
+These chapters specify a sibling of `Runtime`. They do not describe a released SDK.
+
+- [033 · Kernel and jobs](033-kernel/README.md)
+- [034 · Volume commits and file tools](034-volume/README.md)
+- [035 · File identity and storage](035-files/README.md)
+- [036 · Publication and handoff](036-handoff/README.md)
+
 [Spec template](template.md)

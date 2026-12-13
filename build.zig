@@ -46,6 +46,14 @@ const Lab = struct {
     deep: bool = false,
 };
 
+// A model precedes its core. Move its entry to packets when the lab can walk real code.
+const models = [_]struct { name: []const u8, dir: []const u8 }{
+    .{ .name = "kernel", .dir = "specs/033-kernel" },
+    .{ .name = "volume", .dir = "specs/034-volume" },
+    .{ .name = "files", .dir = "specs/035-files" },
+    .{ .name = "handoff", .dir = "specs/036-handoff" },
+};
+
 const packets = [_]Packet{
     // The arguments are each config's `Budget` and `Slice`.
     .{ .name = "cellrun", .dir = "specs/018-cells", .labs = &.{
@@ -433,6 +441,24 @@ pub fn build(b: *std.Build) void {
     if (selected(only_packets, "sandbox")) {
         _ = modelCheck(b, .{ .step = spec, .exe = tlc_exe, .java = java, .jar = tla2tools, .dir = "specs/032-sandbox/tla", .labs = &.{}, .spec = "Sandbox", .full = full, .rows = only_rows });
     }
+    for (models) |model| {
+        if (!selected(only_packets, model.name)) continue;
+        _ = modelCheck(b, .{
+            .step = spec,
+            .exe = tlc_exe,
+            .java = java,
+            .jar = tla2tools,
+            .dir = b.pathJoin(&.{ model.dir, "tla" }),
+            .labs = &.{},
+            .spec = capitalized(b, model.name),
+            .full = full,
+            .rows = only_rows,
+        });
+        const run = parallel(b.addRunArtifact(trace_exe));
+        run.setCwd(b.path("."));
+        run.addArgs(&.{ model.dir, "--model" });
+        trace.dependOn(&run.step);
+    }
     for (packets) |packet| {
         if (!selected(only_packets, packet.name)) continue;
         const dir = b.pathJoin(&.{ packet.dir, "tla" });
@@ -490,6 +516,18 @@ pub fn build(b: *std.Build) void {
     // with the Zig core (tests/labs/fuel_lab.zig).
     const proofs = b.step("proofs", "Check the Lean proofs, require each planted bug to break one, and compare the model with the core");
     if (b.option([]const u8, "lean", "Lean 4 for the proofs step")) |lean_exe| {
+        for (models) |model| {
+            const file = b.fmt("{s}/lean/{s}.lean", .{ model.dir, capitalized(b, model.name) });
+            _ = plantAll(b, .{
+                .step = proofs,
+                .exe = mutate_exe,
+                .table = b.pathJoin(&.{ model.dir, "lean/mutations.json" }),
+                .name = b.fmt("proofs-{s}", .{model.name}),
+                .check = &.{ "specs/018-cells/lean/proofs_check.sh", lean_exe, file },
+                .after = &.{},
+                .shard = mutate_shard,
+            });
+        }
         _ = plantAll(b, .{
             .step = proofs,
             .exe = mutate_exe,

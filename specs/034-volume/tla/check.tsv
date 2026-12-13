@@ -1,0 +1,11 @@
+# spec	config	expect
+Volume	volume	-
+Volume	volume-mutation-retag	Paired
+Volume	volume-mutation-rebase	Guarded
+Volume	volume-mutation-replace	Suffix
+Volume	volume-mutation-prefix	Atomic
+Volume	volume-mutation-retry	Once
+Volume	volume-mutation-guess	Receipt
+Volume	volume-witness-append	NoRetry
+Volume	volume-witness-edit	NoConflict
+Volume	volume-witness-cut	NoLoss

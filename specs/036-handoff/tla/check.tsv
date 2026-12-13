@@ -1,0 +1,12 @@
+# spec	config	expect
+Handoff	handoff	-
+Handoff	handoff-mutation-publish	Visible
+Handoff	handoff-mutation-split	Paired
+Handoff	handoff-mutation-leak	Isolated
+Handoff	handoff-mutation-live	Reviewed
+Handoff	handoff-mutation-digest	Fresh
+Handoff	handoff-mutation-stamp	NoFalseConflict
+Handoff	handoff-mutation-double	Exclusive
+Handoff	handoff-mutation-unfenced	Fenced
+Handoff	handoff-witness-transfer	NoTransfer
+Handoff	handoff-witness-aba	NoABA
