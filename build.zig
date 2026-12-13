@@ -52,6 +52,7 @@ const models = [_]struct { name: []const u8, dir: []const u8 }{
     .{ .name = "volume", .dir = "specs/034-volume" },
     .{ .name = "files", .dir = "specs/035-files" },
     .{ .name = "handoff", .dir = "specs/036-handoff" },
+    .{ .name = "store", .dir = "specs/037-store" },
 };
 
 const packets = [_]Packet{

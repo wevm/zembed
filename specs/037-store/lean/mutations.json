@@ -1,0 +1,23 @@
+{
+  "file": "specs/037-store/lean/Store.lean",
+  "code": [
+    {
+      "id": "grant",
+      "breaks": "a replay carries no token",
+      "find": "| some winner => if value = winner then .replayed",
+      "replace": "| some winner => if value = winner then .stored (parent + 1)"
+    },
+    {
+      "id": "latest",
+      "breaks": "the original winner decides",
+      "find": "else match log[parent]? with",
+      "replace": "else match log.getLast? with"
+    },
+    {
+      "id": "guess",
+      "breaks": "eviction preserves uncertainty",
+      "find": "else if parent < floor then .uncertain",
+      "replace": "else if parent < floor then .conflict"
+    }
+  ]
+}

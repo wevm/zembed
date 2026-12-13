@@ -144,6 +144,15 @@ jobs:
           node specs/034-volume/dst/worker.ts
           node specs/036-handoff/dst/head.ts
 
+      - name: Check the proposed storage adapter
+        run: |
+          bindings/ts/node_modules/.bin/tsc --noEmit --allowImportingTsExtensions \
+            --target esnext --module esnext --moduleResolution bundler --strict \
+            --noUncheckedIndexedAccess --types node --typeRoots ./bindings/ts/node_modules/@types \
+            specs/037-store/dst/*.ts
+          node specs/037-store/dst/run.ts
+          node specs/037-store/dst/cells.ts
+
       - name: Test package
         working-directory: bindings/ts
         run: |

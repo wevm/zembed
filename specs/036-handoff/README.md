@@ -12,9 +12,9 @@ survives the driver, including when the old driver merely paused.
 
 ### The durable head
 
-`Os.create()` uses memory by default. `persistence: { id, store }` names a private durable
-instance in the authenticated tenant. Creation requires an absent head. A live attached
-workspace uses its own [volume protocol](../034-volume/README.md) instead.
+`Os.create()` uses memory by default. `persistence: { id, store }` names a private instance
+in the tenant's [durable store](../037-store/README.md). Creation requires an absent head.
+A live attached workspace uses its own [volume protocol](../034-volume/README.md) instead.
 
 The failure boundary is loss of the driver process, including a native host or a Wasm isolate.
 Require durable acknowledgments, a linearizable head and an authenticated journal that survives
@@ -124,8 +124,9 @@ Require host authorization to replace the owner. Serialize the claim with both h
 and dispatch admission. If the host cannot fence both, refuse takeover.
 
 Check the epoch and consume the effect's sole dispatch right in one dispatcher operation.
-A local check before a pause or a lease timeout alone cannot do this. An earlier dispatch
-can still complete. Its reply can supply evidence but cannot wake the former owner.
+Only [fresh acceptance](../037-store/README.md#dispatch-and-takeover) permits a send.
+An earlier dispatch can still complete. Its reply can supply evidence but cannot wake the
+former owner.
 
 Keep the effect ID across transfer. Retire old wake tickets and issue replacements in the new
 epoch. Deliver each saved completion to its original waiter once. Never match two concurrent

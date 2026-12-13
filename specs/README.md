@@ -42,5 +42,6 @@ These chapters specify a sibling of `Runtime`. They do not describe a released S
 - [034 · Volume commits and file tools](034-volume/README.md)
 - [035 · File identity and storage](035-files/README.md)
 - [036 · Publication and handoff](036-handoff/README.md)
+- [037 · Durable store](037-store/README.md)
 
 [Spec template](template.md)
