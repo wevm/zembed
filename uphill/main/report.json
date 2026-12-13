@@ -16,7 +16,7 @@
           "description": "Start a cell process at once. Restore the realm from its image and touch no memory a cell does not use.",
           "kind": "time",
           "unit": "ns",
-          "value": 881000,
+          "value": 976000,
           "item": null,
           "score": 100,
           "target": 2000000,
@@ -33,7 +33,7 @@
           "description": "Keep a later cell in an open process cheap. Reuse the process's buffers instead of rebuilding them.",
           "kind": "time",
           "unit": "ns",
-          "value": 37000,
+          "value": 39000,
           "item": null,
           "score": 100,
           "target": 500000,
@@ -50,7 +50,7 @@
           "description": "Hand a nested call to the host and resume on its answer without delay.",
           "kind": "time",
           "unit": "ns",
-          "value": 29800,
+          "value": 30600,
           "item": null,
           "score": 99,
           "target": 50000,
@@ -67,7 +67,7 @@
           "description": "Run a numeric loop at the speed of the best engine. Keep dispatch and number arithmetic off the slow path.",
           "kind": "time",
           "unit": "ns",
-          "value": 745000,
+          "value": 793000,
           "item": null,
           "score": 100,
           "target": 250000000,
@@ -84,7 +84,7 @@
           "description": "Call a function at the speed of the best engine. Keep frames in the host's buffers and allocate none per call.",
           "kind": "time",
           "unit": "ns",
-          "value": 4931000,
+          "value": 5072000,
           "item": null,
           "score": 100,
           "target": 11000000,
@@ -101,7 +101,7 @@
           "description": "Parse and stringify JSON at the speed of the best engine.",
           "kind": "time",
           "unit": "ns",
-          "value": 18282000,
+          "value": 18978000,
           "item": null,
           "score": 100,
           "target": 45000000,
@@ -118,7 +118,7 @@
           "description": "Match and replace at the speed of the best engine. Build each result string once, never by repeated concatenation.",
           "kind": "time",
           "unit": "ns",
-          "value": 7704000,
+          "value": 8080000,
           "item": null,
           "score": 98,
           "target": 12000000,
@@ -135,7 +135,7 @@
           "description": "Join, split, and search strings at the speed of the best engine. Build each result string once.",
           "kind": "time",
           "unit": "ns",
-          "value": 11876000,
+          "value": 12265000,
           "item": null,
           "score": 99,
           "target": 21000000,
@@ -152,7 +152,7 @@
           "description": "Fill a Map and sort its objects at the speed of the best engine. Find a key by its hash, never by a scan.",
           "kind": "time",
           "unit": "ns",
-          "value": 135181000,
+          "value": 139490000,
           "item": null,
           "score": 100,
           "target": 370000000,
@@ -169,7 +169,7 @@
           "description": "Settle and await promises at the speed of the best engine.",
           "kind": "time",
           "unit": "ns",
-          "value": 6207000,
+          "value": 6384000,
           "item": null,
           "score": 100,
           "target": 15000000,
@@ -186,7 +186,7 @@
           "description": "Keep an empty cell's memory small. Reserve the heap and buffers without touching them.",
           "kind": "size",
           "unit": "B",
-          "value": 1978368,
+          "value": 1945600,
           "item": null,
           "score": 99,
           "target": 3500000,
@@ -203,7 +203,7 @@
           "description": "Keep a large heap compact. Lay out each object and Map entry in as few bytes as the best engine.",
           "kind": "size",
           "unit": "B",
-          "value": 23867392,
+          "value": 23793664,
           "item": null,
           "score": 95,
           "target": 30000000,
@@ -237,7 +237,7 @@
           "description": "Thaw a snapshot and continue the cell at once.",
           "kind": "time",
           "unit": "ns",
-          "value": 3308000,
+          "value": 3502000,
           "item": null,
           "score": 100,
           "target": 8000000,
@@ -281,7 +281,7 @@
           "description": "Keep each file parseable without syntax recovery.",
           "kind": "check",
           "unit": null,
-          "value": 0.9745762711864406,
+          "value": 0.9747899159663865,
           "item": null,
           "score": 97,
           "target": null,
@@ -881,6 +881,12 @@
             },
             {
               "name": "tests/labs/modules_lab.zig",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "tests/lib/harness/entropy.zig",
               "value": true,
               "target": null,
               "note": null
@@ -1594,6 +1600,12 @@
               "note": null
             },
             {
+              "name": "tests/lib/harness/entropy.zig",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
               "name": "tests/migration/main.zig",
               "value": true,
               "target": null,
@@ -1733,9 +1745,9 @@
           "description": "Use explicitly sized integers in Rust and Zig, such as `u32`, not `usize`.",
           "kind": "check",
           "unit": null,
-          "value": 0.8333333333333334,
+          "value": 0.8350515463917526,
           "item": null,
-          "score": 83,
+          "score": 84,
           "target": null,
           "default": null,
           "note": null,
@@ -2231,6 +2243,12 @@
             },
             {
               "name": "tests/labs/fuel_lab.zig",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "tests/lib/harness/entropy.zig",
               "value": true,
               "target": null,
               "note": null
@@ -2824,12 +2842,6 @@
               "note": "55 assertions in 55 functions: registerEnd (0, line 1018), simple (0, line 1073), truthy (0, line 1114)"
             },
             {
-              "name": "tools/jsimage.zig",
-              "value": 1,
-              "target": null,
-              "note": "3 assertions in 3 functions: now (0, line 91), main (1, line 14), install (2, line 84)"
-            },
-            {
               "name": "src/promise.zig",
               "value": 1.1,
               "target": null,
@@ -2846,6 +2858,12 @@
               "value": 1.2,
               "target": null,
               "note": "6 assertions in 5 functions: emit (0, line 51), segment (0, line 106), main (2, line 9)"
+            },
+            {
+              "name": "tools/jsimage.zig",
+              "value": 1.25,
+              "target": null,
+              "note": "5 assertions in 4 functions: now (0, line 113), main (1, line 14), stripSetupLocations (2, line 89)"
             },
             {
               "name": "src/peephole.zig",
@@ -4800,9 +4818,9 @@
           "description": "Keep each function to 70 physical lines or fewer, including its signature.",
           "kind": "check",
           "unit": null,
-          "value": 0.8173913043478261,
+          "value": 0.8103448275862069,
           "item": null,
-          "score": 82,
+          "score": 81,
           "target": null,
           "default": null,
           "note": null,
@@ -4838,7 +4856,7 @@
               "name": "build.zig",
               "value": false,
               "target": null,
-              "note": "line 116: build has 546 lines"
+              "note": "line 116: build has 559 lines"
             },
             {
               "name": "src/array_loop.zig",
@@ -4917,6 +4935,12 @@
               "value": false,
               "target": null,
               "note": "line 76: parse has 79 lines"
+            },
+            {
+              "name": "tools/jsimage.zig",
+              "value": false,
+              "target": null,
+              "note": "line 14: main has 72 lines"
             },
             {
               "name": "tools/mutate.zig",
@@ -5411,6 +5435,12 @@
               "note": null
             },
             {
+              "name": "tests/lib/harness/entropy.zig",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
               "name": "tests/migration/main.zig",
               "value": true,
               "target": null,
@@ -5460,12 +5490,6 @@
             },
             {
               "name": "tools/jsgen.zig",
-              "value": true,
-              "target": null,
-              "note": null
-            },
-            {
-              "name": "tools/jsimage.zig",
               "value": true,
               "target": null,
               "note": null
@@ -5526,9 +5550,9 @@
           "description": "Keep each line to 100 columns or fewer.",
           "kind": "check",
           "unit": null,
-          "value": 0.6440677966101694,
+          "value": 0.6470588235294118,
           "item": null,
-          "score": 64,
+          "score": 65,
           "target": null,
           "default": null,
           "note": null,
@@ -5570,7 +5594,7 @@
               "name": "build.zig",
               "value": false,
               "target": null,
-              "note": "line 28: 119 columns; line 70: 109 columns; line 74: 127 columns; line 75: 118 columns; line 93: 128 columns (and 95 more)"
+              "note": "line 28: 119 columns; line 70: 109 columns; line 72: 102 columns; line 74: 127 columns; line 75: 118 columns (and 96 more)"
             },
             {
               "name": "examples/evaluate.zig",
@@ -5768,7 +5792,7 @@
               "name": "tools/jsimage.zig",
               "value": false,
               "target": null,
-              "note": "line 19: 107 columns; line 84: 103 columns; line 102: 105 columns"
+              "note": "line 19: 107 columns; line 106: 103 columns; line 124: 105 columns"
             },
             {
               "name": "tools/test262.zig",
@@ -6162,6 +6186,12 @@
             },
             {
               "name": "tests/labs/modules_lab.zig",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "tests/lib/harness/entropy.zig",
               "value": true,
               "target": null,
               "note": null
@@ -6834,6 +6864,12 @@
             },
             {
               "name": "tests/labs/modules_lab.zig",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "tests/lib/harness/entropy.zig",
               "value": true,
               "target": null,
               "note": null
@@ -9541,7 +9577,7 @@
       "title": "Documentation",
       "subject": null,
       "description": null,
-      "score": 88,
+      "score": 89,
       "rounds": 1,
       "metrics": [
         {
@@ -9550,9 +9586,9 @@
           "description": "Keep each sentence in a paragraph to 25 words or fewer.",
           "kind": "check",
           "unit": null,
-          "value": 0.7619047619047619,
+          "value": 0.7727272727272727,
           "item": null,
-          "score": 76,
+          "score": 77,
           "target": null,
           "default": null,
           "note": null,
@@ -9807,7 +9843,19 @@
               "note": null
             },
             {
+              "name": "src/lib/idna/README.md",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
               "name": "src/lib/noble/README.md",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "tests/lib/README.md",
               "value": true,
               "target": null,
               "note": null
@@ -9820,9 +9868,9 @@
           "description": "Keep each paragraph to about 40 words, and never more than 50.",
           "kind": "check",
           "unit": null,
-          "value": 0.9047619047619048,
+          "value": 0.9090909090909091,
           "item": null,
-          "score": 90,
+          "score": 91,
           "target": null,
           "default": null,
           "note": null,
@@ -10077,7 +10125,19 @@
               "note": null
             },
             {
+              "name": "src/lib/idna/README.md",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
               "name": "src/lib/noble/README.md",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "tests/lib/README.md",
               "value": true,
               "target": null,
               "note": null
@@ -10347,7 +10407,19 @@
               "note": null
             },
             {
+              "name": "src/lib/idna/README.md",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
               "name": "src/lib/noble/README.md",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "tests/lib/README.md",
               "value": true,
               "target": null,
               "note": null
@@ -10360,9 +10432,9 @@
           "description": "Use the active voice. Avoid passive phrases such as \"is processed\" (write-good `passive`).",
           "kind": "check",
           "unit": null,
-          "value": 0.8095238095238095,
+          "value": 0.8181818181818182,
           "item": null,
-          "score": 81,
+          "score": 82,
           "target": null,
           "default": null,
           "note": null,
@@ -10617,7 +10689,19 @@
               "note": null
             },
             {
+              "name": "src/lib/idna/README.md",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
               "name": "src/lib/noble/README.md",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "tests/lib/README.md",
               "value": true,
               "target": null,
               "note": null
@@ -10630,9 +10714,9 @@
           "description": "Use the short word instead of a wordy phrase, such as \"to\" for \"in order to\" (write-good `tooWordy`).",
           "kind": "check",
           "unit": null,
-          "value": 0.23809523809523808,
+          "value": 0.25,
           "item": null,
-          "score": 24,
+          "score": 25,
           "target": null,
           "default": null,
           "note": null,
@@ -10833,6 +10917,12 @@
               "note": "line 76: \"retain\" is wordy or unneeded (and 1 more)"
             },
             {
+              "name": "tests/lib/README.md",
+              "value": false,
+              "target": null,
+              "note": "line 5: \"additional\" is wordy or unneeded"
+            },
+            {
               "name": "README.md",
               "value": true,
               "target": null,
@@ -10887,6 +10977,12 @@
               "note": null
             },
             {
+              "name": "src/lib/idna/README.md",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
               "name": "src/lib/noble/README.md",
               "value": true,
               "target": null,
@@ -10900,9 +10996,9 @@
           "description": "Avoid weasel words such as \"very\" (write-good `weasel`).",
           "kind": "check",
           "unit": null,
-          "value": 0.7142857142857143,
+          "value": 0.7272727272727273,
           "item": null,
-          "score": 71,
+          "score": 73,
           "target": null,
           "default": null,
           "note": null,
@@ -11157,7 +11253,19 @@
               "note": null
             },
             {
+              "name": "src/lib/idna/README.md",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
               "name": "src/lib/noble/README.md",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "tests/lib/README.md",
               "value": true,
               "target": null,
               "note": null
@@ -11427,7 +11535,19 @@
               "note": null
             },
             {
+              "name": "src/lib/idna/README.md",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
               "name": "src/lib/noble/README.md",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "tests/lib/README.md",
               "value": true,
               "target": null,
               "note": null
@@ -11440,9 +11560,9 @@
           "description": "Use precise verbs such as \"returns\" or \"reports\", not get, give, hand, know, say, see, or tell.",
           "kind": "check",
           "unit": null,
-          "value": 0.7857142857142857,
+          "value": 0.7954545454545454,
           "item": null,
-          "score": 79,
+          "score": 80,
           "target": null,
           "default": null,
           "note": null,
@@ -11502,7 +11622,7 @@
               "name": "src/lib/README.md",
               "value": false,
               "target": null,
-              "note": "line 13: Conversational verb: \"GET\""
+              "note": "line 14: Conversational verb: \"GET\""
             },
             {
               "name": "README.md",
@@ -11697,7 +11817,19 @@
               "note": null
             },
             {
+              "name": "src/lib/idna/README.md",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
               "name": "src/lib/noble/README.md",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "tests/lib/README.md",
               "value": true,
               "target": null,
               "note": null
@@ -11710,7 +11842,7 @@
           "description": "Use the imperative, simple present, simple past, or simple future. Do not use a progressive or perfect form.",
           "kind": "check",
           "unit": null,
-          "value": 0.9285714285714286,
+          "value": 0.9318181818181818,
           "item": null,
           "score": 93,
           "target": null,
@@ -11967,7 +12099,19 @@
               "note": null
             },
             {
+              "name": "src/lib/idna/README.md",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
               "name": "src/lib/noble/README.md",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "tests/lib/README.md",
               "value": true,
               "target": null,
               "note": null
@@ -12237,7 +12381,19 @@
               "note": null
             },
             {
+              "name": "src/lib/idna/README.md",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
               "name": "src/lib/noble/README.md",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "tests/lib/README.md",
               "value": true,
               "target": null,
               "note": null
@@ -12507,7 +12663,19 @@
               "note": null
             },
             {
+              "name": "src/lib/idna/README.md",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
               "name": "src/lib/noble/README.md",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "tests/lib/README.md",
               "value": true,
               "target": null,
               "note": null
@@ -12777,7 +12945,19 @@
               "note": null
             },
             {
+              "name": "src/lib/idna/README.md",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
               "name": "src/lib/noble/README.md",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "tests/lib/README.md",
               "value": true,
               "target": null,
               "note": null
@@ -14334,6 +14514,36 @@
               "note": "type must be one of [build, chore, ci, docs, feat, fix, perf, refactor, revert, style, test]: bench: print each engine ratio beside its measurement"
             },
             {
+              "name": "008aeff",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "e63a225",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "e8089bb",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "9b38263",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "c963c16",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
               "name": "db4d4e0",
               "value": true,
               "target": null,
@@ -14593,36 +14803,6 @@
             },
             {
               "name": "ce1f76f",
-              "value": true,
-              "target": null,
-              "note": null
-            },
-            {
-              "name": "f301d1e",
-              "value": true,
-              "target": null,
-              "note": null
-            },
-            {
-              "name": "d3228cb",
-              "value": true,
-              "target": null,
-              "note": null
-            },
-            {
-              "name": "7012784",
-              "value": true,
-              "target": null,
-              "note": null
-            },
-            {
-              "name": "7dbf773",
-              "value": true,
-              "target": null,
-              "note": null
-            },
-            {
-              "name": "5b4543f",
               "value": true,
               "target": null,
               "note": null
@@ -14646,6 +14826,36 @@
           "rollup": null,
           "items": [
             {
+              "name": "008aeff",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "e63a225",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "e8089bb",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "9b38263",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "c963c16",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
               "name": "db4d4e0",
               "value": true,
               "target": null,
@@ -14911,36 +15121,6 @@
             },
             {
               "name": "ce1f76f",
-              "value": true,
-              "target": null,
-              "note": null
-            },
-            {
-              "name": "f301d1e",
-              "value": true,
-              "target": null,
-              "note": null
-            },
-            {
-              "name": "d3228cb",
-              "value": true,
-              "target": null,
-              "note": null
-            },
-            {
-              "name": "7012784",
-              "value": true,
-              "target": null,
-              "note": null
-            },
-            {
-              "name": "7dbf773",
-              "value": true,
-              "target": null,
-              "note": null
-            },
-            {
-              "name": "5b4543f",
               "value": true,
               "target": null,
               "note": null
@@ -14964,6 +15144,36 @@
           "rollup": null,
           "items": [
             {
+              "name": "008aeff",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "e63a225",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "e8089bb",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "9b38263",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "c963c16",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
               "name": "db4d4e0",
               "value": true,
               "target": null,
@@ -15229,36 +15439,6 @@
             },
             {
               "name": "ce1f76f",
-              "value": true,
-              "target": null,
-              "note": null
-            },
-            {
-              "name": "f301d1e",
-              "value": true,
-              "target": null,
-              "note": null
-            },
-            {
-              "name": "d3228cb",
-              "value": true,
-              "target": null,
-              "note": null
-            },
-            {
-              "name": "7012784",
-              "value": true,
-              "target": null,
-              "note": null
-            },
-            {
-              "name": "7dbf773",
-              "value": true,
-              "target": null,
-              "note": null
-            },
-            {
-              "name": "5b4543f",
               "value": true,
               "target": null,
               "note": null
@@ -15282,6 +15462,36 @@
           "rollup": null,
           "items": [
             {
+              "name": "008aeff",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "e63a225",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "e8089bb",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "9b38263",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "c963c16",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
               "name": "db4d4e0",
               "value": true,
               "target": null,
@@ -15550,36 +15760,6 @@
               "value": true,
               "target": null,
               "note": null
-            },
-            {
-              "name": "f301d1e",
-              "value": true,
-              "target": null,
-              "note": null
-            },
-            {
-              "name": "d3228cb",
-              "value": true,
-              "target": null,
-              "note": null
-            },
-            {
-              "name": "7012784",
-              "value": true,
-              "target": null,
-              "note": null
-            },
-            {
-              "name": "7dbf773",
-              "value": true,
-              "target": null,
-              "note": null
-            },
-            {
-              "name": "5b4543f",
-              "value": true,
-              "target": null,
-              "note": null
             }
           ]
         },
@@ -15589,9 +15769,9 @@
           "description": "Put a blank line before the body and the footer, and wrap them at 100 characters (commitlint `body-leading-blank`, `body-max-line-length`, and the matching footer rules).",
           "kind": "check",
           "unit": null,
-          "value": 0.1,
+          "value": 0.08,
           "item": null,
-          "score": 10,
+          "score": 8,
           "target": null,
           "default": null,
           "note": null,
@@ -15599,6 +15779,36 @@
           "weight": 1,
           "rollup": null,
           "items": [
+            {
+              "name": "008aeff",
+              "value": false,
+              "target": null,
+              "note": "footer must have leading blank line: refactor(lib): organize conformance tests by API and upstream source"
+            },
+            {
+              "name": "e63a225",
+              "value": false,
+              "target": null,
+              "note": "footer must have leading blank line: fix(lib): validate Unicode hosts and keep Web iterators live"
+            },
+            {
+              "name": "e8089bb",
+              "value": false,
+              "target": null,
+              "note": "footer must have leading blank line: test(lib): expand Web and Node conformance on native and Wasm"
+            },
+            {
+              "name": "9b38263",
+              "value": false,
+              "target": null,
+              "note": "footer must have leading blank line: fix(cell): encode opaque path spaces and expose POSIX imports and timer promises"
+            },
+            {
+              "name": "c963c16",
+              "value": false,
+              "target": null,
+              "note": "footer must have leading blank line: test(cell): check library conformance on native and Wasm"
+            },
             {
               "name": "db4d4e0",
               "value": false,
@@ -15846,30 +16056,6 @@
               "note": "footer must have leading blank line: test(bench): guard Code Mode session CPU and peak RSS in CI"
             },
             {
-              "name": "d3228cb",
-              "value": false,
-              "target": null,
-              "note": "footer must have leading blank line: docs: add the zembed wordmark to the README"
-            },
-            {
-              "name": "7012784",
-              "value": false,
-              "target": null,
-              "note": "footer must have leading blank line: docs: remove the prelaunch snapshot note"
-            },
-            {
-              "name": "7dbf773",
-              "value": false,
-              "target": null,
-              "note": "footer must have leading blank line: build(cell): use compact safety diagnostics on stripped Linux cells"
-            },
-            {
-              "name": "5b4543f",
-              "value": false,
-              "target": null,
-              "note": "footer must have leading blank line: fix(engine): retain the adopted promise across await retries"
-            },
-            {
               "name": "e86e503",
               "value": true,
               "target": null,
@@ -15892,12 +16078,6 @@
               "value": true,
               "target": null,
               "note": null
-            },
-            {
-              "name": "f301d1e",
-              "value": true,
-              "target": null,
-              "note": null
             }
           ]
         },
@@ -15917,6 +16097,36 @@
           "weight": 1,
           "rollup": null,
           "items": [
+            {
+              "name": "008aeff",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "e63a225",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "e8089bb",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "9b38263",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "c963c16",
+              "value": true,
+              "target": null,
+              "note": null
+            },
             {
               "name": "db4d4e0",
               "value": true,
@@ -16186,36 +16396,6 @@
               "value": true,
               "target": null,
               "note": null
-            },
-            {
-              "name": "f301d1e",
-              "value": true,
-              "target": null,
-              "note": null
-            },
-            {
-              "name": "d3228cb",
-              "value": true,
-              "target": null,
-              "note": null
-            },
-            {
-              "name": "7012784",
-              "value": true,
-              "target": null,
-              "note": null
-            },
-            {
-              "name": "7dbf773",
-              "value": true,
-              "target": null,
-              "note": null
-            },
-            {
-              "name": "5b4543f",
-              "value": true,
-              "target": null,
-              "note": null
             }
           ]
         },
@@ -16235,6 +16415,30 @@
           "weight": 1,
           "rollup": null,
           "items": [
+            {
+              "name": "008aeff",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "e63a225",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "e8089bb",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "c963c16",
+              "value": true,
+              "target": null,
+              "note": null
+            },
             {
               "name": "db4d4e0",
               "value": true,
@@ -16494,34 +16698,10 @@
               "note": null
             },
             {
-              "name": "f301d1e",
-              "value": true,
+              "name": "9b38263",
+              "value": null,
               "target": null,
-              "note": null
-            },
-            {
-              "name": "d3228cb",
-              "value": true,
-              "target": null,
-              "note": null
-            },
-            {
-              "name": "7012784",
-              "value": true,
-              "target": null,
-              "note": null
-            },
-            {
-              "name": "7dbf773",
-              "value": true,
-              "target": null,
-              "note": null
-            },
-            {
-              "name": "5b4543f",
-              "value": true,
-              "target": null,
-              "note": null
+              "note": "no known verb form for the opening word: encode"
             },
             {
               "name": "314f46d",
@@ -16554,13 +16734,19 @@
           "rollup": null,
           "items": [
             {
-              "name": "e3a03e3",
+              "name": "e63a225",
               "value": true,
               "target": null,
               "note": null
             },
             {
-              "name": "5b4543f",
+              "name": "9b38263",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "e3a03e3",
               "value": true,
               "target": null,
               "note": null
@@ -20670,7 +20856,7 @@
       "subject": null,
       "metric": "message-body",
       "item": null,
-      "items": 45,
+      "items": 46,
       "value": false,
       "target": true,
       "gain": 10
@@ -20690,7 +20876,7 @@
       "subject": null,
       "metric": "wordy-words",
       "item": null,
-      "items": 32,
+      "items": 33,
       "value": false,
       "target": true,
       "gain": 4
@@ -20866,21 +21052,21 @@
       "gain": 1
     },
     {
-      "category": "correctness",
+      "category": "style",
       "subject": null,
-      "metric": "sized-integers",
+      "metric": "function-length",
       "item": null,
-      "items": 16,
+      "items": 22,
       "value": false,
       "target": true,
       "gain": 1
     },
     {
-      "category": "style",
+      "category": "correctness",
       "subject": null,
-      "metric": "function-length",
+      "metric": "sized-integers",
       "item": null,
-      "items": 21,
+      "items": 16,
       "value": false,
       "target": true,
       "gain": 1
