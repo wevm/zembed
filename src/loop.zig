@@ -479,7 +479,7 @@ fn sumBytes(bytes: []const u8, initial: f64) f64 {
 
 /// Only the intrinsic getter can be hoisted. An own property, proxy or custom getter must
 /// observe each lookup, including the final test after the last iteration.
-fn viewLength(vm: *vm_mod.Vm, v: Value, key: Value) ?f64 {
+pub fn viewLength(vm: *vm_mod.Vm, v: Value, key: Value) ?f64 {
     if (!key.isString() or !vm.heap.strIs(key.payload(), "length")) return null;
     var at = v.payload();
     for (0..3) |depth| {

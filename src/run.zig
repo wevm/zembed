@@ -21,6 +21,7 @@ const members = @import("members.zig");
 const protocol = @import("protocol.zig");
 const generator = @import("generator.zig");
 const array_loop = @import("array_loop.zig");
+const typed = @import("typed.zig");
 
 const Op = bc.Op;
 const Value = heap_mod.Value;
@@ -566,7 +567,12 @@ fn fast(vm: *Vm, entry: []const u8, floor: u32, back_edges: *u6) Exit {
             const sp = registerEnd(bytes, base, pc);
             const receiver = stack[sp - 2];
             const key = stack[sp - 1];
-            const v = if (key.isString()) ownData(vm, receiver, key, null) else element(vm, receiver, key);
+            const v = if (key.isString())
+                ownData(vm, receiver, key, null)
+            else if (threaded and key.isNumber() and typed.isTyped(vm, receiver))
+                numericElement(vm, receiver, key, null)
+            else
+                element(vm, receiver, key);
             const value = v orelse return .step;
             stack[sp - @as(u32, if (op == .get_elem) 2 else 1)] = value;
             next = advance(bytes, &pc, op);
@@ -579,6 +585,8 @@ fn fast(vm: *Vm, entry: []const u8, floor: u32, back_edges: *u6) Exit {
             const key = stack[sp - 2];
             if (threaded and key.isString()) {
                 if (!storeData(vm, receiver, key.payload(), v, &absent)) return .step;
+            } else if (threaded and key.isNumber() and typed.isTyped(vm, receiver)) {
+                _ = numericElement(vm, receiver, key, v) orelse return .step;
             } else {
                 const s = writableElement(vm, receiver, key) orelse return .step;
                 s.* = v;
@@ -1250,6 +1258,9 @@ fn ownData(vm: *Vm, base: Value, key: Value, literal: ?*const Value) callconv(he
     const at = base.payload();
     const o = vm.heap.obj(at);
     if (o.class != .plain) {
+        if (threaded and o.class == .typed) {
+            return Value.number(@import("loop.zig").viewLength(vm, base, key) orelse return null);
+        }
         if (o.class != .array or !vm.heap.strIs(key.payload(), "length")) return null;
         return Value.number(@floatFromInt(o.b));
     }
@@ -1511,6 +1522,21 @@ noinline fn nativeCall(vm: *Vm, f: *vm_mod.Frame, callee: Value, op: Op, pc: u32
     // A native that redirected to JavaScript entered its frame, which `step` runs.
     if (vm.fp != depth) return .{ .pc = vm.frame().pc, .sp = vm.sp, .exit = .step };
     return .{ .pc = f.pc, .sp = vm.sp, .exit = null };
+}
+
+/// BigInt loads can allocate. Coercions and failed writes need the full instruction.
+fn numericElement(vm: *Vm, view: Value, key: Value, write: ?Value) ?Value {
+    assert(key.isNumber());
+    assert(typed.isTyped(vm, view));
+    if (typed.kindOf(vm, view).isBig()) return null;
+    // A numeric -0 names index 0, unlike the string "-0".
+    const index = key.asNumber() + 0.0;
+    if (write) |value| {
+        if (!value.isNumber() or typed.isImmutable(vm, view)) return null;
+        typed.setNumeric(vm, view, index, value) catch unreachable;
+        return value;
+    }
+    return typed.getNumeric(vm, view, index) catch unreachable;
 }
 
 /// Element `k` of array `base`, read from its buffer, or null.
