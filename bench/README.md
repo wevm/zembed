@@ -1,6 +1,6 @@
 # Benchmarks
 
-`zig build bench` runs 26 local workloads on zembed. No other engine or upstream harness is necessary.
+`zig build bench` runs 26 local scripts and 13 Code Mode sessions on zembed. No other engine or upstream harness is necessary.
 Pass any combination of CLI binaries to compare the same scripts side by side.
 
 ```sh
@@ -12,13 +12,45 @@ zig build bench -- --filter memory --rounds 5
 zig build bench -- --rounds 8 --djs djs --ibex ibex --qjs qjs
 ```
 
-The table reports median elapsed milliseconds and median peak resident memory in MiB.
+The local script table reports median elapsed milliseconds and median peak resident memory in MiB.
 Each sample starts a fresh process and includes startup, compilation, execution and exit.
 RSS includes the engine and allocator. It does not measure live JavaScript bytes alone.
 
 `--filter` matches part of a workload name and skips the separate lifecycle report.
 `--rounds` accepts 1 through 1,000. The runner rejects a wrong answer or an empty selection.
 `zig build test` checks the answers once without a speed threshold.
+
+## Code Mode sessions
+
+The [session driver](sessions.zig) adapts the 12 workloads from the comparison with [Nanocode](https://github.com/nanocodexyz/nanocode/tree/8c114a505122ef5da8d3b5e00e1005ba52d43121) and adds a 1,000-cell counter.
+Each sample starts one `zembed-cell` and checks every reply. The table reports median process CPU (user plus system) and peak RSS, including startup.
+
+| Rows | Work per process |
+| --- | --- |
+| `cold`, `warm` | Store 42 once or 100 times. |
+| `numeric`, `loops` | Sum 500,000 integers once or 20 times. |
+| `heap`, `objects` | Build and read 10,000 labeled objects once or 20 times. |
+| `sequential`, `tools` | Await 128 echoes in order once or 20 times. |
+| `parallel` | Settle 64 calls in reverse order and check the weighted sum. |
+| `yield` | Check both texts, the yield flag and the stored result. |
+| `store`, `store-long` | Increment the stored counter across 100 or 1,000 cells with identical source. |
+| `journal` | Record 128 answers and replay them against the next cell's calls. |
+
+The session rows measure the stock cell protocol, including its JSON work. They exclude Nanocode's Rust adapter, hold and release events, and journal implementation.
+The file CLIs cannot reuse a cell process, so these rows compare zembed builds only.
+
+```sh
+# Run just the stateful rows, then compare every session with the CI reference.
+zig build bench -- --filter session-store --rounds 12
+git worktree add --detach ../reference 70127847dfbd54e400569898edb430450827efd6
+(cd ../reference && zig build -Doptimize=ReleaseSafe)
+zig build bench -- --session-baseline ../reference/zig-out/bin/zembed-cell --rounds 12
+```
+
+`--session-baseline` requires at least nine rounds and alternates which binary runs first. CI runs 12 pairs per row on Linux.
+A median increase above 20% fails the row if the increase also exceeds 0.25 ms for CPU or 0.5 MiB for RSS.
+
+## Local scripts
 
 The [local scripts](workloads.zig) adapt workload ideas, so their scores do not reproduce upstream tables.
 
