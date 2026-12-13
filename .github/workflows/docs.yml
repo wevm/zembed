@@ -2,8 +2,6 @@ name: docs
 on:
   push:
     branches: [main]
-permissions:
-  contents: write
 # One push to gh-pages at a time, beside Uphill's reports there.
 concurrency:
   cancel-in-progress: false
@@ -33,3 +31,5 @@ jobs:
           git add -A docs .nojekyll
           git diff --cached --quiet || git commit -q -m "docs: publish ${GITHUB_SHA::7}"
           git push -q origin HEAD:gh-pages
+permissions:
+  contents: write

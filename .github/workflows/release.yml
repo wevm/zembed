@@ -2,8 +2,6 @@ name: release
 on:
   push:
     tags: ['v*']
-permissions:
-  contents: write
 jobs:
   # A tag `vX.Y.Z` must match `.version` in build.zig.zon, as ghostty checks its tag. The release
   # holds `zembed-cell` for four targets, `zembed-cell.wasm`, and SHA256SUMS, and its notes show
@@ -44,3 +42,5 @@ jobs:
           See CHANGELOG.md for the changes.
           NOTES
           gh release create "$GITHUB_REF_NAME" dist/* --title "$GITHUB_REF_NAME" --notes-file notes.md
+permissions:
+  contents: write
