@@ -1,4 +1,9 @@
-<h1 align="center">zembed</h1>
+<h1 align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset=".github/assets/zembed-white.svg">
+    <img alt="zembed" src=".github/assets/zembed.svg" width="240">
+  </picture>
+</h1>
 
 <p align="center">A resumable JavaScript engine for Code Mode.</p>
 
