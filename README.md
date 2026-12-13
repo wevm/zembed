@@ -393,12 +393,12 @@ The host can compare the snapshot bytes before it supplies the settlement amount
 
 | Capability | [zembed](src/snapshot.zig) | [djs](https://github.com/earendil-works/djs/blob/21eda41a/ARCH.md) | [Ibex](https://github.com/expo/ibex/blob/d1f0cea/crates/ibex-vm/src/snapshot.rs) | [QuickJS-NG](https://github.com/quickjs-ng/quickjs/blob/a71d444b/quickjs.h) |
 | :--- | :---: | :---: | :---: | :---: |
-| Durable mid-loop snapshots | Yes | No | No | No |
-| Mid-loop serialization | Yes | Yes¹ | No | No |
-| In-memory preemption | Yes | Yes | Yes | No |
-| Fuel budgets | Yes | Yes | Yes | No |
-| Realm snapshots | Yes | Yes | Yes | No |
-| Object graph serialization | Yes | Yes | Yes | Yes |
+| Durable mid-loop snapshots | ✅ | ❌ | ❌ | ❌ |
+| Mid-loop serialization | ✅ | ✅¹ | ❌ | ❌ |
+| In-memory preemption | ✅ | ✅ | ✅ | ❌ |
+| Fuel budgets | ✅ | ✅ | ✅ | ❌ |
+| Realm snapshots | ✅ | ✅ | ✅ | ❌ |
+| Object graph serialization | ✅ | ✅ | ✅ | ✅ |
 
 ¹ djs can restore a [same-build memory image](https://github.com/earendil-works/djs/blob/21eda41a/crates/djs-core/src/vm/mod.rs) mid-loop. Its durable snapshots require an idle point. zembed resumes mid-loop without recompiling the script on compatible hosts.
 
