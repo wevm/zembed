@@ -305,6 +305,40 @@ text(await tools.readRanges({ archive, ranges }))
 
 </details>
 
+### Frame-relative register windows
+
+Each function call has a **frame**. Its registers are numbered slots for arguments, locals and temporary values. The [interpreter](src/run.zig) counts from the frame's base, so register 0 can hold a different value in each call.
+
+The [compiler](src/registers.zig) records where each instruction's window ends relative to that base. For an ordinary function call, the first argument already sits where the callee's window starts.
+
+<details>
+<summary>Example: check how much of a build budget remains</summary>
+
+An agent reads a project's budget and its latest build time. The runner costs 8 cents per minute.
+
+```js
+// Keep the budget in cents while the helper prices the build.
+function cost(minutes) {
+  return minutes * 8
+}
+function remaining(budget, minutes) {
+  return budget - cost(minutes)
+}
+const budget = await tools.budgetCents({ project: 'api' }) // 500
+const minutes = await tools.buildMinutes({ project: 'api' }) // 30
+text(remaining(budget, minutes)) // 260
+```
+
+```text
+                     Register 0       Register 1
+ Caller: remaining   budget = 500     minutes = 30
+ Callee: cost        minutes = 30
+```
+
+**Why it matters.** If the cell pauses inside `cost`, the caller still holds 500 for the subtraction. When `cost` returns, the interpreter puts 240 in the caller's result slot. `remaining` subtracts 240 from 500 and returns 260.
+
+</details>
+
 ### Transient tiering
 
 **The optimization is disposable. The computation is durable.**
