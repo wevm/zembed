@@ -10,6 +10,72 @@ and position. A short read must not copy a whole file across Wasm.
 
 ## Design
 
+### Current private storage
+
+The [volume](../../../src/files/volume.zig) maps canonical paths to stable file indices.
+The name table holds at most 16,384 entries and 4 MiB of path bytes. Each path fits in
+4,096 bytes. Each grant list fits in 8,192 bytes including separators.
+
+The volume caches one canonical name and file index. A hit still checks the caller's grants
+and any required revision. The TypeScript host reuses path bytes only for the same string
+and scope. It copies each result before another call can change the volume.
+
+Each file holds up to 16 MiB. The [page pool](../../../src/files/blocks.zig) permits 16,384
+live 4 KiB payloads. This bounds live data, not peak memory. Allocator overhead, staging,
+metadata, host buffers and scratch space cost extra.
+
+Each slab groups 48 payloads beside their line indexes. A Zig read copies adjacent payloads
+as one run into the caller's buffer. Rust and TypeScript borrow a single run until the host
+copies the result.
+
+For disjoint runs, Rust reserves the exact result length after the volume clamps the range
+at EOF. The volume copies directly into that vector under the same lock. The TypeScript
+bridge gathers disjoint runs in Wasm scratch space before the host copies them.
+
+Byte lookups try the packed page position first. A binary search over cumulative byte or
+newline counts locates other boundaries. A 64-byte index per page narrows the final line
+search to 128 bytes.
+
+Whole writes copy adjacent payloads in runs. The first text operation builds any missing
+line index and checks UTF-8 across the entire file, even for a single line. Text writes
+also check their input before any change. Byte writes accept arbitrary data.
+
+On LLVM x86-64 targets with AVX2, whole writes of at least 2 MiB stream full pages past
+the cache. The loop prefetches source bytes up to 2 KiB ahead, within the caller's input.
+AVX-512BW doubles the vector width. The same loads supply the index and ASCII checks.
+The owner fences those stores before it publishes the revision.
+
+Below that threshold the same targets copy in 128-byte groups and finish with a short
+tail. The destination stays aligned to a cache line even when the input starts mid-line.
+
+The TypeScript host lends a fixed byte view for seeds and whole byte writes of at least
+32 KiB. After admission and reservation, the standalone Wasm module calls `zfs.copy`
+to fill each adjacent run directly. It uses SIMD128 for the index.
+
+The import reads the current memory after any growth. It cannot call application code,
+suspend or reenter the volume. The host releases the view on return. Appends and guarded
+text changes still use the input buffer. Rust needs no import, even on Wasm.
+
+Once the index exists, an append updates it and can complete an unfinished UTF-8 character.
+The file keeps up to three bytes of that character. Later reads reuse the result.
+
+The volume can append into spare tail space or edit equal-width text within one page without
+allocation if the edit changes no line breaks. Matching scans the requested window.
+
+Whole replacements reuse private pages and reserve only the growth. If a reservation fails,
+the volume returns the new pages to the pool and retains the old bytes and revision.
+No fallible step follows the first overwrite. Structural edits stage their changed pages.
+
+Each file stores cumulative counts relative to a movable origin. An edit updates the shorter
+side of the index and moves the origin for a prefix update. A front deletion leaves spare
+slots for later growth. Neither operation moves the suffix payloads.
+
+The owner holds the only live root. Open handles, links, forks and persistent roots below
+remain proposals. A second root must detach shared pages before any in-place write.
+
+The [benchmarks](../../../bench/METHOD.md#measure-private-files) compare warm reads and
+writes on 64 KiB and 8 MiB files through the Zig, Rust and TypeScript SDKs.
+
 ### Addressing and rights
 
 ```text

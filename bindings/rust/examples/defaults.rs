@@ -9,7 +9,8 @@ use zembed::{Os, Output, SessionOptions, Status, Tool, os};
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let echo: Tool<'static> = Box::new(|_, value| Box::pin(async move { Ok(value) }));
-    let mut program = os::javascript([("echo".into(), echo)].into());
+    let mut program = os::JavaScriptOptions::default();
+    program.tools.insert("echo".into(), echo);
     program.limits.max_checks = 10;
     #[cfg(feature = "node")]
     let options = {

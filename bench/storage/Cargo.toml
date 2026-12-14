@@ -1,0 +1,24 @@
+[package]
+name = "storage-controls"
+version = "0.0.0"
+edition = "2024"
+publish = false
+
+# Keep competitor code and its dependency resolution out of the SDK workspace.
+[workspace]
+
+[dev-dependencies]
+futures = "=0.3.32"
+vfs = "=0.13.0"
+virtual-fs = { version = "=0.705.0", default-features = false }
+zembed = { path = "../../bindings/rust" }
+
+[[bench]]
+name = "files"
+path = "files.rs"
+harness = false
+
+[profile.bench]
+codegen-units = 1
+lto = "fat"
+strip = "symbols"

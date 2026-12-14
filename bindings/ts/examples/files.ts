@@ -1,0 +1,12 @@
+/** Edit one observed file without starting an interpreter. @module */
+import { Os } from 'zembed'
+import { fs } from 'zembed/programs'
+
+await using os = await Os.create({
+  files: { '/work/price.txt': '19' },
+  programs: [fs()],
+})
+
+const { file } = await os.fs.readText({ path: 'price.txt' })
+const result = await os.fs.edit({ file, oldText: '19', newText: '21' })
+console.log(result.status)

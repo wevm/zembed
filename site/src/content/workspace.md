@@ -72,7 +72,7 @@ std.debug.print("{s}\n", .{cell.state().events[0].output.text});
 
 ```rust
 // Enable the node feature for require('fs').
-let mut program = os::Program::default();
+let mut program = os::JavaScriptOptions::default();
 program.sandbox.read = vec!["/work/count".into()];
 program.sandbox.fs = Some(std::sync::Arc::new(|req| {
     if req.get("op")? != "read" || req.get("path")? != "/work/count" {

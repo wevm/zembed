@@ -112,6 +112,76 @@ python3 bench/heaps.py > bench/heaps.md
 
 `--memory-bytes` limits the JavaScript heap, not the process. RSS also counts code and host buffers. The runner records OOM only for an explicit out-of-memory reply from a script and a clean exit. Wrong answers, session failures and crashes stop the sweep.
 
+## Measure private files
+
+Compare path operations on one warm `/work/log` with one writer. The [results and raw samples](../specs/core/003-files/research/evidence/native-storage.md)
+separate caller buffers in Zig from owned results in Rust. The controls live outside both SDK builds.
+
+```sh
+# Build the Zig control from its unmodified sources with Zig 0.17.1.
+L=$(mktemp -d)
+git clone https://github.com/jeffhajewski/latticedb.git "$L"
+git -C "$L" checkout --detach 921f123783c2e75012d20a84a9f9cb635f3ef0b9
+zig build-exe -OReleaseSafe -fstrip --dep lattice -Mroot=bench/storage/lattice.zig \
+  -OReleaseSafe --dep compat -Mlattice="$L/src/storage/memory_vfs.zig" \
+  -OReleaseSafe -Mcompat="$L/src/compat.zig" -femit-bin="$L/bench-lattice"
+
+# Build the Rust controls before pinning the timed processes.
+cargo bench --locked --manifest-path bench/storage/Cargo.toml --bench files --no-run
+
+# Run serially on one idle CPU. Rotate the first backend between trials.
+taskset -c 2 zig build bench-files -Doptimize=ReleaseSafe
+taskset -c 2 "$L/bench-lattice"
+for backend in zembed wasmer vfs; do
+  taskset -c 2 cargo bench --locked --manifest-path bench/storage/Cargo.toml \
+    --bench files -- "$backend"
+done
+
+# Measure the TypeScript host separately after the SDK build in AGENTS.md.
+taskset -c 2 node --import ./bindings/ts/scripts/resolve.ts bindings/ts/scripts/files.ts
+```
+
+The [Zig workload](storage/workload.zig) and [Rust driver](storage/files.rs) seed 64 KiB and
+8 MiB files with distinct 64-byte ASCII lines. Each process reports the median of seven batch
+means after one warm-up. Setup, resets and result checks after a batch fall outside timing.
+
+| Operation | One batch | Check |
+| --- | --- | --- |
+| `read-64`, `read-64k` | 4,096 aligned reads of 64 bytes or 64 KiB | Compare every warm-up byte with the source. |
+| `shift-64k` | 4,096 reads of 64 KiB starting one byte later, on the larger file | Include ranges that cross slabs. |
+| `copy-64k` | Same aligned offsets in the input array without a filesystem | Reuse the destination in Zig and allocate a fresh vector in Rust. |
+| `replace` | Alternate the reversed and original file for `64 MiB / size + 1` writes | Check the full reversed image and length after each batch. |
+| `append-64` | Append 128 consecutive lines, closing each writer | Check the original bytes, every appended line and final length after each batch. |
+
+For read length `n`, shift `s` and file size `b`, use `windows = floor((b - s) / n)` and
+offset `((i * 7919) % windows) * n + s`. Divide bytes per read by nanoseconds per read for
+decimal GB/s. The copy control measures this working set, not peak DRAM bandwidth.
+
+The [Zig](files.zig) and [TypeScript](../bindings/ts/scripts/files.ts) drivers also time four
+SDK operations in batches of 4,096. `read-line` selects the penultimate line. `read-edit`
+changes one byte there. `resize-first` alternates one-byte growth and shrinkage on the first
+line. `append-stream` grows the same file by 2 MiB across eight batches.
+
+Both drivers also measure replacement through the first lookup of the penultimate line.
+They toggle its first byte each time and check the result inside the timed loop. Zig runs
+`8 MiB / size + 1` operations per batch on one input buffer.
+
+TypeScript runs 1,024 operations at 64 KiB and 16 at 8 MiB. Longer batches reduce timing
+noise at the Wasm boundary. After each batch it compares the entire file with the input
+outside the timed loop.
+
+- `replace-ascii` times only the write on the same ASCII input in TypeScript.
+- `replace-line` uses the numbered ASCII lines.
+- `replace-utf8` adds a four-byte scalar at offset 16 in every line.
+- `replace-invalid` also sets the penultimate byte of the file to `0xff`. The read must reject
+  invalid text outside its requested range.
+
+Compare each workload with itself between builds. The byte-only `replace` alternates two
+buffers, so subtracting its time cannot isolate the cost of a line lookup.
+
+TypeScript awaits each call and owns every returned array. It compares aligned reads with
+`Uint8Array.slice`. It does not run the native replacement, shifted read or reset append batches.
+
 ## Other measurements
 
 ```sh

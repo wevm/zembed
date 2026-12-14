@@ -6,4 +6,6 @@
     .cell_bytes = 2_175_000,
     .wasm_bytes = 780_000,
     .typed_wasm_bytes = 796_000,
+    // Only a host that installs fs loads this module.
+    .fs_wasm_bytes = 18_000,
 }

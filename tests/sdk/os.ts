@@ -1,16 +1,20 @@
 /**
- * Release gate for the proposed filesystem program. Run the packed SDK without interpreters.
+ * Release gate for the private filesystem. Run the packed SDK without interpreters.
  * A stale text edit must not erase a byte write, even if the old text still matches.
  * @module
  */
 import * as assert from 'node:assert/strict'
+import * as v8 from 'node:v8'
 import { Os } from 'zembed'
 import { fs } from 'zembed/programs'
 
+// Count live memories in this isolated consumer. The host can retain a closed machine.
+const initial = v8.queryObjects(WebAssembly.Memory, { format: 'count' })
 const os = await Os.create({ files: { '/work/log': 'A' }, programs: [fs()] })
 const path = 'log'
 const reader = os.scope({ permissions: { read: ['/work'] } })
 try {
+  assert.equal(v8.queryObjects(WebAssembly.Memory, { format: 'count' }), initial + 1)
   assert.deepEqual(os.capabilities.languages, [])
   assert.equal('close' in reader, false)
   const first = await reader.scope({}).fs.readText({ path })
@@ -59,4 +63,6 @@ try {
 } finally {
   await os.close()
 }
+assert.equal(v8.queryObjects(WebAssembly.Memory, { format: 'count' }), initial)
+await assert.rejects(os.fs.readFile({ path }), { name: 'Os.HostError', code: 'closed' })
 await assert.rejects(reader.fs.readText({ path }), { name: 'Os.HostError', code: 'closed' })

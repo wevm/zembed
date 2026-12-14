@@ -1,8 +1,9 @@
 /**
- * Hosts zembed cells and their calls on WebAssembly.
+ * Hosts private files and JavaScript cells on WebAssembly.
  * @module
  */
 export * as Errors from './Errors.js'
+export type * as Files from './Files.js'
 export * as Os from './Os.js'
 export type {
   Call,

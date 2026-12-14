@@ -14,9 +14,12 @@ that reached another system. Restarting the program can repeat the write.
 
 ### What the SDK implements
 
-`Os.create` installs [JavaScript](../../javascript/000-overview/README.md) with named host tools.
+`Os.create` installs [JavaScript](../../javascript/000-overview/README.md), [private files](../002-volume/README.md#file-surfaces) or both.
 Each `os.js.exec` starts a fresh cell. A scope or run can remove names and lower fuel or memory
 limits. Closing the owner cancels active runs and invalidates its views.
+
+The harness can seed `/work`, narrow read and write roots and edit observed lines across views.
+The tree lives in memory for one owner. Installing `fs()` grants no JavaScript callbacks.
 
 Only the owner can create [sessions](../001-kernel/README.md#javascript-sessions) or drive
 manual cells through `os.js`. A cell snapshot records the JavaScript computation alone.
@@ -95,7 +98,7 @@ The [scope tests](../../../bindings/ts/src/Os.test.ts) distinguish inheritance f
 
 The five OS chapters link bounded models, Lean proofs and recovery experiments. The
 [delivery experiment](../005-store/dst/order.ts) compares the next edit across native and
-Wasm hosts. These checks do not establish a working filesystem or durable `Os` implementation.
+Wasm hosts. These checks do not establish durability for `Os`.
 
 ```sh
 # Run the SDK examples and check the proposed machine contracts.

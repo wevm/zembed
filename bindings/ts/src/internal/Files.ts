@@ -1,0 +1,440 @@
+/** Translate SDK calls to the private volume ABI. One synchronous call owns the slab. @module */
+import type { Bytes, Commit, Committed, File, Files, Permissions } from '../Files.js'
+import { HostError } from '../Os.js'
+import * as Wasm from './Wasm.js'
+
+const encoder = new TextEncoder()
+const decoder = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true })
+const max = 0xffffffff
+// Wire order matches src/files/volume.zig and bridge.zig.
+const op = {
+  scope: 0,
+  seed: 1,
+  read: 2,
+  text: 3,
+  append: 4,
+  create: 5,
+  replace: 6,
+  edit: 7,
+  all: 8,
+  put: 9,
+  overwrite: 10,
+} as const
+const errors = [
+  'denied',
+  'limit',
+  'invalid-path',
+  'invalid-range',
+  'invalid-text',
+  'unsupported',
+  'not-found',
+] as const
+
+type Exports = {
+  memory: WebAssembly.Memory
+  zfs_call(...args: number[]): number
+  zfs_close(handle: number): void
+  zfs_input(handle: number, size: number): number
+  zfs_open(): number
+}
+type Access = { cwd: Uint8Array; read: Uint8Array; write: Uint8Array }
+type Request = {
+  access: Access
+  op: number
+  path: Bytes
+  a?: Bytes
+  b?: Bytes
+  file?: File
+  start?: number
+  end?: number
+}
+type Machine = {
+  binding: string
+  handle: number
+  input?: Input | undefined
+  name?: Uint8Array | undefined
+  reply?: Uint32Array | undefined
+  upload?: Uint8Array | undefined
+  wasm: Exports | undefined
+}
+type Input = {
+  access: Access
+  end: number
+  path: string | undefined
+  pathAt: number
+  readAt: number
+  slab: Uint8Array
+  writeAt: number
+}
+type Options = { cwd?: string; permissions?: Permissions }
+
+/** One restricted view of the machine's shared volume. */
+export type View = { fs: Files; scope(options: Options): View }
+
+function text(input: string) {
+  if (typeof input !== 'string' || !input.isWellFormed()) throw new HostError('invalid-text')
+  return input
+}
+
+function bytes(input: Bytes) {
+  if (input instanceof Uint8Array) return input
+  if (text(input).length > 16 << 20) throw new HostError('limit')
+  return encoder.encode(input)
+}
+
+// Small strings encode directly into the reusable Wasm slab. Keep large strings exact
+// rather than permanently reserving three bytes per UTF-16 code unit.
+function payload(input: Bytes) {
+  if (typeof input === 'string' && input.length <= 4096) return text(input)
+  const data = bytes(input)
+  if (lengthOf(data) > 16 << 20) throw new HostError('limit')
+  return data
+}
+
+// Read the typed array's actual length. A caller's getter must not run after admission.
+const arrayLength = Object.getOwnPropertyDescriptor(
+  Object.getPrototypeOf(Uint8Array.prototype),
+  'length',
+)!.get!
+
+function lengthOf(input: Bytes): number {
+  return typeof input === 'string' ? input.length : arrayLength.call(input)
+}
+
+function capacity(input: Bytes) {
+  return typeof input === 'string' ? input.length * 3 : lengthOf(input)
+}
+
+function index(value: number) {
+  if (!Number.isInteger(value) || value < 0 || value > max) throw new HostError('invalid-range')
+  return value
+}
+
+function roots(paths: readonly string[] = []) {
+  if (!Array.isArray(paths)) throw new HostError('unsupported')
+  let joined = ''
+  for (const path of paths) {
+    if (!text(path) || path.includes('\0')) throw new HostError('invalid-path')
+    if (joined.length + path.length > 8192) throw new HostError('limit')
+    joined += (joined ? '\0' : '') + path
+  }
+  return encoder.encode(joined)
+}
+
+function revisionOf(machine: Machine, version: string) {
+  if (typeof version !== 'string') return 0
+  const revision = Number(version.slice(machine.binding.length))
+  if (!Number.isInteger(revision) || revision <= 0 || revision > max) return 0
+  return version === machine.binding + revision ? revision : 0
+}
+
+// Use a fixed, plain view. The Wasm import must never invoke a caller's getters,
+// subarray method or species constructor while the volume is between revisions.
+function borrow(data: Uint8Array) {
+  const prototype = Uint8Array.prototype
+  return new Uint8Array(
+    Reflect.get(prototype, 'buffer', data),
+    Reflect.get(prototype, 'byteOffset', data),
+    Reflect.get(prototype, 'byteLength', data),
+  )
+}
+
+function call(machine: Machine, request: Request) {
+  const { access, file } = request
+  const { cwd, read, write } = access
+  const path =
+    typeof request.path === 'string' && request.path === machine.input?.path
+      ? request.path
+      : payload(request.path)
+  if (lengthOf(path) > 4096) throw new HostError('limit')
+  const a = 'a' in request ? payload(request.a) : ''
+  const b = 'b' in request ? payload(request.b) : ''
+  const start = file ? index(file.startByte) : (request.start ?? 0)
+  const end = file ? index(file.endByte) : (request.end ?? max)
+  const whole = file ? file.whole : false
+  if (typeof whole !== 'boolean') throw new HostError('invalid-range')
+  const expected = file ? revisionOf(machine, file.version) : 0
+  const upload =
+    typeof a !== 'string' &&
+    lengthOf(a) >= 32 << 10 &&
+    (request.op === op.put || request.op === op.overwrite || request.op === op.seed)
+      ? borrow(a)
+      : undefined
+  const { handle, wasm } = machine
+  if (!wasm) throw new HostError('closed')
+  const size = (upload ? 0 : capacity(a)) + capacity(b)
+  const input = prepare(machine, { access, path, size, wasm })
+  const { end: aAt, pathAt, readAt, slab, writeAt } = input
+  const ptr = slab.byteOffset
+  const bAt = a && !upload ? put(slab, { at: aAt, data: a }) : aAt
+  const stop = b ? put(slab, { at: bAt, data: b }) : bAt
+  if (upload) machine.upload = upload
+  try {
+    const reply =
+      wasm.zfs_call(
+        handle,
+        request.op,
+        expected,
+        start,
+        end,
+        Number(whole),
+        ptr,
+        cwd.length,
+        ptr + readAt,
+        read.length,
+        ptr + writeAt,
+        write.length,
+        ptr + pathAt,
+        aAt - pathAt,
+        upload ? 0 : ptr + aAt,
+        upload?.length ?? bAt - aAt,
+        ptr + bAt,
+        stop - bAt,
+        0, // Wasm gathers disjoint runs into the volume's scratch buffer.
+      ) >>> 0
+    if (!machine.reply?.length || machine.reply.byteOffset !== reply)
+      machine.reply = new Uint32Array(wasm.memory.buffer, reply, 9)
+  } finally {
+    if (upload) machine.upload = undefined
+  }
+  const words = machine.reply
+  const status = words[0]!
+  if (status >= 4) throw new HostError(errors[status - 4] ?? 'unsupported')
+  return words
+}
+
+// Only a private grant list and an immutable path can reuse their encoding. Growth
+// detaches the view, so even a read with no payload must check the slab length.
+function prepare(machine: Machine, options: prepare.Options): Input {
+  const { access, path, wasm } = options
+  const cached = machine.input
+  if (
+    cached?.access === access &&
+    cached.path === path &&
+    cached.slab.length >= cached.end + options.size
+  )
+    return cached
+
+  const readAt = access.cwd.length
+  const writeAt = readAt + access.read.length
+  const pathAt = writeAt + access.write.length
+  const size = pathAt + capacity(path) + options.size
+  const ptr = wasm.zfs_input(machine.handle, size) >>> 0
+  if (!ptr) throw new HostError('limit')
+  machine.input = undefined
+  const slab = new Uint8Array(wasm.memory.buffer, ptr, size)
+  slab.set(access.cwd)
+  slab.set(access.read, readAt)
+  slab.set(access.write, writeAt)
+  const end = put(slab, { at: pathAt, data: path })
+  const input = {
+    access,
+    end,
+    path: typeof path === 'string' ? path : undefined,
+    pathAt,
+    readAt,
+    slab,
+    writeAt,
+  }
+  machine.input = input
+  return input
+}
+
+declare namespace prepare {
+  type Options = {
+    access: Access
+    path: Bytes
+    size: number
+    wasm: Exports
+  }
+}
+
+function put(slab: Uint8Array, options: { at: number; data: Bytes }) {
+  const { at, data } = options
+  if (typeof data === 'string')
+    return data ? at + encoder.encodeInto(data, slab.subarray(at)).written : at
+  slab.set(data, at)
+  return at + lengthOf(data)
+}
+
+function pathOf(words: Uint32Array) {
+  return decoder.decode(new Uint8Array(words.buffer, words[8]!, words[6]!))
+}
+
+function commit(machine: Machine, words: Uint32Array): Commit {
+  if (words[0] === 1) return { status: 'conflict' }
+  return { paths: [pathOf(words)], status: 'committed', version: machine.binding + words[1] }
+}
+
+function written(machine: Machine, words: Uint32Array): Committed<Uint8Array> {
+  // A write returns a fresh path, but its private source view survives until memory grows.
+  if (machine.name?.byteOffset !== words[8]! || machine.name.length !== words[6])
+    machine.name = new Uint8Array(words.buffer, words[8]!, words[6]!)
+  return {
+    paths: [new Uint8Array(machine.name)],
+    status: 'committed',
+    version: machine.binding + words[1],
+  }
+}
+
+function bind(machine: Machine, access: Access): Files {
+  return {
+    async appendFile(options) {
+      const reply = call(machine, { access, op: op.append, path: options.path, a: options.data })
+      return written(machine, reply)
+    },
+    async edit(options) {
+      if (
+        Object.keys(options).some((k) => !['file', 'oldText', 'newText', 'replaceAll'].includes(k))
+      )
+        throw new HostError('unsupported')
+      const { file, replaceAll = false } = options
+      if (!file || typeof replaceAll !== 'boolean') throw new HostError('unsupported')
+      const reply = call(machine, {
+        access,
+        op: replaceAll ? op.all : op.edit,
+        file,
+        path: text(file.path),
+        a: text(options.oldText),
+        b: text(options.newText),
+      })
+      if (reply[0] === 2) return { status: 'no-match' }
+      if (reply[0] === 3) return { status: 'ambiguous' }
+      return commit(machine, reply)
+    },
+    async readFile(options) {
+      const { path, range } = options
+      const offset = range?.offset
+      if (range !== undefined && (typeof offset !== 'bigint' || offset < 0n))
+        throw new HostError('invalid-range')
+      const start = offset === undefined ? 0 : Math.min(max, Number(offset))
+      const end = range ? index(range.length) : max
+      const reply = call(machine, { access, op: op.read, path, start, end })
+      if (!reply[5]) return new Uint8Array()
+      return new Uint8Array(new Uint8Array(reply.buffer, reply[7]!, reply[5]))
+    },
+    async readText(options) {
+      const { path, startLine = 1, lineCount = max } = options
+      const reply = call(machine, {
+        access,
+        op: op.text,
+        path: text(path),
+        start: index(startLine),
+        end: index(lineCount),
+      })
+      const startByte = reply[2]!
+      const length = reply[5]!
+      return {
+        file: {
+          endByte: startByte + length,
+          path: pathOf(reply),
+          startByte,
+          version: machine.binding + reply[1],
+          whole: reply[4] === 1,
+        } as File,
+        lineCount: reply[3]!,
+        startLine,
+        text: length ? decoder.decode(new Uint8Array(reply.buffer, reply[7]!, length)) : '',
+        truncated: false,
+      }
+    },
+    async writeFile(options) {
+      const { mode, path, data } = options
+      if (mode !== 'create' && mode !== 'replace') throw new HostError('unsupported')
+      const reply = call(machine, {
+        access,
+        op: mode === 'create' ? op.put : op.overwrite,
+        path,
+        a: data,
+      })
+      if (reply[0] === 1) return { status: 'conflict' }
+      return written(machine, reply)
+    },
+    async writeText(options) {
+      if (Object.keys(options).some((k) => !['file', 'path', 'text'].includes(k)))
+        throw new HostError('unsupported')
+      const { file, path } = options
+      if ('file' in options && (!file || 'path' in options)) throw new HostError('unsupported')
+      const a = text(options.text)
+      if (file)
+        return commit(
+          machine,
+          call(machine, { access, op: op.replace, file, path: text(file.path), a }),
+        )
+      return commit(machine, call(machine, { access, op: op.create, path: text(path), a }))
+    },
+  }
+}
+
+function view(machine: Machine, access: Access): View {
+  return {
+    fs: bind(machine, access),
+    scope(options) {
+      const { cwd, permissions } = options
+      if (
+        permissions !== undefined &&
+        (!permissions ||
+          typeof permissions !== 'object' ||
+          Array.isArray(permissions) ||
+          Object.keys(permissions).some((k) => k !== 'read' && k !== 'write'))
+      )
+        throw new HostError('unsupported')
+      const next = {
+        cwd: cwd === undefined ? access.cwd : bytes(text(cwd)),
+        read: permissions ? roots(permissions.read) : access.read,
+        write: permissions ? roots(permissions.write) : access.write,
+      }
+      call(machine, { access, op: op.scope, path: next.cwd, a: next.read, b: next.write })
+      return view(machine, next)
+    },
+  }
+}
+
+/** Load the independent filesystem module only for a machine that installs it. */
+export async function create(
+  options: Options & { files?: Readonly<Record<string, Bytes>>; module?: WebAssembly.Module },
+) {
+  if (
+    options.files !== undefined &&
+    (!options.files || typeof options.files !== 'object' || Array.isArray(options.files))
+  )
+    throw new HostError('unsupported')
+  const binding = crypto.randomUUID() + ':'
+  const instance = await WebAssembly.instantiate(
+    options.module ?? (await Wasm.compile('./zembed-fs.wasm')),
+    {
+      zfs: {
+        copy(dest: number, offset: number, length: number) {
+          const source = machine.upload!
+          // Reservation can grow memory. Capture only the machine so close releases it.
+          new Uint8Array(machine.wasm!.memory.buffer, dest, length).set(
+            source.subarray(offset, offset + length),
+          )
+        },
+      },
+    },
+  )
+  const wasm = instance.exports as unknown as Exports
+  const handle = wasm.zfs_open()
+  if (!handle) throw new HostError('limit')
+  const machine: Machine = { binding, handle, wasm }
+  const root = encoder.encode('/work')
+  const access = { cwd: root, read: root, write: root }
+  try {
+    for (const [path, a] of Object.entries(options.files ?? {}))
+      call(machine, { access, op: op.seed, path, a })
+    return {
+      view: view(machine, access).scope(options),
+      close() {
+        machine.wasm?.zfs_close(handle)
+        machine.input = undefined
+        machine.name = undefined
+        machine.reply = undefined
+        machine.wasm = undefined
+      },
+    }
+  } catch (error) {
+    wasm.zfs_close(handle)
+    throw error
+  }
+}

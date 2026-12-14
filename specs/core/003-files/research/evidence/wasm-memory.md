@@ -1,7 +1,40 @@
-# An 8 MiB file can occupy 48.625 MiB of Wasm capacity
+# Direct writes save 16 MiB of Wasm capacity on an 8 MiB file
 
-**Bound both directions of transfer.** Replacing the page index alone barely changed the
-high-water mark. The input buffer, resident pages and read buffer can all coexist.
+**Bound both directions of transfer.** The private filesystem can populate reserved pages
+directly from a host buffer. A whole-file read still needs scratch space for disjoint runs.
+
+```text
+8 MiB input         Reserve path    Create file    Read whole file
+                    and input       (43 runs)      into scratch
+
+Stage in Wasm ----> 16.25 MiB ----> 27.125 MiB --> 43.125 MiB
+Fill runs -------->  0.25 MiB ----> 11.125 MiB --> 27.125 MiB
+```
+
+## Packed pages need no whole-file input buffer
+
+Compare two builds of the [bridge](../../../../../src/files/bridge.zig) on Node 26.13.1.
+Use a fresh instance per row and sample `memory.buffer.byteLength` in MiB after each
+step. Both start at 0.25 MiB. This measures linear memory capacity. It excludes JavaScript
+buffers and RSS.
+
+Call `zfs_open`, then `zfs_input` with `/work/log` and, for the staged build, the payload.
+Use 64-byte lines of 63 `x` bytes and LF. Point the working directory and both grant lists
+at the `/work` prefix.
+
+Call `zfs_call` with `put`. For direct input, pass address zero and the full length.
+Check that `zfs.copy` requests successive source offsets and fills exactly 8,388,608 bytes.
+The 2,048 pages took 43 calls, with up to 48 pages per run. Compare every byte on readback.
+
+The host must also drop the instance on close. In Node, an import that captured exports
+directly retained five memories across five closed machines. Access through the owner
+retained none. The [packed SDK check](../../../../../tests/sdk/os.ts) counts memories via
+`v8.queryObjects` while the host retains a closed machine and a scoped reader.
+
+## Earlier prototypes separated the cost of the index
+
+The experiment used Node 26.13.1, Zig 0.17.1 and two private volume prototypes. Start a fresh
+instance per row. Sample the same capacity in MiB after each step.
 
 ```text
 # Each row starts with a fresh 0.25 MiB instance. Values are MiB.
@@ -12,20 +45,6 @@ flat, 64 KiB       0.375 ---> 16.875 -----> 17 ----------> 33
                               ^             ^              ^
 chunked input: seed + 127 appends           128 x 64 KiB   1 x 8 MiB
 ```
-
-## Measure capacity at each boundary
-
-The experiment used Node 26.13.1, Zig 0.17.1 and two private volume prototypes. Start a fresh
-instance per column. Sample `memory.buffer.byteLength` after each step. The values below are
-MiB of linear address space. They exclude JavaScript buffers and say nothing about RSS.
-
-| Step | Flat, whole input | Flat, 64 KiB input | Tree, whole input |
-| --- | ---: | ---: | ---: |
-| Open | 0.25 | 0.25 | 0.25 |
-| Reserve input plus paths and grants | 16.25 | 0.375 | 16.25 |
-| Populate 8 MiB | 32.5 | 16.875 | 32.6875 |
-| Read all bytes in 64 KiB ranges | 32.625 | 17 | 32.8125 |
-| Also request the entire file at once | 48.625 | 33 | 48.8125 |
 
 Zig's [Wasm allocator][allocator] uses size classes. An input just over 8 MiB can require
 a 16 MiB allocation. Releasing the volume did not shrink the linear memory of that instance.

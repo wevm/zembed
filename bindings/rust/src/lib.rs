@@ -279,6 +279,8 @@ pub struct State {
 pub enum Error {
     /// The machine no longer accepts operations.
     Closed,
+    /// The machine lacks the requested program.
+    Denied,
     /// The machine cannot admit a cell within the requested budget.
     Limit,
     /// Native cell allocation failed.
@@ -309,6 +311,7 @@ impl fmt::Display for Error {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str(match self {
             Self::Closed => "machine closed",
+            Self::Denied => "program denied",
             Self::Limit => "machine limit too low for a cell",
             Self::Open => "cannot allocate cell",
             Self::Restore => "cannot restore snapshot",

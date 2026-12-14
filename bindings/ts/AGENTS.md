@@ -5,7 +5,7 @@ Follow the [host contract](../../AGENTS.md#host-apis) and the [Uphill rules](../
 ## Machine
 
 - **Boundary.** Keep the wasm bridge under `src/internal/`. Copy inputs, call exports, check statuses and copy outputs before another call can invalidate them. Refresh views after memory growth. Never reenter wasm from an import.
-- **Ownership.** Create the machine with `Os.create`. Keep handles, listeners, caches and mutable state private to their owner. Release handles on success, error and cancellation. Test two cells on one machine.
+- **Ownership.** Create the machine with `Os.create`. Keep handles, listeners, caches and mutable state private to their owner. Release handles on success, error and cancellation. In Wasm imports, read exports through the owner. Capturing exports directly can keep linear memory alive after `close`. Test two cells on one machine.
 - **Capabilities.** Use web platform types and narrow host contracts. Inject tools, modules and host policy through options. Keep application tools and UI text out of the library. Derive limits from the engine or host options.
 - **Portability.** Keep Node imports out of the portable entrypoint. Resolve bundled wasm relative to `import.meta.url`. Isolate filesystem access behind a runtime check and support a host-supplied module. Keep imports free of registration and I/O.
 - **Effects.** Await or return every promise. Explain any deliberate `void` at the call. Use `Promise.all` for independent work only. Preserve event order, call ids and cancellation reasons. Never expose secrets in errors or events.
@@ -23,8 +23,8 @@ Follow the [host contract](../../AGENTS.md#host-apis) and the [Uphill rules](../
 
 ## Checks
 
-- **Build.** Build all three libraries with the [host commands](../../AGENTS.md#host-apis). `pnpm build:wasm` copies six modules without recompiling Zig.
+- **Build.** Build all three libraries with the [host commands](../../AGENTS.md#host-apis). `pnpm build:wasm` copies the six cell images and `zembed-fs.wasm` without recompiling Zig.
 - **Tests.** Drive real wasm through `zembed`, never private helpers or stubs. Group complete flows by public action in `src/Module.test.ts` with Vitest globals. Use `toStrictEqual` on the whole result or reviewed inline snapshots. Bound waits by observable events and clean up real resources on failure.
 - **Inference.** Add `src/Module.test-d.ts` beside a changed public generic or narrowing contract. Import public entrypoints and check positive cases with `expectTypeOf` and negative cases with `@ts-expect-error`.
 - **Gate.** Run `pnpm check`, `pnpm check:types`, `pnpm test:coverage`, `pnpm build` and `pnpm example`. Use Vite Plus for formatting and lint, not Prettier. Keep scripts in TypeScript and run them directly with Node.
-- **Package.** Keep zero runtime dependencies. Put dev versions in `pnpm-workspace.yaml`. For distribution changes, inspect `pnpm pack` and run the public example against the tarball. Include all six wasm assets and declarations. Exclude tests, type fixtures and generated coverage.
+- **Package.** Keep zero runtime dependencies. Put dev versions in `pnpm-workspace.yaml`. For distribution changes, inspect `pnpm pack` and run the public examples against the tarball. Include all Wasm assets and declarations. Exclude tests, type fixtures and generated coverage.

@@ -7,7 +7,7 @@ use zembed::{Clock, Event, Os, Output, SpawnOptions, Status, os};
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     // These fixed values suit replay, not cryptographic use.
-    let mut program = os::Program::default();
+    let mut program = os::JavaScriptOptions::default();
     program.sandbox.clock = Some(Clock {
         wall: Arc::new(|| 1_700_000_000_000.0),
         monotonic: Arc::new(|| 42.0),

@@ -64,17 +64,20 @@ fn rust(b: *Build) void {
     native.dependOn(&command(b, &.{
         "cargo", "test", "--locked", "--all-targets", "--features", "node",
     }).step);
-    native.dependOn(&command(b, &.{ "cargo", "run", "--locked", "--example", "cell" }).step);
 
     const target = "wasm32-unknown-unknown";
     const install = command(b, &.{ "rustup", "target", "add", target });
     const build = command(b, &.{
-        "cargo", "build", "--locked", "--release", "--target", target, "--example", "cell",
+        "cargo", "build", "--locked", "--release", "--target", target,
     });
+    for ([_][]const u8{ "cell", "files" }) |name| {
+        native.dependOn(&command(b, &.{ "cargo", "run", "--locked", "--example", name }).step);
+        build.addArgs(&.{ "--example", name });
+    }
     build.step.dependOn(&install.step);
     const wasm = command(b, &.{ "node", "tests/sdk/rust.ts" });
     wasm.step.dependOn(&build.step);
-    b.step("test:rust:wasm", "Run the Rust cell on Wasm").dependOn(&wasm.step);
+    b.step("test:rust:wasm", "Run the Rust cell and private files on Wasm").dependOn(&wasm.step);
 }
 
 fn hosts(b: *Build, wasm_opt: []const u8) void {

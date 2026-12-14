@@ -52,7 +52,7 @@ std.debug.print("{s} {s}\n", .{fresh.output[0].text, cell.state().events[0].outp
 ```rust
 // Enable the node feature for the matching image.
 use std::sync::Arc;
-let mut program = os::Program::default();
+let mut program = os::JavaScriptOptions::default();
 program.sandbox.clock = Some(zembed::Clock {
     wall: Arc::new(|| 111.0), monotonic: Arc::new(|| 22.0),
 });

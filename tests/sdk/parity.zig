@@ -5,7 +5,7 @@ const sdk = @import("sdk");
 pub fn main(init: std.process.Init) !void {
     const arena = init.arena.allocator();
     const args = try init.minimal.args.toSlice(arena);
-    var os = try sdk.Os.create(init.gpa, init.io, .{ .programs = .{sdk.javascript(.{})} });
+    var os = try sdk.Os.create(init.gpa, init.io, .{ .programs = &.{sdk.javascript(.{})} });
     defer os.deinit();
     var stdin = std.Io.File.stdin().readerStreaming(init.io, &.{});
     const input = try stdin.interface.allocRemaining(arena, .limited(8 << 20));

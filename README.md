@@ -84,7 +84,7 @@ Register [programs](specs/core/001-kernel/README.md#program-admission) in `Os.cr
 | [Shell](#shell) | `sh` | An embedded shell with pipes, redirection and Unix utilities. | 🔜 |
 | [Python](#python) | `python` | An embedded Python interpreter with a subset of the standard library. | 🔜 |
 | [Commands](#commands) | `command` | Host functions with command names, arguments, standard streams and exit codes. | 🔜 |
-| [Filesystem](#filesystem) | `fs` | A file API for the machine’s shared workspace, with byte and text operations. | 🔜 |
+| [Filesystem](#filesystem) | `fs` | A private in-memory filesystem with byte ranges and versioned text edits. | ✅ |
 
 ### JavaScript
 
@@ -154,7 +154,9 @@ console.log(result.stdout)
 
 ### Filesystem
 
-The proposed [filesystem program](specs/core/002-volume/README.md#file-surfaces) exposes the machine’s shared workspace directly to the harness. `readText` returns a file reference that identifies the path, volume version and byte range. If the volume changes before `edit` commits, the edit returns `conflict` without writing.
+The [filesystem program](specs/core/002-volume/README.md#file-surfaces) exposes a private `/work` to the harness without an interpreter. Views share files until the owner closes. The tree never touches host files or enters JavaScript snapshots.
+
+`readText` returns a file reference that identifies the path, volume version and byte range. If a peer writes anywhere on the volume, `edit` returns `conflict` without writing. The [TypeScript](bindings/ts/examples/files.ts), [Zig](examples/files.zig) and [Rust](bindings/rust/examples/files.rs) examples use this guard.
 
 ```ts
 import { Os } from 'zembed'

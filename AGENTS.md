@@ -23,7 +23,9 @@ zig build sim -Dseed=N             # replay one seed with its trace
 zig build sim -Dfull               # the full seeds
 zig build tidy                     # layering, purity, banned and deprecated APIs, zig fmt, prose
 zig build trace                    # every law has an invariant, a mutation, and a test
-zig build wasm                     # zig-out/bin/zembed-cell.wasm, through wasm-opt -Oz
+zig build wasm                     # zembed-cell.wasm and zembed-fs.wasm through wasm-opt -Oz
+zig build wasm-fs                  # the private filesystem alone, without a JavaScript image
+zig build bench-files -Doptimize=ReleaseSafe   # warm private file operations through the Zig SDK
 zig build budget                   # the sizes of zembed-cell and the wasm against bench/budgets.zon
 zig build spec lab -Dtla2tools=$JAR -Djava=$(which java)   # TLC verdict tables and the lab walks
 zig build mutate -Dtla2tools=$JAR  # plant each recorded bug and require its check to catch it
@@ -123,6 +125,7 @@ src/zembed.zig   the engine's surface: init, restore, evaluate, compile, call, r
 src/cell/        the cell: cellrun (the pure run protocol), cell.zig (a cell on the engine),
                  main.zig (the cell process),
                  wasm.zig (the cell for JavaScript hosts), prelude.js (the cell's globals)
+src/files/       the private volume, page pool and standalone Rust and Wasm bridge, no host I/O
 tools/           jsdiff, jsgen (the sim's cells), jsmod, test262, jsimage, unicode, tlc, graph, mutate, trace, tidy
 tests/js         the cell corpus with its recorded replies, and the module graphs
 tests/sim        the deterministic simulation and its planted bugs
@@ -405,6 +408,7 @@ Apply its writing rules, not its dictionary.
 
 ## Learned facts
 
+- **ReleaseSafe fills undefined stack buffers.** Zig 0.17.1 wrote 4 KiB of `0xaa` on every `Volume.apply`, even for absolute paths. Check the generated code before putting a large scratch array on a hot path.
 - **The realm occupies part of the guest heap.** Check the smallest `Os` heap with `cargo test --features node --test os machine`. The Node image alone exceeds 1 MiB, which suffices for the default image.
 - **A closure can outlive its source slot.** Reusing `sources[2]` across turns leaves `Function.prototype.toString` with offsets into unrelated text. Keep the source on the heap with the script's code.
 - **`jsdiff` hashes comments too.** After a comment edit, recompute the first 16 SHA-256 digits over the source that `caseOf` joins. Keep the recorded replies intact.
