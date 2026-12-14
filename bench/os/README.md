@@ -4,7 +4,36 @@ The [Zig SDK worker](native.zig) runs [the example](../../examples/programs.zig)
 
 The cell stops at `calculate`. The host keeps the private volume and receipt in memory and restores the cell from bytes. This checks a lost cell, not process loss, persistent recovery or transfer between SDKs.
 
-## Rust led serial passes and bursts, Nanocode led restore
+## Smaller checkpoints leave 42 losses in 291 comparisons
+
+At [818eaa3](https://github.com/wevm/zembed/commit/818eaa3a8cd15949f71c9718fd98908f7bab1ed1),
+all 24,400 turns returned `42/42B`. The [20 rounds](818eaa3.csv) used Node 26.13.1 on four
+Linux x86-64 virtual CPUs. The [same gate](compare.jq) rejected 42 of 291 comparisons.
+The [metrics](818eaa3.txt) include every rank and size.
+
+| SDK | Losses to Nanocode | Losses to Linux host | Cold snapshot, one owner p50 |
+| --- | ---: | ---: | ---: |
+| Zig | 0 | 0 | 765 B |
+| Rust | 1 | 0 | 798 B |
+| Wasm on Node | 30 | 11 | 779 B |
+
+The dictionary uses an unrelated tool wait. All three SDKs beat Nanocode's 988-byte delta.
+Rust lost one warm resume p95 at one owner, 471 µs against 439 µs.
+Wasm lost all twelve burst ranks. At 50 owners its median burst took 1,564 ms against
+419 ms for Nanocode and 889 ms for the host.
+
+| 50 warm owners, p50 | Wall ms | CPU ms | Resume ms | Snapshot bytes |
+| --- | ---: | ---: | ---: | ---: |
+| Zig | 70.49 | 70.16 | 8.42 | 38,249 |
+| Rust | 30.34 | 30.12 | 7.54 | 39,899 |
+| Wasm on Node | 91.65 | 171.04 | 13.61 | 38,946 |
+| Nanocode | 198.10 | 192.44 | 16.54 | 49,400 |
+
+At one owner, the Wasm cold peak reached 75.22 MB against 37.80 MB for Nanocode.
+In a [separate 40-round control](floor-7c616a0.csv), even the lowest empty Node peak
+exceeded the highest Nanocode peak, 43,256 versus 38,236 KiB. The gate subtracts nothing.
+
+## Earlier runs favored Nanocode on restore
 
 [Raw samples](samples.csv) and [Uphill lines](metrics.txt) cover 20 rounds per stack and fleet size at [131477f](https://github.com/wevm/zembed/commit/131477f30ba2530ccbb8dbe411ccbdd69d8747f4). All 24,400 turns passed on Linux 6.1.190+, four Intel Xeon virtual CPUs at 2.60 GHz and 7.8 GiB RAM. The run took 246.60 seconds.
 
