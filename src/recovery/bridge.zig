@@ -1,4 +1,4 @@
-//! A private, host-buffered ABI for one stored job. Recovery.tla covers R1 to R6.
+//! A private, host-buffered ABI for one stored job. Recovery.tla covers R1 to R7.
 //! Only a successful store exchange commits a proposal. No call here performs I/O.
 const std = @import("std");
 const protocol = @import("protocol.zig");
@@ -510,18 +510,22 @@ const Files = struct {
     fn approve(h: *Header, view: python.FileState, input: []const u8) Error!void {
         const req = view.request orelse return error.Busy;
         if (input.len != 41 + req.path.len + req.data.len or
-            !std.mem.eql(u8, &view.policy.binding, input[0..32]) or read(input[32..36]) != req.id or
+            !std.mem.eql(u8, &view.policy.binding, input[0..32]) or
             input[36] != @backingInt(req.kind) or read(input[37..41]) != req.path.len or
             !std.mem.eql(u8, input[41..][0..req.path.len], req.path) or
             !std.mem.eql(u8, input[41 + req.path.len ..], req.data)) return error.Denied;
+        const state = std.enums.fromInt(protocol.State, h.phase) orelse unreachable;
+        if (protocol.file(state, req.id, .{ .approve = read(input[32..36]) }) != .dispatch)
+            return if (state == .ready) error.Denied else error.Busy;
         try h.reserve();
     }
 
-    fn receipt(view: python.FileState, input: []const u8) Error!python.Receipt {
+    fn receipt(state: protocol.State, view: python.FileState, input: []const u8) Error!python.Receipt {
         const req = view.request orelse return error.Busy;
         if (input.len < 37 or (input[36] != 0 and input.len != 37)) return error.Invalid;
-        if (!std.mem.eql(u8, input[0..32], &view.policy.binding) or read(input[32..36]) != req.id)
-            return error.Denied;
+        if (!std.mem.eql(u8, input[0..32], &view.policy.binding)) return error.Denied;
+        if (protocol.file(state, req.id, .{ .settle = read(input[32..36]) }) != .settle)
+            return if (state == .reserved) error.Denied else error.Busy;
         if (input.len > 37 and (req.kind != .read or !std.unicode.utf8ValidateSlice(input[37..])))
             return error.Invalid;
         return .{ .binding = view.policy.binding, .request = req, .reply = switch (input[36]) {
@@ -534,8 +538,6 @@ const Files = struct {
     }
 
     fn advance(h: *Header, body: []u8, len: u32, view: python.FileState, reply: ?python.Receipt) Error!u32 {
-        if (h.phase != reserved) return error.Busy;
-        if ((view.request == null) != (reply == null)) return error.Busy;
         const step = python.advanceFiles(body, len, view.policy, reply) orelse return error.Nonportable;
         if (step.exited) {
             const result = python.result(body[0..step.len]) orelse return error.Storage;
@@ -546,17 +548,24 @@ const Files = struct {
     }
 
     fn run(h: *Header, op: Op, body: []u8, len: u32, input: []const u8, view: python.FileState, grants: u8, fuel: u32) Error!u32 {
+        const state = std.enums.fromInt(protocol.State, h.phase) orelse unreachable;
+        const call = if (view.request) |request| request.id else null;
         switch (op) {
             .approve => try approve(h, view, input),
-            .settle => return advance(h, body, len, view, try receipt(view, input)),
+            .settle => return advance(h, body, len, view, try receipt(state, view, input)),
             .reserve => {
-                if (view.request != null) return error.Busy;
+                if (protocol.file(state, call, .reserve) != .reserve) return error.Busy;
                 try h.reserve();
             },
-            .advance => return advance(h, body, len, view, null),
+            .advance => {
+                if (protocol.file(state, call, .advance) != .advance) return error.Busy;
+                return advance(h, body, len, view, null);
+            },
             .restore, .takeover, .scope => {
                 if (op == .scope and h.status != 0) return error.Busy;
-                if (op == .takeover and h.phase == reserved and view.request != null) {
+                if (op == .takeover and (state == .ready or state == .reserved) and
+                    (protocol.file(state, call, .takeover) orelse return error.Busy) == .uncertain)
+                {
                     if (fuel < read(&h.charge)) return error.Limited;
                     h.grants &= grants;
                     write(&h.ceiling, @min(fuel, read(&h.ceiling)));
