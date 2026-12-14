@@ -62,13 +62,13 @@ The three SDKs share one [release](https://github.com/wevm/zembed/releases). The
 
 ```sh
 # TypeScript.
-npm install zembed
+npm install zembed@0.7.5
 
 # Zig. Import the dependency's `sdk` module in build.zig.
-zig fetch --save git+https://github.com/wevm/zembed.git
+zig fetch --save git+https://github.com/wevm/zembed.git#v0.7.5
 
 # Rust.
-cargo add --git https://github.com/wevm/zembed zembed
+cargo add --git https://github.com/wevm/zembed --tag v0.7.5 zembed
 ```
 
 ## Programs
