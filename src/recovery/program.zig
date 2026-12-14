@@ -194,7 +194,7 @@ pub fn start(body: []u8, stdin: []const u8, pipe: bool) ?u32 {
     return save(body, &job.image);
 }
 
-const Progress = struct { length: u32, status: u8 };
+pub const Progress = struct { length: u32, status: u8 };
 pub fn advance(body: []u8, len: u32, pipe: bool) ?Progress {
     // Allocator.create poisons every inactive slot in safe builds. Initialize only live spans.
     const bytes = gpa.rawAlloc(@sizeOf(kernel.Job), .of(kernel.Job), @returnAddress()) orelse return null;

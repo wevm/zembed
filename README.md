@@ -245,7 +245,7 @@ Network jobs require a live transport, an exact host grant and a host journal fo
 
 ### Durable jobs
 
-`Os.createStored` and `Os.restoreStored` support only `cat` on finite stdin and `pipe` with two `cat` stages. The [TypeScript](bindings/ts/examples/recovery.ts), [Zig](examples/recovery.zig) and [Rust](bindings/rust/examples/recovery.rs) examples suspend after `A` and restore the pipe to return `AB`.
+`Os.createStored` supports `cat` on finite stdin and `pipe` with two `cat` stages. This example suspends after `A` and restores the pipe to return `AB`.
 
 ```zig
     var os = try sdk.Os.createStored(init.gpa, init.io, .{
@@ -262,6 +262,24 @@ Network jobs require a live transport, an exact host grant and a host journal fo
     try equal("A", job.stdout);
     try os.@"suspend"();
 ```
+
+`Os.restoreStored` resumes one [stored job](specs/core/009-recovery/README.md) from a checkpoint. The store supplies bytes, not grants. Grant `4` permits scalar Python and `8` permits a restricted shell pipeline. Neither permits host access.
+
+```ts
+// Release after one poll and pass only the store to the next owner.
+import { Os, Recovery } from 'zembed'
+
+const store = Recovery.memory()
+const os = await Os.createStored({ grants: 8, store })
+const source = new TextEncoder().encode('printf hi | cat')
+await os.spawnScript({ id: 'copy', name: 'sh', source })
+await os.step()
+await os.suspend()
+const next = await Os.restoreStored({ grants: 8, store })
+console.log(new TextDecoder().decode((await next.wait('copy')).stdout)) // hi
+```
+
+The [TypeScript](bindings/ts/examples/recovery.ts), [Zig](examples/recovery.zig) and [Rust](bindings/rust/examples/recovery.rs) examples exchange the same checkpoint.
 
 ### Filesystem
 

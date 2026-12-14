@@ -34,3 +34,15 @@ Scopes can lower the ceiling. An explicit permission set without `clock: true` r
 # Run the direct commands and a trusted handler.
 cargo run --example jobs
 ```
+
+## Portable jobs
+
+`Os::create_stored` and `Os::restore_stored` use a `Store` for checkpoints, not permissions.
+Set `Options::grants` separately on both calls. `Machine::spawn_script` accepts up to 4096 source
+bytes without stdin or host access. Portable `python` requires grant 4 and `sh` requires grant 8.
+
+```sh
+# Transfer a checkpoint after one step and print the resumed job's stdout.
+cargo run --example recovery -- create-python | cargo run --example recovery -- resume-python
+cargo run --example recovery -- create-sh | cargo run --example recovery -- resume-sh
+```

@@ -30,7 +30,7 @@ The host supplies the machine name within an authenticated tenant. The default n
 
 `ZJOB0002` binds the fixed registry, utility adapter, frame layout and pipe topology. The decoder rejects version 1 instead of interpreting the earlier copy loop as a utility continuation. The 180-byte header includes a SHA-256 digest over the remaining bytes. The store must authenticate those bytes and prevent rollback.
 
-The body stores 37 bytes of scheduling state plus up to 4,096 input bytes. Each stage copies unchanged bytes, so a span of input represents each buffered read, the FIFO and retained stdout. The codec stores the read cursor separately from the byte count.
+The copy body stores 37 bytes of scheduling state plus up to 4,096 input bytes. Each stage copies unchanged bytes, so a span of input represents each buffered read, the FIFO and retained stdout. The codec stores the read cursor separately from the byte count.
 
 The first slot owns the job. The pipeline creates slots one and two once, with one pipe between them. A frame stores the phase, initial flag, program counter, EOF, last count and live input length. The image also records scheduler order, cumulative fuel and transferred bytes.
 
@@ -39,6 +39,18 @@ The registry contains no ambient programs. A caller must grant `cat` with bit 1 
 Both copies run the [tag 1 utility](../../../src/utils/jobs.zig) with no arguments. Its only live output offer equals the last read. The frame records the offer stage and acknowledgment count. The next poll advances the real utility cursor. The codec rejects partial offers and unknown stages.
 
 Stored jobs support no file, environment, network, external operation or live stdin. A host must reject unsupported requests, never route them to an installed executable. The separate cell journal retains responsibility for outstanding replies and their delivery order.
+
+### Stored scripts
+
+`Os.restoreStored` claims a job store, distinct from a file store. The store grants no program rights. Required mask `4` selects scalar Python and `8` selects a closed shell pipeline. A shell grant includes its local stages but never a separate top-level `cat` job.
+
+Only admission accepts source, at most 4,096 bytes. The required mask selects one decoder before claim. A successful reservation pays for one interpreter step. The decoder checks completed steps against prior charges. An outstanding reservation cannot pay for progress in the saved head.
+
+`ZPY00001` stores straight-line Python with at most 512 instructions. Restore compiles the stored source to reconstruct slot types, then loads the saved stack, locals and instruction pointer. It never executes the prefix. A runtime error seals a `failed` receipt with prior stdout.
+
+`ZSL1` stores one literal `echo`, single-pass `printf` or stdin `cat`, optionally piped to `cat`. The shell rebuilds stage topology and loads saved process frames before the next child poll. It exposes stdout only at exit. Its limits include 128 polls, a 256-byte pipe and 8 MiB of scratch memory.
+
+The host lends 16 KiB per call. Machine and job names occupy 128 bytes. The checkpoint and any admission input share the remaining 16,256 bytes. The host bounds compilation attempts, wall time and memory separately. Neither codec accepts live capabilities or retries uncertain effects.
 
 ### Scopes and forks
 
@@ -63,7 +75,7 @@ Serializing the entire kernel image would retain unused slots, uninitialized tai
 
 The [lab](../../../tests/labs/recovery_lab.zig) walks all 252 edges in 36 model states. [Lean](lean/Recovery.lean) proves reservation conservation and receipt immutability over finite event sequences. Neither check proves SQLite durability or the binary codec.
 
-The [simulation](../../../tests/sim/recovery.zig) cuts both programs at reservations and checkpoints. The [transfer test](dst/transfer.ts) compares suspended heads and resumed output across nine SDK pairs. The [cell probe](../005-store/dst/order.ts) separately checks 36 delivery schedules.
+The [simulation](../../../tests/sim/recovery.zig) cuts all four programs at 174 reservations and checkpoints. The [transfer test](dst/transfer.ts) compares suspended heads and resumed output across nine SDK pairs for each pipeline and script fixture. The [cell probe](../005-store/dst/order.ts) separately checks 36 delivery schedules.
 
 The SQLite crash test kills the owner before it acknowledges either the first output or the next reservation. Both recover `A` and finish with `AB`. Only the lost reservation adds a charge, for totals of 12 and 13.
 

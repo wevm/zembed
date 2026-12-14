@@ -1,4 +1,4 @@
-/** Exchange suspended pipeline heads between fresh SDK example processes. @module */
+/** Exchange suspended jobs between fresh SDK example processes. @module */
 import * as assert from 'node:assert/strict'
 import * as child from 'node:child_process'
 import * as crypto from 'node:crypto'
@@ -16,8 +16,8 @@ const hosts = [
   },
 ] as const
 
-function run(host: (typeof hosts)[number], head?: Buffer, reject = false) {
-  const action = head ? 'resume' : 'create'
+function run(host: (typeof hosts)[number], suffix: string, head?: Buffer, reject = false) {
+  const action = (head ? 'resume' : 'create') + suffix
   const result = child.spawnSync(host.command, [...host.args, action], {
     cwd: host.cwd,
     input: head ?? Buffer.alloc(0),
@@ -37,39 +37,45 @@ function run(host: (typeof hosts)[number], head?: Buffer, reject = false) {
   return result.stdout
 }
 
-function compare() {
+function compare(suffix: string, stdout: string) {
   let reference: Buffer | undefined
   const pairs: string[] = []
   for (const from of hosts) {
     for (const to of hosts) {
       // Each release has one claimant. Never reuse a head across destinations.
       const pair = `${from.name}->${to.name}`
-      const head = run(from)
+      const head = run(from, suffix)
       assert.ok(head.length > 0, pair)
 
       // A different fuel ceiling or checkpoint position can still produce the same stdout.
       reference ??= head
       assert.ok(head.equals(reference), `${pair}: checkpoint bytes differ`)
 
-      // Both stages copy their input. A lost or repeated byte changes the raw result.
-      assert.deepEqual(run(to, head), Buffer.from('AB'), pair)
+      assert.deepEqual(run(to, suffix, head), Buffer.from(stdout), pair)
       pairs.push(pair)
     }
   }
   assert.equal(new Set(pairs).size, 9)
   // Recompute the checksum so validation reaches the decoder.
-  // Reject version 1, network authority, missing cat, a file wait and a foreign utility stage.
-  const unsupported = [[39, 49], [176, 7], [176, 2], [201, 6], [211, 2]] as const
+  // Reject unknown authority, missing grants, a foreign codec and invalid program state.
+  const unsupported: [number, number][] = [[39, 49], [176, 16], [176, 2], [177, 15]]
+  if (suffix) {
+    // One paid reservation cannot also cover the completed interpreter step.
+    unsupported.push([180, 0], [172, 0], [178, 2], [177, suffix === '-sh' ? 4 : 8])
+  } else unsupported.push([201, 6], [211, 2])
   for (const host of hosts) {
     for (const [offset, value] of unsupported) {
-      const head = run(host)
+      const head = run(host, suffix)
       assert.notEqual(head[offset], value)
+      if (offset === 177) head[176] = 15
       head[offset] = value
       crypto.createHash('sha256').update(head.subarray(32)).digest().copy(head)
-      run(host, head, true)
+      run(host, suffix, head, true)
     }
   }
-  process.stdout.write(JSON.stringify({ pairs, rejected: hosts.length * unsupported.length }) + '\n')
+  process.stdout.write(JSON.stringify({ stdout, pairs, rejected: hosts.length * unsupported.length }) + '\n')
 }
 
-compare()
+compare('', 'AB')
+compare('-python', '42\n')
+compare('-sh', 'hi')

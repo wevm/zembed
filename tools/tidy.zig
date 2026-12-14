@@ -220,8 +220,9 @@ fn checkReadme(arena: std.mem.Allocator, readme: []const u8, sources: []const So
             block = null;
             const body = readme[b.from..at];
             if (std.mem.eql(u8, b.lang, "ts")) {
-                if (std.mem.indexOf(u8, body, "Os.create(") == null)
-                    problems += report("README.md", b.start, "include Os.create here", b.lang);
+                if (std.mem.indexOf(u8, body, "Os.create(") == null and
+                    std.mem.indexOf(u8, body, "Os.createStored(") == null)
+                    problems += report("README.md", b.start, "include Os.create or Os.createStored here", b.lang);
                 continue;
             }
             const needle = try std.mem.concat(arena, u8, &.{ "\n", body });

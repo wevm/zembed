@@ -7,7 +7,7 @@ const Io = std.Io;
 const assert = std.debug.assert;
 const capacity = bridge.capacity;
 const max_input = 4096;
-const max_head = capacity - 128 - max_input;
+const max_head = capacity - 128;
 const max_fuel = 1_000_000;
 
 pub const Error = Store.Error || error{
@@ -124,23 +124,24 @@ pub const Owner = struct {
     pub const Create = struct {
         store: Store,
         id: []const u8 = "default",
-        /// Bit 1 permits cat. A pipeline requires both bits.
-        grants: u2 = 0,
+        /// Use 1 for cat, 3 for pipe, 4 for python and 8 for sh. Combine masks with OR.
+        grants: u4 = 0,
         fuel: u32 = 100_000,
     };
     pub const Restore = struct {
         store: Store,
         id: []const u8 = "default",
-        grants: u2 = 0,
+        grants: u4 = 0,
         fuel: u32 = 100_000,
         takeover: bool = false,
     };
     pub const Spawn = struct { id: []const u8, name: []const u8, stdin: []const u8 = "" };
-    pub const Scope = struct { grants: u2, fuel: u32 };
-    pub const Fork = struct { id: []const u8, grants: u2, fuel: u32 };
+    pub const SpawnScript = struct { id: []const u8, name: []const u8, source: []const u8 };
+    pub const Scope = struct { grants: u4, fuel: u32 };
+    pub const Fork = struct { id: []const u8, grants: u4, fuel: u32 };
     pub const Inspect = struct { id: []const u8, buffer: []u8 };
     pub const Job = struct {
-        status: enum { running, exited, limited, cancelled },
+        status: enum { running, exited, limited, cancelled, failed },
         fuel: u32,
         stdout: []const u8,
     };
@@ -209,7 +210,7 @@ pub const Owner = struct {
         assert(self.head_len <= max_head);
         assert(self.buffer.len == capacity);
         assert((limits != null) == (op == 10 or op == 11));
-        if (input.len > max_input) return error.Invalid;
+        if (input.len > max_input or self.head_len + input.len > max_head) return error.Invalid;
         const buf = self.buffer;
         @memcpy(buf[0..64], &self.id);
         @memset(buf[64..128], 0);
@@ -319,6 +320,22 @@ pub const Owner = struct {
         return error.NotCheckpointable;
     }
 
+    /// Start portable python or sh source of at most 4096 bytes without stdin or host access.
+    /// The bridge rejects unsupported source with error.NotCheckpointable.
+    pub fn spawnScript(self: *Owner, options: SpawnScript) Error!void {
+        try self.enter();
+        defer self.mutex.unlock(self.io);
+        if (!validId(options.id)) return error.Invalid;
+        const op: u32 = if (std.mem.eql(u8, options.name, "python"))
+            12
+        else if (std.mem.eql(u8, options.name, "sh"))
+            13
+        else
+            return error.NotCheckpointable;
+        const next = try self.run(op, options.id, options.source, null);
+        try self.install(next, false);
+    }
+
     fn advance(self: *Owner) Error!void {
         try self.publish(2, null);
         errdefer self.lost = true;
@@ -384,12 +401,12 @@ pub const Owner = struct {
         if (!validId(options.id)) return error.Invalid;
         try self.fence();
         const bytes = try self.run(6, options.id, "", null);
-        if (bytes.len < 5 or bytes[0] > 3) return error.Storage;
+        if (bytes.len < 5 or bytes[0] > 4) return error.Storage;
         const output = bytes[5..];
         if (output.len > options.buffer.len) return error.Limited;
         @memcpy(options.buffer[0..output.len], output);
         return .{
-            .status = @fromBackingInt(@as(u2, @intCast(bytes[0]))),
+            .status = @fromBackingInt(@as(u3, @intCast(bytes[0]))),
             .fuel = std.mem.readInt(u32, bytes[1..5], .little),
             .stdout = options.buffer[0..output.len],
         };

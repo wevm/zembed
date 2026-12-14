@@ -1,10 +1,11 @@
 //! Publish a single portable job through a host store. Stored owners expose no live host programs.
-//! `Os::create_stored` and `Os::restore_stored` distinguish jobs from private file storage.
+//! [`Os::create_stored`] and [`Os::restore_stored`] take a [`Store`] for checkpoint bytes.
+//! The store grants no program access. [`Options::grants`] limits which portable programs may run.
 use crate::{Os, native};
 use std::{collections::BTreeMap, fmt, sync::Mutex};
 
 pub(crate) const CAPACITY: u32 = 16 << 10;
-pub(crate) const MAX_HEAD: u32 = CAPACITY - 128 - 4096;
+pub(crate) const MAX_HEAD: u32 = CAPACITY - 128;
 
 /// Only a new commit permits the caller to continue.
 #[derive(Debug, PartialEq, Eq)]
@@ -98,7 +99,8 @@ pub struct Options<'a> {
     pub id: &'a str,
     /// Defaults to 100,000. Restore cannot replenish fuel.
     pub fuel: u32,
-    /// Grant 1 permits `cat`. Grant 3 adds `pipe`, which runs two cats. Defaults to no grants.
+    /// Mask from 0 to 15. `cat` requires 1, `pipe` 3, `python` 4 and `sh` 8.
+    /// Defaults to no grants.
     pub grants: u32,
 }
 
@@ -117,7 +119,7 @@ impl Default for Options<'_> {
 pub struct Scope {
     /// Total ceiling from 1 to 1,000,000, including fuel already spent.
     pub fuel: u32,
-    /// Mask from 0 to 3, intersected with the stored grants.
+    /// Mask from 0 to 15, intersected with the stored grants.
     pub grants: u32,
 }
 
@@ -142,6 +144,17 @@ pub struct Spawn<'a> {
     pub stdin: &'a [u8],
 }
 
+/// A portable script with no stdin or host access.
+#[derive(Clone, Copy)]
+pub struct SpawnScript<'a> {
+    /// Stable job name with the same syntax as a machine ID.
+    pub id: &'a str,
+    /// Either `python` or `sh`.
+    pub name: &'a str,
+    /// Up to 4096 bytes of source in the portable subset.
+    pub source: &'a [u8],
+}
+
 /// Job state at a committed checkpoint.
 #[derive(Debug, PartialEq, Eq)]
 pub enum Status {
@@ -153,6 +166,8 @@ pub enum Status {
     Limited,
     /// The owner stopped the job.
     Cancelled,
+    /// The interpreter reported a runtime error.
+    Failed,
 }
 
 /// Independent report from the owner's last committed checkpoint.
@@ -220,6 +235,8 @@ enum Op {
     Pipe,
     Scope,
     Fork,
+    Python,
+    Sh,
 }
 
 fn valid(id: &str) -> bool {
@@ -243,7 +260,8 @@ impl Os {
         Ok(machine)
     }
 
-    /// Validate and claim exactly the selected machine.
+    /// Validate and claim exactly the selected machine in this store.
+    /// The caller must supply the job's grants. Restore cannot widen the stored scope.
     ///
     /// # Errors
     /// Rejects an absent, incompatible or busy head and any failed publication.
@@ -267,7 +285,7 @@ impl Os {
 
 impl<'a> Machine<'a> {
     fn open(store: &'a dyn Store, options: Options<'a>) -> Result<Self, Error> {
-        if !valid(options.id) || !(1..=1_000_000).contains(&options.fuel) || options.grants > 3 {
+        if !valid(options.id) || !(1..=1_000_000).contains(&options.fuel) || options.grants > 15 {
             return Err(Error::Invalid);
         }
         Ok(Self {
@@ -331,6 +349,23 @@ impl<'a> Machine<'a> {
         self.publish(op, Some((command.id, command.stdin)))
     }
 
+    /// Publish a script for the portable engine without invoking a host interpreter.
+    ///
+    /// # Errors
+    /// Returns [`Error::NotCheckpointable`] for unsupported source. Rejects invalid inputs,
+    /// unknown programs, insufficient grants, a second job or a failed publication.
+    pub fn spawn_script(&mut self, script: SpawnScript<'_>) -> Result<(), Error> {
+        if self.head.is_none() {
+            return Err(Error::OwnershipLost);
+        }
+        let op = match script.name {
+            "python" => Op::Python,
+            "sh" => Op::Sh,
+            _ => return Err(Error::NotCheckpointable),
+        };
+        self.publish(op, Some((script.id, script.source)))
+    }
+
     /// Commit a reservation before advancing one slice and publishing its checkpoint.
     ///
     /// # Errors
@@ -381,6 +416,7 @@ impl<'a> Machine<'a> {
             1 => Status::Exited,
             2 => Status::Limited,
             3 => Status::Cancelled,
+            4 => Status::Failed,
             _ => return Err(Error::Storage),
         };
         Ok(Job {
@@ -450,31 +486,36 @@ impl<'a> Machine<'a> {
             None if op == Op::Create => &[],
             None => return Err(Error::OwnershipLost),
         };
+        let payload = input.map_or(&[][..], |(_, bytes)| bytes);
+        if head.len() > MAX_HEAD as usize {
+            return Err(Error::Storage);
+        }
+        if payload.len() > 4096 || head.len() + payload.len() > MAX_HEAD as usize {
+            return Err(Error::Invalid);
+        }
         let (names, body) = self.buffer.split_at_mut(128);
         names.fill(0);
         names
             .get_mut(..self.options.id.len())
             .ok_or(Error::Invalid)?
             .copy_from_slice(self.options.id.as_bytes());
-        let mut stdin = &[][..];
-        if let Some((job, bytes)) = input {
-            if !valid(job) || bytes.len() > 4096 {
+        if let Some((job, _)) = input {
+            if !valid(job) {
                 return Err(Error::Invalid);
             }
             names
                 .get_mut(64..64 + job.len())
                 .ok_or(Error::Invalid)?
                 .copy_from_slice(job.as_bytes());
-            stdin = bytes;
         }
         body.get_mut(..head.len())
             .ok_or(Error::Storage)?
             .copy_from_slice(head);
-        body.get_mut(head.len()..head.len() + stdin.len())
+        body.get_mut(head.len()..head.len() + payload.len())
             .ok_or(Error::Storage)?
-            .copy_from_slice(stdin);
+            .copy_from_slice(payload);
         let head_len = u32::try_from(head.len()).map_err(|_overflow| Error::Storage)?;
-        let input_len = u32::try_from(stdin.len()).map_err(|_overflow| Error::Invalid)?;
+        let input_len = u32::try_from(payload.len()).map_err(|_overflow| Error::Invalid)?;
         native::recover(&mut self.buffer, op as u32, head_len, input_len, limits)
     }
 }

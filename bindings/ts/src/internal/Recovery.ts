@@ -1,6 +1,6 @@
 /** Copy one bounded transition across the src/recovery/bridge.zig ABI. @module */
 import { RecoveryError } from '../Errors.js'
-import type { Job, Scope, Spawn, StoredOptions } from '../Recovery.js'
+import type { Job, Scope, Spawn, SpawnScript, StoredOptions } from '../Recovery.js'
 import * as Wasm from './Wasm.js'
 
 const capacity = 16 << 10
@@ -14,7 +14,8 @@ const errors = [
   'storage',
   'limited',
 ] as const
-const statuses = ['running', 'exited', 'limited', 'cancelled'] as const
+const prefix = 128
+const statuses = ['running', 'exited', 'limited', 'cancelled', 'failed'] as const
 
 type Exports = {
   memory: WebAssembly.Memory
@@ -38,14 +39,14 @@ function identifier(id: string) {
 function validate(policy: Scope) {
   const { fuel, grants } = policy
   if (!Number.isInteger(fuel) || fuel < 1 || fuel > 1000000) throw new RecoveryError('invalid')
-  if (!Number.isInteger(grants) || grants < 0 || grants > 3) throw new RecoveryError('invalid')
+  if (!Number.isInteger(grants) || grants < 0 || grants > 15) throw new RecoveryError('invalid')
 }
 
 type Transition = {
+  input?: Uint8Array
   job?: string
   op: number
   policy?: Scope
-  stdin?: Uint8Array
 }
 
 /** Pin the machine identity. No imports grant access to ambient capabilities. */
@@ -61,21 +62,22 @@ export async function load(options: StoredOptions) {
   const ptr = wasm.recovery_buffer() >>> 0
 
   function run(head: Uint8Array, options: Transition) {
-    const { job, op, policy = initial, stdin } = options
+    const { input, job, op, policy = initial } = options
     if (policy !== initial) validate(policy)
-    const input = stdin?.length ?? 0
-    if (128 + head.length + input > capacity) throw new RecoveryError('invalid')
+    const size = input?.length ?? 0
+    if (head.length > capacity - prefix) throw new RecoveryError('storage')
+    if (size > 4096 || head.length + size > capacity - prefix) throw new RecoveryError('invalid')
     const bytes = new Uint8Array(wasm.memory.buffer, ptr, capacity)
-    bytes.fill(0, 0, 128)
+    bytes.fill(0, 0, prefix)
     bytes.set(machine)
     if (job !== undefined) bytes.set(identifier(job), 64)
-    bytes.set(head, 128)
-    if (stdin) bytes.set(stdin, 128 + head.length)
+    bytes.set(head, prefix)
+    if (input) bytes.set(input, prefix + head.length)
 
-    const status = wasm.recovery_run(ptr, op, head.length, input, policy.fuel, policy.grants)
+    const status = wasm.recovery_run(ptr, op, head.length, size, policy.fuel, policy.grants)
     if (status !== 0) throw new RecoveryError(errors[status - 1] ?? 'invalid')
     const length = new DataView(wasm.memory.buffer, ptr).getUint32(0, true)
-    if (length === 0 || length > capacity - 4) throw new RecoveryError('invalid')
+    if (length === 0 || length > capacity - prefix) throw new RecoveryError('invalid')
     return new Uint8Array(wasm.memory.buffer, ptr + 4, length).slice()
   }
 
@@ -96,8 +98,16 @@ export async function load(options: StoredOptions) {
       if (Object.keys(options).some((key) => !['id', 'name', 'stdin'].includes(key)))
         throw new RecoveryError('not-checkpointable')
       if (name !== 'cat' && name !== 'pipe') throw new RecoveryError('not-checkpointable')
-      if (!(stdin instanceof Uint8Array) || stdin.length > 4096) throw new RecoveryError('invalid')
-      return run(head, { job: id, op: name === 'cat' ? 1 : 9, stdin })
+      if (!(stdin instanceof Uint8Array)) throw new RecoveryError('invalid')
+      return run(head, { input: stdin, job: id, op: name === 'cat' ? 1 : 9 })
+    },
+    spawnScript(head: Uint8Array, options: SpawnScript) {
+      const { id, name, source } = options
+      if (Object.keys(options).some((key) => !['id', 'name', 'source'].includes(key)))
+        throw new RecoveryError('not-checkpointable')
+      if (name !== 'python' && name !== 'sh') throw new RecoveryError('not-checkpointable')
+      if (!(source instanceof Uint8Array)) throw new RecoveryError('invalid')
+      return run(head, { input: source, job: id, op: name === 'python' ? 12 : 13 })
     },
   }
 }

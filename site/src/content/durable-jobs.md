@@ -1,6 +1,6 @@
 # Durable jobs
 
-A stored machine runs only `cat` on finite stdin or `pipe`, a pipeline of two `cat` processes. Each step saves its cost before work and its output before return. A replacement owner resumes the pipe without starting the command again.
+A stored machine runs one finite copy, pipeline or restricted script. Each step saves its cost before work and its output before return. A replacement owner resumes the saved computation without starting the command again.
 
 **Example: release a job after one byte.**
 
@@ -26,6 +26,28 @@ db.close()
 ```
 
 The reader consumed `A` before release. Its next read returns `B`. `wait` returns the complete output, including the saved prefix. Treat a receipt as a snapshot, not another chunk to append.
+
+### Resume a script
+
+Grant `4` permits straight-line scalar Python with integer arithmetic, assignments and `print`. Grant `8` permits literal `echo`, single-pass `printf` or stdin `cat`, optionally piped to `cat`. Both accept at most 4,096 source bytes and no live input.
+
+**Example: hand off a calculation after one step.**
+
+```ts
+// Each owner needs its own grant.
+import { Os, Recovery } from 'zembed'
+
+const store = Recovery.memory()
+const os = await Os.createStored({ grants: 4, store })
+const source = new TextEncoder().encode('x = 40\nprint(x + 2)')
+await os.spawnScript({ id: 'sum', name: 'python', source })
+await os.step()
+await os.suspend()
+const next = await Os.restoreStored({ grants: 4, store })
+console.log(new TextDecoder().decode((await next.wait('sum')).stdout)) // 42
+```
+
+The shell exposes stdout only at exit. A Python runtime error preserves earlier output with status `failed`. A fuel unit pays for one continuation step. Bound admissions and wall time separately.
 
 **Example: restrict a branch from its checkpoint.**
 

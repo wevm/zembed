@@ -18,7 +18,7 @@ export type Job = {
   /** Charged fuel units. */
   readonly fuel: number
   /** Only a running job can make progress. */
-  readonly status: 'cancelled' | 'exited' | 'limited' | 'running'
+  readonly status: 'cancelled' | 'exited' | 'failed' | 'limited' | 'running'
   /** Owned output bytes. */
   readonly stdout: Uint8Array
 }
@@ -27,7 +27,7 @@ export type Job = {
 export type StoredOptions = {
   /** Fuel ceiling from 1 through 1000000. Restore can narrow it. @default 100000 */
   fuel?: number
-  /** Bit 1 grants cat and bit 2 grants pipelines. @default 0 */
+  /** Grant mask from Scope. @default 0 */
   grants?: Scope['grants']
   /** One to 64 ASCII letters, digits, underscores or hyphens. @default 'default' */
   id?: string
@@ -49,6 +49,8 @@ export type Owner = {
   scope(options: Scope): Promise<void>
   /** Install the only job this machine can hold, including terminal receipts. */
   spawn(options: Spawn): Promise<void>
+  /** Run without host access. Unsupported source rejects with not-checkpointable. */
+  spawnScript(options: SpawnScript): Promise<void>
   /** Publish a reservation before work, then publish the next checkpoint. */
   step(): Promise<void>
   /** Release ownership for a clean restore. */
@@ -61,8 +63,8 @@ export type Owner = {
 export type Scope = {
   /** Total ceiling from 1 through 1000000, at least the fuel already spent. */
   fuel: number
-  /** Bit 1 grants cat and bit 2 grants pipelines. */
-  grants: 0 | 1 | 2 | 3
+  /** Combine 1 for cat, 3 for a copy pipeline, 4 for python and 8 for sh. */
+  grants: 0 | 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 | 9 | 10 | 11 | 12 | 13 | 14 | 15
 }
 
 /** Finite, portable input. No ambient commands or file descriptors. */
@@ -73,6 +75,16 @@ export type Spawn = {
   name: 'cat' | 'pipe'
   /** At most 4096 bytes. */
   stdin: Uint8Array
+}
+
+/** Portable script with no stdin or host capabilities. */
+export type SpawnScript = {
+  /** Job identifier with the same grammar as the machine id. */
+  id: string
+  /** Interpreter in the recovery image. */
+  name: 'python' | 'sh'
+  /** At most 4096 bytes. */
+  source: Uint8Array
 }
 
 /** One linearizable head per machine. Tokens must never repeat for that machine. */
@@ -129,7 +141,8 @@ export function memory(): Store {
 }
 
 /**
- * Claim a released checkpoint. A live job requires explicit takeover and fresh grants.
+ * Claim a released checkpoint. The store supplies bytes, not grants.
+ * Supply fresh grants for the job and request takeover if the previous owner did not suspend.
  * @example
  * ```ts
  * // Resume after a clean release.
@@ -142,14 +155,14 @@ export function memory(): Store {
  * await next.wait('copy')
  * ```
  */
-export async function restore(options: restore.Options): Promise<Owner> {
+export async function restoreStored(options: restoreStored.Options): Promise<Owner> {
   const { takeover = false, ...policy } = options
   if (typeof takeover !== 'boolean') throw new RecoveryError('invalid')
   return open(policy, takeover ? 7 : 5)
 }
 
 /** Restore policy. */
-export declare namespace restore {
+export declare namespace restoreStored {
   /** A replacement must explicitly fence an owner that did not suspend. */
   type Options = StoredOptions & {
     /** Charge outstanding reservations and replace the owner. @default false */
@@ -299,7 +312,13 @@ async function install(bridge: Image, options: Proposal): Promise<Owner> {
 
   async function step(bridge: Image) {
     await publish(bridge.run(current.head, { op: 2 }))
-    await publish(bridge.run(current.head, { op: 3 }))
+    try {
+      await publish(bridge.run(current.head, { op: 3 }))
+    } catch (error) {
+      // Only a fresh takeover can continue after a failed reserved step.
+      release()
+      throw error
+    }
   }
 
   return {
@@ -320,6 +339,8 @@ async function install(bridge: Image, options: Proposal): Promise<Owner> {
         return publish(bridge.run(current.head, { op: 10, policy }))
       }),
     spawn: (options) => exclusive((bridge) => publish(bridge.spawn(current.head, options))),
+    spawnScript: (options) =>
+      exclusive((bridge) => publish(bridge.spawnScript(current.head, options))),
     step: () => exclusive(step),
     suspend: () =>
       exclusive(async (bridge) => {

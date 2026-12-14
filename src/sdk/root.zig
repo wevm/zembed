@@ -1207,7 +1207,8 @@ pub const Os = struct {
         return StoredOwner.open(gpa, io, options, null);
     }
 
-    /// Claim a stored machine under current grants. Only explicit takeover replaces a live owner.
+    /// Claim a stored machine. The store supplies the checkpoint, not the caller's grants.
+    /// Only explicit takeover replaces a live owner. The store must outlive the owner.
     pub fn restoreStored(
         gpa: Allocator,
         io: Io,

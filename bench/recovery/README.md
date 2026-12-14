@@ -15,7 +15,8 @@ These measurements include contention, not isolated machine performance.
 
 [Host metadata](samples.host.json) identifies the input and binaries by SHA-256.
 Native uses stripped ReleaseSafe shared libraries through Node FFI. Wasm uses stripped ReleaseSmall
-modules with a 128 KiB stack and `wasm-opt -Oz` under V8. Size excludes Node and SQLite.
+modules with `wasm-opt -Oz` under V8. Size excludes Node and SQLite.
+The recorded copy-only registry used a 128 KiB stack. The script registry needs 512 KiB for the Python compiler.
 
 ## Workload
 

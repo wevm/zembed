@@ -1,10 +1,53 @@
-//! Transfer a suspended pipeline through stdio on native hosts or in memory on bare Wasm.
+//! Transfer a suspended pipeline or script through stdio on native hosts or in memory on bare Wasm.
 #[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
 use std::io::{self, Read, Write};
 use zembed::{
     Os,
-    recovery::{Claim, Error, Exchange, Job, MemoryStore, Options, Scope, Spawn, Status, Store},
+    recovery::{
+        Claim, Error, Exchange, Job, MemoryStore, Options, Scope, Spawn, SpawnScript, Status, Store,
+    },
 };
+
+const PYTHON: SpawnScript<'static> = SpawnScript {
+    id: "copy",
+    name: "python",
+    source: b"x = 40\nprint(x + 2)",
+};
+const SH: SpawnScript<'static> = SpawnScript {
+    id: "copy",
+    name: "sh",
+    source: b"printf hi | cat",
+};
+
+fn create_script(script: SpawnScript<'_>, grants: u32) -> Result<Vec<u8>, Error> {
+    let store = MemoryStore::default();
+    let options = Options {
+        grants,
+        ..Options::default()
+    };
+    let mut machine = Os::create_stored(&store, options)?;
+    assert_eq!(
+        machine.spawn_script(SpawnScript {
+            source: if grants == 4 {
+                b"import os"
+            } else {
+                b"cat /work/input"
+            },
+            ..script
+        }),
+        Err(Error::NotCheckpointable)
+    );
+    machine.spawn_script(script)?;
+    machine.step()?;
+    let mut child = machine.fork(Options {
+        id: "limited",
+        fuel: 1,
+        ..options
+    })?;
+    assert_eq!(child.wait(script.id)?.status, Status::Limited);
+    machine.suspend()?;
+    Ok(store.load(machine.id())?.ok_or(Error::NotFound)?.bytes)
+}
 
 fn create() -> Result<Vec<u8>, Error> {
     let store = MemoryStore::default();
@@ -44,10 +87,10 @@ fn create() -> Result<Vec<u8>, Error> {
     Ok(store.load(machine.id())?.ok_or(Error::NotFound)?.bytes)
 }
 
-fn resume(bytes: &[u8]) -> Result<Vec<u8>, Error> {
+fn resume(bytes: &[u8], grants: u32) -> Result<Vec<u8>, Error> {
     let store = MemoryStore::default();
     let options = Options {
-        grants: 3,
+        grants,
         ..Options::default()
     };
     let Exchange::Stored(_) = store.compare_exchange(options.id, None, bytes)? else {
@@ -55,7 +98,10 @@ fn resume(bytes: &[u8]) -> Result<Vec<u8>, Error> {
     };
     let mut machine = Os::restore_stored(&store, options, Claim::Released)?;
     let job = machine.wait("copy")?;
-    assert_eq!(job.fuel, 12);
+    assert_eq!(job.status, Status::Exited);
+    if grants == 3 {
+        assert_eq!(job.fuel, 12);
+    }
     Ok(job.stdout)
 }
 
@@ -147,19 +193,26 @@ fn main() -> Result<(), Error> {
     );
 
     // A separate store can finish the same checkpoint without inheriting the tighter ceiling.
-    assert_eq!(resume(&released)?, b"AB");
+    assert_eq!(resume(&released, 3)?, b"AB");
+    assert_eq!(resume(&create_script(PYTHON, 4)?, 4)?, b"42\n");
+    assert_eq!(resume(&create_script(SH, 8)?, 8)?, b"hi");
     Ok(())
 }
 
 #[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
 fn main() -> io::Result<()> {
+    let read_head = || -> io::Result<Vec<u8>> {
+        let mut bytes = Vec::new();
+        io::stdin().take(16 << 10).read_to_end(&mut bytes)?;
+        Ok(bytes)
+    };
     let output = match std::env::args().nth(1).as_deref() {
         Some("create") => create(),
-        Some("resume") => {
-            let mut bytes = Vec::new();
-            io::stdin().take(16 << 10).read_to_end(&mut bytes)?;
-            resume(&bytes)
-        }
+        Some("create-python") => create_script(PYTHON, 4),
+        Some("create-sh") => create_script(SH, 8),
+        Some("resume") => resume(&read_head()?, 3),
+        Some("resume-python") => resume(&read_head()?, 4),
+        Some("resume-sh") => resume(&read_head()?, 8),
         _ => Err(Error::Invalid),
     };
     io::stdout().write_all(&output.map_err(io::Error::other)?)
