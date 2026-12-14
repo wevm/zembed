@@ -5,6 +5,7 @@ const protocol = @import("protocol.zig");
 const program = @import("program.zig");
 const python = @import("python_vm").continuation;
 const shell = @import("shell").local;
+const copies_only = @hasDecl(@import("root"), "copies_only");
 const Sha = std.crypto.hash.sha2.Sha256;
 pub const capacity = 16 << 10;
 const prefix = 128;
@@ -12,7 +13,7 @@ const max_input = 4096;
 const magic = "ZJOB0002";
 const Id = [64]u8;
 const Op = enum(u32) { create, cat, reserve, advance, suspend_job, restore, inspect, takeover, cancel, pipe, scope, fork, python, sh };
-const Error = error{ Invalid, NotFound, Busy, Lost, Nonportable, Denied, Storage, Limited };
+const Error = error{ Invalid, NotFound, Busy, Lost, Nonportable, Denied, Storage, Limited, Programs };
 
 // The grant requirement pins the decoder. No failed decode falls back to source execution.
 const Kind = enum(u8) {
@@ -28,20 +29,20 @@ const Kind = enum(u8) {
     fn check(kind: Kind, body: []const u8, charge: u32, status: u8) bool {
         const exited = status == 1 or status == 4;
         if (status == 4 and kind != .python) return false;
-        if (kind == .python and exited) {
+        if (!copies_only and kind == .python and exited) {
             const result = python.result(body) orelse return false;
             if ((result.code != 0) != (status == 4)) return false;
         }
         return switch (kind) {
             .cat, .pipe => program.valid(body, kind == .pipe, charge, exited),
-            inline .python, .sh => |k| k.codec().valid(body, charge, exited),
+            inline .python, .sh => |k| if (copies_only) false else k.codec().valid(body, charge, exited),
         };
     }
 
     fn start(kind: Kind, body: []u8, input: []const u8) Error!u32 {
         return switch (kind) {
             .cat, .pipe => program.start(body, input, kind == .pipe) orelse error.Limited,
-            inline .python, .sh => |k| k.codec().start(body, input) orelse error.Nonportable,
+            inline .python, .sh => |k| if (copies_only) error.Programs else k.codec().start(body, input) orelse error.Nonportable,
         };
     }
 
@@ -49,6 +50,7 @@ const Kind = enum(u8) {
         switch (kind) {
             .cat, .pipe => return program.advance(body, len, kind == .pipe) orelse error.Storage,
             inline .python, .sh => |k| {
+                if (copies_only) return error.Nonportable;
                 const step = k.codec().advance(body, len) orelse return error.Nonportable;
                 if (k == .python and step.exited) {
                     const result = python.result(body[0..step.len]) orelse return error.Nonportable;
@@ -62,9 +64,9 @@ const Kind = enum(u8) {
     fn output(kind: Kind, body: []const u8) ?[]const u8 {
         return switch (kind) {
             .cat, .pipe => program.output(body),
-            .python => python.output(body),
+            .python => if (copies_only) null else python.output(body),
             // The validated shell frame exposes stdout only after its final poll.
-            .sh => shell.output(body) orelse "",
+            .sh => if (copies_only) null else shell.output(body) orelse "",
         };
     }
 };
@@ -88,7 +90,7 @@ const Header = extern struct {
         self.phase = @backingInt(next);
     }
 
-    fn validate(self: *const Header, bytes: []const u8, machine: Id) Error!void {
+    fn validate(self: *const Header, bytes: []const u8, machine: Id, grants: u8) Error!void {
         var digest: [32]u8 = undefined;
         Sha.hash(bytes[32..], &digest, .{});
         if (!std.mem.eql(u8, &digest, &self.digest) or !std.mem.eql(u8, &self.version, magic) or
@@ -107,6 +109,11 @@ const Header = extern struct {
         if (!valid(self.job) or self.required & self.grants != self.required) return error.Storage;
         const paid = read(&self.charge);
         if (state == .reserved and paid == 0) return error.Storage;
+        // A program image must repeat validation before proposing a claim. Never publish here.
+        if (kind == .python or kind == .sh) {
+            if (self.required & grants != self.required) return error.Denied;
+            if (copies_only) return error.Programs;
+        }
         const completed = paid - @as(u32, @intFromBool(state == .reserved));
         if (!kind.check(bytes[@sizeOf(Header)..], completed, self.status))
             return error.Storage;
@@ -211,7 +218,7 @@ fn propose(buf: []u8, op: Op, size: u32, input: u32, fuel: u32, grants: u8) Erro
         length = fixed;
     } else {
         if (size < fixed) return error.Storage;
-        try h.validate(head[0..size], machine);
+        try h.validate(head[0..size], machine, if (op == .restore or op == .takeover) grants else h.grants);
         const body = head[fixed..];
         switch (op) {
             .restore, .takeover => try h.claim(op, grants, fuel),
@@ -267,6 +274,7 @@ pub export fn recovery_run(
             error.Denied => 6,
             error.Storage => 7,
             error.Limited => 8,
+            error.Programs => 9,
         };
     };
     return 0;

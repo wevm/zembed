@@ -9,6 +9,7 @@ const Budgets = struct {
     typed_wasm_bytes: u64,
     fs_wasm_bytes: u64,
     sh_wasm_bytes: u64,
+    recovery_wasm_bytes: u64,
 };
 
 pub fn main(init: std.process.Init) !void {
@@ -48,6 +49,8 @@ pub fn main(init: std.process.Init) !void {
             budgets.fs_wasm_bytes
         else if (std.mem.eql(u8, args[i], "sh_wasm_bytes"))
             budgets.sh_wasm_bytes
+        else if (std.mem.eql(u8, args[i], "recovery_wasm_bytes"))
+            budgets.recovery_wasm_bytes
         else
             return error.UnknownBudget;
         assert(limit > 0);

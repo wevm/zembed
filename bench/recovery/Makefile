@@ -15,7 +15,7 @@ build-copy build-zembed:
 	mkdir -p $(out)
 	$(ZIG) build-lib -dynamic -OReleaseSafe -fstrip $(source) -femit-bin=$(out)/$(@:build-%=%).so
 	$(ZIG) build-exe -target wasm32-freestanding -OReleaseSmall -fstrip -fsingle-threaded \
-	  --stack 524288 -fno-unwind-tables -fno-entry -rdynamic $(source) \
+	  --stack 131072 -fno-unwind-tables -fno-entry -rdynamic $(subst recovery/bridge.zig,recovery/base.zig,$(source)) \
 	  -femit-bin=$(out)/$(@:build-%=%).raw.wasm
 	$(WASM_OPT) -Oz --strip-debug --strip-producers --all-features \
 	  $(out)/$(@:build-%=%).raw.wasm -o $(out)/$(@:build-%=%).wasm

@@ -13,6 +13,7 @@ for (const name of [
   'zembed-net.wasm',
   'zembed-python.wasm',
   'zembed-recovery.wasm',
+  'zembed-recovery-programs.wasm',
   'zembed-sh.wasm',
 ]) {
   await Fs.copyFile(

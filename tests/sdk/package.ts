@@ -54,6 +54,17 @@ run('tests/sdk/os.ts')
 // A durable job needs only its own image, in both processes.
 const example = path.join(consumer.path, 'recovery.ts')
 fs.copyFileSync('bindings/ts/examples/recovery.ts', example)
+for (const [name, stdout] of [['python', '42\n'], ['sh', 'hi']]) {
+  const head = child.execFileSync(process.execPath, [example, `create-${name}`], { timeout: 10000 })
+  const result = child.execFileSync(process.execPath, [example, `resume-${name}`], {
+    input: head,
+    timeout: 10000,
+  })
+  strictEqual(result.toString(), stdout)
+}
+// A copy-only deployment omits both interpreters, even when a host can grant scripts.
+fs.unlinkSync(path.join(internal, 'zembed-recovery-programs.wasm'))
+run('tests/sdk/recovery-base.ts')
 const input = child.execFileSync(process.execPath, [example, 'create'], { timeout: 10000 })
 const output = child.execFileSync(process.execPath, [example, 'resume'], { input, timeout: 10000 })
 strictEqual(output.toString(), 'AB')
