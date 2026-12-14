@@ -20,6 +20,7 @@ peak memory in 65. Each [sample](utils/programs.csv) includes process startup.
 | [Two cat jobs](jobs/pairs.md) | BusyBox, dash with GNU cat | BusyBox used less peak memory at all three sizes. |
 | [Resume a pipeline](recovery/pairs.md) | Node with V8 serialization and SQLite | Node won CPU and wall for 50 machines. |
 | [Loopback downloads and Git](network/programs.md) | curl, Wget, Git | Native clients won every cold comparison with the Node SDK. |
+| [Native network jobs](network/native.md) | curl, Wget, Git | Zig won CPU and peak RSS on POST and Git heads but lost elapsed time. |
 
 The [mixed workload](os/README.md) compares Zig, Rust and Wasm with Nanocode and Linux.
 It measures cold and warm passes, resume and concurrent bursts separately.

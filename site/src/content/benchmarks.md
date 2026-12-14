@@ -102,6 +102,13 @@ The [network driver](https://github.com/wevm/zembed/blob/67f0b07/bench/network/R
 |zembed on Node|86.296|85.899|95.382|86.885|
 |Native command|6.680|2.713|6.412|9.104|
 
+The [Zig SDK run](https://github.com/wevm/zembed/blob/4288c4c/bench/network/native.md) kept the SQLite journal and repeated all 24 rounds with fresh command measurements. Zig spent less CPU on POST and Git heads. The installed commands still finished sooner in every case.
+
+|CPU (ms)|curl GET|wget GET|curl POST|Git heads|
+|---|---:|---:|---:|---:|
+|zembed on Zig|4.209|4.172|4.908|3.634|
+|Native command|5.843|2.473|5.920|8.348|
+
 ### Python
 
 The [Python driver](https://github.com/wevm/zembed/blob/7c616a0/bench/python/README.md) checked stdout and exit status across seven rounds. Each process runs the script once here, so startup accounts for much of the difference.
