@@ -377,6 +377,21 @@ describe('request', () => {
     expect(endpoint.paths).toStrictEqual(['PUT /start', 'PUT /end'])
   })
 
+  test('keeps malformed saved hex uncertain without repeating the request', async () => {
+    await using endpoint = await listen()
+    using db = journal()
+    await using os = await Lite.create({ host: local(db, endpoint.port), permissions })
+    expect((await os.net.request(get)).body).toStrictEqual(bytes)
+    using writer = new Sqlite.DatabaseSync(db.path)
+    const corrupt = writer.prepare(`UPDATE zembed_net_hops SET outcome =
+      CAST(json_set(CAST(outcome AS TEXT), '$.response.body', ?) AS BLOB)`)
+    for (const body of ['00f', '00fg']) {
+      corrupt.run(body)
+      await expect(os.net.request(get)).rejects.toThrow('uncertain')
+    }
+    expect(endpoint.paths).toStrictEqual(['GET /'])
+  })
+
   test('bounds ordered response pairs and combined UTF-8 metadata independently', async () => {
     await using endpoint = await listen()
     using db = journal()

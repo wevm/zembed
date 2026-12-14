@@ -44,7 +44,8 @@ function bounded(n: number, max: number) {
   return n
 }
 
-function hex(bytes: Uint8Array = new Uint8Array()) {
+/** Encode a bounded body for the planner or journal, including on Node 24. */
+export function hex(bytes: Uint8Array = new Uint8Array()) {
   if (!(bytes instanceof Uint8Array)) throw new HostError('invalid')
   bounded(bytes.length, 1 << 20)
   if (typeof Uint8Array.prototype.toHex === 'function')
@@ -52,8 +53,11 @@ function hex(bytes: Uint8Array = new Uint8Array()) {
   return Array.from(bytes, (n) => n.toString(16).padStart(2, '0')).join('')
 }
 
-function binary(body: string) {
+/** Decode a hexadecimal body from the planner or journal. */
+export function binary(body: string) {
   if (typeof Uint8Array.fromHex === 'function') return Uint8Array.fromHex(body)
+  // Unlike fromHex, parseInt accepts a partial byte from a corrupt journal.
+  if (body.length % 2 || /[^0-9a-fA-F]/.test(body)) throw new HostError('corrupt')
   const bytes = new Uint8Array(body.length / 2)
   for (let i = 0; i < bytes.length; i++) bytes[i] = parseInt(body.slice(2 * i, 2 * i + 2), 16)
   return bytes

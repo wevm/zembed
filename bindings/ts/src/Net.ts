@@ -1,4 +1,5 @@
 /** One-hop HTTPS transport and durable effects for a scoped machine. @module */
+import * as Internal from './internal/Net.js'
 import { HostError } from './Os.js'
 
 /** Effective network access for one view. */
@@ -161,7 +162,7 @@ export type SqliteOptions = {
 function encode(outcome: Outcome) {
   if ('error' in outcome) return JSON.stringify(outcome)
   const { body, ...fields } = outcome.response
-  return JSON.stringify({ response: { ...fields, body: body.toHex() } })
+  return JSON.stringify({ response: { ...fields, body: Internal.hex(body) } })
 }
 
 function decode(bytes: Uint8Array): Outcome {
@@ -169,7 +170,7 @@ function decode(bytes: Uint8Array): Outcome {
   if ('error' in value) return { error: value.error }
   const { body, ...fields } = value.response
   if (typeof body !== 'string' || body.length > 2 << 20) throw new HostError('corrupt')
-  return { response: { ...fields, body: Uint8Array.fromHex(body) } }
+  return { response: { ...fields, body: Internal.binary(body) } }
 }
 
 /**
