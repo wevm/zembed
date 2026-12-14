@@ -4,6 +4,36 @@ The [Zig SDK worker](native.zig) runs [the example](../../examples/programs.zig)
 
 The cell stops at `calculate`. The host keeps the private volume and receipt in memory and restores the cell from bytes. This checks a lost cell, not process loss, persistent recovery or transfer between SDKs.
 
+## Rust led the serial passes, Nanocode led the 50-process burst
+
+[Raw samples](samples.csv) and [Uphill lines](metrics.txt) cover 20 rounds per stack and fleet size at [1d2aabe](https://github.com/wevm/zembed/commit/1d2aabe157975c57d6be819f8fb7c6a9be20b363). All 24,400 turns passed on Linux 6.1.190+, four Intel Xeon virtual CPUs at 2.60 GHz and 7.8 GiB RAM. The run took 356 seconds.
+
+Times below cover the whole fleet in milliseconds. Wall columns show p50 / p95. CPU, peak RSS in decimal MB, resume and concurrent burst show p50. The last column includes two turns per process.
+
+| Stack | Owners | Cold wall | Warm wall | Warm CPU | Peak MB | Warm resume | Burst |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| native | 1 | 5.96 / 6.83 | 5.01 / 5.82 | 5.01 | 11.60 | 1.17 | 11.67 |
+| rust | 1 | 4.30 / 5.16 | 3.32 / 4.36 | 3.32 | 11.02 | 1.10 | 9.08 |
+| wasm | 1 | 44.52 / 50.76 | 5.62 / 6.34 | 17.38 | 77.66 | 2.79 | 148.79 |
+| nano | 1 | 29.43 / 33.59 | 5.57 / 7.26 | 5.25 | 38.68 | 0.49 | 40.29 |
+| host | 1 | 21.65 / 25.25 | 19.92 / 25.64 | 22.92 | 52.32 | 0.04 | 80.50 |
+| native | 10 | 43.89 / 55.10 | 40.67 / 46.60 | 40.64 | 13.51 | 10.85 | 38.62 |
+| rust | 10 | 34.29 / 42.62 | 31.27 / 38.74 | 31.24 | 12.85 | 10.67 | 42.54 |
+| wasm | 10 | 124.68 / 155.38 | 44.58 / 58.27 | 69.55 | 107.87 | 23.09 | 537.04 |
+| nano | 10 | 245.24 / 287.00 | 49.90 / 58.82 | 47.82 | 81.22 | 4.80 | 117.11 |
+| host | 10 | 212.28 / 232.09 | 188.88 / 217.65 | 204.30 | 56.48 | 0.46 | 224.77 |
+| native | 50 | 226.40 / 234.36 | 213.48 / 226.93 | 213.09 | 21.98 | 56.24 | 1946.35 |
+| rust | 50 | 164.02 / 189.04 | 158.61 / 190.71 | 158.41 | 21.05 | 53.88 | 1862.89 |
+| wasm | 50 | 424.25 / 521.83 | 224.46 / 269.72 | 247.52 | 240.53 | 114.45 | 3156.40 |
+| nano | 50 | 1194.99 / 1334.70 | 258.42 / 358.70 | 247.92 | 257.27 | 23.91 | 1387.57 |
+| host | 50 | 1021.11 / 1286.30 | 966.33 / 1114.73 | 1033.03 | 67.61 | 2.30 | 1726.63 |
+
+Nanocode restored a 988-byte delta against a shared image. Zig serialized 14,822 bytes per session. Copying that many hot bytes took 90 ns at p50. Restoring the cell and finishing the read took 1.17 ms. Raw copy speed alone cannot explain that gap.
+
+The stripped workers measured 2,999,144 bytes for Zig, 3,820,648 for Rust and 100,768,184 for Nanocode. Nanocode built a 20,161,270-byte Python data blob. The optimized Wasm modules totalled 1,196,126 bytes: 778,911 for JavaScript, 245,231 for files and shell, and 171,984 for Python.
+
+The filesystem module exceeds the 18,000-byte ceiling. A clean build of `562c4e0` produced identical bytes. `zig build verify` failed only this budget. No ceiling changed.
+
 ## Run from the repository root
 
 Use Linux x86-64, Zig 0.17.1, Binaryen 133, Rust 1.100.1, Node 26.13.1 and TypeScript 7.0.2. The native stack alone needs only Zig. The Wasm worker needs V8 custom descriptors for Binaryen's optimized volume.
@@ -31,7 +61,7 @@ cp ../nano/target/zembed-os/programs zig-out/bin/bench-os-nano
 zig-out/bin/os-driver 20 zig-out/os.csv native rust wasm nano host > zig-out/os.txt
 ```
 
-The driver appends to `UPHILL_METRICS` if set. Otherwise it prints lines such as `native: os-1-warm-wall-p50 3000000ns` (illustrative). A one-round smoke run checks all fleet sizes. Use at least 20 rounds for percentiles.
+The driver appends to `UPHILL_METRICS` if set. Otherwise it prints lines such as `native: os-1-cold-wall-p50 5962021ns`. A one-round smoke run checks all fleet sizes. Use at least 20 rounds for percentiles.
 
 ## What each stack runs
 
@@ -46,6 +76,8 @@ The driver appends to `UPHILL_METRICS` if set. Otherwise it prints lines such as
 At [562c4e0](https://github.com/wevm/zembed/commit/562c4e05cd7c908aa8a5cb2c754d5f6ff1049789), Rust and TypeScript lack `py` registration. Their adapters drive [the interpreter bridge](../../src/python/bridge.zig) directly. Only scoped SDK files answer reads and appends. These rows cannot establish Python registration or fuel parity.
 
 Before timing, the driver runs each SDK's `check` mode. It requires the allowed answer, denial of a host path and read-only writes, and intact `42B`. Native Zig and Wasm also check unavailable JS host globals and a removed utility. Only `host` launches host utilities.
+
+The host used dash 0.5.12, jq 1.7, GNU coreutils 9.7 and CPython 3.13.5. With Node, the six executables totalled 157,511,336 bytes. That excludes shared libraries and Python's standard library. The driver omits a host size score.
 
 ## Read the samples
 
