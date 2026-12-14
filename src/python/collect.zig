@@ -6,7 +6,7 @@ const v = @import("value.zig");
 const assert = std.debug.assert;
 const max_items = 1 << 16;
 
-fn reads(ins: bc.Instruction, name: []const u8) bool {
+pub fn reads(ins: bc.Instruction, name: []const u8) bool {
     return (ins.op == .load or ins.op == .load_local) and std.mem.eql(u8, ins.text, name);
 }
 
@@ -74,8 +74,20 @@ pub fn batch(ctx: anytype, it: *v.Iterator, floor: u64) v.Error!bool {
 pub const Builder = struct {
     values: std.ArrayList(v.Value) = .empty,
     entries: std.ArrayList(v.Entry) = .empty,
+    distinct: bool = false,
     // Zero marks an empty slot. One-based indices survive entry buffer growth.
     slots: []u32 = &.{},
+
+    // A range never repeats an integer and decimal conversion is injective. Reserve
+    // only if the arena can hold even the longest spelling of every key.
+    pub fn reserveRange(self: *Builder, ctx: anytype, len: i64) v.Error!void {
+        assert(self.entries.items.len == 0);
+        assert(len > 0);
+        self.distinct = true;
+        const remaining = ctx.heap.len - ctx.arena.end_index;
+        if (len <= max_items and len <= remaining / (@sizeOf(v.Entry) + 20))
+            try self.entries.ensureTotalCapacityPrecise(ctx.alloc, @intCast(len));
+    }
 
     pub fn append(self: *Builder, ctx: anytype, value: v.Value) v.Error!void {
         assert(self.entries.items.len == 0);
@@ -89,6 +101,11 @@ pub const Builder = struct {
         assert(self.values.items.len == 0);
         if (key != .str) return error.TypeError;
         const n = self.entries.items.len;
+        if (self.distinct) {
+            if (n == max_items) return error.LimitExceeded;
+            try ctx.charge(1);
+            return self.entries.append(ctx.alloc, .{ .key = key.str, .value = value });
+        }
         if (n < max_items and n * 2 == self.slots.len) {
             const slots = try ctx.alloc.alloc(u32, @max(16, n * 4));
             @memset(slots, 0);

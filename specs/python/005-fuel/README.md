@@ -27,6 +27,12 @@ Fall back before an invalid conversion or overflow. Other bounded primitives can
 The [integer batch](../../../src/python/collect.zig) accepts only pure arithmetic on the target and itself or an integer literal.
 A map costs eight units. A filter costs six for a rejection and ten for an acceptance. Partial iterations use ordinary dispatch.
 
+For `{f(x): x for x in items}`, resolve `f` after the iterable. Batch integer items only when `f` names the `str` or `repr` builtin.
+Each item costs eight instructions, its decimal bytes and the dictionary insertion. A noninteger returns to dispatch before conversion.
+
+Ranges have distinct decimal keys. Both dispatch and batches append them in order without hash probes.
+Lists can repeat keys, so both paths charge the same probes and replace values in place.
+
 ## Alternatives
 
 A closed form could hide intermediate overflow or skip a budget boundary.

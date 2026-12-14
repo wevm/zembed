@@ -71,6 +71,25 @@ The JSONL workload adapts [cell-stats.py](https://github.com/nanocodexyz/nanocod
 It sums one numeric field instead of retaining all rows. The benchmark does not run the full script.
 Set `RUSTPYTHON` to the absolute path of the pinned executable for `node tests/python/run.ts`.
 
+## Integer dictionary keys
+
+The [index samples](indices.csv) compare the same three engines on CPU 2 across 420 processes.
+`index` builds 512 decimal keys from a range and reads the last one. Each pair compares one build with 65 to reduce startup noise.
+
+| Median | Zembed | CPython | Embedded RustPython |
+| --- | ---: | ---: | ---: |
+| CPU per extra index | 24.656 µs | 38.578 µs | 182.328 µs |
+| Cold CPU | 220 µs | 10,170 µs | 21,695 µs |
+| Cold peak RSS | 753,664 B | 9,027,584 B | 24,256,512 B |
+| Batch peak RSS | 2,424,832 B | 8,982,528 B | 24,371,200 B |
+| CPU per extra join | 0.975 µs | 0.727 µs | 6.423 µs |
+
+The [shorter workload](../../tests/python/comprehensions.zig) fits both `b236dca` and the new interpreter.
+Across 210 pairs per build, CPU per extra index fell from 134.875 to 23.250 µs. Median peak RSS for nine builds fell from 1,476 to 960 KiB.
+
+Zembed's executable grew from 648,424 to 650,600 bytes. The separate Wasm image grew from 187,336 to 188,671 bytes.
+`index-mixed` checks repeated IDs and a string that replaces an integer. The unrelated `join` workload still favors CPython.
+
 ## Reproduce
 
 Use Zig 0.17.1 and Rust 1.100.1. Start at the Zembed root with a fresh sibling scratch directory.

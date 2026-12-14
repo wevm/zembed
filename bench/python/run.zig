@@ -78,6 +78,21 @@ const cases = [_]Case{
         .extra = 256,
     },
     .{
+        // A longer batch separates construction from interpreter startup noise.
+        .name = "index",
+        .body = "print({str(i): i for i in range(512)}['511'])",
+        .expected = "511\n",
+        .extra = 64,
+    },
+    .{
+        // Duplicate IDs must replace values, even when a string collides with an integer.
+        .name = "index-mixed",
+        .setup = "ids = [21, -3, 21, '21', 5, -3]\n",
+        .body = "print({str(i): i for i in ids})",
+        .expected = "{'21': '21', '-3': -3, '5': 5}\n",
+        .extra = 256,
+    },
+    .{
         .name = "join",
         .setup = "files = {'a':'11', 'b':'31'}\n",
         .body =
