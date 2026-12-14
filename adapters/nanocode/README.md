@@ -1,0 +1,80 @@
+# Nanocode worker
+
+Run `cargo test --locked -j2` here. The standalone workspace pins Nanocode at
+`3bd6e6f9e1b4343e962145e738f57ea18c12ac04`. The [integration cases](tests/worker.rs)
+install `Workspace` through the Rust SDK's `Mount` and inspect Nanocode's `MemStore` directly.
+
+## Host contract
+
+Pass `Workspace::new` the live `Arc<dyn Store>`, authenticated binding, Nanocode caps,
+grant ceiling and one private local directory. Provision an empty directory once with
+`Workspace::provision`. Every later owner opens the same directory without provisioning.
+
+The host must scope the store to the tenant, provider and incarnation. Nanocode's
+`Store` accepts only a workspace name. It cannot authenticate a different backend that
+claims the same identity. Never reassign an incarnation, roll back the journal or expose
+its directory to guests.
+
+Use a local filesystem with exclusive directory locks, atomic rename and file and directory
+sync. The adapter holds the lock from epoch validation through receipt publication. Run it
+on a blocking worker. It cannot coordinate independent journals or fence other Nanocode clients.
+
+## Journal bounds
+
+`provision_with_budget(bytes)` sets a lifetime effect budget. `provision()` selects 128 MiB.
+Both modes reserve the intent and worst-case receipt before dispatch. The fixed claim file
+and filesystem metadata sit outside this accounting. Neither mode evicts receipts to free space.
+
+The local mode writes and syncs a full receipt slot before dispatch. It charges each pair
+its encoded bytes plus 8 KiB. Gate mode reserves encoded bytes against the local budget.
+Nanocode offers no physical space reservation. Storage failures can still leave an unresolved effect.
+
+The claim records a pending guard before dispatch. A bare intent blocks fresh IDs across
+claims, even when current bytes resemble success. A definite precommit size refusal permits
+an exact retry under a wider grant. A missing or incompatible claim never starts a new journal.
+
+## Gate mode
+
+Call `Workspace::new(...).with_gates(store)` before provisioning and on each reconnect.
+The host supplies `Arc<dyn GateStore>` and keeps the local directory for grants, epoch,
+budget, pending guard and gate position. The directory contains no intent or receipt payloads.
+
+The [adapter](src/journal/gates.rs) claims a dedicated session once. It calls `GateStore::append`
+for each `StoredFact::Intent` and `StoredFact::EffectResult` in separate harness input envelopes.
+It checks `tip` and streams the full history through `live` on each lookup. Cost grows with retained bytes.
+
+Do not share that session with agent turns. The [agent bridge](https://github.com/nanocodexyz/nanocode/blob/3bd6e6f9e1b4343e962145e738f57ea18c12ac04/crates/runtime/agent/src/gate_log.rs#L53-L66)
+uses `GateFactLog`, whose [fold](https://github.com/nanocodexyz/nanocode/blob/3bd6e6f9e1b4343e962145e738f57ea18c12ac04/crates/runtime/gates/src/facts.rs#L753-L766)
+ignores results without a matching model tool use. The adapter uses the lower-level gate API,
+not `FactLog::append` or a fabricated model turn.
+
+Gate mode rejects missing sessions, epoch changes, history gaps and compaction. Replay can
+recover a confirmed result after a lost acknowledgment. Recovery retains the full reservation.
+A pending guard without a matching receipt requires external reconciliation. Never reset it
+from workspace contents.
+
+## Integration evidence
+
+`cargo test --locked --offline -j2` ran ten cases on Linux. Two writes produced four
+`MemoryGates` appends. Replay returned `AB` at revision 1 without another append. A new
+read returned `ABC` at revision 2. A lost intent acknowledgment left the workspace at revision 0.
+
+Both modes refused a fresh ID after an ambiguous workspace commit. Both retried the same
+append after a 2-byte grant grew to 1,024 bytes. The cases reopen workers, not processes.
+They cover `MemoryGates` and `MemStore`, not SQL persistence, power loss or distributed leases.
+
+## Upstream limits
+
+* [Runtime jobs](https://github.com/nanocodexyz/nanocode/blob/3bd6e6f9e1b4343e962145e738f57ea18c12ac04/crates/runtime/workspace/src/worker.rs#L23-L39)
+  lack versioned reads, conditional writes and effect IDs. A runtime handle alone cannot serve this mount.
+* [Append](https://github.com/nanocodexyz/nanocode/blob/3bd6e6f9e1b4343e962145e738f57ea18c12ac04/crates/core/workspace-fs/src/fs.rs#L644-L695)
+  awaits a blob before [commit](https://github.com/nanocodexyz/nanocode/blob/3bd6e6f9e1b4343e962145e738f57ea18c12ac04/crates/core/workspace-fs/src/fs.rs#L507-L524)
+  samples the mutable manifest. The adapter instead builds a `Batch` from the original manifest.
+  It allows one fresh lookup after a missing blob or definite stale append refusal. It rejects links and revision overflow.
+* [SharedJournal](https://github.com/nanocodexyz/nanocode/blob/3bd6e6f9e1b4343e962145e738f57ea18c12ac04/crates/core/cell-journal/src/lib.rs#L89-L166)
+  publishes in-memory cell events. It cannot fence owners or persist workspace receipts.
+  The adapter owns the file-effect journal. No atomic transaction joins that journal and the workspace.
+
+Bulk recovery requires the original ordered requests and stable IDs. The SDK walks the list
+again. The worker returns confirmed receipts without dispatch and stops at an unresolved intent.
+The mount provides no bulk transaction or batch identity.

@@ -1,0 +1,423 @@
+//! Drive the Rust SDK against a real Nanocode store with deterministic peer commits.
+
+use nanocode_durability_core::StoreFuture;
+use nanocode_gatelog::{Fault, MemoryGates};
+use nanocode_sync::block_on;
+use nanocode_workspace_fs::{Batch, Blob, Caps, Digest, Failure, Manifest, MemStore, Store};
+use std::path::PathBuf;
+use std::sync::{
+    Arc,
+    atomic::{AtomicBool, Ordering},
+};
+use zembed::{
+    Os,
+    os::{
+        self,
+        mount::{Binding, Error, Grants, Mount, Op, Reply, Request, Worker},
+    },
+};
+use zembed_nanocode::Workspace;
+
+const CAPS: Caps = Caps {
+    file_bytes: 1024,
+    workspace_bytes: 4096,
+    paths: 32,
+    ops: 8,
+    path_bytes: 128,
+};
+const GRANTS: Grants = Grants {
+    read: true,
+    write: true,
+    max_bytes: 1024,
+};
+
+fn binding() -> Binding {
+    Binding {
+        tenant: "tenant".into(),
+        provider: "nanocode".into(),
+        workspace: "live".into(),
+        incarnation: "first".into(),
+    }
+}
+
+#[derive(Default)]
+struct Interleave {
+    store: MemStore,
+    after_blob: AtomicBool,
+    lose_ack: AtomicBool,
+    lose_result: std::sync::OnceLock<Arc<MemoryGates>>,
+}
+
+impl Store for Interleave {
+    fn load<'a>(&'a self, name: &'a str) -> StoreFuture<'a, Result<Manifest, Failure>> {
+        self.store.load(name)
+    }
+
+    fn blob<'a>(&'a self, digest: &'a Digest) -> StoreFuture<'a, Result<Blob, Failure>> {
+        Box::pin(async move {
+            let held = self.store.blob(digest).await?;
+            if self.after_blob.swap(false, Ordering::SeqCst) {
+                assert_eq!(&**held.bytes(), b"A");
+                let head = self.store.load("live").await?;
+                let peer = Blob::new(b"AB".to_vec().into());
+                let put = nanocode_workspace_fs::Op::Put {
+                    path: "file".into(),
+                    digest: *peer.digest(),
+                    size: 2,
+                    mode: 0o644,
+                    mtime_ns: 1,
+                };
+                let change = head.apply(1, &[put], &CAPS)?;
+                let batch = Batch::new(change, |_| Some(peer.clone())).map_err(Failure::Missing)?;
+                assert_eq!(self.store.commit("live", &batch).await?, 2);
+            }
+            Ok(held)
+        })
+    }
+
+    fn commit<'a>(
+        &'a self,
+        name: &'a str,
+        batch: &'a Batch,
+    ) -> StoreFuture<'a, Result<u64, Failure>> {
+        Box::pin(async move {
+            let version = self.store.commit(name, batch).await?;
+            if self.lose_ack.swap(false, Ordering::SeqCst) {
+                return Err(Failure::Backend("lost acknowledgement".into()));
+            }
+            if version == 1
+                && let Some(gates) = self.lose_result.get()
+            {
+                gates.fault_next(Fault::After);
+            }
+            Ok(version)
+        })
+    }
+}
+
+struct Host {
+    data: Arc<Interleave>,
+    dir: PathBuf,
+    gates: Option<Arc<MemoryGates>>,
+}
+
+impl Drop for Host {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.dir);
+    }
+}
+
+impl Host {
+    fn new(name: &str) -> Result<Self, Error> {
+        Self::configured(name, None, 128 << 20)
+    }
+
+    fn configured(name: &str, gates: Option<Arc<MemoryGates>>, budget: u64) -> Result<Self, Error> {
+        let dir = PathBuf::from(env!("CARGO_TARGET_TMPDIR"))
+            .join(format!("{}-{name}", std::process::id()));
+        std::fs::create_dir(&dir).map_err(unavailable)?;
+        let host = Self {
+            data: Arc::default(),
+            dir,
+            gates,
+        };
+        host.worker()
+            .provision_with_budget(budget)
+            .map_err(unavailable)?;
+        Ok(host)
+    }
+
+    fn worker(&self) -> Workspace {
+        let worker = Workspace::new(self.data.clone(), binding(), CAPS, GRANTS, self.dir.clone());
+        match &self.gates {
+            Some(store) => worker.with_gates(store.clone()),
+            None => worker,
+        }
+    }
+
+    fn os(&self) -> Result<Os, Error> {
+        Os::create_lite(os::Create {
+            programs: vec![os::fs()],
+            mount: Some(Mount {
+                binding: binding(),
+                grants: GRANTS,
+                worker: Arc::new(self.worker()),
+            }),
+            ..os::Create::default()
+        })
+        .map_err(unavailable)
+    }
+
+    fn check(&self, bytes: &[u8], revision: u64) -> Result<(), Error> {
+        let head = block_on(self.data.store.load("live")).map_err(unavailable)?;
+        assert_eq!(head.version(), revision);
+        let digest = head
+            .get("file")
+            .and_then(nanocode_workspace_fs::Entry::digest)
+            .ok_or(Error::NotFound)?;
+        let file = block_on(self.data.store.blob(&digest)).map_err(unavailable)?;
+        assert_eq!(&**file.bytes(), bytes);
+        Ok(())
+    }
+}
+
+fn unavailable<E: std::fmt::Debug>(cause: E) -> Error {
+    use std::io::Write;
+    let _ = writeln!(std::io::stderr(), "{cause:?}");
+    Error::Unavailable
+}
+
+fn append(id: &str, bytes: &[u8]) -> Request {
+    Request {
+        id: id.into(),
+        path: "/w/file".into(),
+        op: Op::Append,
+        bytes: bytes.into(),
+        expected_revision: None,
+    }
+}
+
+fn read(id: &str) -> Request {
+    Request {
+        op: Op::Read,
+        ..append(id, b"")
+    }
+}
+
+fn reply(bytes: &[u8], revision: u32) -> Reply {
+    Reply {
+        bytes: bytes.into(),
+        revision,
+    }
+}
+
+#[test]
+fn delayed_read_and_stale_edit() -> Result<(), Error> {
+    let host = Host::new("read")?;
+    let os = host.os()?;
+    let session = os.mount()?;
+    session.execute(&append("seed", b"A"))?;
+    host.data.after_blob.store(true, Ordering::SeqCst);
+    let observed = session.execute(&read("snapshot"))?;
+    assert_eq!(observed, reply(b"A", 1));
+    let edit = Request {
+        op: Op::Replace,
+        expected_revision: Some(observed.revision),
+        ..append("edit", b"X")
+    };
+    assert_eq!(session.execute(&edit), Err(Error::Conflict));
+    host.check(b"AB", 2)?;
+    let current = Request {
+        id: "fresh".into(),
+        expected_revision: Some(2),
+        ..edit
+    };
+    assert_eq!(session.execute(&current)?, reply(b"X", 3));
+    assert_eq!(session.execute(&current)?, reply(b"X", 3));
+    host.check(b"X", 3)
+}
+
+#[test]
+fn delayed_append_rebuilds_suffix() -> Result<(), Error> {
+    let host = Host::new("append")?;
+    let os = host.os()?;
+    let session = os.mount()?;
+    session.execute(&append("seed", b"A"))?;
+    host.data.after_blob.store(true, Ordering::SeqCst);
+    assert_eq!(session.execute(&append("late", b"C"))?, reply(b"ABC", 3));
+    host.check(b"ABC", 3)
+}
+
+#[test]
+fn receipts_survive_new_worker_and_fence() -> Result<(), Error> {
+    let host = Host::new("replay")?;
+    let os = host.os()?;
+    let old = os.mount()?;
+    old.execute(&append("seed", b"A"))?;
+    let effect = append("saved", b"B");
+    assert_eq!(old.execute(&effect)?, reply(b"AB", 2));
+    old.execute(&read("snapshot"))?;
+    let other = Binding {
+        workspace: "other".into(),
+        ..binding()
+    };
+    assert_eq!(host.worker().claim(&other, GRANTS), Err(Error::Binding));
+    let substitute = Workspace::new(
+        host.data.clone(),
+        other.clone(),
+        CAPS,
+        GRANTS,
+        host.dir.clone(),
+    );
+    assert_eq!(substitute.claim(&other, GRANTS), Err(Error::Binding));
+    assert_eq!(old.execute(&append("advance", b"C"))?, reply(b"ABC", 3));
+    let restored = host.os()?;
+    let new = restored.mount()?;
+    assert_eq!(old.execute(&effect), Err(Error::Fenced));
+    assert_eq!(old.execute(&append("old", b"X")), Err(Error::Fenced));
+    assert_eq!(new.execute(&effect)?, reply(b"AB", 2));
+    assert_eq!(new.execute(&read("snapshot"))?, reply(b"AB", 2));
+    assert_eq!(new.execute(&append("saved", b"X")), Err(Error::Conflict));
+    assert_eq!(new.execute(&read("current"))?, reply(b"ABC", 3));
+    host.check(b"ABC", 3)
+}
+
+#[test]
+fn bulk_replays_prefix_without_dispatch() -> Result<(), Error> {
+    let host = Host::new("prefix")?;
+    let batch = [append("a", b"A"), append("b", b"B"), append("c", b"CDE")];
+    let os = host.os()?;
+    let view = os
+        .scope(os::Scope {
+            mount: Some(Grants {
+                max_bytes: 2,
+                ..GRANTS
+            }),
+            ..os::Scope::default()
+        })
+        .map_err(unavailable)?;
+    assert_eq!(view.mount()?.bulk(&batch), Err(Error::Limit));
+    host.check(b"AB", 2)?;
+    let results = host.os()?.mount()?.bulk(&batch)?;
+    assert_eq!(
+        results,
+        [reply(b"A", 1), reply(b"AB", 2), reply(b"ABCDE", 3)]
+    );
+    host.check(b"ABCDE", 3)
+}
+
+#[test]
+fn ambiguous_commit_blocks_bulk_suffix() -> Result<(), Error> {
+    let host = Host::new("lost")?;
+    check_lost(&host)?;
+    let gated = Host::configured("lost-gated", Some(Arc::default()), 128 << 20)?;
+    check_lost(&gated)
+}
+
+fn check_lost(host: &Host) -> Result<(), Error> {
+    host.data.lose_ack.store(true, Ordering::SeqCst);
+    let batch = [append("lost", b"A"), append("next", b"B")];
+    assert_eq!(host.os()?.mount()?.bulk(&batch), Err(Error::Uncertain));
+    assert_eq!(host.os()?.mount()?.bulk(&batch), Err(Error::Uncertain));
+    assert_eq!(
+        host.os()?.mount()?.execute(&append("new", b"X")),
+        Err(Error::Uncertain)
+    );
+    host.check(b"A", 1)
+}
+
+#[test]
+fn larger_claim_retries_precommit_limit() -> Result<(), Error> {
+    let host = Host::new("limit")?;
+    retry_limit(&host)?;
+    let gated = Host::configured("gate-limit", Some(Arc::default()), 128 << 20)?;
+    retry_limit(&gated)
+}
+
+fn retry_limit(host: &Host) -> Result<(), Error> {
+    let os = host.os()?;
+    os.mount()?.execute(&append("seed", b"AB"))?;
+    let view = os
+        .scope(os::Scope {
+            mount: Some(Grants {
+                max_bytes: 2,
+                ..GRANTS
+            }),
+            ..os::Scope::default()
+        })
+        .map_err(unavailable)?;
+    let effect = append("third", b"C");
+    assert_eq!(view.mount()?.execute(&effect), Err(Error::Limit));
+    host.check(b"AB", 1)?;
+    assert_eq!(host.os()?.mount()?.execute(&effect)?, reply(b"ABC", 2));
+    host.check(b"ABC", 2)
+}
+
+#[test]
+fn reserve_receipt_before_dispatch() -> Result<(), Error> {
+    // One local pair fits, but another pair would exceed the budget at the grant ceiling.
+    let host = Host::configured("budget", None, 19000)?;
+    let effect = append("one", b"A");
+    host.os()?.mount()?.execute(&effect)?;
+    assert_eq!(
+        host.os()?.mount()?.execute(&append("two", b"B")),
+        Err(Error::Limit)
+    );
+    assert_eq!(host.os()?.mount()?.execute(&effect)?, reply(b"A", 1));
+    host.check(b"A", 1)?;
+    let gates = Arc::new(MemoryGates::new());
+    let limited = Host::configured("gate-budget", Some(gates.clone()), 1024)?;
+    assert_eq!(limited.os()?.mount()?.execute(&effect), Err(Error::Limit));
+    assert_eq!(gates.meter().appends, 0);
+    assert_eq!(
+        block_on(limited.data.store.load("live"))
+            .map_err(unavailable)?
+            .version(),
+        0
+    );
+    Ok(())
+}
+
+#[test]
+fn gate_facts_replay_without_local_receipts() -> Result<(), Error> {
+    let gates = Arc::new(MemoryGates::new());
+    let host = Host::configured("facts", Some(gates.clone()), 128 << 20)?;
+    let os = host.os()?;
+    let first = os.mount()?;
+    let saved = append("saved", b"AB");
+    first.execute(&saved)?;
+    first.execute(&append("advance", b"C"))?;
+    assert_eq!(gates.meter().appends, 4);
+    assert_eq!(
+        std::fs::read_dir(&host.dir).map_err(unavailable)?.count(),
+        1
+    );
+    let wrong = host.worker().with_gates(Arc::new(MemoryGates::new()));
+    assert_eq!(wrong.claim(&binding(), GRANTS), Err(Error::Binding));
+    assert_eq!(first.execute(&saved)?, reply(b"AB", 1));
+    let restored = host.os()?;
+    let second = restored.mount()?;
+    assert_eq!(first.execute(&saved), Err(Error::Fenced));
+    assert_eq!(second.execute(&saved)?, reply(b"AB", 1));
+    assert_eq!(second.execute(&append("saved", b"X")), Err(Error::Conflict));
+    assert_eq!(gates.meter().appends, 4);
+    assert_eq!(second.execute(&read("current"))?, reply(b"ABC", 2));
+    assert_eq!(gates.meter().appends, 6);
+    host.check(b"ABC", 2)
+}
+
+#[test]
+fn confirmed_gate_result_releases_pending_guard() -> Result<(), Error> {
+    let gates = Arc::new(MemoryGates::new());
+    let host = Host::configured("result-ack", Some(gates.clone()), 128 << 20)?;
+    assert!(host.data.lose_result.set(gates.clone()).is_ok());
+    let effect = append("saved", b"AB");
+    assert_eq!(host.os()?.mount()?.execute(&effect), Err(Error::Uncertain));
+    assert_eq!(gates.meter().appends, 2);
+    assert_eq!(host.os()?.mount()?.execute(&effect)?, reply(b"AB", 1));
+    assert_eq!(gates.meter().appends, 2);
+    host.os()?.mount()?.execute(&append("next", b"C"))?;
+    host.check(b"ABC", 2)
+}
+
+#[test]
+fn lost_gate_ack_blocks_dispatch_across_claims() -> Result<(), Error> {
+    let gates = Arc::new(MemoryGates::new());
+    let host = Host::configured("gate-lost", Some(gates.clone()), 128 << 20)?;
+    gates.fault_next(Fault::After);
+    let effect = append("uncertain", b"A");
+    assert_eq!(host.os()?.mount()?.execute(&effect), Err(Error::Uncertain));
+    assert_eq!(host.os()?.mount()?.execute(&effect), Err(Error::Uncertain));
+    assert_eq!(
+        host.os()?.mount()?.execute(&append("new", b"X")),
+        Err(Error::Uncertain)
+    );
+    assert_eq!(gates.meter().appends, 1);
+    assert_eq!(
+        block_on(host.data.store.load("live"))
+            .map_err(unavailable)?
+            .version(),
+        0
+    );
+    Ok(())
+}
