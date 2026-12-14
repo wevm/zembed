@@ -176,7 +176,7 @@ calls by name and arguments alone.
 
 ### Recovery order
 
-`job({ id })` recovers the live handle or its retained receipt. Reconcile the journal before
+`os.getJob({ id })` recovers the live handle or its retained receipt. Reconcile the journal before
 new dispatch. Consult provider evidence only for the exact saved operation. Apply the first
 matching row to a validated head.
 

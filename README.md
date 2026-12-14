@@ -38,7 +38,7 @@ const os = await Os.create({
 })
 
 try {
-  const result = await os.exec({ language: 'psh', source: 'sort names.txt > sorted.txt' })
+  const result = await os.psh.exec({ source: 'sort names.txt > sorted.txt' })
   if (result.status !== 'exited' || result.code !== 0) throw new Error(result.stderr)
 
   const { text } = await os.files.read({ path: 'sorted.txt' })

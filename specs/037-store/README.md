@@ -26,7 +26,7 @@ import { sqlite } from 'zembed/stores'
 using db = new DatabaseSync('agent.db')
 const os = await Os.create({ store: sqlite(db), programs: [javascript()] })
 try {
-  await os.spawn({ id: 'run-8', language: 'js', source: 'text(6 * 7)' })
+  await os.spawn({ id: 'run-8', command: 'js', args: ['-e', 'text(6 * 7)'] })
   await os.suspend()
 } finally {
   await os.close()
@@ -35,7 +35,7 @@ try {
 // The next owner can also open the same file in another process.
 const next = await Os.restore({ store: sqlite(db), programs: [javascript()] })
 try {
-  const job = await next.job({ id: 'run-8' })
+  const job = await next.getJob({ id: 'run-8' })
   console.log((await job.wait()).output)
 } finally {
   await next.close()

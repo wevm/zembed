@@ -18,11 +18,11 @@ out of portable state.
 
 ```text
 Host handles and the authority each retains:
-Os.create(options) -> owner  -> close, private fork/apply, stored id/suspend/job
+Os.create(options) -> owner  -> close, private fork/apply, stored id/suspend/getJob
                        | scope(options)
                        v
-                      view   -> scope, capabilities, fs, optional files, exec, spawn
-                       | spawn(command)
+                      view   -> scope, capabilities, fs, exec, spawn, installed programs and tools
+                       | spawn({ command, args })
                        v
                       job    -> id, stdin, wait, cancel
 ```
@@ -94,9 +94,13 @@ prefix, fall back after dispatch or reroute a denial. Check dynamic command name
 
 ### Program admission
 
-Accept exactly one of literal `argv` and `language` with `source`. Reject duplicate registrations,
-empty command names and missing top-level programs before effects. Source and direct execution
-require the same program permission. Only a shell parses shell syntax.
+`os.exec({ command: 'cat', args: ['names.txt'] })` passes arguments literally. `os.spawn` takes
+the same command and returns a job. Only a shell parses shell syntax. Reject duplicate
+registrations, empty command names and missing top-level programs before effects.
+
+Each installed interpreter exposes its own namespace. Pass source to `os.js.exec`,
+`os.psh.exec` or `os.python.exec`. Check the same `run` permission for source and commands.
+Registration determines which methods exist. A scope can restrict their use.
 
 Freeze one registry per owner. Bind each command and language to a program and its image identity.
 Resolve names against that registry, never the host's `PATH`. Check `run` even when the shell
@@ -104,7 +108,7 @@ can execute a utility in process. A shell builtin still needs permission for eac
 
 | Optional registration | Entry points | Boundary |
 | --- | --- | --- |
-| `javascript()` | `js`, optional `ts` | A fresh cell uses the job's files, budget and named guest tools. |
+| `javascript()` | `os.js`, `js -e <source>`, optional `ts` | Each cell uses the caller's files, budget and named guest tools. |
 | `psh()` | `psh`, `cat`, `sort` and other declared utilities | Use the kernel's files, pipes and child requests. Builtins need not be direct commands. |
 | `python()` | `python3`, source `python` | Load RustPython and its data separately. Advertise supported modules. |
 | `command()` | Host name | A trusted handler receives scoped streams, files, arguments and a stop signal. |
@@ -129,6 +133,47 @@ An adapter without handoff support may run in memory. A persistent owner needs
 Reject a nonportable program before it starts, including a child that a shell launches later.
 A synchronous file API needs immediate answers or a way to park that preserves the call stack.
 Never block the Wasm driver on its own event loop.
+
+### JavaScript sessions
+
+`os.js.exec({ source })` starts fresh. `os.js.session.create()` keeps one JavaScript realm
+across [sequential turns](../018-cells/README.md#session-turns). Both paths share the machine's
+files. Other programs share neither the realm nor its globals.
+
+```ts
+// Proposed API. Restore a JavaScript binding without rewinding the workspace.
+import { Os } from 'zembed'
+import { javascript } from 'zembed/programs'
+
+const os = await Os.create({ programs: [javascript()] })
+try {
+  const session = os.js.session.create()
+  await session.exec({ source: 'globalThis.count = 40' })
+  const snapshot = session.snapshot()
+  session.close()
+
+  const resumed = os.js.session.restore({ snapshot })
+  const result = await resumed.exec({ source: 'text(globalThis.count + 2)' })
+  console.log(result.output) // [{ type: 'text', text: '42' }]
+  resumed.close()
+} finally {
+  await os.close()
+}
+```
+
+`os.js.spawn` and `session.spawn` return a manual cell. The caller inspects `state`, calls
+`proceed` on a pause and settles a pending call with `resolve` or `reject`. `os.js.restore`
+resumes an independent cell. Use `os.js.session.restore` for a session snapshot.
+
+Snapshot a session while idle, paused or waiting. Restore exposes an unfinished turn through
+`session.current` without dispatch. Reject another turn with `busy` until the current one ends.
+Closing the session invalidates its turn. Closing the owner invalidates every session.
+
+A snapshot grants no authority. Validate the image, saved limits and current scope before
+resuming. Never replace providers or repeat an effect on restore. Only [machine recovery][recovery]
+can restore a job's files, pipes, charges and delivery order together.
+
+[recovery]: ../036-handoff/README.md#recovery-order
 
 ### The driver owns the run loop
 
@@ -171,7 +216,7 @@ until delivery. Advance by the acknowledged count once and offer only the remain
 An empty request completes immediately. A wait consumes no bytes. Reject a successful zero
 count for a nonempty write or a count larger than the offer. A yield retains no guest pointer.
 
-`exec` means `spawn` followed by `wait`. Input defaults to EOF. Only `spawn` accepts a pipe.
+`os.exec` means `os.spawn` followed by `wait`. Input defaults to EOF. Only jobs accept a pipe.
 `stdin.end()` sends EOF. Drain both output streams even without a listener. Sequence byte and
 guest output events per job. Streamed events do not certify publication.
 
