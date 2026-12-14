@@ -176,27 +176,111 @@ fn pythonEffect(ctx: *anyopaque, io: std.Io, epoch: u32, r: M.Request, out: []u8
 
 fn storedShell(init: std.process.Init) !void {
     var worker = Worker{};
+    var adapter = worker.adapter();
+    adapter.execute = Nested.effect;
     var store = sdk.Os.MemoryStore{ .gpa = init.gpa, .io = init.io };
     defer store.deinit();
     var os = try sdk.Os.createLite(init.gpa, init.io, .{
         .programs = &.{ sdk.fs(), sdk.sh() },
-        .mount = .{ .binding = original, .worker = worker.adapter(), .grants = writer },
+        .mount = .{ .binding = original, .worker = adapter, .grants = writer },
     });
     defer os.deinit();
     const view = try os.scope(.{ .programs = &.{ "sh", "fs", "printf", "cat" } });
+    var nested = Nested{ .view = view, .store = store.store() };
+    worker.nested = &nested;
+    try fails(error.Storage, nested.copy(view));
+    // Lose the append reply. A different scope cannot consume the pending receipt.
+    worker.lose = true;
     for (0..16) |_| {
-        var result = try view.sh.advance(.{
-            .job = "copy",
-            .store = store.store(),
-            .source = "printf B | cat >> /w/log; cat /w/log",
-        }) orelse continue;
+        const step = nested.copy(view) catch |err| {
+            if (err != error.Unavailable) return err;
+            break;
+        };
+        try expect(step == null);
+    } else return error.Limit;
+    try equal("AB", worker.file.slice());
+    worker.lose = false;
+    const reader = try view.scope(.{ .mount = .{ .read = true, .max_bytes = 16 } });
+    try fails(error.Denied, nested.copy(reader));
+    try expect(worker.epoch == 1);
+    for (0..16) |_| {
+        var result = try nested.copy(view) orelse continue;
         defer result.deinit();
+        try nested.run("fresh", "cat /w/log", "X");
         try equal("AB", result.stdout);
-        try expect(worker.used == 2);
+        try equal("", result.stderr);
+        try expect(result.exit_code == 0);
+        try expect(worker.used == 6);
         return;
     }
     return error.Limit;
 }
+
+// Each callback borrows outer bytes across another job on the same owner and store.
+const Nested = struct {
+    const Store = sdk.Os.JobStore;
+    const Bytes = []const u8;
+    view: sdk.Os.View,
+    store: Store,
+    interrupt: bool = true,
+
+    fn copy(self: *Nested, view: sdk.Os.View) !?sdk.Os.Shell.Output {
+        return view.sh.advance(.{
+            .job = "copy",
+            .store = .{ .context = self, .load = load, .compare_exchange = save },
+            .source = "printf B | cat >> /w/log; cat /w/log",
+        });
+    }
+
+    fn run(self: *Nested, job: Bytes, source: Bytes, expected: Bytes) !void {
+        for (0..16) |_| {
+            var result = try self.view.sh.advance(.{
+                .job = job,
+                .source = source,
+                .store = self.store,
+            }) orelse continue;
+            defer result.deinit();
+            try equal(expected, result.stdout);
+            try equal("", result.stderr);
+            try expect(result.exit_code == 0);
+            return;
+        }
+        return error.Limit;
+    }
+
+    fn load(ctx: *anyopaque, job: Bytes, out: []u8) Store.Error!?Store.Head {
+        const self: *Nested = @ptrCast(@alignCast(ctx));
+        if (self.interrupt) {
+            self.interrupt = false;
+            @memcpy(out[0..7], "partial");
+            return error.Storage;
+        }
+        // Neither a partial load nor the prior head may leak into the next callback.
+        if (!std.mem.allEqual(u8, out[0..7], 0)) return error.Storage;
+        const row = try self.store.load(self.store.context, job, out) orelse return null;
+        if (row.token == 1) self.run("load", "printf loaded", "loaded") catch return error.Storage;
+        return row;
+    }
+
+    fn save(ctx: *anyopaque, proposal: Store.Proposal) Store.Error!Store.Exchange {
+        const self: *Nested = @ptrCast(@alignCast(ctx));
+        if (proposal.expected == null)
+            self.run("save", "printf saved", "saved") catch return error.Storage;
+        return self.store.compare_exchange(self.store.context, proposal);
+    }
+
+    fn effect(ctx: *anyopaque, io: std.Io, epoch: u32, r: M.Request, out: []u8) M.Error!M.Reply {
+        const worker: *Worker = @ptrCast(@alignCast(ctx));
+        // The worker sees the whole reply buffer, not just the bytes it will return.
+        if (!std.mem.allEqual(u8, out, 0)) return error.Invalid;
+        const reply = try Worker.execute(ctx, io, epoch, r, out);
+        if (r.op == .read) if (worker.nested) |nested| {
+            worker.nested = null;
+            nested.run("replace", "printf X > /w/log; cat /w/log", "X") catch return error.Invalid;
+        };
+        return reply;
+    }
+};
 
 fn liveShell(init: std.process.Init) !void {
     var worker = Worker{};
@@ -421,6 +505,7 @@ const Entry = struct {
 };
 const Worker = struct {
     view: ?sdk.Os = null,
+    nested: ?*Nested = null,
     lose: bool = false,
     actual: M.Binding = original,
     transaction_binding: bool = true,

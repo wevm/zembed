@@ -8,6 +8,39 @@ const Bytes = []const u8;
 pub const Error = Store.Error || mount.Error || shell.Error;
 
 pub const Options = struct { job: Bytes, source: Bytes, store: Store };
+
+/// The owner retains one idle workspace. Each call still loads the authoritative head.
+pub const Scratch = struct {
+    // Each shell slice frees its arena before the next. Only program names and two
+    // hex digests survive a slice, all aligned to the next eight-byte boundary.
+    work: [(8 << 20) + 256 * @sizeOf(Bytes) + 128]u8 align(8),
+    old: [bridge.capacity]u8,
+    next: [bridge.capacity]u8,
+    reply: [65536]u8,
+
+    fn acquire(shared: anytype) Error!*Scratch {
+        if (shared.shell_scratch.swap(null, .acquire)) |scratch| return scratch;
+        // Reserve untouched pages without a ReleaseSafe fill. Nested calls own distinct pages.
+        const ptr = shared.allocator.rawAlloc(@sizeOf(Scratch), .of(Scratch), @returnAddress());
+        return @ptrCast(@alignCast(ptr orelse return error.OutOfMemory));
+    }
+
+    fn release(self: *Scratch, shared: anytype) void {
+        if (shared.shell_scratch.cmpxchgStrong(null, self, .release, .monotonic) != null)
+            shared.allocator.destroy(self);
+    }
+
+    fn load(self: *Scratch, options: Options) Error!?Store.Head {
+        // A failed load can leave an unknown prefix. A successful store reports
+        // the exact span it copied, which the caller clears before reuse.
+        errdefer @memset(&self.old, 0);
+        const store = options.store;
+        const row = try store.load(store.context, options.job, &self.old) orelse return null;
+        if (row.len == 0 or row.len > self.old.len) return error.Invalid;
+        return row;
+    }
+};
+
 pub const Output = struct {
     stdout: Bytes,
     stderr: Bytes,
@@ -59,24 +92,20 @@ pub fn advance(policy: anytype, options: Options) Error!?Output {
     const shared = policy.shared;
     if (shared.closed.isSet()) return error.Closed;
     const gpa = shared.allocator;
-    var memory = std.heap.ArenaAllocator.init(gpa);
-    defer memory.deinit();
+    const scratch = try Scratch.acquire(shared);
+    defer scratch.release(shared);
+    var memory = std.heap.FixedBufferAllocator.init(&scratch.work);
     const arena = memory.allocator();
     var input = try request(policy, options, arena);
-    // Only live checkpoint spans need physical pages. Avoid filling two 4 MiB buffers.
-    const size = 2 * bridge.capacity;
-    const scratch = gpa.rawAlloc(size, .@"1", @returnAddress()) orelse return error.OutOfMemory;
-    defer gpa.rawFree(scratch[0..size], .@"1", @returnAddress());
-    const old = scratch[0..bridge.capacity];
-    const store = options.store;
-    const row = try store.load(store.context, options.job, old);
-    if (row) |r| if (r.len == 0 or r.len > old.len) return error.Invalid;
-    const head = old[0..if (row) |r| r.len else 0];
-    const buffer = scratch[bridge.capacity..size];
+    const row = try scratch.load(options);
+    const head = scratch.old[0..if (row) |r| r.len else 0];
+    defer @memset(head, 0);
+    const buffer = &scratch.next;
     var step = bridge.advance(arena, input, head, buffer) catch |err| return failure(err);
     if (step.effect) |effect| {
         var claim: mount.Claim = .{ .options = policy.live.?, .io = shared.io, .closed = &shared.closed, .epoch = 0 };
-        const out = try arena.alloc(u8, @min(input.maxBytes, 65536));
+        const out = scratch.reply[0..@min(input.maxBytes, scratch.reply.len)];
+        @memset(out, 0);
         const session = try claim.open();
         if (session.execute(.{
             .id = effect.id,
@@ -95,6 +124,7 @@ pub fn advance(policy: anytype, options: Options) Error!?Output {
     }
     if (shared.closed.isSet()) return error.Closed;
     if (step.head.len != 0) {
+        const store = options.store;
         const expected = if (row) |r| r.token else null;
         switch (try store.compare_exchange(store.context, .{
             .id = options.job,

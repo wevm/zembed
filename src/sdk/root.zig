@@ -1238,6 +1238,7 @@ pub const Os = struct {
         tree: ?volume.Volume = null,
         stored: ?*stores.Owner = null,
         identity: [16]u8 = @splat(0),
+        shell_scratch: std.atomic.Value(?*stored_shell.Scratch) = .init(null),
         mutex: Io.Mutex = .init,
         closed: Io.Event = .unset,
         active: std.DoublyLinkedList = .{},
@@ -1695,6 +1696,7 @@ pub const Os = struct {
         self.close();
         assert(shared.active.first == null);
         assert(shared.active.last == null);
+        if (shared.shell_scratch.load(.acquire)) |scratch| shared.allocator.destroy(scratch);
         if (shared.stored) |store| store.deinit();
         if (shared.tree) |*tree| tree.deinit();
         shared.arena.deinit();
