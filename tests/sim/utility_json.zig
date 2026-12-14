@@ -16,6 +16,7 @@ pub fn main() !void {
     const rows = "[{\"id\":1,\"ok\":true},{\"id\":2,\"ok\":false},{\"id\":3}]";
     const obj = "{\"z\":0,\"a\":2}";
     const cases = [_]Case{
+        .{ .args = &.{ "-r", ".a", "-" }, .input = obj, .output = "2\n" },
         .{ .args = &.{ "-c", "keys" }, .input = obj, .output = "[\"a\",\"z\"]\n" },
         .{ .args = &.{ "-j", "keys_unsorted[]" }, .input = obj, .output = "za" },
         .{ .args = &.{"keys"}, .input = "[1,2]", .output = "[\n  0,\n  1\n]\n" },

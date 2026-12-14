@@ -12,6 +12,8 @@ A selector needs no filesystem, process, or network authority.
 Inspection and execution parse the same literal arguments. Each command accepts at most 32
 arguments of 4096 bytes each. The [dispatcher](../010-utilities/README.md) resolves a single
 granted input for search, editing and field selection before the selector runs.
+`sed` and `jq` also accept a trailing `-` for stdin. A `jq` file requires an explicit
+filter without null input. Never treat an unsupported filter as a file.
 The direct utility API returns `Limit` for input over 16 MiB or exhausted scratch or output.
 
 ```text

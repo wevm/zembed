@@ -18,6 +18,13 @@ pub fn accepts(name: Bytes, args: c.Args) bool {
     return true;
 }
 
+pub fn acceptsFile(name: Bytes, args: c.Args) bool {
+    // These file modes need a different output format or can modify another file.
+    for ([_]Bytes{ "dd", "md5", "gzip", "gunzip", "xxd" }) |key| if (eq(name, key)) return false;
+    if (args.len > 0 and eq(args[args.len - 1], "-")) return false;
+    return accepts(name, args);
+}
+
 pub fn run(name: Bytes, ctx: c.Context) c.Error!u8 {
     if (ctx.stdin.len > std.math.maxInt(u32)) return error.Limit;
     return dispatch(name, ctx.args, ctx);
@@ -253,27 +260,49 @@ fn checksum(name: Bytes, args: *Flags, context: ?c.Context) c.Error!u8 {
         digest.update(ctx.stdin);
         var n = ctx.stdin.len;
         while (n != 0) : (n >>= 8) digest.update(&.{@truncate(n)});
-        const suffix: Bytes = if (args.dash) " -" else "";
-        try ctx.out.print("{d} {d}{s}{c}", .{ digest.final(), ctx.stdin.len, suffix, end });
+        try ctx.out.print("{d} {d}", .{ digest.final(), ctx.stdin.len });
+        if (args.dash or ctx.input_name != null)
+            try ctx.out.print(" {s}", .{ctx.input_name orelse "-"});
+        try ctx.out.writeByte(end);
         return 0;
     }
+    const ctx = context orelse return 0;
+    if (passthrough) try ctx.out.writeAll(ctx.stdin);
+    return printDigest(ctx, algo, tag, binary, md5, end);
+}
+
+fn printDigest(ctx: c.Context, algo: Bytes, tag: bool, binary: bool, md5: bool, end: u8) c.Error!u8 {
+    var digest: [64]u8 = undefined;
+    var label: Bytes = undefined;
+    var size: u32 = undefined;
     inline for (algorithms ++ .{
         .{ "sha512224sum", "SHA512/224", hash.sha2.Sha512_224 },
         .{ "sha512256sum", "SHA512/256", hash.sha2.Sha512_256 },
     }) |a| {
-        if (eq(algo, a[0]) and (a.len == 4 or sha)) {
-            const ctx = context orelse return 0;
-            var result: [a[2].digest_length]u8 = undefined;
-            a[2].hash(ctx.stdin, &result, .{});
-            if (passthrough) try ctx.out.writeAll(ctx.stdin);
-            if (tag) try ctx.out.writeAll(a[1] ++ " (-) = ");
-            try ctx.out.print("{x}", .{&result});
-            if (!tag and !md5) try ctx.out.writeAll(if (binary) " *-" else "  -");
-            try ctx.out.writeByte(end);
-            return 0;
+        if (eq(algo, a[0])) {
+            a[2].hash(ctx.stdin, digest[0..a[2].digest_length], .{});
+            label = a[1];
+            size = a[2].digest_length;
+            break;
         }
+    } else return error.Unsupported;
+    const path = ctx.input_name orelse "-";
+    const escape = end != 0 and std.mem.findAny(u8, path, "\\\r\n") != null;
+    if (escape) try ctx.out.writeByte('\\');
+    if (!tag) try ctx.out.print("{x}", .{digest[0..size]});
+    if (tag) try ctx.out.print("{s} (", .{label});
+    if (!tag and !md5) try ctx.out.writeAll(if (binary) " *" else "  ");
+    if (!md5) {
+        if (!escape) try ctx.out.writeAll(path) else for (path) |ch| switch (ch) {
+            '\\' => try ctx.out.writeAll("\\\\"),
+            '\n' => try ctx.out.writeAll("\\n"),
+            '\r' => try ctx.out.writeAll("\\r"),
+            else => try ctx.out.writeByte(ch),
+        };
     }
-    return error.Unsupported;
+    if (tag) try ctx.out.print(") = {x}", .{digest[0..size]});
+    try ctx.out.writeByte(end);
+    return 0;
 }
 
 fn strings(args: *Flags, context: ?c.Context) c.Error!u8 {

@@ -27,6 +27,10 @@ Tar lists directories and links but emits no bodies for them. It rejects extende
 sparse files and concatenated gzip streams. ZIP excludes encryption, multiple disks and ZIP64.
 Listing reads metadata only. ZIP creation uses midnight on 1980-01-01 and emits no progress text.
 
+Direct jobs read one archive or stdin. A `zip` job accepts one relative file with no empty,
+dot or parent components, backslashes or colons. Selectors never trigger additional reads.
+The poll borrows 80 KiB on the stack for a 64 KiB window and up to 16 KiB of expanded tar.
+
 Selection uses exact bytes in archive order. No selectors means all entries.
 An unmatched selector returns status 2 for tar or 11 for unzip. Member operands cannot start
 with `-` or contain `*`, `?` or `[`. Unsupported syntax or malformed data returns `Unsupported`.

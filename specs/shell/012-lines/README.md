@@ -13,6 +13,10 @@ Numeric order must distinguish values beyond the precision of a floating point n
 values, `--` and one explicit stdin operand `-`. Only `paste` accepts repeated stdin operands.
 `tr` takes set operands instead. The parser rejects paths, long options and repeated value flags.
 
+The dispatcher can supply one file instead of stdin for every filter except `tr`.
+`wc` prints the literal operand and pads multiple counts to the digit width of the file size.
+Unlike GNU, it preserves newlines in names and counts valid UTF-8 independently of locale.
+
 | Name | Options and scope |
 | --- | --- |
 | `sort` | `-bfnrsuzC`, one `-k START[,END]` with optional `n` and `r` suffixes, one byte for `-t` |

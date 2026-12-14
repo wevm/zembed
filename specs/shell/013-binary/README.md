@@ -1,4 +1,4 @@
-# SH-013. Binary filters consume stdin
+# SH-013. Binary filters consume one input
 
 The [binary utilities](../../../src/utils/binary.zig) use the same option parser for inspection and
 execution. They read one byte slice and write to the caller's bounded stdout and stderr. They never
@@ -13,6 +13,10 @@ Binary pipelines must preserve NUL bytes and reject expansions beyond the host b
 Except for `dd` and `md5`, a final `-` denotes stdin. Numeric arguments use unsigned decimal
 within 32 bits. An unsupported option, operand or number fails inspection. Execution rejects the
 same syntax with `Unsupported` before output.
+
+The dispatcher can resolve a single trailing file except for `dd`, `md5`, `xxd`, `gzip` and `gunzip`.
+Checksums print the original label. Digest lines escape backslash, CR and LF and start with a
+backslash if any escape applies. NUL termination disables escaping. CRC output uses literal names.
 
 | Commands | Accepted forms |
 | --- | --- |

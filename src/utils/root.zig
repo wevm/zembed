@@ -20,6 +20,10 @@ const groups = stream_groups ++ .{
 };
 
 pub const Entry = c.Entry;
+pub const archiveInput = @import("archive.zig").jobInput;
+pub const archive_names = @import("archive.zig").names;
+pub const viewOperands = @import("view.zig").operands;
+pub const view_names = @import("view.zig").names;
 pub const binary_names = @import("binary.zig").names;
 pub const duration = @import("duration.zig");
 pub const Node = @import("node.zig").Node;
@@ -29,6 +33,8 @@ pub const Error = error{ Missing, Unsupported, Denied, Limit };
 pub const Options = struct {
     args: c.Args = &.{},
     stdin: []const u8 = "",
+    /// Display label for an operand the host already resolved. Never grants a read.
+    input_name: ?[]const u8 = null,
     stdout: []u8,
     stderr: []u8,
     scratch: []u8,
@@ -78,18 +84,18 @@ fn accepts(comptime registry: anytype, name: []const u8, args: c.Args) bool {
 
 /// Return a single input operand only for unambiguous filter grammars.
 pub fn inputFile(name: []const u8, args: c.Args) ?[]const u8 {
-    if (args.len == 0) return null;
+    if (args.len == 0 or args.len > 4096) return null;
     const last = args[args.len - 1];
     if (last.len == 0 or last.len > 4096 or last[0] == '-') return null;
-    const filters = [_][]const u8{
-        "sort", "head",  "tail",  "cut", "rev", "tac", "nl",   "fold", "expand", "unexpand",
-        "grep", "fgrep", "egrep", "rg",  "sed", "awk", "mawk", "gawk", "nawk",
-    };
-    for (filters) |key| {
-        if (!std.mem.eql(u8, name, key)) continue;
-        if (accepts(stream_groups, name, args)) return null;
-        if (!accepts(stream_groups, name, args[0 .. args.len - 1])) return null;
-        return last;
+    if (std.mem.findScalar(u8, last, 0) != null) return null;
+    const prefix = args[0 .. args.len - 1];
+    inline for (.{ @import("lines.zig"), @import("select.zig"), @import("binary.zig") }) |group| {
+        for (group.names) |key| {
+            if (!std.mem.eql(u8, name, key)) continue;
+            if (!bounded(prefix) or group.accepts(name, args)) return null;
+            if (!group.acceptsFile(name, prefix)) return null;
+            return last;
+        }
     }
     return null;
 }
@@ -108,13 +114,14 @@ pub fn run(name: []const u8, options: Options) Error!Result {
     if (options.stdin.len > 16 << 20) return error.Limit;
     var args = options.args;
     var stdin = options.stdin;
+    var resolved = options;
     if (inputFile(name, args)) |path| {
         stdin = for (options.files) |file| {
             if (std.mem.eql(u8, path, file.name)) break file.value;
         } else return error.Denied;
+        resolved.input_name = path;
         args = args[0 .. args.len - 1];
     }
-    var resolved = options;
     resolved.args = args;
     resolved.stdin = stdin;
     return dispatch(groups, name, resolved);
@@ -137,6 +144,7 @@ fn dispatch(comptime registry: anytype, name: []const u8, options: Options) Erro
             const status = group.run(name, .{
                 .args = options.args,
                 .stdin = options.stdin,
+                .input_name = options.input_name,
                 .allocator = scratch.allocator(),
                 .out = &out,
                 .err = &err,

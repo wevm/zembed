@@ -29,8 +29,9 @@ Each prints the matching value and a newline. `which` searches the supplied comm
 Without `-d`, it requires the `date` fact in seconds. Accept 0 through 253402300799.
 
 `supportsOptions` checks grammar, never authority. `inputFile` identifies a single trailing
-file operand for selected line filters and selectors when the shorter form accepts stdin.
-The host checks that path before execution. It must reject modes it cannot serve.
+file operand for line, selection and binary filters when the shorter form accepts stdin.
+The host checks the path and passes the original operand as `input_name` with the bytes.
+The label grants no access.
 
 The direct call takes up to 4096 arguments of at most 1 MiB each and 16 MiB of stdin.
 It borrows caller storage for disjoint inputs, targets, scratch and both outputs.
@@ -38,12 +39,27 @@ It borrows caller storage for disjoint inputs, targets, scratch and both outputs
 
 The [job adapter](../../../src/utils/jobs.zig) uses a 64 KiB process slot. `cat` streams stdin.
 Other filters buffer up to 16 KiB each of input and output, with 1024 diagnostic bytes.
-File requests cover one input or one `tee` or `sponge` destination. No host subprocess runs.
+The [inspection adapter](../../../src/utils/inspect.zig) accepts two files of 16 KiB each
+and reserves 16 KiB for each output channel. No host subprocess runs.
 
-With `sh()`, all three SDKs expose 65 job names, including four extra builtins.
-The [binary filters](../013-binary/README.md), `factor`, `numfmt` and `tsort` take no host grants.
-Binary filters accept stdin only. Decompression borrows a 64 KiB stack window during the poll.
-Scopes can remove any of these names or lower fuel and output limits.
+The direct job registry contains 81 reference names and four extra builtins.
+It excludes `chmod`, `fd`, `git`, `install`, `ln`, `mkdir`, `mktemp`, `mv`, `patch`,
+`readlink`, `rm`, `rmdir`, `shuf`, `tree`, `uuidgen` and `which`.
+The shell language has separate admission rules. Neither registry implies network access.
+
+| Job | Resource contract |
+| --- | --- |
+| [Views](../016-view/README.md) | Read one or two regular files. Reuse equal keys. No directory walks or stdin. |
+| [Changes](../017-change/README.md) | `cp` reads then writes. `touch` appends zero bytes. `truncate -s 0` replaces with empty bytes. `tee` and `sponge` take one destination. |
+| `split -n l/K/N [FILE]` | Emit one chunk to stdout. Never create output files. |
+| [Archives](../018-archives/README.md) | Read one file or stdin. Write only stdout. |
+| `env`, `printenv`, `envsubst` | Use only the entries supplied at poll time. Default to an empty list. |
+| `date`, `realpath` | Require explicit `-d @SECONDS` or lexical `-ms` / `-sm` on absolute paths, respectively. |
+
+`cp` forwards at most one 64 KiB kernel reply. Each request needs independent authority.
+The destination receives the observed bytes even if the source changes after the read.
+`touch` creates a missing file or preserves its contents without timestamps.
+No job infers a mode or substitutes copy and delete for rename.
 
 ### Optional stages
 

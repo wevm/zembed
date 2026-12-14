@@ -3,18 +3,21 @@
 const std = @import("std");
 const kernel = @import("kernel");
 const utils = @import("utils");
+const inspect = @import("inspect.zig");
 const process = @import("process.zig");
 
 const Bytes = []const u8;
 
-// Direct jobs supply finite input, one optional file and no host environment or metadata.
+// Direct jobs supply finite input and no host environment or metadata.
 pub const names = [_]Bytes{
     "awk",  "basename", "cat",   "column",  "cut",    "dirname", "echo",   "egrep",    "expand",
     "expr", "false",    "fgrep", "fmt",     "fold",   "gawk",    "grep",   "head",     "jq",
     "mawk", "nawk",     "nl",    "paste",   "printf", "rev",     "rg",     "sed",      "seq",
     "sort", "sponge",   "tac",   "tail",    "tee",    "tr",      "true",   "unexpand", "uniq",
     "wc",   "gtimeout", "sleep", "timeout", "xargs",  "yes",     "factor", "numfmt",   "tsort",
-} ++ utils.binary_names;
+} ++ utils.binary_names ++ inspect.names ++ utils.archive_names ++ [_]Bytes{
+    "cp", "date", "env", "envsubst", "printenv", "realpath", "split", "touch", "truncate",
+};
 
 pub fn supports(name: Bytes) bool {
     for (names) |key| if (eq(name, key)) return true;
@@ -22,8 +25,14 @@ pub fn supports(name: Bytes) bool {
 }
 
 pub fn admit(name: Bytes, args: []const Bytes) bool {
+    for (inspect.names) |key| if (eq(name, key)) return inspect.admit(name, args);
+    for (utils.archive_names) |key| if (eq(name, key)) return utils.archiveInput(name, args) != null;
     if (!supports(name) or !utils.supportsOptions(name, args)) return false;
     if (eq(name, "cat")) return args.len == 0 or (args.len == 1 and args[0].len != 0);
+    if (eq(name, "date")) return args.len >= 3;
+    if (eq(name, "split")) return args.len >= 2 and args.len <= 3 and eq(args[0], "-n");
+    if (eq(name, "truncate")) return args.len == 3 and eq(args[1], "0");
+    if (eq(name, "touch")) return args.len == 1;
     if (sink(name)) {
         const append = args.len > 0 and eq(args[0], "-a");
         return args.len == 1 + @as(u32, @intFromBool(append));
@@ -74,7 +83,8 @@ fn eq(a: []const u8, b: []const u8) bool {
 
 fn reads(name: []const u8) bool {
     const sources = [_][]const u8{
-        "echo", "printf", "true", "false", "env", "printenv", "basename", "dirname", "seq", "expr",
+        "echo", "printf",   "true", "false", "env", "printenv", "basename", "dirname", "seq", "expr",
+        "date", "realpath",
     };
     for (sources) |source| if (eq(name, source)) return false;
     return true;
@@ -87,16 +97,22 @@ fn compute(ctx: *kernel.Context, state: *State, env: []const utils.Entry) kernel
     if (ctx.used > ctx.allowance) return .fail;
     // Scratch can contain local pointers. No pointer may survive a yield.
     defer @memset(&state.scratch, 0);
+    const archive = utils.archiveInput(ctx.name, ctx.args);
+    const operand = state.stage == 3 and archive == null;
+    const input = state.input[0..state.size];
     const options: utils.Options = .{
-        .args = if (state.stage == 3) ctx.args[0 .. ctx.args.len - 1] else ctx.args,
+        .args = if (operand) ctx.args[0 .. ctx.args.len - 1] else ctx.args,
         .env = env,
-        .stdin = state.input[0..state.size],
+        .input_name = if (operand) ctx.args[ctx.args.len - 1] else null,
+        .files = if (archive) |key| &.{.{ .name = key, .value = input }} else &.{},
+        .stdin = input,
         .stdout = &state.output.bytes,
         .stderr = &state.diagnostic,
         .scratch = &state.scratch,
     };
-    const compressed = eq(ctx.name, "gzip") or eq(ctx.name, "gunzip") or eq(ctx.name, "zcat");
-    const call = if (compressed) gzip(ctx.name, options) else utils.run(ctx.name, options);
+    const compressed = eq(ctx.name, "gzip") or eq(ctx.name, "gunzip") or eq(ctx.name, "zcat") or
+        eq(ctx.name, "tar") or eq(ctx.name, "unzip");
+    const call = if (compressed) inflate(ctx.name, options) else utils.run(ctx.name, options);
     const result = call catch |failure| return switch (failure) {
         error.Unsupported => .{ .exit = 2 },
         error.Missing => .{ .exit = 127 },
@@ -112,8 +128,9 @@ fn compute(ctx: *kernel.Context, state: *State, env: []const utils.Entry) kernel
 
 // The decompression window exceeds the slot's scratch. Borrow one per driver call,
 // never per suspended job. Keep this frame off the stack of unrelated filters.
-noinline fn gzip(name: Bytes, options: utils.Options) utils.Error!utils.Result {
-    var window: [std.compress.flate.max_window_len]u8 = undefined;
+noinline fn inflate(name: Bytes, options: utils.Options) utils.Error!utils.Result {
+    // A compressed tar also needs a bounded destination for its headers and member bodies.
+    var window: [std.compress.flate.max_window_len + 16384]u8 = undefined;
     var call = options;
     call.scratch = &window;
     return utils.run(name, call);
@@ -137,20 +154,31 @@ fn sink(name: []const u8) bool {
     return eq(name, "tee") or eq(name, "sponge");
 }
 
+fn inputFile(name: Bytes, args: []const Bytes) ?Bytes {
+    if (eq(name, "cp")) return args[0];
+    if (eq(name, "cat") and args.len == 1) return args[0];
+    if (eq(name, "split") and args.len == 3) return args[2];
+    return utils.archiveInput(name, args) orelse utils.inputFile(name, args);
+}
+
 fn start(ctx: *kernel.Context, state: *State, env: []const utils.Entry) kernel.Action {
     const args = ctx.args;
-    if (!utils.supportsOptions(ctx.name, args)) return .{ .exit = 2 };
-    if (eq(ctx.name, "cat") and args.len > 1) return .{ .exit = 2 };
-    const file = if (eq(ctx.name, "cat") and args.len == 1 and !eq(args[0], "-"))
-        args[0]
-    else
-        utils.inputFile(ctx.name, args);
-    if (file) |path| {
-        state.stage = 3;
-        return .{ .file = .{ .kind = .read, .id = 1, .path = path } };
+    if (!admit(ctx.name, args)) return .{ .exit = 2 };
+    if (eq(ctx.name, "touch") or eq(ctx.name, "truncate")) {
+        // Both the private volume and kernel scratch create missing files on empty append.
+        state.stage = 4;
+        return .{ .file = .{
+            .kind = if (eq(ctx.name, "touch")) .append else .write,
+            .id = 1,
+            .path = args[args.len - 1],
+        } };
     }
-    if (sink(ctx.name) and args.len > 1 and !eq(args[0], "-a")) return .{ .exit = 2 };
-    if (sink(ctx.name) and args.len > 2) return .{ .exit = 2 };
+    if (inputFile(ctx.name, args)) |path| {
+        if (!eq(path, "-")) {
+            state.stage = 3;
+            return .{ .file = .{ .kind = .read, .id = 1, .path = path } };
+        }
+    }
     if (!reads(ctx.name)) return compute(ctx, state, env);
     return .{ .read = state.input.len };
 }
@@ -175,6 +203,7 @@ fn finish(ctx: *kernel.Context, state: *State, env: []const utils.Entry) kernel.
 
 /// The host supplies the effective environment at use. The continuation retains no grants.
 pub fn pollWithEnv(ctx: *kernel.Context, env: []const utils.Entry) kernel.Action {
+    for (inspect.names) |key| if (eq(ctx.name, key)) return inspect.poll(ctx);
     return pollUtility(ctx, env, false);
 }
 
@@ -224,12 +253,22 @@ fn pollUtility(ctx: *kernel.Context, env: []const utils.Entry, comptime cat_only
             };
             if (ctx.args.len == 0) return .fail;
             if (state.stage == 3) {
+                if (eq(ctx.name, "cp")) {
+                    if (ctx.args.len != 2) return .fail;
+                    state.stage = 4;
+                    return .{ .file = .{
+                        .kind = .write,
+                        .id = 2,
+                        .path = ctx.args[1],
+                        .data = bytes,
+                    } };
+                }
                 if (bytes.len > state.input.len) return .{ .exit = 125 };
                 @memcpy(state.input[0..bytes.len], bytes);
                 state.size = @intCast(bytes.len);
                 return compute(ctx, state, env);
             }
-            if (eq(ctx.name, "sponge")) return .{ .exit = 0 };
+            if (!eq(ctx.name, "tee")) return .{ .exit = 0 };
             if (state.size > state.input.len) return .fail;
             state.output.append(state.input[0..state.size]) catch return .fail;
             state.stage = 1;

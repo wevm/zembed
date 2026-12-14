@@ -19,9 +19,11 @@ const programs = [_]kernel.Program{
     jobs.program("jq"),
     jobs.program("sort"),
     jobs.program("cat"),
+    jobs.program("cp"),
     jobs.program("tee"),
-    // Only this host supplies an environment, outside the direct command registry.
-    .{ .name = "printenv", .run = jobs.poll, .portable = true },
+    jobs.program("touch"),
+    jobs.program("wc"),
+    jobs.program("printenv"),
 };
 
 fn parent(ctx: *kernel.Context) kernel.Action {
@@ -36,6 +38,10 @@ fn parent(ctx: *kernel.Context) kernel.Action {
 }
 
 fn admission(gpa: std.mem.Allocator) !void {
+    for ([_]kernel.Request{
+        .{ .name = "cp", .args = &.{ "src", "src" } },
+        .{ .name = "touch", .args = &.{ "a", "b" } },
+    }) |bad| try std.testing.expectError(error.Invalid, kernel.Job.init(gpa, &programs, bad, .{}));
     // A late invalid operand must stop the first stage before its write.
     const invalid = try kernel.Job.init(gpa, &programs, .{ .name = "parent" }, .{});
     defer invalid.deinit();
@@ -56,6 +62,7 @@ fn admission(gpa: std.mem.Allocator) !void {
 }
 
 pub fn main(init: std.process.Init) !void {
+    try @import("utility_inspect.zig").main(init);
     try admission(init.gpa);
     for (1..17) |capacity| {
         const first = try kernel.Job.init(init.gpa, &programs, .{
@@ -86,7 +93,127 @@ pub fn main(init: std.process.Init) !void {
     defer denied.deinit();
     try expect(denied.wait().status == .failed);
     try files(init.gpa);
+    try copy(init.gpa);
+    try touch(init.gpa);
+    try count(init.gpa);
     try environment(init.gpa);
+    try streams(init.gpa);
+}
+
+fn streams(gpa: std.mem.Allocator) !void {
+    const registry = [_]kernel.Program{
+        jobs.program("truncate"), jobs.program("zip"), jobs.program("unzip"), jobs.program("envsubst"),
+    };
+    const clear = try kernel.Job.init(gpa, &registry, .{
+        .name = "truncate",
+        .args = &.{ "-s", "0", "a" },
+    }, .{ .read = false });
+    defer clear.deinit();
+    try expect(clear.step());
+    const write = clear.pending(0) orelse return error.MissingWrite;
+    try expect(write.kind == .write);
+    try expect(write.data.len == 0);
+    try std.testing.expectEqualStrings("a", write.path);
+    try expect(clear.complete(0, write.id, .{ .ok = "" }));
+    try expect(clear.wait().code == 0);
+
+    const zip = try kernel.Job.init(gpa, &registry, .{
+        .name = "zip",
+        .args = &.{ "-0", "-", "a" },
+    }, .{ .write = false });
+    defer zip.deinit();
+    try expect(zip.step());
+    const read = zip.pending(0) orelse return error.MissingRead;
+    try expect(read.kind == .read);
+    try std.testing.expectEqualStrings("a", read.path);
+    try expect(zip.complete(0, read.id, .{ .ok = "x\x00y" }));
+    const archive = zip.wait();
+    try expect(archive.code == 0);
+    const unzip = try kernel.Job.init(gpa, &registry, .{
+        .name = "unzip",
+        .args = &.{ "-p", "-", "a" },
+        .stdin = archive.stdout,
+    }, .{ .write = false, .read = false });
+    defer unzip.deinit();
+    const result = unzip.wait();
+    try expect(result.code == 0);
+    try std.testing.expectEqualStrings("x\x00y", result.stdout);
+
+    const subst = try kernel.Job.init(gpa, &registry, .{
+        .name = "envsubst",
+        .stdin = "[$HOME]",
+    }, .{});
+    defer subst.deinit();
+    try std.testing.expectEqualStrings("[]", subst.wait().stdout);
+}
+
+fn count(gpa: std.mem.Allocator) !void {
+    const job = try kernel.Job.init(gpa, &programs, .{
+        .name = "wc",
+        .args = &.{ "-l", "/work/f" },
+        .stdin = "wrong source",
+    }, .{ .read = true, .write = false });
+    defer job.deinit();
+    try expect(job.step());
+    const file = job.pending(0) orelse return error.MissingRead;
+    try expect(file.kind == .read);
+    try std.testing.expectEqualStrings("/work/f", file.path);
+    try expect(job.complete(0, file.id, .{ .ok = "a\nb\n" }));
+    const result = job.wait();
+    try expect(result.code == 0);
+    try std.testing.expectEqualStrings("2 /work/f\n", result.stdout);
+}
+
+fn copy(gpa: std.mem.Allocator) !void {
+    const request: kernel.Request = .{
+        .name = "cp",
+        .args = &.{ "src", "dst" },
+        .stdin = "not the source",
+    };
+    for ([_]bool{ false, true }) |read| {
+        for ([_]bool{ false, true }) |write| {
+            const limits: kernel.Limits = .{ .read = read, .write = write };
+            const job = try kernel.Job.init(gpa, &programs, request, limits);
+            defer job.deinit();
+            try expect(job.step());
+            if (read) {
+                const source = job.pending(0) orelse return error.MissingRead;
+                try expect(source.kind == .read);
+                try std.testing.expectEqualStrings("src", source.path);
+                try expect(job.complete(0, source.id, .{ .ok = "a\x00\xff" }));
+                try expect(job.step());
+            }
+            if (!read or !write) {
+                try expect(job.pending(0) == null);
+                try expect(job.wait().status == .failed);
+                continue;
+            }
+            const dest = job.pending(0) orelse return error.MissingWrite;
+            try expect(dest.kind == .write);
+            try std.testing.expectEqualStrings("dst", dest.path);
+            try std.testing.expectEqualStrings("a\x00\xff", dest.data);
+            try expect(job.complete(0, dest.id, .{ .ok = "" }));
+            const result = job.wait();
+            try expect(result.code == 0);
+            try expect(result.stdout.len == 0);
+        }
+    }
+}
+
+fn touch(gpa: std.mem.Allocator) !void {
+    const job = try kernel.Job.init(gpa, &programs, .{
+        .name = "touch",
+        .args = &.{"log"},
+        .stdin = "ignore",
+    }, .{ .read = false, .write = true });
+    defer job.deinit();
+    try expect(job.step());
+    const file = job.pending(0) orelse return error.MissingWrite;
+    try expect(file.kind == .append);
+    try std.testing.expectEqualStrings("log", file.path);
+    try expect(file.data.len == 0);
+    try expect(job.complete(0, file.id, .{ .ok = "" }));
+    try expect(job.wait().code == 0);
 }
 
 fn files(gpa: std.mem.Allocator) !void {

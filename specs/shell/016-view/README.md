@@ -13,7 +13,7 @@ The utility validates syntax, resolves every operand, then emits bytes to the ca
 The first matching entry wins. A missing key returns `Denied` before output.
 The utility never substitutes stdin, enumerates children or resolves aliases.
 
-Paths must be relative and nonempty. Reject leading `-`, NUL, empty components, `.` and `..`.
+Paths must be relative or start with `/work/` or `/tmp/`. Reject leading `-`, NUL, empty components, `.` and `..`.
 The grammar accepts at most 128 arguments of at most 4096 bytes each.
 Other syntax returns `Unsupported`.
 
@@ -31,6 +31,10 @@ Other syntax returns `Unsupported`.
 `cmp` and `diff` return status 1 for different bytes. Other successful runs return 0.
 `comm` requires byte order on whole lines and `join` on first fields.
 Both reject disorder with `Unsupported` and accept a final line without a newline.
+
+The buffer host also accepts stdin as `-` for `cmp` and `diff`. One `cmp` operand implies stdin as the second.
+Direct jobs require explicit files instead. They read each distinct key once in operand order.
+A missing read returns status 1. A denied read stops the job without output.
 
 ## Laws and invariants
 

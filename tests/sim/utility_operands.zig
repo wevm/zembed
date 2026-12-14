@@ -11,11 +11,26 @@ const Case = struct {
     diagnostic: Bytes = "",
     status: u8 = 0,
     failure: ?utils.Error = null,
-    capacity: u8 = 64,
+    capacity: u8 = 128,
 };
 
 pub fn main() !void {
     const cases = [_]Case{
+        .{ .name = "wc", .args = &.{"f"}, .output = "2 2 4 f\n" },
+        .{ .name = "wc", .args = &.{ "-l", "f" }, .output = "2 f\n" },
+        .{ .name = "wc", .args = &.{ "-l", "-", "f" }, .failure = error.Unsupported },
+        .{ .name = "base64", .args = &.{"f"}, .output = "YQpiCg==\n" },
+        .{ .name = "base64", .args = &.{"missing"}, .failure = error.Denied },
+        .{ .name = "cksum", .args = &.{"f"}, .output = "2174511615 4 f\n" },
+        .{
+            .name = "sha256sum",
+            .args = &.{ "--tag", "f" },
+            .output = "SHA256 (f) = " ++
+                "911169ddaaf146aff539f58c26c489af3b892dff0fe283c1c264c65ae5aa59a2\n",
+        },
+        .{ .name = "sed", .args = &.{ "-n", "2p", "-" }, .output = "c\n" },
+        .{ .name = "sed", .args = &.{ "-n", "2p", "f" }, .output = "b\n" },
+        .{ .name = "uniq", .args = &.{"f"}, .output = "a\nb\n" },
         .{ .name = "cmp", .args = &.{ "-", "-" } },
         .{ .name = "diff", .args = &.{ "-", "-" } },
         .{ .name = "cmp", .args = &.{ "f", "-" }, .input = "a\nb\n" },
@@ -62,7 +77,7 @@ pub fn main() !void {
 }
 
 fn check(case: Case) !void {
-    var output: [64]u8 = undefined;
+    var output: [128]u8 = undefined;
     var diagnostic: [64]u8 = undefined;
     const actual = utils.run(case.name, .{
         .args = case.args,

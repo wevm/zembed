@@ -1,15 +1,26 @@
 # Private utilities
 
 Installing a utility adds code. It exposes no host directory, environment, network, clock or subprocess.
-The [shell](#shell) registers 65 names for direct [jobs](#jobs). The list counts aliases separately:
+The [shell](#shell) registers 85 names for direct [jobs](#jobs). The list counts aliases separately:
 
-- **Binary stdin.** `b2sum`, `base32`, `base64`, `cksum`, `dd`, `gunzip`, `gzip`, `hexdump`, `md5`, `md5sum`, `od`, `sha1sum`, `sha224sum`, `sha256sum`, `sha384sum`, `sha512sum`, `shasum`, `strings`, `xxd`, `zcat`.
+- **Archives.** `tar`, `unzip`, `zip`.
+- **Binary filters.** `b2sum`, `base32`, `base64`, `cksum`, `dd`, `gunzip`, `gzip`, `hexdump`, `md5`, `md5sum`, `od`, `sha1sum`, `sha224sum`, `sha256sum`, `sha384sum`, `sha512sum`, `shasum`, `strings`, `xxd`, `zcat`.
+- **Explicit values.** `date`, `env`, `envsubst`, `printenv`, `realpath`.
+- **Private files.** `cmp`, `comm`, `cp`, `diff`, `du`, `find`, `join`, `ls`, `split`, `stat`, `touch`, `truncate`.
 - **Selection.** `awk`, `egrep`, `fgrep`, `gawk`, `grep`, `jq`, `mawk`, `nawk`, `rg`, `sed`.
 - **Text and numbers.** `basename`, `cat`, `column`, `cut`, `dirname`, `echo`, `expand`, `expr`, `factor`, `fmt`, `fold`, `head`, `nl`, `numfmt`, `paste`, `printf`, `rev`, `seq`, `sort`, `sponge`, `tac`, `tail`, `tee`, `tr`, `tsort`, `unexpand`, `uniq`, `wc`.
 - **Process control and output.** `false`, `gtimeout`, `sleep`, `timeout`, `true`, `xargs`, `yes`.
 
 Direct jobs and shell scripts use separate dispatchers. Registering a direct job does not enable every shell spelling.
-For example, `base64` takes stdin and emits at most 16 KiB. It cannot open a host file.
+For example, `base64` reads stdin or one private file and emits at most 16 KiB.
+Direct `ls` and `find` inspect one or two named files. Neither job walks directories.
+
+`cp` needs separate read and write grants. `touch` creates a file without changing existing bytes or consulting a clock.
+`truncate -s 0` clears one file. `split -n l/K/N` emits one chunk to stdout.
+Archive jobs write only stdout. `zip - FILE` accepts one relative name.
+
+`date` requires `-d @SECONDS`. `realpath -ms` normalizes absolute paths without checking existence.
+Environment jobs start with no entries unless the driver supplies them explicitly.
 
 **Example: sort two numbers without files.**
 

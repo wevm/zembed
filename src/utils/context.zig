@@ -8,6 +8,7 @@ pub const Target = struct { name: []const u8, buffer: []u8, length: *?u32 };
 pub const Context = struct {
     args: Args,
     stdin: []const u8,
+    input_name: ?[]const u8 = null,
     out: *std.Io.Writer,
     err: *std.Io.Writer,
     allocator: std.mem.Allocator,

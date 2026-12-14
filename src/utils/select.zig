@@ -52,6 +52,16 @@ pub fn accepts(name: Bytes, args: c.Args) bool {
     return parse(name, args) != null;
 }
 
+pub fn acceptsFile(name: Bytes, args: c.Args) bool {
+    const plan = parse(name, args) orelse return false;
+    return switch (plan) {
+        // A lone jq operand is a program, even when its syntax is unsupported.
+        .jq => |filter| filter.program and !filter.null_input and !eq(args[args.len - 1], "-"),
+        .sed => !eq(args[args.len - 1], "-"),
+        .grep, .awk => true,
+    };
+}
+
 pub fn run(name: Bytes, ctx: c.Context) c.Error!u8 {
     const plan = parse(name, ctx.args) orelse return error.Unsupported;
     if (ctx.stdin.len > 16 << 20) return error.Limit;
@@ -224,6 +234,7 @@ const Edit = struct {
 
     fn parseArgs(args: c.Args) ?Edit {
         var rest = args;
+        if (rest.len > 1 and eq(rest[rest.len - 1], "-")) rest = rest[0 .. rest.len - 1];
         var edit = Edit{ .action = 0 };
         while (rest.len > 1) {
             const arg = rest[0];
@@ -647,15 +658,16 @@ const Filter = struct {
     join: bool = false,
     null_input: bool = false,
     slurp: bool = false,
+    program: bool = false,
 
     fn parseArgs(args: c.Args) ?Filter {
         var f = Filter{};
         var rest: Bytes = ".";
-        var program = false;
-        for (args) |arg| {
+        for (args, 0..) |arg, index| {
+            if (f.program and index + 1 == args.len and eq(arg, "-")) break;
             if (arg.len < 2 or arg[0] != '-') {
-                if (program) return null;
-                program = true;
+                if (f.program) return null;
+                f.program = true;
                 rest = trim(arg);
                 continue;
             }

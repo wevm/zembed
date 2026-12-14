@@ -156,6 +156,12 @@ pub fn accepts(name: Str, args: c.Args) bool {
     return parse(name, args, &o);
 }
 
+/// A dash as an option value does not occupy the single input slot.
+pub fn acceptsFile(name: Str, args: c.Args) bool {
+    var o: Options = .{};
+    return parse(name, args, &o) and o.count == 0;
+}
+
 pub fn run(name: Str, ctx: c.Context) c.Error!u8 {
     var options: Options = .{};
     if (!parse(name, ctx.args, &options)) return error.Unsupported;
@@ -409,13 +415,18 @@ fn counts(ctx: c.Context, o: *const Options) c.Error!void {
     for ("lwmcL") |ch| {
         if (o.flags[ch]) n += 1;
     }
+    const width = if (n == 1) 1 else if (ctx.input_name != null)
+        std.fmt.count("{d}", .{ctx.stdin.len})
+    else
+        7;
     var first = true;
     for ("lwmcL", values) |ch, v| {
         if (!(if (n == 0) has("lwc", ch) else o.flags[ch])) continue;
         if (!first) try ctx.out.writeByte(' ');
-        if (n == 1) try ctx.out.print("{d}", .{v}) else try ctx.out.print("{d:>7}", .{v});
+        try ctx.out.print("{d:>[1]}", .{ v, width });
         first = false;
     }
+    if (ctx.input_name) |path| try ctx.out.print(" {s}", .{path});
     if (o.count != 0) try ctx.out.writeAll(" -");
     try ctx.out.writeByte('\n');
 }

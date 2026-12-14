@@ -16,7 +16,8 @@ fn eq(a: Bytes, b: Bytes) bool {
 
 fn validPath(path: Bytes) bool {
     if (path.len == 0 or path[0] == '-' or mem.findScalar(u8, path, 0) != null) return false;
-    var parts = mem.splitScalar(u8, path, '/');
+    const private = mem.startsWith(u8, path, "/work/") or mem.startsWith(u8, path, "/tmp/");
+    var parts = mem.splitScalar(u8, if (private) path[1..] else path, '/');
     while (parts.next()) |part| {
         if (part.len == 0 or eq(part, ".") or eq(part, "..")) return false;
     }
@@ -33,7 +34,8 @@ fn validFormat(fmt: Bytes) bool {
     return !escape;
 }
 
-fn operands(name: Bytes, args: c.Args) ?c.Args {
+/// Return the exact file keys borrowed from the argument list, without resolving authority.
+pub fn operands(name: Bytes, args: c.Args) ?c.Args {
     if (args.len == 0 or args.len > max_args) return null;
     for (args) |arg| if (arg.len > 4096) return null;
     const opt = args[0];

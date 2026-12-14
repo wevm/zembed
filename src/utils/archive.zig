@@ -100,6 +100,24 @@ pub fn accepts(name: Bytes, args: c.Args) bool {
     return parse(name, args) != null;
 }
 
+/// A job reads one key borrowed from argv or stdin. Member selectors grant no reads.
+pub fn jobInput(name: Bytes, args: c.Args) ?Bytes {
+    for (names) |key| {
+        if (eq(name, key)) break;
+    } else return null;
+    const opt = parse(name, args) orelse return null;
+    if (!eq(name, "zip")) return opt.archive;
+    if (opt.members.len != 1) return null;
+    const key = opt.members[0];
+    // Never publish an absolute or parent-relative member name to an extractor.
+    var parts = std.mem.splitScalar(u8, key, '/');
+    while (parts.next()) |part| {
+        if (part.len == 0 or eq(part, "..") or eq(part, ".")) return null;
+    }
+    if (std.mem.findAny(u8, key, "\\:") != null) return null;
+    return key;
+}
+
 fn lookup(ctx: c.Context, key: Bytes) c.Error!Bytes {
     assert(ctx.files.len <= max_entries);
     assert(key.len <= 1024);
