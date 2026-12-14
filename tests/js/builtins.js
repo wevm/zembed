@@ -1,4 +1,48 @@
 const p = (...xs) => text(xs.map((x) => { try { return typeof x === 'string' ? x : JSON.stringify(x) ?? String(x) } catch { return String(x) } }).join(' | '))
+//@ eval-completions
+p(eval('1; {}'), eval('1; if (false) 2'), eval('1; for (;;) break'))
+p(eval('1; switch (2) { case 3: 4 }'), eval('1; try { 2; throw 3 } catch {}'))
+p(eval('try { 7 } finally { 8 }'), eval('done: try { 7 } finally { 9; break done }'))
+//= 1 | undefined | undefined
+//= undefined | undefined
+//= 7 | 9
+//@ eval-local
+function inspect(x) {
+  const y = 7
+  const read = eval('x += y; () => x')
+  x++
+  try { eval('y = 0') } catch (e) { p(e.name) }
+  p(read(), x, y, (0, eval)('typeof x'))
+}
+inspect(2)
+//= TypeError
+//= 10 | 10 | 7 | undefined
+function outer(x) {
+  const y = 9
+  return () => () => eval('eval("x += y")')
+}
+const update = outer(1)()
+p(update(), update())
+//= 10 | 19
+//@ tail-recursion
+function even(n) { return n === 0 ? true : odd(n - 1) }
+function odd(n) { return n === 0 ? false : even(n - 1) }
+p(even(100001), odd(100001))
+//= false | true
+//@ catch-arguments
+const original = Array.prototype.values
+function f() {
+  var x = 1
+  let read
+  try { throw 2 } catch (x) {
+    read = () => x
+    var x = 3
+  }
+  p(x, read(), arguments[Symbol.iterator] === original)
+}
+Array.prototype.values = Array.prototype[Symbol.iterator] = null
+f()
+//= 1 | 3 | true
 //@ string-methods
 const s = '  Hello, World  '
 p(s.trim(), s.trimStart(), s.trimEnd(), s.padStart(20, '*'), 'ab'.padEnd(5, '12'), 'abc'.repeat(3))

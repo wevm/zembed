@@ -4,3 +4,5 @@ vendor/** linguist-vendored linguist-documentation=false
 src/mappings.bin binary
 src/unicode.bin binary
 src/order.txt linguist-generated
+src/lib/intl/runtime.js binary linguist-generated
+src/lib/intl/collator.js binary linguist-generated

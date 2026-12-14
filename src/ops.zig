@@ -119,6 +119,20 @@ pub fn op(vm: *Vm, end: u32, o: Op, u: u16, target: u32, next: u32) Error!bool {
         .to_object => if (vm.stack[end - 1].isNullish()) {
             return vm.throwType("Cannot convert undefined or null to object", .{});
         },
+        .eval_environment => vm.land(end, try vm.newObject(0, .plain)),
+        .with_object => return callSlow(vm, "withObject", vm.stack[end - 1 .. end], end - 1, next),
+        .with_has => return callSlow(vm, "withHas", vm.stack[end - 2 .. end], end - 2, next),
+        .strict_set => {
+            const base = vm.stack[end - 3];
+            return callSlow(vm, "superSet", &.{ vm.stack[end - 2], base, vm.stack[end - 1], base }, end - 3, next);
+        },
+        .with_get, .with_set => {
+            const strict = Value.boolean(vm.heap.code(vm.frame().code).flags & vm_mod.code_sloppy == 0);
+            const base = vm.stack[end - 2];
+            const key = vm.stack[end - 1];
+            if (o == .with_get) return callSlow(vm, "withGet", &.{ base, key, strict }, end - 2, next);
+            return callSlow(vm, "withSet", &.{ vm.stack[end - 3], base, key, strict }, end - 3, next);
+        },
         .get_box => {
             const v = vm.obj(slot(vm, u).*).value;
             if (v == .hole) return uninitialized(vm, u);
@@ -154,10 +168,48 @@ pub fn op(vm: *Vm, end: u32, o: Op, u: u16, target: u32, next: u32) Error!bool {
         .init_new_target => slot(vm, u).* = vm.frame().new_target,
         .rest_args => vm.land(end, vm.frame().rest),
         .get_args => vm.land(end, vm.frame().args),
+        .mapped_args => {
+            const frame = vm.frame();
+            const args = frame.args;
+            const props = vm_mod.props(vm, args.payload());
+            const count = @min(props.len - 3, vm.heap.code(frame.code).nparams);
+            for (props[0..count], 0..) |*p, i| {
+                const binding = vm.stack[frame.base + i];
+                if (!binding.isObject() or vm.obj(binding).class != .box or vm.obj(binding).proto != 0) continue;
+                p.flags |= vm_mod.prop_mapped;
+                p.value = binding;
+            }
+            try vm_mod.setOwn(vm, args, try vm.key("callee"), Value.object(frame.closure), vm_mod.prop_hidden);
+            vm.land(end, args);
+        },
         .get_global, .typeof_global => return getGlobal(vm, end, constant(vm, u), o == .typeof_global, next),
+        .delete_global => {
+            const k = constant(vm, u).payload();
+            const g = vm.realm.global;
+            const removable = lexical(vm, k) == null and if (vm_mod.findOwn(vm, g, k)) |i|
+                vm_mod.props(vm, g)[i].flags & vm_mod.prop_nonconfig == 0
+            else
+                true;
+            if (removable) vm_mod.deleteOwn(vm, g, k);
+            vm.land(end, Value.boolean(removable));
+        },
         .set_global => return setGlobal(vm, end, constant(vm, u), next),
+        .strict_eval => {
+            const f = vm.stack[end - 1];
+            if (f.isObject() and vm.obj(f).class == .native and vm.obj(f).pad2 == vm.realm.active and
+                vm.obj(f).a == builtins.nativeId("eval"))
+            {
+                const eval = try builtins.newNative(vm, builtins.nativeId("%strictEval"));
+                vm.obj(eval).value = try makeClosure(vm, constant(vm, u));
+                vm.stack[end - 1] = eval;
+            }
+        },
         .has_global => {
             const k = constant(vm, u).payload();
+            const proto = vm.heap.obj(vm.realm.global).proto;
+            if (proto != 0 and vm.heap.obj(proto).class == .proxy and lexical(vm, k) == null and
+                vm_mod.findOwn(vm, vm.realm.global, k) == null)
+                return callSlow(vm, "resolveGlobal", &.{ Value.object(proto), constant(vm, u) }, end, next);
             const found = lexical(vm, k) != null or try builtins.hasProperty(vm, Value.object(vm.realm.global), k);
             vm.land(end, if (found) .true else constant(vm, u));
         },
@@ -180,6 +232,7 @@ pub fn op(vm: *Vm, end: u32, o: Op, u: u16, target: u32, next: u32) Error!bool {
         },
         .declare_global => try declareGlobal(vm, constant(vm, u).payload()),
         .define_global => try defineGlobal(vm, end, constant(vm, u).payload()),
+        .throw_call_target => return vm.throwError(vm.realm.reference_error, "invalid assignment target"),
         .throw_const_assign => {
             var buf: [128]u8 = undefined;
             return vm.throwType("'{s}' is read-only", .{vm_mod.keyText(vm, constant(vm, u).payload(), &buf)});
@@ -201,7 +254,7 @@ pub fn op(vm: *Vm, end: u32, o: Op, u: u16, target: u32, next: u32) Error!bool {
                 if (vm_mod.isProxy(vm, acc)) return setThroughProxy(vm, acc, base, k, v, end - 2, next);
                 return members.callSetter(vm, acc, base, v, end - 2, next);
             }
-            try vm_mod.setProp(vm, base, k, v);
+            try vm_mod.writeProp(vm, base, k, v, vm.heap.code(vm.frame().code).flags & vm_mod.code_sloppy == 0);
             vm.land(end - 2, v);
         },
         .set_elem => {
@@ -292,6 +345,13 @@ fn getGlobal(vm: *Vm, end: u32, name: Value, is_typeof: bool, next: u32) Error!b
             .{ .value = p.value };
         return members.deliver(vm, found, Value.object(g), name.payload(), end, next);
     }
+    const proto = vm.heap.obj(g).proto;
+    if (proto != 0 and vm.heap.obj(proto).class == .proxy)
+        return callSlow(vm, "readGlobal", &.{ Value.object(proto), name, Value.boolean(is_typeof) }, end, next);
+    if (proto != 0 and try builtins.hasProperty(vm, Value.object(proto), name.payload())) {
+        const found = try vm_mod.lookup(vm, Value.object(proto), name.payload());
+        return members.deliver(vm, found, Value.object(g), name.payload(), end, next);
+    }
     if (is_typeof) {
         vm.land(end, .undefined);
         return false;
@@ -329,10 +389,24 @@ fn setGlobal(vm: *Vm, end: u32, name: Value, next: u32) Error!bool {
             return true;
         }
     }
-    if (found == null and vm.heap.code(vm.frame().code).flags & vm_mod.code_sloppy == 0) {
-        return missingGlobal(vm, name);
+    const strict = vm.heap.code(vm.frame().code).flags & vm_mod.code_sloppy == 0;
+    if (found == null) {
+        if (vm_mod.findSetter(vm, Value.object(g), name.payload())) |acc| {
+            if (vm_mod.isProxy(vm, acc)) {
+                const f = try vm_mod.getProp(vm, Value.object(vm.realm.js), try vm.key("writeGlobal"));
+                const args = [_]Value{ acc, name, vm.stack[end - 1], Value.boolean(strict) };
+                try run_mod.invoke(vm, f, .undefined, &args, end - 1, next, vm_mod.flag_discard);
+                return true;
+            }
+            if (acc.isObject() and vm.obj(acc).a != 0) {
+                const setter = Value.object(vm.obj(acc).a);
+                try run_mod.invoke(vm, setter, Value.object(g), &.{vm.stack[end - 1]}, end - 1, next, vm_mod.flag_discard);
+                return true;
+            }
+        }
+        if (strict and !try builtins.hasProperty(vm, Value.object(g), name.payload())) return missingGlobal(vm, name);
     }
-    try vm_mod.setProp(vm, Value.object(g), name.payload(), vm.stack[end - 1]);
+    try vm_mod.writeProp(vm, Value.object(g), name.payload(), vm.stack[end - 1], strict);
     vm.sp = end - 1;
     return false;
 }
@@ -412,7 +486,15 @@ fn typedPutNeedsJs(vm: *Vm, base: Value, k: Value, v: Value) Error!bool {
 /// the receiver, and the value lands at `ret_sp`.
 fn setThroughProxy(vm: *Vm, p: Value, base: Value, k: u32, v: Value, ret_sp: u32, next: u32) Error!bool {
     assert(vm_mod.isProxy(vm, p));
-    return callSlow(vm, "proxySet", &.{ p, vm_mod.keyValue(vm, k), v, base }, ret_sp, next);
+    const strict = vm.heap.code(vm.frame().code).flags & vm_mod.code_sloppy == 0;
+    return callSlow(vm, if (strict) "proxySet" else "sloppySet", &.{ p, vm_mod.keyValue(vm, k), v, base }, ret_sp, next);
+}
+
+fn refusedDelete(vm: *Vm, result: u32) Error!bool {
+    if (vm.heap.code(vm.frame().code).flags & vm_mod.code_sloppy == 0)
+        return vm.throwType("could not delete property", .{});
+    vm.land(result, .false);
+    return false;
 }
 
 /// `delete`: `n` is 1 for a field (key from a constant) and 2 for an element.
@@ -421,17 +503,18 @@ fn delete(vm: *Vm, end: u32, k: Value, n: u32, next: u32) Error!bool {
     if (base.isNullish()) return vm.throwType("Cannot convert undefined or null to object", .{});
     const key = try vm_mod.toKey(vm, k);
     if (vm_mod.isProxy(vm, base)) {
-        return callSlow(vm, "proxyDelete", &.{ base, vm_mod.keyValue(vm, key) }, end - n, next);
+        const strict = Value.boolean(vm.heap.code(vm.frame().code).flags & vm_mod.code_sloppy == 0);
+        return callSlow(vm, "proxyDelete", &.{ base, vm_mod.keyValue(vm, key), strict }, end - n, next);
     }
     if (base.isString() and (vm.heap.strIs(key, "length") or
         (vm_mod.arrayIndex(vm, key) orelse std.math.maxInt(u32)) < vm.heap.strLen(base.payload())))
-        return vm.throwType("could not delete property", .{});
+        return refusedDelete(vm, end - n);
     if (base.isObject()) {
         const o = vm.obj(base);
         // An element of a typed array is not configurable away, and another numeric key names
         // nothing to delete.
         if (o.class == .typed) if (typed.numericKey(vm, key)) |x| {
-            if (typed.validIndex(vm, base, x) != null) return vm.throwType("could not delete property", .{});
+            if (typed.validIndex(vm, base, x) != null) return refusedDelete(vm, end - n);
             vm.land(end - n, .true);
             return false;
         };
@@ -439,7 +522,7 @@ fn delete(vm: *Vm, end: u32, k: Value, n: u32, next: u32) Error!bool {
         // can be as fixed as one it holds (`object.own`).
         if (try object.own(vm, base, key)) |p| {
             const fixed = p.flags & vm_mod.prop_nonconfig != 0;
-            if (fixed) return vm.throwType("could not delete property", .{});
+            if (fixed) return refusedDelete(vm, end - n);
         }
         if (o.class == .array) {
             if (vm_mod.arrayIndex(vm, key)) |i| {
@@ -882,7 +965,7 @@ fn build(vm: *Vm, end: u32, o: Op, u: u16, next: u32) Error!bool {
             if (u >= names.len) return vm.throwType("invalid decorator step", .{});
             return callSlow(vm, names[u], &.{vm.stack[end - 1]}, end - 1, next);
         },
-        .import_call => return @import("module_natives.zig").importCall(vm, end, next),
+        .import_call, .import_defer, .import_source => return @import("module_natives.zig").importCall(vm, end, next, o),
         .using_new => vm.land(end, try vm.newArray(0)),
         .using_add => {
             const args = [_]Value{ vm.stack[end - 2], vm.stack[end - 1], Value.boolean(u == 1) };

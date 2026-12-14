@@ -6,7 +6,7 @@
 //!
 //! Follows ECMA-262 clause 12 (lexical grammar). A non-ASCII identifier character must have the
 //! Unicode property ID_Start, or after the first ID_Continue or be ZWNJ or ZWJ (12.7).
-//! HTML-like comments are not served (Annex B).
+//! Script code accepts HTML-like comments (Annex B.1.1). Modules reject them.
 
 const std = @import("std");
 const unicode = @import("unicode.zig");
@@ -53,6 +53,7 @@ pub const Lexer = struct {
     mark: u32,
     /// Whether a line terminator came before `mark`.
     past_first_line: bool = false,
+    module: bool = false,
 
     pub fn init(src: []const u8) Lexer {
         assert(src.len < std.math.maxInt(u32));
@@ -169,6 +170,7 @@ pub const Lexer = struct {
 
     /// Skips white space and comments. Returns whether a line terminator was among them.
     fn skipSpace(lex: *Lexer) error{Unterminated}!bool {
+        const first = lex.at == 0;
         var newline = false;
         while (lex.at < lex.src.len) {
             const c = lex.src[lex.at];
@@ -177,7 +179,11 @@ pub const Lexer = struct {
                 lex.at += 1;
             } else if (c == ' ' or c == '\t' or c == 0x0B or c == 0x0C) {
                 lex.at += 1;
-            } else if (c == '/' and lex.at + 1 < lex.src.len and lex.src[lex.at + 1] == '/') {
+            } else if ((c == '/' and std.mem.startsWith(u8, lex.src[lex.at..], "//")) or
+                (!lex.module and c == '<' and std.mem.startsWith(u8, lex.src[lex.at..], "<!--")) or
+                (!lex.module and c == '-' and (first or newline) and
+                    std.mem.startsWith(u8, lex.src[lex.at..], "-->")))
+            {
                 // A single-line comment ends at any line terminator (ECMA-262 12.4).
                 while (lex.at < lex.src.len and lineTerminatorLen(lex.src[lex.at..]) == 0) {
                     lex.at += 1;

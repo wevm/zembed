@@ -19,9 +19,10 @@ pub fn main(init: std.process.Init) !void {
         std.debug.print("usage: jsimage OUT STORED PRELUDE COMPRESSED_SOURCE [CONTRACT SCRIPT...]\n", .{});
         std.process.exit(2);
     }
-    const memory = try gpa.alignedAlloc(u8, .@"16", 16 << 20);
+    const memory = try gpa.alignedAlloc(u8, .@"16", 64 << 20);
     defer gpa.free(memory);
-    const stack = try gpa.alloc(js.heap.Value, 1 << 12);
+    // Locale and calendar tables compile into one initializer with thousands of slots.
+    const stack = try gpa.alloc(js.heap.Value, 1 << 16);
     defer gpa.free(stack);
     const frames = try gpa.alloc(js.vm.Frame, 256);
     defer gpa.free(frames);
@@ -126,13 +127,19 @@ fn install(engine: *js.vm.Vm, io: std.Io, gpa: std.mem.Allocator, inputs: []cons
     identity.update(inputs[0]);
     identity.update(&.{0});
     for (inputs[1..]) |path| {
-        const script = try std.Io.Dir.cwd().readFileAlloc(io, path, gpa, .limited(4 << 20));
+        const script = try std.Io.Dir.cwd().readFileAlloc(io, path, gpa, .limited(16 << 20));
         defer gpa.free(script);
         errdefer std.debug.print("image setup failed: {s}\n", .{path});
         identity.update(&std.mem.toBytes(std.mem.nativeToLittle(u32, @intCast(script.len))));
         identity.update(script);
         // Source 3 marks host builtins, distinct from the engine's specialized source 0.
-        switch (js.evaluate(engine, gpa, script, .script, 3)) {
+        const compiled = js.compile(engine, gpa, script, .script, 3);
+        if (compiled == .value and std.mem.startsWith(u8, script, "// Realm initializer.\n")) {
+            if (engine.realm.initializers == 0)
+                engine.realm.initializers = (try engine.newArray(0)).payload();
+            try engine.arrayPush(.object(engine.realm.initializers), compiled.value);
+        }
+        switch (if (compiled == .value) js.call(engine, compiled.value, .object(engine.realm.global), &.{}) else compiled) {
             .value => {},
             .syntax => |diag| {
                 std.debug.print("{s}\n", .{diag.message});
@@ -140,11 +147,28 @@ fn install(engine: *js.vm.Vm, io: std.Io, gpa: std.mem.Allocator, inputs: []cons
             },
             .out_of_memory => return error.OutOfMemory,
             .out_of_fuel => return error.SetupFuelExhausted,
+            .threw => |value| {
+                const message = if (value.isObject())
+                    js.vm.getProp(engine, value, try engine.key("message")) catch .undefined
+                else
+                    value;
+                if (message.isString()) {
+                    var bytes: [2048]u8 = undefined;
+                    var writer = std.Io.Writer.fixed(&bytes);
+                    engine.heap.writeUtf8(message.payload(), &writer) catch {};
+                    std.debug.print("image exception: {s}\n", .{writer.buffered()});
+                }
+                return error.ScriptFailed;
+            },
             else => return error.ScriptFailed,
         }
         if (engine.job_len != engine.job_head) return error.PendingJobs;
         if (Clock.read) return error.ClockDuringSetup;
         if (engine.random_state != seed) return error.RandomDuringSetup;
+    }
+    if (engine.realm.initializers != 0) {
+        const index = try js.vm.getProp(engine, .object(engine.realm.js), try engine.key("indexIntl"));
+        if (js.call(engine, index, .undefined, &.{}) != .value) return error.ScriptFailed;
     }
     // Evaluation can move both the global and its keys during collection.
     const global = js.heap.Value.object(engine.realm.global);

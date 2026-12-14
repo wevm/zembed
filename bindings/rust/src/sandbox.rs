@@ -35,7 +35,12 @@ pub struct Sandbox {
     pub random: Option<Arc<dyn Fn() -> f64 + Send + Sync>>,
     /// Fill a bounded buffer with random bytes. Return false on failure.
     pub bytes: Option<ByteSource>,
+    /// Synchronous string requests from a custom image. Return None to deny a request.
+    pub exchange: Option<Exchange>,
 }
+
+/// A bounded request and reply on the synchronous image bridge.
+pub type Exchange = Arc<dyn Fn(&str) -> Option<String> + Send + Sync>;
 
 /// A source of random bytes for web crypto and Node.
 pub type ByteSource = Arc<dyn Fn(&mut [u8]) -> bool + Send + Sync>;
@@ -55,6 +60,8 @@ pub struct Grants {
     pub random: Option<bool>,
     /// False withholds the runtime byte provider.
     pub bytes: Option<bool>,
+    /// False withholds the custom image exchange.
+    pub exchange: Option<bool>,
 }
 
 fn valid(path: &str) -> bool {
@@ -108,6 +115,9 @@ impl Sandbox {
         if grants.bytes == Some(false) {
             host.bytes = None;
         }
+        if grants.exchange == Some(false) {
+            host.exchange = None;
+        }
         host
     }
 
@@ -125,6 +135,7 @@ impl Sandbox {
                 info
             }
             "fs" => self.workspace(&input)?,
+            "exchange" => Value::String(self.exchange.as_ref()?(input.as_str()?)?),
             "bytes" => {
                 let fill = self.bytes.as_ref()?;
                 let n = u32::try_from(input.as_u64()?).ok()?;

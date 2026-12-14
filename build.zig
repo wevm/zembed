@@ -85,6 +85,12 @@ fn imageScripts(b: *std.Build, lib: Library, custom: []const std.Build.LazyPath)
     };
     var parts: std.ArrayList([]const u8) = .empty;
     parts.append(b.allocator, "(() => { 'use strict';") catch @panic("OOM");
+    // Nanocode's decoder compiles modules to guest functions under the cell's own limits.
+    parts.append(
+        b.allocator,
+        "Object.defineProperty(globalThis, 'WebAssembly', { writable: true, configurable: true, value: (function(WebAssembly) {\n" ++
+            @embedFile("src/lib/wasm/runtime.js") ++ "\n})({}) });",
+    ) catch @panic("OOM");
     inline for (web ++ node, 0..) |file, i| {
         if (i < web.len or lib == .node) {
             parts.append(b.allocator, @embedFile("src/lib/" ++ file ++ ".js")) catch @panic("OOM");

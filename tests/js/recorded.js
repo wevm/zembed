@@ -189,13 +189,12 @@ p(new C().m(), new C().k(), new C().n(), new C().q())
 //= TypeError: not a function
 //= o | o | o | undefined
 //@ await-field-initializer
-// Expected lines come from ECMA-262 by hand: a field initializer takes its class's `[Await]`
-// (15.7, FieldDefinition), so inside an async function `x = await` misses its operand. djs and
-// quickjs-ng accept it.
+// Test262 staging/sm/fields/await-identifier-script.js and Node accept await as a field
+// initializer identifier in script code, even within an async function.
 for (const src of ['async function f() { class C { x = await } }', 'function f() { class C { x = await } }']) {
   try { new Function(src); p(src, 'ok') } catch (e) { p(src, e.name) }
 }
-//= async function f() { class C { x = await } } | SyntaxError
+//= async function f() { class C { x = await } } | ok
 //= function f() { class C { x = await } } | ok
 //@ helper-return-before-start
 let h; const src = { __proto__: Iterator.prototype, next() { p('next'); return { done: true } }, return() { p('return', h.next()); return {} } }

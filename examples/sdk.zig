@@ -203,10 +203,12 @@ fn workspace(init: std.process.Init, node: bool) !void {
             .fs = file,
             .read = &.{"/work"},
             .random = random,
+            .exchange = exchange,
         } })},
     });
     defer os.deinit();
-    const web = "if (Math.random() !== 0.25) throw Error('Missing provider')\n";
+    const web = "if (Math.random() !== 0.25) throw Error('Missing provider')\n" ++
+        "if (__zembedHost('exchange', 'read') !== 'ok') throw Error('Missing exchange')\n";
     const files =
         \\if (process.env.MODE !== 'demo' || process.env.EXTRA !== undefined) throw Error()
         \\const fs = await import('node:fs')
@@ -221,6 +223,12 @@ fn workspace(init: std.process.Init, node: bool) !void {
     defer result.deinit();
     if (result.@"error") |failure| std.debug.print("{s}\n", .{failure.message});
     if (result.status != .done) return error.Unexpected;
+}
+
+fn exchange(_: ?*anyopaque, request: []const u8, out: *std.Io.Writer) bool {
+    if (!std.mem.eql(u8, request, "read")) return false;
+    out.writeAll("\"ok\"") catch return false;
+    return true;
 }
 
 // The workspace contains two files. The cell can read only the first.

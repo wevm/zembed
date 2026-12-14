@@ -7,13 +7,13 @@
 // function. Linking makes the module's own boxes, binds each import to the box of the
 // binding it resolves to in the exporting module, and makes the top-level functions. The
 // body closure captures the array, so imports are live bindings with no indirection.
-(function (I) {
+(function initializeModules(I) {
   'use strict'
   // The intrinsics the linker calls, read once before any module runs, so code that
   // replaces `Object.defineProperty` or a `Reflect` method changes no namespace or import.
   // Array methods stay the realm's, as in builtins.js.
   const { JSON, Object, Promise, Proxy, Reflect, SyntaxError, Symbol, TypeError } = globalThis
-  const { boxGet, boxSet, closure, fetch, newBox, performThen, resolve, source } = I
+  const { boxGet, boxSet, closure, fetch, lockNamespace, newBox, performThen, resolve, source } = I
   const create = Object.create
   const defineOwn = Object.defineProperty
   const entries = Object.entries
@@ -23,6 +23,7 @@
   const reflectDefine = Reflect.defineProperty
   const reflectDelete = Reflect.deleteProperty
   const reflectDescriptor = Reflect.getOwnPropertyDescriptor
+  const keysOf = Reflect.ownKeys
   const toStringTag = Symbol.toStringTag
 
   // [[Status]] (ECMA-262 16.2.1.5, Cyclic Module Records).
@@ -36,7 +37,14 @@
   // JavaScript modules by the loader's key, and JSON modules apart, since a loader's keys
   // are opaque and reserve no prefix.
   const registry = create(null)
-  const jsons = create(null)
+  const synthetic = create(null)
+  const sources = create(null)
+  class AbstractModuleSource {
+    constructor() { throw new TypeError('AbstractModuleSource is abstract') }
+    get [Symbol.toStringTag]() { return undefined }
+  }
+  const wasmPrototype = create(AbstractModuleSource.prototype)
+  for (const type of ['json', 'bytes', 'text']) synthetic[type] = create(null)
   let asyncCount = 0
 
   const record = (key, template, meta) => {
@@ -98,12 +106,11 @@
           const r = requests[i]
           if (r[2]) throw new SyntaxError('unsupported import attribute')
           const dep = resolve(r[0], k)
-          if (r[1] === null) {
+          if (r[4]) keys[i] = defaultExport(dep, r[1], added, true)
+          else if (r[1] === null) {
             keys[i] = dep
             queue.push(dep)
-          } else if (r[1] === 'json') {
-            keys[i] = json(dep, added)
-          } else throw new TypeError(`unsupported module type '${r[1]}'`)
+          } else keys[i] = defaultExport(dep, r[1], added)
         }
       }
       for (const e of added) {
@@ -121,18 +128,31 @@
     return key
   }
 
-  // A JSON module (the JSON modules proposal): a synthetic module whose default export is
-  // the parsed source, evaluated from the start: its record. It lives in `jsons`, apart from
-  // the key's JavaScript module, as an import with other attributes names another module.
-  const json = (key, added) => {
-    if (jsons[key] !== undefined) return jsons[key]
+  // The module type participates in the cache key, even for identical source bytes.
+  const defaultExport = (key, type, added, sourcePhase = false) => {
+    if (sourcePhase && type !== null) throw new SyntaxError('module has no source object')
+    const cache = sourcePhase ? sources : synthetic[type]
+    if (!cache) throw new TypeError(`unsupported module type '${type}'`)
+    if (cache[key] !== undefined) return cache[key]
     const meta = { requests: [], imports: [], locals: [['default', 0]], indirect: [], stars: [], env: [], tla: false }
     const m = record(key, undefined, meta)
-    m.env = [newBox(parse(source(key)))]
+    const data = sourcePhase ? moduleSource(key) : source(key, type === 'bytes')
+    m.env = [newBox(type === 'json' ? parse(data) : data)]
     m.status = EVALUATED
-    jsons[key] = m
-    added.push([jsons, key])
+    cache[key] = m
+    added.push([cache, key])
     return m
+  }
+
+  const moduleSource = key => {
+    const bytes = source(key, true)
+    if (bytes.length < 8 || bytes[0] !== 0 || bytes[1] !== 97 || bytes[2] !== 115 || bytes[3] !== 109)
+      throw new SyntaxError('module has no source object')
+    if (globalThis.WebAssembly) return new globalThis.WebAssembly.Module(bytes)
+    // A host without a Wasm evaluator can still expose an opaque empty module.
+    if (bytes.length !== 8 || bytes[4] !== 1 || bytes[5] || bytes[6] || bytes[7])
+      throw new SyntaxError('unsupported module source')
+    return create(wasmPrototype)
   }
 
   // ResolveExport (16.2.1.6.3): the module and declaration a name binds, `{ m, ns: true }`
@@ -144,7 +164,7 @@
     for (const e of m.meta.indirect) {
       if (e[0] !== name) continue
       const dep = m.requested[e[1]]
-      if (e[2] === null) return { m: dep, d: -1, ns: true }
+      if (e[2] === null) return { m: dep, d: -1, ns: m.meta.requests[e[1]][3] ? 2 : 1 }
       return resolveExport(dep, e[2], set)
     }
     if (name === 'default') return null
@@ -179,20 +199,29 @@
       ? `ambiguous export '${name}' in module '${m.key}'`
       : `export '${name}' not found in module '${m.key}'`)
 
-  const bindingBox = (res) => res.ns ? namespaceBox(res.m) : res.m.env[res.d]
+  const bindingBox = (res) => res.ns ? namespaceBox(res.m, res.ns === 2) : res.m.env[res.d]
 
-  const namespaceBox = (m) => {
-    if (m.nsBox === undefined) m.nsBox = newBox(namespace(m))
-    return m.nsBox
+  const namespaceBox = (m, deferred = false) => {
+    const slot = deferred ? 'deferredBox' : 'nsBox'
+    if (m[slot] === undefined) m[slot] = newBox(namespace(m, deferred))
+    return m[slot]
   }
 
   // The traps of a namespace object (10.4.6), a Proxy over a non-extensible target that
   // holds the same keys, so the proxy invariants hold. The other internal methods are the
   // target's, which answers them as a namespace does. Each namespace has its own handler,
   // which closes over its bindings.
-  const traps = (bindings) => {
-    const binding = (k) => typeof k === 'string' ? bindings[k] : undefined
+  const traps = (bindings, deferred) => {
+    const binding = (k) => {
+      if (typeof k !== 'string' || (deferred && k === 'then')) return undefined
+      if (deferred) evaluateSync(deferred)
+      return bindings[k]
+    }
     const h = create(null)
+    if (deferred) h.ownKeys = t => {
+      evaluateSync(deferred)
+      return keysOf(t)
+    }
     h.get = (t, k) => {
       if (typeof k !== 'string') return t[k]
       const b = binding(k)
@@ -227,10 +256,12 @@
 
   // GetModuleNamespace (16.2.1.10): made once, and stored before its bindings resolve, so
   // namespaces that re-export each other find each other.
-  const namespace = (m) => {
-    if (m.namespace !== undefined) return m.namespace
+  const namespace = (m, deferred = false) => {
+    const slot = deferred ? 'deferredNamespace' : 'namespace'
+    if (m[slot] !== undefined) return m[slot]
     const names = []
     for (const n of exportedNames(m, [])) {
+      if (deferred && n === 'then') continue
       const res = resolveExport(m, n, [])
       if (res !== null && res !== 'ambiguous') names.push(n)
     }
@@ -240,11 +271,11 @@
     for (const n of names) {
       defineOwn(target, n, { value: undefined, writable: true, enumerable: true, configurable: false })
     }
-    defineOwn(target, toStringTag, { value: 'Module' })
+    defineOwn(target, toStringTag, { value: deferred ? 'Deferred Module' : 'Module' })
     preventExtensions(target)
-    m.namespace = new Proxy(target, traps(bindings))
+    m[slot] = lockNamespace(new Proxy(target, traps(bindings, deferred && m)))
     for (const n of names) bindings[n] = bindingBox(resolveExport(m, n, []))
-    return m.namespace
+    return m[slot]
   }
 
   // InitializeEnvironment (16.2.1.6.4): binds the imports, `import.meta`, and the top-level
@@ -258,7 +289,7 @@
     for (const e of m.meta.imports) {
       const dep = m.requested[e[1]]
       if (e[2] === null) {
-        env[e[0]] = namespaceBox(dep)
+        env[e[0]] = namespaceBox(dep, m.meta.requests[e[1]][3])
         continue
       }
       const res = resolveExport(dep, e[2], [])
@@ -350,6 +381,47 @@
     return c.promise
   }
 
+  // A deferred edge waits for its async dependencies but leaves sync bodies untouched.
+  const asyncDeps = root => {
+    const deps = []
+    const stack = [root]
+    const seen = []
+    while (stack.length) {
+      const m = stack.pop()
+      if (seen.includes(m)) continue
+      seen.push(m)
+      if (m.meta.tla) deps.push(m)
+      else for (let i = m.requested.length - 1; i >= 0; i--) stack.push(m.requested[i])
+    }
+    return deps
+  }
+
+  const evaluateSync = m => {
+    if (m.hasError) throw m.error
+    if (m.status === EVALUATED) return
+    // ReadyForSyncExecution checks the entire graph before any dependency can run.
+    const pending = [m]
+    const seen = []
+    while (pending.length) {
+      const dep = pending.pop()
+      if (dep.status === EVALUATED || seen.includes(dep)) continue
+      if (dep.status !== LINKED || dep.meta.tla) throw new TypeError('module is not ready')
+      seen.push(dep)
+      for (const child of dep.requested) pending.push(child)
+    }
+    const stack = []
+    try {
+      innerEvaluate(m, stack, 0)
+    } catch (e) {
+      for (const t of stack) {
+        t.status = EVALUATED
+        t.hasError = true
+        t.error = e
+      }
+      throw e
+    }
+  }
+
   // InnerModuleEvaluation (16.2.1.5.3.1).
   const innerEvaluate = (m, stack, index) => {
     if (m.status === EVALUATING_ASYNC || m.status === EVALUATED) {
@@ -363,7 +435,14 @@
     m.pending = 0
     index++
     stack.push(m)
-    for (let r of m.requested) {
+    const dependencies = []
+    for (let i = 0; i < m.requested.length; i++) {
+      const r = m.requested[i]
+      if (m.meta.requests[i][3]) {
+        for (const dep of asyncDeps(r)) dependencies.push(dep)
+      } else dependencies.push(r)
+    }
+    for (let r of dependencies) {
       index = innerEvaluate(r, stack, index)
       if (r.status === EVALUATING) {
         if (r.ancestor < m.ancestor) m.ancestor = r.ancestor
@@ -457,7 +536,7 @@
 
   // EvaluateImportCall (13.3.10.2) and ContinueDynamicImport (16.2.1.10.1): loads, links,
   // and evaluates the graph at once, then settles with the namespace.
-  const importCall = (specifier, options, referrer) => {
+  const importCall = (specifier, options, referrer, phase) => {
     const c = newCapability()
     try {
       const name = `${specifier}`
@@ -484,20 +563,30 @@
       // module that imports one later in its own graph runs first (verify-dfs.js).
       const start = newCapability()
       start.resolve(undefined)
-      performThen(start.promise, () => continueImport(c, name, type, referrer), undefined)
+      performThen(start.promise, () => continueImport(c, name, type, referrer, phase), undefined)
     } catch (e) {
       c.reject(e)
     }
     return c.promise
   }
 
-  const continueImport = (c, name, type, referrer) => {
+  const continueImport = (c, name, type, referrer, phase) => {
     try {
+      if (phase === 5) {
+        const m = defaultExport(resolve(name, referrer), type, [], true)
+        return c.resolve(boxGet(m.env[0]))
+      }
       let m
       if (type === null) m = registry[load(name, referrer)]
-      else if (type === 'json') m = json(resolve(name, referrer), [])
-      else throw new TypeError(`unsupported module type '${type}'`)
-      performThen(evaluate(m), () => c.resolve(namespace(m)), c.reject)
+      else m = defaultExport(resolve(name, referrer), type, [])
+      if (phase === 4) {
+        const deps = asyncDeps(m)
+        let remaining = deps.length
+        if (!remaining) c.resolve(namespace(m, true))
+        for (const dep of deps) performThen(evaluate(dep), () => {
+          if (--remaining === 0) c.resolve(namespace(m, true))
+        }, c.reject)
+      } else performThen(evaluate(m), () => c.resolve(namespace(m)), c.reject)
     } catch (e) {
       c.reject(e)
     }
@@ -507,6 +596,8 @@
     if (op === 0) return load(operand, null)
     if (op === 1) return evaluate(registry[operand])
     if (op === 2) return namespace(registry[operand])
-    return importCall(operand, options, referrer)
+    return importCall(operand, options, referrer, op)
   }
+  I.modules.initialize = initializeModules
+  I.modules.AbstractModuleSource = AbstractModuleSource
 })(__intrinsics)

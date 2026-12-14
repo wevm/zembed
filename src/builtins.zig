@@ -67,6 +67,7 @@ pub const table = [_]Native{
     .{ .path = "Generator.prototype.throw", .len = 1, .f = unreachableNative },
     .{ .path = "__intrinsics.constructWith", .len = 3, .f = unreachableNative },
     .{ .path = "__intrinsics.register", .len = 1, .f = registerFn },
+    .{ .path = "__intrinsics.orderRealm", .len = 0, .f = orderRealm },
     .{ .path = "__intrinsics.closureKind", .len = 1, .f = closureKind },
     .{ .path = "__intrinsics.", .len = 0, .f = throwAccess },
     .{ .path = "%FunctionPrototype%", .len = 0, .f = functionPrototype },
@@ -211,7 +212,7 @@ pub fn argumentsObject(vm: *Vm, values: []const Value) Error!Value {
     const hidden = vm_mod.prop_hidden;
     const n = Value.number(@floatFromInt(values.len));
     try vm_mod.setOwn(vm, o, try vm.key("length"), n, hidden);
-    const iterate = try newNative(vm, nativeId("Array.prototype.values"));
+    const iterate = Value.object(vm.realm.array_values);
     try vm_mod.setOwn(vm, o, vm.realm.sym_iterator, iterate, hidden);
     // One %ThrowTypeError% per realm guards `callee` and the `caller` and `arguments` of
     // Function.prototype (ECMA-262 10.2.4.1).
@@ -299,6 +300,9 @@ pub fn invoke(
     const id = vm.obj(callee).a;
     assert(id < table.len);
     if (plain) assert(plainNative(id));
+    const previous = vm.realm.active;
+    vm.selectRealm(vm.obj(callee).pad2);
+    defer vm.selectRealm(previous);
     vm.constructing = construct;
     vm.current_native = callee;
     vm.in_native = true;
@@ -433,6 +437,12 @@ fn closureKind(vm: *Vm, this: Value, args: []const Value) Error!Value {
     return Value.number(if (vm.heap.code(vm.obj(f).a).flags & vm_mod.code_derived == 0) 1 else 2);
 }
 
+/// Child realms initialize at runtime instead of through the image builder.
+fn orderRealm(vm: *Vm, _: Value, _: []const Value) Error!Value {
+    @import("order.zig").apply(vm, root);
+    return .undefined;
+}
+
 /// `__intrinsics.register(slow)`: adds the slow paths that `builtins.js` defines to the
 /// realm's object of them. The first call's object becomes that object.
 fn registerFn(vm: *Vm, this: Value, args: []const Value) Error!Value {
@@ -443,6 +453,7 @@ fn registerFn(vm: *Vm, this: Value, args: []const Value) Error!Value {
         vm.realm.js = o.payload();
         return .undefined;
     }
+    if (args.len == 2 and vm_mod.isCallable(vm, args[1])) vm.realm.modules = args[1].payload();
     try assign(vm, Value.object(vm.realm.js), o, &.{}, false);
     assert(vm.realm.js != o.payload());
     return .undefined;
@@ -450,6 +461,9 @@ fn registerFn(vm: *Vm, this: Value, args: []const Value) Error!Value {
 
 /// Calls a native that runs no JavaScript and returns its result.
 pub fn invokeNative(vm: *Vm, callee: Value, this: Value, args: []const Value) Error!Value {
+    const previous = vm.realm.active;
+    vm.selectRealm(vm.obj(callee).pad2);
+    defer vm.selectRealm(previous);
     const id = vm.obj(callee).a;
     if (special(id)) |s| switch (s) {
         .resolve_fn, .reject_fn => {},
@@ -469,6 +483,10 @@ fn redirect(vm: *Vm, s: Special, callee: Value, this: Value, ret_sp: u32, args: 
     var list: []const Value = if (argc > 1) vm.stack[args + 1 ..][0 .. argc - 1] else &.{};
     var bound_args: []const Value = &.{};
     if (s == .apply) {
+        const previous = vm.realm.active;
+        vm.selectRealm(vm.obj(callee).pad2);
+        defer vm.selectRealm(previous);
+        if (!vm_mod.isCallable(vm, this)) return vm.throwType("not a function", .{});
         const a = arg(vm.stack[args..][0..argc], 1);
         if (a.isObject() and !vm_mod.denseArray(vm, a)) {
             const f = try vm_mod.getProp(vm, Value.object(vm.realm.js), try vm.key("apply"));
@@ -779,6 +797,7 @@ fn iteratorSymbols(vm: *Vm) Error!void {
         else
             try newNative(vm, nativeId(pair[1]));
         assert(vm_mod.isCallable(vm, f));
+        if (pair[0] == r.array) vm.realm.array_values = f.payload();
         try vm_mod.setOwn(vm, Value.object(pair[0]), r.sym_iterator, f, vm_mod.prop_hidden);
     }
     // `Set.prototype.keys` is `Set.prototype.values` (ECMA-262 24.2.4.11).

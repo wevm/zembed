@@ -91,6 +91,27 @@ describe('create', () => {
     ).toStrictEqual([{ type: 'text', text: '["found","test"]' }])
   })
 
+  test('restricts image exchanges to the granted provider', async () => {
+    const exchange = (request: string) => (request === 'read' ? 'result' : undefined)
+    await using os = await Os.create({
+      programs: [javascript({ lib: ['web'], sandbox: { exchange } })],
+    })
+    const source = `for (const request of ['read', 'write']) {
+      try { text(__zembedHost('exchange', request)) } catch { text('denied') }
+    }`
+    expect((await turn(os, { source })).output).toStrictEqual([
+      { text: 'result', type: 'text' },
+      { text: 'denied', type: 'text' },
+    ])
+    expect((await turn(os, { sandbox: {}, source })).output).toStrictEqual([
+      { text: 'denied', type: 'text' },
+      { text: 'denied', type: 'text' },
+    ])
+    await expect(turn(os, { sandbox: { exchange: () => 'other' }, source })).rejects.toThrow(
+      'policy',
+    )
+  })
+
   test('keeps journal adapters across a pending call without replaying earlier draws', async () => {
     const numbers = [41, 42]
     const clock = { wall: () => numbers.shift()!, monotonic: () => 9 }

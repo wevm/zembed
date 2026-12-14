@@ -15,7 +15,7 @@ pub use native::WasmHost;
 pub use os::Os;
 pub use run::{EventHandler, ExecOptions, ExecResult, Tool, ToolError, ToolFuture};
 #[cfg(feature = "web")]
-pub use sandbox::{ByteSource, Clock, Grants, Sandbox, Workspace};
+pub use sandbox::{ByteSource, Clock, Exchange, Grants, Sandbox, Workspace};
 pub use serde_json::{Value, json};
 pub use session::{Session, SessionOptions, Sessions, Turn, TurnLimits, TurnOptions};
 use std::{collections::BTreeMap, fmt, sync::Arc};
@@ -436,6 +436,7 @@ impl os::JavaScript {
             read: Some(vec![]),
             write: Some(vec![]),
             bytes: Some(false),
+            exchange: Some(false),
             ..Grants::default()
         };
         self.restore_scoped(

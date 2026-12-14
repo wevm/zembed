@@ -403,6 +403,8 @@ pub fn newIter(vm: *Vm, source: Value, mode: u32) Error!Value {
     const o = vm.obj(it);
     // Keep the brand after exhaustion or a change to the public prototype.
     o.a = proto;
+    // The brand must compare equal across realms, unlike the prototype pointer.
+    o.pad2 = if (proto == vm.realm.map_iterator) 1 else if (proto == vm.realm.set_iterator) 2 else 0;
     o.value = source;
     o.c = mode;
     return it;

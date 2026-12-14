@@ -55,6 +55,8 @@ pub const Sandbox = struct {
     clock: ?Clock = null,
     random: ?Number = null,
     bytes: ?*const fn (?*anyopaque, []u8) bool = null,
+    /// A custom image's synchronous string exchange. Write a JSON string or deny the request.
+    exchange: ?*const fn (?*anyopaque, []const u8, *Io.Writer) bool = null,
 
     pub const Variable = struct { name: []const u8, value: []const u8 };
     pub const Number = *const fn (?*anyopaque) f64;
@@ -70,6 +72,7 @@ pub const Grants = struct {
     clock: bool = true,
     random: bool = true,
     bytes: bool = true,
+    exchange: bool = true,
 };
 
 // The VM keeps this address across moves of the SDK cell. Only JSON crosses the bridge.
@@ -107,6 +110,12 @@ const Adapter = struct {
         const s = self.sandbox;
         const grants = self.grants;
         if (eql(op, "fs")) return self.workspace(input, out);
+        if (eql(op, "exchange")) {
+            const exchange = s.exchange orelse return error.Denied;
+            if (!grants.exchange or input != .string) return error.Denied;
+            if (!exchange(s.context, input.string, out)) return error.Denied;
+            return;
+        }
         if (eql(op, "bytes")) {
             if (!grants.bytes or input != .integer or input.integer < 0) return error.Denied;
             if (input.integer > out.buffer.len / 2) return error.Denied;
@@ -503,6 +512,7 @@ pub const Sessions = struct {
             .write = &.{},
             .env = &.{},
             .bytes = false,
+            .exchange = false,
         });
     }
 
@@ -1633,6 +1643,7 @@ pub const Os = struct {
                 .write = &.{},
                 .env = &.{},
                 .bytes = false,
+                .exchange = false,
             });
         }
 

@@ -54,11 +54,12 @@ pub fn setup(vm: *Vm) Error!void {
     const ctor = try builtins.globalObject(vm, "Symbol");
     const hidden = vm_mod.prop_hidden | vm_mod.prop_readonly | vm_mod.prop_nonconfig;
     inline for (well_known) |w| {
-        const s = try make(vm, try vm.key("Symbol." ++ w[1]));
+        const s = if (vm.realm.symbols == 0) try make(vm, try vm.key("Symbol." ++ w[1])) else (try vm_mod.getProp(vm, Value.object(vm.realm.symbols), try vm.key(w[1]))).payload();
         if (w[0].len > 0) @field(vm.realm, w[0]) = s;
         try vm_mod.setOwn(vm, ctor, try vm.key(w[1]), Value.symbol(s), hidden);
     }
-    vm.realm.sym_registry = (try vm.newObject(0, .plain)).payload();
+    vm.realm.symbols = ctor.payload();
+    if (vm.realm.sym_registry == 0) vm.realm.sym_registry = (try vm.newObject(0, .plain)).payload();
     const to_primitive = try builtins.newNative(
         vm,
         builtins.nativeId("Symbol.prototype.@@toPrimitive"),

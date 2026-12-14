@@ -3,9 +3,10 @@
 // to grow, with the cause in the commit body.
 .{
     // The native cell includes both parsers. Code size varies with the runner's CPU.
-    .cell_bytes = 2_175_000,
-    .wasm_bytes = 780_000,
-    .typed_wasm_bytes = 796_000,
+    .cell_bytes = 2_350_000,
+    // Both cells carry realm creation and script evaluation. Locale images remain optional.
+    .wasm_bytes = 865_000,
+    .typed_wasm_bytes = 882_000,
     // Only a host that installs fs loads this module.
     .fs_wasm_bytes = 18_000,
 }

@@ -78,6 +78,7 @@ pub const table = [_]Native{
     .{ .path = "__intrinsics.replace", .len = 3, .f = replaceNative },
     .{ .path = "__intrinsics.matches", .len = 3, .f = matchesNative },
     .{ .path = "__intrinsics.regexpKind", .len = 1, .f = regexpKind },
+    .{ .path = "__intrinsics.regexpStatics", .len = 0, .f = regexpStatics },
     .{ .path = "__intrinsics.regexpOriginal", .len = 1, .f = regexpOriginal },
     .{ .path = "__intrinsics.replaceArgs", .len = 2, .f = replaceArgs },
     .{ .path = "__intrinsics.propGuard", .len = 1, .f = propGuard },
@@ -617,11 +618,9 @@ pub fn compileRegExp(vm: *Vm, source: u32, flags_s: u32) Error!Value {
     var fbuf: [16]u8 = undefined;
     const flag_text = vm_mod.keyText(vm, flags_s, &fbuf);
     const flags = regexp.parseFlags(flag_text) orelse return vm.throwError(vm.realm.syntax_error, "invalid regular expression flags");
-    var units: [4096]u16 = undefined;
     const n = vm.heap.strLen(source);
-    if (n > units.len) return vm.throwError(vm.realm.syntax_error, "regular expression too long");
-    var i: u32 = 0;
-    while (i < n) : (i += 1) units[i] = vm.heap.unit(source, i);
+    // A single Unicode escape can contain millions of leading zeroes.
+    if (n > 32 << 20) return vm.throwError(vm.realm.syntax_error, "regular expression too long");
     var message: []const u8 = "";
     // The compiler scratch comes from the host's compiler allocator, as for the Function
     // constructors, since a class of `\p{RGI_Emoji}` needs about 1 MB. Without one, a fixed
@@ -630,7 +629,10 @@ pub fn compileRegExp(vm: *Vm, source: u32, flags_s: u32) Error!Value {
     var fba: std.heap.FixedBufferAllocator = .init(&fba_buf);
     var arena: std.heap.ArenaAllocator = .init(vm.compile_gpa orelse fba.allocator());
     defer arena.deinit();
-    const program = regexp.compile(arena.allocator(), units[0..n], flags, &message) catch |err| {
+    const units = arena.allocator().alloc(u16, n) catch return vm.throwError(vm.realm.syntax_error, "regular expression too large");
+    var i: u32 = 0;
+    while (i < n) : (i += 1) units[i] = vm.heap.unit(source, i);
+    const program = regexp.compile(arena.allocator(), units, flags, &message) catch |err| {
         const text = if (err == error.OutOfMemory) "regular expression too large" else message;
         return vm.throwError(vm.realm.syntax_error, text);
     };
@@ -654,13 +656,29 @@ fn getSource(vm: *Vm, this: Value, args: []const Value) Error!Value {
     const p = vm.obj(this).value.payload();
     const n = vm.heap.strLen(p);
     if (n == 0) return Value.string(try vm.key("(?:)"));
-    var units: [8192]u16 = undefined;
+    var local: [8192]u16 = undefined;
+    var fba: std.heap.FixedBufferAllocator = .init(std.mem.sliceAsBytes(local[0..]));
+    const alloc = if (n <= local.len / 6) fba.allocator() else vm.compile_gpa orelse fba.allocator();
+    const units = alloc.alloc(u16, 6 * n) catch return vm.throwError(vm.realm.range_error, "regular expression too long");
+    defer alloc.free(units);
     var len: u32 = 0;
     var bra = false;
     var i: u32 = 0;
-    while (i < n and len + 2 <= units.len) {
+    while (i < n) {
         var c = vm.heap.unit(p, i);
         i += 1;
+        if (c == '\\' and i < n) {
+            const next = vm.heap.unit(p, i);
+            if (next == '\n' or next == '\r' or next == 0x2028 or next == 0x2029) {
+                c = next;
+                i += 1;
+            }
+        }
+        if (c == 0x2028 or c == 0x2029) {
+            units[len..][0..6].* = .{ '\\', 'u', '2', '0', '2', if (c == 0x2028) '8' else '9' };
+            len += 6;
+            continue;
+        }
         var c2: ?u16 = null;
         switch (c) {
             '\\' => if (i < n) {
@@ -692,7 +710,6 @@ fn getSource(vm: *Vm, this: Value, args: []const Value) Error!Value {
             len += 1;
         }
     }
-    if (i < n) return vm.throwError(vm.realm.range_error, "regular expression too long");
     assert(len >= n);
     return Value.string(try vm.heap.utf16(units[0..len]));
 }
@@ -735,7 +752,9 @@ fn getFlag(comptime field: []const u8) builtins.Fn {
 /// `RegExp.prototype.compile(pattern, flags)`: compiles anew into `this` and resets
 /// `lastIndex`.
 fn compileFn(vm: *Vm, this: Value, args: []const Value) Error!Value {
-    if (!this.isObject() or vm.obj(this).class != .regexp) {
+    if (!this.isObject() or vm.obj(this).class != .regexp or vm.obj(this).c != 0 or
+        vm.obj(this).pad2 != vm.realm.active)
+    {
         return vm.throwType("RegExp object expected", .{});
     }
     const pattern = arg(args, 0);
@@ -763,7 +782,33 @@ fn thisRegExp(vm: *Vm, this: Value) Error!Value {
     return vm.throwType("not a RegExp", .{});
 }
 
-/// Runs `r` on `s` from `start`. Returns the captures, or null for no match.
+/// The bootstrap retains the array in the realm's legacy accessors.
+fn regexpStatics(vm: *Vm, _: Value, _: []const Value) Error!Value {
+    // Input, original input, the whole match, nine captures and the last capture.
+    const slots = try vm.newArray(24);
+    vm.realm.regexp_static = slots.payload();
+    return slots;
+}
+
+fn rememberMatch(vm: *Vm, r: Value, s: u32, captures: []const i32) void {
+    if (vm.realm.regexp_static == 0) return;
+    const slots = vm.elements(Value.object(vm.realm.regexp_static));
+    if (vm.obj(r).c != 0) {
+        slots[0] = .null;
+        return;
+    }
+    assert(captures.len >= 2);
+    assert(slots.len >= 24);
+    slots[0] = Value.string(s);
+    slots[1] = slots[0];
+    // Keep offsets rather than copying the input on each match in a global search.
+    for (slots[2..24], 0..) |*slot, i| {
+        const j = if (i >= 20 and captures.len >= 4) captures.len - 2 + i % 2 else i;
+        slot.* = num(if (j < captures.len) @floatFromInt(captures[j]) else -1);
+    }
+}
+
+/// Runs `r` on `s` from `start` and fills the capture pairs on a match.
 fn run(vm: *Vm, r: Value, s: u32, start: u32, captures: []i32) Error!bool {
     const program = programOf(vm, r);
     const input: regexp.Input = if (vm.heap.strWide(s)) .{ .wide = vm.heap.wideUnits(s) } else .{ .narrow = vm.heap.narrow(s) };
@@ -781,6 +826,7 @@ fn run(vm: *Vm, r: Value, s: u32, start: u32, captures: []i32) Error!bool {
     const spent = allowed - steps;
     chargeMatch(vm, spent);
     assert(steps <= allowed);
+    if (result == .match) rememberMatch(vm, r, s, captures);
     return switch (result) {
         .match => true,
         .no_match => false,

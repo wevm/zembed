@@ -131,6 +131,10 @@ pub const HandlerKind = enum(u8) { catch_, finally, iter };
 
 /// The object offsets of the realm's prototypes and constructors.
 pub const Realm = struct {
+    /// The primary realm uses zero as its function tag, including image functions.
+    primary: u32 = 0,
+    active: u32 = 0,
+    symbols: u32 = 0,
     global: u32 = 0,
     /// The declarative part of the global environment, separate from object properties.
     lexical: u32 = 0,
@@ -161,6 +165,7 @@ pub const Realm = struct {
     weakref: u32 = 0,
     registry: u32 = 0,
     regexp: u32 = 0,
+    regexp_static: u32 = 0,
     /// The native iterator prototypes inherit from `iterator_proto`.
     iterator: u32 = 0,
     map_iterator: u32 = 0,
@@ -183,6 +188,8 @@ pub const Realm = struct {
     date: u32 = 0,
     /// %ThrowTypeError%, the accessor of `callee`, `caller`, and `arguments`.
     thrower: u32 = 0,
+    /// Arguments objects retain %Array.prototype.values% across prototype changes.
+    array_values: u32 = 0,
     /// The out-of-memory RangeError, allocated up front.
     oom: u32 = 0,
     /// The value `exit()` throws, which no handler catches.
@@ -238,6 +245,8 @@ pub const Realm = struct {
     /// The function `modules.js` returns, which loads, evaluates, and reads modules, or 0
     /// before a host with modules enables them (`module.enable`).
     modules: u32 = 0,
+    /// Compiled scripts that install fresh builtins in every realm of this image.
+    initializers: u32 = 0,
 };
 
 pub const Source = struct { name: []const u8 = "", text: []const u8 = "" };
@@ -256,6 +265,15 @@ fn lineCut(text: []const u8, limit: u32) usize {
     assert(lines < limit);
     return text.len;
 }
+
+/// A host can park an agent at a fuel boundary. Its stack stays in the root set.
+pub const Agent = struct {
+    stack: []Value = &.{},
+    frames: []Frame = &.{},
+    handlers: []Handler = &.{},
+    paused: Paused = .{},
+    exception: Value = .undefined,
+};
 
 pub const Vm = struct {
     pub const collection_window = 896 << 10;
@@ -283,6 +301,10 @@ pub const Vm = struct {
     fuel_charged: u64 = 0,
     /// The host call or job run that stopped on its fuel, which `js.proceed` continues.
     paused: Paused = .{},
+    agents: []Agent = &.{},
+    transfer: ?u32 = null,
+    entry: Value = .undefined,
+    remaining: u64 = 0,
     /// The index where `findOwn` last found each key cell, by a hash of the cell. Objects that
     /// one literal or constructor makes hold a key at the same index, so the guess is checked
     /// against the object's props and needs no flush on a collection, a delete, or a thaw.
@@ -384,6 +406,30 @@ pub const Vm = struct {
         return &vm.frames[vm.fp - 1];
     }
 
+    pub fn realmStorage(vm: *Vm) Error!u32 {
+        return vm.heap.rawCell(.values, @typeInfo(Realm).@"struct".field_names.len * 8);
+    }
+
+    /// Inactive realms hold traced offsets, so a collection can move their intrinsics.
+    pub fn saveRealm(vm: *Vm) void {
+        const r = &vm.realm;
+        const slots = vm.heap.raw(Value, if (r.active == 0) r.primary else r.active);
+        inline for (@typeInfo(Realm).@"struct".field_names, 0..) |name, i| {
+            const at = @field(r, name);
+            slots[i] = if (at == 0) .undefined else Value.object(at);
+        }
+    }
+
+    pub fn selectRealm(vm: *Vm, target: u32) void {
+        if (vm.realm.active == target) return;
+        vm.saveRealm();
+        const slots = vm.heap.raw(Value, if (target == 0) vm.realm.primary else target);
+        inline for (@typeInfo(Realm).@"struct".field_names, 0..) |name, i| {
+            @field(vm.realm, name) = if (slots[i] == .undefined) 0 else slots[i].payload();
+        }
+        assert(vm.realm.active == target);
+    }
+
     pub fn obj(vm: *Vm, v: Value) callconv(heap_mod.hot) *Object {
         assert(v.isObject());
         return vm.heap.obj(v.payload());
@@ -437,6 +483,7 @@ pub const Vm = struct {
         const o = vm.heap.obj(at);
         o.class = class;
         o.proto = proto;
+        if (class == .closure or class == .native or class == .regexp) o.pad2 = vm.realm.active;
         o.value = .undefined;
         return Value.object(at);
     }
@@ -665,6 +712,12 @@ pub const prop_readonly: u32 = 2;
 pub const prop_accessor: u32 = 4;
 pub const prop_private: u32 = 8;
 pub const prop_nonconfig: u32 = 16;
+/// A mapped arguments index holds the parameter's binding cell until it disconnects.
+pub const prop_mapped: u32 = 32;
+
+pub fn dataValue(vm: *Vm, p: Prop) Value {
+    return if (p.flags & prop_mapped != 0) vm.obj(p.value).value else p.value;
+}
 
 /// The props raw cell of object `at`, its used part.
 pub fn props(vm: *Vm, at: u32) []Prop {
@@ -987,7 +1040,7 @@ pub fn lookup(vm: *Vm, base: Value, k: u32) Error!Found {
         if (findOwn(vm, at, k)) |i| {
             const p = props(vm, at)[i];
             if (p.flags & prop_accessor != 0) return .{ .accessor = p.value };
-            return .{ .value = p.value };
+            return .{ .value = dataValue(vm, p) };
         }
         at = vm.heap.obj(at).proto;
     }
@@ -1020,6 +1073,25 @@ fn ownSpecial(vm: *Vm, base: Value, k: u32) Error!?Value {
         .closure => {
             if (findOwn(vm, base.payload(), k) != null or metaDeleted(vm, base, k)) return null;
             const code = vm.heap.code(o.a);
+            if (code.flags & code_sloppy != 0 and code.flags & (code_arrow | code_method | code_generator | code_async) == 0 and
+                (vm.heap.strIs(k, "caller") or vm.heap.strIs(k, "arguments")))
+            {
+                var i = vm.fp;
+                while (i > 0) {
+                    i -= 1;
+                    if (vm.frames[i].closure != base.payload()) continue;
+                    if (vm.heap.strIs(k, "arguments")) return vm.frames[i].args;
+                    while (i > 0) {
+                        i -= 1;
+                        const caller = vm.frames[i];
+                        const flags = vm.heap.code(caller.code).flags;
+                        if (flags & code_eval != 0) continue;
+                        if (flags & code_sloppy_this == 0 or flags & (code_global_this | code_async | code_generator) != 0) return .null;
+                        return Value.object(caller.closure);
+                    }
+                }
+                return .null;
+            }
             if (vm.heap.strIs(k, "name")) return Value.string(code.name);
             if (vm.heap.strIs(k, "length")) return Value.number(@floatFromInt(code.length));
             if (vm.heap.strIs(k, "prototype") and hasPrototype(code.flags)) {
@@ -1069,6 +1141,12 @@ pub fn functionText(vm: *Vm, f: Value) Error!u32 {
             return vm.heap.utf8(src.text[code.text_start..code.text_end]);
         }
         name = keyText(vm, code.name, &buf);
+        if (src.name.len == 0) {
+            if (findOwn(vm, f.payload(), try vm.key("name"))) |i| {
+                const display = props(vm, f.payload())[i].value;
+                if (display.isString()) name = keyText(vm, display.payload(), &buf);
+            }
+        }
     } else if (o.class == .native and o.a < @import("builtins.zig").table.len) {
         name = nativeName(@import("builtins.zig").table[o.a].path, buf[0..64]);
     }
@@ -1116,6 +1194,7 @@ fn primitiveNeedsJs(vm: *Vm, v: Value) Error!bool {
         .value => |f| {
             // Without the exotic method a Symbol wrapper uses the hint's ordinary method order.
             if (f.isNullish()) {
+                if (vm.obj(v).class == .date) return true;
                 if (vm.obj(v).class == .box and vm.obj(v).value.isSymbol()) return true;
             } else if (!f.isObject() or vm.obj(f).class != .native) return true;
         },
@@ -1220,6 +1299,9 @@ pub fn hasPrototype(flags: u16) bool {
 /// The `prototype` of an ordinary function, made on first read with its `constructor`. A
 /// generator's inherits from the generator prototype and has no `constructor`.
 fn makePrototype(vm: *Vm, f: Value, flags: u16) Error!Value {
+    const previous = vm.realm.active;
+    vm.selectRealm(vm.obj(f).pad2);
+    defer vm.selectRealm(previous);
     const is_generator = flags & code_generator != 0;
     const parent = if (flags & code_async_gen != 0) vm.realm.async_generator else if (is_generator)
         vm.realm.generator
@@ -1248,7 +1330,15 @@ pub fn keyText(vm: *Vm, k: u32, buf: []u8) []const u8 {
 
 /// `base[k] = v` for a string key.
 pub fn setProp(vm: *Vm, base: Value, k: u32, v: Value) Error!void {
-    if (!base.isObject()) return primitiveSetError(vm, base, k);
+    return writeProp(vm, base, k, v, true);
+}
+
+/// A sloppy assignment ignores a refused write, but still propagates conversion errors.
+pub fn writeProp(vm: *Vm, base: Value, k: u32, v: Value, strict: bool) Error!void {
+    if (!base.isObject()) {
+        if (!strict and !base.isNullish()) return;
+        return primitiveSetError(vm, base, k);
+    }
     const o = vm.obj(base);
     if (o.class == .typed) if (typed.numericKey(vm, k)) |x| return typed.setNumeric(vm, base, x, v);
     if (o.class == .array) {
@@ -1256,27 +1346,32 @@ pub fn setProp(vm: *Vm, base: Value, k: u32, v: Value) Error!void {
         const attributed = o.bits & heap_mod.indexed != 0 and findOwn(vm, base.payload(), k) != null;
         if (arrayIndex(vm, k)) |i| if (!attributed) {
             if (o.lock & heap_mod.lock_frozen != 0) {
+                if (!strict) return;
                 var buf: [128]u8 = undefined;
                 return vm.throwType("'{s}' is read-only", .{keyText(vm, k, &buf)});
             }
             const present = i < o.buffered() and vm.heap.raw(Value, o.a)[i] != .hole;
             if (!present and o.lock & heap_mod.lock_closed != 0) {
+                if (!strict) return;
                 return vm.throwType("object is not extensible", .{});
             }
             if (!present and inheritedReadonly(vm, o.proto, k)) {
+                if (!strict) return;
                 var buf: [128]u8 = undefined;
                 return vm.throwType("'{s}' is read-only", .{keyText(vm, k, &buf)});
             }
             if (i >= o.b and o.bits & heap_mod.length_readonly != 0) {
+                if (!strict) return;
                 return vm.throwType("'length' is read-only", .{});
             }
             return setIndex(vm, base, i, v);
         };
         if (vm.heap.strIs(k, "length")) {
             if (o.lock & heap_mod.lock_frozen != 0 or o.bits & heap_mod.length_readonly != 0) {
+                if (!strict) return;
                 return vm.throwType("'length' is read-only", .{});
             }
-            return setArrayLength(vm, base, try arrayLength(vm, v));
+            return setArrayLength(vm, base, try arrayLength(vm, v), strict);
         }
     }
     // A boxed string's `length` and indices are read-only (ECMA-262 10.4.3, String exotic).
@@ -1284,6 +1379,7 @@ pub fn setProp(vm: *Vm, base: Value, k: u32, v: Value) Error!void {
         const n = vm.heap.strLen(o.value.payload());
         const index = arrayIndex(vm, k);
         if (vm.heap.strIs(k, "length") or (index != null and index.? < n)) {
+            if (!strict) return;
             var buf: [128]u8 = undefined;
             return vm.throwType("'{s}' is read-only", .{keyText(vm, k, &buf)});
         }
@@ -1291,12 +1387,14 @@ pub fn setProp(vm: *Vm, base: Value, k: u32, v: Value) Error!void {
     // A function's own `name` and `length` are read-only until redefined or deleted.
     const is_fn = o.class == .closure or o.class == .native;
     if (is_fn and metaBit(vm, k) != 0 and !metaDeleted(vm, base, k) and findOwn(vm, base.payload(), k) == null) {
+        if (!strict) return;
         var buf: [128]u8 = undefined;
         return vm.throwType("'{s}' is read-only", .{keyText(vm, k, &buf)});
     }
     if (findOwn(vm, base.payload(), k)) |i| {
         const p = &props(vm, base.payload())[i];
         if (p.flags & prop_readonly != 0) {
+            if (!strict) return;
             var buf: [128]u8 = undefined;
             return vm.throwType("'{s}' is read-only", .{keyText(vm, k, &buf)});
         }
@@ -1304,7 +1402,7 @@ pub fn setProp(vm: *Vm, base: Value, k: u32, v: Value) Error!void {
         if (p.flags & prop_accessor != 0) {
             return vm.throwError(vm.realm.internal_error, "setter called from a native");
         }
-        p.value = v;
+        if (p.flags & prop_mapped != 0) vm.obj(p.value).value = v else p.value = v;
         return;
     }
     // A lazy own prototype shadows GeneratorFunction.prototype's read-only property.
@@ -1312,10 +1410,14 @@ pub fn setProp(vm: *Vm, base: Value, k: u32, v: Value) Error!void {
         return setOwn(vm, base, k, v, prop_hidden | prop_nonconfig);
     }
     if (inheritedReadonly(vm, o.proto, k)) {
+        if (!strict) return;
         var buf: [128]u8 = undefined;
         return vm.throwType("'{s}' is read-only", .{keyText(vm, k, &buf)});
     }
-    if (vm.obj(base).lock & heap_mod.lock_closed != 0) return vm.throwType("object is not extensible", .{});
+    if (vm.obj(base).lock & heap_mod.lock_closed != 0) {
+        if (!strict) return;
+        return vm.throwType("object is not extensible", .{});
+    }
     try setOwn(vm, base, k, v, 0);
 }
 
@@ -1331,6 +1433,8 @@ fn inheritedReadonly(vm: *Vm, start: u32, k: u32) bool {
             if (i < o.buffered() and vm.heap.raw(Value, o.a)[i] != .hole) return o.lock & heap_mod.lock_frozen != 0;
         };
         if (findOwn(vm, at, k)) |i| return props(vm, at)[i].flags & prop_readonly != 0;
+        if ((o.class == .closure or o.class == .native) and metaBit(vm, k) != 0 and
+            !metaDeleted(vm, Value.object(at), k)) return true;
         at = o.proto;
     }
     assert(depth <= 10_000);
@@ -1404,7 +1508,7 @@ pub fn arrayLength(vm: *Vm, v: Value) Error!u32 {
 /// ArraySetLength (ECMA-262 10.4.2.4) for a valid length `n`: growing adds holes, and
 /// shrinking deletes elements from the end until one refuses, which keeps the length above it
 /// and throws.
-pub fn setArrayLength(vm: *Vm, a: Value, n: u32) Error!void {
+pub fn setArrayLength(vm: *Vm, a: Value, n: u32, strict: bool) Error!void {
     const o = vm.obj(a);
     assert(o.class == .array);
     if (o.lock & heap_mod.lock_frozen != 0 or o.bits & heap_mod.length_readonly != 0) {
@@ -1416,7 +1520,7 @@ pub fn setArrayLength(vm: *Vm, a: Value, n: u32) Error!void {
     try deleteIndexedFrom(vm, a, keep);
     vm.obj(a).b = keep;
     assert(vm.obj(a).b >= n);
-    if (keep > n) return vm.throwType("could not delete property", .{});
+    if (keep > n and strict) return vm.throwType("could not delete property", .{});
 }
 
 /// The length array `a` keeps when it shrinks toward `n`: one past its last element at or above
@@ -1515,7 +1619,7 @@ pub fn setElem(vm: *Vm, base: Value, k: Value, v: Value) Error!void {
         // Adding zero turns -0 into the 0 that its key string names.
         return typed.setNumeric(vm, base, k.asNumber() + 0.0, v);
     }
-    return setProp(vm, base, try toKey(vm, k), v);
+    return writeProp(vm, base, try toKey(vm, k), v, vm.heap.code(vm.frame().code).flags & code_sloppy == 0);
 }
 
 /// ToPropertyKey preserves symbols, including those returned by a conversion hook.
@@ -1550,8 +1654,15 @@ pub fn isCallable(vm: *Vm, v: Value) bool {
     return o.class == .closure or o.class == .native or (o.class == .proxy and o.c != 0);
 }
 
+// Annex B.3.6 applies only to the host exotic, never to a proxy around it.
+fn isHtmlDda(vm: *Vm, v: Value) bool {
+    return v.isObject() and vm.obj(v).class == .native and
+        vm.obj(v).a == @import("builtins.zig").nativeId("%IsHTMLDDA");
+}
+
 pub fn typeOf(vm: *Vm, v: Value) []const u8 {
     if (v.isNumber()) return "number";
+    if (isHtmlDda(vm, v)) return "undefined";
     return switch (v.tag().?) {
         .undefined, .hole => "undefined",
         .null => "object",
@@ -1573,7 +1684,8 @@ pub fn toBool(vm: *Vm, v: Value) bool {
         .boolean => v == .true,
         .string => vm.heap.strLen(v.payload()) > 0,
         .bigint => !bigint.isZero(vm, v),
-        .object, .symbol => true,
+        .object => !isHtmlDda(vm, v),
+        .symbol => true,
     };
 }
 
@@ -1930,7 +2042,8 @@ pub fn sameValueZero(vm: *Vm, a: Value, b: Value) bool {
 
 pub fn looseEquals(vm: *Vm, left: Value, right: Value) Error!bool {
     if (left.isNullish() and right.isNullish()) return true;
-    if (left.isNullish() or right.isNullish()) return false;
+    if (left.isNullish()) return isHtmlDda(vm, right);
+    if (right.isNullish()) return isHtmlDda(vm, left);
     if (left.isObject() and right.isObject()) return left == right;
     // ToPrimitive of a boxed primitive is the primitive.
     const a = if (left.isObject() and vm.obj(left).class == .box) vm.obj(left).value else left;

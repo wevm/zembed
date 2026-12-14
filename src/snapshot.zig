@@ -34,7 +34,7 @@ const Value = heap_mod.Value;
 const Vm = vm_mod.Vm;
 
 pub const magic: u32 = 0x7a6a7372;
-pub const version: u32 = 11;
+pub const version: u32 = 13;
 /// The seed of the checksum at the end of a snapshot.
 const checksum_seed: u64 = 0x7a6a73;
 

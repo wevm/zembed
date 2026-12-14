@@ -2,8 +2,14 @@
 // interpreter (src/builtins.zig). This script runs once per realm, before any cell code,
 // with `__intrinsics`, which it removes from the global object. Each method follows its
 // ECMA-262 algorithm for the arrays, strings, and collections the engine serves.
-(function (g, I) {
+(function bootstrap(g, I) {
   'use strict'
+  const child = g === undefined
+  if (child) {
+    g = globalThis
+    I = g.__intrinsics
+    delete g.__intrinsics
+  }
   // The realm's own constructors, bound once, so a cell that replaces a global such as
   // `globalThis.Object` changes no builtin's result and runs none of its code.
   const {
@@ -18,8 +24,9 @@
     }
   }
   const callable = (f) => {
-    if (typeof f !== 'function') throw new TypeError('not a function')
+    if (typeof f !== 'function' && !htmlDda(f)) throw new TypeError('not a function')
   }
+  const htmlDda = v => typeof v === 'undefined' && v !== undefined
   define(Number, { parseFloat, parseInt })
   const arrayIs = Array.isArray
   const A = Array.prototype
@@ -240,9 +247,9 @@
 
   const forEachEntry = (entries) => ({
     forEach(f, self = undefined) {
-      const it = entries.call(this)
+      const it = applyIntrinsic(entries, this, [])
       callable(f)
-      for (const pair of it) nativeApply.call(f, self, [pair[1], pair[0], this])
+      for (const pair of it) applyIntrinsic(f, self, [pair[1], pair[0], this])
     },
   }).forEach
 
@@ -291,7 +298,7 @@
       const out = Object.create(null)
       let i = 0
       for (const v of items) {
-        const k = f(v, i++)
+        const k = keyOf(f(v, i++))
         if (Object.hasOwn(out, k)) out[k].push(v)
         else out[k] = [v]
       }
@@ -319,6 +326,7 @@
   })
   const nativeApply = Function.prototype.apply
   const nativeBind = Function.prototype.bind
+  const applyIntrinsic = Function.prototype.call.bind(nativeApply)
   const argumentList = (args) => {
     requireTarget(args)
     const n = lengthOf(args)
@@ -356,7 +364,7 @@
   const rDesc = (o, k) => (isProxy(o) ? proxyGetOwnProperty(o, k) : getDescriptor(o, k))
   const rProto = (o) => (isProxy(o) ? proxyGetPrototypeOf(o) : nativeGetProto(o))
   const rIsExt = (o) => (isProxy(o) ? proxyIsExtensible(o) : Object.isExtensible(o))
-  const isObj = (v) => v !== null && (typeof v === 'object' || typeof v === 'function')
+  const isObj = (v) => v !== null && (typeof v === 'object' || typeof v === 'function' || htmlDda(v))
   const trapOf = (handler, name) => {
     const t = handler[name]
     return t === null ? undefined : t
@@ -422,7 +430,7 @@
     return true
   }
   const proxyGetPrototypeOf = (p) => {
-    const [t, h] = proxyParts(p)
+    const { 0: t, 1: h } = proxyParts(p)
     const trap = trapOf(h, 'getPrototypeOf')
     if (trap === undefined) return rProto(t)
     const v = callTrap(trap, h, [t])
@@ -433,7 +441,7 @@
     return v
   }
   const proxySetPrototypeOf = (p, v, strict) => {
-    const [t, h] = proxyParts(p)
+    const { 0: t, 1: h } = proxyParts(p)
     const trap = trapOf(h, 'setPrototypeOf')
     if (trap === undefined) {
       if (!strict) return Reflect.setPrototypeOf(t, v)
@@ -450,7 +458,7 @@
     return true
   }
   const proxyIsExtensible = (p) => {
-    const [t, h] = proxyParts(p)
+    const { 0: t, 1: h } = proxyParts(p)
     const trap = trapOf(h, 'isExtensible')
     if (trap === undefined) return rIsExt(t)
     const r = !!callTrap(trap, h, [t])
@@ -458,7 +466,7 @@
     return r
   }
   const proxyPreventExtensions = (p, strict) => {
-    const [t, h] = proxyParts(p)
+    const { 0: t, 1: h } = proxyParts(p)
     const trap = trapOf(h, 'preventExtensions')
     if (trap === undefined) {
       if (!strict) return Reflect.preventExtensions(t)
@@ -471,7 +479,7 @@
     return r
   }
   const proxyGetOwnProperty = (p, k) => {
-    const [t, h] = proxyParts(p)
+    const { 0: t, 1: h } = proxyParts(p)
     const trap = trapOf(h, 'getOwnPropertyDescriptor')
     if (trap === undefined) return rDesc(t, k)
     const r = callTrap(trap, h, [t, k])
@@ -493,14 +501,18 @@
     return d
   }
   const proxyDefineProperty = (p, k, d, strict) => {
-    const [t, h] = proxyParts(p)
+    const { 0: t, 1: h } = proxyParts(p)
     const trap = trapOf(h, 'defineProperty')
     if (trap === undefined) {
       if (!strict) return Reflect.defineProperty(t, k, d)
       defineProp(t, k, d)
       return true
     }
-    if (!callTrap(trap, h, [t, k, Object.assign({}, d)])) {
+    const descriptor = {}
+    for (const field of ['value', 'writable', 'get', 'set', 'enumerable', 'configurable']) {
+      if (Object.hasOwn(d, field)) createData(descriptor, field, d[field])
+    }
+    if (!callTrap(trap, h, [t, k, descriptor])) {
       if (strict) throw new TypeError('proxy: defineProperty exception')
       return false
     }
@@ -521,7 +533,7 @@
     return true
   }
   const proxyHas = (p, k) => {
-    const [t, h] = proxyParts(p)
+    const { 0: t, 1: h } = proxyParts(p)
     const trap = trapOf(h, 'has')
     if (trap === undefined) return Reflect.has(t, k)
     const r = !!callTrap(trap, h, [t, k])
@@ -534,7 +546,7 @@
     return r
   }
   const proxyGet = (p, k, receiver) => {
-    const [t, h] = proxyParts(p)
+    const { 0: t, 1: h } = proxyParts(p)
     const trap = trapOf(h, 'get')
     if (trap === undefined) return getWith(t, k, receiver)
     const v = callTrap(trap, h, [t, k, receiver])
@@ -548,7 +560,7 @@
     return v
   }
   const proxySet = (p, k, v, receiver, strict) => {
-    const [t, h] = proxyParts(p)
+    const { 0: t, 1: h } = proxyParts(p)
     const trap = trapOf(h, 'set')
     if (trap === undefined) return setWith(t, k, v, receiver, strict)
     if (!callTrap(trap, h, [t, k, v, receiver])) {
@@ -565,7 +577,7 @@
     return true
   }
   const proxyDelete = (p, k, strict) => {
-    const [t, h] = proxyParts(p)
+    const { 0: t, 1: h } = proxyParts(p)
     const trap = trapOf(h, 'deleteProperty')
     const r = trap === undefined ? Reflect.deleteProperty(t, k) : !!callTrap(trap, h, [t, k])
     if (r && trap !== undefined) {
@@ -578,7 +590,7 @@
     return r
   }
   const proxyOwnKeys = (p) => {
-    const [t, h] = proxyParts(p)
+    const { 0: t, 1: h } = proxyParts(p)
     const trap = trapOf(h, 'ownKeys')
     if (trap === undefined) return rOwnKeys(t)
     const list = callTrap(trap, h, [t])
@@ -742,13 +754,13 @@
     return false
   }
   const proxyCall = (p, self, args) => {
-    const [t, h] = proxyParts(p)
+    const { 0: t, 1: h } = proxyParts(p)
     const trap = trapOf(h, 'apply')
     if (trap === undefined) return nativeApply.call(t, self, args)
     return callTrap(trap, h, [t, self, args])
   }
   const proxyConstruct = (p, args, newTarget) => {
-    const [t, h] = proxyParts(p)
+    const { 0: t, 1: h } = proxyParts(p)
     const trap = trapOf(h, 'construct')
     if (!isConstructor(t)) throw new TypeError('not a constructor')
     if (trap === undefined) return Reflect.construct(t, args, newTarget)
@@ -780,9 +792,24 @@
     }
     return true
   }
+  const lookupAccessor = (o, key, half) => {
+    const k = keyOf(key)
+    for (let depth = 0; o && depth < 10000; depth++, o = rProto(o)) {
+      const d = rDesc(o, k)
+      if (d !== undefined) return isData(d) ? undefined : d[half]
+    }
+  }
   // The slow paths of the natives that meet a proxy, and the operations the interpreter sends
   // a proxy to (src/ops.zig).
   I.register({
+    defineGetter(k, get) {
+      proxyDefineProperty(this, keyOf(k), { get, enumerable: true, configurable: true }, true)
+    },
+    defineSetter(k, set) {
+      proxyDefineProperty(this, keyOf(k), { set, enumerable: true, configurable: true }, true)
+    },
+    lookupGetter(k) { return lookupAccessor(this, k, 'get') },
+    lookupSetter(k) { return lookupAccessor(this, k, 'set') },
     createWith: function create(proto, props) {
       return Object.defineProperties(Object.create(proto), props)
     },
@@ -882,6 +909,23 @@
     proxyGet: function proxyGetOp(p, k, receiver) {
       return proxyGet(p, keyOf(k), receiver)
     },
+    withObject(value) {
+      return toObj(value)
+    },
+    withHas(object, name) {
+      if (!(name in object)) return false
+      const blocked = object[Symbol.unscopables]
+      return !isObj(blocked) || !blocked[name]
+    },
+    withGet(object, name, strict) {
+      if (name in object) return object[name]
+      if (strict) throw new ReferenceError('binding no longer exists')
+    },
+    withSet(object, value, name, strict) {
+      if (!(name in object) && strict) throw new ReferenceError('binding no longer exists')
+      setWith(object, name, value, object, strict)
+      return value
+    },
     propertyKey(k) {
       return keyOf(primitive(k, 'string'))
     },
@@ -891,6 +935,11 @@
     superSet(k, base, value, receiver) {
       if (base === null) throw new TypeError('super base is null')
       setWith(base, keyOf(primitive(k, 'string')), value, receiver, true)
+      return value
+    },
+    superSetLoose(k, base, value, receiver) {
+      if (base === null) throw new TypeError('super base is null')
+      setWith(base, keyOf(primitive(k, 'string')), value, receiver, false)
       return value
     },
     publicField(o, k, value) {
@@ -903,17 +952,35 @@
       proxySet(p, keyOf(k), v, receiver, true)
       return v
     },
+    sloppySet(p, k, v, receiver) {
+      proxySet(p, keyOf(k), v, receiver, false)
+      return v
+    },
     proxyHas: function proxyHasOp(k, o) {
       return hasWith(o, keyOf(k))
     },
-    proxyDelete: function proxyDeleteOp(o, k) {
-      return proxyDelete(o, keyOf(k), true)
+    proxyDelete: function proxyDeleteOp(o, k, strict) {
+      return proxyDelete(o, keyOf(k), strict)
     },
     proxyCall: function proxyCallOp(p, self, args) {
       return proxyCall(p, self, args)
     },
     proxyConstruct: function proxyConstructOp(p, args, newTarget) {
       return proxyConstruct(p, args, newTarget)
+    },
+    constructParent(parent, args, newTarget) {
+      return Reflect.construct(parent, args, newTarget)
+    },
+    resolveGlobal(proto, name) {
+      return proxyHas(proto, name) || name
+    },
+    readGlobal(proto, name, optional) {
+      if (proxyHas(proto, name)) return proxyGet(proto, name, g)
+      if (!optional) throw new ReferenceError(name + ' is not defined')
+    },
+    writeGlobal(proto, name, value, strict) {
+      if (strict && !proxyHas(proto, name)) throw new ReferenceError(name + ' is not defined')
+      proxySet(proto, name, value, g, strict)
     },
     // InstanceofOperator (ECMA-262 13.10.2).
     instanceOf: function instanceOf(v, C) {
@@ -1009,33 +1076,56 @@
         F = bound[0]
         args = list
       }
+      if (F !== newTarget && cluster.intl && !isProxy(newTarget)) {
+        const record = intlEntry(F)
+        if (record) {
+          const d = getDescriptor(newTarget, 'prototype')
+          if (d && isData(d) && !isObj(d.value)) {
+            const root = I.realmPrototype(newTarget, Object, Object.prototype)
+            const defaults = intlEntry(root)
+            const result = new F(...args)
+            if (defaults && defaults[record.name]) setProto(result, defaults[record.name])
+            return result
+          }
+        }
+      }
       if (isProxy(F)) return proxyConstruct(F, args, newTarget)
       if (newTarget === F) return new F(...args)
+      if (F === Iterator) {
+        const proto = newTarget.prototype
+        return Object.create(isObj(proto) ? proto : I.realmPrototype(newTarget, F, Iterator.prototype))
+      }
       if (F === Object) args = []
-      if (F === ArrayBuffer) {
+      if (F === ArrayBuffer || F === SharedArrayBuffer) {
         const list = bufferArguments(...args)
         const proto = newTarget.prototype
-        const result = new ArrayBuffer(...list)
-        if (isObj(proto)) Object.setPrototypeOf(result, proto)
+        const result = new F(...list)
+        const fallback = () => F === SharedArrayBuffer
+          ? sharedPrototype(I.realmPrototype(newTarget, Object, Object.prototype))
+          : I.realmPrototype(newTarget, F, Object.getPrototypeOf(result))
+        Object.setPrototypeOf(result, isObj(proto) ? proto : fallback())
         return result
       }
       // Only base constructors allocate a receiver before entering JavaScript.
       const kind = I.closureKind(F)
-      if (kind === 1) {
+      if (F === RegExp) return regexpWith(args[0], args[1], false, newTarget)
+      if (kind === 1 || F === Error || (isTypedConstructor(F) && isObj(args[0]))) {
         const proto = newTarget.prototype
         // GetFunctionRealm must still reject a proxy revoked by the prototype getter.
         if (!isObj(proto)) {
           let target = newTarget
           while (isProxy(target)) target = proxyParts(target)[0]
         }
-        return I.constructWith(F, args, newTarget, proto)
+        if (kind === 1) return I.constructWith(F, args, newTarget, proto)
+        const result = I.constructWith(F, args, newTarget)
+        return setProto(result, isObj(proto) ? proto : I.realmPrototype(newTarget, F, F.prototype))
       }
       const o = I.constructWith(F, args, newTarget)
       if (kind === 2) return o
       const proto = newTarget.prototype
       if (F === DataView) {
         const buffer = nativeApply.call(viewBuffer, o, [])
-        if (nativeApply.call(bufferDetached, buffer, [])) throw new TypeError('ArrayBuffer is detached')
+        if (!I.isShared(buffer) && nativeApply.call(bufferDetached, buffer, [])) throw new TypeError('ArrayBuffer is detached')
         try {
           nativeApply.call(viewLength, o, [])
         } catch (e) {
@@ -1043,8 +1133,9 @@
         }
       }
       const own = Object.getPrototypeOf(o)
-      if (isObj(proto) && own === F.prototype && own !== proto) {
-        Object.setPrototypeOf(o, proto)
+      const desired = isObj(proto) ? proto : I.realmPrototype(newTarget, F, own)
+      if (own === F.prototype && own !== desired) {
+        Object.setPrototypeOf(o, desired)
       }
       return o
     },
@@ -1098,7 +1189,10 @@
     preventExtensions(o) {
       requireTarget(o)
       if (isProxy(o)) return proxyPreventExtensions(o, false)
-      Object.preventExtensions(o)
+      try { Object.preventExtensions(o) } catch (error) {
+        if (typedKind(o) !== undefined) return false
+        throw error
+      }
       return true
     },
     set(o, k, v, ...rest) {
@@ -1419,7 +1513,6 @@
       if (open.length === 0) return
       const top = open[open.length - 1]
       if (arrayIs(top.items)) top.items.push(rec)
-      else if (top.items.has(key)) top.items.set(key, null)
       else top.items.set(key, rec)
     }
     while (i < text.length) {
@@ -1478,8 +1571,7 @@
       if (arrayIs(rec.items)) {
         for (let i = 0; i < rec.items.length; i++) work.push([rec.items[i], v[i]])
       } else {
-        // A repeated key loses its source record because the last value replaces the first one.
-        for (const [k, child] of rec.items) if (child !== null) work.push([child, v[k]])
+        for (const [k, child] of rec.items) work.push([child, v[k]])
       }
     }
   }
@@ -1542,17 +1634,19 @@
   const unbox = I.unbox
   const isRawJSON = JSON.isRawJSON
   const maxJsonDepth = 1024
+  const appendJson = (items, value) => createData(items, items.length, value)
 
   // The replacer array as a list of unique keys, from strings, numbers, and their boxes.
   const propertyList = (replacer) => {
     const list = []
-    for (let i = 0; i < replacer.length; i++) {
+    const length = lengthOf(replacer)
+    for (let i = 0; i < length; i++) {
       const v = replacer[i]
       const u = unbox(v)
       const t = typeof u
       if (t !== 'string' && t !== 'number') continue
       const k = String(v)
-      if (!list.includes(k)) list.push(k)
+      if (!list.includes(k)) appendJson(list, k)
     }
     return list
   }
@@ -1561,8 +1655,8 @@
   const jsonPrimitive = (v) => {
     const u = unbox(v)
     if (u === v) return v
-    if (typeof u === 'number') return +v
-    if (typeof u === 'string') return `${v}`
+    if (typeof u === 'number') return +primitive(v, 'number')
+    if (typeof u === 'string') return `${primitive(v, 'string')}`
     return typeof u === 'symbol' ? v : u
   }
   const gapOf = (space) => {
@@ -1597,17 +1691,17 @@
     const emit = (v, indent) => {
       const u = jsonPrimitive(v)
       if (u === null || typeof u !== 'object' || isRawJSON(u)) {
-        out.push(nativeStringify(u))
+        appendJson(out, nativeStringify(u))
         return
       }
       if (frames.length >= maxJsonDepth) throw new RangeError('Maximum call stack size exceeded')
       if (seen.includes(u)) throw new TypeError('circular reference')
-      seen.push(u)
+      appendJson(seen, u)
       const isArray = arrayIs(u)
       const keys = isArray ? undefined : list !== undefined ? list : Object.keys(u)
       const len = isArray ? u.length : keys.length
-      out.push(isArray ? '[' : '{')
-      frames.push({ any: false, i: 0, indent: indent + gap, keys, len, outer: indent, v: u })
+      appendJson(out, isArray ? '[' : '{')
+      appendJson(frames, { any: false, i: 0, indent: indent + gap, keys, len, outer: indent, v: u })
     }
     const root = jsonCheck(replacer, { '': value }, '', value)
     if (root === undefined) return undefined
@@ -1615,8 +1709,8 @@
     while (frames.length > 0) {
       const f = frames[frames.length - 1]
       if (f.i >= f.len) {
-        if (f.any && gap !== '') out.push('\n' + f.outer)
-        out.push(f.keys === undefined ? ']' : '}')
+        if (f.any && gap !== '') appendJson(out, '\n' + f.outer)
+        appendJson(out, f.keys === undefined ? ']' : '}')
         frames.pop()
         seen.pop()
         continue
@@ -1624,7 +1718,7 @@
       const i = f.i++
       const sep = gap === '' ? '' : '\n' + f.indent
       if (f.keys === undefined) {
-        out.push((i > 0 ? ',' : '') + sep)
+        appendJson(out, (i > 0 ? ',' : '') + sep)
         f.any = true
         const e = jsonCheck(replacer, f.v, String(i), f.v[i])
         emit(e === undefined ? null : e, f.indent)
@@ -1633,11 +1727,11 @@
       const k = f.keys[i]
       const e = jsonCheck(replacer, f.v, k, f.v[k])
       if (e === undefined) continue
-      out.push((f.any ? ',' : '') + sep + nativeStringify(k) + (gap === '' ? ':' : ': '))
+      appendJson(out, (f.any ? ',' : '') + sep + nativeStringify(k) + (gap === '' ? ':' : ': '))
       f.any = true
       emit(e, f.indent)
     }
-    return out.join('')
+    return nativeApply.call(arrayJoin, out, [''])
   }
 
   define(JSON, {
@@ -1674,8 +1768,8 @@
   }
   const ordinaryPrimitive = (v, hint) => {
     const order = hint === 'string' ? ['toString', 'valueOf'] : ['valueOf', 'toString']
-    for (const name of order) {
-      const f = v[name]
+    for (let i = 0; i < 2; i++) {
+      const f = v[order[i]]
       if (typeof f !== 'function') continue
       const r = f.call(v)
       if (r === null || (typeof r !== 'object' && typeof r !== 'function')) return r
@@ -1762,21 +1856,29 @@
       for (let i = 0; i < len; i++) {
         if (i > 0) out += ','
         const v = o[i]
-        if (v !== undefined && v !== null) out += v.toLocaleString()
+        if (v !== undefined && v !== null) {
+          const result = typeof Intl === 'object'
+            ? v.toLocaleString(arguments[0], arguments[1]) : v.toLocaleString()
+          out += nativeString(primitive(result, 'string'))
+        }
       }
       return out
     },
   })
   const SP = String.prototype
   const html = (tag, attr) => {
-    if (attr === undefined) {
-      return function () {
-        return `<${tag}>${String(this)}</${tag}>`
-      }
+    const methods = {
+      wrap() {
+        if (this === null || this === undefined) throw new TypeError('invalid string receiver')
+        return `<${tag}>${this}</${tag}>`
+      },
+      attribute(value) {
+        if (this === null || this === undefined) throw new TypeError('invalid string receiver')
+        const text = `${this}`
+        return `<${tag} ${attr}="${`${value}`.replaceAll('"', '&quot;')}">${text}</${tag}>`
+      },
     }
-    return function (value) {
-      return `<${tag} ${attr}="${String(value).replaceAll('"', '&quot;')}">${String(this)}</${tag}>`
-    }
+    return attr === undefined ? methods.wrap : methods.attribute
   }
   defineProp(SP, 'trimLeft', { value: SP.trimStart, writable: true, configurable: true })
   defineProp(SP, 'trimRight', { value: SP.trimEnd, writable: true, configurable: true })
@@ -1860,14 +1962,14 @@
     callable(set)
     for (const entry of src) {
       if (!isObj(entry)) throw new TypeError('iterator value is not an entry object')
-      nativeApply.call(set, this, [entry[0], entry[1]])
+      applyIntrinsic(set, this, [entry[0], entry[1]])
     }
     return this
   }
   function fillSet(src) {
     const add = this.add
     callable(add)
-    for (const value of src) nativeApply.call(add, this, [value])
+    for (const value of src) applyIntrinsic(add, this, [value])
     return this
   }
   I.register({ Map: fillMap, Set: fillSet, WeakMap: fillMap, WeakSet: fillSet })
@@ -1939,35 +2041,30 @@
   }
   // Each helper's state: the function that closes it in suspended-start, or false once
   // it started.
-  class HelperSlot extends Stamp {
-    #start
-    constructor(o, start) {
-      super(o)
-      this.#start = start
-    }
-    static get(o) {
-      return isObj(o) && #start in o ? o.#start : undefined
-    }
-    static set(o, start) {
-      o.#start = start
-    }
+  const cluster = child ? I.realmSlots : {
+    __proto__: null, brands: new WeakMap(), waiters: new WeakMap(), shared: new WeakMap(),
+    helpers: new WeakMap(), wrappers: new WeakMap(), matches: new WeakMap(),
   }
+  const getHelper = WeakMap.prototype.get.bind(cluster.helpers)
+  const setHelper = WeakMap.prototype.set.bind(cluster.helpers)
   const helperProto = Object.create(IteratorProto)
-  const helperStart = (o) => {
-    const start = HelperSlot.get(o)
-    if (start === undefined) throw new TypeError('not an Iterator Helper')
-    return start
+  const helperState = (o) => {
+    const state = getHelper(o)
+    if (!state) throw new TypeError('not an Iterator Helper')
+    return state
   }
   define(helperProto, {
     next() {
-      if (helperStart(this) !== false) HelperSlot.set(this, false)
-      return genNext.call(this)
+      const state = helperState(this)
+      state.start = false
+      return genNext.call(state.gen)
     },
     return() {
-      const start = helperStart(this)
-      if (start === false) return genReturn.call(this)
-      HelperSlot.set(this, false)
-      genReturn.call(this)
+      const state = helperState(this)
+      const start = state.start
+      if (start === false) return genReturn.call(state.gen)
+      state.start = false
+      genReturn.call(state.gen)
       start()
       return { value: undefined, done: true }
     },
@@ -2006,8 +2103,9 @@
   // Starts generator `gen` as a helper that `close` closes in suspended-start.
   const helper = (gen, close) => {
     genNext.call(gen)
-    new HelperSlot(gen, close)
-    return Object.setPrototypeOf(gen, helperProto)
+    const result = Object.create(helperProto)
+    setHelper(result, { gen, start: close })
+    return result
   }
   const thisIter = (o) => {
     if (!isObj(o)) throw new TypeError('not an object')
@@ -2032,7 +2130,7 @@
   const helperLimit = (o, limit) => {
     let n
     try {
-      n = Number(limit)
+      n = +limit
     } catch (e) {
       closeQuiet(o)
       throw e
@@ -2632,19 +2730,11 @@
   }
   // %WrapForValidIteratorPrototype% (27.1.3.2.2.1): Iterator.from's wrapper of an iterator
   // that does not inherit from Iterator.prototype.
-  class WrapSlot extends Stamp {
-    #record
-    constructor(o, record) {
-      super(o)
-      this.#record = record
-    }
-    static get(o) {
-      return isObj(o) && #record in o ? o.#record : undefined
-    }
-  }
+  const getWrapper = WeakMap.prototype.get.bind(cluster.wrappers)
+  const setWrapper = WeakMap.prototype.set.bind(cluster.wrappers)
   const wrapProto = Object.create(IteratorProto)
   const wrapped = (o) => {
-    const d = WrapSlot.get(o)
+    const d = getWrapper(o)
     if (d === undefined) throw new TypeError('not a wrapped iterator')
     return d
   }
@@ -2664,7 +2754,9 @@
     from(o) {
       const d = typeof o === 'string' ? direct(o[Symbol.iterator]()) : flattenable(o)
       if (IteratorProto.isPrototypeOf(d.it)) return d.it
-      return new WrapSlot(Object.create(wrapProto), d)
+      const result = Object.create(wrapProto)
+      setWrapper(result, d)
+      return result
     },
     concat(...items) {
       const pairs = []
@@ -3411,9 +3503,11 @@
       if (src === null || src === undefined) throw new TypeError(`cannot read property 'Symbol.iterator' of ${src}`)
       const method = src[Symbol.iterator]
       if (method !== undefined && method !== null) {
+        callable(method)
         const out = isConstructor(C) ? new C() : []
         let k = 0
-        for (const v of src) {
+        const iterable = { [Symbol.iterator]() { return nativeApply.call(method, src, []) } }
+        for (const v of iterable) {
           createData(out, k, f === undefined ? v : f.call(self, v, k))
           k++
         }
@@ -3642,9 +3736,12 @@
   const typedLength = I.typedLength
   const typedKind = I.typedKind
   const typedCtors = {}
+  const typedConstructors = new WeakSet()
+  const isTypedConstructor = WeakSet.prototype.has.bind(typedConstructors)
   for (const C of [Int8Array, Uint8Array, Uint8ClampedArray, Int16Array, Uint16Array, Int32Array,
     Uint32Array, Float16Array, Float32Array, Float64Array, BigInt64Array, BigUint64Array]) {
     typedCtors[C.name] = C
+    typedConstructors.add(C)
   }
   const prim = (v) => primitive(v, 'number')
   const getterOf = (o, k) => Object.getOwnPropertyDescriptor(o, k).get
@@ -3689,7 +3786,7 @@
   // TypedArrayCreateFromConstructor: the result must be a typed array, long enough for a length.
   const typedNew = (C, args) => {
     if (!isConstructor(C)) throw new TypeError('not a constructor')
-    const r = new C(...args)
+    const r = args.length === 1 ? new C(args[0]) : new C(...args)
     const n = typedLength(r, args.length === 1)
     if (args.length === 1 && n < args[0]) throw new TypeError('TypedArray length is too small')
     return r
@@ -3752,7 +3849,7 @@
       const kept = []
       for (let i = 0; i < n; i++) {
         const v = this[i]
-        if (f.call(self, v, i, this)) kept.push(v)
+        if (f.call(self, v, i, this)) createData(kept, kept.length, v)
       }
       const out = typedSpecies(this, [kept.length])
       for (let i = 0; i < kept.length; i++) out[i] = kept[i]
@@ -3792,7 +3889,11 @@
       for (let i = 0; i < n; i++) {
         if (i > 0) s += ','
         const v = this[i]
-        if (v !== undefined) s += nativeString(primitive(v.toLocaleString(), 'string'))
+        if (v !== undefined) {
+          const result = typeof Intl === 'object'
+            ? v.toLocaleString(arguments[0], arguments[1]) : v.toLocaleString()
+          s += nativeString(primitive(result, 'string'))
+        }
       }
       return s
     },
@@ -3945,6 +4046,14 @@
       const out = typedSpecies(this, [count])
       if (count === 0) return out
       const m = Math.min(count, typedLength(this) - s)
+      if (m > 0 && typedKind(out) === typedKind(this)) {
+        const size = typedCtors[typedKind(this)].BYTES_PER_ELEMENT
+        const bytes = (a, offset) => new Uint8Array(taBuffer.call(a), taOffset.call(a) + offset, m * size)
+        const source = bytes(this, s * size)
+        const target = bytes(out, 0)
+        for (let i = 0; i < m * size; i++) target[i] = source[i]
+        return out
+      }
       for (let i = 0; i < m; i++) out[i] = this[s + i]
       return out
     },
@@ -4012,9 +4121,195 @@
   const NativeDataView = DataView
   const nativeSliceImmutable = ArrayBuffer.prototype.sliceToImmutable
   const nativeFromBase64 = Uint8Array.fromBase64
+  // A cell owns one agent. Views share the same backing store across growth and snapshots.
+  const setProto = Object.setPrototypeOf
+  class SharedArrayBuffer {
+    constructor(length, options = undefined) {
+      const args = bufferArguments(length, options)
+      const proto = new.target.prototype
+      const b = I.shareBuffer(new ArrayBuffer(...args))
+      return setProto(b, isObj(proto) ? proto : SharedArrayBuffer.prototype)
+    }
+    static get [Symbol.species]() { return this }
+    get byteLength() { return I.sharedInfo(this) }
+    get maxByteLength() { return I.sharedInfo(this, false) }
+    get growable() { return I.sharedInfo(this, true) }
+    grow(length) {
+      if (!I.sharedInfo(this, true)) throw new TypeError('fixed shared buffer')
+      I.growBuffer(this, bufferIndex(length))
+    }
+    slice(start, end) {
+      const n = I.sharedInfo(this)
+      const s = relativeIndex(+prim(start), n, 0)
+      const e = end === undefined ? n : relativeIndex(+prim(end), n, n)
+      const count = Math.max(e - s, 0)
+      const C = speciesOf(this, SharedArrayBuffer)
+      const out = new C(count)
+      if (out === this || I.sharedInfo(out) < count) throw new TypeError('invalid shared buffer')
+      nativeApply.call(taSet, new Uint8Array(out), [new Uint8Array(this, s, count)])
+      return out
+    }
+  }
+  defineProp(SharedArrayBuffer.prototype, Symbol.toStringTag, {
+    value: 'SharedArrayBuffer', configurable: true,
+  })
+  define(g, { SharedArrayBuffer })
+
+  // ECMA-262 25.4. Convert every argument before the uninterrupted read and write.
+  const atomicAccess = (a, index, op) => {
+    const waitable = op === 'wait' || op === 'notify'
+    const n = typedLength(a, !waitable && op !== 'load')
+    const k = typedKind(a)
+    if (waitable ? k !== 'Int32Array' && k !== 'BigInt64Array' :
+      k === 'Uint8ClampedArray' || k === 'Float16Array' || k === 'Float32Array' || k === 'Float64Array') {
+      throw new TypeError('invalid atomic view')
+    }
+    if (op === 'wait' && !I.isShared(nativeApply.call(taBuffer, a, []))) {
+      throw new TypeError('shared buffer required')
+    }
+    const i = bufferIndex(index)
+    if (i >= n) throw new RangeError('invalid atomic index')
+    return i
+  }
+  const atomicOperand = (k, value) => {
+    const v = prim(value)
+    if (k !== 'BigInt64Array' && k !== 'BigUint64Array') return toInteger(+v) + 0
+    if (typeof v === 'number') throw new TypeError('BigInt required')
+    return nativeBigInt(v)
+  }
+  const atomicBits = (k, v) => {
+    switch (k) {
+      case 'Int8Array': return v << 24 >> 24
+      case 'Uint8Array': return v & 255
+      case 'Int16Array': return v << 16 >> 16
+      case 'Uint16Array': return v & 65535
+      case 'Int32Array': return v | 0
+      case 'Uint32Array': return v >>> 0
+      case 'BigInt64Array': return nativeAsIntN(64, v)
+      case 'BigUint64Array': return nativeAsUintN(64, v)
+    }
+  }
+  const atomicOp = (a, index, op, value, replacement) => {
+    const i = atomicAccess(a, index, op)
+    const k = typedKind(a)
+    const v = op === 'load' ? undefined : atomicOperand(k, value)
+    const r = op === 'compare' ? atomicOperand(k, replacement) : undefined
+    typedLength(a, op !== 'load')
+    const old = a[i]
+    switch (op) {
+      case 'add': a[i] = old + v; break
+      case 'and': a[i] = old & v; break
+      case 'or': a[i] = old | v; break
+      case 'xor': a[i] = old ^ v; break
+      case 'sub': a[i] = old - v; break
+      case 'exchange': a[i] = v; break
+      case 'store': a[i] = v; return v
+      case 'compare': if (old === atomicBits(k, v)) a[i] = r
+    }
+    return old
+  }
+  const taBuffer = getterOf(TAP, 'buffer')
+  const taOffset = getterOf(TAP, 'byteOffset')
+  WeakMap.prototype.set.call(cluster.shared, Object.prototype, SharedArrayBuffer.prototype)
+  const sharedPrototype = WeakMap.prototype.get.bind(cluster.shared)
+  const waiters = cluster.waiters
+  const getWaiters = waiters.get.bind(waiters)
+  const setWaiters = waiters.set.bind(waiters)
+  const waitQueue = (a, i, create) => {
+    const b = nativeApply.call(taBuffer, a, [])
+    const offset = nativeApply.call(taOffset, a, []) + i * typedCtors[typedKind(a)].BYTES_PER_ELEMENT
+    let queues = getWaiters(b)
+    if (!create) return queues && queues[offset]
+    if (!queues) setWaiters(b, queues = Object.create(null))
+    if (!queues[offset]) {
+      queues[offset] = { head: null, tail: null, clear() { delete queues[offset] } }
+    }
+    return queues[offset]
+  }
+  const settleWait = (queue, w, result) => {
+    if (!w.resolve) return
+    if (w.prev) w.prev.next = w.next
+    else queue.head = w.next
+    if (w.next) w.next.prev = w.prev
+    else queue.tail = w.prev
+    if (!queue.head) queue.clear()
+    w.resolve(result)
+    w.resolve = w.prev = w.next = null
+  }
+  // Hosts with a scheduler can park this stack until a notify or the deadline.
+  const atomicWait = (a, index, value, timeout, asyncMode) => {
+    const i = atomicAccess(a, index, 'wait')
+    const k = typedKind(a)
+    const expected = atomicBits(k, atomicOperand(k, value))
+    const t = +prim(timeout)
+    if (!asyncMode && cluster.canBlock === false) throw new TypeError('agent cannot block')
+    const result = a[i] !== expected ? 'not-equal' : 'timed-out'
+    if (result === 'not-equal' || t <= 0) return asyncMode ? { async: false, value: result } : result
+    if (!asyncMode && !cluster.park) {
+      if (t !== t || t === Infinity) throw new TypeError('agent cannot block')
+      return result
+    }
+    const queue = waitQueue(a, i, true)
+    const enqueue = resolve => {
+      const w = { resolve, prev: queue.tail, next: null }
+      if (queue.tail) queue.tail.next = w
+      else queue.head = w
+      queue.tail = w
+      if (t < Infinity && typeof g.setTimeout === 'function') g.setTimeout(() => {
+        settleWait(queue, w, 'timed-out')
+      }, t)
+    }
+    if (!asyncMode) return cluster.park(enqueue)
+    return { async: true, value: new Promise(enqueue) }
+  }
+  const Atomics = {}
+  defineProp(Atomics, Symbol.toStringTag, { value: 'Atomics', configurable: true })
+  define(Atomics, {
+    add(a, i, v) { return atomicOp(a, i, 'add', v) },
+    and(a, i, v) { return atomicOp(a, i, 'and', v) },
+    compareExchange(a, i, v, r) {
+      if (cluster.poll) cluster.poll()
+      return atomicOp(a, i, 'compare', v, r)
+    },
+    exchange(a, i, v) { return atomicOp(a, i, 'exchange', v) },
+    isLockFree(size) {
+      const n = toInteger(+prim(size))
+      return n === 1 || n === 2 || n === 4 || n === 8
+    },
+    load(a, i) {
+      if (cluster.poll) cluster.poll()
+      return atomicOp(a, i, 'load')
+    },
+    notify(a, index, count) {
+      const i = atomicAccess(a, index, 'notify')
+      const limit = count === undefined ? Infinity : toInteger(+prim(count))
+      if (!I.isShared(nativeApply.call(taBuffer, a, []))) return 0
+      const queue = waitQueue(a, i, false)
+      let n = 0
+      while (n < limit && queue && queue.head) {
+        settleWait(queue, queue.head, 'ok')
+        n++
+      }
+      return n
+    },
+    or(a, i, v) { return atomicOp(a, i, 'or', v) },
+    pause(n = undefined) {
+      if (n !== undefined && !Number.isInteger(n)) throw new TypeError('integer required')
+    },
+    store(a, i, v) { return atomicOp(a, i, 'store', v) },
+    sub(a, i, v) { return atomicOp(a, i, 'sub', v) },
+    wait(a, i, v, t) { return atomicWait(a, i, v, t, false) },
+    waitAsync(a, i, v, t) { return atomicWait(a, i, v, t, true) },
+    xor(a, i, v) { return atomicOp(a, i, 'xor', v) },
+  })
+  define(g, { Atomics })
   for (const C of Object.values(typedCtors)) {
     slowTyped['typed' + C.name] = function (src, ...rest) {
-      if (src instanceof NativeArrayBuffer) return new C(src, ...rest.map(prim))
+      if (I.isBuffer(src)) {
+        const offset = bufferIndex(rest[0])
+        if (offset % C.BYTES_PER_ELEMENT) throw new RangeError('invalid offset')
+        return new C(src, offset, rest[1] === undefined ? undefined : bufferIndex(rest[1]))
+      }
       const list = typedSource(src)
       const n = toLength(+prim(list.length))
       const out = new C(n)
@@ -4038,6 +4333,36 @@
   // The realm's constructor, which a replaced `globalThis.RegExp` does not change.
   const RegExpCtor = RegExp
   const RP = RegExp.prototype
+  const statics = I.regexpStatics()
+  const sliceMatch = Function.prototype.call.bind(SP.slice)
+  const legacy = (name, index) => {
+    const desc = {
+      configurable: true,
+      get() {
+        if (this !== RegExpCtor || statics[0] === null) throw new TypeError('invalid RegExp receiver')
+        if (statics[0] === undefined) return ''
+        if (index === -1) return statics[0]
+        if (index === -2) return sliceMatch(statics[1], 0, statics[2])
+        if (index === -3) return sliceMatch(statics[1], statics[3])
+        const offset = 2 + 2 * index
+        if (statics[offset] < 0) return ''
+        return sliceMatch(statics[1], statics[offset], statics[offset + 1])
+      },
+    }
+    if (index === -1) desc.set = function (value) {
+      if (this !== RegExpCtor) throw new TypeError('invalid RegExp receiver')
+      statics[0] = `${value}`
+    }
+    defineProp(RegExpCtor, name, desc)
+  }
+  for (const [name, alias, index] of [
+    ['input', '$_', -1], ['lastMatch', '$&', 0], ['lastParen', '$+', 10],
+    ['leftContext', '$`', -2], ['rightContext', "$'", -3],
+  ]) {
+    legacy(name, index)
+    legacy(alias, index)
+  }
+  for (let i = 1; i <= 9; i++) legacy('$' + i, i)
   const nativeExec = RP.exec
   const strMatch = SP.match
   const strSearch = SP.search
@@ -4084,7 +4409,7 @@
   I.register({ stringIteratorProto })
   // The RegExp constructor with an object pattern (ECMA-262 22.2.4.1), which the native
   // sends here. A call returns a RegExp pattern whose `constructor` is RegExp itself.
-  const regexpWith = (pattern, flags, called) => {
+  const regexpWith = (pattern, flags, called, newTarget) => {
     const patternIsRegExp = isRegExp(pattern)
     if (called && patternIsRegExp && flags === undefined && pattern.constructor === RegExpCtor) {
       return pattern
@@ -4099,7 +4424,14 @@
       P = pattern.source
       if (flags === undefined) F = pattern.flags
     }
-    return new RegExpCtor(P === undefined ? '' : toStr(P), F === undefined ? '' : toStr(F))
+    // RegExpAlloc reads the prototype after the internal slots but before ToString.
+    let proto
+    if (newTarget) {
+      proto = newTarget.prototype
+      if (!isObj(proto)) proto = I.realmPrototype(newTarget, RegExpCtor, RegExpCtor.prototype)
+    }
+    const result = new RegExpCtor(P === undefined ? '' : toStr(P), F === undefined ? '' : toStr(F))
+    return newTarget ? setProto(result, proto) : result
   }
   I.register({
     RegExpCall(pattern, flags) {
@@ -4214,7 +4546,7 @@
       for (;;) {
         const result = regexpExec(rx, s)
         if (result === null) break
-        results.push(result)
+        createData(results, results.length, result)
         if (!global) break
         if (toStr(result[0]) === '') advanceEmpty(rx, s, unicode)
       }
@@ -4251,13 +4583,13 @@
       const captures = []
       for (let i = 1; i <= n; i++) {
         const c = result[i]
-        captures.push(c === undefined ? undefined : toStr(c))
+        createData(captures, captures.length, c === undefined ? undefined : toStr(c))
       }
       let groups = result.groups
       let replacement
       if (functional) {
         const args = [matched, ...captures, position, s]
-        if (groups !== undefined) args.push(groups)
+        if (groups !== undefined) createData(args, args.length, groups)
         replacement = toStr(nativeApply.call(replaceValue, undefined, args))
       } else {
         // ToObject (ECMA-262 7.1.18), which throws on null where Object() does not.
@@ -4341,7 +4673,7 @@
     const lim = limit === undefined ? 2 ** 32 - 1 : Number(limit) >>> 0
     if (lim === 0) return a
     if (s.length === 0) {
-      if (regexpExec(splitter, s) === null) a.push(s)
+      if (regexpExec(splitter, s) === null) createData(a, 0, s)
       return a
     }
     let p = 0
@@ -4354,17 +4686,17 @@
         q = advanceIndex(s, q, unicode)
         continue
       }
-      a.push(s.slice(p, q))
+      createData(a, a.length, s.slice(p, q))
       if (a.length === lim) return a
       p = e
       const n = toLength(z.length)
       for (let i = 1; i < n; i++) {
-        a.push(z[i])
+        createData(a, a.length, z[i])
         if (a.length === lim) return a
       }
       q = p
     }
-    a.push(s.slice(p))
+    createData(a, a.length, s.slice(p))
     return a
   }
   // %RegExpStringIteratorPrototype% (ECMA-262 22.2.9). The private fields are the iterator's
@@ -4394,19 +4726,25 @@
       return { value: match, done: false }
     }
   }
-  const stepRegExpIterator = RegExpStringIterator.step
+  const getMatchStep = WeakMap.prototype.get.bind(cluster.matches)
+  const setMatchStep = WeakMap.prototype.set.bind(cluster.matches)
   const regexpIteratorProto = Object.create(IteratorProto)
   define(regexpIteratorProto, {
     next() {
-      return stepRegExpIterator(this)
+      const step = getMatchStep(this)
+      if (!step) throw new TypeError('not a RegExp String Iterator')
+      return step(this)
     },
   })
   Object.defineProperty(regexpIteratorProto, Symbol.toStringTag, {
     value: 'RegExp String Iterator',
     configurable: true,
   })
-  const regexpStringIterator = (r, s, global, unicode) =>
-    Object.setPrototypeOf(new RegExpStringIterator(r, s, global, unicode), regexpIteratorProto)
+  const regexpStringIterator = (r, s, global, unicode) => {
+    const it = new RegExpStringIterator(r, s, global, unicode)
+    setMatchStep(it, RegExpStringIterator.step)
+    return Object.setPrototypeOf(it, regexpIteratorProto)
+  }
   for (const key of Object.getOwnPropertySymbols(regexpMethods)) {
     Object.defineProperty(RP, key, { value: regexpMethods[key], writable: true, configurable: true })
   }
@@ -4516,6 +4854,7 @@
     if (!arrayIs(o)) return new Array(n)
     let C = o.constructor
     if (isObj(C)) {
+      if (I.foreignArray(C)) return new Array(n)
       C = C[Symbol.species]
       if (C === null) C = undefined
     }
@@ -4733,6 +5072,93 @@
     if (len !== +primitive(v, 'number')) throw new RangeError('invalid array length')
     return len
   }
+  const realmSlots = cluster.brands
+  const readEntry = WeakMap.prototype.get
+  const intlEntry = key => nativeApply.call(readEntry, cluster.intl, [key])
+  // Remember intrinsic prototypes before guest code can replace the global constructors.
+  const indexIntl = () => {
+    if (!g.Intl) return
+    const registry = cluster.intl || (cluster.intl = new WeakMap())
+    const defaults = Object.create(null)
+    for (const name of Object.getOwnPropertyNames(g.Intl)) {
+      const ctor = g.Intl[name]
+      if (typeof ctor !== 'function' || !ctor.prototype) continue
+      defaults[name] = ctor.prototype
+      WeakMap.prototype.set.call(registry, ctor, { name })
+    }
+    WeakMap.prototype.set.call(registry, Object.prototype, defaults)
+  }
+  const getRealm = WeakMap.prototype.get.bind(realmSlots)
+  const setRealm = WeakMap.prototype.set.bind(realmSlots)
+  const createRealm = () => I.realm(bootstrap, cluster)()
+  const wrap = (value, reverse) => {
+    if (!isObj(value)) return value
+    if (typeof value !== 'function') throw new TypeError('object cannot cross realms')
+    try {
+      const wrapped = {
+        invoke(...args) {
+          try {
+            const receiver = reverse(this, wrap)
+            for (let i = 0; i < args.length; i++) args[i] = reverse(args[i], wrap)
+            return wrap(applyIntrinsic(value, receiver, args), reverse)
+          } catch {
+            throw new TypeError('wrapped function failed')
+          }
+        },
+      }.invoke
+      const length = Object.hasOwn(value, 'length') ? value.length : 0
+      const name = value.name
+      defineProp(wrapped, 'length', { value: typeof length === 'number' && length > 0 ? Math.trunc(length) : 0 })
+      defineProp(wrapped, 'name', { value: typeof name === 'string' ? name : '' })
+      return wrapped
+    } catch {
+      throw new TypeError('cannot wrap function')
+    }
+  }
+  class ShadowRealm {
+    constructor() {
+      setRealm(this, createRealm())
+    }
+    evaluate(sourceText) {
+      const realm = getRealm(this)
+      if (!realm) throw new TypeError('invalid realm')
+      if (typeof sourceText !== 'string') throw new TypeError('expected source text')
+      let script
+      try {
+        script = realm.compile(sourceText)
+      } catch {
+        throw new SyntaxError('invalid source text')
+      }
+      try {
+        return wrap(script(), realm.wrap)
+      } catch {
+        throw new TypeError('realm evaluation failed')
+      }
+    }
+    importValue(specifier, exportName) {
+      const realm = getRealm(this)
+      if (!realm) throw new TypeError('invalid realm')
+      const name = toStr(specifier)
+      if (typeof exportName !== 'string') throw new TypeError('expected export name')
+      return new Promise((resolve, reject) => {
+        const fail = () => reject(new TypeError('realm import failed'))
+        if (!realm.load) return fail()
+        realm.load(3, name, undefined, null).then(namespace => {
+          try {
+            if (!Object.hasOwn(namespace, exportName)) return fail()
+            resolve(wrap(namespace[exportName], realm.wrap))
+          } catch { fail() }
+        }, fail)
+      })
+    }
+  }
+  defineProp(ShadowRealm.prototype, Symbol.toStringTag, { value: 'ShadowRealm', configurable: true })
+  defineProp(g, 'ShadowRealm', { value: ShadowRealm, configurable: true, writable: true })
+  I.register({ createRealm, indexIntl, installPark(park, poll, canBlock) {
+    cluster.park = park
+    cluster.poll = poll
+    cluster.canBlock = canBlock
+  } })
   // An instruction met an object whose conversion runs JavaScript: it converts here, and the
   // instruction runs again with the primitive (src/run.zig, `convert`).
   I.register({
@@ -4741,4 +5167,20 @@
       I.converted(depth, pc, v, primitive(v, hint === 1 ? 'string' : 'number'))
     },
   })
+  if (child) {
+    if (I.initializers) {
+      for (const init of I.initializers) init.call(g)
+      indexIntl()
+    }
+    if (I.initializeModules) {
+      I.imports.performThen = I.performThen
+      I.initializeModules(I.imports)
+      I.register({}, I.imports.modules)
+    }
+    I.orderRealm()
+    return {
+      global: g, evalScript: I.evalScript, createRealm, compile: I.compileRealm,
+      wrap, load: I.imports?.modules,
+    }
+  }
 })(globalThis, __intrinsics)

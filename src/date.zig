@@ -445,7 +445,7 @@ const Cursor = struct {
             hh = @divTrunc(hh, 100);
         } else if (probe.skipChar(':')) {
             mm = probe.digits(2, 2) orelse return null;
-        }
+        } else if (strict) return null;
         if (hh > 23 or mm > 59) return null;
         assert(hh >= 0);
         c.p = probe.p;
@@ -611,9 +611,11 @@ const Other = struct {
             }
             o.has_time = true;
         } else if (o.c.p - start > 2) {
+            if (o.has_year) return false;
             o.f[0] = val;
             o.has_year = true;
         } else if (val < 1 or val > 31) {
+            if (o.has_year) return false;
             o.f[0] = twoDigitYear(val);
             o.has_year = true;
         } else {
@@ -707,7 +709,7 @@ const Other = struct {
             else => unreachable,
         }
         assert(o.num_index <= 3);
-        if (o.f[1] < 1 or o.f[2] < 1) return false;
+        if (o.f[1] < 1 or o.f[1] > 12 or o.f[2] < 1 or o.f[2] > 31) return false;
         o.f[1] -= 1;
         assert(o.f[1] >= 0);
         return true;
@@ -727,7 +729,7 @@ fn parseOther(s: *const Text, f: *Fields, local: *bool) bool {
         const before = o.c.p;
         var skip = true;
         if (!o.word(&skip)) return false;
-        if (skip) {
+        if (skip and !o.has_time) {
             while (std.mem.indexOfScalar(u8, "-/.,", o.c.peek()) != null) o.c.p += 1;
         }
         assert(o.c.p > before);

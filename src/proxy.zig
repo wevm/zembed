@@ -115,6 +115,7 @@ const constructors = blk: {
     var bits: [(builtins.table.len + 31) / 32]u32 = @splat(0);
     for (builtins.table, 0..) |entry, id| {
         const full = entry.path;
+        if (std.mem.eql(u8, full, "%IsHTMLDDA")) continue;
         // Named intrinsic constructors such as `%GeneratorFunction` omit the closing `%`.
         const named = full.len > 1 and full[0] == '%' and full[full.len - 1] != '%';
         const path = if (named) full[1..] else full;

@@ -63,6 +63,14 @@ pub const table = [_]Native{
     .{ .path = "parseInt", .len = 2, .f = parseIntFn },
     .{ .path = "eval", .len = 1, .f = globalEval },
     .{ .path = "%evalScript", .len = 1, .f = globalEval },
+    .{ .path = "%transferAgent", .len = 2, .f = transferAgent },
+    .{ .path = "__intrinsics.realm", .len = 2, .f = createRealm },
+    .{ .path = "__intrinsics.compileRealm", .len = 1, .f = globalEval },
+    .{ .path = "__intrinsics.realmPrototype", .len = 3, .f = realmPrototype },
+    .{ .path = "__intrinsics.foreignArray", .len = 1, .f = foreignArray },
+    .{ .path = "__intrinsics.evalScript", .len = 1, .f = globalEval },
+    .{ .path = "%IsHTMLDDA", .len = 1, .f = htmlDda },
+    .{ .path = "%strictEval", .len = 1, .f = globalEval },
     .{ .path = "parseFloat", .len = 1, .f = parseFloatFn },
     .{ .path = "isNaN", .len = 1, .f = isNaNFn },
     .{ .path = "isFinite", .len = 1, .f = isFiniteFn },
@@ -306,22 +314,122 @@ fn dynamicSource(vm: *Vm, gpa: std.mem.Allocator, src: *std.ArrayList(u8), prefi
     while (i + 1 < args.len) : (i += 1) {
         if (i > 0) out.writeByte(',') catch return error.OutOfMemory;
         const s = try vm_mod.toStrNext(vm, args[i], &cursor);
-        vm.heap.writeUtf8(s, out) catch return error.OutOfMemory;
+        vm.heap.writeSource(s, out) catch return error.OutOfMemory;
     }
     const params_close: u32 = @intCast(out.end + 1);
     out.writeAll("\n) {\n") catch return error.OutOfMemory;
     if (args.len > 0) {
         const body = try vm_mod.toStrNext(vm, args[args.len - 1], &cursor);
-        vm.heap.writeUtf8(body, out) catch return error.OutOfMemory;
+        vm.heap.writeSource(body, out) catch return error.OutOfMemory;
     }
     out.writeAll("\n}") catch return error.OutOfMemory;
     assert(out.end > params_close);
     return params_close;
 }
 
-/// `eval(x)` always runs indirectly. A string compiles as global code, which
-/// runs with the global object as `this` and returns its completion value. Anything else
-/// returns as it is.
+/// The host's HTML collection returns null for an empty lookup.
+fn htmlDda(vm: *Vm, _: Value, args: []const Value) Error!Value {
+    if (args.len == 0 or (args[0].isString() and vm.heap.strLen(args[0].payload()) == 0)) return .null;
+    return .undefined;
+}
+
+fn foreignArray(vm: *Vm, _: Value, args: []const Value) Error!Value {
+    const o = vm.obj(args[0]);
+    return Value.boolean(o.class == .native and o.a == builtins.nativeId("Array") and o.pad2 != vm.realm.active);
+}
+
+/// GetFunctionRealm follows proxies and bound targets without reading user properties.
+pub fn functionRealm(vm: *Vm, function: Value) Error!u32 {
+    var f = function;
+    for (0..10_000) |_| {
+        const o = vm.obj(f);
+        if (o.class == .proxy) {
+            if (o.a == 0) return vm.throwType("revoked proxy", .{});
+            f = Value.object(o.a);
+        } else if (o.class == .native and builtins.special(o.a) == .bound) {
+            f = vm.elements(o.value)[0];
+        } else return o.pad2;
+    }
+    return vm.throwType("constructor chain too deep", .{});
+}
+
+fn realmPrototype(vm: *Vm, _: Value, args: []const Value) Error!Value {
+    const target = try functionRealm(vm, args[0]);
+    const source = try functionRealm(vm, args[1]);
+    if (source == target) return args[2];
+    const old = vm.realm.active;
+    defer vm.selectRealm(old);
+    vm.selectRealm(source);
+    const original = vm.realm;
+    vm.selectRealm(target);
+    inline for (@typeInfo(vm_mod.Realm).@"struct".field_names) |name| {
+        if (@field(original, name) == args[2].payload() and @field(vm.realm, name) != 0)
+            return Value.object(@field(vm.realm, name));
+    }
+    return args[2];
+}
+
+/// Stop at the next fuel boundary without charging the unused slice to the worker.
+fn transferAgent(vm: *Vm, _: Value, args: []const Value) Error!Value {
+    const id = arg(args, 0);
+    if (!id.isNumber() or !(id.asNumber() >= 0 and id.asNumber() < @as(f64, @floatFromInt(vm.agents.len))))
+        return vm.throwType("invalid agent", .{});
+    vm.transfer = @intFromFloat(id.asNumber());
+    vm.entry = arg(args, 1);
+    vm.remaining = vm.fuel;
+    vm.fuel = 0;
+    return .undefined;
+}
+
+fn rebind(vm: *Vm, factory: Value) Error!Value {
+    const fresh = try vm.newObject(vm.realm.function, .closure);
+    vm.obj(fresh).a = vm.obj(factory).a;
+    vm.obj(fresh).b = vm.obj(factory).b;
+    vm.obj(fresh).c = vm.obj(factory).c;
+    return fresh;
+}
+
+/// Reuse the bootstrap code, with fresh constructors and agent-wide symbols.
+fn createRealm(vm: *Vm, _: Value, args: []const Value) Error!Value {
+    const init = vm.obj(args[0]);
+    if (vm.realm.primary == 0) vm.realm.primary = try vm.realmStorage();
+    const child = try vm.realmStorage();
+    const parent = vm.realm;
+    vm.realm = .{ .primary = parent.primary, .active = child, .symbols = parent.symbols, .sym_registry = parent.sym_registry };
+    defer vm.realm = parent;
+    try builtins.setup(vm);
+    const intrinsics = try builtins.globalObject(vm, "__intrinsics");
+    try vm_mod.setOwn(vm, intrinsics, try vm.key("realmSlots"), args[1], 0);
+    if (parent.initializers != 0) {
+        const original = Value.object(parent.initializers);
+        const list = try vm.newArray(0);
+        for (vm.elements(original)[0..vm.obj(original).b]) |factory| {
+            try vm.arrayPush(list, try rebind(vm, factory));
+        }
+        vm.realm.initializers = list.payload();
+        try vm_mod.setOwn(vm, intrinsics, try vm.key("initializers"), list, 0);
+    }
+    if (compiler.modules and parent.modules != 0) {
+        const module = @import("module_natives.zig");
+        const factory = try vm_mod.getProp(vm, Value.object(parent.modules), try vm.key("initialize"));
+        const fresh = try rebind(vm, factory);
+        const imports = try vm.newObject(0, .plain);
+        inline for (module.names) |name| {
+            const native = try builtins.newNative(vm, builtins.nativeId("%modules." ++ name));
+            try vm_mod.setOwn(vm, imports, try vm.key(name), native, 0);
+        }
+        try vm_mod.setOwn(vm, intrinsics, try vm.key("imports"), imports, 0);
+        try vm_mod.setOwn(vm, intrinsics, try vm.key("initializeModules"), fresh, 0);
+    }
+    const f = try vm.newObject(vm.realm.function, .closure);
+    vm.obj(f).a = init.a;
+    vm.obj(f).b = init.b;
+    vm.obj(f).c = init.c;
+    vm.saveRealm();
+    return f;
+}
+
+/// Direct calls inherit the caller's local bindings and strictness.
 fn globalEval(vm: *Vm, this: Value, args: []const Value) Error!Value {
     _ = this;
     const x = arg(args, 0);
@@ -329,8 +437,9 @@ fn globalEval(vm: *Vm, this: Value, args: []const Value) Error!Value {
     const gpa = vm.compile_gpa orelse return vm.throwError(vm.realm.syntax_error, "dynamic code is not available");
     var w: std.Io.Writer.Allocating = .init(gpa);
     defer w.deinit();
-    vm.heap.writeUtf8(x.payload(), &w.writer) catch return vm.throwError(vm.realm.internal_error, "out of memory");
+    vm.heap.writeSource(x.payload(), &w.writer) catch return vm.throwError(vm.realm.internal_error, "out of memory");
     const script = try compileDynamic(vm, gpa, w.written(), null);
+    if (vm.obj(vm.current_native).a == builtins.nativeId("__intrinsics.compileRealm")) return script;
     // The code runs as a call of the compiled script in eval's place.
     vm.redirect = script;
     return .hole;
@@ -353,8 +462,10 @@ fn compileDynamic(vm: *Vm, gpa: std.mem.Allocator, src: []const u8, options: ?co
         dynamic.message = &message;
         break :blk compiler.compileFunction(gpa, &vm.heap, bytes, 3, &diag, dynamic);
     } else blk: {
-        const script = vm.obj(vm.current_native).a == builtins.nativeId("%evalScript");
-        break :blk compiler.compileEval(gpa, &vm.heap, bytes, &diag, text, &message, script);
+        const id = vm.obj(vm.current_native).a;
+        const script = id == builtins.nativeId("%evalScript") or id == builtins.nativeId("__intrinsics.evalScript");
+        const scope = if (id == builtins.nativeId("%strictEval")) vm.obj(vm.obj(vm.current_native).value).a else 0;
+        break :blk compiler.compileEval(gpa, &vm.heap, bytes, &diag, text, &message, script, scope);
     };
     const code = compiled catch |err| switch (err) {
         error.NeedGc => return error.NeedGc,
@@ -1398,10 +1509,10 @@ fn apply(comptime m: MathOp, x: f64) f64 {
         .sign => if (std.math.isNan(x) or x == 0) x else if (x > 0) 1 else -1,
         .sqrt => @sqrt(x),
         .cbrt => std.math.cbrt(x),
-        .exp => @exp(x),
+        .exp => libm.exp(x),
         .expm1 => libm.expm1(x),
         .log => @log(x),
-        .log2 => @log2(x),
+        .log2 => if (x > 0 and x < std.math.floatMin(f64)) @log2(x * 0x1p54) - 54 else @log2(x),
         .log10 => @log10(x),
         .log1p => libm.log1p(x),
         .sin => @sin(x),
@@ -1868,14 +1979,14 @@ fn iteratorCtor(vm: *Vm, this: Value, args: []const Value) Error!Value {
 
 fn iteratorNext(vm: *Vm, this: Value, args: []const Value) Error!Value {
     _ = args;
-    const brand = switch (vm.obj(vm.current_native).a) {
-        builtins.nativeId("MapIterator.prototype.next") => vm.realm.map_iterator,
-        builtins.nativeId("SetIterator.prototype.next") => vm.realm.set_iterator,
-        else => vm.realm.iterator,
+    const brand: u32 = switch (vm.obj(vm.current_native).a) {
+        builtins.nativeId("MapIterator.prototype.next") => 1,
+        builtins.nativeId("SetIterator.prototype.next") => 2,
+        else => 0,
     };
-    if (brand == vm.realm.iterator and (!this.isObject() or vm.obj(this).class != .iter))
+    if (brand == 0 and (!this.isObject() or vm.obj(this).class != .iter))
         return vm.slowPath("arrayNext");
-    if (!this.isObject() or vm.obj(this).class != .iter or vm.obj(this).a != brand)
+    if (!this.isObject() or vm.obj(this).class != .iter or vm.obj(this).pad2 != brand)
         return vm.throwType("not an iterator", .{});
     var position = Value.number(0);
     // A collection retries this native from the start, so the cursor moves back with it.

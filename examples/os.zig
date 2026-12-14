@@ -36,6 +36,16 @@ pub fn main(init: std.process.Init) !void {
     try stdout.interface.print("{s}\n", .{result.output[0].text});
     try stdout.interface.flush();
 
+    // Two views in one cell share the same counter across a tool call.
+    var counter = try view.js.exec(.{ .source =
+        \\const buffer = new SharedArrayBuffer(4)
+        \\Atomics.add(new Int32Array(buffer), 0, await tools.price())
+        \\text(Atomics.load(new Int32Array(buffer), 0))
+    });
+    defer counter.deinit();
+    if (counter.output.len != 1 or !std.mem.eql(u8, counter.output[0].text, "21"))
+        return error.Unexpected;
+
     try checkScope(view);
     var active = try init.io.concurrent(sdk.Os.JavaScript.exec, .{
         os.js, .{ .source = "await tools.hold()" },

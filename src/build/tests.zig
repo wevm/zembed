@@ -233,6 +233,7 @@ pub fn typescript(
 
 pub fn javascript(b: *Build, exe: *Step.Compile) void {
     const path = b.option([]const u8, "test262", "Path to the pinned test262 checkout");
+    const all = b.option(bool, "test262-all", "Include tests outside djs's active set") orelse false;
     const update = b.option(bool, "test262-update", "Rewrite the test262 failure list") orelse false;
     const only = b.option([]const u8, "test262-only", "Run one test262 path prefix");
     const shard = b.option([]const u8, "test262-shard", "Run part I of N of test262, as I/N");
@@ -251,6 +252,7 @@ pub fn javascript(b: *Build, exe: *Step.Compile) void {
         }
         run.addArg(path orelse if (parent == js) dir else "vendor/test262");
         run.addArg("tests/test262/zembed-failures.txt");
+        if (all) run.addArg("--all");
         if (update) run.addArg("--update");
         if (only) |prefix| run.addArgs(&.{ "--only", prefix });
         if (shard) |part| run.addArgs(&.{ "--shard", part });

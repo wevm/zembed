@@ -1,3 +1,22 @@
+//@ typed-shared
+const b = new SharedArrayBuffer(8, { maxByteLength: 16 })
+const a = new Int32Array(b)
+const v = new Int32Array(b, 4, 1)
+Atomics.store(a, 1, 7)
+text(String(Atomics.add(v, 0, 3)))
+b.grow(16)
+text([a.length, v.length, Atomics.load(a, 1), a[2]].join())
+const w = Atomics.waitAsync(v, 0, 10)
+text([Atomics.notify(a, 0), Atomics.notify(a, 1), await w.value].join())
+//= 7
+//= 4,1,10,0
+//= 0,1,ok
+//@ typed-sort-wrap
+const wrapped = new Int8Array(1024)
+for (let i = 0; i < wrapped.length; i++) wrapped[i] = i + 1
+wrapped.sort()
+text(String(wrapped.every((value, i) => value === (i >> 2) - 128)))
+//= true
 //@ typed-register-views
 function total(view) {
   let sum = 0.25

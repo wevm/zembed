@@ -6,6 +6,10 @@ The [Noble bundle](noble/README.md) retains the MIT licenses for
 [hashes](noble/LICENSE-hashes) and [ciphers](noble/LICENSE-ciphers).
 The [URL mapping tables](idna/README.md) use Unicode 18.0.0.
 
+The Web and Node images include [Nanocode's WebAssembly runtime](https://github.com/nanocodexyz/nanocode/blob/788ed98bdb0315a24b0be7e09b5d0de479676aa1/crates/patches/djs/builtins/wasm/runtime.js)
+under the [MIT license](wasm/LICENSE-MIT). It compiles guest modules to JavaScript inside the cell.
+It omits SIMD, threads, exceptions, memory64 and GC.
+
 `imageScripts` in `build.zig` follows the order in Nanocode's `crates/runtime/code-mode-engine/build.rs`.
 It omits Nanocode's value helpers, tool setup, journal and startup hooks.
 Each library shares one private scope. Custom scripts run after it.
