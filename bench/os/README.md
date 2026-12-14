@@ -96,7 +96,24 @@ The [comparison](compare.jq) requires 20–100 rounds and takes worker sizes fro
 Each SDK faces 67 Nanocode comparisons and 30 host comparisons. The host lacks comparable restore, snapshot, peak memory and size numbers.
 Burst counts once per width and rank. Copy cost stays a hardware control.
 
-## Restore and snapshot size account for every native loss
+## Native restore wins every rank but snapshots still cost four times as much
+
+At `ea2ca89`, [20 rounds](ea2ca89.csv) returned `42/42B` on all 24,400 turns.
+The [gate](ea2ca89.txt) rejected 81 of 291 comparisons. Zig and Rust each lost only
+the 12 snapshot ranks. Wasm lost 45 ranks to Nanocode and 12 to the host.
+
+| 50 warm owners, p50 | Wall | CPU | Resume | Snapshot bytes | Burst, both turns |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Zig | 72.34 ms | 72.01 ms | 8.42 ms | 204,000 | 77.61 ms |
+| Rust | 32.82 ms | 32.44 ms | 7.51 ms | 198,150 | 61.83 ms |
+| Wasm | 95.18 ms | 198.20 ms | 13.44 ms | 200,900 | 1,639.05 ms |
+| Nanocode | 197.67 ms | 191.93 ms | 16.40 ms | 49,400 | 409.36 ms |
+
+The v13 reader restores the prelude from the embedded realm. Omitting the duplicate saves
+10,758 bytes per owner. Nanocode counts a delta against a shared script image.
+Wasm won warm resume at 50 owners by median but lost nine of twelve resume ranks overall.
+
+## Earlier rotations lost every native restore comparison
 
 At `e704241`, all 24,400 turns in [20 rounds](e704241.csv) returned `42/42B`.
 The gate still rejects 111 of 291 [comparisons](e704241.txt). Zig and Rust each miss all
