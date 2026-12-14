@@ -186,9 +186,10 @@ fn cell_bounds_and_grants_apply_before_publication() -> Result<(), Error> {
     );
     let mut machine = Os::create_stored(&store, Options { grants: 31, ..JS })?;
     let saved = store.load(machine.id())?;
+    let oversized = vec![0; 16_385];
     for invalid in [
         append(b""),
-        append(&[0; 16_385]),
+        append(&oversized),
         CheckpointCell {
             tool: "a\0",
             ..request
