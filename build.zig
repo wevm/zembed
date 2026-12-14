@@ -290,6 +290,7 @@ pub fn build(b: *std.Build) void {
         durable.rdynamic = true;
         durable.stack_size = if (programs) 512 << 10 else 128 << 10;
         const compress = b.addSystemCommand(&.{ wasm_opt, "-Oz", "--strip-debug", "--strip-producers", "--all-features", "--disable-custom-descriptors" });
+        if (base) compress.addArgs(&.{ "--flatten", "--rereloop", "-Oz", "--converge" });
         compress.addArtifactArg(durable);
         compress.addArg("-o");
         const recovery_wasm = compress.addOutputFileArg(name ++ ".wasm");
