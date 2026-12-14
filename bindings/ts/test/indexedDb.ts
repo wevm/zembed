@@ -90,6 +90,12 @@ async function damage() {
       const tx = db.transaction(['blocks', 'heads'], 'readwrite')
       tx.objectStore('blocks').put(Uint8Array.of(9), [id, digest.toHex()])
       const heads = tx.objectStore('heads')
+      const witnesses = [digest.toHex(), digest.toHex()]
+      const last = { head: data, token: '18446744073709551615', witnesses }
+      heads.put(last, 'last')
+      heads.put({ ...last, token: '18446744073709551616' }, 'overflow')
+      heads.put({ ...last, witnesses: witnesses.slice(0, 1) }, 'short')
+      heads.put({ ...last, witnesses: [digest.toHex(), 'x'] }, 'bad-prior')
       const request = heads.get('race-true')
       request.onsuccess = () =>
         heads.put({ ...request.result, head: Uint8Array.of(9) }, 'race-true')
@@ -122,6 +128,11 @@ async function recover(store: indexedDb.Store) {
     'corrupt-block',
   )
   await damage()
+  const expected = '18446744073709551615'
+  await rejects(store.compareExchange({ ...proposal, expected, id: 'last' }), 'token-exhausted')
+  equal(await store.load('last'), { head: data, token: expected })
+  for (const invalid of ['overflow', 'short', 'bad-prior'])
+    await rejects(store.load(invalid), 'corrupt-head')
   await rejects(store.load('race-true'), 'corrupt-head')
   await rejects(
     store.compareExchange({ ...proposal, expected: '1', id: 'race-true' }),
