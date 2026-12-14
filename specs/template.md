@@ -1,6 +1,6 @@
 # 000. Title
 
-<!-- Define the abstraction and its scope in one bold sentence. Keep the six headings in order. -->
+<!-- Define the abstraction and its scope in one bold sentence. Keep the headings in order. -->
 
 ## Motivation
 
@@ -27,4 +27,10 @@
 
 ## References
 
-<!-- Link the implementation, related specs and primary sources. -->
+<!-- Link the implementation and related specs. -->
+
+### Prior art
+
+<!-- Link directly to authoritative primary sources relevant to this spec. -->
+<!-- Prefer specific standards clauses, original papers or code from established implementations. -->
+<!-- For each source, explain in one sentence which design choice it informs and why. -->
