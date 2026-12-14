@@ -67,7 +67,9 @@ export fn zfs_call(
     b_len: u32,
     reserve: if (standalone) ?*const files.Reserve else *const files.Reserve,
 ) *const Result {
-    if (op > @backingInt(files.Operation.overwrite)) {
+    if ((op > @backingInt(files.Operation.overwrite) and op < @backingInt(files.Operation.glob)) or
+        op > @backingInt(files.Operation.close))
+    {
         h.reply = .{ .status = 9 };
         return &h.reply;
     }

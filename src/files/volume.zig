@@ -3,6 +3,8 @@
 //! I/O, reentry or suspension can intervene between the version check and publication.
 const std = @import("std");
 const blocks = @import("blocks.zig");
+const patch = @import("patch.zig");
+const search = @import("search.zig");
 const wasm = @import("builtin").cpu.arch.isWasm();
 const assert = std.debug.assert;
 const Allocator = std.mem.Allocator;
@@ -36,6 +38,15 @@ pub const Operation = enum(u32) {
     all,
     put,
     overwrite,
+    glob = 16,
+    grep,
+    patch,
+    rename,
+    rm,
+    open,
+    read_handle,
+    dup,
+    close,
 };
 pub const Request = struct {
     op: Operation,
@@ -55,8 +66,9 @@ pub const Request = struct {
         return .{ .bytes = self.a };
     }
 };
-pub const Status = enum(u32) { ok, conflict, no_match, ambiguous };
+pub const Status = enum(u32) { ok, conflict, no_match, ambiguous, invalid_patch = 16 };
 pub const Reply = struct {
+    paths: []const Bytes = &.{},
     status: Status = .ok,
     data: Bytes = "",
     path: Bytes = "",
@@ -116,6 +128,7 @@ const Names = std.HashMapUnmanaged(Bytes, u32, struct {
 pub const Volume = struct {
     // Names and slot numbers are stable. A hash table entry or a file pointer is not.
     const Entry = struct { name: Bytes, slot: u32 };
+    const Cursor = struct { entry: Entry, offset: u32 = 0, refs: u32 = 1 };
 
     space: blocks.Space,
     names: Names = .empty,
@@ -123,6 +136,14 @@ pub const Volume = struct {
     last: Entry = .{ .name = "", .slot = 0 },
     revision: u32 = 1,
     name_bytes: u32 = 0,
+    // SDK observations borrow names for the owner's lifetime, even after unlink.
+    retired: std.ArrayList(Bytes) = .empty,
+    ordered: std.ArrayList(search.Entry) = .empty,
+    descriptors: std.AutoHashMapUnmanaged(u32, *Cursor) = .empty,
+    next_descriptor: u32 = 1,
+    vacant: u32 = 0,
+    results: search.Results = .{},
+    changed: std.ArrayList(Bytes) = .empty,
 
     pub fn init(gpa: Allocator) Volume {
         return .{ .space = .{ .gpa = gpa } };
@@ -130,12 +151,185 @@ pub const Volume = struct {
 
     pub fn deinit(self: *Volume) void {
         const gpa = self.space.gpa;
+        var cursors = self.descriptors.valueIterator();
+        while (cursors.next()) |cursor| {
+            cursor.*.refs -= 1;
+            if (cursor.*.refs == 0) gpa.destroy(cursor.*);
+        }
+        self.descriptors.deinit(gpa);
+        for (self.retired.items) |name| gpa.free(name);
+        self.retired.deinit(gpa);
+        self.ordered.deinit(gpa);
+        self.results.data.deinit(gpa);
+        self.changed.deinit(gpa);
         var it = self.names.keyIterator();
         while (it.next()) |path| gpa.free(path.*);
         self.names.deinit(gpa);
         for (self.files.items) |*file| file.blocks.deinit(gpa);
         self.files.deinit(gpa);
         self.space.deinit();
+    }
+
+    pub fn hasOpenHandles(self: *const Volume) bool {
+        return self.descriptors.count() != 0;
+    }
+
+    fn link(self: *Volume, name: Bytes, slot: u32) void {
+        const at = search.lower(self.ordered.items, name);
+        self.ordered.insertAssumeCapacity(at, .{ .name = name, .slot = slot });
+        self.names.putAssumeCapacityNoClobber(name, slot);
+    }
+
+    fn unlink(self: *Volume, name: Bytes) void {
+        const at = search.lower(self.ordered.items, name);
+        const old = self.ordered.orderedRemove(at);
+        assert(std.mem.eql(u8, name, old.name));
+        const removed = self.names.remove(name);
+        assert(removed);
+        self.retired.appendAssumeCapacity(old.name);
+        self.last = .{ .name = "", .slot = 0 };
+    }
+
+    // F6. A detached slot cannot return to the free set while any description owns it.
+    fn reap(self: *Volume, slot: u32) void {
+        const file = &self.files.items[slot];
+        assert(!file.vacant);
+        file.orphan = true;
+        var it = self.descriptors.valueIterator();
+        while (it.next()) |cursor| if (cursor.*.entry.slot == slot) return;
+        file.discard(&self.space);
+        self.vacant += 1;
+    }
+
+    fn move(self: *Volume, access: Access, source: Entry, r: Request) Error!Reply {
+        const gpa = self.space.gpa;
+        try self.retired.ensureUnusedCapacity(gpa, 2);
+        if (r.op == .rm) {
+            self.unlink(source.name);
+            self.reap(source.slot);
+        } else {
+            if (r.a.len == 0) return error.InvalidPath;
+            var buf: [max_path]u8 = undefined;
+            const dest = if (r.a[0] == '/') r.a else std.fmt.bufPrint(&buf, "{s}/{s}", .{
+                access.cwd, r.a,
+            }) catch return error.Limit;
+            try canonical(dest);
+            // F5. Check the destination before looking up any of its entries.
+            if (!allows(access.write, dest)) return error.Denied;
+            if (self.isDir(dest)) return error.InvalidPath;
+            if (std.mem.eql(u8, dest, source.name)) return .{ .revision = self.revision };
+            if (!self.isDir(dest[0..std.mem.findScalarLast(u8, dest, '/').?]))
+                return error.NotFound;
+            const target = self.names.get(dest);
+            const name = if (target != null) self.names.getKey(dest).? else new: {
+                if (dest.len > (4 << 20) - self.name_bytes) return error.Limit;
+                const owned = try gpa.dupe(u8, dest);
+                self.name_bytes += @intCast(owned.len);
+                break :new owned;
+            };
+            self.unlink(source.name);
+            if (target) |slot| {
+                self.names.getPtr(name).?.* = source.slot;
+                self.ordered.items[search.lower(self.ordered.items, name)].slot = source.slot;
+                self.reap(slot);
+            } else self.link(name, source.slot);
+        }
+        self.revision += 1;
+        return .{ .revision = self.revision };
+    }
+
+    fn register(self: *Volume, cursor: *Cursor) Error!Reply {
+        if (self.descriptors.count() >= 4096 or self.next_descriptor == 0) return error.Limit;
+        const id = self.next_descriptor;
+        try self.descriptors.putNoClobber(self.space.gpa, id, cursor);
+        self.next_descriptor +%= 1;
+        return .{ .count = id };
+    }
+
+    // F4. Each open owns an independent position, even on the same inode.
+    fn open(self: *Volume, entry: Entry) Error!Reply {
+        const cursor = try self.space.gpa.create(Cursor);
+        errdefer self.space.gpa.destroy(cursor);
+        cursor.* = .{ .entry = entry };
+        return self.register(cursor);
+    }
+
+    fn handle(self: *Volume, access: Access, r: Request) Error!Reply {
+        const cursor = self.descriptors.get(r.revision) orelse return error.NotFound;
+        if (!allows(access.read, cursor.entry.name)) return error.Denied;
+        const slot = cursor.entry.slot;
+        const file = &self.files.items[slot];
+        assert(!file.vacant);
+        assert(cursor.refs > 0);
+        if (r.op == .close) {
+            const removed = self.descriptors.remove(r.revision);
+            assert(removed);
+            cursor.refs -= 1;
+            if (cursor.refs == 0) {
+                self.space.gpa.destroy(cursor);
+                if (file.orphan) self.reap(slot);
+            }
+            return .{};
+        }
+        if (r.op == .dup) {
+            const reply = try self.register(cursor);
+            cursor.refs += 1;
+            return reply;
+        }
+        // F1, F2. Read the live inode, never the current binding or an old byte copy.
+        const start = @min(if (r.whole) r.start else cursor.offset, file.size());
+        const end = @min(start +| r.end, file.size());
+        const data = try file.range(&self.space, start, end, r.output);
+        // F3. A short read advances every alias only after the output fits.
+        if (!r.whole) cursor.offset += end - start;
+        return .{ .data = data };
+    }
+
+    fn applyPatch(self: *Volume, access: Access, path: Bytes, r: Request) Error!Reply {
+        if (r.revision != self.revision) return .{ .status = .conflict };
+        if (self.revision == std.math.maxInt(u32) or r.a.len > max_file) return error.Limit;
+        if (!blocks.validText(r.a)) return .{ .status = .invalid_patch };
+        const gpa = self.space.gpa;
+        const Change = struct { slot: u32, file: blocks.File = .{} };
+        var staged: std.ArrayList(Change) = .empty;
+        defer {
+            for (staged.items) |*change_| change_.file.discard(&self.space);
+            staged.deinit(gpa);
+        }
+        self.results.reset();
+        self.changed.clearRetainingCapacity();
+        var input = r.a;
+        var buf: [max_path]u8 = undefined;
+        while (patch.next(&input) catch return .{ .status = .invalid_patch }) |section| {
+            if (staged.items.len == 256) return error.Limit;
+            const name = std.fmt.bufPrint(&buf, "{s}/{s}", .{ path, section.path }) catch
+                return error.Limit;
+            try canonical(name);
+            if (!allows(access.write, name)) return error.Denied;
+            const entry = self.names.getEntry(name) orelse return .{ .status = .no_match };
+            const slot = entry.value_ptr.*;
+            if (slot == directory) return error.InvalidPath;
+            for (staged.items) |old| if (old.slot == slot) return .{ .status = .invalid_patch };
+            const file = &self.files.items[slot];
+            try file.checkText();
+            const original = try file.range(&self.space, 0, file.size(), .borrow);
+            const replacement = section.apply(gpa, original) catch |err| switch (err) {
+                error.InvalidPatch => return .{ .status = .invalid_patch },
+                error.NoMatch => return .{ .status = .no_match },
+                else => |e| return e,
+            };
+            defer gpa.free(replacement);
+            try self.changed.append(gpa, entry.key_ptr.*);
+            try self.results.append(gpa, name, null);
+            const next = try staged.addOne(gpa);
+            next.* = .{ .slot = slot };
+            try next.file.overwrite(&self.space, .{ .bytes = replacement });
+        }
+        if (staged.items.len == 0) return .{ .status = .invalid_patch };
+        // Publication cannot fail. The same cleanup now drops the replaced pages.
+        for (staged.items) |*item| std.mem.swap(blocks.File, &self.files.items[item.slot], &item.file);
+        self.revision += 1;
+        return .{ .paths = self.changed.items, .data = self.results.data.items, .count = @intCast(staged.items.len), .revision = self.revision };
     }
 
     fn isDir(self: *const Volume, path: Bytes) bool {
@@ -169,19 +363,37 @@ pub const Volume = struct {
         if (!self.isDir(parent)) return error.NotFound;
         const name = try self.reserveName(path);
         errdefer gpa.free(name);
-        try self.files.ensureUnusedCapacity(gpa, 1);
+        try self.ordered.ensureUnusedCapacity(gpa, 1);
+        if (self.vacant == 0) {
+            if (self.files.items.len == max_entries) return error.Limit;
+            try self.files.ensureUnusedCapacity(gpa, 1);
+        }
         var file: blocks.File = .{};
         errdefer file.blocks.deinit(gpa);
         try file.overwrite(&self.space, input);
-        self.names.putAssumeCapacityNoClobber(name, @intCast(self.files.items.len));
+        const slot: u32 = if (self.vacant == 0) next: {
+            self.files.appendAssumeCapacity(file);
+            break :next @intCast(self.files.items.len - 1);
+        } else reuse: {
+            for (self.files.items, 0..) |*old, i| {
+                if (!old.vacant) continue;
+                old.* = file;
+                self.vacant -= 1;
+                break :reuse @intCast(i);
+            }
+            unreachable;
+        };
+        self.link(name, slot);
         self.name_bytes += @intCast(name.len);
-        self.files.appendAssumeCapacity(file);
-        assert(self.files.items.len <= self.names.count());
         return name;
     }
 
     /// Reply data lasts until the next call. Names remain valid until volume teardown.
     pub fn apply(self: *Volume, access: Access, r: Request) Error!Reply {
+        switch (r.op) {
+            .read_handle, .dup, .close => return self.handle(access, r),
+            else => {},
+        }
         if (r.op == .scope) {
             try subset(access.read, r.a);
             try subset(access.write, r.b);
@@ -222,8 +434,19 @@ pub const Volume = struct {
         const guarded = r.op == .edit or r.op == .all or r.op == .replace;
         const hit = std.mem.eql(u8, self.last.name, path);
         if (!hit) try canonical(path);
-        const reading = r.op == .read or r.op == .text;
-        if ((reading or guarded) and !allows(access.read, path)) return error.Denied;
+        if (r.op == .glob or r.op == .grep or r.op == .patch) {
+            if (!allows(access.read, path)) return error.Denied;
+            if (!self.isDir(path)) return error.NotFound;
+            if (r.op == .patch) return self.applyPatch(access, path, r);
+            if (r.a.len > max_path) return error.Limit;
+            if (r.a.len == 0 or !blocks.validText(r.a)) return error.InvalidText;
+            const whole = try search.scan(self, path, r);
+            return .{ .data = self.results.data.items, .count = self.results.count, .whole = whole };
+        }
+        const reading = r.op == .read or r.op == .text or r.op == .open;
+        // A rename can make the source bytes visible under a different read grant.
+        if ((reading or guarded or r.op == .rename) and !allows(access.read, path))
+            return error.Denied;
         if (!reading and !allows(access.write, path)) return error.Denied;
         if (path.len == root.len) return error.InvalidPath;
         if (guarded and r.revision != self.revision) return .{ .status = .conflict };
@@ -240,6 +463,7 @@ pub const Volume = struct {
         } else null;
         if (reading) {
             const e = entry orelse return error.NotFound;
+            if (r.op == .open) return self.open(e);
             var reply = try self.read(&self.files.items[e.slot], r);
             // Only a text observation needs an owned path on the far side of the bridge.
             if (r.op == .text) {
@@ -249,6 +473,8 @@ pub const Volume = struct {
             return reply;
         }
         if (self.revision == std.math.maxInt(u32)) return error.Limit;
+        if (r.op == .rm or r.op == .rename)
+            return self.move(access, entry orelse return error.NotFound, r);
         if (r.op == .create and !blocks.validText(r.a)) return error.InvalidText;
         const name = if (entry) |e| existing: {
             if (r.op == .seed) return error.InvalidPath;

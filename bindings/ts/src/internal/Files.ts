@@ -1,5 +1,15 @@
 /** Translate SDK calls to the private volume ABI. One synchronous call owns the slab. @module */
-import type { Bytes, Commit, Committed, File, Files, Permissions } from '../Files.js'
+import type {
+  Bytes,
+  Commit,
+  Committed,
+  File,
+  Files,
+  Handle,
+  Match,
+  Permissions,
+  Scan,
+} from '../Files.js'
 import { HostError } from '../Os.js'
 import * as Wasm from './Wasm.js'
 
@@ -19,6 +29,15 @@ const op = {
   all: 8,
   put: 9,
   overwrite: 10,
+  glob: 16,
+  grep: 17,
+  patch: 18,
+  rename: 19,
+  rm: 20,
+  open: 21,
+  readHandle: 22,
+  dup: 23,
+  close: 24,
 } as const
 const errors = [
   'denied',
@@ -45,8 +64,10 @@ type Request = {
   a?: Bytes
   b?: Bytes
   file?: File
+  revision?: number
   start?: number
   end?: number
+  whole?: boolean
 }
 type Machine = {
   binding: string
@@ -151,9 +172,9 @@ function call(machine: Machine, request: Request) {
   const b = 'b' in request ? payload(request.b) : ''
   const start = file ? index(file.startByte) : (request.start ?? 0)
   const end = file ? index(file.endByte) : (request.end ?? max)
-  const whole = file ? file.whole : false
+  const whole = file ? file.whole : (request.whole ?? false)
   if (typeof whole !== 'boolean') throw new HostError('invalid-range')
-  const expected = file ? revisionOf(machine, file.version) : 0
+  const expected = file ? revisionOf(machine, file.version) : (request.revision ?? 0)
   const upload =
     typeof a !== 'string' &&
     lengthOf(a) >= 32 << 10 &&
@@ -199,6 +220,7 @@ function call(machine: Machine, request: Request) {
   }
   const words = machine.reply
   const status = words[0]!
+  if (request.op === op.patch && status === 16) return words
   if (status >= 4) throw new HostError(errors[status - 4] ?? 'unsupported')
   return words
 }
@@ -277,11 +299,100 @@ function written(machine: Machine, words: Uint32Array): Committed<Uint8Array> {
   }
 }
 
-function bind(machine: Machine, access: Access): Files {
+function scan(options: Scan) {
+  const { maxBytes = 67108864, maxEntries = 16384, maxResults = 4096, path } = options
+  return {
+    end: index(maxResults),
+    path: text(path),
+    revision: index(maxEntries),
+    start: index(maxBytes),
+  }
+}
+
+// Variable-length UTF-8 names can leave every subsequent integer unaligned.
+function records(reply: Uint32Array, grep = false) {
+  const data = new DataView(reply.buffer, reply[5] ? reply[7]! : 0, reply[5]!)
+  const matches: Match[] = []
+  const paths: string[] = []
+  let at = 0
+  function word() {
+    if (at + 4 > data.byteLength) throw new HostError('unsupported')
+    at += 4
+    return data.getUint32(at - 4, true)
+  }
+
+  for (let i = 0; i < reply[3]!; i++) {
+    const length = word()
+    if (at + length > data.byteLength) throw new HostError('unsupported')
+    const path = decoder.decode(new Uint8Array(data.buffer, data.byteOffset + at, length))
+    at += length
+    if (grep) matches.push({ path, line: word(), startByte: word(), endByte: word() })
+    else paths.push(path)
+  }
+  if (at !== data.byteLength) throw new HostError('unsupported')
+  return { matches, paths, truncated: reply[4] === 0 }
+}
+
+function copy(reply: Uint32Array) {
+  if (!reply[5]) return new Uint8Array()
+  return new Uint8Array(new Uint8Array(reply.buffer, reply[7]!, reply[5]))
+}
+
+function offsetOf(offset: bigint) {
+  if (typeof offset !== 'bigint' || offset < 0n) throw new HostError('invalid-range')
+  return Math.min(max, Number(offset))
+}
+
+function handle(machine: Machine, options: { access: Access; id: number }): Handle {
+  const { access, id } = options
+  if (!id) throw new HostError('unsupported')
+  const request = { access, path: '', revision: id }
+  return {
+    async close() {
+      call(machine, { ...request, op: op.close })
+    },
+    async dup() {
+      const reply = call(machine, { ...request, op: op.dup })
+      return handle(machine, { access, id: reply[3]! })
+    },
+    async read(options) {
+      const { length, offset } = options
+      const reply = call(machine, {
+        ...request,
+        op: op.readHandle,
+        start: offset === undefined ? 0 : offsetOf(offset),
+        end: index(length),
+        whole: offset !== undefined,
+      })
+      return copy(reply)
+    },
+  }
+}
+
+type Writes = Pick<Files, 'appendFile' | 'applyPatch' | 'edit' | 'writeFile' | 'writeText'>
+
+function writes(machine: Machine, access: Access): Writes {
   return {
     async appendFile(options) {
       const reply = call(machine, { access, op: op.append, path: options.path, a: options.data })
       return written(machine, reply)
+    },
+    async applyPatch(options) {
+      const reply = call(machine, {
+        access,
+        op: op.patch,
+        revision: revisionOf(machine, options.ifVersion),
+        path: text(options.path),
+        a: text(options.patch),
+      })
+      if (reply[0] === 1) return { status: 'conflict' }
+      if (reply[0] === 2) return { status: 'no-match' }
+      if (reply[0] === 16) return { status: 'invalid-patch' }
+      return {
+        paths: records(reply).paths,
+        status: 'committed',
+        version: machine.binding + reply[1],
+      }
     },
     async edit(options) {
       if (
@@ -302,16 +413,62 @@ function bind(machine: Machine, access: Access): Files {
       if (reply[0] === 3) return { status: 'ambiguous' }
       return commit(machine, reply)
     },
+    async writeFile(options) {
+      const { mode, path, data } = options
+      if (mode !== 'create' && mode !== 'replace') throw new HostError('unsupported')
+      const reply = call(machine, {
+        access,
+        op: mode === 'create' ? op.put : op.overwrite,
+        path,
+        a: data,
+      })
+      if (reply[0] === 1) return { status: 'conflict' }
+      return written(machine, reply)
+    },
+    async writeText(options) {
+      if (Object.keys(options).some((k) => !['file', 'path', 'text'].includes(k)))
+        throw new HostError('unsupported')
+      const { file, path } = options
+      if ('file' in options && (!file || 'path' in options)) throw new HostError('unsupported')
+      const a = text(options.text)
+      if (file)
+        return commit(
+          machine,
+          call(machine, { access, op: op.replace, file, path: text(file.path), a }),
+        )
+      return commit(machine, call(machine, { access, op: op.create, path: text(path), a }))
+    },
+  }
+}
+
+function bind(machine: Machine, access: Access): Files {
+  return {
+    ...writes(machine, access),
+    async glob(options) {
+      const reply = call(machine, {
+        access,
+        op: op.glob,
+        ...scan(options),
+        a: text(options.pattern),
+      })
+      const { paths, truncated } = records(reply)
+      return { paths, truncated }
+    },
+    async grep(options) {
+      const reply = call(machine, { access, op: op.grep, ...scan(options), a: text(options.text) })
+      const { matches, truncated } = records(reply, true)
+      return { matches, truncated }
+    },
+    async open(options) {
+      const reply = call(machine, { access, op: op.open, path: options.path })
+      return handle(machine, { access, id: reply[3]! })
+    },
     async readFile(options) {
       const { path, range } = options
-      const offset = range?.offset
-      if (range !== undefined && (typeof offset !== 'bigint' || offset < 0n))
-        throw new HostError('invalid-range')
-      const start = offset === undefined ? 0 : Math.min(max, Number(offset))
+      if (range === null) throw new HostError('invalid-range')
+      const start = range === undefined ? 0 : offsetOf(range.offset)
       const end = range ? index(range.length) : max
-      const reply = call(machine, { access, op: op.read, path, start, end })
-      if (!reply[5]) return new Uint8Array()
-      return new Uint8Array(new Uint8Array(reply.buffer, reply[7]!, reply[5]))
+      return copy(call(machine, { access, op: op.read, path, start, end }))
     },
     async readText(options) {
       const { path, startLine = 1, lineCount = max } = options
@@ -338,30 +495,11 @@ function bind(machine: Machine, access: Access): Files {
         truncated: false,
       }
     },
-    async writeFile(options) {
-      const { mode, path, data } = options
-      if (mode !== 'create' && mode !== 'replace') throw new HostError('unsupported')
-      const reply = call(machine, {
-        access,
-        op: mode === 'create' ? op.put : op.overwrite,
-        path,
-        a: data,
-      })
-      if (reply[0] === 1) return { status: 'conflict' }
-      return written(machine, reply)
+    async rename(options) {
+      call(machine, { access, op: op.rename, path: options.path, a: options.to })
     },
-    async writeText(options) {
-      if (Object.keys(options).some((k) => !['file', 'path', 'text'].includes(k)))
-        throw new HostError('unsupported')
-      const { file, path } = options
-      if ('file' in options && (!file || 'path' in options)) throw new HostError('unsupported')
-      const a = text(options.text)
-      if (file)
-        return commit(
-          machine,
-          call(machine, { access, op: op.replace, file, path: text(file.path), a }),
-        )
-      return commit(machine, call(machine, { access, op: op.create, path: text(path), a }))
+    async rm(options) {
+      call(machine, { access, op: op.rm, path: options.path })
     },
   }
 }

@@ -1,6 +1,6 @@
 # 003. File identity and storage
 
-**A proposed private volume separates names, inodes, open files and descriptor slots.**
+**The private volume separates names, inodes, open files and descriptor slots.**
 
 ## Motivation
 
@@ -70,11 +70,43 @@ Each file stores cumulative counts relative to a movable origin. An edit updates
 side of the index and moves the origin for a prefix update. A front deletion leaves spare
 slots for later growth. Neither operation moves the suffix payloads.
 
-The owner holds the only live root. Open handles, links, forks and persistent roots below
-remain proposals. A second root must detach shared pages before any in-place write.
+The owner holds the only live root. Links, writable handles, forks, restore and persistent
+roots below remain proposals. A second root must detach shared pages before any in-place write.
 
 The [benchmarks](../../../bench/METHOD.md#measure-private-files) compare warm reads and
 writes on 64 KiB and 8 MiB files through the Zig, Rust and TypeScript SDKs.
+
+### Private operations
+
+`open` pins a file slot and the original read grant. `dup` shares a cursor. Each owner
+accepts 4,096 live descriptors and never reuses an ID. Closing the last reference to an
+orphan releases its pages and slot. The owner retains old path bytes within the 4 MiB limit.
+
+`rename` requires read access to the source and write access to both names. Otherwise a
+write-only view could move a file under its read grant. `rm` requires write access.
+Both operate on regular files only. Neither redirects an open descriptor.
+
+`glob` and `grep` require read access to the search directory. They walk a byte-ordered
+index of regular files. A pattern matches relative path bytes. `?` matches one byte, `*`
+matches zero or more bytes within a component and a `**` component spans whole components.
+
+`grep` matches literal nonoverlapping text. A match reports an absolute path, a one-based
+line and a half-open byte range. Both walks skip non-UTF-8 paths. `grep` skips malformed text.
+
+The default walk covers 16,384 entries and 64 MiB. Charge each absolute path for `glob`
+and each whole file for `grep`, even for skipped entries. Stop before the first entry that
+exceeds either budget. Return at most 4,096 records. Report any cut as `truncated`.
+
+Queries fit in 4,096 bytes. A separate work limit of 67,108,864 steps bounds wildcard
+backtracking or the remaining bytes of rejected vector candidates. Exhaustion returns `limit`.
+
+`applyPatch` accepts a UTF-8 unified diff up to 16 MiB. Each `--- a/name` and `+++ b/name`
+pair identifies the same existing file relative to the directory. Require a readable directory
+and write access to each target. Reject duplicate sections and more than 256 files.
+
+Match hunk positions and old bytes exactly. Never shift a hunk to nearby text. Stage new
+pages and the result paths under the owner lock. Publish all files at one new revision or
+discard all staged pages. Both old and staged pages count against the pool.
 
 ### Addressing and rights
 
@@ -159,12 +191,12 @@ open identities, reject programs that require them. Do not reconstruct a handle 
 F1 through F6 constrain reachable states. The model assumes an atomic resolved destination check.
 It makes no claim about progress of a host operation.
 
-- **F1. Entry replacement or unlink preserves the open inode.** Inv `Pinned`. Mutation `spec:reopen`.
-- **F2. An open handle observes in-place writes.** Inv `Coherent`. Mutation `spec:freeze`.
-- **F3. Duplicate descriptors advance one offset.** Inv `Shared`. Mutation `spec:copy`.
-- **F4. A separate open advances independently.** Inv `Independent`. Mutation `spec:merge`.
-- **F5. A redirected destination cannot escape its root.** Inv `Confined`. Mutation `spec:escape`.
-- **F6. Reclamation waits for the last reference.** Inv `Alive`. Mutation `spec:early`.
+- **F1. Entry replacement or unlink preserves the open inode.** Inv `Pinned`. Mutation `spec:reopen`, `code:reopen`. Test `example:files`.
+- **F2. An open handle observes in-place writes.** Inv `Coherent`. Mutation `spec:freeze`, `code:freeze`. Test `example:files`.
+- **F3. Duplicate descriptors advance one offset.** Inv `Shared`. Mutation `spec:copy`, `code:copy`. Test `example:files`.
+- **F4. A separate open advances independently.** Inv `Independent`. Mutation `spec:merge`, `code:merge`. Test `example:files`.
+- **F5. A redirected destination cannot escape its root.** Inv `Confined`. Mutation `spec:escape`, `code:escape`. Test `example:files`.
+- **F6. Reclamation waits for the last reference.** Inv `Alive`. Mutation `spec:early`, `code:early`. Test `example:files`.
 
 ## Alternatives
 
@@ -186,13 +218,27 @@ only the first, a child must start at the second. Counting the whole buffer skip
 one overwrite, one rebind, one retained root and two target classes. TLC reached 16,056 states
 at depth 15. Witnesses require an open orphan and reclamation with its replacement open.
 
+The [lab](../../../tests/labs/files_lab.zig) covers 8,280 states and 43,560 of 100,152 edges.
+It excludes 52,848 transitions with retained roots and 3,744 writes through detached handles.
+It also runs 300 seeded walks of up to 40 steps. The volume reclaims orphans eagerly.
+
+The [SDK comparison](dst/parity.ts) checks byte offsets, permissions, rollback and unlink.
+The [crash check](dst/crash.ts) kills a Wasm owner before and after a patch. It checks host
+isolation and a fresh owner, not persistence. The table below includes future restore cases.
+
 [Files.lean](lean/Files.lean) proves buffer containment without an overflowing sum and a unique
 block address for every natural offset. It also proves that truncation preserves the prefix and
 zeroes every later byte on regrowth. It assumes absent blocks read as zero.
 
+For valid descriptors the proof covers aliases, separate cursors and positional reads.
+For pure hunk transformations it proves that only a complete patch at the expected revision
+can advance the root. The proof excludes parsing, allocation and host persistence.
+
 ```sh
 # Check the identity model, its two witnesses and six faults.
-zig build spec trace -Dpackets=files -Dtla2tools="$TLA2TOOLS_JAR"
+zig build spec lab mutate trace -Dpackets=files -Dtla2tools="$TLA2TOOLS_JAR"
+zig build mutants -Dpackets=files
+zig build fuzz-patch --fuzz=100K
 ```
 
 | Mandatory host case | Expected result |

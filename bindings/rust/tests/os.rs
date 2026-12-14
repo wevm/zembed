@@ -135,6 +135,182 @@ fn private_volume_transcript() -> Result<(), os::HostError> {
 }
 
 #[test]
+fn private_scans_obey_scope_and_limits() -> Result<(), os::HostError> {
+    use os::files::{Glob, Grep, Match, Permissions, ScanLimits};
+    let os = Os::create_lite(os::Create {
+        programs: vec![os::fs()],
+        files: vec![
+            ("/work/src/sub/b.txt".into(), b"aaa".to_vec()),
+            ("/work/src/a.txt".into(), "é\naaa".as_bytes().to_vec()),
+            ("/work/src/data".into(), vec![0xff, b'a', b'a']),
+            ("/work/src2/out.txt".into(), b"aa".to_vec()),
+        ],
+        ..Default::default()
+    })?;
+    let view = os.scope(os::Scope {
+        permissions: Some(Permissions {
+            read: vec!["/work/src".into()],
+            ..Default::default()
+        }),
+        ..Default::default()
+    })?;
+    assert_eq!(
+        view.fs.glob("src", "**/?.txt", ScanLimits::default())?,
+        Glob {
+            paths: vec!["/work/src/a.txt".into(), "/work/src/sub/b.txt".into()],
+            truncated: false,
+        }
+    );
+    let first = || Match {
+        path: "/work/src/a.txt".into(),
+        line: 2,
+        start_byte: 3,
+        end_byte: 5,
+    };
+    let limited = view.fs.grep(
+        "src",
+        "aa",
+        ScanLimits {
+            max_results: 1,
+            ..Default::default()
+        },
+    )?;
+    assert_eq!(limited.matches, [first()]);
+    assert!(limited.truncated);
+    let second = Match {
+        path: "/work/src/sub/b.txt".into(),
+        line: 1,
+        start_byte: 0,
+        end_byte: 2,
+    };
+    assert_eq!(
+        view.fs.grep("src", "aa", ScanLimits::default())?,
+        Grep {
+            matches: vec![first(), second],
+            truncated: false
+        }
+    );
+    assert_eq!(
+        view.fs.glob("/work", "*", ScanLimits::default()),
+        Err(os::HostError::Denied)
+    );
+    assert_eq!(
+        view.fs.grep("src2", "aa", ScanLimits::default()),
+        Err(os::HostError::Denied)
+    );
+    assert!(matches!(
+        view.fs.open(b"src2/out.txt"),
+        Err(os::HostError::Denied)
+    ));
+    Ok(())
+}
+
+#[test]
+fn private_patch_checks_entire_version_and_grants() -> Result<(), os::HostError> {
+    use os::files::{PatchCommit, Permissions};
+    let create = || {
+        Os::create_lite(os::Create {
+            programs: vec![os::fs()],
+            files: vec![
+                ("/work/a".into(), b"one\nmiddle\nthree\n".to_vec()),
+                ("/work/b".into(), b"four\n".to_vec()),
+            ],
+            ..Default::default()
+        })
+    };
+    let os = create()?;
+    let view = os.scope(os::Scope {
+        permissions: Some(Permissions {
+            read: vec!["/work".into()],
+            write: vec!["/work/a".into()],
+        }),
+        ..Default::default()
+    })?;
+    let old = view.fs.read_text("a", None)?;
+    let v = &old.file.version;
+    let patch = concat!(
+        "--- a/a\n+++ b/a\n@@ -1,1 +1,1 @@\n-one\n+1\n@@ -3,1 +3,1 @@\n-three\n+3\n",
+        "--- a/b\n+++ b/b\n@@ -1,1 +1,1 @@\n-four\n+4\n"
+    );
+    assert_eq!(
+        create()?.fs.apply_patch("/work", v, patch)?,
+        PatchCommit::Conflict
+    );
+    assert_eq!(
+        view.fs.apply_patch("/work", v, patch),
+        Err(os::HostError::Denied)
+    );
+    assert_eq!(
+        os.fs.apply_patch("/work", v, "bad")?,
+        PatchCommit::InvalidPatch
+    );
+    assert_eq!(
+        os.fs
+            .apply_patch("/work", v, &patch.replace("four", "five"))?,
+        PatchCommit::NoMatch
+    );
+    assert_eq!(os.fs.read_text("a", None)?, old);
+    let commit = os.fs.apply_patch("/work", v, patch)?;
+    let current = os.fs.read_text("b", None)?;
+    assert_eq!(current.text, "4\n");
+    assert_eq!(os.fs.read_file(b"a", None)?, b"1\nmiddle\n3\n");
+    assert_eq!(
+        commit,
+        PatchCommit::Committed {
+            paths: vec![b"/work/a".to_vec(), b"/work/b".to_vec()],
+            version: current.file.version,
+        }
+    );
+    assert_eq!(os.fs.apply_patch("/work", v, patch)?, PatchCommit::Conflict);
+    Ok(())
+}
+
+#[test]
+fn private_handles_share_cursor_not_names() -> Result<(), os::HostError> {
+    use os::files::Permissions;
+    let os = Os::create_lite(os::Create {
+        files: vec![("/work/dir/a".into(), b"alpha".to_vec())],
+        programs: vec![os::fs()],
+        ..Default::default()
+    })?;
+    let view = os.scope(os::Scope {
+        cwd: Some("/work/dir".into()),
+        permissions: Some(Permissions {
+            read: vec!["/work/dir".into()],
+            write: vec!["/work/dir".into()],
+        }),
+        ..Default::default()
+    })?;
+    let handle = view.fs.open(b"a")?;
+    let other = handle.dup()?;
+    assert_eq!(handle.read(2, None)?, b"al");
+    assert_eq!(other.read(1, Some(0))?, b"a");
+    assert_eq!(handle.read(2, Some(u64::MAX))?, b"");
+    assert_eq!(
+        view.fs.rename(b"a", b"/work/out"),
+        Err(os::HostError::Denied)
+    );
+    assert_eq!(view.fs.rm(b"/work/out"), Err(os::HostError::Denied));
+    view.fs.rename(b"a", b"b\xff")?;
+    view.fs.append_file(b"b\xff", b"!")?;
+    view.fs.rm(b"b\xff")?;
+    assert_eq!(
+        view.fs.read_file(b"b\xff", None),
+        Err(os::HostError::NotFound)
+    );
+    handle.close()?;
+    view.fs.append_file(b"a", b"bravo")?;
+    assert_eq!(other.read(u32::MAX, None)?, b"pha!");
+    other.close()?;
+    let fresh = view.fs.open(b"a")?;
+    assert_eq!(fresh.read(5, None)?, b"bravo");
+    os.close();
+    assert_eq!(fresh.read(1, None), Err(os::HostError::Closed));
+    assert_eq!(fresh.close(), Err(os::HostError::Closed));
+    Ok(())
+}
+
+#[test]
 fn private_reads_own_split_ranges_through_eof() -> Result<(), os::HostError> {
     use os::files::Mode;
     // Split one scalar across two 192 KiB slabs. The last read requests more than remains.

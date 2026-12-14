@@ -1,5 +1,6 @@
 //! Private /work files. Versions identify one live machine, never a permission.
 use super::{Create, HostError, Shared, native};
+use std::num::NonZeroU32;
 use std::sync::{Arc, Weak};
 
 /// An explicit permission set grants only the listed absolute roots.
@@ -73,6 +74,76 @@ pub enum Commit {
     NoMatch,
 }
 
+/// A unified diff changes all target files at one version or none of them.
+#[derive(Debug, PartialEq, Eq)]
+pub enum PatchCommit {
+    /// The changed paths and volume version.
+    Committed {
+        /// Absolute byte paths.
+        paths: Vec<Vec<u8>>,
+        /// Version after this patch.
+        version: Version,
+    },
+    /// The supplied version does not identify the current volume revision.
+    Conflict,
+    /// The unified diff is malformed.
+    InvalidPatch,
+    /// A file or hunk did not match.
+    NoMatch,
+}
+
+/// Independent bounds on one directory walk.
+#[derive(Clone, Copy)]
+pub struct ScanLimits {
+    /// Maximum entries to visit. Defaults to 16,384.
+    pub max_entries: u32,
+    /// Maximum bytes to scan. Defaults to 64 MiB.
+    pub max_bytes: u32,
+    /// Maximum records to return. Defaults to 4,096.
+    pub max_results: u32,
+}
+
+impl Default for ScanLimits {
+    fn default() -> Self {
+        Self {
+            max_entries: 16_384,
+            max_bytes: 64 << 20,
+            max_results: 4096,
+        }
+    }
+}
+
+/// Paths in byte order from one bounded glob.
+#[derive(Debug, PartialEq, Eq)]
+pub struct Glob {
+    /// Absolute UTF-8 paths.
+    pub paths: Vec<String>,
+    /// A scan limit cut the walk short.
+    pub truncated: bool,
+}
+
+/// Literal matches in path and byte order.
+#[derive(Debug, PartialEq, Eq)]
+pub struct Grep {
+    /// Non-overlapping occurrences.
+    pub matches: Vec<Match>,
+    /// A scan limit cut the walk short.
+    pub truncated: bool,
+}
+
+/// One literal occurrence in a UTF-8 file.
+#[derive(Debug, PartialEq, Eq)]
+pub struct Match {
+    /// Canonical absolute name.
+    pub path: String,
+    /// One-based line number.
+    pub line: u32,
+    /// First matching byte.
+    pub start_byte: u32,
+    /// First excluded byte.
+    pub end_byte: u32,
+}
+
 /// Byte writes require an explicit mode.
 #[derive(Clone, Copy)]
 pub enum Mode {
@@ -114,6 +185,102 @@ pub(crate) struct Request<'a> {
 pub struct Files {
     shared: Arc<Shared>,
     access: Option<Arc<Access>>,
+}
+
+/// A read-only descriptor borrows its issuing view. Explicit close consumes the descriptor.
+pub struct Handle<'a> {
+    files: &'a Files,
+    id: Option<NonZeroU32>,
+}
+
+impl<'a> Handle<'a> {
+    fn new(files: &'a Files, id: u32) -> Result<Self, HostError> {
+        Ok(Self {
+            files,
+            id: Some(NonZeroU32::new(id).ok_or(HostError::Unsupported)?),
+        })
+    }
+
+    /// Read from the shared cursor, or at an explicit offset without moving it.
+    /// # Errors
+    /// Rejects closed owners and exhausted capacity.
+    pub fn read(&self, length: u32, offset: Option<u64>) -> Result<Vec<u8>, HostError> {
+        Ok(self
+            .files
+            .call(Request {
+                op: 22,
+                revision: self.id.ok_or(HostError::Closed)?.get(),
+                start: u32::try_from(offset.unwrap_or(0)).unwrap_or(u32::MAX),
+                whole: offset.is_some(),
+                end: length,
+                ..Request::default()
+            })?
+            .data)
+    }
+
+    /// Open another descriptor with the same file and cursor.
+    /// # Errors
+    /// Rejects closed owners and exhausted descriptor capacity.
+    pub fn dup(&self) -> Result<Self, HostError> {
+        let reply = self.files.call(Request {
+            op: 23,
+            revision: self.id.ok_or(HostError::Closed)?.get(),
+            ..Request::default()
+        })?;
+        Self::new(self.files, reply.count)
+    }
+
+    /// Release this descriptor without closing duplicates. Drop also releases it on early return.
+    /// # Errors
+    /// Reports a closed owner.
+    pub fn close(mut self) -> Result<(), HostError> {
+        self.release()
+    }
+
+    fn release(&mut self) -> Result<(), HostError> {
+        if let Some(id) = self.id.take() {
+            self.files.call(Request {
+                op: 24,
+                revision: id.get(),
+                ..Request::default()
+            })?;
+        }
+        Ok(())
+    }
+}
+
+impl Drop for Handle<'_> {
+    fn drop(&mut self) {
+        let _ = self.release();
+    }
+}
+
+fn word(data: &mut &[u8]) -> Result<u32, HostError> {
+    let (bytes, rest) = data
+        .split_first_chunk::<4>()
+        .ok_or(HostError::Unsupported)?;
+    *data = rest;
+    Ok(u32::from_le_bytes(*bytes))
+}
+
+fn records<T>(
+    reply: &native::Reply,
+    decode: impl Fn(&[u8], &mut &[u8]) -> Result<T, HostError>,
+) -> Result<Vec<T>, HostError> {
+    let mut data = reply.data.as_slice();
+    let mut result = Vec::new();
+    for _ in 0..reply.count {
+        let len = word(&mut data)?;
+        let (path, rest) = data
+            .split_at_checked(len as usize)
+            .ok_or(HostError::Unsupported)?;
+        data = rest;
+        result.push(decode(path, &mut data)?);
+    }
+    if !data.is_empty() {
+        return Err(HostError::Unsupported);
+    }
+    Ok(result)
 }
 
 fn roots(paths: &[String]) -> Result<String, HostError> {
@@ -206,6 +373,93 @@ impl Files {
             .call(access, r)
     }
 
+    /// Open a private file for reading under this view's grants.
+    /// # Errors
+    /// Rejects denied, closed or missing paths and exhausted descriptor capacity.
+    pub fn open(&self, path: &[u8]) -> Result<Handle<'_>, HostError> {
+        let reply = self.call(Request {
+            op: 21,
+            path,
+            ..Request::default()
+        })?;
+        Handle::new(self, reply.count)
+    }
+
+    /// Rename a private file. Both names require write permission.
+    /// # Errors
+    /// Rejects denied, invalid or missing paths and closed owners.
+    pub fn rename(&self, path: &[u8], to: &[u8]) -> Result<(), HostError> {
+        self.call(Request {
+            op: 19,
+            path,
+            a: to,
+            ..Request::default()
+        })?;
+        Ok(())
+    }
+
+    /// Remove the name without closing open descriptors.
+    /// # Errors
+    /// Rejects denied, invalid or missing paths and closed owners.
+    pub fn rm(&self, path: &[u8]) -> Result<(), HostError> {
+        self.call(Request {
+            op: 20,
+            path,
+            ..Request::default()
+        })?;
+        Ok(())
+    }
+
+    fn scan(
+        &self,
+        op: u32,
+        path: &str,
+        query: &str,
+        limits: ScanLimits,
+    ) -> Result<native::Reply, HostError> {
+        self.call(Request {
+            op,
+            path: path.as_bytes(),
+            a: query.as_bytes(),
+            revision: limits.max_entries,
+            start: limits.max_bytes,
+            end: limits.max_results,
+            ..Request::default()
+        })
+    }
+
+    /// Match a relative pattern with `*`, `?` and `**/` under a private directory.
+    /// # Errors
+    /// Rejects denied, invalid or missing directories and closed owners.
+    pub fn glob(&self, path: &str, pattern: &str, limits: ScanLimits) -> Result<Glob, HostError> {
+        let reply = self.scan(16, path, pattern, limits)?;
+        Ok(Glob {
+            paths: records(&reply, |name, _| {
+                String::from_utf8(name.to_vec()).map_err(|_utf8| HostError::InvalidPath)
+            })?,
+            truncated: !reply.whole,
+        })
+    }
+
+    /// Search UTF-8 files for literal text under a private directory.
+    /// # Errors
+    /// Rejects empty text, denied, invalid or missing directories and closed owners.
+    pub fn grep(&self, path: &str, text: &str, limits: ScanLimits) -> Result<Grep, HostError> {
+        let reply = self.scan(17, path, text, limits)?;
+        Ok(Grep {
+            matches: records(&reply, |name, data| {
+                Ok(Match {
+                    path: String::from_utf8(name.to_vec())
+                        .map_err(|_utf8| HostError::InvalidPath)?,
+                    line: word(data)?,
+                    start_byte: word(data)?,
+                    end_byte: word(data)?,
+                })
+            })?,
+            truncated: !reply.whole,
+        })
+    }
+
     /// Copy up to `length` bytes at `offset`, or the whole file without a range.
     /// # Errors
     /// Rejects denied, closed or missing paths.
@@ -254,11 +508,17 @@ impl Files {
         })
     }
 
+    fn revision(&self, version: &Version) -> u32 {
+        if version.machine.as_ptr() == Arc::as_ptr(&self.shared) {
+            version.revision
+        } else {
+            0
+        }
+    }
+
     fn change(&self, mut request: Request<'_>, file: Option<&File>) -> Result<Commit, HostError> {
         if let Some(file) = file {
-            if file.version.machine.as_ptr() == Arc::as_ptr(&self.shared) {
-                request.revision = file.version.revision;
-            }
+            request.revision = self.revision(&file.version);
             request.whole = file.whole;
             request.start = file.start_byte;
             request.end = file.end_byte;
@@ -274,7 +534,39 @@ impl Files {
             },
             1 => Commit::Conflict,
             2 => Commit::NoMatch,
-            _ => Commit::Ambiguous,
+            3 => Commit::Ambiguous,
+            _ => return Err(HostError::Unsupported),
+        })
+    }
+
+    /// Apply a unified diff to existing files under `path` at one volume version.
+    /// # Errors
+    /// Rejects denied or invalid paths, closed owners and exhausted capacity.
+    pub fn apply_patch(
+        &self,
+        path: &str,
+        if_version: &Version,
+        patch: &str,
+    ) -> Result<PatchCommit, HostError> {
+        let reply = self.call(Request {
+            op: 18,
+            revision: self.revision(if_version),
+            path: path.as_bytes(),
+            a: patch.as_bytes(),
+            ..Request::default()
+        })?;
+        Ok(match reply.status {
+            0 => PatchCommit::Committed {
+                paths: records(&reply, |name, _| Ok(name.to_vec()))?,
+                version: Version {
+                    machine: Arc::downgrade(&self.shared),
+                    revision: reply.revision,
+                },
+            },
+            1 => PatchCommit::Conflict,
+            2 => PatchCommit::NoMatch,
+            16 => PatchCommit::InvalidPatch,
+            _ => return Err(HostError::Unsupported),
         })
     }
 
