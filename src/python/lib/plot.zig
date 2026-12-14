@@ -30,6 +30,11 @@ const Axis = struct {
             high = @max(high, n);
         }
         std.debug.assert(high >= low);
+        // Roundoff around a constant must not stretch one ulp to the entire canvas.
+        const scale = @max(@abs(low), @abs(high));
+        if (scale < 1e21 * std.math.floatMin(f64) or high - low <= scale * 1e-15) {
+            return .{ .low = low, .span = 0 };
+        }
         const span = high - low;
         if (!std.math.isFinite(span)) return error.OverflowError;
         return .{ .low = low, .span = span };
