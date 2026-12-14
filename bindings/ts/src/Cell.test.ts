@@ -314,6 +314,20 @@ describe('create', () => {
 describe('spawn', () => {
   test('distinguishes missing inputs from null without treating tools as a promise', async () => {
     await using sandbox = await Sandbox.create({ programs: [javascript()] })
+    const single = sandbox.js.spawn({ source: 'await sandbox.jobs.run(); await tools.t(null)' })
+    const only = { type: 'tool', input: null, name: 'jobs.run', id: 1, omitted: true }
+    expect(single.state.pending).toStrictEqual([only])
+    const snapshot = single.snapshot()
+    single.close()
+    const restored = sandbox.js.restore({ snapshot })
+    try {
+      expect(restored.state.pending).toStrictEqual([only])
+      expect(restored.resolve({ id: 1, value: 0 }).pending).toStrictEqual([
+        { type: 'tool', input: null, name: 't', id: 2 },
+      ])
+    } finally {
+      restored.close()
+    }
     const cell = sandbox.js.spawn({
       source: `await tools; await Promise.all([tools.t(null), tools.t(), tools.t(undefined)])`,
     })

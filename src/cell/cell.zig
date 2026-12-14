@@ -17,6 +17,14 @@ const cellrun = @import("cellrun");
 const Value = js.heap.Value;
 const Vm = js.vm.Vm;
 
+// The image ships the prelude source for stacks and Function.toString. Keep protocol notes here.
+// The host restores a pristine realm, then supplies the session values, remaining storage and
+// deferred tool names. The initializer replaces slot 11 with the next call id before guest code.
+// Each call suspends on a promise. The host checks grants at dispatch and settles it by id.
+// A timer id maps to a call id. Clearing it settles the call without invoking the callback.
+// A timer alone does not keep the cell alive. An exception in a callback fails the cell.
+// SDK reports preserve event order without repeating payloads. After thaw, the host needs every
+// pending call and all writes, even those in earlier reports. It commits writes at cell exit.
 const source_size = @embedFile("prelude.js").len;
 const Prelude = struct {
     // The single-threaded wasm host expands this once alongside the realm.
@@ -1066,7 +1074,9 @@ pub const Cell = struct {
             const id: u64 = @intFromFloat(slot[0].asNumber());
             try out.appendSlice(gpa, digits[0..std.fmt.printInt(&digits, id, 10, .lower, .{})]);
             try out.appendSlice(gpa, ",\"input\":");
-            try escapeJson(gpa, heap, slot[2].payload(), out);
+            if (slot[2] == .undefined) {
+                try out.appendSlice(gpa, "\"null\",\"omitted\":true");
+            } else try escapeJson(gpa, heap, slot[2].payload(), out);
             try out.appendSlice(gpa, ",\"tool\":");
             try escapeJson(gpa, heap, slot[1].payload(), out);
             try out.append(gpa, '}');
@@ -1111,7 +1121,8 @@ pub const Cell = struct {
             if (slot[5] != .true and (slot[6] == .undefined or (slot[6].isString() and slot[7].isString()))) {
                 const call = slot[0] != .undefined and slot[4] != .true;
                 const store = slot[6] != .undefined;
-                if (tuple_reports and success and call != store) {
+                // The compact tuple cannot express an omitted argument.
+                if (tuple_reports and success and call != store and (!call or slot[2] != .undefined)) {
                     cell.tupleReport(slot, call) catch return false;
                 } else cell.simpleReport(slot) catch return false;
                 return true;

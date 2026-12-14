@@ -1,28 +1,20 @@
-// The globals a cell sees, run once in each cell's context before the cell's module. A nested
-// tool call becomes a promise and a pending call that the host reads with report and settles
-// with resolve, so a cell suspends between host round trips with no thread and no callback.
-// `context` is JSON from the engine: the session's stored values, the bytes left for more, and
-// the deferred tools' `ALL_TOOLS` entries.
+// Cell globals. See cell.zig for the host protocol.
 globalThis.__zc_boot = function (g, exit, slot, callHost, settle) {
   'use strict'
   let pending = []
   const waiters = new Map()
   slot[12] = waiters
   let output = []
-  // Each value as JSON text, so `load` returns a fresh copy, as a structured clone would.
+  // Each load returns a fresh copy.
   const values = new Map()
   let writes = []
   const slots = new Map()
   let left
-  // SDK reports preserve interleaving without duplicating payloads in the wire format.
   let order
-  // The host snapshots the pristine module before it supplies any session data.
-  // Initialization replaces itself with the first call id before user code runs.
   slot[11] = (context) => {
     const data = JSON.parse(context)
     if (data.ordered) {
       order = []
-      // Only SDK cells have programs. Resolve grants at the host on every call.
       g.sandbox = new Proxy({}, {
         get(_, program) {
           if (typeof program !== 'string' || program === 'then' || program.includes('.')) return
@@ -41,8 +33,6 @@ globalThis.__zc_boot = function (g, exit, slot, callHost, settle) {
     slot[11] = 1
   }
   let yielded = false
-  // `setTimeout` ids, each with the call id its timer travels as, and the cleared timers' call
-  // ids, which the host settles without running anything.
   const timeouts = new Map()
   const cleared = []
   const dropped = new Set()
@@ -53,7 +43,8 @@ globalThis.__zc_boot = function (g, exit, slot, callHost, settle) {
   const overlap = () => {
     slot[5] = true
     if (slot[0] !== undefined) {
-      const call = { id: slot[0], input: slot[2], tool: slot[1] }
+      const call = { id: slot[0], input: slot[2] ?? 'null', tool: slot[1] }
+      if (slot[2] === undefined) call.omitted = true
       if (!slot[4]) {
         pending.push(call)
         if (order) order.push('c')
@@ -70,8 +61,6 @@ globalThis.__zc_boot = function (g, exit, slot, callHost, settle) {
     }
   }
 
-  // `serialize_output_text`: primitives print as String does, anything else as JSON when it
-  // has a JSON form.
   const stringify = (value) => {
     if (value === null || (typeof value !== 'object' && typeof value !== 'function')) return String(value)
     try {
@@ -89,8 +78,6 @@ globalThis.__zc_boot = function (g, exit, slot, callHost, settle) {
     return value
   }
 
-  // `normalize_output_image`: a data URL, from a string, `{ image_url, detail }`, or an MCP
-  // image block, with its detail, `high` by default.
   const image = (value, ...rest) => {
     let detail = detailOf(rest[0])
     let url
@@ -152,7 +139,6 @@ globalThis.__zc_boot = function (g, exit, slot, callHost, settle) {
         const waiter = waiters.get(id)
         if (waiter === undefined) return false
         waiters.delete(id)
-        // A timer's callback runs now, and a throw from it fails the cell.
         if (waiter.timeout !== undefined) {
           timeouts.delete(waiter.timeout)
           waiter.callback()
@@ -161,8 +147,6 @@ globalThis.__zc_boot = function (g, exit, slot, callHost, settle) {
         else waiter.resolve(value)
         return true
       },
-      // Every call the cell still waits on and every value it stored, as reports list them,
-      // for a host that thawed the cell from a snapshot and lost the reports before it.
       waiting() {
         overlap()
         const stores = [...own].map(([key, value]) => ({ key, value }))
@@ -179,8 +163,17 @@ globalThis.__zc_boot = function (g, exit, slot, callHost, settle) {
         const invoke = (input) => {
           const id = slot[11]++
           try {
+            // run.zig charges five fuel units for this success path.
             const promise = callHost(id, name, input)
             if (promise) return promise
+            if (order && input === undefined) {
+              const empty = callHost(id, name, null)
+              if (empty) {
+                // An empty input slot distinguishes omission from serialized null.
+                slot[2] = undefined
+                return empty
+              }
+            }
           } catch (error) { return Promise.reject(error) }
           return new Promise((resolve, reject) => {
             const call = { id, input: JSON.stringify(input === undefined ? null : input), tool: name }
@@ -207,8 +200,7 @@ globalThis.__zc_boot = function (g, exit, slot, callHost, settle) {
     output.push({ text, type: 'text' })
   }
   g.image = image
-  // Each value the cell stored, which a thaw reports again: the host applies a cell's writes
-  // when it ends, and the host that read the earlier reports is gone.
+  // A thaw replays all writes.
   const own = new Map()
   g.store = (key, value) => {
     if (typeof key === 'symbol') throw new TypeError('store key must be a string')
@@ -246,8 +238,6 @@ globalThis.__zc_boot = function (g, exit, slot, callHost, settle) {
     const json = values.get(String(key))
     return json === undefined ? undefined : JSON.parse(json)
   }
-  // `setTimeout`: the delay is a whole number of milliseconds, 0 when it is not a positive
-  // finite number. A pending timer does not keep the cell alive.
   g.setTimeout = (callback, delay) => {
     if (typeof callback !== 'function') throw new TypeError('setTimeout expects a function callback')
     const ms = Number(delay)
