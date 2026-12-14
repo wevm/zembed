@@ -41,6 +41,8 @@ try {
 
 Keep the owner and broader handles out of restricted callbacks. Each handle retains its original read grant across `rename` and `rm`. `dup` shares the next byte position. Pass `offset` for a positional read. Close each duplicate separately.
 
+A [store](#stores) supports the same scans, ranges, patches and handles. A rename requires read and write access to the source and write access to the destination. Restore transfers the named files only. Reopen handles on the new owner.
+
 Reuse the same buffer across calls to `readInto`. Only the first `count` bytes change. Zero means an empty buffer or end of file. Use `read` in TypeScript or Rust for a separate owned copy. Zig's `read` returns the filled slice of the caller's buffer.
 
 Use a [private branch](#forks) to review edits or a [live mount](#mounts) to reach a host workspace. A private version cannot authorize a host operation or survive owner loss.

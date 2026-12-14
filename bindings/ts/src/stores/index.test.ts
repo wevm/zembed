@@ -5,7 +5,7 @@ import * as Path from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 import { Os } from 'zembed'
 import { Os as Lite } from 'zembed/lite'
-import { fs } from 'zembed/programs'
+import { fs, sh } from 'zembed/programs'
 import { memory, sqlite } from 'zembed/stores'
 
 describe('memory', () => {
@@ -38,11 +38,123 @@ describe('memory', () => {
 
     await using next = await Lite.restore({ id: 'work', programs: [fs()], store })
     expect(next.id).toBe('work')
-    await expect(next.fs.open({ path: 'log' })).rejects.toMatchObject({ code: 'unsupported' })
+    expect(next.capabilities).toStrictEqual({
+      hostTools: [],
+      languages: [],
+      net: { hosts: [], methods: [] },
+    })
+    const log = await next.fs.open({ path: 'log' })
+    expect(await log.read({ length: 2 })).toStrictEqual(new Uint8Array([255, 65]))
+    await log.close()
     expect(await next.fs.readFile({ path: 'log' })).toStrictEqual(new Uint8Array([255, 65]))
     await using other = await Os.create({ store })
     expect(other.id).toBe('default')
     await expect(other.fs.readFile({ path: 'log' })).rejects.toMatchObject({ code: 'not-found' })
+  })
+
+  test('scopes scans and publishes a patch and append in order without shell access', async () => {
+    const store = memory()
+    await expect(Lite.create({ programs: [fs(), sh()], store })).rejects.toMatchObject({
+      code: 'unsupported',
+    })
+    const path = '/work/src/a'
+    await using os = await Os.create({ files: { [path]: 'one\n', '/work/b': 'two' }, store })
+    const reader = os.scope({ permissions: { read: ['/work/src'] } }).fs
+    const denied = new Os.HostError('denied')
+    await expect(reader.glob({ path: '/work', pattern: '*' })).rejects.toThrow(denied)
+    await expect(reader.grep({ path: '/work', text: 'two' })).rejects.toThrow(denied)
+    await expect(reader.appendFile({ data: '!', path })).rejects.toThrow(denied)
+    const { file } = await reader.readText({ path })
+    const change = {
+      ifVersion: file.version,
+      patch: '--- a/a\n+++ b/a\n@@ -1,1 +1,1 @@\n-one\n+猫\n',
+      path: 'src',
+    }
+    await expect(reader.applyPatch(change)).rejects.toThrow(denied)
+    expect(await os.fs.applyPatch({ ...change, patch: 'bad' })).toStrictEqual({
+      status: 'invalid-patch',
+    })
+    const patch = await os.fs.applyPatch(change)
+    expect(patch).toStrictEqual({
+      paths: [path],
+      status: 'committed',
+      version: (await reader.readText({ path })).file.version,
+    })
+    expect(await os.fs.applyPatch(change)).toStrictEqual({ status: 'conflict' })
+    const scan = { path: 'src', text: 'two' }
+    const [, result] = await Promise.all([
+      os.fs.appendFile({ data: 'two two', path }),
+      reader.grep({ ...scan, maxResults: 1 }),
+    ])
+    expect(result).toStrictEqual({
+      matches: [{ endByte: 7, line: 2, path, startByte: 4 }],
+      truncated: true,
+    })
+    await using next = await Os.restore({ store })
+    expect(await next.fs.glob({ path: 'src', pattern: '*' })).toStrictEqual({
+      paths: [path],
+      truncated: false,
+    })
+    expect((await next.fs.readText({ path })).text).toBe('猫\ntwo two')
+    await expect(reader.grep(scan)).rejects.toMatchObject({ code: 'ownership-lost' })
+  })
+
+  test('captures shared paths and records a stale edit after rename', async () => {
+    const store = memory()
+    await using os = await Os.create({ files: { '/work/a': 'A', '/work/b': 'B' }, store })
+    const { file } = await os.fs.readText({ path: 'a' })
+    const paths = new Uint8Array(new SharedArrayBuffer(2))
+    paths.set([97, 99])
+    const pending = os.fs.rename({ path: paths.subarray(0, 1), to: paths.subarray(1) })
+    paths.fill(98)
+    await pending
+    const request = { sequence: 1, stream: 'removed' }
+    const edit = { file, newText: 'X', oldText: 'A', request }
+    expect(await os.fs.edit(edit)).toStrictEqual({ status: 'conflict' })
+    await using next = await Os.restore({ store })
+    expect((await next.fs.readText({ path: 'c' })).text).toBe('A')
+    expect((await next.fs.readText({ path: 'b' })).text).toBe('B')
+    expect(await next.fs.edit(edit)).toStrictEqual({ status: 'conflict' })
+  })
+
+  test('shares cursors across rename and unlink but fences every handle on takeover', async () => {
+    const store = memory()
+    await using os = await Os.create({ files: { '/work/a': 'abc' }, store })
+    const reader = os.scope({ permissions: { read: ['/work/a'] } }).fs
+    const denied = new Os.HostError('denied')
+    const move = { path: 'a', to: 'b' }
+    await expect(reader.rename(move)).rejects.toThrow(denied)
+    await expect(reader.rm({ path: 'a' })).rejects.toThrow(denied)
+    const file = await reader.open({ path: 'a' })
+    const dup = await file.dup()
+    await os.fs.rename(move)
+    await expect(reader.open({ path: 'b' })).rejects.toThrow(denied)
+    expect(await file.read({ length: 1 })).toStrictEqual(new Uint8Array([97]))
+    await os.fs.rm({ path: 'b' })
+    await os.fs.appendFile({ data: 'new', path: 'a' })
+    const bytes = new Uint8Array(5).fill(42)
+    const buffer = bytes.subarray(1, 4)
+    const input = { buffer, offset: 2n }
+    const pending = dup.readInto(input)
+    input.buffer = new Uint8Array(1)
+    input.offset = 0n
+    expect(await pending).toBe(1)
+    expect([...bytes]).toStrictEqual([42, 99, 42, 42, 42])
+    const invalid = dup.readInto(input)
+    input.buffer.buffer.transfer()
+    await expect(invalid).rejects.toThrow(new Os.HostError('invalid-range'))
+    expect(await file.readInto({ buffer })).toBe(2)
+    expect([...bytes]).toStrictEqual([42, 98, 99, 42, 42])
+    await using next = await Os.restore({ store })
+    expect((await next.fs.readText({ path: 'a' })).text).toBe('new')
+    await expect(next.fs.open({ path: 'b' })).rejects.toMatchObject({ code: 'not-found' })
+    const lost = new Os.HostError('ownership-lost')
+    await expect(file.read({ length: 1 })).rejects.toThrow(lost)
+    await expect(dup.readInto({ buffer, offset: 0n })).rejects.toThrow(lost)
+    expect([...bytes]).toStrictEqual([42, 98, 99, 42, 42])
+    await expect(dup.dup()).rejects.toThrow(lost)
+    await expect(dup.close()).rejects.toThrow(lost)
+    await expect(file.close()).rejects.toThrow(lost)
   })
 
   test('replays only the exact last edit with current permission', async () => {

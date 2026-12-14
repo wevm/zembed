@@ -760,6 +760,139 @@ fn fork_checks_owner_and_revision_even_after_a_revert() -> Result<(), os::HostEr
 }
 
 #[test]
+fn stored_files_memory() -> Result<(), os::HostError> {
+    let store = os::Store::memory()?;
+    stored_files(|| Ok(store.clone()))
+}
+
+#[cfg(feature = "sqlite")]
+#[test]
+fn stored_files_sqlite() -> Result<(), os::HostError> {
+    let path = format!(
+        "{}/files-{}.db",
+        env!("CARGO_TARGET_TMPDIR"),
+        std::process::id()
+    );
+    let result = stored_files(|| os::Store::sqlite(&path, &[7; 32]));
+    let cleanup = std::fs::remove_file(path);
+    result?;
+    assert!(cleanup.is_ok(), "{cleanup:?}");
+    Ok(())
+}
+
+fn stored_files(open: impl Fn() -> Result<os::Store, os::HostError>) -> Result<(), os::HostError> {
+    use os::HostError::{Denied, NotFound, OwnershipLost, Unsupported};
+    use os::files::{Glob, Grep, Match, ScanLimits};
+    let options = || {
+        Ok::<_, os::HostError>(os::Create {
+            store: Some(open()?),
+            ..Default::default()
+        })
+    };
+    assert!(matches!(
+        Os::create(options()?.programs(vec![os::sh()])),
+        Err(Unsupported)
+    ));
+    let owner = Os::create(options()?)?;
+    owner.fs.append_file(b"a", b"one\n")?;
+    owner.fs.append_file(b"b", b"two\n")?;
+    stored_patch(&owner)?;
+    drop(owner);
+
+    let owner = Os::restore(options()?)?;
+    assert_eq!(owner.sh.exec("echo test"), Err(Denied));
+    assert_eq!(owner.fs.read_file(b"b", None)?, b"second\n");
+    let handle = owner.fs.open(b"a")?;
+    let other = handle.dup()?;
+    assert_eq!(handle.read(2, None)?, b"fi");
+    owner.fs.rename(b"a", b"moved")?;
+    owner.fs.append_file(b"moved", b"more")?;
+    assert_eq!(owner.fs.read_file(b"moved", Some((4, 4)))?, b"t\nmo");
+    owner.fs.rm(b"moved")?;
+    owner.fs.append_file(b"a", b"fresh\n")?;
+    let mut buf = *b"?????";
+    assert_eq!(other.read_into(&mut buf, Some(7))?, 3);
+    assert_eq!(&buf, b"ore??");
+    assert_eq!(other.read(10, None)?, b"rst\nmore");
+    other.close()?;
+
+    let next = Os::restore(options()?)?;
+    assert_eq!(handle.read(1, Some(0)), Err(OwnershipLost));
+    assert_eq!(handle.read_into(&mut buf, Some(0)), Err(OwnershipLost));
+    assert_eq!(&buf, b"ore??");
+    assert!(matches!(handle.dup(), Err(OwnershipLost)));
+    assert_eq!(handle.close(), Err(OwnershipLost));
+    assert_eq!(
+        owner.fs.glob("/work", "*", ScanLimits::default()),
+        Err(OwnershipLost)
+    );
+    assert_eq!(owner.fs.rm(b"a"), Err(OwnershipLost));
+    assert_eq!(next.fs.read_file(b"moved", None), Err(NotFound));
+    assert_eq!(next.fs.read_file(b"a", Some((3, 10)))?, b"sh\n");
+    assert_eq!(
+        next.fs.glob("/work", "*", ScanLimits::default())?,
+        Glob {
+            paths: vec!["/work/a".into(), "/work/b".into()],
+            truncated: false,
+        }
+    );
+    assert_eq!(
+        next.fs.grep("/work", "con", ScanLimits::default())?,
+        Grep {
+            matches: vec![Match {
+                path: "/work/b".into(),
+                line: 1,
+                start_byte: 2,
+                end_byte: 5
+            }],
+            truncated: false,
+        }
+    );
+    Ok(())
+}
+
+fn stored_patch(owner: &Os) -> Result<(), os::HostError> {
+    use os::HostError::Denied;
+    use os::files::{PatchCommit, Permissions, ScanLimits};
+    let view = owner.scope(os::Scope {
+        permissions: Some(Permissions {
+            read: vec!["/work/a".into()],
+            write: vec!["/work/a".into()],
+            ..Default::default()
+        }),
+        ..Default::default()
+    })?;
+    let before = view.fs.read_text("a", None)?;
+    let version = &before.file.version;
+    let patch = concat!(
+        "--- a/a\n+++ b/a\n@@ -1,1 +1,1 @@\n-one\n+first\n",
+        "--- a/b\n+++ b/b\n@@ -1,1 +1,1 @@\n-two\n+second\n"
+    );
+    assert_eq!(
+        view.fs.grep("/work", "two", ScanLimits::default()),
+        Err(Denied)
+    );
+    assert!(matches!(view.fs.open(b"b"), Err(Denied)));
+    assert_eq!(view.fs.append_file(b"b", b"!"), Err(Denied));
+    assert_eq!(view.fs.rm(b"b"), Err(Denied));
+    assert_eq!(view.fs.rename(b"a", b"c"), Err(Denied));
+    assert_eq!(view.fs.apply_patch("/work", version, patch), Err(Denied));
+    let apply = |diff: &str| owner.fs.apply_patch("/work", version, diff);
+    assert_eq!(apply("bad")?, PatchCommit::InvalidPatch);
+    assert_eq!(apply(&patch.replace("two", "none"))?, PatchCommit::NoMatch);
+    assert_eq!(owner.fs.read_text("a", None)?, before);
+    assert_eq!(
+        apply(patch)?,
+        PatchCommit::Committed {
+            paths: vec![b"/work/a".to_vec(), b"/work/b".to_vec()],
+            version: owner.fs.read_text("b", None)?.file.version,
+        }
+    );
+    assert_eq!(apply(patch)?, PatchCommit::Conflict);
+    Ok(())
+}
+
+#[test]
 fn stored_apply_memory() -> Result<(), os::HostError> {
     let store = os::Store::memory()?;
     stored_apply(|| Ok(store.clone()))

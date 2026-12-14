@@ -23,6 +23,23 @@ pub fn main(init: std.process.Init) !void {
     var buf: [4]u8 = undefined;
     const log: sdk.Os.Files.Lines = .{ .path = "log", .buffer = &buf };
     const current = try os.fs.readText(log);
+    if (std.mem.eql(u8, args[3], "patch")) {
+        const published = args[2][0] == 'B';
+        try std.testing.expectEqualStrings(if (published) "B\n" else "A\n", current.text);
+        const second: sdk.Os.Files.Lines = .{ .path = "second", .buffer = &buf };
+        try std.testing.expectEqualStrings(if (published) "X\n" else "D\n", (try os.fs.readText(second)).text);
+        if (!published) {
+            const patch = try os.fs.applyPatch(.{
+                .arena = init.arena.allocator(),
+                .path = "/work",
+                .if_version = current.file.version,
+                .patch = "--- a/log\n+++ b/log\n@@ -1,1 +1,1 @@\n-A\n+B\n" ++
+                    "--- a/second\n+++ b/second\n@@ -1,1 +1,1 @@\n-D\n+X\n",
+            });
+            try std.testing.expectEqual(2, patch.committed.paths.len);
+        }
+        return;
+    }
     try std.testing.expectEqualStrings(args[2], current.text);
     if (std.mem.eql(u8, args[3], "apply")) {
         const second: sdk.Os.Files.Lines = .{ .path = "second", .buffer = &buf };

@@ -421,17 +421,16 @@ pub const Volume = struct {
         return self.applyMode(access, r, false);
     }
 
-    /// The store codec publishes one file per proposal. Never run a tree mutation here.
+    /// Stored edits detach changed pages before the codec compares their addresses.
     pub fn applyStored(self: *Volume, access: Access, r: Request) Error!Reply {
-        if (@backingInt(r.op) > @backingInt(Operation.overwrite)) return error.Unsupported;
         return self.applyMode(access, r, true);
     }
 
     fn applyMode(self: *Volume, access: Access, r: Request, comptime stored: bool) Error!Reply {
-        if (!stored) switch (r.op) {
+        switch (r.op) {
             .read_handle, .dup, .close => return self.handle(access, r),
             else => {},
-        };
+        }
         if (r.op == .scope) {
             try subset(access.read, r.a);
             try subset(access.write, r.b);
@@ -466,7 +465,7 @@ pub const Volume = struct {
         const guarded = r.op == .edit or r.op == .all or r.op == .replace;
         const hit = std.mem.eql(u8, self.last.name, path);
         if (!hit) try canonical(path);
-        if (!stored and (r.op == .glob or r.op == .grep or r.op == .patch)) {
+        if (r.op == .glob or r.op == .grep or r.op == .patch) {
             if (!allows(access.read, path)) return error.Denied;
             if (!self.isDir(path)) return error.NotFound;
             if (r.op == .patch) return self.applyPatch(access, path, r);
@@ -495,7 +494,7 @@ pub const Volume = struct {
         } else null;
         if (reading) {
             const e = entry orelse return error.NotFound;
-            if (!stored and r.op == .open) return self.open(e);
+            if (r.op == .open) return self.open(e);
             var reply = try self.read(&self.files.items[e.slot], r);
             // Only a text observation needs an owned path on the far side of the bridge.
             if (r.op == .text) {
@@ -505,7 +504,7 @@ pub const Volume = struct {
             return reply;
         }
         if (self.revision == std.math.maxInt(u32)) return error.Limit;
-        if (!stored and (r.op == .rm or r.op == .rename))
+        if (r.op == .rm or r.op == .rename)
             return self.move(access, entry orelse return error.NotFound, r);
         if (r.op == .create and !blocks.validText(r.a)) return error.InvalidText;
         const name = if (entry) |e| existing: {
@@ -562,21 +561,10 @@ pub const Volume = struct {
         return name;
     }
 
-    pub fn editName(self: *Volume, path: Bytes) Error!Bytes {
+    fn editName(self: *Volume, path: Bytes) Error!Bytes {
         const entry = self.names.getEntry(path) orelse return error.NotFound;
         if (entry.value_ptr.* == directory) return error.InvalidPath;
         return entry.key_ptr.*;
-    }
-
-    // An edit on a stored file must detach the changed pages even at equal width.
-    pub fn editStored(self: *Volume, name: Bytes, r: Request) Error!Reply {
-        assert(r.op == .edit or r.op == .all);
-        if (r.revision != self.revision) return .{ .status = .conflict };
-        if (self.revision == std.math.maxInt(u32)) return error.Limit;
-        const status = try self.change(&self.files.items[self.names.get(name).?], r, true);
-        if (status != .ok) return .{ .status = status };
-        self.revision += 1;
-        return .{ .path = name, .revision = self.revision };
     }
 
     fn change(self: *Volume, file: *blocks.File, r: Request, comptime stored: bool) Error!Status {

@@ -78,6 +78,11 @@ The catalog lists every file and its leaf references. Each publication rewrites 
 even for one byte. A [private fork](../007-forks/README.md) copies named files, not live handles.
 Links, writable handles and descriptor recovery remain proposals.
 
+Stored and volatile owners use the same scans, patch planner and descriptor table. The
+store checks ownership before each operation. A rename or removal drops the displaced
+slot from the catalog. Live handles still pin its pages against the owner's limit. Restore
+reclaims neither a descriptor nor its original grant.
+
 The [benchmarks](../../../bench/METHOD.md#measure-private-files) compare warm reads and
 writes on 64 KiB and 8 MiB files through the Zig, Rust and TypeScript SDKs.
 

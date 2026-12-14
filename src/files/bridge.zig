@@ -12,7 +12,7 @@ const gpa = if (wasm) std.heap.wasm_allocator else std.heap.smp_allocator;
 const standalone = wasm and @import("root") == @This();
 const with_shell = !standalone or @import("config").shell;
 const stored = !standalone or @import("config").stored;
-// The stored Wasm image needs no search, patch or descriptor dispatch for a review.
+// Share the stored dispatch with review staging in the standalone image.
 pub const zembed_store_only = standalone and stored;
 extern "zfs" fn copy(dest: [*]u8, offset: u32, len: u32) void;
 
@@ -214,9 +214,8 @@ export fn zfs_call(
         null;
     if (op > @backingInt(files.Operation.close))
         return respond(h, h.branch(op, access, data, retry));
-    const limited = if (standalone) stored else h.owner != null;
     if (op > @backingInt(files.Operation.overwrite) and
-        (limited or op < @backingInt(files.Operation.glob) or stream != null))
+        (op < @backingInt(files.Operation.glob) or stream != null))
         return respond(h, error.Unsupported);
     const request: files.Request = .{
         .op = @fromBackingInt(op),
@@ -258,7 +257,12 @@ fn respond(h: *Handle, response: storage.Error!files.Reply) *const Result {
 
 fn apply(h: *Handle, access: files.Access, request: files.Request, retry: ?storage.Request) storage.Error!files.Reply {
     if (!standalone) {
-        if (h.owner) |owner| return owner.apply(&h.volume, access, request, retry);
+        if (h.owner) |owner| return owner.apply(&h.volume, access, request, retry) catch |err| {
+            // Rust consumes close even if the store cannot load the head. Release only
+            // this local descriptor and still report the failed ownership check.
+            if (request.op == .close) _ = h.volume.apply(access, request) catch return err;
+            return err;
+        };
     } else if (stored and request.op != .scope) {
         if (h.image) |*image| return image.apply(&h.volume, access, request, retry);
     }

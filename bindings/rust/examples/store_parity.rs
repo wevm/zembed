@@ -20,6 +20,13 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     })?;
     let mut file = os.fs.read_text("log", None)?.file;
     let (machine, revision) = file.version.stored().ok_or("missing identity")?;
+    if std::env::args().nth(2).as_deref() == Some("patch") {
+        assert_eq!(revision, 4);
+        assert_eq!(os.fs.read_text("log", None)?.text, "B\n");
+        assert_eq!(os.fs.read_text("second", None)?.text, "X\n");
+        os.fs.append_file(b"log", b"C")?;
+        return Ok(());
+    }
     assert_eq!(revision, 3);
     file.version = Version::from_stored(machine, 2);
     os.fs.append_file(b"log", b"C")?;

@@ -411,7 +411,7 @@ function handle(machine: Machine, options: { access: Access; id: number }): Hand
     })
   }
 
-  return {
+  const file: Handle = {
     async close() {
       call(machine, { ...request, op: op.close })
     },
@@ -441,6 +441,21 @@ function handle(machine: Machine, options: { access: Access; id: number }): Hand
       const count = reply[5]!
       if (count) prototype.set.call(buffer, new Uint8Array(reply.buffer, reply[7]!, count))
       return count
+    },
+  }
+
+  // Both open and dup issue handles here. Keep every cursor access on the owner's queue.
+  const stored = machine.stored
+  if (!stored) return file
+  return {
+    close: () => stored.run(file.close, undefined),
+    dup: () => stored.run(file.dup, undefined),
+    read: (input) => stored.run(file.read, input),
+    async readInto(input) {
+      // Capture the destination at admission but validate it after the owner check.
+      const { buffer, offset } = input
+      const destination = offset === undefined ? { buffer } : { buffer, offset }
+      return stored.run(() => file.readInto(destination), undefined)
     },
   }
 }

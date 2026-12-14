@@ -13,7 +13,9 @@ const request = { sequence: 1, stream: 'review' }
 async function writer(file: string, cut: string) {
   using db = new DatabaseSync(file)
   const store = sqlite(db, { key: fs.readFileSync(0) })
-  await using owner = await Os.create({ files: { '/work/log': 'A' }, store })
+  const patch = process.argv[4] === 'patch'
+  const files = patch ? { '/work/log': 'A\n', '/work/second': 'D\n' } : { '/work/log': 'A' }
+  await using owner = await Os.create({ files, store })
   const first = await owner.fs.readText({ path: 'log' })
   fs.writeFileSync(file + '.ref', JSON.stringify(first.file), { flush: true })
   const die = () => process.kill(process.pid, 'SIGKILL')
@@ -27,7 +29,13 @@ async function writer(file: string, cut: string) {
       return result
     }
   }
-  if (process.argv[4] === 'apply') {
+  if (patch) {
+    await owner.fs.applyPatch({
+      path: '/work', ifVersion: first.file.version,
+      patch: '--- a/log\n+++ b/log\n@@ -1,1 +1,1 @@\n-A\n+B\n' +
+        '--- a/second\n+++ b/second\n@@ -1,1 +1,1 @@\n-D\n+X\n',
+    })
+  } else if (process.argv[4] === 'apply') {
     await using branch = await owner.fork()
     await branch.fs.writeFile({ path: 'log', data: 'B', mode: 'replace' })
     await branch.fs.writeText({ path: 'second', text: 'X' })
@@ -52,6 +60,11 @@ async function recover(cut: string, mode: string) {
   const store = sqlite(db, { key: input })
   await using next = await Os.restore({ store })
   const before = await store.load('default')
+  if (mode === 'patch') {
+    assert.equal((await next.fs.readText({ path: 'second' })).text, 'X\n')
+    assert.equal((await next.fs.readText({ path: 'log' })).text, 'B\nC')
+    return
+  }
   if (mode === 'apply') {
     assert.equal((await next.fs.readText({ path: 'second' })).text, 'X')
     assert.equal((await next.fs.readText({ path: 'log' })).text, 'BC')
@@ -70,4 +83,5 @@ else for (const cut of ['BEFORE INSERT ON zembed_blocks', 'AFTER INSERT ON zembe
   'BEFORE UPDATE ON zembed_heads', 'AFTER UPDATE ON zembed_heads', 'reply']) {
   await recover(cut, 'edit')
   await recover(cut, 'apply')
+  await recover(cut, 'patch')
 }
