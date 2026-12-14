@@ -561,7 +561,7 @@ pub fn build(b: *std.Build) void {
             .root_source_file = b.path("tests/sim/shell_owner.zig"),
             .target = if (bare) b.resolveTargetQuery(.{ .cpu_arch = .wasm32, .os_tag = .freestanding }) else target,
             .optimize = if (bare) .ReleaseSmall else optimize,
-            .imports = &.{.{ .name = "shell", .module = shellModule(b, b.createModule(.{ .root_source_file = b.path("src/files/volume.zig") })) }},
+            .imports = &.{.{ .name = "shell", .module = if (bare) wasm_shell else shell }},
         }) });
         if (bare) {
             owner.entry = .disabled;
