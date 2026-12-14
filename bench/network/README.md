@@ -1,8 +1,55 @@
-# HTTPS clients and planner overhead
+# Network benchmarks
+
+## Network programs
+
+The [program comparison](programs.md) measures `Os.command.exec` against installed curl, GNU Wget
+and Git. Every sample starts one process for one command. The SDK loads Node, the bundled driver,
+the jobs and network Wasm modules, and a fresh SQLite journal. Native clients skip SDK policy and
+journaling.
+
+All clients use one HTTP/1.1 connection to the same IPv4 loopback listener with `Host: local.test`.
+The SDK transport maps its approved HTTPS origin to this socket. No client pays for TLS or DNS.
+These cold runs measure neither a resident SDK nor planner overhead.
+
+- **GET.** Both SDK commands and both download clients print the same 32,768 binary bytes.
+- **POST.** Both curl clients read the same file inside the timer. The SDK passes its bytes to
+  `--data-binary @-`. The server checks all 256 byte values repeated 128 times before it replies.
+- **Git packets.** The SDK `git ls-remote` prints the raw v0 advertisement, as curl and wget do
+  for the same discovery URL. This command does not select refs.
+- **Git heads.** The SDK driver selects heads inside the timer. Native `git ls-remote --heads`
+  uses protocol v0. Local Git supplies the expected refs independently.
+
+The [fixture](fixture.mjs) checks the request count, method, host, path, body, HTTP 200 and exact
+stdout. The [meter](measure.zig) requires exit zero. The driver checks job status and code.
+After exit, the runner checks quota use, hop, response status and every saved byte.
+
+The meter times spawn through wait and reports client CPU and peak RSS from Linux `wait4`.
+Git CPU includes its helper. RSS tracks the largest process, not concurrent memory across a tree.
+File sizes exclude shared libraries and SQLite data. The raw rows list journal bytes separately.
+
+Run from the root on idle Linux with Node 26. Use distinct physical cores for the fixture and client.
+The runner rotates client order and reverses each cycle. It emits samples only after all checks pass.
+
+```sh
+# Build the two shipped modules, the meter and the SDK driver.
+set -e
+zig build wasm-net wasm-jobs
+mkdir -p .zig-cache/network
+zig build-exe bench/network/measure.zig -O ReleaseSafe -fstrip -femit-bin=.zig-cache/network/meter
+bun build bench/network/sdk.mjs --target=node --outfile=zig-out/bin/program.mjs
+
+# Pin the fixture to CPU 0 and the clients to CPU 2 for 24 rounds.
+taskset -c 0 node bench/network/programs.mjs 24 2 > bench/network/programs.jsonl
+
+# Regenerate the table from the samples alone.
+node bench/network/programs.mjs --report < bench/network/programs.jsonl > bench/network/programs.md
+```
+
+## HTTPS planner controls
 
 For the scoped SDK with SQLite and the pinned reference shell, use the
 [binary POST and Git comparison](matched.md). The [ledger comparison](ledger.md) measures
-fresh claims and replay under contention. This page isolates the planner instead.
+fresh claims and replay under contention. The controls below isolate the planner instead.
 
 This comparison measures the cost of adding Zig request planning to Node HTTPS.
 `direct` takes a fixed GET request. `zig` plans the same request through `zembed-net.wasm`

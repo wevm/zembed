@@ -3,15 +3,20 @@ import * as assert from 'node:assert/strict'
 import * as fs from 'node:fs'
 import * as http from 'node:http'
 import { Net, Os } from '../../bindings/ts/src/lite/index.ts'
+import { network } from '../../bindings/ts/src/programs/index.ts'
 
-const [, , port, name, count, path, image] = process.argv
+const [, , port, name, count, path, image, program, input] = process.argv
 const origin = 'https://local.test'
 const request = name === 'post'
   ? {
       argv: ['curl', '-s', '--data-binary', '@-', `${origin}/echo`],
-      stdin: Uint8Array.from({ length: 32768 }, (_, i) => i),
+      stdin: input ? fs.readFileSync(input) : Uint8Array.from({ length: 32768 }, (_, i) => i),
     }
   : { argv: ['git', 'ls-remote', '--heads', `${origin}/repo.git`] }
+if (name === 'get') request.argv = program === 'wget'
+  ? ['wget', '-q', '-O', '-', `${origin}/data`]
+  : ['curl', '-s', `${origin}/data`]
+if (name === 'raw') request.argv = ['git', 'ls-remote', `${origin}/repo.git`]
 
 // Only the fixture transport maps the admitted logical origin to a plain loopback socket.
 async function fetch(hop) {
@@ -69,18 +74,34 @@ await using os = await Os.create({
   },
   limits: { networkRequests: Number(count) },
   permissions: { net: ['local.test'] },
+  programs: program ? [network(program)] : [],
 })
 const scope = os.scope({ permissions: { net: ['local.test'] } })
+
+async function execute(id) {
+  if (program) {
+    const [name, ...args] = request.argv
+    assert.equal(name, program)
+    const job = await scope.command.exec({ name, args, stdin: request.stdin, networkId: id })
+    assert.equal(job.status, 'exited')
+    assert.equal(job.code, 0)
+    assert.equal(job.stderr.length, 0)
+    return job.stdout
+  }
+  const reply = await scope.net.request({ ...request, id, timeoutMs: 5000 })
+  assert.equal(reply.status, 200)
+  assert.equal(reply.redirects, 0)
+  return reply.body
+}
+
 let first
 const start = process.hrtime.bigint()
 for (let i = 0; i < Number(count); i++) {
-  const reply = await scope.net.request({ ...request, id: String(i), timeoutMs: 5000 })
-  assert.equal(reply.status, 200)
-  assert.equal(reply.redirects, 0)
-  const output = name === 'post' ? reply.body : heads(reply.body)
+  const bytes = await execute(String(i))
+  const output = name === 'git' ? heads(bytes) : bytes
   await new Promise((resolve, reject) => {
     process.stdout.write(output, error => error ? reject(error) : resolve())
   })
   if (i === 0) first = process.hrtime.bigint() - start
 }
-process.stderr.write(`[${first},${process.hrtime.bigint() - start}]\n`)
+if (!program) process.stderr.write(`[${first},${process.hrtime.bigint() - start}]\n`)
