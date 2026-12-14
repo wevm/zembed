@@ -6,7 +6,9 @@ import type { Bytes, Files, Permissions } from './Files.js'
 import * as Driver from './internal/Driver.js'
 import * as Engine from './internal/Engine.js'
 import type * as Volume from './internal/Files.js'
+import * as Live from './internal/Mount.js'
 import * as Policy from './internal/Policy.js'
+import * as Mount from './Mount.js'
 import type { Filesystem, JavaScript } from './programs/index.js'
 
 /** Effective grants for this view. */
@@ -18,7 +20,7 @@ export type Capabilities = {
 }
 
 /** One fresh JavaScript module. */
-export type Exec = Omit<Scope, 'cwd' | 'permissions'> & {
+export type Exec = Omit<Scope, 'cwd' | 'mount' | 'permissions'> & {
   /** Cancel before starting, between slices or during a tool wait. */
   signal?: AbortSignal
   /** Module source with optional top-level await. */
@@ -62,6 +64,8 @@ export type Scope = {
   cwd?: string
   /** Inherit omitted ceilings individually. */
   limits?: Limits
+  /** Replace live grants without expanding them or changing the worker. */
+  mount?: Mount.Grants
   /** Replace file grants. An empty object denies all file access. */
   permissions?: Permissions
   /** Keep only these installed programs. Omit to inherit, or pass `[]` to disable all. */
@@ -88,22 +92,31 @@ type Namespaces = {
 }
 
 /** A view holds no owner operations. */
-export type View<name extends Name = Name> = Pick<Namespaces, name> & {
-  /** Effective authority, independent of mutable caller input. */
-  readonly capabilities: Capabilities
-  /** Return a narrower view or throw `HostError` on expansion. */
-  scope(options: Scope): View<name>
-}
+export type View<name extends Name = Name> = Pick<Namespaces, name> &
+  Pick<
+    {
+      /** Claim the live workspace for this view. A new claim fences all earlier sessions. */
+      mount(): Promise<Mount.Session>
+    },
+    'fs' extends name ? 'mount' : never
+  > & {
+    /** Effective authority, independent of mutable caller input. */
+    readonly capabilities: Capabilities
+    /** Return a narrower view or throw `HostError` on expansion. */
+    scope(options: Scope): View<name>
+  }
 
 type Grants = {
   capabilities: Capabilities
   files?: Volume.View
   fs: boolean
   limits: Required<Limits>
+  mount?: Mount.Options
 }
 type Machine = {
   controller: AbortController
   engine: Awaited<ReturnType<typeof Engine.create>> | undefined
+  guard?: Awaited<ReturnType<typeof Live.create>>
   tools: Readonly<Record<string, Tool>>
 }
 
@@ -158,15 +171,54 @@ function restrict(base: Grants, options: Scope): Grants {
   return next
 }
 
+function rights(input: Mount.Grants, base?: Mount.Grants) {
+  keys(input, ['maxBytes', 'read', 'write'])
+  const { maxBytes, read = false, write = false } = input
+  if (typeof read !== 'boolean' || typeof write !== 'boolean') throw new HostError('unsupported')
+  if (base && ((read && !base.read) || (write && !base.write))) throw new HostError('denied')
+  if (!Number.isInteger(maxBytes) || maxBytes <= 0 || maxBytes > (base?.maxBytes ?? 16 << 20))
+    throw new HostError('limit')
+  return Object.freeze({ maxBytes, read, write })
+}
+
+function registration(options: Mount.Options) {
+  keys(options, ['binding', 'grants', 'worker'])
+  const { binding, grants, worker } = options
+  keys(binding, ['incarnation', 'provider', 'tenant', 'workspace'])
+  const { incarnation, provider, tenant, workspace } = binding
+  if (
+    [incarnation, provider, tenant, workspace].some(
+      (v) => typeof v !== 'string' || !v || !v.isWellFormed(),
+    ) ||
+    !worker ||
+    [worker.binding, worker.claim, worker.execute].some((fn) => typeof fn !== 'function')
+  )
+    throw new HostError('unsupported')
+  return {
+    binding: Object.freeze({ incarnation, provider, tenant, workspace }),
+    grants: rights(grants),
+    worker,
+  }
+}
+
 type Installed = Partial<Namespaces> & {
   capabilities: Capabilities
+  mount?(): Promise<Mount.Session>
   scope(options: Scope): Installed
 }
 
 function view(machine: Machine, grants: Grants): Installed {
   return {
     capabilities: grants.capabilities,
-    ...(grants.files && { fs: grants.files.fs }),
+    ...(grants.files && {
+      fs: grants.files.fs,
+      async mount() {
+        if (machine.controller.signal.aborted) throw new Mount.MountError('closed')
+        if (!grants.mount || !machine.guard) throw new Mount.MountError('denied')
+        const { check } = machine.guard
+        return Live.claim(grants.mount, { check, signal: machine.controller.signal })
+      },
+    }),
     ...(machine.engine && {
       js: {
         exec: async (options: Exec) => {
@@ -186,10 +238,15 @@ function view(machine: Machine, grants: Grants): Installed {
       keys(
         options,
         grants.files
-          ? ['cwd', 'limits', 'permissions', 'programs', 'tools']
+          ? ['cwd', 'limits', 'mount', 'permissions', 'programs', 'tools']
           : ['limits', 'programs', 'tools'],
       )
       const next = restrict(grants, options)
+      if (!next.fs) delete next.mount
+      if (options.mount !== undefined) {
+        if (!next.mount) throw new HostError('denied')
+        next.mount = { ...next.mount, grants: rights(options.mount, next.mount.grants) }
+      }
       if (grants.files) {
         const files = grants.files.scope(options)
         next.files = next.fs ? files : files.scope({ permissions: {} })
@@ -291,7 +348,7 @@ export declare namespace createLite {
 }
 
 async function install(options: create.Options, includeDefaults: boolean) {
-  keys(options, ['cwd', 'files', 'limits', 'permissions', 'programs'])
+  keys(options, ['cwd', 'files', 'limits', 'mounts', 'permissions', 'programs'])
   const { programs = [] } = options
   if (!Array.isArray(programs) || programs.length > 2) throw new HostError('unsupported')
   let js = programs.find((p): p is JavaScript => p?.name === 'js')
@@ -321,7 +378,16 @@ async function install(options: create.Options, includeDefaults: boolean) {
   )
   const machine: Machine = { controller: new AbortController(), engine: undefined, tools }
   // Snapshot grants and seed bytes before either program can suspend creation.
-  const input = fs && structuredClone({ ...options, programs: undefined })
+  const { mounts, ...rest } = options
+  if (mounts !== undefined) {
+    if (!mounts || typeof mounts !== 'object' || Array.isArray(mounts))
+      throw new HostError('unsupported')
+    const roots = Reflect.ownKeys(mounts)
+    if (roots.length !== 1 || roots[0] !== '/w') throw new HostError('unsupported')
+    grants.mount = registration(mounts['/w'])
+  }
+  const input = fs && structuredClone({ ...rest, programs: undefined })
+  if (grants.mount) machine.guard = await Live.create()
   if (js) machine.engine = await openEngine(machine, js, grants)
   const volume =
     fs && input && (await (await import('./internal/Files.js')).create({ ...input, ...fs }))
@@ -329,6 +395,7 @@ async function install(options: create.Options, includeDefaults: boolean) {
   const root = view(machine, grants)
   async function close() {
     machine.engine = undefined
+    machine.guard?.close()
     volume?.close()
     machine.controller.abort()
   }
@@ -378,6 +445,11 @@ type FileOptions = {
   cwd?: string
   /** Seed absolute paths under /work, including their parent directories. */
   files?: Readonly<Record<string, Bytes>>
+  /** Register exactly one live root. Private file permissions never grant access. */
+  mounts?: {
+    /** Worker, binding and grants for the live workspace. */
+    readonly '/w': Mount.Options
+  }
   /** File access defaults to private reads and writes. */
   permissions?: Permissions
 }

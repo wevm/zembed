@@ -8,6 +8,7 @@ use crate::Sandbox;
 use crate::os::{
     HostError,
     files::{Access, Request},
+    mount,
 };
 use crate::{Error, Language, Limits, Status};
 #[cfg(feature = "web")]
@@ -44,6 +45,15 @@ unsafe extern "C" fn reserve(context: *mut c_void, len: u32) -> *mut u8 {
 
 // SAFETY: Scalar arguments and the repr(C) reply match src/files/bridge.zig.
 unsafe extern "C" {
+    fn zfs_mount_check(
+        path: *const u8,
+        len: u32,
+        op: u32,
+        rights: u32,
+        size: u32,
+        limit: u32,
+        revision: u32,
+    ) -> u32;
     fn zfs_open() -> *mut c_void;
     fn zfs_close(handle: *mut c_void);
     fn zfs_call(
@@ -67,6 +77,35 @@ unsafe extern "C" {
         b_len: u32,
         output: *const Reserve,
     ) -> *const RawReply;
+}
+
+pub(crate) fn mount_check(
+    request: &mount::Request,
+    grants: mount::Grants,
+) -> Result<(), mount::Error> {
+    use mount::Error;
+    let len = u32::try_from(request.path.len()).map_err(|_| Error::Limit)?;
+    let size = u32::try_from(request.bytes.len()).map_err(|_| Error::Limit)?;
+    let rights = u32::from(grants.read) | (u32::from(grants.write) << 1);
+    // SAFETY: The guard only reads len bytes of this live immutable string and retains no pointer.
+    let status = unsafe {
+        zfs_mount_check(
+            request.path.as_ptr(),
+            len,
+            request.op as u32,
+            rights,
+            size,
+            grants.max_bytes,
+            request.expected_revision.unwrap_or(0),
+        )
+    };
+    match status {
+        0 => Ok(()),
+        1 => Err(Error::Denied),
+        2 => Err(Error::Invalid),
+        3 => Err(Error::Limit),
+        _ => Err(Error::Unsupported),
+    }
 }
 
 pub(crate) struct Volume(*mut c_void);

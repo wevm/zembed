@@ -34,4 +34,9 @@ const internal = path.join(consumer.path, 'node_modules/zembed/dist/internal')
 for (const name of fs.globSync('zembed-cell*.wasm', { cwd: internal }))
   fs.unlinkSync(path.join(internal, name))
 run('bindings/ts/examples/files.ts')
+fs.copyFileSync('bindings/ts/examples/worker.ts', path.join(consumer.path, 'worker.ts'))
+fs.copyFileSync('bindings/ts/examples/mount.ts', path.join(consumer.path, 'mount.ts'))
+child.execFileSync(process.execPath, [
+  '--import', path.resolve('bindings/ts/scripts/resolve.ts'), 'mount.ts',
+], { cwd: consumer.path })
 run('tests/sdk/os.ts')

@@ -1,5 +1,6 @@
-//! Scoped JavaScript and private files. Dropping the owner closes its views.
+//! Scoped JavaScript, private files and live mounts. Dropping the owner closes its views.
 pub mod files;
+pub mod mount;
 use crate::{
     Call, Cell, Error, Event, ExecOptions, Language, Output, Status, Tool, ToolError, Value, native,
 };
@@ -97,6 +98,8 @@ pub struct Create {
     pub cwd: Option<String>,
     /// Private reads and writes by default.
     pub permissions: Option<files::Permissions>,
+    /// Optional live worker for /w. Private permissions never grant mount access.
+    pub mount: Option<mount::Mount>,
     /// Initial ceilings.
     pub limits: Limits,
 }
@@ -131,6 +134,8 @@ pub struct Scope {
     pub cwd: Option<String>,
     /// Restrict the private roots. Empty grants deny all file access.
     pub permissions: Option<files::Permissions>,
+    /// Restrict the live worker independently of private roots.
+    pub mount: Option<mount::Grants>,
     /// Keep only these programs.
     pub programs: Option<Vec<String>>,
     /// Keep only these host tools.
@@ -290,6 +295,7 @@ pub struct Capabilities {
 struct Grants {
     capabilities: Arc<Capabilities>,
     files: bool,
+    mount: Option<Arc<mount::Mount>>,
     fuel: u64,
     memory: u32,
 }
@@ -326,6 +332,13 @@ impl Grants {
                 languages,
                 host_tools: options.tools.unwrap_or_else(|| base.host_tools.clone()),
             });
+        }
+        if !child.files {
+            child.mount = None;
+        }
+        if let Some(requested) = options.mount {
+            let parent = child.mount.as_ref().ok_or(HostError::Denied)?;
+            child.mount = Some(Arc::new(parent.narrow(requested)?));
         }
         child.fuel = options.limits.fuel.unwrap_or(self.fuel);
         child.memory = options.limits.memory_bytes.unwrap_or(self.memory);
@@ -479,9 +492,15 @@ impl Os {
             files.get_or_insert(files::Files::install);
         }
         if files.is_none()
-            && (!options.files.is_empty() || options.cwd.is_some() || options.permissions.is_some())
+            && (!options.files.is_empty()
+                || options.cwd.is_some()
+                || options.permissions.is_some()
+                || options.mount.is_some())
         {
             return Err(HostError::Unsupported);
+        }
+        if let Some(mount) = &options.mount {
+            mount.validate()?;
         }
         let languages = if DEFAULTS || js.is_some() {
             vec!["js".into()]
@@ -499,6 +518,7 @@ impl Os {
                 host_tools: tools.keys().cloned().collect(),
             }),
             files: files.is_some(),
+            mount: options.mount.take().map(Arc::new),
             fuel: 10_000_000_000,
             memory: 64 << 20,
         }
@@ -593,6 +613,7 @@ impl View {
             cwd, permissions, ..
         } = options;
         let grants = self.js.grants.narrow(Scope {
+            mount: options.mount,
             programs: options.programs,
             tools: options.tools,
             limits: options.limits,

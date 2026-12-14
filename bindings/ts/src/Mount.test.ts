@@ -1,0 +1,248 @@
+/** Drive claims, receipts and process loss through the public Wasm host. @module */
+import * as Child from 'node:child_process'
+import * as Fs from 'node:fs'
+import * as OsInfo from 'node:os'
+import * as Path from 'node:path'
+import { DatabaseSync } from 'node:sqlite'
+import { Mount, Os } from 'zembed/lite'
+import { fs, javascript } from 'zembed/programs'
+import { binding, worker, type Point } from '../examples/worker.js'
+
+const a = { bytes: new Uint8Array([65]), id: 'a', op: 'append', path: '/w/a' } as const
+const b = { bytes: new Uint8Array([66]), id: 'b', op: 'append', path: '/w/b' } as const
+const read = { bytes: new Uint8Array(), id: 'now', op: 'read', path: '/w/a' } as const
+const grants = { maxBytes: 32, read: true, write: true }
+const denied = new Mount.MountError('denied')
+
+function open(journal: Mount.Worker) {
+  return Os.create({ mounts: { '/w': { binding, grants, worker: journal } }, programs: [fs()] })
+}
+
+describe('mount', () => {
+  test('requires exactly the live root before any claim', async () => {
+    using db = new DatabaseSync(':memory:')
+    const workspace = { binding, grants, worker: worker(db) }
+    const unsupported = new Os.HostError('unsupported')
+    // @ts-expect-error Creation takes a root table, not a single mount.
+    await expect(Os.create({ mount: workspace, programs: [fs()] })).rejects.toThrow(unsupported)
+    for (const mounts of [{}, { '/other': workspace }, { '/w': workspace, '/other': workspace }]) {
+      // @ts-expect-error Runtime callers can omit the required root or add another one.
+      await expect(Os.create({ mounts, programs: [fs()] })).rejects.toThrow(unsupported)
+    }
+    expect(db.prepare('SELECT epoch FROM owner').get()?.epoch).toBe(0)
+  })
+
+  test('keeps the live worker out of guest tools', async () => {
+    using db = new DatabaseSync(':memory:')
+    await using os = await Os.create({
+      mounts: { '/w': { binding, grants, worker: worker(db) } },
+      programs: [fs(), javascript()],
+    })
+    for (const name of ['mount', 'fetch', 'env', 'exec']) {
+      const source = `await tools.${name}('/w/log')`
+      expect(await os.js.exec({ source })).toStrictEqual({
+        output: [],
+        reason: 'permission-denied',
+        status: 'failed',
+      })
+    }
+    expect(db.prepare('SELECT epoch FROM owner').get()?.epoch).toBe(0)
+  })
+
+  test('keeps private and live grants independent', async () => {
+    using db = new DatabaseSync(':memory:')
+    await using bare = await Os.create({ programs: [fs()] })
+    await expect(bare.mount()).rejects.toThrow(denied)
+    expect(() => bare.scope({ mount: grants })).toThrow(new Os.HostError('denied'))
+    await using os = await open(worker(db))
+    await expect(os.scope({ programs: [] }).mount()).rejects.toThrow(denied)
+    await expect(os.scope({ mount: { maxBytes: 1, write: true } }).mount()).rejects.toThrow(denied)
+    const child = os.scope({ mount: { maxBytes: 1, read: true } })
+    expect(() => child.scope({ mount: { ...grants, maxBytes: 1 } })).toThrow(
+      new Os.HostError('denied'),
+    )
+    expect(() => child.scope({ mount: { maxBytes: 2 } })).toThrow(new Os.HostError('limit'))
+    const session = await os.scope({ permissions: {} }).mount()
+    await session.execute(a)
+    await expect(os.fs.readFile({ path: a.path })).rejects.toThrow(new Os.HostError('denied'))
+    const limited = await child.mount()
+    await expect(limited.execute(a)).rejects.toThrow(denied)
+    expect(await limited.execute(read)).toStrictEqual({ bytes: new Uint8Array([65]), revision: 1 })
+    await os.close()
+    await expect(limited.execute(read)).rejects.toThrow(new Mount.MountError('closed'))
+  })
+
+  test('refuses substituted identities before claim, dispatch and delivery', async () => {
+    using db = new DatabaseSync(':memory:')
+    const replacement = { ...binding, incarnation: 'next' }
+    let current = replacement
+    const journal = worker(db, (point) => {
+      if (point === 'published') current = replacement
+    })
+    await using os = await open({ ...journal, binding: () => current })
+    await expect(os.mount()).rejects.toThrow(denied)
+    expect(db.prepare('SELECT epoch FROM owner').get()?.epoch).toBe(0)
+    current = binding
+    const session = await os.mount()
+    current = replacement
+    await expect(session.execute(a)).rejects.toThrow(denied)
+    expect(db.prepare('SELECT * FROM journal').all()).toStrictEqual([])
+    current = binding
+    await expect(session.execute(a)).rejects.toThrow(denied)
+    current = binding
+    expect(await session.execute(a)).toStrictEqual({ bytes: new Uint8Array([65]), revision: 1 })
+  })
+})
+
+describe('execute', () => {
+  test('bounds the guard slab by UTF-8 bytes, not UTF-16 code units', async () => {
+    using db = new DatabaseSync(':memory:')
+    await using os = await open(worker(db))
+    const session = await os.mount()
+    const path = `/w/a${'é'.repeat(2046)}`
+    await expect(session.execute({ ...a, path: `${path}x` })).rejects.toThrow(
+      new Mount.MountError('limit'),
+    )
+    expect(await session.execute({ ...a, path })).toStrictEqual({
+      bytes: new Uint8Array([65]),
+      revision: 1,
+    })
+  })
+
+  test('rejects invalid paths, revisions and lengths before journal access', async () => {
+    using db = new DatabaseSync(':memory:')
+    await using os = await open(worker(db))
+    const session = await os.mount()
+    for (const path of ['/w//x', '/w/../a', '/w/a/', '/w/./a', '/w/a\\b', '/w/a\0'])
+      await expect(session.execute({ ...a, path })).rejects.toThrow(new Mount.MountError('invalid'))
+    await expect(session.execute({ ...a, path: '/work/a' })).rejects.toThrow(denied)
+    // @ts-expect-error Only replacements may carry revisions on the wire.
+    await expect(session.execute({ ...a, expectedRevision: 1 })).rejects.toThrow(
+      new Mount.MountError('invalid'),
+    )
+    for (const expectedRevision of [0, -1, 1.5, 2 ** 32])
+      await expect(session.execute({ ...a, expectedRevision, op: 'replace' })).rejects.toThrow(
+        new Mount.MountError('invalid'),
+      )
+    await expect(session.execute({ ...a, bytes: new Uint8Array(33) })).rejects.toThrow(
+      new Mount.MountError('limit'),
+    )
+    expect(db.prepare('SELECT * FROM journal').all()).toStrictEqual([])
+  })
+
+  test('rejects a damaged receipt at delivery without repeating the append', async () => {
+    using db = new DatabaseSync(':memory:')
+    const journal = worker(db)
+    await using os = await open({
+      ...journal,
+      async execute(epoch, request) {
+        const reply = await journal.execute(epoch, request)
+        return { ...reply, bytes: new Uint8Array(33) }
+      },
+    })
+    const session = await os.mount()
+    await expect(session.execute(a)).rejects.toThrow(new Mount.MountError('limit'))
+    await using resumed = await open(journal)
+    const peer = await resumed.mount()
+    expect(await peer.execute(a)).toStrictEqual({ bytes: new Uint8Array([65]), revision: 1 })
+  })
+
+  test('keeps exact input, fences even replay and checks replacements', async () => {
+    using db = new DatabaseSync(':memory:')
+    await using os = await open(worker(db))
+    const first = await os.mount()
+    const bytes = new Uint8Array([65])
+    const pending = first.execute({ ...a, bytes })
+    bytes[0] = 90
+    expect(await pending).toStrictEqual({ bytes: new Uint8Array([65]), revision: 1 })
+    const session = await os.mount()
+    await expect(first.execute(a)).rejects.toThrow(new Mount.MountError('fenced'))
+    const replace = { ...a, bytes, expectedRevision: 1, id: 'r', op: 'replace' } as const
+    expect(await session.execute(replace)).toStrictEqual({
+      bytes: new Uint8Array([90]),
+      revision: 2,
+    })
+    for (const request of [
+      { ...replace, id: 'stale' },
+      { ...a, bytes },
+      { ...a, path: b.path },
+    ])
+      await expect(session.execute(request)).rejects.toThrow(new Mount.MountError('conflict'))
+    expect(await session.execute(a)).toStrictEqual({ bytes: new Uint8Array([65]), revision: 1 })
+  })
+})
+
+async function recover(db: DatabaseSync, point: Point) {
+  await using os = await open(worker(db))
+  const peer = await os.mount()
+  await peer.execute({ ...b, id: 'peer', path: a.path })
+  const session = await os.mount()
+  const resumed = session.bulk([a, b])
+  if (point === 'intent' || point === 'staged') {
+    await expect(resumed).rejects.toThrow(new Mount.MountError('uncertain'))
+    await expect(session.execute({ ...b, id: 'fresh' })).rejects.toThrow(
+      new Mount.MountError('uncertain'),
+    )
+    expect(db.prepare('SELECT * FROM files WHERE path=?').get(b.path)).toBeUndefined()
+  } else {
+    expect(await resumed).toStrictEqual([
+      { bytes: new Uint8Array([65]), revision: 1 },
+      { bytes: new Uint8Array([66]), revision: 1 },
+    ])
+  }
+  expect(await session.execute(read)).toStrictEqual({
+    bytes: new Uint8Array([65, 66]),
+    revision: 2,
+  })
+}
+
+describe('bulk', () => {
+  test('commits the immutable prefix before reporting an oversized suffix', async () => {
+    using db = new DatabaseSync(':memory:')
+    await using os = await open(worker(db))
+    const session = await os.scope({ mount: { ...grants, maxBytes: 2 } }).mount()
+    const second = { ...b, bytes: new Uint8Array([66]), path: a.path }
+    const third = { ...a, bytes: new Uint8Array([67, 68, 69]), id: 'c' }
+    const pending = session.bulk([a, second, third])
+    second.bytes[0] = 90
+    await expect(pending).rejects.toThrow(new Mount.MountError('limit'))
+    expect(await session.execute(read)).toStrictEqual({
+      bytes: new Uint8Array([65, 66]),
+      revision: 2,
+    })
+  })
+
+  for (const point of ['before', 'intent', 'staged', 'published'] as const) {
+    test(`simulates loss at ${point}`, async () => {
+      using db = new DatabaseSync(':memory:')
+      const journal = worker(db, (stage, id) => {
+        if (stage === point && id === 'b') throw new Mount.MountError('unavailable')
+      })
+      await using os = await open(journal)
+      const session = await os.mount()
+      await expect(session.bulk([a, b])).rejects.toThrow(new Mount.MountError('unavailable'))
+      await recover(db, point)
+    })
+
+    test(`recovers SQLite after SIGKILL at ${point}`, async () => {
+      const dir = Fs.mkdtempSync(Path.join(OsInfo.tmpdir(), 'zembed-mount-'))
+      try {
+        const path = Path.join(dir, 'worker.db')
+        const child = Child.spawnSync(
+          process.execPath,
+          ['--import', './scripts/resolve.ts', 'test/Crash.ts', path, point],
+          {
+            cwd: Path.resolve(import.meta.dirname, '..'),
+            encoding: 'utf8',
+            timeout: 5000,
+          },
+        )
+        expect(child.signal, child.stderr).toBe('SIGKILL')
+        using db = new DatabaseSync(path)
+        await recover(db, point)
+      } finally {
+        Fs.rmSync(dir, { force: true, recursive: true })
+      }
+    })
+  }
+})

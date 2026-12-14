@@ -55,6 +55,9 @@ const models = [_]struct { name: []const u8, dir: []const u8 }{
 };
 
 const packets = [_]Packet{
+    .{ .name = "mounts", .dir = "specs/core/008-mounts", .labs = &.{
+        .{ .config = "mounts", .args = &.{} },
+    }, .module = "src/mount/recovery.zig" },
     // The arguments are each config's `Budget` and `Slice`.
     .{ .name = "cellrun", .dir = "specs/javascript/018-cells", .labs = &.{
         .{ .config = "cellrun-lab", .args = &.{ "3", "1" } },
@@ -161,12 +164,14 @@ pub fn build(b: *std.Build) void {
             .{ .name = "cellrun", .module = b.createModule(.{ .root_source_file = b.path("src/cell/cellrun.zig"), .target = target, .optimize = optimize }) },
         },
     });
+    const mount = b.createModule(.{ .root_source_file = b.path("src/mount/root.zig") });
     const sdk = b.addModule("sdk", .{
         .root_source_file = b.path("src/sdk/root.zig"),
         .target = target,
         .optimize = optimize,
         .imports = &.{
             .{ .name = "backend", .module = cell },
+            .{ .name = "mount", .module = mount },
             .{ .name = "files", .module = b.createModule(.{ .root_source_file = b.path("src/files/volume.zig") }) },
         },
     });
@@ -192,31 +197,36 @@ pub fn build(b: *std.Build) void {
     b.addNamedLazyPath("zembed-cell-ts.wasm", typed_wasm);
     const wasm_step = b.step("wasm", "Build zembed-cell.wasm for JavaScript hosts");
     wasm_step.dependOn(&b.addInstallBinFile(cell_wasm, "zembed-cell.wasm").step);
-    const files = b.addExecutable(.{ .name = "zembed-fs", .root_module = b.createModule(.{
-        .root_source_file = b.path("src/files/bridge.zig"),
-        .target = b.resolveTargetQuery(.{
-            .cpu_arch = .wasm32,
-            .os_tag = .freestanding,
-            .cpu_features_add = std.Target.wasm.featureSet(&.{.simd128}),
-        }),
-        .optimize = .ReleaseSmall,
-        .single_threaded = true,
-        .strip = true,
-        .unwind_tables = .none,
-    }) });
-    files.entry = .disabled;
-    files.rdynamic = true;
-    files.stack_size = 128 << 10;
-    const shrink = b.addSystemCommand(&.{
-        wasm_opt, "-Oz", "--converge", "--strip-debug", "--strip-producers", "--all-features",
-    });
-    shrink.addArtifactArg(files);
-    shrink.addArg("-o");
-    const fs_wasm = shrink.addOutputFileArg("zembed-fs.wasm");
-    const fs_step = b.step("wasm-fs", "Build the standalone private filesystem");
-    fs_step.dependOn(&b.addInstallBinFile(fs_wasm, "zembed-fs.wasm").step);
+    const fs_step = b.step("wasm-fs", "Build private files and the separate live mount guard");
     wasm_step.dependOn(fs_step);
-    b.addNamedLazyPath("zembed-fs.wasm", fs_wasm);
+    var fs_wasm: std.Build.LazyPath = undefined;
+    inline for (.{ "fs", "mount" }, .{ "files", "mount" }, 0..) |suffix, dir, index| {
+        const name = "zembed-" ++ suffix;
+        const files = b.addExecutable(.{ .name = name, .root_module = b.createModule(.{
+            .root_source_file = b.path("src/" ++ dir ++ "/bridge.zig"),
+            .target = b.resolveTargetQuery(.{
+                .cpu_arch = .wasm32,
+                .os_tag = .freestanding,
+                .cpu_features_add = std.Target.wasm.featureSet(&.{.simd128}),
+            }),
+            .optimize = .ReleaseSmall,
+            .single_threaded = true,
+            .strip = true,
+            .unwind_tables = .none,
+        }) });
+        files.entry = .disabled;
+        files.rdynamic = true;
+        files.stack_size = 128 << 10;
+        const shrink = b.addSystemCommand(&.{
+            wasm_opt, "-Oz", "--converge", "--strip-debug", "--strip-producers", "--all-features",
+        });
+        shrink.addArtifactArg(files);
+        shrink.addArg("-o");
+        const output = shrink.addOutputFileArg(name ++ ".wasm");
+        fs_step.dependOn(&b.addInstallBinFile(output, name ++ ".wasm").step);
+        b.addNamedLazyPath(name ++ ".wasm", output);
+        if (index == 0) fs_wasm = output;
+    }
     // A consumer installs the module under its own name: `dependency.namedLazyPath("zembed-cell.wasm")`.
     b.addNamedLazyPath("zembed-cell.wasm", cell_wasm);
 
@@ -234,7 +244,12 @@ pub fn build(b: *std.Build) void {
             .strip = strip,
             .imports = &.{
                 .{ .name = "backend", .module = cell },
-                .{ .name = "fs_bridge", .module = b.createModule(.{ .root_source_file = b.path("src/files/bridge.zig") }) },
+                .{ .name = "fs_bridge", .module = b.createModule(.{
+                    .root_source_file = b.path("src/files/bridge.zig"),
+                }) },
+                .{ .name = "mount_bridge", .module = b.createModule(.{
+                    .root_source_file = b.path("src/mount/bridge.zig"),
+                }) },
             },
         }),
     });
@@ -251,18 +266,20 @@ pub fn build(b: *std.Build) void {
     const hosts = b.step("test-hosts", "Check migration, wasm fleets and typed cells");
     const native_tests = b.step("test-native", "Run corpora, module graphs and benchmark smoke tests");
 
-    const sdk_parity = b.addExecutable(.{
-        .name = "sdk-parity",
-        .root_module = b.createModule(.{
-            .root_source_file = b.path("tests/sdk/parity.zig"),
-            .target = target,
-            .optimize = optimize,
-            .imports = &.{.{ .name = "sdk", .module = sdk }},
-        }),
-    });
-    b.step("sdk-parity", "Install the Zig SDK transcript host").dependOn(
-        &b.addInstallArtifact(sdk_parity, .{}).step,
-    );
+    inline for (.{ "sdk-parity", "mount-transfer" }, .{ "parity", "mount-transfer" }) |name, file| {
+        const driver = b.addExecutable(.{
+            .name = name,
+            .root_module = b.createModule(.{
+                .root_source_file = b.path("tests/sdk/" ++ file ++ ".zig"),
+                .target = target,
+                .optimize = optimize,
+                .imports = &.{.{ .name = "sdk", .module = sdk }},
+            }),
+        });
+        b.step(name, "Install the Zig SDK transcript host").dependOn(
+            &b.addInstallArtifact(driver, .{}).step,
+        );
+    }
 
     const file_bench = b.addExecutable(.{ .name = "bench-files", .root_module = b.createModule(.{
         .root_source_file = b.path("bench/files.zig"),
@@ -276,10 +293,15 @@ pub fn build(b: *std.Build) void {
 
     // Each program in examples/, built against the public modules and run.
     const examples = b.step("examples", "Build and run each example");
-    for ([_][]const u8{ "evaluate", "cell", "sdk", "os", "files", "hello" }) |name| {
+    for ([_][]const u8{ "evaluate", "cell", "sdk", "os", "files", "hello", "mounts" }) |name| {
         const exe = b.addExecutable(.{ .name = b.fmt("example-{s}", .{name}), .root_module = b.createModule(.{ .root_source_file = b.path(b.fmt("examples/{s}.zig", .{name})), .target = target, .optimize = optimize, .imports = &.{ .{ .name = "zembed", .module = zembed }, .{ .name = "cell", .module = cell }, .{ .name = "sdk", .module = sdk } } }) });
         check.dependOn(&exe.step);
         examples.dependOn(&parallel(b.addRunArtifact(exe)).step);
+        if (std.mem.eql(u8, name, "mounts")) {
+            b.step("mounts", "Install the live mount transcript host").dependOn(
+                &b.addInstallArtifact(exe, .{}).step,
+            );
+        }
     }
 
     // Each case of tests/js on the engine against its recorded replies, ReleaseSafe whatever the
@@ -560,6 +582,19 @@ pub fn build(b: *std.Build) void {
             .table = "specs/javascript/032-sandbox/lean/mutations.json",
             .name = "proofs-sandbox",
             .check = &.{ "specs/javascript/018-cells/lean/proofs_check.sh", lean_exe, "specs/javascript/032-sandbox/lean/Sandbox.lean" },
+            .after = &.{},
+            .shard = mutate_shard,
+        });
+        _ = plantAll(b, .{
+            .step = proofs,
+            .exe = mutate_exe,
+            .table = "specs/core/008-mounts/lean/proofs.mutations.json",
+            .name = "proofs-mounts",
+            .check = &.{
+                "specs/javascript/018-cells/lean/proofs_check.sh",
+                lean_exe,
+                "specs/core/008-mounts/lean/Mounts.lean",
+            },
             .after = &.{},
             .shard = mutate_shard,
         });

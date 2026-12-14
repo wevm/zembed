@@ -1,0 +1,24 @@
+{
+  "about": "The commands in Mounts.lean check the clean proof and each fault separately.",
+  "file": "specs/core/008-mounts/lean/Mounts.lean",
+  "code": [
+    {
+      "id": "retry_stale_lookup",
+      "breaks": "retry_preserves_peers",
+      "find": "retry body (observed ++ peer) rest",
+      "replace": "retry body observed rest"
+    },
+    {
+      "id": "replay_rewinds_file",
+      "breaks": "replay_prefix",
+      "find": "let next := replay live rest",
+      "replace": "let next := replay saved.bytes rest"
+    },
+    {
+      "id": "child_raises_cap",
+      "breaks": "no_widening",
+      "find": "child.cap ≤ parent.cap then some child",
+      "replace": "child.cap ≤ parent.cap + 1 then some child"
+    }
+  ]
+}

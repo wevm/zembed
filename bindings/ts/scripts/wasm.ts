@@ -1,15 +1,17 @@
 /**
- * Stage the two syntax variants of each library for tests or distribution.
+ * Stage the filesystem, mount guard and both syntax variants of each library.
  * @module
  */
 import * as Fs from 'node:fs/promises'
 
 const destination = new URL('../src/internal/', import.meta.url)
 await Fs.mkdir(destination, { recursive: true })
-await Fs.copyFile(
-  new URL('../../../zig-out/bin/zembed-fs.wasm', import.meta.url),
-  new URL('zembed-fs.wasm', destination),
-)
+for (const name of ['zembed-fs.wasm', 'zembed-mount.wasm']) {
+  await Fs.copyFile(
+    new URL(`../../../zig-out/bin/${name}`, import.meta.url),
+    new URL(name, destination),
+  )
+}
 for (const lib of ['', 'web', 'node']) {
   for (const syntax of ['', '-ts']) {
     const source = `../../../zig-out/${lib}/bin/zembed-cell${syntax}.wasm`
