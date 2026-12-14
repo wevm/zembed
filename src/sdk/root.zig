@@ -2263,7 +2263,9 @@ pub const Os = struct {
                 return error.Unsupported;
             const fuel = options.fuel orelse @min(defaults.fuel, policy.limits.fuel);
             if (fuel == 0 or fuel > policy.limits.fuel) return error.Limit;
-            if (policy.limits.memory_bytes < @sizeOf(python_vm.Machine)) return error.Limit;
+            comptime assert(@sizeOf(python_vm.Machine) <= 4 << 20);
+            // Match the Wasm reservation, including the stack and exchange frames.
+            if (policy.limits.memory_bytes < 5 << 20) return error.Limit;
             try shared.io.checkCancel();
             const gpa = shared.allocator;
             const machine = try gpa.create(python_vm.Machine);

@@ -29,7 +29,7 @@ pub fn main(init: std.process.Init) !void {
 
     const reader = try os.scope(.{
         .permissions = .{ .read = &.{"/work"} },
-        .limits = .{ .fuel = 100_000 },
+        .limits = .{ .fuel = 100_000, .memory_bytes = 5 << 20 },
     });
     const read = "print(open('log').read())";
     var denied = try reader.py().command(.{
@@ -43,6 +43,8 @@ pub fn main(init: std.process.Init) !void {
     try expect(allowed.code == 0);
     try equal("42\n", allowed.stdout);
     try expectError(error.Limit, reader.py().exec(.{ .source = read, .fuel = 100_001 }));
+    const small = try reader.scope(.{ .limits = .{ .memory_bytes = (5 << 20) - 1 } });
+    try expectError(error.Limit, small.py().exec(.{ .source = read }));
 
     const isolated = try reader.scope(.{ .programs = &.{"py"} });
     var blocked = try isolated.py().exec(.{ .source = read });
@@ -53,6 +55,21 @@ pub fn main(init: std.process.Init) !void {
     try expectError(error.Denied, isolated.scope(.{ .programs = &.{"fs"} }));
     const disabled = try isolated.scope(.{ .programs = &.{} });
     try expectError(error.Denied, disabled.py().exec(.{ .source = read }));
+
+    // The reader observes publication, while the branch never inherits Python.
+    var branch = try os.fork();
+    defer branch.deinit();
+    try expectError(error.Denied, branch.scope(.{ .programs = &.{"py"} }));
+    _ = try branch.fs.appendFile(.{ .path = "log", .data = "B" });
+    var changes = try branch.diff();
+    defer changes.deinit();
+    var before = try reader.py().exec(.{ .source = read });
+    defer before.deinit();
+    try equal("42\n", before.stdout);
+    try expect(try os.apply(.{ .changes = changes }) == .committed);
+    var after = try reader.py().exec(.{ .source = read });
+    defer after.deinit();
+    try equal("42B\n", after.stdout);
     os.close();
     try expectError(error.Closed, reader.py().exec(.{ .source = read }));
     try std.Io.File.stdout().writeStreamingAll(init.io, allowed.stdout);

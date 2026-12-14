@@ -64,6 +64,7 @@ impl Os {
             ..Create::default()
         })?;
         owner.js.view.fs.access.clone_from(&self.fs.access);
+        owner.js.view.js.access.clone_from(&self.fs.access);
         owner.fs.call(Request {
             op: 41,
             a: &snapshot.data,

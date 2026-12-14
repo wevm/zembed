@@ -104,7 +104,7 @@ To install only the listed programs, use [`zembed/lite`](bindings/ts/examples/fi
 | :--- | :--- | :--- | :---: |
 | [JavaScript](#javascript) | `javascript` | An embedded JavaScript interpreter with [Code Mode](#usage) and resumable sessions. | ✅ |
 | [Shell](#shell) | `sh` | An opt-in shell with pipes, redirection and a subset of Unix utilities. | ✅ |
-| [Python](#python) | `python` | An embedded Python interpreter with a subset of the standard library. | 🔜 |
+| [Python](#python) | `python` | An embedded interpreter for a subset of Python and its standard library. | ✅ |
 | [Commands](#commands) | `command` | Host functions with command names, arguments, standard streams and exit codes. | ✅ |
 | [Filesystem](#filesystem) | `fs` | A private in-memory filesystem with byte ranges and versioned text edits. | ✅ |
 
@@ -162,16 +162,27 @@ if (inspection.supported) {
 
 ### Python
 
-[Zembed’s Python interpreter](specs/python/000-overview/) will run natively and in WebAssembly without a host Python installation. It will share the machine’s workspace with other programs.
+`py.exec` runs source and `py.command` accepts `python` or `python3` arguments without a host interpreter. Each call starts with fresh globals. Private files persist across calls, but the host cannot restore an interrupted Python call after process loss.
+
+Each call can opt into [selected operations](specs/python/010-library/README.md) from NumPy, pandas and Matplotlib. These include vector dot products, grouped sums and SVG line plots, not the full packages.
+
+The [TypeScript](bindings/ts/examples/python.ts) example grants read access to one private file and prints `42`, then `hello`. The [Zig](examples/python.zig) example checks that a read-only scope rejects writes.
 
 ```ts
-import { Os } from 'zembed'
-import { python } from 'zembed/programs'
+import { Os } from 'zembed/lite'
+import { fs, python } from 'zembed/programs'
 
-await using os = await Os.create({ programs: [python()] })
+await using os = await Os.create({
+  files: { '/work/price': '21' },
+  programs: [fs(), python()],
+})
 
-const result = await os.py.exec({ source: 'print(sum([19, 23]))' })
-console.log(result.stdout)
+const view = os.scope({ permissions: { read: ['/work/price'] } })
+const result = await view.py.exec({ source: "print(2 * int(open('price').read()))" })
+console.log(result.stdout.trim())
+
+const echo = await os.py.command({ argv: ['python3', '-c', 'print(input())'], stdin: 'hello\n' })
+console.log(echo.stdout.trim())
 ```
 
 ### Commands

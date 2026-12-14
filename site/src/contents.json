@@ -18,6 +18,8 @@
   "Programs": [
     "cells",
     "shell",
+    "python",
+    "python-libraries",
     "utilities",
     "typescript",
     "tools",

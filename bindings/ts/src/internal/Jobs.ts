@@ -251,9 +251,11 @@ async function drive(run: Run, commands: Registry) {
     const status = wasm.jobs_next(handle)
     if (status === 0) return receipt(run)
     if (status === 3) {
-      // The kernel owns scratch. No provider grants this job access to other files.
+      // The kernel handles scratch files. Commands have no workspace grant.
       const { word } = reader(run)
-      if (wasm.jobs_complete(handle, word(), word(), 3, 0)) throw new HostError('unsupported')
+      const slot = word()
+      const id = word()
+      if (wasm.jobs_complete(handle, slot, id, 3, 0) !== 0) throw new HostError('unsupported')
     } else if (status === 1) {
       const length = poll(run, commands)
       if (run.cancelled) break

@@ -1,7 +1,7 @@
 /** Check ownership and terminal receipt narrowing. @module */
 import { Os, type Shell } from 'zembed'
 import { Os as Lite } from 'zembed/lite'
-import { fs, javascript, sh } from 'zembed/programs'
+import { fs, javascript, python, sh } from 'zembed/programs'
 
 await using empty = await Lite.create()
 expectTypeOf(empty).not.toHaveProperty('js')
@@ -15,7 +15,7 @@ expectTypeOf(both).not.toHaveProperty('sh')
 await using shell = await Lite.create({ programs: [sh()] })
 expectTypeOf(shell).not.toHaveProperty('fs')
 expectTypeOf(shell).not.toHaveProperty('js')
-await using full = await Os.create({ programs: [sh()] })
+await using full = await Os.create({ programs: [sh(), python(), fs(), javascript()] })
 expectTypeOf(full.sh).toEqualTypeOf(shell.sh)
 const script = full.scope({ programs: ['sh', 'printf'] })
 expectTypeOf(script.sh.inspect({ source: '' })).toEqualTypeOf<Promise<Shell.Inspection>>()
@@ -24,6 +24,19 @@ expectTypeOf(script.sh.exec({ source: '' })).toEqualTypeOf<Promise<Shell.Result>
 await full.sh.exec({ source: 'printf A', env: {} })
 // @ts-expect-error Each program can register only once.
 await Lite.create({ programs: [sh(), fs(), sh()] })
+expectTypeOf(both).not.toHaveProperty('py')
+await using py = await Lite.create({ programs: [python()] })
+expectTypeOf(py).not.toHaveProperty('fs')
+expectTypeOf(py).not.toHaveProperty('js')
+// @ts-expect-error Each program can register only once.
+await Lite.create({ programs: [python(), sh(), python()] })
+expectTypeOf(full.scope({}).py).toEqualTypeOf(py.py)
+expectTypeOf(full.fs).toEqualTypeOf(both.fs)
+expectTypeOf(full.py.command({ argv: ['python'] })).toEqualTypeOf<Promise<Os.PythonResult>>()
+// @ts-expect-error Python registration cannot grant a tool.
+python({ tools: { echo: () => 1 } })
+// @ts-expect-error A Python run has no host file override.
+await py.py.exec({ source: '', files: {} })
 expectTypeOf(Os.create({ programs: [fs()] })).toEqualTypeOf<Promise<Os.Os>>()
 expectTypeOf(Lite.create({ programs: [javascript(), fs()] })).toEqualTypeOf<Promise<Os.Os>>()
 expectTypeOf(both.js).toEqualTypeOf(os.js)

@@ -1,6 +1,6 @@
 //! Numeric functions and statistics for lists and ranges, compared with CPython 3.13.5.
-//! Integers stop at i64 and arithmetic rejects nonfinite values. Mean uses compensated
-//! floating addition instead of Python's unbounded rational sum. Empty lists raise ValueError.
+//! Integers stop at i64 and arithmetic rejects nonfinite values. Mean uses a bounded
+//! expansion instead of an unbounded rational sum. Empty lists raise ValueError.
 
 const std = @import("std");
 const value = @import("../value.zig");
@@ -43,7 +43,7 @@ pub fn call(ctx: anytype, module: []const u8, name: []const u8, args: []const Va
         const items = args[0].list;
         if (items.len == 0) return error.ValueError;
         try ctx.charge(items.len);
-        if (!median) return mean(items);
+        if (!median) return mean(ctx, items);
         return middle(ctx, items);
     }
     if (!std.mem.eql(u8, module, "math")) return error.AttributeError;
@@ -118,8 +118,14 @@ fn unary(op: Op, arg: Value) Error!Value {
             return .{ .int = @intFromFloat(rounded) };
         },
         .log => if (x > 0) @log(x) else return error.ValueError,
-        .log2 => if (x > 0) @log2(x) else return error.ValueError,
-        .log10 => if (x > 0) @log10(x) else return error.ValueError,
+        .log2, .log10 => blk: {
+            if (x <= 0) return error.ValueError;
+            // Normalize subnormal mantissas before extracting the exponent.
+            const shift: f64 = if (x < std.math.floatMin(f64)) 54 else 0;
+            const normal = if (shift == 0) x else x * 0x1p54;
+            if (op == .log2) break :blk @log2(normal) - shift;
+            break :blk @log10(normal) - shift * @log10(@as(f64, 2));
+        },
         .acos => std.math.acos(x),
         .asin => std.math.asin(x),
         .atan => std.math.atan(x),
@@ -151,7 +157,7 @@ fn midpoint(range: value.Range, median: bool) Error!Value {
     return checked(@as(f64, @floatFromInt(total)) / 2);
 }
 
-fn mean(items: []const Value) Error!Value {
+fn mean(ctx: anytype, items: []const Value) Error!Value {
     std.debug.assert(items.len != 0);
     var integers: i128 = 0;
     var floating = false;
@@ -165,17 +171,34 @@ fn mean(items: []const Value) Error!Value {
         return .{ .int = @intCast(@divExact(integers, count)) };
     }
 
-    // Extra precision preserves all integer inputs and keeps the sum of finite doubles in range.
-    var sum: f128 = @floatFromInt(integers);
-    var correction: f128 = 0;
+    // Each non-overlapping partial retains the rounding error of a larger term. A single
+    // compensation term can lose a small residual when two different scales cancel.
+    var partials: [128]f128 = undefined;
+    partials[0] = @floatFromInt(integers);
+    var used: u32 = 1;
     for (items) |item| {
         if (item != .float) continue;
-        const x: f128 = try finite(item);
-        const next = sum + x;
-        correction += if (@abs(sum) >= @abs(x)) (sum - next) + x else (x - next) + sum;
-        sum = next;
+        try ctx.charge(used);
+        var x: f128 = try finite(item);
+        var keep: u32 = 0;
+        for (partials[0..used]) |term| {
+            var y = term;
+            if (@abs(x) < @abs(y)) std.mem.swap(f128, &x, &y);
+            const high = x + y;
+            const low = y - (high - x);
+            if (low != 0) {
+                partials[keep] = low;
+                keep += 1;
+            }
+            x = high;
+        }
+        if (keep == partials.len) return error.LimitExceeded;
+        partials[keep] = x;
+        used = keep + 1;
     }
-    return checked(@floatCast((sum + correction) / @as(f128, @floatFromInt(count))));
+    var sum: f128 = 0;
+    for (partials[0..used]) |term| sum += term;
+    return checked(@floatCast(sum / @as(f128, @floatFromInt(count))));
 }
 
 fn orderedNumber(item: Value) f128 {

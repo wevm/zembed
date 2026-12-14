@@ -252,6 +252,7 @@ pub fn build(b: *std.Build) void {
     py.entry = .disabled;
     py.rdynamic = true;
     py.stack_size = 512 << 10;
+    py.max_memory = 5 << 20;
     const reduce = b.addSystemCommand(&.{ wasm_opt, "-Oz", "--strip-debug", "--strip-producers", "--all-features", "--disable-custom-descriptors" });
     reduce.addArtifactArg(py);
     reduce.addArg("-o");
@@ -361,6 +362,14 @@ pub fn build(b: *std.Build) void {
         &b.addInstallArtifact(sdk_parity, .{}).step,
     );
 
+    const py_files = b.addExecutable(.{ .name = "python-files", .root_module = b.createModule(.{
+        .root_source_file = b.path("bench/python/files.zig"),
+        .target = target,
+        .optimize = optimize,
+        .strip = strip,
+        .imports = &.{.{ .name = "sdk", .module = sdk }},
+    }) });
+    b.step("bench-python-files", "Install the private file comparison host").dependOn(&b.addInstallArtifact(py_files, .{}).step);
     const file_bench = b.addExecutable(.{ .name = "bench-files", .root_module = b.createModule(.{
         .root_source_file = b.path("bench/files.zig"),
         .target = target,
@@ -440,8 +449,21 @@ pub fn build(b: *std.Build) void {
         .imports = &.{.{ .name = "kernel", .module = kernel }},
     }) });
     test_jobs.dependOn(&parallel(b.addRunArtifact(schedules)).step);
+    const py_jobs = b.addExecutable(.{ .name = "python-jobs", .root_module = b.createModule(.{
+        .root_source_file = b.path("tests/python/jobs.zig"),
+        .target = target,
+        .optimize = optimize,
+        .imports = &.{
+            .{ .name = "kernel", .module = kernel },
+            .{ .name = "python_job", .module = b.createModule(.{
+                .root_source_file = b.path("src/python/job.zig"),
+                .imports = &.{.{ .name = "kernel", .module = kernel }},
+            }) },
+        },
+    }) });
+    test_jobs.dependOn(&parallel(b.addRunArtifact(py_jobs)).step);
     examples.dependOn(test_jobs);
-    for ([_][]const u8{ "evaluate", "cell", "sdk", "os", "files", "forks", "hello", "python", "shell", "programs", "jobs" }) |name| {
+    for ([_][]const u8{ "evaluate", "cell", "sdk", "os", "files", "forks", "hello", "python", "pylib", "shell", "programs", "jobs" }) |name| {
         const exe = b.addExecutable(.{ .name = b.fmt("example-{s}", .{name}), .root_module = b.createModule(.{ .root_source_file = b.path(b.fmt("examples/{s}.zig", .{name})), .target = target, .optimize = optimize, .imports = &.{ .{ .name = "zembed", .module = zembed }, .{ .name = "cell", .module = cell }, .{ .name = "sdk", .module = sdk } } }) });
         check.dependOn(&exe.step);
         const run = parallel(b.addRunArtifact(exe));
@@ -617,6 +639,14 @@ pub fn build(b: *std.Build) void {
     const corpus = b.addRunArtifact(patch_fuzz);
     b.step("fuzz-patch", "Fuzz unified diffs and exact line matches").dependOn(&corpus.step);
     native_tests.dependOn(&corpus.step);
+    const py_fuzz = b.addTest(.{ .root_module = b.createModule(.{
+        .root_source_file = b.path("tests/python/fuzz.zig"),
+        .target = b.graph.host,
+        .optimize = .ReleaseSafe,
+        .imports = &.{.{ .name = "python_vm", .module = b.createModule(.{ .root_source_file = b.path("src/python/root.zig") }) }},
+    }) });
+    b.step("fuzz-python", "Fuzz Python module admission before execution").dependOn(&b.addRunArtifact(py_fuzz).step);
+    native_tests.dependOn(&b.addRunArtifact(py_fuzz).step);
 
     const type_fuzz = b.addTest(.{ .root_module = b.createModule(.{
         .root_source_file = b.path("tests/typescript.zig"),
@@ -929,6 +959,15 @@ pub fn build(b: *std.Build) void {
     b.step("cell-metrics", "Measure cells on the engine, djs, and ibex for Uphill").dependOn(&cell_metrics_run.step);
 
     const verify = b.step("verify", "Compile everything and run the integration checks");
+    const slices = b.addExecutable(.{ .name = "python-slices", .root_module = b.createModule(.{
+        .root_source_file = b.path("tests/sim/python.zig"),
+        .target = b.graph.host,
+        .optimize = .Debug,
+        .imports = &.{.{ .name = "python_vm", .module = b.createModule(.{ .root_source_file = b.path("src/python/root.zig") }) }},
+    }) });
+    const py_sim = b.step("sim-python", "Compare sliced Python execution with single steps");
+    py_sim.dependOn(&parallel(b.addRunArtifact(slices)).step);
+    sim_step.dependOn(py_sim);
     for ([_]*std.Build.Step{ check, hosts, native_tests, examples, jsdiff, sim_step, tidy, trace, wasm_step, budget }) |s| verify.dependOn(s);
     tests.groups(b, wasm_opt);
 }

@@ -1,8 +1,8 @@
-//! Compile the native cell and its private bridge from the same checkout.
+//! Compile the native cell and Python bridges from the same checkout.
 use std::{
     env,
     io::{self, Write},
-    path::PathBuf,
+    path::{Path, PathBuf},
     process::Command,
 };
 
@@ -19,7 +19,8 @@ fn main() -> io::Result<()> {
     } else if cfg!(feature = "web") {
         zig.arg("-Dlib=web");
     }
-    if env::var("TARGET").as_deref() == Ok("wasm32-unknown-unknown") {
+    let wasm = env::var("TARGET").as_deref() == Ok("wasm32-unknown-unknown");
+    if wasm {
         zig.args(["-Dtarget=wasm32-freestanding", "-Doptimize=ReleaseSmall"]);
     } else {
         assert_eq!(
@@ -64,10 +65,28 @@ fn main() -> io::Result<()> {
     }
     let status = zig.arg("--prefix").arg(&out).status()?;
     assert!(status.success(), "zig build rust failed");
-    writeln!(
-        stdout,
-        "cargo:rustc-link-search=native={}",
-        out.join("lib").display()
-    )?;
+    let lib = out.join("lib");
+    build_python(&lib, wasm)?;
+    writeln!(stdout, "cargo:rustc-link-search=native={}", lib.display())?;
+    writeln!(stdout, "cargo:rustc-link-lib=static=zembed_python")?;
     writeln!(stdout, "cargo:rustc-link-lib=static=zembed")
+}
+
+fn build_python(lib: &Path, wasm: bool) -> io::Result<()> {
+    let mut zig = Command::new("zig");
+    zig.args([
+        "build-lib",
+        "../../src/python/bridge.zig",
+        "-ffunction-sections",
+    ]);
+    if wasm {
+        zig.args(["-target", "wasm32-freestanding", "-OReleaseSmall"]);
+    } else {
+        zig.args(["-fPIC", "-OReleaseSafe"]);
+    }
+    let status = zig
+        .arg(format!("-femit-bin={}/libzembed_python.a", lib.display()))
+        .status()?;
+    assert!(status.success(), "zig build-lib for Python failed");
+    Ok(())
 }

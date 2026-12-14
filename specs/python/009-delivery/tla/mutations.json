@@ -20,15 +20,15 @@
       "id": "wrong",
       "breaks": "D3",
       "find": "self.id != id",
-      "replace": "std.math.cast(i32, self.id) != std.math.cast(i32, id)",
-      "unreachable": "Host cases cannot seed IDs above the signed range where both casts fail."
+      "replace": "self.id > id",
+      "check": ["sim", "-Dseeds=1"]
     },
     {
       "id": "duplicate",
       "breaks": "D4",
       "find": "!self.pending or self.id != id",
       "replace": "self.id == 0 or self.id != id",
-      "unreachable": "A second reply after settlement has no suspended VM to resume."
+      "check": ["sim", "-Dseeds=1"]
     }
   ]
 }

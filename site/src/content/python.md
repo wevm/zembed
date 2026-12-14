@@ -1,0 +1,48 @@
+# Embedded Python
+
+## Overview
+
+Register Python on a machine to run short scripts without a host interpreter or shell.
+Each invocation starts with fresh globals and streams. Only the private workspace persists across calls.
+
+## Walkthrough
+
+```ts
+// Grant the script read access to one private file.
+import { Os } from 'zembed/lite'
+import { fs, python } from 'zembed/programs'
+
+await using os = await Os.create({
+  files: { '/work/price': '21' },
+  programs: [fs(), python()],
+})
+const view = os.scope({ permissions: { read: ['/work/price'] } })
+const result = await view.py.exec({ source: "print(2 * int(open('price').read()))" })
+if (result.code !== 0) throw new Error(result.stderr)
+console.log(result.stdout.trim())
+```
+
+The script prints `42`. Remove `fs()` to deny file requests. Keep the owner alive until the call returns.
+
+| Host | Register | Run source | Run an argument vector |
+| --- | --- | --- | --- |
+| TypeScript | `python()` | `os.py.exec` | `os.py.command` |
+| Zig | `sdk.python()` | `os.py().exec` | `os.py().command` |
+| Rust | `os::python()` | `os.py().exec` | `os.py().command` |
+
+## Use cases
+
+Use `exec` for inline calculations. Use `command` for `python` or `python3` with `-c`, `-m`, a private script path or stdin.
+Supply finite text input. Inspect the exit code and both streams before accepting the result.
+
+The language subset supports functions, loops, exceptions and text files. Integers fit signed 64 bits.
+Classes, comprehensions and native extensions fall outside the subset. Select optional embedded packages per call.
+
+## Next steps
+
+Reserve at least 5 MiB per SDK invocation. Limit each source module and each output stream to 64 KiB.
+An interrupted invocation cannot resume after process loss. Inspect earlier writes before deciding whether to start another call.
+
+Run the [TypeScript](https://github.com/wevm/zembed/blob/main/bindings/ts/examples/python.ts),
+[Zig](https://github.com/wevm/zembed/blob/main/examples/python.zig) or
+[Rust](https://github.com/wevm/zembed/blob/main/bindings/rust/examples/python.rs) example.

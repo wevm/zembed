@@ -53,6 +53,7 @@
     "./zembed-cell-web-ts.wasm": "./src/internal/zembed-cell-web-ts.wasm",
     "./zembed-fs.wasm": "./src/internal/zembed-fs.wasm",
     "./zembed-jobs.wasm": "./src/internal/zembed-jobs.wasm",
+    "./zembed-python.wasm": "./src/internal/zembed-python.wasm",
     "./zembed-sh.wasm": "./src/internal/zembed-sh.wasm"
   },
   "engines": {

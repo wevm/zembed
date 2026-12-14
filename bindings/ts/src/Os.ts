@@ -1,5 +1,5 @@
 /// <reference lib="esnext.disposable" preserve="true" />
-/** Scope commands, private files, shell scripts and JavaScript cells to one owner. @module */
+/** Scope commands, private files, shell, Python and JavaScript to one owner. @module */
 import type { Cells, Output, Tool } from './Cell.js'
 import type { Commands } from './Command.js'
 import * as Errors from './Errors.js'
@@ -10,7 +10,14 @@ import * as Engine from './internal/Engine.js'
 import type * as Volume from './internal/Files.js'
 import type * as Jobs from './internal/Jobs.js'
 import * as Policy from './internal/Policy.js'
-import type { Command, Filesystem, JavaScript, Shell as ShellProgram } from './programs/index.js'
+import type * as PythonHost from './internal/Python.js'
+import type {
+  Command,
+  Filesystem,
+  JavaScript,
+  Python,
+  Shell as ShellProgram,
+} from './programs/index.js'
 import type { Shell } from './Shell.js'
 
 /** Effective grants for this view. */
@@ -20,7 +27,7 @@ export type Capabilities = {
   /** Names of the host calls available to this view. */
   readonly hostTools: readonly string[]
   /** Interpreters this view can run. */
-  readonly languages: readonly ('js' | 'sh')[]
+  readonly languages: readonly ('js' | 'py' | 'sh')[]
 }
 
 /** One fresh JavaScript module. */
@@ -58,6 +65,26 @@ export type Os<name extends Name = Defaults> = View<name> & {
 } & Pick<{ readonly js: Cells }, Extract<name, 'js'>> &
   ('fs' extends name ? Owner : {})
 
+/** Inputs common to Python source and command invocations. */
+export type PythonInput = {
+  /** Positive fuel units within the view's ceiling. @default 10000000 */
+  fuel?: number
+  /** Optional packages to enable for this invocation only. @default [] */
+  packages?: readonly string[]
+  /** Standard input. @default '' */
+  stdin?: string
+}
+
+/** Captured streams and exit status from one embedded Python invocation. */
+export type PythonResult = {
+  /** Zero on success. */
+  readonly code: number
+  /** Diagnostic output. */
+  readonly stderr: string
+  /** Standard output. */
+  readonly stdout: string
+}
+
 /** Terminal receipt. No diagnostic text determines the status. */
 export type Result = {
   /** Text and image chunks in emission order. */
@@ -84,13 +111,15 @@ export type Scope = {
 }
 
 type Defaults = 'fs' | 'js'
-type Remaining<A, B> = [] | [A] | [B] | [A, B] | [B, A]
+type Pair<A, B> = [] | [A] | [B] | [A, B] | [B, A]
+type Remaining<A, B, C> = [] | [A, ...Pair<B, C>] | [B, ...Pair<A, C>] | [C, ...Pair<A, B>]
 type Builtins =
   | readonly []
-  | readonly [Filesystem, ...Remaining<JavaScript, ShellProgram>]
-  | readonly [JavaScript, ...Remaining<Filesystem, ShellProgram>]
-  | readonly [ShellProgram, ...Remaining<Filesystem, JavaScript>]
-type Programs = readonly (Command | Filesystem | JavaScript | ShellProgram)[]
+  | readonly [Filesystem, ...Remaining<JavaScript, Python, ShellProgram>]
+  | readonly [JavaScript, ...Remaining<Filesystem, Python, ShellProgram>]
+  | readonly [Python, ...Remaining<Filesystem, JavaScript, ShellProgram>]
+  | readonly [ShellProgram, ...Remaining<Filesystem, JavaScript, Python>]
+type Programs = readonly (Command | Filesystem | JavaScript | Python | ShellProgram)[]
 type Valid<P extends Programs> = Extract<P[number], Command> extends never ? Builtins : Programs
 type Namespace<T> = T extends Command
   ? 'command'
@@ -107,6 +136,13 @@ type Namespaces = {
   readonly js: {
     /** Reject invalid requests before dispatch. Guest failures return receipts. */
     exec(options: Exec): Promise<Result>
+  }
+  /** Run a fresh embedded Python interpreter with only this view's private files. */
+  readonly py: {
+    /** Run an argument vector starting with python or python3, without a shell. */
+    command(options: PythonInput & { argv: readonly string[] }): Promise<PythonResult>
+    /** Run source as python3 -c followed by the optional arguments. */
+    exec(options: PythonInput & { args?: readonly string[]; source: string }): Promise<PythonResult>
   }
   /** Embedded scripts share the current view's private volume and ceilings. */
   readonly sh: Shell
@@ -134,6 +170,7 @@ type Machine = {
   engine: Awaited<ReturnType<typeof Engine.create>> | undefined
   fs: boolean
   jobs?: Awaited<ReturnType<typeof Jobs.create>>
+  python?: Awaited<ReturnType<typeof PythonHost.create>>
   tools: Readonly<Record<string, Tool>>
 }
 
@@ -191,7 +228,7 @@ function restrict(base: Grants, options: Scope): Grants {
         ? undefined
         : names(programs, (name) => {
             if (name === 'fs') return base.fs
-            if (name === 'js' || name === 'sh') return languages.includes(name)
+            if (name === 'js' || name === 'py' || name === 'sh') return languages.includes(name)
             return commands?.includes(name) || utility(name)
           })
     if (selected) {
@@ -253,6 +290,15 @@ function view(machine: Machine, grants: Grants): Installed {
           })
         },
       },
+    }),
+    ...(machine.python && {
+      py: machine.python({
+        allowed: grants.capabilities.languages.includes('py'),
+        files: grants.fs && grants.files ? { ...grants.files.fs } : undefined,
+        fuel: grants.limits.fuel,
+        memoryBytes: grants.limits.memoryBytes,
+        signal: machine.controller.signal,
+      }),
     }),
     ...(grants.files &&
       grants.shell !== undefined && {
@@ -383,6 +429,7 @@ function registry(programs: Programs, includeDefaults: boolean) {
   const commands = new Map<string, Command['run']>()
   let fs: Filesystem | undefined
   let js: JavaScript | undefined
+  let py: Python | undefined
   let sh: ShellProgram | undefined
   for (const program of programs) {
     if (!program || typeof program !== 'object') throw new HostError('unsupported')
@@ -396,6 +443,7 @@ function registry(programs: Programs, includeDefaults: boolean) {
         typeof run !== 'function' ||
         name === 'js' ||
         name === 'fs' ||
+        name === 'py' ||
         name === 'sh' ||
         commands.has(name)
       )
@@ -403,6 +451,7 @@ function registry(programs: Programs, includeDefaults: boolean) {
       commands.set(name, run)
     } else if (program.name === 'fs' && !fs) fs = program
     else if (program.name === 'js' && !js) js = program
+    else if (program.name === 'py' && !py) py = program
     else if (program.name === 'sh' && !sh) sh = program
     else throw new HostError('unsupported')
   }
@@ -410,14 +459,15 @@ function registry(programs: Programs, includeDefaults: boolean) {
     js ??= { cells: {}, name: 'js', tools: {} }
     fs ??= { name: 'fs' }
   }
-  return { commands, fs, js, sh }
+  return { commands, fs, js, py, sh }
 }
 
 async function install(options: create.Options, includeDefaults: boolean) {
   keys(options, ['cwd', 'files', 'limits', 'permissions', 'programs'])
   const { programs = [] } = options
-  const { commands, fs, js, sh } = registry(programs, includeDefaults)
+  const { commands, fs, js, py, sh } = registry(programs, includeDefaults)
   if (js) keys(js, ['cells', 'name', 'tools'])
+  if (py) keys(py, ['module', 'name'])
   if (sh) keys(sh, ['name'])
   if (fs) keys(fs, ['module', 'name'])
   else keys(options, commands.size ? ['limits', 'permissions', 'programs'] : ['limits', 'programs'])
@@ -425,8 +475,9 @@ async function install(options: create.Options, includeDefaults: boolean) {
   for (const [name, handler] of Object.entries(tools)) {
     if (!name || typeof handler !== 'function') throw new HostError('unsupported')
   }
-  const languages: ('js' | 'sh')[] = []
+  const languages: ('js' | 'py' | 'sh')[] = []
   if (js) languages.push('js')
+  if (py) languages.push('py')
   if (sh) languages.push('sh')
   const grants = restrict(
     {
@@ -453,8 +504,10 @@ async function install(options: create.Options, includeDefaults: boolean) {
   // Snapshot grants and seed bytes before any program can suspend creation.
   const access = workspace(options, grants)
   const input = (fs || sh) && structuredClone({ ...access, programs: undefined })
+  const image = py?.module
   if (js) machine.engine = await openEngine(machine, js, grants)
   if (commands.size) machine.jobs = await (await import('./internal/Jobs.js')).create(commands)
+  if (py) machine.python = await (await import('./internal/Python.js')).create(image)
   const volume =
     input && (await (await import('./internal/Files.js')).create({ ...input, ...fs, shell: !!sh }))
   if (volume) grants.files = volume.view
