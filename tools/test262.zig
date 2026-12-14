@@ -1,8 +1,7 @@
 //! Runs test262 on zembed, the measure of its parity with djs: `zig build test262 -Dtest262=PATH`.
 //!
-//! The tests run are djs's active set: every test that `tests/test262.toml` at earendil-works/djs
-//! `21eda41a` does not skip (MIT or Apache-2.0, notice in `LICENSE-djs`), at the test262 commit
-//! djs pins, `7ab7fafa0003f73fc85c1b95d88094d33f7eb8bd`. The skip rules below copy that file.
+//! The suite follows `oracle.lock`. The skip rules come from `tests/test262.toml` at
+//! earendil-works/djs `21eda41a` (MIT or Apache-2.0, notice in `LICENSE-djs`).
 //!
 //! Each test runs in a fresh realm restored from the realm image, as a Code Mode cell starts, in
 //! strict script code unless marked `noStrict` or `raw`, or as a module for `flags: [module]`.
@@ -23,6 +22,7 @@
 //!
 //! `--all` runs each file once, including djs's exclusions. It never updates the active list.
 //! test262 ROOT EXPECTED [--all | --update] [--only PREFIX] [--jobs N] [--shard I/N]
+//! test262 --pin ROOT
 //! test262 --worker ROOT LIST OUT
 //! test262 --test ROOT TEST
 const std = @import("std");
@@ -115,6 +115,17 @@ const Meta = struct {
 pub fn main(init: std.process.Init) !void {
     const arena = init.arena.allocator();
     const args = try init.minimal.args.toSlice(arena);
+    if (args.len == 3 and std.mem.eql(u8, args[1], "--pin")) {
+        const implied = try impliedFeatures(init.io, arena, args[2]);
+        var lines: std.ArrayList(u8) = .empty;
+        for ([_]bool{ false, true }) |all| {
+            const options: Options = .{ .root = args[2], .expected = "", .self = args[0], .all = all };
+            const paths = try activeTests(init.io, arena, options, implied);
+            if (paths.items.len == 0) return error.EmptySelection;
+            try lines.appendSlice(arena, try selection(arena, paths.items, all));
+        }
+        return std.Io.Dir.cwd().writeFile(init.io, .{ .sub_path = manifest, .data = lines.items });
+    }
     if (args.len >= 5 and std.mem.eql(u8, args[1], "--worker")) {
         return worker(init.io, arena, args[2], args[3], args[4], args.len > 5 and std.mem.eql(u8, args[5], "--all"));
     }
@@ -169,7 +180,11 @@ const Options = struct {
 fn drive(io: std.Io, arena: std.mem.Allocator, options: Options) !bool {
     const implied = try impliedFeatures(io, arena, options.root);
     const all = try activeTests(io, arena, options, implied);
-    if (options.only.len == 0) try checkSelection(all.items, options.all);
+    if (options.only.len == 0) {
+        const pins = try std.Io.Dir.cwd().readFileAlloc(io, manifest, arena, .limited(256));
+        const line = try selection(arena, all.items, options.all);
+        if (std.mem.indexOf(u8, pins, line) == null) return error.ActiveTestsChanged;
+    }
     // A shard keeps every Nth test, and an update needs the whole run.
     if (options.update and (options.all or options.shard_count != 1 or options.only.len != 0))
         return error.PartialUpdate;
@@ -199,19 +214,17 @@ fn drive(io: std.Io, arena: std.mem.Allocator, options: Options) !bool {
     return compare(io, arena, options, tests.items, results);
 }
 
+const manifest = "tests/test262/selection.sha256";
+
 /// Pin the sorted paths before sharding. Equal counts can hide a missing test.
-fn checkSelection(paths: []const []const u8, all: bool) !void {
+fn selection(arena: std.mem.Allocator, paths: []const []const u8, all: bool) ![]const u8 {
     var hash = std.crypto.hash.sha2.Sha256.init(.{});
     for (paths) |path| {
         hash.update(path);
         hash.update("\n");
     }
     const digest = std.fmt.bytesToHex(hash.finalResult(), .lower);
-    const expected = if (all)
-        "a173759868152da02c9fe8f862dbddf2f88f4a0d7bddf89be8e9172e9b9d0a3e"
-    else
-        "314ef29e1eef6a8d40fa946f01e531fa3633f88ade6715f29de20dac2eb5f88d";
-    if (!std.mem.eql(u8, &digest, expected)) return error.ActiveTestsChanged;
+    return arena.print("{s}  {s}\n", .{ digest, if (all) "all" else "active" });
 }
 
 /// The first error line of a test that ran past its wall-clock limit.

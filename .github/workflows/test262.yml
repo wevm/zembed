@@ -1,0 +1,88 @@
+name: Update Test262
+on:
+  schedule:
+    - cron: '17 6 * * *'
+  workflow_dispatch:
+
+concurrency: update-test262
+
+jobs:
+  check:
+    name: Check upstream vectors
+    outputs:
+      active: ${{ steps.pin.outputs.active }}
+      all: ${{ steps.pin.outputs.all }}
+      revision: ${{ steps.upstream.outputs.revision }}
+    permissions:
+      contents: read
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Compare the pin with upstream
+        id: upstream
+        run: |
+          current=$(awk '$1 == "test262" {print $3}' oracle.lock)
+          latest=$(git ls-remote --exit-code https://github.com/tc39/test262.git HEAD | cut -f1)
+          [[ $current =~ ^[a-f0-9]{40}$ && $latest =~ ^[a-f0-9]{40}$ ]]
+          echo "Test262: $current → $latest" >> "$GITHUB_STEP_SUMMARY"
+          if [[ $current != "$latest" ]]; then
+            echo "revision=$latest" >> "$GITHUB_OUTPUT"
+          fi
+
+      - uses: actions/checkout@v4
+        if: steps.upstream.outputs.revision
+        with:
+          path: vendor/test262
+          persist-credentials: false
+          ref: ${{ steps.upstream.outputs.revision }}
+          repository: tc39/test262
+
+      - uses: ./.github/actions/tools
+        if: steps.upstream.outputs.revision
+        with:
+          cache: test262
+
+      - name: Record both selections and run the active suite
+        id: pin
+        if: steps.upstream.outputs.revision
+        run: |
+          "$ZIG" build test262-pin
+          awk '{print $2 "=" $1}' tests/test262/selection.sha256 >> "$GITHUB_OUTPUT"
+          "$ZIG" build test262 jsdiff jsmod
+
+  propose:
+    name: Propose the verified pin
+    needs: check
+    if: needs.check.outputs.revision
+    permissions:
+      contents: write
+      pull-requests: write
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Update only the revision and path hashes
+        env:
+          ACTIVE: ${{ needs.check.outputs.active }}
+          ALL: ${{ needs.check.outputs.all }}
+          REVISION: ${{ needs.check.outputs.revision }}
+        run: |
+          [[ $REVISION =~ ^[a-f0-9]{40}$ && $ACTIVE =~ ^[a-f0-9]{64}$ && $ALL =~ ^[a-f0-9]{64}$ ]]
+          sed -Ei "/^test262[[:space:]]/s/[0-9a-f]{40}/$REVISION/" oracle.lock
+          printf '%s  active\n%s  all\n' "$ACTIVE" "$ALL" > tests/test262/selection.sha256
+
+      - name: Open or refresh the update PR
+        uses: peter-evans/create-pull-request@271a8d0340265f705b14b6d32b9829c1cb33d45e # v7.0.8
+        with:
+          branch: automation/test262
+          commit-message: 'test: update Test262 vectors'
+          title: 'test: update Test262 vectors'
+          body: |
+            The active suite passed at [tc39/test262@${{ needs.check.outputs.revision }}](https://github.com/tc39/test262/commit/${{ needs.check.outputs.revision }}).
+            The runner refreshed both path hashes without changing exclusions or expected failures.
+            [Check run](${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }})
