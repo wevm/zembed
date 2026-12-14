@@ -17,12 +17,21 @@
 
 ## Overview
 
-Zembed is a mini OS for agent harnesses. The harness creates an `Os`, chooses its [programs](#programs), sets memory and execution limits, and exposes tools. The agent writes JavaScript that calls those tools.
+Zembed is a lightweight OS for agent harnesses. The harness creates an `Os` in Zig, Rust or TypeScript, chooses its [programs](#programs) and sets permissions and resource limits. The agent writes scripts that use the tools the harness exposes.
 
-In **Code Mode**, the agent can call tools in parallel and filter the results before they reach the model. Here the harness exposes `Bash` and the agent writes this script:
+**Code Mode** scripts can survive a restart. The harness can [save a snapshot](bindings/ts/examples/basic.ts) while a script waits for a tool, then restore it and supply the tool’s result. The script picks up where it left off without repeating the call.
+
+## Quick Prompt
+
+```txt
+Read https://github.com/wevm/zembed#readme, then show me how to let an agent run code in my app.
+```
+
+## Usage
+
+**Agent script.** If the harness exposes `Bash`, the agent can check two repositories in parallel and return only the changed test files. The harness runs `Bash` independently of Zembed’s proposed [shell](#shell).
 
 ```js
-// Return only the changed TypeScript tests in each repository.
 async function changedTests(repo) {
   const result = await tools.Bash({ command: `git -C ${repo} diff --name-only HEAD` })
   if (result.exit_code !== 0) throw new Error(result.stderr)
@@ -33,17 +42,7 @@ async function changedTests(repo) {
 text(await Promise.all([changedTests('api'), changedTests('web')]))
 ```
 
-JavaScript is the only [program](specs/core/000-overview/) Zembed ships today. It runs natively or in WebAssembly. `Bash` comes from the harness, independent of Zembed’s proposed [shell](#shell).
-
-## Quick Prompt
-
-```txt
-Read https://github.com/wevm/zembed#readme, then show me how to let an agent run code in my app.
-```
-
-## Usage
-
-This TypeScript harness registers one tool, `price`. The agent writes only the JavaScript in `source`.
+**Harness setup.** This minimal TypeScript example registers a single `price` tool. The agent supplies only the script in `source`.
 
 ```ts
 import { Os } from 'zembed'
