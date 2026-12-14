@@ -474,9 +474,14 @@ pub const Volume = struct {
     /// Reply data lasts until the next call. Names remain valid until volume teardown.
     pub fn apply(self: *Volume, access: Access, r: Request) Error!Reply {
         // Keep one dispatch path in the size-limited Wasm bridge. The cache holds no grant.
-        if (!wasm and r.op == .append and r.path.len != 0 and r.b.len == 0 and
+        if (!wasm and (r.op == .read or r.op == .append) and r.path.len != 0 and r.b.len == 0 and
             (std.mem.eql(u8, self.last.name, r.path) or self.cachedRelative(access.cwd, r.path)))
         {
+            if (r.op == .read) {
+                if (!allows(access.read, self.last.name)) return error.Denied;
+                if (r.a.len > max_file) return error.Limit;
+                return self.read(&self.files.items[self.last.slot], r);
+            }
             if (!allows(access.write, self.last.name)) return error.Denied;
             if (self.revision == std.math.maxInt(u32)) return error.Limit;
             try self.files.items[self.last.slot].append(&self.space, r.a);
