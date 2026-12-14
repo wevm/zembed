@@ -1,6 +1,6 @@
 # Durable jobs
 
-A stored machine holds one copy, pipeline, restricted script or manual JavaScript wait. Each step saves its cost before work and its output before return. A replacement owner resumes the saved computation without starting the command again.
+A stored machine holds one copy, pipeline, restricted script or manual JavaScript checkpoint. Each step saves its cost before work and its output before return. A replacement owner resumes the saved computation without starting the command again.
 
 **Example: release a job after one byte.**
 
@@ -132,7 +132,63 @@ An `intent` still needs independent approval. An `uncertain` result means the ca
 
 The host authenticates the snapshot and binds the tool to the same tenant and destination across restores. Snapshot, JSON argument and reply limits are 16,384, 256 and 512 bytes. Arguments require UTF-8 JSON without unpaired surrogate escapes.
 
-Reject multiple waits. The journal supports neither forks nor multi-effect ordering.
+### Deliver a batch in receipt order
+
+Use `checkpointBatch` for two to eight concurrent tool calls at one wait. Grant `16` permits the journal alone. The host checks the snapshot, all pending calls, their arguments and each destination before `acceptBatch`. Only fresh success permits one send per call and charges one unit per call.
+
+`recordReply` appends each reply in delivery order. Wait for all replies before resolving any promise. A takeover with missing replies seals the batch as `uncertain`. Keep the receipts for reconciliation and never repeat a send. Neither journal supports forks.
+
+```ts
+// Resolve B first. The replacement owner must deliver A next, without sending either call.
+import { Os, Recovery } from 'zembed'
+import { javascript } from 'zembed/programs'
+
+const store = Recovery.memory()
+const owner = await Os.createStored({ grants: 16, store })
+await using vm = await Os.create({ programs: [javascript()] })
+const source = `const tasks = [tools.next(0), tools.next(0)]
+  const winner = await Promise.race(tasks)
+  await tools.edit(winner + '/' + (await Promise.all(tasks)).join(''))`
+const cell = vm.js.spawn({ source })
+const id = 'race'
+const encode = new TextEncoder()
+const calls = cell.state.pending.map((wait, index) => {
+  if (wait.type !== 'tool' || wait.name !== 'next' || wait.input !== 0 || wait.id !== index + 1)
+    throw new Error('Denied')
+  return { call: wait.id, tool: wait.name, arguments: encode.encode('0') }
+})
+if (calls.length !== 2) throw new Error('Expected two waits')
+const request = { id, calls, snapshot: cell.snapshot() }
+await owner.checkpointBatch(request)
+await owner.acceptBatch(request)
+await owner.recordReply({ id, call: 2, reply: encode.encode('B') })
+await owner.recordReply({ id, call: 1, reply: encode.encode('A') })
+cell.resolve({ id: 2, value: 'B' })
+await owner.advanceBatch({ id, call: 2, snapshot: cell.snapshot() })
+cell.close()
+
+// After authorized takeover, check the remaining waiter before delivery.
+const next = await Os.restoreStored({ grants: 16, store, takeover: true })
+const saved = await next.getBatch(id)
+if (saved.phase !== 'recorded') throw new Error('Stop and reconcile')
+const resumed = vm.js.restore({ snapshot: saved.snapshot })
+try {
+  for (const { call, reply } of saved.replies.slice(saved.cursor)) {
+    const [wait] = resumed.state.pending
+    if (resumed.state.pending.length !== 1 || wait?.type !== 'tool' || wait.id !== call ||
+        wait.name !== 'next' || wait.input !== 0) throw new Error('Wrong wait')
+    resumed.resolve({ id: call, value: new TextDecoder().decode(reply) })
+    await next.advanceBatch({ id, call, snapshot: resumed.snapshot() })
+  }
+  console.log(resumed.state.pending) // Proposed edit B/AB. Never dispatch it here.
+} finally {
+  resumed.close()
+}
+```
+
+`advanceBatch` saves the next cursor and post-delivery snapshot together. If publication fails, discard the local cell and reload the head. Sorting the suffix by call number can change both the race winner and the next edit.
+
+Each batch snapshot may use up to 20,480 bytes. The single-call argument and reply limits apply per call. The host defines the opaque reply encoding, including rejection. Preserve the VM limits separately. The final delivery seals this batch. A new wait requires separate approval.
 
 ### Recover after a process exits
 

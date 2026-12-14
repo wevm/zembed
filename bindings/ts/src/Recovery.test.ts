@@ -88,6 +88,220 @@ async function pendingAppend(lib: readonly ('node' | 'web')[] = []) {
   }
 }
 
+async function pendingPair() {
+  await using vm = await Os.create({ programs: [javascript()] })
+  const source = `await tools.edit(await Promise.all([tools.next(0), tools.next(0)]))`
+  const cell = vm.js.spawn({ source })
+  try {
+    const calls = [1, 2].map((call) => ({ arguments: Uint8Array.of(48), call, tool: 'next' }))
+    expect(cell.state.pending).toStrictEqual([
+      { id: 1, input: 0, name: 'next', type: 'tool' },
+      { id: 2, input: 0, name: 'next', type: 'tool' },
+    ])
+    return { calls, id: 'copy', snapshot: cell.snapshot() }
+  } finally {
+    cell.close()
+  }
+}
+
+describe('checkpointBatch', () => {
+  test('bounds calls, arguments, replies and both snapshots', async () => {
+    const store = Recovery.memory()
+    const os = await Os.createStored({ grants: 16, store })
+    const id = 'copy'
+    const args = new TextEncoder().encode('0'.padEnd(256))
+    const calls = Array.from({ length: 8 }, (_, i) => ({
+      arguments: args,
+      call: i + 1,
+      tool: 'x'.repeat(64),
+    }))
+    const snapshot = new Uint8Array(20480)
+    const request = { calls, id, snapshot }
+    const invalid = { code: 'invalid' }
+    const before = await store.load('default')
+    for (const change of [
+      { calls: calls.slice(1, 2) },
+      { calls: calls.concat(calls) },
+      { calls: calls.map((row) => ({ ...row, call: 1 })) },
+      { calls: calls.map((row) => ({ ...row, call: row.call + 2 ** 32 })) },
+      { calls: calls.map((row) => ({ ...row, arguments: Uint8Array.of(123) })) },
+      { calls: calls.map((row) => ({ ...row, arguments: new Uint8Array(257) })) },
+      { snapshot: new Uint8Array(20481) },
+    ])
+      await expect(os.checkpointBatch({ ...request, ...change })).rejects.toMatchObject(invalid)
+    expect(await store.load('default')).toStrictEqual(before)
+
+    await os.checkpointBatch(request)
+    await os.acceptBatch(request)
+    for (const size of [0, 513])
+      await expect(
+        os.recordReply({ call: 1, id, reply: new Uint8Array(size) }),
+      ).rejects.toMatchObject(invalid)
+    const replies = calls.map((row) => ({
+      call: row.call,
+      reply: new Uint8Array(512).fill(row.call),
+    }))
+    for (const row of replies) await os.recordReply({ ...row, id })
+    await expect(os.acceptBatch(request)).rejects.toMatchObject({ code: 'busy' })
+    await expect(
+      os.advanceBatch({ call: 1, id, snapshot: new Uint8Array(20481) }),
+    ).rejects.toMatchObject(invalid)
+    await os.advanceBatch({ call: 1, id, snapshot })
+    expect(await os.getBatch(id)).toStrictEqual({
+      calls,
+      cursor: 1,
+      fuel: 8,
+      phase: 'recorded',
+      replies,
+      snapshot,
+    })
+  })
+})
+
+describe('acceptBatch', () => {
+  test('requires fresh grants, exact inputs and enough fuel for all calls', async () => {
+    const store = Recovery.memory()
+    const request = await pendingPair()
+    const denied = { code: 'permission-denied' }
+    const other = await Os.createStored({ grants: 15, id: 'other', store })
+    await expect(other.checkpointBatch(request)).rejects.toMatchObject(denied)
+    const small = await Os.createStored({ fuel: 1, grants: 16, id: 'small', store })
+    await small.checkpointBatch(request)
+    await expect(small.acceptBatch(request)).rejects.toMatchObject({ code: 'limited' })
+
+    const os = await Os.createStored({ grants: 16, store })
+    const copy = structuredClone(request)
+    const saving = os.checkpointBatch(copy)
+    copy.snapshot.fill(0)
+    copy.calls[0]?.arguments.fill(0)
+    await saving
+    const before = await store.load('default')
+    await expect(Os.restoreStored({ grants: 15, store, takeover: true })).rejects.toMatchObject(
+      denied,
+    )
+    await expect(os.fork({ fuel: 10, grants: 16, id: 'branch' })).rejects.toMatchObject({
+      code: 'not-checkpointable',
+    })
+    const { calls, id, snapshot } = request
+    const duplicate = calls.map((row) => ({ ...row, call: 1 }))
+    await expect(os.acceptBatch({ calls: duplicate, id, snapshot })).rejects.toMatchObject({
+      code: 'invalid',
+    })
+    for (const change of [
+      { calls: calls.toReversed() },
+      { calls: calls.map((row) => ({ ...row, arguments: Uint8Array.of(48, 32) })) },
+      { calls: calls.map((row) => ({ ...row, tool: 'other' })) },
+      { id: 'other' },
+      { snapshot: copy.snapshot },
+    ])
+      await expect(os.acceptBatch({ ...request, ...change })).rejects.toMatchObject(denied)
+    expect(await store.load('default')).toStrictEqual(before)
+    expect(await os.getBatch(id)).toStrictEqual({
+      calls,
+      cursor: 0,
+      fuel: 0,
+      phase: 'intent',
+      replies: [],
+      snapshot,
+    })
+    const cloned = structuredClone(request)
+    const accepting = os.acceptBatch(cloned)
+    cloned.snapshot.fill(0)
+    cloned.calls[1]?.arguments.fill(0)
+    await accepting
+    await expect(os.acceptBatch(request)).rejects.toMatchObject({ code: 'busy' })
+  })
+})
+
+describe('recordReply', () => {
+  test('fences the old writer and seals a partial batch without replay', async () => {
+    const store = Recovery.memory()
+    const os = await Os.createStored({ grants: 16, store })
+    const request = await pendingPair()
+    const { calls, id, snapshot } = request
+    const busy = { code: 'busy' }
+    const first = { call: 2, reply: Uint8Array.of(66) }
+    const last = { call: 1, id, reply: Uint8Array.of(65) }
+    await os.checkpointBatch(request)
+    await expect(os.recordReply(last)).rejects.toMatchObject(busy)
+    await os.acceptBatch(request)
+    await expect(os.recordReply({ ...last, call: 3 })).rejects.toMatchObject({
+      code: 'permission-denied',
+    })
+    await os.recordReply({ ...first, id })
+    await expect(os.recordReply({ ...first, id })).rejects.toMatchObject(busy)
+    await expect(os.advanceBatch({ call: 2, id, snapshot })).rejects.toMatchObject(busy)
+    const next = await Os.restoreStored({ grants: 16, store, takeover: true })
+    await expect(os.recordReply(last)).rejects.toMatchObject({ code: 'ownership-lost' })
+    await expect(next.recordReply(last)).rejects.toMatchObject(busy)
+    await expect(next.acceptBatch(request)).rejects.toMatchObject(busy)
+    await expect(next.advanceBatch({ call: 2, id, snapshot })).rejects.toMatchObject(busy)
+    expect(await next.getBatch(id)).toStrictEqual({
+      calls,
+      cursor: 0,
+      fuel: 2,
+      phase: 'uncertain',
+      replies: [first],
+      snapshot,
+    })
+  })
+})
+
+describe('advanceBatch', () => {
+  test('retains receipt order and restores only the suffix after takeover', async () => {
+    const store = Recovery.memory()
+    const os = await Os.createStored({ grants: 16, store })
+    const request = await pendingPair()
+    const { calls, id, snapshot } = request
+    await os.checkpointBatch(request)
+    await os.acceptBatch(request)
+    const replies = [2, 1].map((call) => ({ call, reply: Uint8Array.of(64 + call) }))
+    for (const reply of replies) await os.recordReply({ ...reply, id })
+    await expect(os.advanceBatch({ call: 1, id, snapshot })).rejects.toMatchObject({
+      code: 'permission-denied',
+    })
+
+    await using vm = await Os.create({ programs: [javascript()] })
+    const cell = vm.js.restore({ snapshot })
+    try {
+      cell.resolve({ id: 2, value: 'B' })
+      const updated = cell.snapshot()
+      await os.advanceBatch({ call: 2, id, snapshot: updated })
+      const next = await Os.restoreStored({ grants: 16, store, takeover: true })
+      await expect(os.getBatch(id)).rejects.toMatchObject({ code: 'ownership-lost' })
+      const saved = await next.getBatch(id)
+      expect(saved).toStrictEqual({
+        calls,
+        cursor: 1,
+        fuel: 2,
+        phase: 'recorded',
+        replies,
+        snapshot: updated,
+      })
+      const restored = vm.js.restore({ snapshot: saved.snapshot })
+      try {
+        expect(restored.state.pending.map((entry) => entry.id)).toStrictEqual([1])
+        restored.resolve({ id: 1, value: 'A' })
+        expect(restored.state.pending).toStrictEqual([
+          { id: 3, input: ['A', 'B'], name: 'edit', type: 'tool' },
+        ])
+        const final = { call: 1, id, snapshot: restored.snapshot() }
+        await next.advanceBatch(final)
+        await expect(next.advanceBatch(final)).rejects.toMatchObject({ code: 'busy' })
+        expect(await next.getBatch(id)).toStrictEqual({
+          ...saved,
+          cursor: 2,
+          snapshot: final.snapshot,
+        })
+      } finally {
+        restored.close()
+      }
+    } finally {
+      cell.close()
+    }
+  })
+})
+
 describe('checkpointCell', () => {
   test.each(['node', 'web'] as const)('stores a waiting %s cell', async (image) => {
     const store = Recovery.memory()
@@ -426,7 +640,7 @@ describe('scope', () => {
 })
 
 describe('restoreStored', () => {
-  test.each([18304, 18305])(
+  test.each([18304, 18305, 51072, 51073])(
     'rejects a malformed %i-byte head without publication',
     async (size) => {
       const store = Recovery.memory()

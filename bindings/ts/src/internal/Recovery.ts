@@ -1,6 +1,9 @@
 /** Copy one bounded transition across the src/recovery/bridge.zig ABI. @module */
 import { RecoveryError } from '../Errors.js'
 import type {
+  AdvanceBatch,
+  Batch,
+  BatchCheckpoint,
   Cell,
   Checkpoint,
   Job,
@@ -12,7 +15,8 @@ import type {
 } from '../Recovery.js'
 import * as Wasm from './Wasm.js'
 
-const capacity = 18 << 10
+const capacity = 50 << 10
+const maxBatchSnapshot = 20 << 10
 const maxSnapshot = 16 << 10
 const errors = [
   'invalid',
@@ -58,11 +62,64 @@ function bounded(bytes: Uint8Array, limit: number) {
     throw new RecoveryError('invalid')
 }
 
-function payload(call: number, size: number) {
+function validateCall(call: number) {
   if (!Number.isInteger(call) || call < 1 || call > 0xffffffff) throw new RecoveryError('invalid')
+}
+
+function payload(call: number, size: number) {
+  validateCall(call)
   const input = new Uint8Array(size)
   new DataView(input.buffer).setUint32(0, call, true)
   return input
+}
+
+/** Pair the next receipt with its post-delivery snapshot. */
+export function advance(options: AdvanceBatch) {
+  const { call, id, snapshot } = options
+  if (Object.keys(options).some((key) => !['call', 'id', 'snapshot'].includes(key)))
+    throw new RecoveryError('not-checkpointable')
+  identifier(id)
+  bounded(snapshot, maxBatchSnapshot)
+  const input = payload(call, 4 + snapshot.length)
+  input.set(snapshot, 4)
+  return { input, job: id, op: 21 }
+}
+
+/** Capture the original call order and JSON bytes before admission or the acceptance fence. */
+export function batch(options: BatchCheckpoint, op: 18 | 19) {
+  const { calls, id, snapshot } = options
+  if (Object.keys(options).some((key) => !['calls', 'id', 'snapshot'].includes(key)))
+    throw new RecoveryError('not-checkpointable')
+  identifier(id)
+  bounded(snapshot, maxBatchSnapshot)
+  if (!Array.isArray(calls) || calls.length < 2 || calls.length > 8)
+    throw new RecoveryError('invalid')
+
+  const count = calls.length
+  const bytes = new Uint8Array(16 + count * (72 + 256) + snapshot.length)
+  const seen = new Set<number>()
+  const view = new DataView(bytes.buffer)
+  view.setUint32(0, count, true)
+  view.setUint32(12, snapshot.length, true)
+  let offset = 16
+  for (let i = 0; i < count; i++) {
+    const entry = calls[i]
+    if (!entry || typeof entry !== 'object') throw new RecoveryError('invalid')
+    if (Object.keys(entry).some((key) => !['arguments', 'call', 'tool'].includes(key)))
+      throw new RecoveryError('not-checkpointable')
+    const { arguments: args, call, tool } = entry
+    validateCall(call)
+    if (seen.has(call)) throw new RecoveryError('invalid')
+    seen.add(call)
+    bounded(args, 256)
+    view.setUint32(offset, call, true)
+    bytes.set(identifier(tool), offset + 4)
+    view.setUint32(offset + 68, args.length, true)
+    bytes.set(args, offset + 72)
+    offset += 72 + args.length
+  }
+  bytes.set(snapshot, offset)
+  return { input: bytes.subarray(0, offset + snapshot.length), job: id, op }
 }
 
 /** Capture every byte before the store fence or a lazy image load can yield. */
@@ -83,6 +140,60 @@ export function checkpoint(options: Checkpoint) {
   input.set(snapshot, 72)
   input.set(args, 72 + snapshot.length)
   return { input, job: id, op: 14 }
+}
+
+function decodeBatch(bytes: Uint8Array): Batch {
+  const phase = phases[bytes[0] ?? -1]
+  if (!phase || bytes.length < 21) throw new RecoveryError('invalid')
+  const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.length)
+  const fuel = view.getUint32(1, true)
+  const count = view.getUint32(5, true)
+  const cursor = view.getUint32(9, true)
+  const received = view.getUint32(13, true)
+  const size = view.getUint32(17, true)
+  if (count < 2 || count > 8 || received > count || cursor > received)
+    throw new RecoveryError('invalid')
+  if ((phase === 'recorded') !== (received === count) || (phase === 'intent' && received))
+    throw new RecoveryError('invalid')
+  if (cursor && phase !== 'recorded') throw new RecoveryError('invalid')
+
+  let offset = 21
+  function take(length: number) {
+    if (offset + length > bytes.length) throw new RecoveryError('invalid')
+    const value = bytes.subarray(offset, offset + length)
+    offset += length
+    return value
+  }
+
+  const calls = []
+  const pending = new Set<number>()
+  for (let i = 0; i < count; i++) {
+    const start = offset
+    const header = take(72)
+    const call = view.getUint32(start, true)
+    const tool = new TextDecoder().decode(header.subarray(4, 68)).replace(/\0+$/, '')
+    const args = take(view.getUint32(start + 68, true))
+    if (!call || pending.has(call)) throw new RecoveryError('invalid')
+    pending.add(call)
+    identifier(tool)
+    bounded(args, 256)
+    calls.push({ arguments: args, call, tool })
+  }
+  const snapshot = take(size)
+  bounded(snapshot, maxBatchSnapshot)
+
+  const replies = []
+  for (let i = 0; i < received; i++) {
+    const start = offset
+    take(8)
+    const call = view.getUint32(start, true)
+    const reply = take(view.getUint32(start + 4, true))
+    if (!pending.delete(call)) throw new RecoveryError('invalid')
+    bounded(reply, 512)
+    replies.push({ call, reply })
+  }
+  if (offset !== bytes.length) throw new RecoveryError('invalid')
+  return { calls, cursor, fuel, phase, replies, snapshot }
 }
 
 function decodeCell(bytes: Uint8Array): Cell {
@@ -134,7 +245,7 @@ export async function load(options: StoredOptions) {
     if (policy !== initial) validate(policy)
     const size = input?.length ?? 0
     if (head.length > capacity - prefix) throw new RecoveryError('storage')
-    if ((op !== 14 && size > 4096) || head.length + size > capacity - prefix)
+    if ((op < 14 && size > 4096) || head.length + size > capacity - prefix)
       throw new RecoveryError('invalid')
     const bytes = new Uint8Array(wasm.memory.buffer, ptr, capacity)
     bytes.fill(0, 0, prefix)
@@ -191,6 +302,9 @@ export async function load(options: StoredOptions) {
       return run(head, { input: input.subarray(0, 68), job, op: 15 })
     },
     admit,
+    batch(head: Uint8Array, job: string) {
+      return decodeBatch(run(head, { job, op: 22 }))
+    },
     cell,
     fuel,
     id,
@@ -203,15 +317,6 @@ export async function load(options: StoredOptions) {
     },
     get module() {
       return image.module
-    },
-    record(head: Uint8Array, options: RecordEffect) {
-      const { call, id, reply } = options
-      if (Object.keys(options).some((key) => !['call', 'id', 'reply'].includes(key)))
-        throw new RecoveryError('not-checkpointable')
-      bounded(reply, 512)
-      const input = payload(call, 4 + reply.length)
-      input.set(reply, 4)
-      return run(head, { input, job: id, op: 16 })
     },
     run,
     spawn(head: Uint8Array, options: Spawn) {
@@ -231,4 +336,16 @@ export async function load(options: StoredOptions) {
       return admit(head, { input: source, job: id, op: name === 'python' ? 12 : 13 })
     },
   }
+}
+
+/** Record opaque result bytes for one effect or a single call in a batch. */
+export function record(options: RecordEffect, op: 16 | 20) {
+  const { call, id, reply } = options
+  if (Object.keys(options).some((key) => !['call', 'id', 'reply'].includes(key)))
+    throw new RecoveryError('not-checkpointable')
+  identifier(id)
+  bounded(reply, 512)
+  const input = payload(call, 4 + reply.length)
+  input.set(reply, 4)
+  return { input, job: id, op }
 }

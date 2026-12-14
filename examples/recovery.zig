@@ -4,6 +4,18 @@ const sdk = @import("sdk");
 const expect = std.testing.expect;
 const expectError = std.testing.expectError;
 const equal = std.testing.expectEqualStrings;
+const Owner = sdk.Os.StoredOwner;
+
+const order_source =
+    \\
+    \\  const tasks = [tools.next(0), tools.next(0), tools.next(0)]
+    \\  let order = ''
+    \\  for (const task of tasks) task.then(v => { order += v })
+    \\  const winner = await Promise.race(tasks)
+    \\  const values = await Promise.all(tasks)
+    \\  await tools.edit(winner + '/' + order + '/' + values.join(''))
+    \\
+;
 
 const Script = struct {
     spawn: sdk.Os.StoredOwner.SpawnScript,
@@ -30,11 +42,25 @@ pub fn main(init: std.process.Init) !void {
     const store = memory.store();
     const arena = init.arena.allocator();
     const args = try init.minimal.args.toSlice(arena);
+    if (args.len == 4) {
+        const crash = std.mem.eql(u8, args[1], "crash-order");
+        if (!crash and !std.mem.eql(u8, args[1], "create-order")) return error.InvalidCommand;
+        const order = args[2];
+        if (order.len != 3 or args[3].len != 1 or args[3][0] < '0' or args[3][0] > '2')
+            return error.InvalidCommand;
+        for ("ABC") |letter| {
+            if (std.mem.indexOfScalar(u8, order, letter) == null) return error.InvalidCommand;
+        }
+        try checkpointOrder(init, store, "default", order, args[3][0] - '0');
+        return writeHead(init, store, crash);
+    }
     if (args.len == 1) {
         try denials(init, store);
         try narrowing(init, store);
         try branches(init, store);
         try takeover(init, store);
+        try checkpointOrder(init, store, "ordered", "CAB", 1);
+        try resumeOrder(init, store, "ordered");
         for ([_][]const u8{ "js", "lost" }) |id| {
             const record = std.mem.eql(u8, id, "js");
             try checkpointJs(init, store, id, record);
@@ -61,13 +87,23 @@ pub fn main(init: std.process.Init) !void {
             .store = store,
             .grants = 1,
         }));
-    } else if (args.len == 2) {
-        const command = args[1];
+        return transfer(init, store, null);
+    }
+    if (args.len != 2) return error.InvalidCommand;
+    return transfer(init, store, args[1]);
+}
+
+fn transfer(init: std.process.Init, store: sdk.Os.JobStore, action: ?[]const u8) !void {
+    if (action) |command| {
+        if (std.mem.eql(u8, command, "resume-order")) {
+            try readHead(init, store);
+            return resumeOrder(init, store, "default");
+        }
         inline for (.{ "js", "lost" }) |name| {
             const record = std.mem.eql(u8, name, "js");
             if (std.mem.eql(u8, command, "create-" ++ name)) {
                 try checkpointJs(init, store, "default", record);
-                return writeHead(init, store);
+                return writeHead(init, store, false);
             }
             if (std.mem.eql(u8, command, "resume-" ++ name)) {
                 try readHead(init, store);
@@ -77,7 +113,7 @@ pub fn main(init: std.process.Init) !void {
         inline for (scripts) |script| {
             if (std.mem.eql(u8, command, "create-" ++ script.spawn.name)) {
                 try checkpointScript(init, store, "default", script);
-                return writeHead(init, store);
+                return writeHead(init, store, false);
             }
             if (std.mem.eql(u8, command, "resume-" ++ script.spawn.name)) {
                 try readHead(init, store);
@@ -86,11 +122,11 @@ pub fn main(init: std.process.Init) !void {
         }
         if (std.mem.eql(u8, command, "create")) {
             try checkpoint(init, store);
-            return writeHead(init, store);
+            return writeHead(init, store, false);
         }
         if (!std.mem.eql(u8, command, "resume")) return error.InvalidCommand;
         try readHead(init, store);
-    } else return error.InvalidCommand;
+    }
 
     var os = try sdk.Os.restoreStored(init.gpa, init.io, .{
         .store = store,
@@ -107,21 +143,217 @@ pub fn main(init: std.process.Init) !void {
     try std.Io.File.stdout().writeStreamingAll(init.io, job.stdout);
 }
 
-fn writeHead(init: std.process.Init, store: sdk.Os.JobStore) !void {
-    const bytes = try init.arena.allocator().alloc(u8, 18 << 10);
+fn writeHead(init: std.process.Init, store: sdk.Os.JobStore, crash: bool) !void {
+    const bytes = try init.arena.allocator().alloc(u8, 28 << 10);
     const head = (try store.load(store.context, "default", bytes)) orelse return error.NotFound;
-    return std.Io.File.stdout().writeStreamingAll(init.io, bytes[0..head.len]);
+    const stdout = std.Io.File.stdout();
+    if (crash) {
+        var size: [4]u8 = undefined;
+        std.mem.writeInt(u32, &size, head.len, .little);
+        try stdout.writeStreamingAll(init.io, &size);
+    }
+    try stdout.writeStreamingAll(init.io, bytes[0..head.len]);
+    if (crash) {
+        var byte: [1]u8 = undefined;
+        var stdin = std.Io.File.stdin().readerStreaming(init.io, &byte);
+        _ = try stdin.interface.takeByte();
+    }
 }
 
 fn readHead(init: std.process.Init, store: sdk.Os.JobStore) !void {
     var stdin = std.Io.File.stdin().readerStreaming(init.io, &.{});
-    const bytes = try stdin.interface.allocRemaining(init.arena.allocator(), .limited(18 << 10));
+    const bytes = try stdin.interface.allocRemaining(init.arena.allocator(), .limited(28 << 10));
     const result = try store.compare_exchange(store.context, .{
         .id = "default",
         .expected = null,
         .head = bytes,
     });
     try expect(result == .stored);
+}
+
+fn checkpointOrder(
+    init: std.process.Init,
+    store: sdk.Os.JobStore,
+    id: []const u8,
+    order: []const u8,
+    cursor: u32,
+) !void {
+    var vm = try sdk.Os.create(init.gpa, init.io, .{ .programs = &.{sdk.javascript(.{})} });
+    defer vm.deinit();
+    var cell = try vm.js.spawn(.{ .source = order_source });
+    defer cell.deinit();
+    const state = cell.state();
+    try expect(state.status == .waiting);
+    var calls: [3]Owner.BatchCall = undefined;
+    try expect(state.pending.len == calls.len);
+    for (state.pending, &calls, 1..) |call, *approved, number| {
+        try expect(call.id == number);
+        try expect(call.timer_ms == null);
+        try equal("next", call.tool);
+        try equal("0", call.input);
+        approved.* = .{ .call = call.id, .tool = call.tool, .arguments = call.input };
+    }
+    var bytes: [20 << 10]u8 = undefined;
+    var writer: std.Io.Writer = .fixed(&bytes);
+    try cell.snapshot(&writer);
+    const request: Owner.BatchRequest = .{
+        .id = "copy",
+        .calls = &calls,
+        .snapshot = writer.buffered(),
+    };
+    if (std.mem.eql(u8, id, "ordered")) try batchDenials(init, store, request);
+    var os = try sdk.Os.createStored(init.gpa, init.io, .{
+        .store = store,
+        .id = id,
+        .grants = 16,
+    });
+    defer os.deinit();
+    try os.checkpointBatch(request);
+    try os.acceptBatch(request);
+    for (order, 0..) |letter, i| {
+        try os.recordReply(.{
+            .id = request.id,
+            .call = letter - 'A' + 1,
+            .reply = order[i..][0..1],
+        });
+    }
+    var buffer: [28 << 10]u8 = undefined;
+    const saved = try os.getBatch(.{ .id = request.id, .buffer = &buffer });
+    try expect(saved.phase == .recorded);
+    try expect(saved.cursor == 0);
+    try expect(saved.replies.len == 3);
+    for (saved.replies, order) |reply, letter| try equal(&.{letter}, reply.reply);
+    if (std.mem.eql(u8, id, "ordered")) {
+        try expectError(error.PermissionDenied, os.advanceBatch(.{
+            .id = request.id,
+            .call = saved.replies[1].call,
+            .snapshot = request.snapshot,
+        }));
+    }
+    try deliver(&os, &cell, saved.replies[0..cursor]);
+}
+
+fn batchDenials(init: std.process.Init, store: sdk.Os.JobStore, request: Owner.BatchRequest) !void {
+    var denied = try sdk.Os.createStored(init.gpa, init.io, .{
+        .store = store,
+        .id = "no-order",
+        .grants = 15,
+    });
+    defer denied.deinit();
+    try expectError(error.PermissionDenied, denied.checkpointBatch(request));
+    var os = try sdk.Os.createStored(init.gpa, init.io, .{
+        .store = store,
+        .id = "partial",
+        .grants = 16,
+    });
+    defer os.deinit();
+    try os.checkpointBatch(request);
+    var other = request;
+    other.calls = &.{ request.calls[1], request.calls[0], request.calls[2] };
+    try expectError(error.PermissionDenied, os.acceptBatch(other));
+    other = request;
+    other.snapshot = request.snapshot[1..];
+    try expectError(error.PermissionDenied, os.acceptBatch(other));
+    const first: Owner.Record = .{ .id = request.id, .call = 3, .reply = "C" };
+    try expectError(error.Busy, os.recordReply(first));
+    try os.acceptBatch(request);
+    try expectError(error.Busy, os.acceptBatch(request));
+    try expectError(error.PermissionDenied, os.recordReply(.{
+        .id = request.id,
+        .call = 4,
+        .reply = "D",
+    }));
+    try os.recordReply(first);
+    try expectError(error.Busy, os.recordReply(first));
+    var next = try sdk.Os.restoreStored(init.gpa, init.io, .{
+        .store = store,
+        .id = "partial",
+        .grants = 16,
+        .takeover = true,
+    });
+    defer next.deinit();
+    const late: Owner.Record = .{ .id = request.id, .call = 1, .reply = "A" };
+    try expectError(error.OwnershipLost, os.recordReply(late));
+    try expectError(error.Busy, next.acceptBatch(request));
+    try expectError(error.Busy, next.recordReply(late));
+    try expectError(error.Busy, next.advanceBatch(.{
+        .id = request.id,
+        .call = first.call,
+        .snapshot = request.snapshot,
+    }));
+    var buffer: [28 << 10]u8 = undefined;
+    const saved = try next.getBatch(.{ .id = request.id, .buffer = &buffer });
+    try expect(saved.phase == .uncertain);
+    try expect(saved.cursor == 0);
+    try expect(saved.replies.len == 1);
+    try equal("C", saved.replies[0].reply);
+}
+
+fn deliver(os: *Owner, cell: *sdk.Cell, replies: []const Owner.Reply) !void {
+    var bytes: [20 << 10]u8 = undefined;
+    for (replies) |reply| {
+        try expect(reply.call >= 1 and reply.call <= 3);
+        const letter = "ABC"[reply.call - 1];
+        try equal(&.{letter}, reply.reply);
+        try cell.resolve(.{ .id = reply.call, .value = &.{ '"', reply.reply[0], '"' } });
+        var writer: std.Io.Writer = .fixed(&bytes);
+        try cell.snapshot(&writer);
+        try os.advanceBatch(.{
+            .id = "copy",
+            .call = reply.call,
+            .snapshot = writer.buffered(),
+        });
+    }
+}
+
+fn resumeOrder(init: std.process.Init, store: sdk.Os.JobStore, id: []const u8) !void {
+    var os = try sdk.Os.restoreStored(init.gpa, init.io, .{
+        .store = store,
+        .id = id,
+        .grants = 16,
+        .takeover = true,
+    });
+    defer os.deinit();
+    var buffer: [28 << 10]u8 = undefined;
+    const saved = try os.getBatch(.{ .id = "copy", .buffer = &buffer });
+    try expect(saved.phase == .recorded);
+    try expect(saved.fuel == 3);
+    try expect(saved.calls.len == 3);
+    for (saved.calls, 1..) |call, number| {
+        try expect(call.call == number);
+        try equal("next", call.tool);
+        try equal("0", call.arguments);
+    }
+    var vm = try sdk.Os.create(init.gpa, init.io, .{ .programs = &.{sdk.javascript(.{})} });
+    defer vm.deinit();
+    var cell = try vm.js.restore(saved.snapshot);
+    defer cell.deinit();
+    const suffix = saved.replies[saved.cursor..];
+    const waits = cell.state().pending;
+    try expect(waits.len == suffix.len);
+    for (waits) |wait| {
+        try expect(wait.timer_ms == null);
+        try equal("next", wait.tool);
+        try equal("0", wait.input);
+        for (suffix) |reply| {
+            if (reply.call == wait.id) break;
+        } else return error.UnexpectedCall;
+    }
+    try deliver(&os, &cell, suffix);
+    const state = cell.state();
+    try expect(state.status == .waiting);
+    try expect(state.pending.len == 1);
+    const edit = state.pending[0];
+    try expect(edit.id == 4);
+    try equal("edit", edit.tool);
+    const arena = init.arena.allocator();
+    const value = try std.json.parseFromSliceLeaky([]const u8, arena, edit.input, .{});
+    const final = try os.getBatch(.{ .id = "copy", .buffer = &buffer });
+    try expect(final.cursor == 3);
+    try expect(final.phase == .recorded);
+    if (std.mem.eql(u8, id, "default"))
+        return std.Io.File.stdout().writeStreamingAll(init.io, value);
+    try equal("C/CAB/ABC", value);
 }
 
 fn pending(state: sdk.State) !sdk.Call {

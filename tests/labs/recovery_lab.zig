@@ -1,25 +1,50 @@
-//! Compare R1 to R4 with every attempt in Recovery.tla, including refusals.
+//! Compare R1 to R6 with every attempt in Recovery.tla, including refusals.
 const std = @import("std");
 const graph = @import("graph");
 const recovery = @import("recovery");
 const assert = std.debug.assert;
 
-fn advance(state: recovery.State, node: graph.Node) !recovery.State {
-    const event = std.meta.stringToEnum(recovery.Event, node.get("event")) orelse
-        return error.UnknownEvent;
+const receipts = [_]u32{ 3, 1, 2 };
+const Job = struct {
+    phase: recovery.State = .idle,
+    recorded: bool = false,
+    cursor: u32 = 0,
+};
+
+fn advance(state: Job, node: graph.Node) !Job {
     assert(!node.initial);
-    assert(std.mem.eql(u8, @tagName(state), node.get("prior")));
-    const next = recovery.step(state, event);
-    const phase = node.get("phase");
-    if ((next != null) != node.boolean("accepted") or
-        !std.mem.eql(u8, @tagName(next orelse state), phase))
-    {
-        std.debug.print("{t} + {t}: found {?t}, model {s} accepted={s}\n", .{
-            state, event, next, phase, node.get("accepted"),
-        });
-        return error.Mismatch;
+    assert(std.mem.eql(u8, @tagName(state.phase), node.get("prior")));
+    assert(state.cursor == node.int("before"));
+    const name = node.get("event");
+    var next = state;
+    if (std.mem.eql(u8, name, "record")) {
+        assert(state.phase == .accepted);
+        next.recorded = true;
+        if (!node.boolean("accepted")) return error.MissingRecord;
+    } else if (std.mem.eql(u8, name, "resume")) {
+        assert(state.recorded);
+        if (node.boolean("accepted") != (state.phase == .accepted)) return error.BadResume;
+    } else if (std.mem.eql(u8, name, "deliver")) {
+        assert(state.recorded);
+        const supplied = node.int("supplied");
+        // Even a matching call must fail at the end of the journal.
+        const call = if (state.cursor < receipts.len) receipts[state.cursor] else supplied;
+        const cursor = recovery.deliver(call, supplied, state.cursor, receipts.len);
+        if ((cursor != null) != node.boolean("accepted")) return error.BadDelivery;
+        if (cursor) |n| {
+            next.cursor = n;
+            if (n == receipts.len)
+                next.phase = recovery.step(state.phase, .seal_effect) orelse return error.NoSeal;
+        }
+    } else {
+        const event = std.meta.stringToEnum(recovery.Event, name) orelse return error.UnknownEvent;
+        const phase = recovery.step(state.phase, event);
+        if ((phase != null) != node.boolean("accepted")) return error.BadTransition;
+        next.phase = phase orelse state.phase;
     }
-    return next orelse state;
+    if (next.cursor != node.int("cursor") or next.recorded != node.boolean("recorded") or
+        !std.mem.eql(u8, @tagName(next.phase), node.get("phase"))) return error.Mismatch;
+    return next;
 }
 
 pub fn main(init: std.process.Init) !void {
@@ -31,13 +56,16 @@ pub fn main(init: std.process.Init) !void {
     if (g.initials.len != 1) return error.OneInitialState;
     const events = std.enums.values(recovery.Event);
     const states = std.enums.values(recovery.State);
-    // The initial node precedes one node for every possible state and event pair.
-    if (g.nodes.len != 1 + events.len * states.len) return error.IncompleteGraph;
+    // Each recorded cursor adds one resume and every supplied call, even after completion.
+    const width = receipts.len + 1;
+    const protocol_nodes = 1 + events.len * states.len;
+    if (g.nodes.len != protocol_nodes + 1 + width * width) return error.IncompleteGraph;
     for (g.outgoing, 0..) |out, source| {
-        var state: recovery.State = .idle;
+        var state: Job = .{};
         for (try g.pathTo(arena, source)) |e| state = try advance(state, g.nodes[g.edges[e].to]);
-        assert(std.mem.eql(u8, @tagName(state), g.nodes[source].get("phase")));
-        if (out.len != events.len) return error.MissingAttempt;
+        assert(std.mem.eql(u8, @tagName(state.phase), g.nodes[source].get("phase")));
+        const attempts = events.len + @as(u32, @intFromBool(state.phase == .accepted));
+        if (out.len != (if (state.recorded) width else attempts)) return error.MissingAttempt;
         for (out) |e| {
             assert(g.edges[e].from == source);
             _ = try advance(state, g.nodes[g.edges[e].to]);
@@ -47,10 +75,10 @@ pub fn main(init: std.process.Init) !void {
     var rng: std.Random.DefaultPrng = .init(20261214);
     for (0..1000) |_| {
         var at = g.initials[0];
-        var state: recovery.State = .idle;
+        var state: Job = .{};
         for (0..60) |_| {
             const out = g.outgoing[at];
-            at = g.edges[out[rng.random().uintLessThan(u32, events.len)]].to;
+            at = g.edges[out[rng.random().uintLessThan(u32, @intCast(out.len))]].to;
             state = try advance(state, g.nodes[at]);
         }
     }

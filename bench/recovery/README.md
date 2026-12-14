@@ -40,7 +40,7 @@ and fuel.
 Partial stdout differs. The comparison matches final output and commit counts, not semantics.
 The test covers clean release and process restart, not power loss, takeover or competing owners.
 
-The samples used a 16 KiB ABI buffer on both sides. Both now reserve 18 KiB.
+The samples used a 16 KiB ABI buffer on both sides. Both now reserve 50 KiB.
 zembed restores live spans without first filling
 inactive slots. Sessions run serially. Filesystem caches can survive between processes.
 

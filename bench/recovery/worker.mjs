@@ -5,7 +5,7 @@ import * as fs from 'node:fs'
 import * as sqlite from 'node:sqlite'
 
 const [, , file, path, phase, count] = process.argv
-const capacity = 18 << 10
+const capacity = 50 << 10
 const empty = Buffer.alloc(0)
 const corpus = fs.readFileSync('../../LICENSE-APACHE')
 const jobs = Array.from({ length: Number(count) }, (_, i) => ({

@@ -1,4 +1,4 @@
-/- Recovery R1 to R5. The host authorizes takeover and pays the open reservation. -/
+/- Recovery R1 to R6. The host authorizes takeover and pays the open reservation. -/
 namespace Recovery
 
 inductive State where
@@ -84,5 +84,39 @@ theorem conserved (s : State) (es : List Event) :
       cases s <;> cases e <;> decide
     simp only [count, List.foldl_cons]
     rw [← Nat.add_assoc, localStep, Nat.add_assoc, ih, Nat.add_assoc]
+
+-- R6. Only a complete journal supplies the receipt at the saved cursor.
+def deliver (expected supplied cursor size : Nat) : Option Nat :=
+  if cursor < size ∧ expected = supplied then some (cursor + 1) else none
+
+theorem orderedDelivery (expected supplied cursor size next : Nat) :
+    deliver expected supplied cursor size = some next ↔
+      expected = supplied ∧ next = cursor + 1 ∧ next ≤ size := by
+  unfold deliver
+  split <;> simp_all <;> omega
+
+-- Refused attempts leave the cursor unchanged. The returned list names successful deliveries.
+def replay (journal : List Nat) : Nat → List Nat → List Nat
+  | _, [] => []
+  | cursor, call :: rest =>
+    match deliver (journal[cursor]?.getD 0) call cursor journal.length with
+    | none => replay journal cursor rest
+    | some next => call :: replay journal next rest
+
+theorem suffix (journal attempts : List Nat) (cursor : Nat) :
+    (replay journal cursor attempts).IsPrefix (journal.drop cursor) := by
+  induction attempts generalizing cursor with
+  | nil => simp [replay]
+  | cons call rest ih =>
+    rw [replay]
+    split
+    · exact ih cursor
+    · rename_i next h
+      obtain ⟨eq, rfl, bound⟩ := (orderedDelivery _ _ _ _ _).mp h
+      have valid : cursor < journal.length := bound
+      rw [List.getElem?_eq_getElem valid] at eq
+      rw [List.drop_eq_getElem_cons valid, ← eq]
+      obtain ⟨tail, htail⟩ := ih (cursor + 1)
+      exact ⟨tail, congrArg (List.cons journal[cursor]) htail⟩
 
 end Recovery

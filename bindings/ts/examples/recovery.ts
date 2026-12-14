@@ -1,13 +1,14 @@
 /** Exchange a raw portable checkpoint with another host through stdin and stdout. @module */
 import * as Assert from 'node:assert/strict'
+import * as Fs from 'node:fs'
 import { Os, Recovery } from 'zembed'
 import { javascript } from 'zembed/programs'
 
 const command = process.argv[2]
-if (!command || !/^(create|resume)(-js|-lost|-python|-sh)?$/.test(command))
-  throw new Error('Expected create or resume with an optional -js, -lost, -python or -sh suffix.')
+if (!command || !/^((create|resume)(-js|-lost|-order|-python|-sh)?|crash-order)$/.test(command))
+  throw new Error('Expected create, resume or crash-order.')
 const [action, name] = command.split('-')
-const journal = name === 'js' || name === 'lost'
+const journal = name === 'js' || name === 'lost' || name === 'order'
 const grants = (() => {
   if (journal) return 16
   if (name === 'python') return 4
@@ -18,9 +19,71 @@ const store = Recovery.memory()
 const pending = [{ id: 1, input: 'B', name: 'append', type: 'tool' }]
 const encoder = new TextEncoder()
 
-if (action === 'create') {
+// Observe the winner, delivery order and input order independently. Never dispatch the edit.
+const source = `
+  const tasks = [tools.next(0), tools.next(0), tools.next(0)]
+  let order = ''
+  for (const task of tasks) task.then(v => { order += v })
+  const winner = await Promise.race(tasks)
+  const values = await Promise.all(tasks)
+  await tools.edit(winner + '/' + order + '/' + values.join(''))
+`
+
+async function ordered(os: Recovery.Owner) {
+  const id = 'copy'
+  const calls = [1, 2, 3].map((call) => ({ arguments: encoder.encode('0'), call, tool: 'next' }))
+  const waits = calls.map((entry) => ({ id: entry.call, input: 0, name: 'next', type: 'tool' }))
+  const saved = action === 'resume' ? await os.getBatch(id) : undefined
+  if (saved) {
+    Assert.equal(saved.phase, 'recorded')
+    Assert.equal(saved.fuel, 3)
+    Assert.deepEqual(saved.calls, calls)
+  }
+
+  await using vm = await Os.create({ programs: [javascript()] })
+  const cell = saved ? vm.js.restore({ snapshot: saved.snapshot }) : vm.js.spawn({ source })
+  try {
+    if (!saved) {
+      const [, , , order, cursor] = process.argv
+      Assert.ok(order && [...order].sort().join('') === 'ABC')
+      Assert.ok(cursor && /^[012]$/.test(cursor))
+      Assert.deepEqual(cell.state.pending, waits)
+      const request = { calls, id, snapshot: cell.snapshot() }
+      await os.checkpointBatch(request)
+      await os.acceptBatch(request)
+      for (const value of order) {
+        const call = 'ABC'.indexOf(value) + 1
+        await os.recordReply({ call, id, reply: encoder.encode(value) })
+      }
+    }
+
+    const batch = saved ?? (await os.getBatch(id))
+    const end = saved ? batch.replies.length : Number(process.argv[4])
+    const remaining = batch.replies.slice(batch.cursor)
+    const expected = waits.filter((wait) => remaining.some((entry) => entry.call === wait.id))
+    Assert.deepEqual(cell.state.pending, expected)
+    for (const entry of batch.replies.slice(batch.cursor, end)) {
+      const { call, reply } = entry
+      Assert.deepEqual(reply, Uint8Array.of(64 + call))
+      cell.resolve({ id: call, value: new TextDecoder().decode(reply) })
+      await os.advanceBatch({ call, id, snapshot: cell.snapshot() })
+    }
+    if (saved) {
+      const [edit] = cell.state.pending
+      Assert.equal(cell.state.pending.length, 1)
+      Assert.ok(edit?.type === 'tool' && edit.id === 4 && edit.name === 'edit')
+      Assert.ok(typeof edit.input === 'string')
+      process.stdout.write(edit.input)
+    }
+  } finally {
+    cell.close()
+  }
+}
+
+if (action === 'create' || action === 'crash') {
   const os = await Os.createStored({ grants, store })
-  if (journal) {
+  if (name === 'order') await ordered(os)
+  else if (journal) {
     await using vm = await Os.create({ programs: [javascript()] })
     const cell = vm.js.spawn({ source: `text(await tools.append('B'))` })
     try {
@@ -57,9 +120,17 @@ if (action === 'create') {
   if (!journal) await os.suspend()
   const row = await store.load('default')
   if (!row) throw new Error('Missing head.')
-  process.stdout.write(row.head)
+  if (action === 'crash') {
+    const length = Buffer.alloc(4)
+    length.writeUInt32LE(row.head.length)
+    process.stdout.write(length)
+    await new Promise<void>((resolve, reject) => {
+      process.stdout.write(row.head, (error) => (error ? reject(error) : resolve()))
+    })
+    Fs.readSync(0, new Uint8Array(1))
+  } else process.stdout.write(row.head)
 } else {
-  const bytes = new Uint8Array(18304)
+  const bytes = new Uint8Array(28 << 10)
   let length = 0
   for await (const chunk of process.stdin) {
     if (length + chunk.length > bytes.length) throw new Error('Head exceeds capacity.')
@@ -70,7 +141,8 @@ if (action === 'create') {
   const result = await store.compareExchange({ expected: null, head, id: 'default' })
   if (result.status !== 'stored') throw new Error('Cannot install head.')
   const os = await Os.restoreStored({ grants, store, takeover: journal })
-  if (journal) {
+  if (name === 'order') await ordered(os)
+  else if (journal) {
     const entry = await os.getCell('copy')
     Assert.equal(entry.call, 1)
     Assert.equal(entry.tool, 'append')
