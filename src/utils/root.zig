@@ -1,18 +1,21 @@
 //! Literal utility dispatch. Registration supplies code only, never host resources.
 const std = @import("std");
 const c = @import("context.zig");
-const groups = .{
-    @import("archive.zig"),
+// The shell supplies streams and cat operands, not metadata, targets or host facts.
+const stream_groups = .{
     @import("basic.zig"),
     @import("binary.zig"),
+    @import("lines.zig"),
+    @import("scalars.zig"),
+    @import("select.zig"),
+};
+const groups = stream_groups ++ .{
+    @import("archive.zig"),
     @import("change.zig"),
     @import("facts.zig"),
-    @import("lines.zig"),
     @import("metadata.zig"),
     @import("misc.zig"),
     @import("patch.zig"),
-    @import("scalars.zig"),
-    @import("select.zig"),
     @import("view.zig"),
 };
 
@@ -91,17 +94,29 @@ pub fn run(name: []const u8, options: Options) Error!Result {
         } else return error.Denied;
         args = args[0 .. args.len - 1];
     }
-    if (stdin.len > 16 << 20) return error.Limit;
+    var resolved = options;
+    resolved.args = args;
+    resolved.stdin = stdin;
+    return dispatch(groups, name, resolved);
+}
+
+/// Run an admitted stream command. The caller resolves its redirections before dispatch.
+pub fn runStream(name: []const u8, options: Options) Error!Result {
+    return dispatch(stream_groups, name, options);
+}
+
+fn dispatch(comptime registry: anytype, name: []const u8, options: Options) Error!Result {
+    if (options.stdin.len > 16 << 20) return error.Limit;
     var scratch = std.heap.FixedBufferAllocator.init(options.scratch);
     var out = std.Io.Writer.fixed(options.stdout);
     var err = std.Io.Writer.fixed(options.stderr);
-    inline for (groups) |group| {
+    inline for (registry) |group| {
         for (group.names) |key| {
             if (!std.mem.eql(u8, key, name)) continue;
-            if (!accepts(name, args)) return error.Unsupported;
+            if (!accepts(name, options.args)) return error.Unsupported;
             const status = group.run(name, .{
-                .args = args,
-                .stdin = stdin,
+                .args = options.args,
+                .stdin = options.stdin,
                 .allocator = scratch.allocator(),
                 .out = &out,
                 .err = &err,

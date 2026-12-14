@@ -128,7 +128,7 @@ const Process = struct {
                 if (self.count == self.entries.len) return error.Limit;
                 return .{ .file = .{ .id = host.id, .kind = .read, .path = path } };
             }
-            self.result = try utils.run(self.stage.name, .{
+            self.result = try utils.runStream(self.stage.name, .{
                 .args = args,
                 .files = self.entries[0..self.count],
                 .stdin = self.input.?,

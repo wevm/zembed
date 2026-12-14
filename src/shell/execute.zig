@@ -182,7 +182,7 @@ const State = struct {
             const data = try self.file(.{ .op = .read, .path = path, .end = capacity + 1 });
             try entries.append(self.gpa, .{ .name = path, .value = data });
         };
-        const result = try utils.run(call.name, .{
+        const result = try utils.runStream(call.name, .{
             .args = call.args,
             .files = entries.items,
             .stdin = input,
