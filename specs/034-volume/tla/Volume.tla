@@ -11,11 +11,13 @@ ledger == <<calls, outcome, recorded, delivered>>
 audit == <<before, atRev>>
 vars == <<op, phase, peer, tree, read, ledger, audit>>
 A == <<"A">>
+\* The caller prepares its edit or patch before the worker looks up any blobs.
+Expected == 1
 Edit(v) == <<"X">> \o Tail(v)
 Init ==
     /\ op \in {"edit", "append", "patch"} /\ phase = "intent"
-    /\ peer = FALSE /\ rev = 1 /\ bytes = A /\ other = 0
-    /\ lookup = 0 /\ held = <<>> /\ tag = 0 /\ retried = FALSE
+    /\ peer = FALSE /\ rev = Expected /\ bytes = A /\ other = 0
+    /\ lookup = 0 /\ held = <<>> /\ tag = 0 /\ retried = ""
     /\ calls = 0 /\ outcome = "" /\ recorded = "" /\ delivered = ""
     /\ before = <<>> /\ atRev = 0
 
@@ -36,7 +38,7 @@ Fetch ==
 Reload ==
     /\ lookup # rev
     /\ phase = "fetch" \/ (phase = "ready" /\ op = "append" /\ Bug # "replace")
-    /\ phase' = "start" /\ retried' = (phase = "ready")
+    /\ phase' = "start" /\ retried' = phase
     /\ lookup' = 0 /\ held' = <<>> /\ tag' = 0
     /\ UNCHANGED <<op, peer, tree, ledger, audit>>
 Commit ==
@@ -46,7 +48,7 @@ Commit ==
            /\ tag = rev \/ Bug = "replace"
            /\ bytes' = Append(held, "C") /\ other' = other
            /\ rev' = rev + 1 /\ outcome' = "committed"
-       ELSE IF tag = rev \/ Bug = "rebase" THEN
+       ELSE IF tag = rev /\ (Expected = rev \/ Bug = "rebase") THEN
            /\ bytes' = Edit(held) /\ rev' = rev + 1 /\ outcome' = "committed"
            /\ other' = IF op = "patch" /\ Bug # "prefix" THEN 1 ELSE other
        ELSE /\ UNCHANGED tree /\ outcome' = "conflict"
@@ -68,13 +70,15 @@ Spec == Init /\ [][Next]_vars
 
 Paired == tag = 0 \/ tag = lookup
 Guarded == (op # "append" /\ outcome # "") =>
-    ((outcome = "committed") <=> (atRev = lookup))
+    ((outcome = "committed") <=> (atRev = Expected))
 Suffix == (op = "append" /\ outcome = "committed") =>
     bytes = Append(before, "C") \o (IF rev > atRev + 1 THEN <<"B">> ELSE <<>>)
 Atomic == op = "patch" => (other = 1 <=> Head(bytes) = "X")
 Once == calls <= 1
 Receipt == phase = "done" => delivered = (IF recorded = "" THEN "uncertain" ELSE outcome)
-NoRetry == ~(retried /\ bytes = <<"A", "B", "C">> /\ delivered = "committed")
+NoRetry == ~(retried = "ready" /\ bytes = <<"A", "B", "C">> /\ delivered = "committed")
 NoConflict == ~(op = "edit" /\ delivered = "conflict" /\ bytes = <<"A", "B">>)
+NoReload == ~(retried = "fetch" /\ tag = 2 /\ ~NoConflict)
+NoFresh == ~(op = "edit" /\ delivered = "committed" /\ bytes = <<"X">>)
 NoLoss == ~(op = "append" /\ outcome = "committed" /\ delivered = "uncertain")
 =============================================================================

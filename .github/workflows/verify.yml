@@ -152,6 +152,8 @@ jobs:
             specs/037-store/dst/*.ts
           node specs/037-store/dst/run.ts
           node specs/037-store/dst/cells.ts
+          node specs/037-store/dst/edit.ts
+          node specs/037-store/dst/order.ts
 
       - name: Test package
         working-directory: bindings/ts

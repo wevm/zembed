@@ -101,6 +101,11 @@ The pure Zig kernel accepts one event and returns a plan. Only the driver perfor
 It queues immediate and deferred completions outside the step. A completion names the owner
 epoch, job, process slot, generation and request. Reject stale or duplicate tickets without a wake.
 
+Consume the matching ticket before queuing the waiter. Save the result until the adapter accepts
+it. A restored wait needs a local producer, an ordered completion or an explicit stop.
+Never wait for a callback that died with the driver. [Handoff](../036-handoff/README.md#recovery-order)
+defines which evidence permits continuation.
+
 The driver polls the first ready adapter with a work allowance and an optional completion.
 Charge the work it reports before the next poll. A slice limits one poll. The job budget
 limits the whole tree. Pin each pack's cost units to its image.
@@ -134,6 +139,9 @@ count for a nonempty write or a count larger than the offer. A yield retains no 
 `exec` means `spawn` followed by `wait`. Input defaults to EOF. Only `spawn` accepts a pipe.
 `stdin.end()` sends EOF. Drain both output streams even without a listener. Sequence byte and
 guest output events per job. Streamed events do not certify publication.
+
+For durable jobs, accept only initial input until a caller can recover the accepted stdin
+offset and EOF after a lost acknowledgment. Reject unsupported pipe input before admission.
 
 ### Limits and results
 
@@ -178,6 +186,10 @@ only for the finite pipeline under weak fairness of the driver, including delive
 the host boundary but drops the thread requirement. [AgentOS][registry] maps command names
 to drivers. Zembed rejects conflicting names rather than let registration order choose authority.
 
+[Tock][tock] validates process identity after indexing a slot. [seL4][sel4] removes the reply
+binding before it wakes the receiver. [CapROS][capros] records a restart error when a volatile
+service holds the reply and [checks the call count][restart] before waking the process.
+
 [Wasmtime][fuel] separates the yield interval from total fuel. [psh][psh-step] counts
 safepoints and [runs its own tasks][psh-sched]. Map `Yield` and `Blocked` separately, as
 [Nanocode does][poll]. One shell safepoint does not bound a whole utility.
@@ -202,8 +214,8 @@ and natural budget. It also proves conservation of bytes across any sequence of 
 writes. Both assume accurate counts. Neither proves adapter preemption or memory accounting.
 
 ```sh
-# Check all four proposals, then the Lean proofs and their planted faults.
-zig build spec trace -Dpackets=kernel,volume,files,handoff -Dtla2tools="$TLA2TOOLS_JAR"
+# Check all five proposals, then the Lean proofs and their planted faults.
+zig build spec trace -Dpackets=kernel,volume,files,handoff,store -Dtla2tools="$TLA2TOOLS_JAR"
 zig build proofs -Dlean="$LEAN"
 ```
 
@@ -237,6 +249,10 @@ including [Python data][data]. Check the imports as well as the file size.
 - [Nanocode shell registry](https://github.com/nanocodexyz/nanocode/blob/3bd6e6f9e1b4343e962145e738f57ea18c12ac04/crates/core/shell/src/shell.rs#L24-L59) and [psh host operations](https://github.com/earendil-works/psh/blob/234d9a999dd82bed91046b018feedb2a2016a123/crates/psh-engine/src/host.rs#L397-L441)
 
 [lkl]: https://github.com/lkl/linux/blob/642b93a78e92460fa95bb9fab0c9ed9565f3173d/arch/lkl/kernel/setup.c#L79-L110
+[tock]: https://github.com/tock/tock/blob/3a7569fc41fe5ddb8138692faa035a1f46de517c/kernel/src/kernel.rs#L100-L113
+[sel4]: https://github.com/seL4/seL4/blob/6afa59fbcddffdb7029ab5559c10a0cad5caaa74/src/kernel/thread.c#L130-L166
+[capros]: https://github.com/capros-os/capros/blob/39a3b3e9bbd6723042e47f95193ec964346a385c/src/sys/kernel/kern_Ckpt.c#L634-L649
+[restart]: https://github.com/capros-os/capros/blob/39a3b3e9bbd6723042e47f95193ec964346a385c/src/sys/kernel/kern_Activity.c#L937-L945
 [registry]: https://github.com/rivet-dev/agentos/blob/181205c73e9a8bd6bc6a5fc0657579861578d3b4/crates/vm-kernel/src/command_registry.rs#L46-L83
 [fuel]: https://github.com/bytecodealliance/wasmtime/blob/b3e41b606e082e98c8de485942a5543ed6800c8c/crates/wasmtime/src/runtime/store.rs#L1122-L1157
 [psh-step]: https://github.com/earendil-works/psh/blob/234d9a999dd82bed91046b018feedb2a2016a123/crates/psh-engine/src/lib.rs#L366-L432

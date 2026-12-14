@@ -8,4 +8,6 @@ Volume	volume-mutation-retry	Once
 Volume	volume-mutation-guess	Receipt
 Volume	volume-witness-append	NoRetry
 Volume	volume-witness-edit	NoConflict
+Volume	volume-witness-reload	NoReload
+Volume	volume-witness-fresh	NoFresh
 Volume	volume-witness-cut	NoLoss

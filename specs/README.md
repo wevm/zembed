@@ -44,4 +44,19 @@ These chapters specify a sibling of `Runtime`. They do not describe a released S
 - [036 · Publication and handoff](036-handoff/README.md)
 - [037 · Durable store](037-store/README.md)
 
+### First implementation gate
+
+Start with a guarded private edit, without a scheduler or interpreter. A pure Zig step decides
+the edit. The host stages blocks and publishes the [receipt](037-store/README.md#private-edit-receipts)
+with the root. Use `memory()` for handoff and `sqlite(db)` for process loss.
+
+Run [both lost-reply histories](037-store/dst/edit.ts) through Zig, Rust and TypeScript on
+native and Wasm hosts. Require the original answer without a second edit. Race two restores,
+revoke a grant, exhaust storage and remove a block. Measure recovery time, retained space and
+bytes written per 4 KiB edit.
+
+Then add shared file handles and private branches, followed by jobs and pipes. Require the
+[same next edit](037-store/dst/order.ts) after transfer before adding more program packs.
+Check each pack's size separately and keep the file-only build free of interpreters.
+
 [Spec template](template.md)

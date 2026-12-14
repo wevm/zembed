@@ -38,8 +38,11 @@ Never reuse a revision within a binding. A version neither authorizes work nor n
 
 `commitIfVersion(expected, changes)` validates the binding, permissions, budget and every change.
 Compare the original revision and install all changes in one store transition. A conflict
-changes nothing. Unrelated writes can cause conflicts. Never refresh the expected value on behalf
-of an edit, replacement or reviewed patch.
+leaves the tree and file revision unchanged. Unrelated writes can cause conflicts.
+
+Keep the caller's `ifVersion` separate from the worker's lookup. A missing blob can force a
+second lookup. It cannot change the caller's condition. If a peer appends `B` to `A` before
+that lookup, an edit prepared against `A` must return `conflict` and leave `AB` intact.
 
 Send append as a suffix. A worker that builds a replacement blob must submit the revision
 from lookup as its base, even if the manifest advances during the fetch. After a definite
@@ -63,7 +66,7 @@ including line endings. Use one-based line numbers and half-open byte ranges.
 | `edit` | Require the version and nonempty exact old text. Reject zero or multiple matches unless the latter uses `replaceAll`. |
 | `applyPatch` | Resolve all paths on one volume and one revision. Plan every hunk before one atomic commit. |
 
-An edit checks the version before matching and again at commit. Match nonoverlapping occurrences
+For a new edit, check the version before matching and again at commit. Match nonoverlapping occurrences
 from left to right on the original input. Distinguish `no-match`, `ambiguous` and `invalid-patch`.
 A walk bounds entries, scanned bytes and results separately. Report truncation. A live search
 can span revisions and never supplies a commit precondition.
@@ -72,7 +75,25 @@ Return `committed` with paths and the new version, `conflict`, `unsupported` or 
 with the original effect ID. A provider that offers only ordered prefix writes cannot serve
 an atomic patch. Do not expose raw writable views to an agent restricted to guarded edits.
 
-### Delivery and recovery
+### Direct private edits
+
+For a recoverable edit on an idle stored machine, the host supplies a request identity
+before submission. The machine ID selects the workspace. A separate stream and sequence
+identify the request across owners. Neither grants access.
+
+```ts
+// Proposed API. The caller saves the input and sequence before the first attempt.
+await os.files.edit({
+  path: '/work/log', oldText: 'A', newText: 'X', ifVersion: first.version,
+  request: { stream: 'editor', sequence: 1 },
+})
+```
+
+Authorize the caller and target before disclosing any result. Match the [private receipt][slot]
+before checking the current file revision. On an exact retry, return the original result
+even if a peer changed the file. Without a request identity, a lost reply has no replay guarantee.
+
+### Live delivery and recovery
 
 Use the host's [effect journal](../032-sandbox/README.md). Persist the intent and exact input
 before dispatch. Persist the outcome before delivery. Reject reuse of an ID with different
@@ -127,11 +148,15 @@ On Nanocode `3bd6e6f9`, a native and Wasm probe paused a cold `MemStore` reply w
 until a peer committed `AB`. Both direct append and `printf C >> log` succeeded, yet a fresh
 open read `AC`. The probe shared one `WorkspaceFs` and bypassed the worker queue.
 
+The same race through one native [worker][worker] lost `B` via both psh and [FileHost][host].
+Pausing before the lookup preserved `ABC`. Forward the suffix to the worker instead of
+reading the whole file and replacing it. Keep Nanocode's journal authoritative for `/w`.
+
 ## Verification
 
 [Volume.tla](tla/Volume.tla) models one edit, append or two-file patch, one peer append,
-a deferred blob, one reload or internal retry and a cut at any phase. TLC reached 114 states
-at depth 11. Witnesses require a stale edit, a successful recomputation and a lost acknowledgment.
+a deferred blob, one reload or internal retry and a cut at any phase. TLC reached 144 states
+at depth 11. Witnesses include a fresh edit and refusal after a reload at revision 2.
 
 [Volume.lean](lean/Volume.lean) proves exact version comparison, rejection across bindings
 and suffix preservation for arbitrary byte lists. It assumes one binding, consistent observations
@@ -178,6 +203,7 @@ node "$consumer/os.ts"
 | Mandatory end-to-end test | Required observation after a fresh open |
 | --- | --- |
 | Prepare `A` to `X`, append `B`, release the edit | `conflict` and `AB`. Only a new read and edit may produce `XB`. |
+| Lose a private edit reply, change the file twice, then retry | Return the original result. Deny a revoked caller. Reject the same identity with changed input. |
 | Pause the blob request before and after it obtains `A`. Commit `AB` before release. | A reload returns `AB` at the new revision. A held `A` retains the old revision. |
 | Repeat both schedules for append `C` | `ABC` via direct append and real psh `>>`, on native and Wasm. |
 | Journal a one-file result for a three-file bulk write, then cut delivery | Resume at file two with the original creation records. No duplicate writes. |
@@ -187,10 +213,12 @@ node "$consumer/os.ts"
 
 ## References
 
-- [Nanocode worker](https://github.com/nanocodexyz/nanocode/blob/3bd6e6f9e1b4343e962145e738f57ea18c12ac04/crates/runtime/workspace/src/worker.rs#L102-L162)
 - [psh prefix contract](https://github.com/nanocodexyz/nanocode/blob/3bd6e6f9e1b4343e962145e738f57ea18c12ac04/crates/patches/psh/crates/psh-engine/src/host.rs#L476-L487)
 - [Prepared edit](https://github.com/nanocodexyz/nanocode/blob/3bd6e6f9e1b4343e962145e738f57ea18c12ac04/crates/backends/claude/src/host_tools.rs#L134-L154)
 
+[slot]: ../037-store/README.md#private-edit-receipts
+[worker]: https://github.com/nanocodexyz/nanocode/blob/3bd6e6f9e1b4343e962145e738f57ea18c12ac04/crates/runtime/workspace/src/worker.rs#L102-L162
+[host]: https://github.com/nanocodexyz/nanocode/blob/3bd6e6f9e1b4343e962145e738f57ea18c12ac04/crates/core/process/src/lib.rs#L268-L285
 [bulk]: https://github.com/nanocodexyz/nanocode/blob/3bd6e6f9e1b4343e962145e738f57ea18c12ac04/crates/core/shell/src/fs.rs#L95-L104
 [store]: https://github.com/nanocodexyz/nanocode/blob/3bd6e6f9e1b4343e962145e738f57ea18c12ac04/crates/core/workspace-fs/src/mem.rs#L120-L127
 [lookup]: https://github.com/nanocodexyz/nanocode/blob/3bd6e6f9e1b4343e962145e738f57ea18c12ac04/crates/core/workspace-fs/src/fs.rs#L590-L619

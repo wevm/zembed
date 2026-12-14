@@ -28,7 +28,8 @@ One durable head per instance, swapped by compareExchange:
 writer token -> owner epoch or release
              -> published revision + immutable tree root
              -> active job ID + input + optional checkpoint or no active job
-             -> retained receipts + journal cursor + outstanding intents + charges
+             -> job receipts + private request slots + outstanding intents + charges
+             -> ordered completions + next delivery position
 ```
 
 Persist [complete file maps and blocks](../035-files/README.md#space-and-lifetime) first.
@@ -54,8 +55,8 @@ stdin, directory, environment, permissions and limits in the input. Refuse new a
 than discard required evidence or reuse a retired identity.
 
 Descendants share the staged root. Outside reads and forks use the published root. Reject
-another job, direct mutation or apply with `busy`. An idle direct mutation publishes separately.
-After all descendants stop, commit the terminal receipt and selected root together.
+another job, new direct mutation or apply with `busy`. An idle [private edit][edit] publishes
+its own receipt. After all descendants stop, commit the job receipt and selected root together.
 
 Normal exit publishes staging regardless of code. Every other terminal status drops
 staging. A completed publication wins a cancellation race. Journaled external effects survive
@@ -90,16 +91,24 @@ Distinguish a request that awaits work from a completion that awaits delivery. C
 latter with its ticket and result, including a [short write](../033-kernel/README.md) count.
 Do not infer progress from the pipe contents. The reader may already have drained them.
 
+Before delivery, persist the order the guest must observe. Save the next delivery position
+with the continuation that consumed the prefix. On restore, supply only the remaining suffix.
+Keep the original order even if call IDs, arrival times or the next host's queue disagree.
+
+For example, three calls return `A`, `B` and `C` by ID. Delivering `C` first makes it win
+`Promise.race` even though `Promise.all` returns `ABC`. [Nanocode][delivery] can select a
+blocked call ahead of other queued results. Preserve that choice across the transfer.
+
 Before granting work, durably reserve its bounded allowance. Settle actual use at the next
 checkpoint. If a crash loses the count, charge the outstanding reservation in full. Never
 reset a deadline on a different clock. Refuse execution if the host cannot bound elapsed time.
 
 | Boundary | Evidence required before crossing it |
 | --- | --- |
-| Accept stdin or EOF | Save the accepted prefix and stream position before acknowledgment. |
+| Accept streamed stdin or EOF | Require a recoverable offset and EOF. Save both before acknowledgment. Otherwise allow only initial input. |
 | Expose output | Save the event and continuation first. On redelivery retain the job ID and sequence for deduplication. |
 | Dispatch an effect | Commit the waiting tree and intent together. Bind the ID to the job, waiter, provider, operation and exact input. |
-| Deliver a reply | Persist the exact outcome first, including failures, partial counts, clock samples and random bytes. |
+| Deliver a reply | Persist its position and exact outcome first, including failures, partial counts, clock samples and random bytes. |
 | Return a terminal result | Commit the receipt, final charges and selected root together. Clear the active job in that transition. |
 
 Only private computation since the last checkpoint may repeat. Bound journal entries and bytes.
@@ -113,8 +122,9 @@ lacks a complete continuation, return `not-checkpointable` and keep the owner ac
 snapshot cannot stand in for a shell or Python stack. After release, old waits fail with
 `ownership-lost`. Old `close()` releases only local state.
 
-`Os.restore` validates tenant, instance, providers, images, snapshot format, blocks and all
-references first. Bind services by identity, never by position. Rebuild shared objects once
+`Os.restore` validates tenant, instance, providers, images, blocks and references first. Version
+the machine envelope separately from each program snapshot. Validate both before claiming
+ownership. Bind services by identity, never by position. Rebuild shared objects once
 before attaching their aliases. Reject a missing binding or an incompatible adapter before
 claiming the release. A compatible host can still claim it.
 
@@ -146,16 +156,18 @@ matching row to a validated head.
 | Terminal receipt, even if its acknowledgment vanished | Return it unchanged. Never publish again. |
 | Any unresolved intent, even without proof of dispatch | Stop with `uncertain` and the effect IDs. Never send those calls again. |
 | No usable continuation, for example before the first checkpoint | Stop with `interrupted`. Never start the command again. |
-| Checkpoint with recorded outcomes | Supply the exact replies to their saved waiters and continue. |
-| Checkpoint without outstanding work | Resume the saved ready queue under the remaining limits. |
+| Any local wait without a recoverable producer or completion | Stop with `interrupted`, even if other waiters have replies. |
+| Checkpoint with recorded outcomes | Resume at the next delivery position. Supply the exact replies in order to their saved waiters. |
+| Other checkpoint | Resume the saved ready queue and local producers under the remaining limits. |
 
 Recheck the head and journal cursor when committing a decision. Late evidence may settle the
 effect journal but cannot rewrite a terminal receipt. At most one dispatch can mean none.
 
 ## Laws and invariants
 
-H1 through H8 constrain reachable heads and admission of an idle review. H9 through H12
-constrain the cut around a single effect. Both models check safety, not eventual recovery.
+H1 through H8 constrain publication and review. H9 through H12 cover one effect. H13 through
+H17 and H7 also cover a pipeline after two recorded replies. Only H15 requires progress,
+under weak fairness of the finite driver. Assume atomic checkpoints and ownership claims.
 
 - **H1. A checkpoint does not publish staging.** Inv `Visible`. Mutation `spec:publish`.
 - **H2. A terminal transition retains its receipt.** Inv `Paired`. Mutation `spec:split`.
@@ -163,12 +175,17 @@ constrain the cut around a single effect. Both models check safety, not eventual
 - **H4. Apply uses only reviewed bytes.** Inv `Reviewed`. Mutation `spec:live`.
 - **H5. Reverting bytes never revives a stale review.** Inv `Fresh`. Mutation `spec:digest`.
 - **H6. A token change alone cannot stale a review.** Inv `NoFalseConflict`. Mutation `spec:stamp`.
-- **H7. At most one restore claims a release.** Inv `Exclusive`. Mutation `spec:double`.
+- **H7. At most one restore claims a head.** Inv `Exclusive`. Mutation `spec:double`, `spec:dual`.
 - **H8. A former writer cannot publish.** Inv `Fenced`. Mutation `spec:unfenced`.
 - **H9. An intent pins its checkpoint.** Inv `Checkpointed`. Mutation `spec:gap`.
 - **H10. A former owner cannot dispatch.** Inv `Authorized`. Mutation `spec:dispatch`.
 - **H11. Takeover preserves the charge.** Inv `Debited`. Mutation `spec:refund`.
 - **H12. Only a recorded reply permits normal exit past a call.** Inv `Evidence`. Mutation `spec:guess`.
+- **H13. A restored guest observes the recorded reply order.** Inv `Ordered`. Mutation `spec:sort`.
+- **H14. Drained and queued bytes count each accepted byte once.** Inv `Credit`. Mutation `spec:drop`.
+- **H15. The finite pipeline reaches a terminal receipt.** Property `Settles`. Mutation `spec:stranded`.
+- **H16. Only the current owner publishes the pipeline.** Inv `Current`. Mutation `spec:old`.
+- **H17. Only exit publishes the complete stream.** Inv `Published`. Mutation `spec:partial`.
 
 ## Alternatives
 
@@ -200,6 +217,11 @@ The `Recovery` walk cuts one job with two possible staged roots, one charged pol
 and two takeover candidates. TLC reached 45 states at depth 7. Witnesses require a lost reply
 and a provider result that arrives after takeover. The model treats a checkpoint as one value.
 
+The `Pipeline` walk crosses two reply orders, a one-byte pipe, at most one driver loss,
+two claimants, late publication and cancellation. TLC reached 1,420 states at depth 20 and
+caught six faults. Witnesses require recovery after drain before acknowledgment and cancellation
+after a claim. This walk starts after both external outcomes exist.
+
 [Handoff.lean](lean/Handoff.lean) proves the exact token and revision increments after every
 finite history. It assumes serialized updates, no wrap and correct classification of tree changes.
 Neither check validates a production checkpoint codec or a remote store.
@@ -208,12 +230,23 @@ Neither check validates a production checkpoint codec or a remote store.
 # Check publication, handoff and crash takeover.
 zig build spec trace -Dpackets=handoff -Dtla2tools="$TLA2TOOLS_JAR"
 node specs/036-handoff/dst/head.ts
+
+# After the native and Wasm builds, compare the next edit with an uninterrupted run.
+node specs/037-store/dst/order.ts
 ```
 
 The [SQLite probe](dst/head.ts) kills the publisher during staging, after staging, after each
 uncommitted update and after commit. The first four cuts preserve `old` with no receipt.
 The last preserves all 262,147 replacement bytes and exit 7. This checks one storage protocol,
 not a running `Os` or a power failure.
+
+The [delivery probe](../037-store/dst/order.ts) kills the driver after SQLite saves a real
+cell snapshot, three fixture replies and a cursor. Six orders, three cursor positions and
+both native/Wasm directions yield 36 cases. Every restored cell proposed the same next edit
+as its uninterrupted run.
+
+Sorting the remaining replies by ID changed 16 proposals, including eight race winners.
+This planted driver fault preserves each call's value. The probe stops before dispatching the edit.
 
 | Mandatory end-to-end test | Required observation |
 | --- | --- |
@@ -222,7 +255,7 @@ not a running `Os` or a power failure.
 | Race two restores against a late old exit | One winner, no old publication, one retained result. |
 | Transfer an open orphan and a blocked pipe | Preserve offsets, queued bytes, pending calls and charges across all nine SDK pairs. |
 | Transfer after the reader consumes `A` but before the writer receives its count | Deliver the count once. Continue `AB` at `B` without resending `A`. |
-| Resume identical calls with distinct answers in reverse order | Each waiter receives its own answer. Neither call runs again. |
+| Transfer identical calls after each possible reply prefix | Preserve the winner, settlement order and next edit. No call runs again. |
 | Restore with the wrong service, then the right one | The first attempt dispatches nothing and leaves the release available. |
 | Launch a nonportable child or revoke a handle | Refuse the child before it runs. Never resume with wider rights. |
 | Kill around head replacement and before acknowledgment | Reopen the old pair or the new pair. Never split files from the receipt. |
@@ -241,6 +274,8 @@ Run the [cell transfer suite](../../tests/sdk/parity.ts) separately from machine
 - [Job receipts](../033-kernel/README.md) and [private references](../035-files/README.md)
 - [Sandbox identity and effects](../032-sandbox/README.md)
 
+[edit]: ../037-store/README.md#private-edit-receipts
+[delivery]: https://github.com/nanocodexyz/nanocode/blob/3bd6e6f9e1b4343e962145e738f57ea18c12ac04/crates/runtime/code-mode-engine/src/host.rs#L463-L513
 [monty]: https://github.com/pydantic/monty/blob/c0204f9134d40db27d68cf91c537e2864ede50ec/crates/monty/src/run_progress.rs#L33-L51
 [snapshot]: https://github.com/pydantic/monty/blob/c0204f9134d40db27d68cf91c537e2864ede50ec/crates/monty/src/run_progress.rs#L824-L866
 [replay]: https://github.com/eryx-org/eryx/blob/7396f792dbdc4863efd58959596d131089e62313/crates/eryx/src/replay.rs#L96-L106

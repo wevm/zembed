@@ -41,6 +41,10 @@ An open file retains its inode. A fresh open allocates another offset. `dup` and
 share the original offset and can only narrow rights. Check generation, rights and current
 policy on each use. Retire slots before generation wrap. Reject handles that cannot rebind safely.
 
+Bind open rights to the original grant and inode. Rename or unlink alone neither revokes
+those rights nor grants access to a replacement. On restore, require current authority for
+each retained right, even on an orphan. If the host cannot establish it, refuse the claim.
+
 Serialize operations that use a shared offset at the open file. A sequential operation advances
 it once by the actual byte count. An explicit range uses its own offset and leaves the cursor
 alone. Neither a wait nor a failed operation advances it.
@@ -65,7 +69,8 @@ mismatch fails validation. Never treat lost data as a hole.
 
 Persist the blocks and map before any [head change](../036-handoff/README.md#the-durable-head)
 that references them. A crash can leave unreachable blocks. It cannot expose a new length
-with an old map, even in a checkpoint.
+with an old map, even in a checkpoint. [littlefs][sync] likewise syncs file data before it
+commits the directory entry.
 
 Use checked arithmetic for lengths, offsets and indices. Validate each Wasm buffer by checking
 the offset against capacity, then the length against remaining space. Reacquire memory after
@@ -123,6 +128,7 @@ zig build spec trace -Dpackets=files -Dtla2tools="$TLA2TOOLS_JAR"
 | Mandatory host case | Expected result |
 | --- | --- |
 | Read `al` from `alpha`, rename `bravo` over the path, restore | Old handle reads `pha`. Fresh open reads `bravo`. Earlier fork reads `alpha`. |
+| Unlink an open file, replace its name and restore two aliases after one byte | Both aliases share offset one on the orphan. Authority over the replacement alone cannot restore them. |
 | Overwrite `alpha` at offset 2 with `X`, unlink, then read from offset 2 | `Xha` from the handle. A fresh open fails. |
 | Duplicate after one byte, read two through the copy, open again | First offset three. Fresh offset zero. A closed slot rejects a stale completion. |
 | Run `read first` then `cat` on the same regular input `A\nB\n` | `cat` reads `B\n`, even after a checkpoint or a positional read of byte zero. |
@@ -140,6 +146,7 @@ in the deterministic simulation. Check reclaimable space against live references
 - [Existing cell filesystem](../../src/lib/fs.js) and [synchronous bridge](../../src/builtins.zig)
 - [POSIX open](https://pubs.opengroup.org/onlinepubs/9799919799/functions/open.html) and [dup](https://pubs.opengroup.org/onlinepubs/9799919799/functions/dup.html)
 
+[sync]: https://github.com/littlefs-project/littlefs/blob/6cb4e86540eca0d9ba62500a298385c9d863c8be/lfs.c#L3434-L3479
 [paths]: https://github.com/WebAssembly/wasi-filesystem/blob/943f04e9bb60e4d610a919729874ac342b97a35a/wit/types.wit#L9-L20
 [position]: https://github.com/WebAssembly/wasi-filesystem/blob/943f04e9bb60e4d610a919729874ac342b97a35a/wit/types.wit#L398-L432
 [description]: https://github.com/rivet-dev/agentos/blob/181205c73e9a8bd6bc6a5fc0657579861578d3b4/crates/vm-kernel/src/fd_table.rs#L426-L435

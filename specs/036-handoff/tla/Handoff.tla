@@ -10,8 +10,8 @@ lease == <<ticket, owners>>
 fork == <<base, stamp, seen, review, branch>>
 vars == <<head, lease, fork, fault>>
 None == 9
-Init ==
-    /\ seq = 0 /\ rev = 1 /\ root = 0 /\ history = <<0>> /\ stage = None
+Init(value) ==
+    /\ seq = 0 /\ rev = 1 /\ root = value /\ history = <<value>> /\ stage = None
     /\ receipt = "" /\ expected = "" /\ ticket = None /\ owners = {0}
     /\ base = 0 /\ stamp = 0 /\ seen = None /\ review = None /\ branch = None
     /\ fault = ""
@@ -67,9 +67,12 @@ Next ==
 \* The old driver can pause between saving intent and entering the dispatcher.
 VARIABLES charged, saved, intent, sent, logged
 progress == <<charged, saved, intent, sent, logged>>
-all == <<vars, progress>>
+VARIABLES order, run, snap, lost, author, late
+stream == <<order, run, snap, lost, author, late>>
+Idle == order = <<>> /\ run = None /\ snap = None /\ lost = FALSE /\ author = None /\ late = <<>>
+all == <<vars, progress, stream>>
 Clean == charged = 0 /\ saved = None /\ intent = FALSE /\ sent = FALSE /\ logged = {}
-Spec == Init /\ Clean /\ [][Next /\ UNCHANGED progress]_all
+Spec == Init(0) /\ Clean /\ Idle /\ [][Next /\ UNCHANGED <<progress, stream>>]_all
 Admit ==
     /\ seq = 0 /\ Begin /\ charged' = 1
     /\ UNCHANGED <<saved, intent, sent, logged>>
@@ -98,7 +101,54 @@ Recover ==
     /\ UNCHANGED <<fault, progress>>
 Cut == Admit \/ SaveIntent \/ Dispatch \/ Record \/ (\E i \in 1..2 : Takeover(i))
        \/ Recover \/ (Late /\ UNCHANGED progress) \/ UNCHANGED all
-Recovery == Init /\ Clean /\ [][Cut]_all
+Recovery == Init(0) /\ Clean /\ Idle /\ [][Cut /\ UNCHANGED stream]_all
+
+\* Two recorded replies determine a two-byte write. The reader can drain the one-byte
+\* pipe before the writer receives its count. Only private work can roll back.
+Empty == [seen |-> <<>>, offset |-> 0, ack |-> FALSE, pipe |-> <<>>, out |-> <<>>]
+Ready == receipt = "" /\ owners # {}
+Complete == run.offset = 2 /\ run.pipe = <<>> /\ ~run.ack
+Step ==
+    /\ Ready
+    /\ \/ /\ Len(run.seen) < 2
+          /\ LET replies == IF lost /\ Bug = "sort" /\ snap.seen = <<>>
+                            THEN <<"A", "B">> ELSE order
+             IN run' = [run EXCEPT !.seen = Append(@, replies[Len(@) + 1])]
+       \/ /\ Len(run.seen) = 2 /\ run.offset < 2 /\ ~run.ack /\ run.pipe = <<>>
+          /\ run' = [run EXCEPT !.pipe = <<run.seen[run.offset + 1]>>, !.ack = TRUE]
+       \/ /\ run.pipe # <<>>
+          /\ run' = [run EXCEPT !.out = @ \o run.pipe, !.pipe = <<>>]
+       \/ /\ run.ack /\ ~(Bug = "stranded" /\ lost /\ snap.ack /\ snap.pipe = <<>>)
+          /\ run' = [run EXCEPT !.offset = @ + 1, !.ack = FALSE]
+    /\ UNCHANGED <<snap, owners, lost, root, receipt, author, late>>
+Save == /\ Ready /\ ~lost /\ snap # run /\ snap' = run
+        /\ UNCHANGED <<run, owners, lost, root, receipt, author, late>>
+LoseDriver ==
+    /\ Ready /\ ~lost /\ lost' = TRUE /\ owners' = {}
+    /\ late' = IF Complete THEN run.out ELSE <<>>
+    /\ run' = IF Bug = "drop" /\ snap.ack /\ snap.pipe = <<>>
+              THEN [snap EXCEPT !.ack = FALSE] ELSE snap
+    /\ UNCHANGED <<snap, root, receipt, author>>
+Claim(i) == /\ lost /\ receipt = "" /\ i \notin owners
+            /\ owners = {} \/ Bug = "dual"
+            /\ owners' = owners \cup {i}
+            /\ UNCHANGED <<run, snap, lost, root, receipt, author, late>>
+Publish(i, bytes) ==
+    /\ Ready /\ (i \in owners \/ Bug = "old")
+    /\ root' = bytes /\ author' = i
+    /\ receipt' = IF Bug = "partial" THEN "" ELSE "exit"
+    /\ UNCHANGED <<run, snap, owners, lost, late>>
+Cancel == /\ Ready /\ receipt' = "cancel"
+          /\ UNCHANGED <<run, snap, owners, lost, root, author, late>>
+Fixed == UNCHANGED <<order, seq, rev, history, stage, expected, ticket, fork, fault, progress>>
+Drive ==
+    /\ Step \/ (Complete /\ \E i \in owners : Publish(i, run.out)) \/ (\E i \in 1..2 : Claim(i))
+    /\ Fixed
+Interrupt == (Save \/ LoseDriver \/ (late # <<>> /\ Publish(0, late)) \/ Cancel) /\ Fixed
+Pipeline ==
+    /\ Init(<<>>) /\ Clean /\ order \in {<<"A", "B">>, <<"B", "A">>}
+    /\ run = Empty /\ snap = Empty /\ lost = FALSE /\ author = None /\ late = <<>>
+    /\ [][Drive \/ Interrupt \/ UNCHANGED all]_all /\ WF_all(Drive)
 
 Visible == root = history[Len(history)] /\ rev = Len(history)
 Paired == receipt = expected
@@ -114,8 +164,15 @@ Debited == seq > 0 => charged = 1
 Evidence == receipt # "" =>
     IF logged # {} THEN receipt = "exit7" /\ root = saved
     ELSE root = 0 /\ receipt = (IF intent THEN "uncertain" ELSE "interrupted")
+Ordered == run.seen = SubSeq(order, 1, Len(run.seen))
+Credit == run.out \o run.pipe = SubSeq(order, 1, run.offset + IF run.ack THEN 1 ELSE 0)
+Settles == <>(receipt # "")
+Current == receipt = "exit" => author \in owners
+Published == IF receipt = "exit" THEN root = order ELSE root = <<>>
 NoTransfer == ~(owners = {2} /\ receipt = "exit7" /\ rev = 2 /\ stage = None /\ ticket = 1)
 NoABA == ~(base = 1 /\ review # None /\ history = <<0, 1, 0>> /\ stage = None)
 NoLostReply == ~(sent /\ receipt = "uncertain")
 NoReconcile == ~(logged = {2} /\ receipt = "exit7" /\ root = 1)
+NoDrain == ~(owners = {2} /\ snap.out = <<"B">> /\ snap.offset = 0 /\ snap.ack /\ receipt = "exit")
+NoRollback == ~(owners = {1} /\ snap.out = <<"A">> /\ receipt = "cancel")
 =============================================================================

@@ -81,6 +81,10 @@ Only the trusted host holds the store. A guest, program or scoped view cannot se
 read a checkpoint or replace a head. Reserve the SQLite connection for the adapter so no outer
 transaction can roll back an acknowledged write.
 
+Keep blocking SQLite calls off the driver loop. A lock holder may need that loop to release
+the lock. Bound waits by the remaining deadline. Retry a lock refusal only when the transaction
+could not have committed.
+
 `os.close()` never deletes a machine or closes a shared store. After the last owner stops,
 the host closes its SQLite connection or calls `store.close()` on the IndexedDB adapter.
 On `versionchange`, close old browser connections. Reopen and validate before another claim.
@@ -150,6 +154,34 @@ After driver loss, load the current head and follow the [recovery order](../036-
 Do not reconstruct a lost proposal from the latest head. A witness proves a storage decision.
 A job receipt proves a terminal result. Only exact effect evidence can settle an external call.
 
+### Private edit receipts
+
+A [direct edit][edit] on `/work` can outlive the comparison witness for its head change.
+Keep its answer in the machine head, separate from job receipts. The driver implements this
+protocol with the same four store operations. It does not cover live `/w` effects.
+
+Scope each stream to the authenticated tenant, machine and caller. Allow one outstanding
+request per stream. Start at sequence 1. Before sending N+1, the caller must durably save
+result N. Accepting N+1 retires N and replaces its slot in the same head change.
+
+1. Check ownership and current authority over the original target before disclosing a receipt.
+2. For the saved sequence, compare the exact input before checking the current file version.
+   Bind the operation, volume, path, original `ifVersion`, edit bytes and options. Return the
+   saved result on a match or reject with `mismatch`.
+3. Reject older numbers as `retired` and skipped numbers as `gap`. Never wrap the sequence
+   or reassign a stream identity.
+4. For the next sequence, require an idle machine. Check the caller's version and stage any new blocks.
+5. Publish the root, revision and receipt in one conditional head change. A file conflict saves
+   its answer and advances only the store token. A lost swap race commits no receipt for the loser.
+
+If the swap reply disappears, reload and check the slot again. Only a new request can use a
+new `ifVersion`. Bound the number of streams and bytes per slot. Refuse new work on exhaustion
+rather than evict an unacknowledged answer or forget the last sequence.
+
+[Linux NFS][nfs] checks a slot and sequence. [RFC 8881 §2.10.6.5][persistent] requires a
+persistent session to store its reply atomically with the operation. Here one slot per stream
+bounds retained answers without an extra acknowledgment call.
+
 ### Dispatch and takeover
 
 The trusted dispatcher validates the owner epoch, current rights and exact pending effect
@@ -164,11 +196,19 @@ A local ownership check followed by an unguarded send leaves a race. Require an 
 fence at any separate dispatcher or refuse automatic takeover. The store cannot revoke a
 request that already left the host.
 
+Acceptance can precede the send by an arbitrary pause. Before allowing conflicting work,
+require the destination to reject the old epoch atomically with its write. Otherwise block
+that work until reconciliation rules out a late write. Cancellation alone cannot do this.
+
 ### Retention and limits
 
 Bound head size, staged bytes, journal growth, witnesses and receipts. Reserve room before
 admission and dispatch. Refuse new work before losing required evidence. Comparison witnesses
 may expire into `uncertain`. Required job receipts and unresolved effects must survive eviction.
+
+Reserve recovery space across all machines that share storage. Count abandoned blocks and
+the space to publish the outcome. If storage still fails after an external effect, stop dispatch.
+Without exact evidence, recover as `uncertain`.
 
 A failed proposal may leave unreachable blocks. Start with offline reclamation only. Stop
 readers and writers and preserve all roots, including open files, forks, staged changes and
@@ -210,9 +250,13 @@ bytes alone cannot classify every retry. The proofs assume exact byte comparison
 zig build spec trace -Dpackets=store -Dtla2tools="$TLA2TOOLS_JAR"
 zig build proofs -Dlean="$LEAN"
 
-# Run with Node 24 from the repository root. The second probe needs the cell hosts.
+# Run the storage probes with Node 24 from the repository root.
 node specs/037-store/dst/run.ts
+node specs/037-store/dst/edit.ts
+
+# Build the native and Wasm hosts before these two probes.
 node specs/037-store/dst/cells.ts
+node specs/037-store/dst/order.ts
 ```
 
 The [SQLite probe](dst/run.ts) kills a writer after commit but before its caller receives
@@ -228,6 +272,19 @@ or different bytes. Exactly one receives `stored`. A refused witness insert leav
 unchanged. The probe checks isolation and rejects missing or zeroed blocks even when SQLite
 reports `integrity_check=ok`.
 
+The [private edit probe](dst/edit.ts) uses two authorized callers in sequence, one slot each.
+Both histories write `A`, `X`, `Y`, `A`. Both reach revision 4 and token 4 after the witness
+for token 1 expires. The caller retries its request for `A` to `X` at revision 1.
+
+| Writer dies | Who wrote `X` | Answer on retry | Token after retry |
+| --- | --- | --- | --- |
+| After staging, before commit | Peer | `conflict` at revision 4 | 5, to record the conflict |
+| After commit, before reply | Caller | `committed` at revision 2 | 4, from the saved receipt |
+
+Neither retry changes the file. Checking the version first or saving the receipt separately
+loses the second answer. The probe also rejects changed input, skipped numbers and retired requests.
+It does not exercise authentication or races between edit submitters.
+
 Build the [native and Wasm hosts](../034-volume/README.md#verification) first. The [cell probe](dst/cells.ts)
 saves a real JS snapshot at a pending append and kills the driver at each cut below.
 Each host starts once per cut. Only a recorded reply resumes the cell on the opposite host.
@@ -239,6 +296,15 @@ Each host starts once per cut. Only a recorded reply resumes the cell on the opp
 | Append, before reply commit | `AB` | `uncertain` |
 | A second dispatcher receives `replayed` after the append | `AB` | `uncertain` |
 | Reply commit | `AB` | The cell prints `appended at 1`. |
+
+The [delivery probe](dst/order.ts) checks the [next edit after a transfer][order]. The
+following separate SQLite experiments define release checks for the production adapter:
+
+| Experiment | Observation | Required behavior |
+| --- | --- | --- |
+| Pause an accepted append of `B`. Let the new owner write `C`. | The old writer changed `AC` to `ACB` despite losing its head swap. | Check the epoch at the destination or block `C`. The epoch check preserved `AC`. |
+| Let a peer stage a block on the last free page. | The append succeeded. `SQLITE_FULL` left only the acceptance. | Protect recovery space from peer writes. With the page free, the reply survived reopening. |
+| Queue lock release on the driver's own loop. | A synchronous 5 s busy timeout delayed release by 5,014 ms. Immediate refusal took 0.36 ms. | Keep cancellation and deadlines responsive under contention. |
 
 The [test adapter](dst/sqlite.ts) trusts local fixtures and keeps two witnesses per instance.
 These checks cover process loss with a surviving database. They do not cover a production
@@ -252,6 +318,10 @@ These checks cover process loss with a surviving database. They do not cover a p
 
 [idb]: https://www.w3.org/TR/IndexedDB-3/#transaction-lifetime
 [object]: https://developers.cloudflare.com/durable-objects/api/sqlite-storage-api/#transactionsync
+[edit]: ../034-volume/README.md#direct-private-edits
+[nfs]: https://github.com/torvalds/linux/blob/adc218676eef25575469234709c2d87185ca223a/fs/nfsd/nfs4state.c#L3681-L3696
+[persistent]: https://www.rfc-editor.org/rfc/rfc8881.html#section-2.10.6.5
+[order]: ../036-handoff/README.md#verification
 [takeover]: ../036-handoff/README.md#planned-handoff-and-crash-takeover
 [stage]: https://github.com/nanocodexyz/nanocode/blob/3bd6e6f9e1b4343e962145e738f57ea18c12ac04/crates/core/workspace-fs/src/sql.rs#L651-L704
 [commit]: https://github.com/nanocodexyz/nanocode/blob/3bd6e6f9e1b4343e962145e738f57ea18c12ac04/crates/core/workspace-fs/src/sql.rs#L758-L805
