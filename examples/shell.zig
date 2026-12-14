@@ -171,10 +171,12 @@ fn workspace(os: sdk.Os) !void {
     try expectError(error.NotFound, os.sh.exec(.{ .source = "printf C >> log; sort missing" }));
     var result = try os.sh.exec(.{
         .source = "sleep 0; printf '31\\n2\\n' > data; ls .; sort -n data | cat; " ++
+            "wc -c data; wc -c < data; sha256sum data | cat; sha256sum < data | cat; " ++
             "rm -f data; rm -f data; cat log",
     });
     defer result.deinit();
-    try equal("data\nlog\n2\n31\nABC", result.stdout);
+    const digest = "422aeda781714423cc1105bd8c403d8ceba8eea9441fbed1bccd19ab4d2fca61";
+    try equal("data\nlog\n2\n31\n5 data\n5\n" ++ digest ++ "  data\n" ++ digest ++ "  -\nABC", result.stdout);
 
     const copier = try os.scope(.{ .permissions = .{
         .read = &.{"/work/log"},

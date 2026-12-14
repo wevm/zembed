@@ -9,7 +9,12 @@ const Bytes = []const u8;
 const Error = files.Error || error{Missing};
 const capacity = 64 * 1024;
 
-pub const Stage = struct { name: Bytes, args: []const Bytes, redirects: []const Redirect };
+pub const Stage = struct {
+    name: Bytes,
+    args: []const Bytes,
+    redirects: []const Redirect,
+    input_name: ?Bytes = null,
+};
 pub const Redirect = struct {
     op: enum { read, write, append, err, err_append, merge },
     path: Bytes,
@@ -131,6 +136,7 @@ pub const Process = struct {
             }
             self.result = try utils.runStream(self.stage.name, .{
                 .args = args,
+                .input_name = self.stage.input_name,
                 .files = self.entries[0..self.count],
                 .stdin = self.input.?,
                 .stdout = self.stdout,

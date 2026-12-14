@@ -47,6 +47,8 @@ pipelines and the delayed file protocol. `sleep 0` consumes no clock time.
 
 The shell opens a filter's single [file operand](../../../src/utils/root.zig) after its
 explicit redirects. A view without `fs` cannot use a file operand or a file redirect.
+Only an operand supplies a display name. In a pipeline or a standalone command,
+`wc -c data` prints the count and `data`, while `wc -c < data` prints only the count.
 
 ## Laws and invariants
 

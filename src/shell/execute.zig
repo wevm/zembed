@@ -174,7 +174,12 @@ pub const State = struct {
             const reads = try self.gpa.alloc(pipeline.Redirect, redirects.len + 1);
             @memcpy(reads[0..redirects.len], redirects);
             reads[redirects.len] = .{ .op = .read, .path = path };
-            return .{ .name = name, .args = args[0 .. args.len - 1], .redirects = reads };
+            return .{
+                .name = name,
+                .args = args[0 .. args.len - 1],
+                .redirects = reads,
+                .input_name = path,
+            };
         }
         return .{ .name = name, .args = args, .redirects = redirects };
     }
@@ -280,6 +285,7 @@ pub const State = struct {
         };
         const result = try utils.runStream(call.name, .{
             .args = call.args,
+            .input_name = call.input_name,
             .files = entries.items,
             .stdin = input,
             .stdout = self.stdout,
