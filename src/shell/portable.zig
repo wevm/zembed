@@ -12,7 +12,11 @@ const Bytes = []const u8;
 const Hash = std.crypto.hash.sha2.Sha256;
 const Digest = [32]u8;
 const capacity = 65536;
-const programs = [_]kernel.Program{.{ .name = "sh", .run = pipe.poll }};
+// Only the children accumulate input. Slot zero starts the pipeline and returns its status.
+const programs = [_]kernel.Program{
+    .{ .name = "sh", .run = pipe.poll, .state_bytes = 0 },
+    .{ .name = "stage", .run = pipe.poll, .state_bytes = capacity },
+};
 pub const max_head = 4 << 20;
 pub const Error = runtime.Error || error{ Syntax, InvalidHead, Uncertain };
 
@@ -146,7 +150,7 @@ pub fn launch(state: *runtime.State, host: *pipe.Host, group: []const grammar.Co
             .stdout = try runtime.buffer(gpa),
             .stderr = try runtime.buffer(gpa),
         };
-        stage.* = .{ .name = "sh" };
+        stage.* = .{ .name = "stage" };
     }
     const job = kernel.Job.init(gpa, &programs, .{ .name = "sh", .host = host }, .{
         .fuel = state.fuel,
