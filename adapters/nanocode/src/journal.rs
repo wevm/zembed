@@ -101,7 +101,8 @@ impl<'a> Locked<'a> {
         let lock = File::open(dir).map_err(unavailable)?;
         lock.lock().map_err(unavailable)?;
         let file = File::open(dir.join("claim")).map_err(unavailable)?;
-        let claim: Claim = serde_json::from_reader(file).map_err(unavailable)?;
+        let claim: Claim =
+            serde_json::from_reader(io::BufReader::new(file)).map_err(unavailable)?;
         if claim.identity != identity(binding) {
             return Err(Error::Binding);
         }
@@ -127,10 +128,25 @@ impl<'a> Locked<'a> {
         self.lock.sync_all()
     }
 
+    pub(super) fn runtime(&mut self, cached: Option<u32>) -> Result<u32, Error> {
+        if self.claim.inflight.is_some() {
+            return Err(Error::Uncertain);
+        }
+        if cached != Some(self.claim.epoch) {
+            // A zero limit belongs to the host. No mount can claim or use this epoch.
+            self.advance(false, 0)?;
+        }
+        Ok(self.claim.epoch)
+    }
+
     pub(super) fn claim(mut self, grants: Grants) -> Result<u32, Error> {
+        self.advance(grants.write, grants.max_bytes)
+    }
+
+    fn advance(&mut self, write: bool, limit: u32) -> Result<u32, Error> {
         self.claim.epoch = self.claim.epoch.checked_add(1).ok_or(Error::Limit)?;
-        self.claim.write = grants.write;
-        self.claim.limit = grants.max_bytes;
+        self.claim.write = write;
+        self.claim.limit = limit;
         self.persist()?;
         Ok(self.claim.epoch)
     }
@@ -144,7 +160,7 @@ impl<'a> Locked<'a> {
     }
 
     pub(super) fn grants(&self, epoch: u32) -> Result<Grants, Error> {
-        if epoch == 0 || epoch != self.claim.epoch {
+        if epoch == 0 || epoch != self.claim.epoch || self.claim.limit == 0 {
             return Err(Error::Fenced);
         }
         Ok(Grants {
@@ -173,9 +189,11 @@ impl<'a> Locked<'a> {
         ))
         .map_err(unavailable)?;
         input.extend_from_slice(&request.bytes);
+        // Account for both directory entries and round up each payload by one filesystem block.
+        let cost = input.len() as u64 + 2 * 4096;
         match fs::read(self.dir.join(&key)) {
             Ok(saved) if saved != input => return Err(Error::Conflict),
-            Ok(_) => return self.replay(&receipt, limit),
+            Ok(_) => return self.replay(&key, cost, limit),
             Err(e) if e.kind() == io::ErrorKind::NotFound => (),
             Err(_) => return Err(Error::Unavailable),
         }
@@ -185,8 +203,6 @@ impl<'a> Locked<'a> {
         if self.claim.inflight.is_some() {
             return Err(Error::Uncertain);
         }
-        // Account for both directory entries and round up each payload by one filesystem block.
-        let cost = input.len() as u64 + 2 * 4096;
         // A JSON byte occupies at most three digits and a comma. The envelope fits in 64 bytes.
         let reserve = 4 * u64::from(limit) + 64;
         if cost + reserve > self.claim.remaining {
@@ -210,10 +226,18 @@ impl<'a> Locked<'a> {
         let encoded = serde_json::to_vec(&outcome).map_err(uncertain)?;
         debug_assert!(encoded.len() as u64 <= reserve);
         self.finish(slot, &receipt, &encoded).map_err(uncertain)?;
-        self.claim.remaining -= cost + encoded.len() as u64;
-        self.claim.inflight = None;
-        self.persist().map_err(uncertain)?;
+        self.confirm(cost + encoded.len() as u64)?;
         outcome.deliver(limit)
+    }
+
+    fn confirm(&mut self, cost: u64) -> Result<(), Error> {
+        self.claim.remaining = self
+            .claim
+            .remaining
+            .checked_sub(cost)
+            .ok_or(Error::Uncertain)?;
+        self.claim.inflight = None;
+        self.persist().map_err(uncertain)
     }
 
     fn withdraw(&mut self, key: &str) -> Result<(), Error> {
@@ -233,13 +257,17 @@ impl<'a> Locked<'a> {
         self.lock.sync_all()
     }
 
-    fn replay(&self, name: &str, limit: u32) -> Result<Reply, Error> {
-        let Ok(bytes) = fs::read(self.dir.join(name)) else {
+    fn replay(&mut self, key: &str, cost: u64, limit: u32) -> Result<Reply, Error> {
+        let Ok(bytes) = fs::read(self.dir.join(format!("{key}.result"))) else {
             return Err(Error::Uncertain);
         };
         let Ok(outcome) = serde_json::from_slice::<Outcome>(&bytes) else {
             return Err(Error::Uncertain);
         };
+        // The receipt can survive a crash before the final claim rename.
+        if self.claim.inflight.as_deref() == Some(key) {
+            self.confirm(cost + bytes.len() as u64)?;
+        }
         outcome.deliver(limit)
     }
 }

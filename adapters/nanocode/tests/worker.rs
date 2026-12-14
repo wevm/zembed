@@ -45,6 +45,7 @@ struct Interleave {
     store: MemStore,
     after_blob: AtomicBool,
     lose_ack: AtomicBool,
+    block_claim: std::sync::OnceLock<PathBuf>,
     lose_result: std::sync::OnceLock<Arc<MemoryGates>>,
     takeover: std::sync::Mutex<Option<(Arc<MemoryGates>, Session)>>,
 }
@@ -94,6 +95,11 @@ impl Store for Interleave {
     ) -> StoreFuture<'a, Result<u64, Failure>> {
         Box::pin(async move {
             let version = self.store.commit(name, batch).await?;
+            if version == 1
+                && let Some(path) = self.block_claim.get()
+            {
+                std::fs::create_dir(path).map_err(|e| Failure::Backend(e.to_string()))?;
+            }
             if self.lose_ack.swap(false, Ordering::SeqCst) {
                 return Err(Failure::Backend("lost acknowledgement".into()));
             }
@@ -201,6 +207,43 @@ fn reply(bytes: &[u8], revision: u32) -> Reply {
         bytes: bytes.into(),
         revision,
     }
+}
+
+#[test]
+fn runtime_cache_follows_the_publication_epoch() -> Result<(), Error> {
+    let host = Host::new("handoff")?;
+    let os = host.os()?;
+    let session = os.mount()?;
+    session.execute(&append("one", b"B"))?;
+    let lock = std::fs::File::open(&host.dir).map_err(unavailable)?;
+    let starts = std::cell::Cell::new(0);
+    let mut runtime = host.worker().handoff(|| {
+        starts.set(starts.get() + 1);
+        block_on(host.data.store.load("live")).map_err(unavailable)
+    });
+    let inspect = |manifest: &Manifest| {
+        assert!(matches!(
+            lock.try_lock(),
+            Err(std::fs::TryLockError::WouldBlock)
+        ));
+        Ok(manifest.version())
+    };
+    assert_eq!(runtime.run(inspect)??, 1);
+    assert_eq!(runtime.run(inspect)??, 1);
+    assert_eq!(starts.get(), 1);
+    assert_eq!(session.execute(&read("old")), Err(Error::Fenced));
+    let peer = os.mount()?;
+    peer.execute(&append("two", b"X"))?;
+    assert_eq!(runtime.run(inspect)??, 2);
+    assert_eq!(starts.get(), 2);
+    assert_eq!(peer.execute(&read("old")), Err(Error::Fenced));
+    assert_eq!(
+        runtime.run(|_| Err::<(), _>(Error::Unavailable))?,
+        Err(Error::Unavailable)
+    );
+    assert_eq!(runtime.run(inspect)??, 2);
+    assert_eq!(starts.get(), 3);
+    host.check(b"BX", 2)
 }
 
 #[test]
@@ -416,6 +459,25 @@ fn gate_facts_replay_without_local_receipts() -> Result<(), Error> {
     assert_eq!(gates.meter().appends, 4);
     assert_eq!(second.execute(&read("current"))?, reply(b"ABC", 2));
     assert_eq!(gates.meter().appends, 6);
+    host.check(b"ABC", 2)
+}
+
+#[test]
+fn confirmed_local_result_releases_pending_guard() -> Result<(), Error> {
+    let host = Host::new("local-result-ack")?;
+    let pending = host.dir.join("pending");
+    assert!(host.data.block_claim.set(pending.clone()).is_ok());
+    let effect = append("saved", b"AB");
+    assert_eq!(host.os()?.mount()?.execute(&effect), Err(Error::Uncertain));
+    std::fs::remove_dir(pending).map_err(unavailable)?;
+    let mut runtime = host
+        .worker()
+        .handoff(|| block_on(host.data.store.load("live")));
+    let inspect = |manifest: &Manifest| Ok(manifest.version());
+    assert!(matches!(runtime.run(inspect), Err(Error::Uncertain)));
+    assert_eq!(host.os()?.mount()?.execute(&effect)?, reply(b"AB", 1));
+    assert_eq!(runtime.run(inspect)?.map_err(unavailable)?, 1);
+    host.os()?.mount()?.execute(&append("next", b"C"))?;
     host.check(b"ABC", 2)
 }
 

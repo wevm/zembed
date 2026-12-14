@@ -22,7 +22,55 @@ pub struct Workspace {
     gates: Option<Arc<dyn GateStore>>,
 }
 
+/// A trusted host's private runtime cache. Never distribute the underlying worker or its clones.
+pub struct Handoff<T, F> {
+    workspace: Workspace,
+    start: F,
+    cached: Option<(u32, T)>,
+}
+
+impl<T, F> Handoff<T, F> {
+    /// Run one complete, synchronous host job under the publication lock.
+    /// The host authorizes the job independently. Never return a future, stream or worker handle.
+    ///
+    /// # Errors
+    /// Return journal failures outside the job result. Discard the cache on a failed job.
+    pub fn run<R, E>(&mut self, job: impl FnOnce(&T) -> Result<R, E>) -> Result<Result<R, E>, Error>
+    where
+        F: FnMut() -> Result<T, E>,
+    {
+        let mut owner = self.workspace.lock()?;
+        let epoch = owner.runtime(self.cached.as_ref().map(|(epoch, _)| *epoch))?;
+        let worker = match self.cached.take() {
+            Some((held, worker)) if held == epoch => worker,
+            _ => match (self.start)() {
+                Ok(worker) => worker,
+                Err(error) => return Ok(Err(error)),
+            },
+        };
+        let result = job(&worker);
+        if result.is_ok() {
+            self.cached = Some((epoch, worker));
+        }
+        Ok(result)
+    }
+}
+
 impl Workspace {
+    fn lock(&self) -> Result<journal::Locked<'_>, Error> {
+        journal::Locked::open(&self.journal, &self.binding, self.gates.as_deref())
+    }
+
+    /// Start a private worker on first use and after each transfer from another owner.
+    /// The factory must open a fresh view of this binding's store, never clone an existing view.
+    pub fn handoff<T, E, F: FnMut() -> Result<T, E>>(self, start: F) -> Handoff<T, F> {
+        Handoff {
+            workspace: self,
+            start,
+            cached: None,
+        }
+    }
+
     /// Connect to the existing store. The host must scope it to the tenant and incarnation.
     /// The directory must already exist. A fresh binding needs `provision` exactly once.
     pub fn new(
@@ -199,11 +247,11 @@ impl Worker for Workspace {
         if !(1..=self.ceiling.max_bytes.min(16 << 20)).contains(&grants.max_bytes) {
             return Err(Error::Limit);
         }
-        journal::Locked::open(&self.journal, expected, self.gates.as_deref())?.claim(grants)
+        self.lock()?.claim(grants)
     }
 
     fn execute(&self, epoch: u32, request: &Request) -> Result<Reply, Error> {
-        let owner = journal::Locked::open(&self.journal, &self.binding, self.gates.as_deref())?;
+        let owner = self.lock()?;
         let mut grants = owner.grants(epoch)?;
         grants.read &= self.ceiling.read;
         grants.write &= self.ceiling.write;

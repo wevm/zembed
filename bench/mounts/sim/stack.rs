@@ -40,23 +40,37 @@ fn mounted_step(
     Ok(())
 }
 
-async fn mounted_finish(
+fn mounted_finish(
     mounts: crate::mounts::Probe,
-    stack: &Stack,
     seed: u64,
     store: &Arc<Crashing>,
     hand: &Arc<Hand>,
 ) -> Result<(), String> {
+    let mut worker = mounts
+        .worker(store.clone())
+        .handoff(|| open(seed, store, hand));
     let path = "file";
     let read = |id: &str| mounted_read(id.into(), path);
     let first = read("first");
+    let write =
+        |stack: &Stack, data: &[u8]| block_on(stack.files.write(first.path.as_bytes(), data));
+    let observe = |stack: &Stack| block_on(holds(&stack.files, path));
+    worker
+        .run(|s| write(s, b"A"))
+        .map_err(|e| e.to_string())??;
     let owner = mounts.owner()?;
     let session = owner.mount().map_err(|error| error.to_string())?;
-    stack.files.write(first.path.as_bytes(), b"A").await?;
     let saved = session.execute(&first).map_err(|error| error.to_string())?;
     assert_eq!(saved.bytes, b"A");
-    stack.files.write(first.path.as_bytes(), b"B").await?;
-    assert_eq!(holds(&stack.files, path).await?, Some(b"B".to_vec()));
+    worker
+        .run(|s| write(s, b"B"))
+        .map_err(|e| e.to_string())??;
+    assert_eq!(
+        worker.run(observe).map_err(|e| e.to_string())??,
+        Some(b"B".to_vec())
+    );
+    assert_eq!(session.execute(&first), Err(Error::Fenced));
+    let session = owner.mount().map_err(|e| e.to_string())?;
     let stale = Request {
         op: Op::Replace,
         expected_revision: Some(saved.revision),
@@ -79,14 +93,24 @@ async fn mounted_finish(
         .map_err(|error| error.to_string())?;
     assert_eq!(written.bytes, b"X");
     assert_eq!(written.revision, current.revision + 1);
+    assert_eq!(
+        worker.run(observe).map_err(|e| e.to_string())??,
+        Some(b"X".to_vec())
+    );
+    assert_eq!(session.execute(&replace), Err(Error::Fenced));
+    worker
+        .run(|s| write(s, b"Y"))
+        .map_err(|e| e.to_string())??;
+    drop(worker);
     drop(owner);
+    mounted_replay(mounts, (first, saved), (replace, written))
+}
 
-    // WorkspaceFs caches its manifest and blobs. Only a reopened worker sees the external put.
-    assert_eq!(holds(&stack.files, path).await?, Some(b"B".to_vec()));
-    let reopened = open(seed, store, hand)?;
-    assert_eq!(holds(&reopened.files, path).await?, Some(b"X".to_vec()));
-    reopened.files.write(first.path.as_bytes(), b"Y").await?;
-
+fn mounted_replay(
+    mounts: crate::mounts::Probe,
+    (first, saved): (Request, zembed::os::mount::Reply),
+    (replace, written): (Request, zembed::os::mount::Reply),
+) -> Result<(), String> {
     let mounts = mounts.reopen()?;
     let owner = mounts.owner()?;
     let session = owner.mount().map_err(|error| error.to_string())?;
@@ -95,7 +119,7 @@ async fn mounted_finish(
     assert_eq!(session.execute(&replace), Ok(written.clone()));
     assert_eq!(mounts.appends()?, before);
     let fresh = session
-        .execute(&read("fresh"))
+        .execute(&mounted_read("fresh".into(), "file"))
         .map_err(|error| error.to_string())?;
     assert_eq!(fresh.bytes, b"Y");
     assert!(fresh.revision > written.revision);

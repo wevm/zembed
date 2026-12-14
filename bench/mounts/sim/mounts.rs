@@ -1,5 +1,6 @@
 //! Connect the SDK to the simulator's own store and a private Nanocode gate log.
-use nanocode_gatelog::{GateStore, Head, Session};
+use nanocode_gatelog::{GateStore, Head, Session, SqlGates};
+use nanocode_store_sqlite::{GATES, Sqlite, Synchronous};
 use nanocode_sync::block_on;
 use nanocode_workspace_fs::{Caps, Store};
 use std::{
@@ -20,14 +21,14 @@ use zembed::{
 };
 use zembed_nanocode::Workspace;
 
-const GRANTS: Grants = Grants {
+pub(crate) const GRANTS: Grants = Grants {
     read: true,
     write: true,
     max_bytes: 65536,
 };
 
 // The simulator stores /w/file as w/file. The adapter normally mounts the store root.
-struct Subtree(Workspace);
+pub(crate) struct Subtree(pub(crate) Workspace);
 
 impl Worker for Subtree {
     fn binding(&self) -> Binding {
@@ -50,10 +51,21 @@ impl Worker for Subtree {
 
 pub(crate) struct Probe {
     store: Arc<dyn Store>,
+    db: Arc<Sqlite>,
     gates: Arc<dyn GateStore>,
     binding: Binding,
     caps: Caps,
     dir: PathBuf,
+}
+
+// Keep the same host as home_gates, but retain its close handle for same-process restarts.
+fn open_gates(dir: &std::path::Path) -> Result<(Arc<Sqlite>, Arc<dyn GateStore>), String> {
+    let wait = std::time::Duration::from_secs(10);
+    let db = Arc::new(
+        Sqlite::waiting(&dir.join(GATES), Synchronous::Full, wait).map_err(|e| e.to_string())?,
+    );
+    let gates = block_on(SqlGates::sole(db.clone())).map_err(|e| e.to_string())?;
+    Ok((db, Arc::new(gates)))
 }
 
 impl Probe {
@@ -63,7 +75,7 @@ impl Probe {
             .join(format!("{key}-{}", NEXT.fetch_add(1, Ordering::Relaxed)));
         fs::create_dir(&dir).map_err(|e| e.to_string())?;
         fs::create_dir(dir.join("owner")).map_err(|e| e.to_string())?;
-        let gates = block_on(nanocode_store_sqlite::home_gates(&dir)).map_err(|e| e.to_string())?;
+        let (db, gates) = open_gates(&dir)?;
         let binding = Binding {
             tenant: "sim".into(),
             provider: "nanocode".into(),
@@ -72,6 +84,7 @@ impl Probe {
         };
         let probe = Self {
             store,
+            db,
             gates,
             binding,
             caps,
@@ -84,7 +97,7 @@ impl Probe {
         Ok(probe)
     }
 
-    fn worker(&self, store: Arc<dyn Store>) -> Workspace {
+    pub(crate) fn worker(&self, store: Arc<dyn Store>) -> Workspace {
         Workspace::new(
             store,
             self.binding.clone(),
@@ -128,19 +141,13 @@ impl Probe {
             .head)
     }
 
-    // SQLite's sole writer caches the session slot only on claim. Reattach after dropping owners.
+    // Reopen without a claim. The next SDK operation must restore the SQLite writer slot.
     pub(crate) fn reopen(mut self) -> Result<Self, String> {
-        let session = self.session()?;
         let head = self.head()?;
         assert_eq!(Arc::strong_count(&self.gates), 1);
-        drop(self.gates);
-        self.gates =
-            block_on(nanocode_store_sqlite::home_gates(&self.dir)).map_err(|e| e.to_string())?;
+        block_on(self.db.close()).map_err(|e| e.to_string())?;
+        (self.db, self.gates) = open_gates(&self.dir)?;
         assert_eq!(self.head()?, head);
-        assert_eq!(
-            block_on(self.gates.claim(&session)).map_err(|e| e.to_string())?,
-            head
-        );
         Ok(self)
     }
 
@@ -149,11 +156,13 @@ impl Probe {
     }
 
     pub(crate) fn report(&self, plan: &str) -> Result<(), String> {
+        let appends = self.appends()?;
+        block_on(self.db.close()).map_err(|e| e.to_string())?;
         writeln!(
             std::io::stderr(),
             "MOUNT {} gates={}{}",
             self.binding.workspace,
-            self.appends()?,
+            appends,
             plan
         )
         .map_err(|e| e.to_string())

@@ -3,7 +3,9 @@
 import os
 from pathlib import Path
 import re
+import select
 import shutil
+import signal
 import subprocess as sp
 import sys
 import tempfile
@@ -34,20 +36,36 @@ def overlay(tree):
            rust + '\nzembed-nanocode = { path = "../zembed-nanocode" }\n\n[lints]')
     src = sim / 'src'
     splice(src / 'main.rs', 'mod agents;', 'mod mounts;\nmod agents;')
-    for name in ('stack', 'crash', 'mounts'):
-        shutil.copy(HERE / f'{name}.rs', src)
+    main = 'fn main() -> ExitCode {'
+    for name in ('loss', 'cost'):
+        splice(src / 'main.rs', main, main + f'''
+    if let Ok(mode) = std::env::var("MOUNT_{name.upper()}") {{
+        return match workspacestack::{name}(&mode) {{
+            Ok(()) => ExitCode::SUCCESS,
+            Err(message) => {{ eprintln!("{{message}}"); ExitCode::FAILURE }}
+        }};
+    }}''')
+    for name in ('stack', 'crash', 'mounts', 'loss', 'cost'):
+        destination = 'mounts.rs' if name == 'mounts' else f'mount_{name}.rs'
+        shutil.copy(HERE / f'{name}.rs', src / destination)
     stack = src / 'workspacestack.rs'
     crash = src / 'workspacecrash.rs'
-    for path, name in ((stack, 'stack'), (crash, 'crash')):
+    original = stack.read_text()
+    start = original.index('Workspace::start(Config {')
+    end = original.index(';\n    let built =', start)
+    with stack.open('a') as out:
+        out.write('\nfn runtime(store: Arc<dyn Store>) -> Result<Workspace, String> {\n')
+        out.write('    let seed = 0;\n    ' + original[start:end].removesuffix('?') + '\n}\n')
+    for path, name in ((stack, 'stack'), (stack, 'cost'), (stack, 'loss'), (crash, 'crash')):
         with path.open('a') as out:
-            out.write(f'\ninclude!("{name}.rs");\n')
+            out.write(f'\ninclude!("mount_{name}.rs");\n')
     loop = '        for op in 0..ops {'
     probe = 'let mounts = crate::mounts::Probe::new(store.clone(), STORE_KEY, CAPS)?;'
     splice(stack, loop, f'        {probe}\n' + loop)
     check = 'agrees(&stack.files, &model, &format!("op {op}"), &mut digest).await?;'
     splice(stack, check, check + '\n            mounted_step(&mounts, op, &model)?;')
     last = 'agrees(&stack.files, &model, "at the last restart", &mut digest).await'
-    finish = 'mounted_finish(mounts, &stack, seed, &store, &hand).await'
+    finish = 'drop(stack);\n        mounted_finish(mounts, seed, &store, &hand)'
     splice(stack, last, last + '?;\n        ' + finish)
     reopen = 'let files = one(open(Dying::new(inner, None)), rng)??;\n    let mut again ='
     splice(crash, reopen, reopen.replace('inner,', 'inner.clone(),'))
@@ -78,6 +96,26 @@ def prepare(nano, tree):
     build(tree, False)
     overlay(tree)
     build(tree, True)
+
+
+def loss(tree):
+    for cut in ('receipt', 'ack', 'pending'):
+        with tempfile.TemporaryDirectory(dir=tree) as run:
+            env = dict(os.environ, MOUNT_RUN=run, MOUNT_LOSS=cut)
+            with sp.Popen([tree / 'mounted'], cwd=tree, env=env,
+                          stdin=sp.PIPE, stdout=sp.PIPE) as child:
+                try:
+                    ready, _, _ = select.select([child.stdout], [], [], 30)
+                    if not ready or os.read(child.stdout.fileno(), 64) != b'CUT\n':
+                        raise RuntimeError(f'{cut}: missing publication marker')
+                finally:
+                    if child.poll() is None:
+                        child.kill()
+                if child.wait(timeout=10) != -signal.SIGKILL:
+                    raise RuntimeError(f'{cut}: publisher survived')
+            env['MOUNT_LOSS'] = 'recover-' + cut
+            sp.run([tree / 'mounted'], cwd=tree, env=env, check=True, timeout=30)
+            print(cut, 'recovered after SIGKILL')
 
 
 def compare(tree, seeds):
@@ -122,4 +160,5 @@ def compare(tree, seeds):
 if __name__ == '__main__':
     scratch = Path(sys.argv[2]).resolve()
     prepare(Path(sys.argv[1]).resolve(), scratch)
+    loss(scratch)
     compare(scratch, 16)

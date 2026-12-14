@@ -6,8 +6,8 @@ use nanocode_durability_core::{
     EffectResult, Fact, Intent, IntentTarget, StoreError, StoredFact, Value,
 };
 use nanocode_gatelog::{
-    Codec, Content, Encoded, Entry, GateStore, Head, Header, InputClass, Kind, LiveSink, Session,
-    decode, encode,
+    Codec, Content, Encoded, Entry, GateStore, Head, Header, InputClass, Kind, LiveSink,
+    OpenedLive, Session, SnapshotSink, decode, encode,
 };
 use nanocode_sync::block_on;
 use nanocode_workspace_fs::Digest;
@@ -188,6 +188,14 @@ impl LiveSink for History<'_> {
     }
 }
 
+struct NoSnapshot;
+
+impl SnapshotSink for NoSnapshot {
+    fn row(&mut self, _: &[u8], _: &[u8]) -> Result<(), StoreError> {
+        Err(StoreError::Fenced)
+    }
+}
+
 impl Locked<'_> {
     // The directory lock serializes local claims. A gate owner can also change during a blob wait.
     pub(crate) fn before_commit(&self) -> Result<(), Error> {
@@ -239,7 +247,13 @@ impl Locked<'_> {
             confirmed: None,
             answer: None,
         };
-        let head = block_on(store.live(&session, &mut history)).map_err(uncertain)?;
+        // Nanocode 3bd6e6f9 gatelog/src/sqlite.rs restores a sole writer's slot on open_live.
+        let OpenedLive::Live(head, _) =
+            block_on(store.open_live(&session, &mut NoSnapshot, &mut history))
+                .map_err(uncertain)?
+        else {
+            return Err(Error::Uncertain);
+        };
         let beyond = if self.claim.inflight.is_some() { 2 } else { 0 };
         if head.epoch != position.epoch
             || history.seen != head.last

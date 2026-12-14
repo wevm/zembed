@@ -19,6 +19,26 @@ Use a local filesystem with exclusive directory locks, atomic rename and file an
 sync. The adapter holds the lock from epoch validation through receipt publication. Run it
 on a blocking worker. It cannot coordinate independent journals or fence other Nanocode clients.
 
+## Runtime handoff
+
+Keep one [handoff](../../bench/mounts/sim/stack.rs) per private runtime. Its factory must
+open a fresh worker, router and file handles on the same store. Authorize each job separately.
+The host callback has direct store access outside the mount grants and receipt protocol.
+
+```rust
+// Run an authorized read to completion before the lock drops.
+let mut worker = workspace.handoff(|| runtime(store.clone()));
+let bytes = worker.run(|files| block_on(files.read(b"/w/file")))??;
+```
+
+`run` holds the journal lock across startup and the whole job. A transfer advances the
+epoch and fences earlier mounts. A mount claim invalidates the cached worker, even on a
+read. A failed job drops the cache. An unresolved intent blocks runtime access.
+
+Never reenter the lock or let clones, streams or unfinished work escape. Nanocode's
+detached worker offers no drain operation. Dropping a future cannot guarantee cancellation.
+If a job may still run, stop the owner before transfer and reconcile its effects separately.
+
 ## Journal bounds
 
 `provision_with_budget(bytes)` sets a lifetime effect budget. `provision()` selects 128 MiB.
@@ -41,7 +61,8 @@ budget, pending guard and gate position. The directory contains no intent or rec
 
 The [adapter](src/journal/gates.rs) claims a dedicated session once. It calls `GateStore::append`
 for each `StoredFact::Intent` and `StoredFact::EffectResult` in separate harness input envelopes.
-It checks `tip` and streams the full history through `live` on each lookup. Cost grows with retained bytes.
+It checks `tip` and streams the full history through `open_live` on each lookup. This restores
+SQLite's sole writer slot after restart without a new claim. Cost grows with retained bytes.
 
 Do not share that session with agent turns. The [agent bridge](https://github.com/nanocodexyz/nanocode/blob/3bd6e6f9e1b4343e962145e738f57ea18c12ac04/crates/runtime/agent/src/gate_log.rs#L53-L66)
 uses `GateFactLog`, whose [fold](https://github.com/nanocodexyz/nanocode/blob/3bd6e6f9e1b4343e962145e738f57ea18c12ac04/crates/runtime/gates/src/facts.rs#L753-L766)
@@ -60,13 +81,14 @@ Do not allow independent gate claims or remote writers to bypass this lock for t
 
 ## Integration evidence
 
-`cargo test --locked --offline -j2` ran eleven cases on Linux. Two writes produced four
+`cargo test --locked --offline -j2` ran thirteen cases on Linux. Two writes produced four
 `MemoryGates` appends. Replay returned `AB` at revision 1 without another append. A new
 read returned `ABC` at revision 2. A lost intent acknowledgment left the workspace at revision 0.
 
 Both modes refused a fresh ID after an ambiguous workspace commit. Both retried the same
 append after a 2-byte grant grew to 1,024 bytes. The cases reopen workers, not processes.
-They cover `MemoryGates` and `MemStore`, not SQL persistence, power loss or distributed leases.
+They cover `MemoryGates` and `MemStore`. The [process cuts](../../bench/mounts/sim/)
+exercise SQLite persistence. Neither suite covers power loss or distributed leases.
 
 ## Upstream limits
 
