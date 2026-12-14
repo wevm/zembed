@@ -7,8 +7,7 @@ One machine can serve many tasks. The harness keeps the [owner](#os) and gives e
 **Example: run JavaScript.** Install the SDK for Node.js 24 or later, or follow the [Zig](#zig) or [Rust](#rust) setup for a native host.
 
 ```sh
-# Install the TypeScript SDK with Node.js 24 or later.
-npm install zembed@0.7.4
+npm i zembed
 ```
 
 Save the JavaScript example as `main.mjs` and run `node main.mjs`.
