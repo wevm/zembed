@@ -1,6 +1,8 @@
 # Pausing inside a loop
 
-A long loop can run without a single `await`. A positive `slice` lets the host take control between instructions. The next slice resumes with the same loop counter and accumulator.
+A positive `slice` returns control to the host after a fixed amount of interpreter work, even without `await`. Call `proceed()` to resume a paused cell. Each slice counts against the same total fuel budget.
+
+**Example: pause and resume a sum.** The diagram shows a transfer between workers. The code below resumes the same cell locally.
 
 ![Worker A pauses after iteration 5000. Worker B restores the snapshot and starts iteration 5001.](/slice.svg)
 
@@ -33,4 +35,4 @@ The first stop is `paused`. The final stop is `done` and the text is `50005000`,
 
 > **Scheduling**
 >
-> The loop in the host drives a finite example immediately. In a service, schedule the next slice separately when other cells need time.
+> Scheduling each slice separately lets the host share execution time across cells.

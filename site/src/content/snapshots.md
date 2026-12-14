@@ -1,6 +1,10 @@
 # Saving a computation
 
-Start a script that asks the host for a lookup. At the wait, inspect the request and copy the cell into a byte array. No lookup handler runs automatically in this example.
+`cell.snapshot()` copies a paused or waiting computation into an independent byte array. The snapshot retains pending promises, variables, the stack and the remaining budget. Closing the original cell does not invalidate the copy.
+
+`allTools` supplies metadata to `ALL_TOOLS`. It grants no permissions. Authorize each manual request before dispatch.
+
+**Example: save a pending lookup.**
 
 ```js
 // Save the cell before the lookup returns.
@@ -25,7 +29,7 @@ const snapshot = (() => {
 console.log(snapshot.byteLength)
 ```
 
-The pending call names `lookup` and carries the input `Ada`. `allTools` supplies metadata to `ALL_TOOLS`. It grants no permissions. Authorize each manual request before dispatch. The snapshot retains the promise, variables, stack and remaining budget. Closing the original cell does not invalidate the copy.
+The pending call names `lookup` and carries the input `Ada`. The host prints the snapshot size without dispatching the call.
 
 > **Checkpoint**
 >

@@ -1,6 +1,6 @@
 # How calls preserve local variables
 
-Each call occupies a frame on a shared stack. To find a variable, the interpreter adds its register number to the frame’s base. Two functions can both use register zero without sharing a value.
+Each call occupies a frame on a shared stack. To find a variable, the interpreter adds its register number to the frame’s base. Register numbers are local to each frame.
 
 A snapshot captures the active frames. When a nested call resumes, the caller still has its own variables. The host does not need to rebuild the call chain.
 

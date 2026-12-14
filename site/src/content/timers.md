@@ -2,6 +2,10 @@
 
 Use a session for timers. A fresh `os.js.exec` denies timer requests. A timer alone does not keep a cell alive. Await a promise that the callback resolves when later statements depend on it.
 
+The session driver schedules callbacks automatically. A manual host schedules each pending timer itself. At the deadline, resolve the pending call with `null`. Cancel the scheduled work if `timer-cleared` arrives first.
+
+**Example: wait for a callback before emitting output.**
+
 ```js
 // Keep the cell alive until the timer fires.
 import { Os } from 'zembed'
@@ -22,7 +26,7 @@ try {
 }
 ```
 
-The driver schedules the callback and the guest emits `ready`. A manual host schedules each pending timer itself. At the deadline, resolve the pending call with `null`. Cancel the scheduled work if `timer-cleared` arrives first.
+The guest emits `ready` after the timer fires.
 
 > **Two identifiers**
 >

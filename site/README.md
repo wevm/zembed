@@ -12,6 +12,8 @@ pnpm dev
 
 `src/contents.json` sets the order, labels and permanent section IDs. Each ID names one file in `src/content/`. Start with a title and finish with a blockquote: a bold label, a blank line and a margin note. Link sections with `#id`.
 
+Explain the concept or API first. Keep scenarios inside examples that follow the explanation. Start each example with `**Example: short title.**` and keep its inputs, code and expected output together. The introduction describes the OS. Program details belong in the program guides.
+
 ## Check the Worker
 
 ```sh

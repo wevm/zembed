@@ -1,6 +1,12 @@
 # Keeping a session across turns
 
-Use a session when an agent defines a function in one turn and calls it in another. A session keeps one JavaScript environment, or realm. Each turn has its own output and budget.
+A session keeps one JavaScript environment, or realm, across turns. Each turn has its own output and budget.
+
+Run one turn at a time. A second turn fails with `busy`. Ordinary guest errors can leave the realm usable. After fuel exhaustion, cancellation or abandonment of a pending turn, return to a trusted checkpoint.
+
+Save the session while idle, paused or waiting. After restore, resume the `current` cell before starting another turn. An idle session has no current cell.
+
+**Example: restore a closure across turns.**
 
 ```js
 // Save a function and the variable it captures.
@@ -28,9 +34,7 @@ try {
 }
 ```
 
-The new session emits `42`. The checkpoint preserves the closure and its variable together. Save the session while idle, paused or waiting. For a suspended turn, resume `resumed.current` before starting another. An idle session has no current cell.
-
-Run one turn at a time. A second turn fails with `busy`. Ordinary guest errors can leave the realm usable. After fuel exhaustion, cancellation or abandonment of a pending turn, return to a trusted checkpoint.
+The new session emits `42`. The checkpoint preserves the closure and its variable together.
 
 > **Object identity**
 >

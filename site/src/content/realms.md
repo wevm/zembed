@@ -2,9 +2,9 @@
 
 A realm contains the built-in functions, prototypes and globals a cell starts with. The runtime can share an initial memory image while each cell keeps its own changes.
 
-For example, two cells can start with the same `Set` implementation. Adding an order ID to a set in one cell does not make it visible in the other.
-
 Use an image for common startup code, `stored` for explicit data transfer and a snapshot to continue suspended work. These mechanisms have different lifetimes.
+
+**Example: independent globals.** Two cells start with the same `Set` implementation. Adding a value to a set in one cell does not make it visible in the other.
 
 > **Memory**
 >

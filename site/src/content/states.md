@@ -1,6 +1,6 @@
 # Driving a cell one stop at a time
 
-Choose `os.js.spawn` when a worker must stop between calls. For a turn in an existing realm, use `session.spawn`. Both return a live cell synchronously. Inspect `cell.state` now and after every operation.
+`os.js.spawn` starts a standalone cell. `session.spawn` starts a turn in an existing realm. Both return a live cell synchronously. Inspect `cell.state` after every operation.
 
 |Status|Next action|
 |---|---|
@@ -10,6 +10,10 @@ Choose `os.js.spawn` when a worker must stop between calls. For a turn in an exi
 |failed|Read `error.message` and the optional stack. Close the cell.|
 
 `events` describes the new effects at this stop. `pending` describes work still outstanding at a wait. An older call can remain pending without appearing in the latest events.
+
+A pause carries no report. Continue to the next wait before deciding that an earlier pending call disappeared. Always close manual cells, including on error.
+
+**Example: answer an approval request in a session.**
 
 ```js
 // Resume an approval inside a session, then start a new turn.
@@ -38,8 +42,6 @@ try {
 ```
 
 The next turn emits `true`. The manual host answered the call directly. No registered handler ran. For a decision that outlives the worker, save `session.snapshot()` at the wait and answer through the restored session’s `current` cell.
-
-A pause carries no report. Continue to the next wait before deciding that an earlier pending call disappeared. Always close manual cells, including on error.
 
 > **Ownership**
 >

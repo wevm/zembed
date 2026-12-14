@@ -1,6 +1,10 @@
 # Sharing a narrower view
 
-The owner can read the build log and clear it. Give the agent a view that can only read. A view borrows the machine and cannot close it or regain a removed tool.
+`os.scope` returns a view with a subset of the owner’s permissions. A view cannot close the machine or regain a removed tool. A single run can narrow the view further without changing later runs.
+
+Omit `tools`, `programs` or a limit to inherit it. Pass an empty list to remove all names in that category. Disabling JavaScript leaves `exec` in place, but the method rejects before execution.
+
+**Example: read-only access.** The owner can read and clear a build log. The view keeps only `read`. One run drops that tool too.
 
 ```js
 // Remove one tool for the view and the other for one run.
@@ -24,7 +28,7 @@ console.log(result)
 
 The view reports `languages: ['js']` and `hostTools: ['read']`. The run fails with `permission-denied` because `tools: []` removes the last tool for this run. A later run on `reader` can still call `read`.
 
-Omit `tools`, `programs` or a limit to inherit it. Pass `programs: []` to disable JavaScript. The method still exists, but `exec` rejects before the guest starts. `reader.scope({ tools: ['clear'] })` throws `Os.HostError` with code `denied`.
+Calling `reader.scope({ tools: ['clear'] })` throws `Os.HostError` with code `denied`.
 
 > **Two policies**
 >

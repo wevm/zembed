@@ -9,20 +9,7 @@ A fresh run returns an `Os.Result` receipt. Check `status` before using the outp
 |`limited`|Check `limit` for `fuel`, `memoryBytes`, `operations` or `outputBytes`.|
 |`cancelled`|The host aborted the request or closed the owner.|
 
-```js
-// Inspect a guest exception without losing output.
-import { Os } from 'zembed'
-import { javascript } from 'zembed/programs'
-
-await using os = await Os.create({ programs: [javascript()] })
-const failure = await os.js.exec({
-  source: `text('before'); throw Error('bad input')`,
-})
-if (failure.status === 'failed')
-  console.log(failure.output, failure.reason)
-```
-
-The output still contains `before`. The reason is `guest`. A request that cannot start throws `Os.HostError` instead. Check `code` for a closed owner (`closed`), a forbidden grant (`denied`), invalid ceilings (`limit`) or malformed options (`unsupported`).
+A request that cannot start throws `Os.HostError` instead. Check `code` for a closed owner (`closed`), a forbidden grant (`denied`), invalid ceilings (`limit`) or malformed options (`unsupported`).
 
 Session turns return `done` or `failed`. A failed turn includes `error.message` and sometimes `error.stack`. Cell operations can also throw `Errors.HostError` with these codes.
 
@@ -44,6 +31,23 @@ Session turns return `done` or `failed`. A failed turn includes `error.message` 
 |`invalid-report`|Check the bridge and wasm module versions.|
 
 If a run reports `The cell waits without a pending call.`, the promise has no external work left to settle it. Check that a tool, timer or queued job can actually resolve it.
+
+**Example: read partial output after a failure.**
+
+```js
+// Inspect a guest exception without losing output.
+import { Os } from 'zembed'
+import { javascript } from 'zembed/programs'
+
+await using os = await Os.create({ programs: [javascript()] })
+const failure = await os.js.exec({
+  source: `text('before'); throw Error('bad input')`,
+})
+if (failure.status === 'failed')
+  console.log(failure.output, failure.reason)
+```
+
+The output still contains `before`. The reason is `guest`.
 
 > **Diagnostics**
 >

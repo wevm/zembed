@@ -1,6 +1,12 @@
 # Calling a host tool
 
-Register a function under the name the guest will call. The function accepts one JSON value and returns a JSON value or a promise. Validate the argument before looking up a record.
+Register a function under the name the guest will call. The function accepts one JSON value and returns a JSON value or a promise. Validate the argument before acting on it.
+
+The handler’s second argument carries the cell-local `id` and an abort `signal`. Pass the signal to downstream requests. Keep credentials and account identity in the handler’s closure.
+
+If a handler throws or rejects, the guest can catch `Tool failed`. The original host exception stays private. A call to an ungranted name instead ends a fresh run with `permission-denied`.
+
+**Example: extract failing files from a build log.**
 
 ```js
 // Expose the current build log and return only failing files.
@@ -27,9 +33,7 @@ const result = await os.js.exec({
 console.log(result.output)
 ```
 
-The guest reads three lines and emits `["a.ts"]` once. If a handler throws or rejects, the guest can catch `Tool failed`. The original host exception stays private. A call to an ungranted name instead ends a fresh run with `permission-denied`.
-
-The handler’s second argument carries the cell-local `id` and an abort `signal`. Pass the signal to downstream requests. Keep credentials and account identity in the handler’s closure.
+The guest reads three lines and emits `["a.ts"]` once.
 
 > **Concurrent calls**
 >

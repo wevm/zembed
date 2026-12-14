@@ -2,6 +2,10 @@
 
 Restore the saved bytes. The waiting cell lists its outstanding calls without emitting them again as new events. Verify the operation and match the answer to the original ID.
 
+Restoring a paused cell can yield empty `events` and `pending` arrays. Call `proceed()` to resume computation. A later wait can reveal an outstanding call from before the pause. Follow the [state table](#states) until a terminal status arrives.
+
+**Example: resolve a lookup after restore.**
+
 ```js
 // Supply the answer to the original call.
 import { Os } from 'zembed'
@@ -31,9 +35,7 @@ try {
 }
 ```
 
-The cell emits `42` and stops with `done`. An application may instead reach another wait or pause. Follow the [state table](#states) until a terminal status arrives.
-
-Restoring a paused cell can yield empty `events` and `pending` arrays. Call `proceed()` to resume computation. A later wait can reveal an outstanding call from before the pause.
+The cell emits `42` and stops with `done`.
 
 > **Fresh grants**
 >

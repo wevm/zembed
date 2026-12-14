@@ -1,6 +1,8 @@
 # Benchmarks
 
-The native `cell-start` case took 0.361 ms of CPU at the median, including process startup and exit. On `stream-pages`, Ibex used less than half the CPU of zembed.
+These benchmarks compare the native JavaScript program with other engines. They measure the cost of running scripts, including process startup and exit. They do not measure the entire OS or an agent task.
+
+The `cell-start` case took 0.361 ms of CPU at the median. On `stream-pages`, Ibex used less than half the CPU of zembed.
 
 |CPU (ms)|Start|JSON|Pages|
 |---|---:|---:|---:|
@@ -11,7 +13,7 @@ The native `cell-start` case took 0.361 ms of CPU at the median, including proce
 
 Each number summarizes 12 runs on one pinned Linux x86-64 CPU. The runner measured user and system CPU for each child. These numbers describe native zembed at `780eaa2`. They do not measure the npm package, model latency or time spent waiting for a tool.
 
-For a long-lived agent, compare [session samples](https://github.com/wevm/zembed/blob/f602298/bench/soak.csv) as well as [peak memory](https://github.com/wevm/zembed/blob/f602298/bench/results.md). Measure the application with its own tools and data before setting limits.
+The full results also cover [resource use across sessions](https://github.com/wevm/zembed/blob/f602298/bench/soak.csv) and [peak memory](https://github.com/wevm/zembed/blob/f602298/bench/results.md).
 
 > **Reproduction**
 >

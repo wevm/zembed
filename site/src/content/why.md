@@ -1,16 +1,14 @@
 # Why zembed
 
-An agent investigating a failed build can write a short program to group errors by file. The program reads the build log through a host tool and sends only the failing files back to the model. It needs no shell or access to the rest of the workspace.
+zembed separates the freedom to write code from the authority to run it. The agent chooses how to combine operations. The harness decides which operations are available and how much of the host’s resources each run may use.
 
-The OS separates three decisions that often end up in the same tool handler.
+**Embedded execution.** The machine runs inside the application, natively or through WebAssembly. The harness controls its lifetime without managing a separate process or service.
 
-|Decision|Where it belongs|
-|---|---|
-|What may the agent run?|The owner installs a program and names its host tools. A [scope](#permissions) can remove access.|
-|How long may it run?|The machine meters [fuel and memory](#fuel). The host can cancel a slow request.|
-|What happens while it waits?|The host can save a [cell](#snapshots), release the worker and resume after approval.|
+**Explicit permissions.** The harness chooses which programs and tools to expose. [Scopes](#permissions) let it share a machine without giving every task the same access.
 
-If the application always needs the same report, a host function is enough. Use zembed when the agent decides what to compute, which tools to combine or where to pause for approval.
+**Bounded work.** The OS enforces [computation and memory limits](#fuel) independently of the code it runs. The harness can also [cancel](#cancellation) a run from outside the program.
+
+**Resumable execution.** A [snapshot](#snapshots) preserves a suspended computation independently of the process that started it. The harness can resume from that point without running the program again from the beginning.
 
 > **Division of work**
 >

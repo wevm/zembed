@@ -2,6 +2,10 @@
 
 Seed a session with JSON values in `stored`. Guest code reads a copy with `load` and records a change with `store`. A missing key returns `undefined`.
 
+`result.stored` contains only the last write to each key in the current turn. Merge these writes into the application store to retain untouched keys.
+
+**Example: update a file count.**
+
 ```js
 // Change one key and keep another untouched.
 import { Os } from 'zembed'
@@ -25,7 +29,7 @@ try {
 }
 ```
 
-The first result contains only `count: 42`. The next turn emits `[42,"files"]` and reports no writes. Merge each turn’s last write per key into the application store. Replacing everything with `first.stored` would lose `unit`.
+The first result contains only `count: 42`. The next turn emits `[42,"files"]` and reports no writes. Replacing everything with `first.stored` would lose `unit`.
 
 > **Capacity**
 >

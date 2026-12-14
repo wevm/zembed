@@ -8,6 +8,8 @@ Choose the smallest library that covers the script when registering JavaScript. 
 |`web`|The default environment plus Web APIs such as `TextEncoder`.|
 |`node`|The Web environment plus a subset of Node modules and a synthetic process environment.|
 
+**Example: encode text without network access.**
+
 ```js
 // Select the Web library without network grants.
 import { Os } from 'zembed'

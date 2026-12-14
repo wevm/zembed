@@ -2,6 +2,10 @@
 
 Use `reject` to send a deliberate error message to a waiting guest. The guest can catch the resulting exception just like a rejected JavaScript promise.
 
+Pass only messages the script may read. An uncaught rejection can fail the cell.
+
+**Example: handle a refused lookup.**
+
 ```js
 // Let the guest recover from a refused call.
 import { Os } from 'zembed'
@@ -26,7 +30,7 @@ try {
 }
 ```
 
-The guest catches the error, emits `Unavailable` and completes. Without a catch, the exception can fail the cell. Pass only messages the script may read.
+The guest catches the error, emits `Unavailable` and completes.
 
 > **Arguments**
 >

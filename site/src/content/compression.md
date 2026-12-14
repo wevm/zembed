@@ -1,8 +1,10 @@
 # How snapshot size grows
 
-The encoder groups allocations by layout. For each group, it records differences from the preceding allocation with the same header. A sequence of IDs such as 1000, 1001 and 1002 becomes a base value and two increments of one.
+The encoder groups allocations by layout. For each group, it records differences from the preceding allocation with the same header.
 
-LZ77 compresses repeated patterns in that stream. A thousand unique values can therefore compress well if their differences repeat. Measure the byte length of a real snapshot before sizing a store.
+LZ77 compresses repeated patterns in that stream. Snapshot size depends on how often those differences repeat. Measure the byte length of a real snapshot before sizing a store.
+
+**Example: repeated differences.** The IDs `1000, 1001, 1002` produce a base value of `1000` and two identical increments of `1`.
 
 > **Further reading**
 >

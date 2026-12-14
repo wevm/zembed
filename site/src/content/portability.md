@@ -1,6 +1,6 @@
 # Moving between hosts
 
-A native process and a WebAssembly instance can place a heap at different addresses. zembed stores references as offsets. A reference to byte 320 remains valid when the heap moves.
+zembed stores references as offsets from the base of the heap. This keeps references valid across native and WebAssembly hosts with different heap addresses.
 
 Keep the original library, compatible snapshot format and initial image available until all outstanding work finishes. A custom image also needs matching script bytes, order, base heap and contract. Change the contract ID when tool semantics change.
 

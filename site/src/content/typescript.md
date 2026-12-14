@@ -2,6 +2,10 @@
 
 Select the typed image when installing JavaScript. Choose `language: 'ts'` for each typed turn or manual cell. A later JavaScript turn can use the same functions.
 
+The parser erases annotations. Run a separate type checker for static diagnostics. For a single typed module, use `os.js.spawn` with the same language option.
+
+**Example: share a function across languages.**
+
 ```js
 // Define a typed function and call it from JavaScript.
 import { Os } from 'zembed'
@@ -22,7 +26,7 @@ try {
 }
 ```
 
-The second turn emits `42`. The parser erases annotations. Run a separate type checker for static diagnostics. For a single typed module, use `os.js.spawn` with the same language option.
+The second turn calls `total(2)` and emits `42`.
 
 > **Syntax selection**
 >
