@@ -225,17 +225,17 @@ These results use `0a8d8d0` plus the strided byte reduction. The [29-script comp
 
 ## Tests
 
-Run `./test.ts` from the root for every test in [Verify](.github/workflows/verify.yml). Use Node 24, npm, pnpm, Zig 0.17.1, wasm-opt, Git and Rust with rustup, Clippy and rustfmt. The runner fetches the pinned compiler suites and installs the SDK dependencies.
+Run `zig build test` from the root for every test in [Verify](.github/workflows/verify.yml). Use Zig 0.17.1, wasm-opt, Node 24, npm, pnpm, Git and Rust with rustup, Clippy and rustfmt. Zig fetches the pinned compiler suites and installs the SDK dependencies.
 
 ```sh
 # Select a language, a concern across languages, or one group.
-./test.ts rust
-./test.ts simulation
-./test.ts sdk/crash
-./test.ts --help
+zig build test:rust
+zig build test:simulation
+zig build test:crash
+zig build --help
 ```
 
-Each row reports the group and elapsed time. A failure prints the command and its output, then independent groups continue. [Nightly](.github/workflows/nightly.yml) runs the deeper model, mutation and fuzz checks separately.
+Combine groups in one command, such as `zig build test:zig test:ts`. Zig runs shared steps once. [Nightly](.github/workflows/nightly.yml) runs the deeper model, mutation and fuzz checks separately.
 
 ---
 

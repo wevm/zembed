@@ -82,9 +82,9 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { name: SDKs, groups: typescript/e2e typescript/package sdk }
-          - { name: Rust, groups: rust }
-          - { name: TypeScript compiler, groups: typescript/conformance }
+          - { name: SDKs, group: 'test:sdk' }
+          - { name: Rust, group: 'test:rust' }
+          - { name: TypeScript compiler, group: 'test:ts:conformance' }
     timeout-minutes: 10
 
     steps:
@@ -108,7 +108,9 @@ jobs:
           node-version: '24'
 
       - name: Run tests
-        run: ./test.ts ${{ matrix.groups }}
+        run: |
+          export PATH="$(dirname "$ZIG"):$PATH"
+          zig build ${{ matrix.group }} -j4 -Dwasm-opt="$WASM_OPT" --error-style minimal
 
   # Build both revisions for baseline x86-64. The timing runner can have a different CPU.
   metric-tools:
@@ -389,17 +391,9 @@ jobs:
         with:
           cache: test262
 
-      - name: Install Node
-        if: needs.changes.outputs.changed == 'true'
-        uses: actions/setup-node@v4
-        with:
-          node-version: '24'
-
       - name: Run tests
         if: needs.changes.outputs.changed == 'true'
-        env:
-          TEST262_SHARD: ${{ matrix.shard }}
-        run: ./test.ts javascript
+        run: '"$ZIG" build test:js -Dtest262-shard=${{ matrix.shard }} --error-style minimal'
 
   verify:
     name: ${{ matrix.os.name }} ${{ matrix.part.name }}
@@ -415,10 +409,10 @@ jobs:
           - { name: Linux, runner: ubuntu-24.04 }
           - { name: macOS, runner: macos-15 }
         part:
-          - { name: Checks, group: zig/checks }
-          - { name: Tests, group: zig/e2e }
-          - { name: WebAssembly, group: zig/wasm }
-          - { name: Simulation, group: zig/simulation }
+          - { name: Checks, group: 'test:zig:checks' }
+          - { name: Tests, group: 'test:zig:e2e' }
+          - { name: WebAssembly, group: 'test:zig:wasm' }
+          - { name: Simulation, group: 'test:zig:simulation' }
     runs-on: ${{ needs.changes.outputs.changed == 'true' && matrix.os.runner || 'ubuntu-24.04' }}
     timeout-minutes: 15
 
@@ -442,4 +436,4 @@ jobs:
 
       - name: Run tests
         if: needs.changes.outputs.changed == 'true'
-        run: ./test.ts ${{ matrix.part.group }}
+        run: '"$ZIG" build ${{ matrix.part.group }} -j4 -Dwasm-opt="$WASM_OPT" --error-style minimal'

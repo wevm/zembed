@@ -7,17 +7,16 @@
 //! fuel slices, nested host calls, and snapshots (`src/cell/cell.zig`). Artifacts: `zembed-cell`,
 //! the cell process, and the lazy path `zembed-cell.wasm`, which the `wasm` step installs.
 //!
-//! Checks: `check` (compile only), `test` (the snapshot reader's corpus and the module graphs),
-//! `examples`, `jsdiff` (cells against their recorded replies), `sim` (the deterministic
-//! simulation), `tidy`, `trace`, `budget` (sizes against
-//! `bench/budgets.zon`), and `verify` (all of these). `spec`, `lab`, `mutate`, `mutants`,
-//! `proofs`, `test262`, `fuzz-snapshot`, and `cell-metrics` run as their own CI jobs.
+//! `test` runs every Verify group. `src/build/tests.zig` groups the same steps by language
+//! and concern. `verify` keeps the offline engine checks. Nightly runs the deeper model checks,
+//! proofs, mutations and fuzz targets separately.
 //!
 //! The spec steps need Java and tla2tools.jar: `-Djava=` and `-Dtla2tools=`, or the `JAVA` and
 //! `TLA2TOOLS_JAR` environment variables. The wasm step needs Binaryen's `wasm-opt`:
 //! `-Dwasm-opt=`, `WASM_OPT`, or `wasm-opt` on `PATH`. `proofs` needs `-Dlean=`. Each fails when
 //! its tool is missing, so no check passes by skipping.
 const std = @import("std");
+const tests = @import("src/build/tests.zig");
 
 const zig_version: std.SemanticVersion = .{ .major = 0, .minor = 17, .patch = 1 };
 
@@ -218,11 +217,8 @@ pub fn build(b: *std.Build) void {
     const tools = b.step("check-tools", "Compile the cell, test262 runner and labs");
     check.dependOn(tools);
     tools.dependOn(&zembed_cell.step);
-    const test_step = b.step("test", "Run native and cross-host tests");
     const hosts = b.step("test-hosts", "Check migration, wasm fleets and typed cells");
     const native_tests = b.step("test-native", "Run corpora, module graphs and benchmark smoke tests");
-    test_step.dependOn(hosts);
-    test_step.dependOn(native_tests);
 
     const sdk_parity = b.addExecutable(.{
         .name = "sdk-parity",
@@ -337,27 +333,10 @@ pub fn build(b: *std.Build) void {
     // Stripped, as `zembed-cell` ships, since `cell-metrics` measures it.
     diff_zembed.root_module.strip = true;
     if (b.graph.host.result.os.tag == .linux) diff_zembed.root_module.unwind_tables = .none;
-    const typed = parallel(b.addSystemCommand(&.{ "node", "--no-warnings" }));
-    typed.addFileArg(b.path("tests/migration/typescript.mjs"));
-    typed.addArtifactArg(diff_zembed);
-    typed.addFileArg(cell_wasm);
-    typed.addFileArg(typed_wasm);
-    if (b.option([]const u8, "type-oracles", "Directory with djs and ibex checkouts")) |dir| {
-        typed.addArg(dir);
-        typed.setCwd(b.path("."));
-    }
-    hosts.dependOn(&typed.step);
-    b.step("typescript", "Check typed cells on native and Wasm hosts").dependOn(&typed.step);
     const pairs = hostTool(b, "type-pairs", "tests/migration/pairs.zig", &.{
         .{ .name = "cell", .module = host_cell },
     });
-    const parity = parallel(b.addSystemCommand(&.{ "node", "--no-warnings" }));
-    parity.addFileArg(b.path("tests/migration/parity.mjs"));
-    parity.addArtifactArg(pairs);
-    parity.setCwd(b.path("."));
-    parity.addArg(b.option([]const u8, "type-seed", "First TypeScript seed") orelse "0");
-    parity.addArg(b.option([]const u8, "type-count", "TypeScript cells to compare") orelse "4096");
-    b.step("type-parity", "Compare typed cells with tsc").dependOn(&parity.step);
+    tests.typescript(b, diff_zembed, cell_wasm, typed_wasm, pairs, hosts);
     const jsdiff_exe = devTool(b, "jsdiff", "tools/jsdiff.zig", &.{});
     const jsdiff_run = parallel(b.addRunArtifact(jsdiff_exe));
     jsdiff_run.addArtifactArg(diff_zembed);
@@ -384,15 +363,7 @@ pub fn build(b: *std.Build) void {
     {
         const t262_exe = hostTool(b, "test262", "tools/test262.zig", &.{ .{ .name = "js", .module = host_js }, .{ .name = "cell", .module = host_cell } });
         t262_exe.root_module.link_libc = true;
-        const t262_run = b.addRunArtifact(t262_exe);
-        t262_run.setCwd(b.path("."));
-        t262_run.has_side_effects = true;
-        t262_run.addArg(b.option([]const u8, "test262", "Path to a test262 checkout at djs's pinned commit") orelse "vendor/test262");
-        t262_run.addArg("tests/test262/zembed-failures.txt");
-        if (b.option(bool, "test262-update", "Rewrite tests/test262/zembed-failures.txt") orelse false) t262_run.addArg("--update");
-        if (b.option([]const u8, "test262-only", "Run the test262 tests under one path prefix")) |p| t262_run.addArgs(&.{ "--only", p });
-        if (b.option([]const u8, "test262-shard", "Run only part I of N of the tests, as I/N")) |s| t262_run.addArgs(&.{ "--shard", s });
-        b.step("test262", "Run test262 on the engine over djs's active set").dependOn(&t262_run.step);
+        tests.javascript(b, t262_exe);
         tools.dependOn(&t262_exe.step);
 
         const jsmod_exe = hostTool(b, "jsmod", "tools/jsmod.zig", &.{ .{ .name = "js", .module = host_js }, .{ .name = "cell", .module = host_cell } });
@@ -634,6 +605,7 @@ pub fn build(b: *std.Build) void {
             sim_step.dependOn(&run.step);
             start += size;
         }
+        tests.simulation(b, exe, sim_step);
         var offset: u32 = 0;
         if (selected(only_packets, "sim-zembed")) for (sim.tables, 0..) |table, index| {
             const sim_check: []const []const u8 = &.{ "tests/sim/zembed_check.sh", b.graph.zig_exe, "0", b.fmt("{d}", .{sim.mutate_seeds}) };
@@ -719,7 +691,8 @@ pub fn build(b: *std.Build) void {
     b.step("cell-metrics", "Measure cells on the engine, djs, and ibex for Uphill").dependOn(&cell_metrics_run.step);
 
     const verify = b.step("verify", "Compile everything and run the integration checks");
-    for ([_]*std.Build.Step{ check, test_step, examples, jsdiff, sim_step, tidy, trace, wasm_step, budget }) |s| verify.dependOn(s);
+    for ([_]*std.Build.Step{ check, hosts, native_tests, examples, jsdiff, sim_step, tidy, trace, wasm_step, budget }) |s| verify.dependOn(s);
+    tests.groups(b, wasm_opt);
 }
 
 /// The cell on the engine for `target`, with the realm image it restores.
