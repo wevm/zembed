@@ -10,6 +10,11 @@ import { repository } from '../../bench/network/fixture.mjs'
 import { Net, Os } from '../../bindings/ts/src/lite/index.ts'
 
 using dir = fs.mkdtempDisposableSync('zig-out/native-')
+const database = `${dir.path}/journal.db`
+child.execFileSync('zig-out/bin/network-sqlite', [database], { stdio: 'inherit' })
+child.execFileSync(process.execPath, [...process.execArgv, 'tests/network/reopen.ts', database], {
+  stdio: 'inherit', timeout: 15000,
+})
 const { advertisement, commit, run } = repository(dir.path)
 const payload = Buffer.from(Array.from({ length: 32768 }, (_, i) => i & 255))
 const origin = 'https://local.test'
@@ -61,7 +66,8 @@ const binding = String(server.address().port)
 async function native(binary, options) {
   const { path, mode, id, argv, stdin } = options
   const args = [binding, path, mode, id, ...argv]
-  const work = util.promisify(child.execFile)(`zig-out/bin/native-${binary}`, args, {
+  const host = binary === 'zig' ? 'zig-out/bin/network-native' : 'target/debug/examples/network_native'
+  const work = util.promisify(child.execFile)(host, args, {
     encoding: 'buffer', env: { LC_ALL: 'C' }, timeout: 15000,
   })
   work.child.stdin.end(stdin)

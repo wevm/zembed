@@ -224,6 +224,25 @@ fn hosts(b: *Build, wasm_opt: []const u8, toolchain: *Step) void {
     network.step.dependOn(&build.step);
     crashes.dependOn(&network.step);
 
+    const hops = command(b, &.{ "node", "--import", "./bindings/ts/scripts/resolve.ts", "tests/network/native.mjs" });
+    hops.step.dependOn(&build.step);
+    for ([_][]const u8{ "native", "sqlite" }) |name| {
+        const host = b.addExecutable(.{ .name = b.fmt("network-{s}", .{name}), .root_module = b.createModule(.{
+            .root_source_file = b.path(b.fmt("tests/network/{s}.zig", .{name})),
+            .target = sdk.resolved_target,
+            .optimize = sdk.optimize,
+            .link_libc = true,
+            .imports = &.{.{ .name = "sdk", .module = sdk }},
+        }) });
+        host.root_module.linkSystemLibrary("sqlite3", .{});
+        hops.step.dependOn(&b.addInstallArtifact(host, .{}).step);
+    }
+    const rust_hops = command(b, &.{ "cargo", "build", "--locked", "--features", "sqlite", "--example", "network_native" });
+    rust_hops.step.dependOn(toolchain);
+    hops.step.dependOn(&rust_hops.step);
+    b.step("test:sdk:network", "Replay network replies across SDKs").dependOn(&hops.step);
+    crashes.dependOn(&hops.step);
+
     const sim = b.step("test:sdk:simulation", "Simulate volumes, handoff and storage");
     const types = b.addSystemCommand(&.{ ts ++ "/node_modules/.bin/tsc", "-p", store });
     types.step.dependOn(&build.step);

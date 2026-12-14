@@ -84,7 +84,8 @@ fn exchange(port: &str, hop: &Hop) -> Result<Reply, Box<dyn std::error::Error>> 
         .windows(4)
         .position(|w| w == b"\r\n\r\n")
         .ok_or("header")?;
-    let mut lines = std::str::from_utf8(&bytes[..end])?.split("\r\n");
+    let (head, _) = bytes.split_at(end);
+    let mut lines = std::str::from_utf8(head)?.split("\r\n");
     assert_eq!(lines.next(), Some("HTTP/1.1 200 OK"));
     let mut headers = Vec::new();
     let mut size = None;

@@ -136,16 +136,12 @@ The other native SDK and TypeScript reopen each journal while another writer hol
 
 ```sh
 # Run from the repository root after staging the TypeScript Wasm images.
-zig build sdk-store --verbose >zig-out/sdk-store.log 2>&1
-modules=$(sed -n 's|^.*build-exe -lsqlite3 .* -Mroot=tests/sdk/store.zig \(.*\) -lc --cache-dir .*|\1|p' zig-out/sdk-store.log)
-zig build-exe -lc -lsqlite3 --dep sdk -Mroot=tests/network/sqlite.zig $modules \
-  -femit-bin=zig-out/bin/network-sqlite
+zig build test:sdk:network
 export ZEMBED_NET_ZIG_DB="$PWD/$(mktemp -d zig-out/network.XXXXXX)/journal.db"
 zig-out/bin/network-sqlite "$ZEMBED_NET_ZIG_DB"
 cargo test --locked --features sqlite --test network -- --include-ignored
 node --import ./bindings/ts/scripts/resolve.ts tests/network/reopen.ts "$ZEMBED_NET_ZIG_DB"
 node --import ./bindings/ts/scripts/resolve.ts tests/network/crash.ts
-sh tests/network/native.sh
 ```
 
 ### Run Nanocode's Git seeds through the Rust SDK

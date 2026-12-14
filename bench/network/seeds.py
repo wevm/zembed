@@ -20,6 +20,8 @@ core = nano / 'crates/core'
 deps = ['bytes', 'compression', 'digest', 'platform', 'python', 'shell', 'sync', 'sys',
         'trace', 'workspace-fs']
 with tempfile.TemporaryDirectory(dir=root.parent) as tmp:
+    # Rustup must select the project toolchain outside the repository too.
+    (Path(tmp) / 'rust-toolchain.toml').write_bytes((root / 'rust-toolchain.toml').read_bytes())
     path = Path(tmp) / 'Cargo.toml'
     path.write_text(f'''[workspace]
 [package]

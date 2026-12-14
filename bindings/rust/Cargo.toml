@@ -25,6 +25,11 @@ name = "authority"
 required-features = ["node"]
 
 [[example]]
+name = "network_native"
+path = "../../tests/network/native.rs"
+required-features = ["sqlite"]
+
+[[example]]
 name = "sandbox"
 required-features = ["web"]
 
