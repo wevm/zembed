@@ -212,6 +212,12 @@ export type Session = {
   readonly current: Cell | undefined
   /** Drive one turn exclusively, with the registered tools unless narrowed. */
   exec(options: Turn & Pick<exec.Options, 'onEvent' | 'signal' | 'tools'>): Promise<Result>
+  /**
+   * Observe each exec event synchronously in registration order, before `onEvent` and tools.
+   * Return an idempotent unsubscribe function. Additions start with the next event.
+   * Closing the session or machine removes all listeners. Snapshots omit them.
+   */
+  listen(listener: (event: CellEvent) => void): () => void
   /** Copy the realm while idle, paused or waiting. */
   snapshot(): Uint8Array
   /** Begin a manual turn. Another turn must wait until this one ends. */

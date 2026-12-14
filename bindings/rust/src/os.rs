@@ -435,7 +435,12 @@ impl Scoped {
         };
         let result = self
             .shared
-            .drive(&mut cell, ExecOptions::<()>::default(), Some(&mut run))
+            .drive(
+                &mut cell,
+                ExecOptions::<()>::default(),
+                Some(&mut run),
+                None,
+            )
             .await?;
         let status = if let Some(stop) = run.stop {
             stop

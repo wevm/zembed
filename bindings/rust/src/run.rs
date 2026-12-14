@@ -76,6 +76,7 @@ impl Shared {
         cell: &mut Cell,
         mut options: ExecOptions<'_, Input>,
         mut machine: Option<&mut crate::os::Run<'_>>,
+        mut listeners: Option<&mut crate::listeners::Listeners>,
     ) -> Result<ExecResult, Error> {
         let mut result = ExecResult {
             status: Status::Done,
@@ -92,6 +93,9 @@ impl Shared {
                 }
             }
             for event in cell.state.events.drain(..) {
+                if let Some(listeners) = listeners.as_deref_mut() {
+                    listeners.emit(&event);
+                }
                 if let Some(notify) = &mut options.on_event {
                     notify(&event);
                 }

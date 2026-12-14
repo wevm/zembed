@@ -1,5 +1,6 @@
 //! Drive JavaScript and TypeScript cells through the JavaScript program on [`Os`].
 //! On bare Wasm, install `WasmHost` before starting cells and drive timers through `spawn`.
+mod listeners;
 mod native;
 pub mod os;
 mod report;
@@ -8,6 +9,7 @@ mod run;
 mod sandbox;
 mod session;
 
+pub use listeners::Subscription;
 #[cfg(all(target_arch = "wasm32", target_os = "unknown"))]
 pub use native::WasmHost;
 pub use os::Os;

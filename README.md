@@ -97,6 +97,27 @@ const result = await os.js.exec({ source: 'text(6 * 7)' })
 console.log(result.output)
 ```
 
+#### Session events
+
+Register listeners once for all `session.exec` turns. The [TypeScript](bindings/ts/examples/basic.ts), [Zig](examples/sdk.zig) and [Rust](bindings/rust/examples/events.rs) drivers notify listeners in registration order before tools run. Only tool handlers supply answers.
+
+```ts
+// Observe two turns, then detach.
+import { Os } from 'zembed'
+import { javascript } from 'zembed/programs'
+
+await using os = await Os.create({ programs: [javascript()] })
+const session = os.js.session.create()
+const unsubscribe = session.listen((event) => console.log(event.type))
+try {
+  await session.exec({ source: 'store("n", 41)' })
+  await session.exec({ source: 'text(load("n") + 1)' })
+} finally {
+  unsubscribe()
+  session.close()
+}
+```
+
 ### Shell
 
 [Zembed’s shell](specs/shell/000-overview/) will include its own parser, builtins and utilities such as `cat`, `grep` and `sort`. It will run without host executables.

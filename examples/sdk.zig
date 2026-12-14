@@ -49,6 +49,7 @@ pub fn main(init: std.process.Init) !void {
     if (result.status != .done) return error.Unexpected;
     if (result.stored.len != 3) return error.Unexpected;
     try checkScope(os, init);
+    try events(os);
     try sessions(os, init);
     if (std.mem.eql(u8, result.stored[0].value, "true"))
         try workspace(init, std.mem.eql(u8, result.stored[1].value, "true"));
@@ -59,6 +60,39 @@ pub fn main(init: std.process.Init) !void {
         result.output[0].text,
     });
     try stdout.interface.flush();
+}
+
+fn events(os: sdk.Os) !void {
+    const Log = struct {
+        bytes: [8]u8 = undefined,
+        len: u32 = 0,
+
+        fn first(context: ?*anyopaque, event: sdk.Event) void {
+            const log: *@This() = @ptrCast(@alignCast(context.?));
+            log.bytes[log.len] = if (event == .call) 'A' else 'a';
+            log.len += 1;
+        }
+
+        fn second(context: ?*anyopaque, event: sdk.Event) void {
+            const log: *@This() = @ptrCast(@alignCast(context.?));
+            log.bytes[log.len] = if (event == .call) 'B' else 'b';
+            log.len += 1;
+        }
+    };
+    var log: Log = .{};
+    var session = try os.js.session.create(.{});
+    defer session.deinit();
+
+    // Listen to the call and its output without replacing the echo tool.
+    const id = try session.listen(&log, Log.first);
+    _ = try session.listen(&log, Log.second);
+    var pair = try session.exec(.{ .source = "text(await tools.echo(42))" });
+    defer pair.deinit();
+    session.unlisten(id);
+    session.unlisten(id);
+    var next = try session.exec(.{ .source = "text(1)" });
+    defer next.deinit();
+    if (!std.mem.eql(u8, log.bytes[0..log.len], "ABabb")) return error.Unexpected;
 }
 
 fn sessions(os: sdk.Os, init: std.process.Init) !void {

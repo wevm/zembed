@@ -430,6 +430,7 @@ const CellContext = struct {
                 if (run.shared.closed.isSet()) return error.Canceled;
             } else if (!run.admit(current.events)) break;
             for (current.events) |event| {
+                if (run.session) |session| session.emit(event);
                 if (host.on_event) |notify| try notify(host.context, event);
                 switch (event) {
                     .output => |item| if (!try result.append(item, &budget)) {
@@ -499,8 +500,60 @@ pub const Session = struct {
     cell: Cell,
     generation: u64 = 0,
     unavailable: bool = false,
+    listeners: std.ArrayList(Listener) = .empty,
+    next_id: u64 = 0,
+    cursor: u32 = 0,
+
+    const Listener = struct {
+        id: u64,
+        context: ?*anyopaque,
+        notify: *const fn (?*anyopaque, Event) void,
+    };
+
+    /// Observe exec events in registration order before the host hook and tools.
+    /// Borrow context until unlisten or deinit. Event slices last only for the call.
+    pub fn listen(
+        self: *Session,
+        context: ?*anyopaque,
+        notify: *const fn (?*anyopaque, Event) void,
+    ) Error!u64 {
+        try self.cell.runtime.check();
+        if (self.listeners.items.len == std.math.maxInt(u32)) return error.Limit;
+        if (self.next_id == std.math.maxInt(u64)) return error.Limit;
+        const id = self.next_id;
+        try self.listeners.append(self.cell.runtime.allocator, .{
+            .id = id,
+            .context = context,
+            .notify = notify,
+        });
+        self.next_id += 1;
+        return id;
+    }
+
+    /// Remove one registration on this session, even during delivery. Ignore stale ids.
+    pub fn unlisten(self: *Session, id: u64) void {
+        for (self.listeners.items, 0..) |listener, i| {
+            if (listener.id != id) continue;
+            _ = self.listeners.orderedRemove(i);
+            if (i < self.cursor) self.cursor -= 1;
+            return;
+        }
+    }
+
+    fn emit(self: *Session, event: Event) void {
+        // A listener may remove itself or append a listener for the next event.
+        const end = self.next_id;
+        self.cursor = 0;
+        while (self.cursor < self.listeners.items.len) {
+            const listener = self.listeners.items[self.cursor];
+            if (listener.id >= end) break;
+            self.cursor += 1;
+            listener.notify(listener.context, event);
+        }
+    }
 
     pub fn deinit(self: *Session) void {
+        self.listeners.deinit(self.cell.runtime.allocator);
         self.cell.deinit();
         self.* = undefined;
     }
@@ -516,6 +569,7 @@ pub const Session = struct {
         self.unavailable = true;
         var run: Os.Run = .{
             .shared = shared,
+            .session = self,
             .tools = shared.js.scoped.policy().grants.host_tools,
         };
         const result = try CellContext.drive(&self.cell, host, &run);
@@ -1354,6 +1408,7 @@ pub const Os = struct {
     // Link a wait only while its driver's wake address remains stable. Close takes the same lock.
     const Run = struct {
         shared: *Shared,
+        session: ?*Session = null,
         tools: Names,
         status: ?Outcome = null,
         node: std.DoublyLinkedList.Node = .{},

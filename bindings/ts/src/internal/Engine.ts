@@ -3,7 +3,18 @@
  * @module
  */
 import * as Errors from '../Errors.js'
-import type { Call, Cell, Cells, exec, Json, Sandbox, Session, spawn, State } from '../Cell.js'
+import type {
+  Call,
+  Cell,
+  CellEvent,
+  Cells,
+  exec,
+  Json,
+  Sandbox,
+  Session,
+  spawn,
+  State,
+} from '../Cell.js'
 import * as Driver from './Driver.js'
 import * as Policy from './Policy.js'
 import * as Report from './Report.js'
@@ -210,9 +221,47 @@ function turn(owner: Owner, options: { input: spawn.Options; finish: () => void 
   })
 }
 
-function session(owner: Owner, options: { defaults: Policy.Defaults; phase?: number }): Session {
-  const { exclusive, wasm } = owner
+function observe(handle: Owner, signal: AbortSignal) {
+  type Listener = (event: CellEvent) => void
+  const listeners = new Map<number, Listener>()
+  let nextId = 0
+  const clear = () => listeners.clear()
+
+  return {
+    emit(event: CellEvent) {
+      // Map iteration skips removals but also visits additions without this boundary.
+      const end = nextId
+      for (const [id, listener] of listeners) {
+        if (id >= end) break
+        listener(event)
+      }
+    },
+    listen(listener: Listener) {
+      handle.live()
+      const id = nextId++
+      if (!listeners.size) signal.addEventListener('abort', clear, { once: true })
+      listeners.set(id, listener)
+      return () => {
+        listeners.delete(id)
+        if (!listeners.size) signal.removeEventListener('abort', clear)
+      }
+    },
+    // Cancelling a waiting turn closes the handle without calling session.close().
+    owner: {
+      ...handle,
+      close() {
+        signal.removeEventListener('abort', clear)
+        clear()
+        handle.close()
+      },
+    },
+  }
+}
+
+function session(handle: Owner, options: { defaults: Policy.Defaults; phase?: number }): Session {
   const { defaults, phase } = options
+  const { emit, listen, owner } = observe(handle, defaults.signal)
+  const { exclusive, wasm } = owner
   let current: Cell | undefined
   let driving = false
   function finish() {
@@ -254,6 +303,11 @@ function session(owner: Owner, options: { defaults: Policy.Defaults; phase?: num
     async exec(input) {
       const turn = exclusive(() => prepare(input))
       turn.signal = turn.signal ? AbortSignal.any([defaults.signal, turn.signal]) : defaults.signal
+      const notify = turn.onEvent
+      turn.onEvent = (event) => {
+        emit(event)
+        notify?.(event)
+      }
       driving = true
       try {
         return await Driver.run((input) => exclusive(() => spawn(input)), turn)
@@ -261,6 +315,7 @@ function session(owner: Owner, options: { defaults: Policy.Defaults; phase?: num
         driving = false
       }
     },
+    listen,
     snapshot: () => exclusive(() => snapshot(wasm, manual())),
     spawn: (input) => exclusive(() => spawn(prepare(input))),
   }
