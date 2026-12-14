@@ -6,6 +6,7 @@ const backend = @import("backend");
 const volume = @import("files");
 const python_vm = @import("python_vm");
 const shell = @import("shell");
+const utility_jobs = @import("utility_jobs");
 const forks = @import("forks.zig");
 pub const kernel = @import("kernel");
 const assert = std.debug.assert;
@@ -1141,7 +1142,7 @@ pub fn python() Os.Program {
     return .py;
 }
 
-/// Install the private shell and its utilities without host providers.
+/// Install the private shell and direct utility commands without exposing the fs methods.
 pub fn sh() Os.Program {
     return .sh;
 }
@@ -1270,7 +1271,7 @@ pub const Os = struct {
 
     fn freeze(shared: *Shared, programs: []const Program, has_shell: bool) Admission!Names {
         const gpa = shared.arena.allocator();
-        var count: u32 = 0;
+        var count: u32 = if (has_shell) utility_jobs.names.len else 0;
         for (programs) |entry| {
             if (entry == .command) count = std.math.add(u32, count, 1) catch return error.Limit;
         }
@@ -1278,6 +1279,14 @@ pub const Os = struct {
         const names = try gpa.alloc([]const u8, count);
         var i: u32 = 0;
         for (programs) |entry| {
+            if (entry == .sh) {
+                for (utility_jobs.names) |name| {
+                    names[i] = name;
+                    commands[i] = utility_jobs.program(name);
+                    i += 1;
+                }
+                continue;
+            }
             if (entry != .command) continue;
             const name = entry.command.name;
             // A scope name must never grant both a utility and a trusted command.
@@ -1319,7 +1328,8 @@ pub const Os = struct {
             if (js == null) js = .{};
             files = true;
         }
-        if (!files and options.files.len != 0) return error.Unsupported;
+        const workspace = files or has_shell;
+        if (!workspace and options.files.len != 0) return error.Unsupported;
         const program = js orelse JavaScriptOptions{};
         try validate(program.tools);
         if (program.tools.len != 0 and program.tool == null) return error.Unsupported;
@@ -1336,7 +1346,7 @@ pub const Os = struct {
         };
         errdefer shared.arena.deinit();
         errdefer if (shared.tree) |*tree| tree.deinit();
-        if (files) {
+        if (workspace) {
             io.random(&shared.identity);
             shared.tree = .init(gpa);
             for (options.files) |seed| _ = try shared.tree.?.apply(.{}, .{
@@ -1630,10 +1640,10 @@ pub const Os = struct {
             if (child.limits.memory_bytes < 2 << 20 and child.grants.languages.len > 0)
                 return error.Limit;
             if (options.permissions) |p| {
-                child.limits.read = contains(p.read, "/tmp");
-                child.limits.write = contains(p.write, "/tmp");
-                if (child.limits.read and !self.limits.read) return error.Denied;
-                if (child.limits.write and !self.limits.write) return error.Denied;
+                child.limits.scratch_read = contains(p.read, "/tmp");
+                child.limits.scratch_write = contains(p.write, "/tmp");
+                if (child.limits.scratch_read and !self.limits.scratch_read) return error.Denied;
+                if (child.limits.scratch_write and !self.limits.scratch_write) return error.Denied;
             }
             return child;
         }
@@ -1718,7 +1728,7 @@ pub const Os = struct {
             stdin: []const u8 = "",
         };
 
-        /// The job borrows the owner until Job.deinit. No adapter runs during admission.
+        /// The job borrows the owner until Job.deinit. Admission checks arguments without a poll.
         pub fn spawn(self: *const Command, request: Request) Admission!*Job {
             const child: *const Policy = @ptrCast(@alignCast(self));
             const shared = child.shared;
@@ -1744,12 +1754,15 @@ pub const Os = struct {
             assert(count > 0);
             assert(programs.len == count);
             const state = try gpa.create(Job.State);
-            const raw = try kernel.Job.init(shared.allocator, programs, .{
+            const raw = kernel.Job.init(shared.allocator, programs, .{
                 .name = request.name,
                 .args = request.args,
                 .stdin = request.stdin,
-            }, child.limits);
-            state.* = .{ .arena = arena, .raw = raw, .shared = shared };
+            }, child.limits) catch |err| switch (err) {
+                error.Invalid => return error.Unsupported,
+                else => return err,
+            };
+            state.* = .{ .arena = arena, .raw = raw, .policy = child };
             return @ptrCast(state);
         }
 
@@ -1758,7 +1771,7 @@ pub const Os = struct {
             const job = try self.spawn(request);
             defer job.deinit();
             const result = job.wait();
-            const gpa = job.state().shared.allocator;
+            const gpa = job.state().policy.shared.allocator;
             const stdout = try gpa.dupe(u8, result.stdout);
             errdefer gpa.free(stdout);
             return .{
@@ -1794,8 +1807,35 @@ pub const Os = struct {
         const State = struct {
             arena: Arena,
             raw: *kernel.Job,
-            shared: *Shared,
+            policy: *const Policy,
             mutex: Io.Mutex = .init,
+
+            // Only the utility adapter binds the volume. The kernel serves /tmp independently.
+            fn fileRequest(s: *Job.State, slot: u32, file: kernel.File) volume.Error!kernel.Reply {
+                const process = &s.raw.image.processes[slot];
+                if (s.raw.programs[process.program].run != utility_jobs.poll) return .denied;
+                const shared = s.policy.shared;
+                if (shared.closed.isSet()) return .denied;
+                const tree = if (shared.tree) |*tree| tree else return .denied;
+                var request: volume.Request = .{
+                    .op = switch (file.kind) {
+                        .read => .read,
+                        .write => .put,
+                        .append => .append,
+                    },
+                    .path = file.path,
+                    .a = file.data,
+                    // One extra byte lets complete reject overflow instead of returning a prefix.
+                    .end = process.pending_bytes.bytes.len + 1,
+                };
+                const reply = try tree.apply(s.policy.access, request);
+                if (reply.status == .conflict) {
+                    assert(request.op == .put);
+                    request.op = .overwrite;
+                    _ = try tree.apply(s.policy.access, request);
+                }
+                return .{ .ok = reply.data };
+            }
         };
 
         fn state(self: *Job) *Job.State {
@@ -1804,26 +1844,35 @@ pub const Os = struct {
 
         pub fn wait(self: *Job) kernel.Result {
             const s = self.state();
+            const shared = s.policy.shared;
             // K5: close can stop the tree between any two bounded polls.
             while (true) {
-                s.mutex.lockUncancelable(s.shared.io);
-                defer s.mutex.unlock(s.shared.io);
-                if (s.shared.closed.isSet()) return s.raw.cancel();
+                s.mutex.lockUncancelable(shared.io);
+                defer s.mutex.unlock(shared.io);
+                if (shared.closed.isSet()) return s.raw.cancel();
                 if (!s.raw.step()) return s.raw.wait();
-                // A runnable sibling must not delay a denial or leave an uncertain write.
-                for (0..s.raw.image.processes.len) |slot| {
-                    const file = s.raw.pending(@intCast(slot)) orelse continue;
-                    const resumed = s.raw.complete(@intCast(slot), file.id, .denied);
+                // Keep the volume locked until complete copies the borrowed bytes.
+                for (0..s.raw.image.processes.len) |i| {
+                    const slot: u32 = @intCast(i);
+                    const file = s.raw.pending(slot) orelse continue;
+                    shared.mutex.lockUncancelable(shared.io);
+                    defer shared.mutex.unlock(shared.io);
+                    const reply: kernel.Reply = s.fileRequest(slot, file) catch |err| switch (err) {
+                        error.NotFound => .missing,
+                        error.Denied, error.InvalidPath => .denied,
+                        else => .uncertain,
+                    };
+                    const resumed = s.raw.complete(slot, file.id, reply);
                     assert(resumed);
-                    assert(s.raw.pending(@intCast(slot)) == null);
+                    assert(s.raw.pending(slot) == null);
                 }
             }
         }
 
         pub fn cancel(self: *Job) kernel.Result {
             const s = self.state();
-            s.mutex.lockUncancelable(s.shared.io);
-            defer s.mutex.unlock(s.shared.io);
+            s.mutex.lockUncancelable(s.policy.shared.io);
+            defer s.mutex.unlock(s.policy.shared.io);
             return s.raw.cancel();
         }
 

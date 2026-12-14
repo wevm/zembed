@@ -1,4 +1,5 @@
 /** Translate SDK calls to the private volume ABI. One synchronous call owns the slab. @module */
+import type { FileAction, FileReply } from '../Command.js'
 import type { Bytes, Commit, Committed, File, Files, Permissions } from '../Files.js'
 import type { Changes, Entry, Owner } from '../Forks.js'
 import { HostError, type Limits } from '../Os.js'
@@ -86,6 +87,8 @@ type ShellGrants = {
 export type View = {
   /** Direct operations on the view's paths. */
   fs: Files
+  /** Complete one job request under this view's access, without yielding during a write. */
+  job(request: { data: Uint8Array; kind: FileAction['kind']; path: Uint8Array }): FileReply
   /** Query the interpreter's command registry without dispatch. */
   registered(name: string): boolean
   /** Validate a narrower path grant. */
@@ -512,6 +515,29 @@ function narrow(parent: { machine: Machine; access: Access }, options: Options) 
 function view(machine: Machine, access: Access): View {
   return {
     fs: bind(machine, access),
+    job(request) {
+      const { data, kind, path } = request
+      try {
+        if (kind === 'read') {
+          // Probe one byte beyond the scheduler's reply limit. Never return a silent prefix.
+          const reply = call(machine, { access, op: op.read, path, end: 65537 })
+          return { bytes: record(reply), type: 'ok' }
+        }
+        const result = call(machine, {
+          access,
+          op: kind === 'append' ? op.append : op.put,
+          path,
+          a: data,
+        })
+        if (result[0] === 1) call(machine, { access, op: op.overwrite, path, a: data })
+        return { bytes: new Uint8Array(), type: 'ok' }
+      } catch (error) {
+        if (!(error instanceof HostError)) throw error
+        if (error.code === 'not-found') return { type: 'missing' }
+        if (error.code === 'denied' || error.code === 'invalid-path') return { type: 'denied' }
+        throw error
+      }
+    },
     registered(name) {
       const input = bytes(name)
       const { ptr, wasm } = shellInput(machine, input)

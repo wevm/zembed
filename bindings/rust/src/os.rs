@@ -18,17 +18,25 @@ use std::{
 /// Register each program once. Only JavaScript installs guest callbacks.
 pub struct Program(ProgramKind);
 
+type InstallFiles = fn(Arc<Shared>, Create) -> Result<files::Files, HostError>;
+
 enum ProgramKind {
     Command(String, jobs::Handler),
     JavaScript(Box<JavaScriptOptions>),
     // Keep the volume constructor out of JavaScript-only binaries.
-    Filesystem(fn(Arc<Shared>, Create) -> Result<files::Files, HostError>),
-    Shell(fn() -> Result<native::Volume, HostError>),
+    Filesystem(InstallFiles),
+    Shell {
+        install: InstallFiles,
+        utilities: fn() -> Result<Vec<String>, HostError>,
+    },
 }
 
-/// Register the embedded shell and its utilities. No command runs on the host.
+/// Register the shell and its direct utilities. Utilities use a private volume even without [`fs`].
 pub fn sh() -> Program {
-    Program(ProgramKind::Shell(native::Volume::open))
+    Program(ProgramKind::Shell {
+        install: files::Files::install,
+        utilities: jobs::utilities,
+    })
 }
 
 /// Register a trusted command. Each poll must return promptly, without blocking the kernel.
@@ -402,10 +410,11 @@ impl Grants {
         capabilities: Capabilities,
     ) -> Result<Self, HostError> {
         let mut jobs = JobLimits::default();
+        let workspace = files || capabilities.languages.iter().any(|name| name == "sh");
         if !capabilities.commands.is_empty() {
-            jobs.restrict(&mut options.permissions, files)?;
+            jobs.restrict(&mut options.permissions, workspace)?;
         }
-        if !files
+        if !workspace
             && (!options.files.is_empty() || options.cwd.is_some() || options.permissions.is_some())
         {
             return Err(HostError::Unsupported);
@@ -504,7 +513,7 @@ struct Active {
 }
 
 pub(crate) struct Shared {
-    commands: BTreeMap<String, jobs::Handler>,
+    commands: BTreeMap<String, jobs::Command>,
     pub(crate) tools: BTreeMap<String, Mutex<Tool<'static>>>,
     active: Mutex<Active>,
 }
@@ -618,7 +627,7 @@ impl Os {
     /// Install only explicit programs. An empty list grants neither files nor JavaScript.
     ///
     /// # Errors
-    /// Rejects duplicate programs, invalid grants and file options without a filesystem.
+    /// Rejects duplicate programs, invalid grants and file options without a private volume.
     pub fn create_lite(options: Create) -> Result<Self, HostError> {
         Self::install::<false>(options)
     }
@@ -638,11 +647,22 @@ impl Os {
                         return Err(HostError::Unsupported);
                     }
                     names.push(name.clone());
-                    commands.insert(name, run);
+                    commands.insert(name, jobs::Command::Host(run));
                 }
                 ProgramKind::JavaScript(value) if js.is_none() => js = Some(value),
                 ProgramKind::Filesystem(install) if files.is_none() => files = Some(install),
-                ProgramKind::Shell(open) if shell.is_none() => shell = Some(open),
+                ProgramKind::Shell { install, utilities } if shell.is_none() => {
+                    for name in utilities()? {
+                        if commands
+                            .insert(name.clone(), jobs::Command::Utility)
+                            .is_some()
+                        {
+                            return Err(HostError::Unsupported);
+                        }
+                        names.push(name);
+                    }
+                    shell = Some(install);
+                }
                 _ => return Err(HostError::Unsupported),
             }
         }
@@ -654,6 +674,11 @@ impl Os {
             languages.push("js".into());
         }
         if shell.is_some() {
+            if commands.iter().any(|(name, command)| {
+                matches!(command, jobs::Command::Host(_)) && native::shell_registered(name)
+            }) {
+                return Err(HostError::Unsupported);
+            }
             languages.push("sh".into());
         }
         let program = js.unwrap_or_default();
@@ -679,12 +704,9 @@ impl Os {
                 .collect(),
             active: Mutex::default(),
         });
-        let fs = if let Some(install) = files {
+        let fs = if let Some(install) = files.or(shell) {
             install(Arc::clone(&shared), options)?
         } else {
-            if let Some(open) = shell {
-                shared.lock().volume = Some(open()?);
-            }
             files::Files::disabled(Arc::clone(&shared))
         };
         Ok(Self {
@@ -738,9 +760,10 @@ pub struct View {
 }
 
 impl View {
-    fn new(fs: files::Files, js: Scoped) -> Self {
+    fn new(mut fs: files::Files, js: Scoped) -> Self {
+        fs.enabled &= js.grants.files;
         Self {
-            command: jobs::Commands::new(&js.shared, &js.grants),
+            command: jobs::Commands::new(&fs, &js.grants),
             sh: shell::Shell::new(&js, &fs),
             fs,
             js,
@@ -778,10 +801,10 @@ impl View {
         if !self.js.shared.commands.is_empty() {
             grants
                 .jobs
-                .restrict(&mut permissions, self.js.grants.files)?;
+                .restrict(&mut permissions, self.fs.access.is_some())?;
         }
         Ok(Self::new(
-            self.fs.scope(cwd, permissions, grants.files)?,
+            self.fs.scope(cwd, permissions)?,
             Scoped {
                 shared: Arc::clone(&self.js.shared),
                 grants,

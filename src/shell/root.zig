@@ -57,7 +57,16 @@ pub fn Result(comptime execute: bool) type {
 }
 
 pub fn registered(name: Bytes) bool {
-    return equal(name, ":") or equal(name, "exit") or utils.supports(name);
+    // The script adapter supplies stdin and cat operands, not direct job file effects.
+    return contains(&.{
+        ":",       "exit",   "cat",     "echo",      "env",       "false",     "printenv",  "printf", "true",
+        "awk",     "gawk",   "mawk",    "nawk",      "grep",      "egrep",     "fgrep",     "rg",     "jq",
+        "sed",     "sort",   "uniq",    "wc",        "head",      "tail",      "cut",       "tr",     "rev",
+        "tac",     "nl",     "paste",   "expand",    "unexpand",  "fold",      "column",    "fmt",    "basename",
+        "dirname", "expr",   "factor",  "numfmt",    "seq",       "base32",    "base64",    "b2sum",  "cksum",
+        "md5",     "md5sum", "sha1sum", "sha224sum", "sha256sum", "sha384sum", "sha512sum", "shasum", "strings",
+        "xxd",     "od",     "hexdump", "dd",        "gzip",      "gunzip",    "zcat",
+    }, name);
 }
 
 fn equal(a: Bytes, b: Bytes) bool {
@@ -243,7 +252,8 @@ const Scan = struct {
                     if (w.dynamic and !w.unsupported and !(equal(name, "printf") and i > 0))
                         try self.reason("unknown", base + w.offset);
                 }
-                if (!utils.supportsOptions(name, args)) try self.reason("unsupported-option", pos);
+                if (!utils.supportsOptions(name, args) or utils.inputFile(name, args) != null)
+                    try self.reason("unsupported-option", pos);
             }
             return null;
         }

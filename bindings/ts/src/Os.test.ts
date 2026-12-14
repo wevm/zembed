@@ -6,8 +6,16 @@ import { fs, javascript, sh } from 'zembed/programs'
 describe('create', () => {
   test('registers the shell explicitly after JavaScript regardless of input order', async () => {
     await using owner = await Os.create({ programs: [sh(), javascript(), fs()] })
-    expect(owner.capabilities).toStrictEqual({ hostTools: [], languages: ['js', 'sh'] })
-    expect(owner.scope({ programs: ['sh'] }).capabilities.languages).toStrictEqual(['sh'])
+    expect(owner.capabilities).toStrictEqual({
+      commands: expect.arrayContaining(['cat', 'sort', 'tee']),
+      hostTools: [],
+      languages: ['js', 'sh'],
+    })
+    expect(owner.scope({ programs: ['sh'] }).capabilities).toStrictEqual({
+      commands: [],
+      hostTools: [],
+      languages: ['sh'],
+    })
   })
 
   test('fills missing programs without granting guest tools or widening views', async () => {

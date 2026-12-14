@@ -246,7 +246,8 @@ export fn jobs_reply(handle: *Handle, len: u32) void {
 
 export fn jobs_complete(handle: *Handle, slot: u32, id: u32, tag: u32, len: u32) u32 {
     const job = handle.job orelse return 1;
-    if (!handle.dispatched or handle.file_slot != slot or len > 65536) return 1;
+    // One extra byte lets the kernel report the same limited receipt as the Zig driver.
+    if (!handle.dispatched or handle.file_slot != slot or len > 65537) return 1;
     if (tag != 1 and len != 0) return 1;
     const reply: kernel.Reply = switch (tag) {
         1 => .{ .ok = handle.buffer[0..len] },

@@ -1,4 +1,4 @@
-//! Run trusted commands with literal arguments, private streams and a shared job budget.
+//! Run utilities and trusted commands with literal arguments and a shared job budget.
 const std = @import("std");
 const sdk = @import("sdk");
 const kernel = sdk.kernel;
@@ -7,6 +7,7 @@ const expectError = std.testing.expectError;
 const equal = std.testing.expectEqualStrings;
 
 pub fn main(init: std.process.Init) !void {
+    try utilities(init);
     var receipt = try run(init);
     defer receipt.deinit();
     // The owner and its jobs no longer exist. The receipt still owns both streams.
@@ -17,6 +18,121 @@ pub fn main(init: std.process.Init) !void {
     try equal("note", receipt.stderr);
     try expect(!receipt.truncated);
     try std.Io.File.stdout().writeStreamingAll(init.io, "3 bytes, stderr: note, exit: 7\n");
+}
+
+fn utilities(init: std.process.Init) !void {
+    try expectError(error.Unsupported, sdk.Os.createLite(init.gpa, init.io, .{
+        .programs = &.{ sdk.command(.{ .name = "cat", .run = cat }), sdk.sh() },
+    }));
+    const large: [65537]u8 = @splat(0);
+    var os = try sdk.Os.createLite(init.gpa, init.io, .{
+        .programs = &.{ sdk.sh(), sdk.command(.{ .name = "write", .run = write }) },
+        .files = &.{
+            .{ .path = "/work/data/list", .data = "b\n" },
+            .{ .path = "/work/large", .data = &large },
+        },
+    });
+    defer os.deinit();
+    var limited = try os.command.exec(.{ .name = "cat", .args = &.{"large"} });
+    defer limited.deinit();
+    try expect(limited.status == .limited);
+    try expect(limited.fuel == 1);
+    // A host callback cannot borrow the utility adapter's workspace binding.
+    var unbound = try os.command.exec(.{ .name = "write", .args = &.{"/work/data/list"} });
+    defer unbound.deinit();
+    try expect(unbound.code == 1);
+    var buf: [8]u8 = undefined;
+    try expectError(error.Denied, os.fs.readFile(.{ .path = "/work/data/list", .buffer = &buf }));
+    const reader = try os.scope(.{
+        .programs = &.{"cat"},
+        .permissions = .{ .read = &.{"/work/data/list"} },
+    });
+    try expect(reader.capabilities.commands.len == 1);
+    try equal("cat", reader.capabilities.commands[0]);
+    try expect(reader.capabilities.languages.len == 0);
+    try expectError(error.Denied, reader.command.spawn(.{ .name = "tee" }));
+    try expectError(error.Denied, reader.scope(.{ .programs = &.{"sort"} }));
+    try expectError(error.Unsupported, reader.command.spawn(.{ .name = "cat", .args = &.{"-n"} }));
+    try expectError(error.Unsupported, os.command.spawn(.{
+        .name = "tee",
+        .args = &.{ "one", "two" },
+    }));
+
+    // A pending read observes the append at use, not a snapshot from spawn.
+    const pending = try reader.command.spawn(.{ .name = "cat", .args = &.{"/work/data/list"} });
+    defer pending.deinit();
+    const writer = try os.scope(.{
+        .cwd = "/work/data",
+        .programs = &.{"tee"},
+        .permissions = .{ .write = &.{"/work/data"} },
+    });
+    var append = try writer.command.exec(.{
+        .name = "tee",
+        .args = &.{ "-a", "list" },
+        .stdin = "a\n",
+    });
+    defer append.deinit();
+    try expect(append.code == 0);
+    try equal("a\n", append.stdout);
+    const result = pending.wait();
+    try expect(result.code == 0);
+    try equal("b\na\n", result.stdout);
+    var sorted = try os.command.exec(.{ .name = "sort", .stdin = result.stdout });
+    defer sorted.deinit();
+    try expect(sorted.code == 0);
+    try equal("a\nb\n", sorted.stdout);
+    try utilityLimits(os);
+}
+
+fn utilityLimits(os: sdk.Os) !void {
+    const write_list: sdk.Os.Command.Request = .{
+        .name = "tee",
+        .args = &.{"/work/data/list"},
+        .stdin = "\xff\x00",
+    };
+    const read_list: sdk.Os.Command.Request = .{ .name = "cat", .args = &.{"/work/data/list"} };
+    const read_log: sdk.Os.Command.Request = .{ .name = "cat", .args = &.{"/tmp/log"} };
+    const read_only = try os.scope(.{ .permissions = .{ .read = &.{"/work"} } });
+    for ([_]sdk.Os.Command.Request{
+        write_list,
+        read_log,
+        .{ .name = "cat", .args = &.{"/w/data/list"} },
+        .{ .name = "cat", .args = &.{"/outside"} },
+        .{ .name = "cat", .args = &.{"../list"} },
+    }) |request| {
+        var denied = try read_only.command.exec(request);
+        defer denied.deinit();
+        try expect(denied.status == .failed);
+        try equal("", denied.stdout);
+    }
+    const scratch = try os.scope(.{ .permissions = .{ .read = &.{"/tmp"} } });
+    var blocked = try scratch.command.exec(read_list);
+    defer blocked.deinit();
+    try expect(blocked.status == .failed);
+    var missing = try scratch.command.exec(read_log);
+    defer missing.deinit();
+    try expect(missing.code == 1);
+    const cancelled = try os.command.spawn(write_list);
+    defer cancelled.deinit();
+    try expect(cancelled.cancel().status == .cancelled);
+    try expect(cancelled.wait().status == .cancelled);
+    // Two bytes cover stdin, but not the write. The file must not change.
+    const small = try os.scope(.{ .limits = .{ .io_bytes = 2 } });
+    for ([_]sdk.Os.Command.Request{ write_list, read_list }) |request| {
+        var limited = try small.command.exec(request);
+        defer limited.deinit();
+        try expect(limited.status == .limited);
+        try equal("", limited.stdout);
+    }
+    var unchanged = try os.command.exec(read_list);
+    defer unchanged.deinit();
+    try equal("b\na\n", unchanged.stdout);
+    var replaced = try os.command.exec(write_list);
+    defer replaced.deinit();
+    try expect(replaced.code == 0);
+    var updated = try os.command.exec(read_list);
+    defer updated.deinit();
+    try equal("\xff\x00", updated.stdout);
 }
 
 fn run(init: std.process.Init) !sdk.Os.CommandReceipt {

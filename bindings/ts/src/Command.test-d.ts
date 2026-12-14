@@ -1,7 +1,7 @@
 /** Check command installation, poll types and receipt narrowing. @module */
 import { type Command, Os } from 'zembed'
 import { Os as Lite } from 'zembed/lite'
-import { command, fs, javascript } from 'zembed/programs'
+import { command, fs, javascript, sh } from 'zembed/programs'
 
 const ok = command({
   name: 'ok',
@@ -17,6 +17,9 @@ expectTypeOf(os).not.toHaveProperty('fs')
 expectTypeOf(os).not.toHaveProperty('js')
 await using full = await Os.create({ programs: [javascript(), ok, fs()] })
 expectTypeOf(full.scope({}).command).toEqualTypeOf(os.command)
+await using shell = await Lite.create({ files: { '/work/log': 'A' }, programs: [sh()] })
+expectTypeOf(shell.scope({ programs: ['cat'] }).command).toEqualTypeOf(os.command)
+expectTypeOf(shell).not.toHaveProperty('fs')
 const result = await os.command.spawn({ name: 'ok' }).wait()
 if (result.status === 'exited') expectTypeOf(result.code).toEqualTypeOf<number>()
 else {

@@ -1,9 +1,24 @@
 //! Direct commands use the kernel scheduler. Polls borrow a slot only until the handler returns.
-use super::{Grants, HostError, Shared};
+use super::{Grants, HostError, Shared, files};
 use crate::{Error, native};
 use std::{io::Write, sync::Arc};
 
 pub(super) type Handler = Box<dyn Fn(Context<'_>) -> Action + Send + Sync>;
+
+pub(super) enum Command {
+    Host(Handler),
+    Utility,
+}
+
+pub(super) fn utilities() -> Result<Vec<String>, HostError> {
+    let mut job = native::Job::utilities()?;
+    let mut reader = Reader(job.buffer());
+    let mut names = Vec::new();
+    for _ in 0..reader.word()? {
+        names.push(reader.text()?.to_owned());
+    }
+    Ok(names)
+}
 
 /// Input ends after the supplied bytes. Arguments never pass through a shell.
 #[derive(Clone, Copy, Default)]
@@ -134,13 +149,15 @@ pub struct Receipt {
 /// A view's direct command registry.
 pub struct Commands {
     shared: Arc<Shared>,
+    access: Option<Arc<files::Access>>,
     grants: Grants,
 }
 
 impl Commands {
-    pub(super) fn new(shared: &Arc<Shared>, grants: &Grants) -> Self {
+    pub(super) fn new(fs: &files::Files, grants: &Grants) -> Self {
         Self {
-            shared: Arc::clone(shared),
+            shared: Arc::clone(&fs.shared),
+            access: fs.access.clone(),
             grants: grants.clone(),
         }
     }
@@ -171,7 +188,8 @@ impl Commands {
                 let mut writer = Writer::new(buf);
                 writer.word(u32::try_from(names.len()).map_err(|_overflow| HostError::Limit)?)?;
                 for name in names {
-                    writer.word(0)?;
+                    let command = self.shared.commands.get(name).ok_or(INVALID)?;
+                    writer.word(u32::from(matches!(command, Command::Utility)))?;
                     writer.bytes(name.as_bytes())?;
                 }
                 writer.bytes(options.name.as_bytes())?;
@@ -193,6 +211,25 @@ impl Commands {
     /// Returns admission or bridge errors. Command failures return receipts.
     pub fn exec(&self, options: Options<'_>) -> Result<Receipt, HostError> {
         self.spawn(options)?.drive()
+    }
+
+    fn file(&self, mut request: files::Request<'_>) -> Result<Vec<u8>, HostError> {
+        let mut active = self.shared.lock();
+        if active.closed {
+            return Err(HostError::Closed);
+        }
+        let access = self.access.as_deref().ok_or(HostError::Denied)?;
+        let volume = active.volume.as_mut().ok_or(HostError::Denied)?;
+        let mut reply = volume.call(access, request)?;
+        // Create and overwrite form one operation under the volume lock.
+        if request.op == 9 && reply.status == 1 {
+            request.op = 10;
+            reply = volume.call(access, request)?;
+        }
+        if reply.status != 0 {
+            return Err(INVALID);
+        }
+        Ok(reply.data)
     }
 }
 
@@ -235,9 +272,28 @@ impl Job<'_> {
             }
             let action = match handle.next()? {
                 native::Frame::Terminal(bytes) => return Reader(bytes).receipt(),
+                native::Frame::Yield => continue,
+                native::Frame::File(bytes) => {
+                    let mut reader = Reader(bytes);
+                    let slot = reader.word()?;
+                    let id = reader.word()?;
+                    match self.commands.file(reader.request()?) {
+                        Ok(data) => handle.complete(slot, id, 1, &data)?,
+                        Err(HostError::NotFound) => handle.complete(slot, id, 2, &[])?,
+                        Err(HostError::Denied | HostError::InvalidPath) => {
+                            handle.complete(slot, id, 3, &[])?;
+                        }
+                        Err(HostError::Closed) => handle.cancel(),
+                        Err(error) => return Err(error),
+                    }
+                    continue;
+                }
                 native::Frame::Poll(bytes, state) => {
                     let ctx = Reader(bytes).context(state)?;
-                    let run = self.commands.shared.commands.get(ctx.name).ok_or(INVALID)?;
+                    let Some(Command::Host(run)) = self.commands.shared.commands.get(ctx.name)
+                    else {
+                        return Err(INVALID);
+                    };
                     run(ctx)
                 }
             };
@@ -352,6 +408,22 @@ impl<'a> Reader<'a> {
 
     fn text(&mut self) -> Result<&'a str, HostError> {
         std::str::from_utf8(self.bytes()?).map_err(|_utf8| INVALID)
+    }
+
+    fn request(&mut self) -> Result<files::Request<'a>, HostError> {
+        Ok(files::Request {
+            op: match self.word()? {
+                0 => 2,
+                1 => 9,
+                2 => 4,
+                _ => return Err(INVALID),
+            },
+            path: self.bytes()?,
+            a: self.bytes()?,
+            // One extra byte lets the kernel report a limit rather than return a prefix.
+            end: 65537,
+            ..files::Request::default()
+        })
     }
 
     fn context(mut self, state: &'a mut [u8]) -> Result<Context<'a>, HostError> {

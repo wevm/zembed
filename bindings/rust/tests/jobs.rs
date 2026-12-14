@@ -8,6 +8,211 @@ use zembed::{
     },
 };
 
+fn receipt(status: Status, stdout: &[u8], fuel: u64) -> Receipt {
+    Receipt {
+        status,
+        stdout: stdout.to_vec(),
+        stderr: vec![],
+        truncated: false,
+        fuel,
+    }
+}
+
+#[test]
+fn utility_registration_and_admission() -> Result<(), HostError> {
+    let callback = || os::command("cat", |_| Action::Exit(9));
+    let host = Os::create_lite(os::Create::default().programs(vec![callback()]))?;
+    let unsupported = Options {
+        name: "cat",
+        args: &["-n"],
+        ..Options::default()
+    };
+    assert_eq!(
+        host.command.exec(unsupported)?,
+        receipt(Status::Exited(9), b"", 1)
+    );
+    for programs in [vec![callback(), os::sh()], vec![os::sh(), callback()]] {
+        assert!(matches!(
+            Os::create_lite(os::Create::default().programs(programs)),
+            Err(HostError::Unsupported)
+        ));
+    }
+    let os = Os::create_lite(os::Create::default().programs(vec![os::sh()]))?;
+    for options in [
+        unsupported,
+        Options {
+            name: "tee",
+            args: &["a", "b"],
+            ..unsupported
+        },
+    ] {
+        assert!(matches!(
+            os.command.spawn(options),
+            Err(HostError::Unsupported)
+        ));
+    }
+    let sort = Options {
+        name: "sort",
+        stdin: b"b\na\n",
+        ..Options::default()
+    };
+    let view = os.scope(os::Scope {
+        programs: Some(vec!["sort".into()]),
+        ..Default::default()
+    })?;
+    assert_eq!(view.capabilities().commands, ["sort"]);
+    assert_eq!(view.capabilities().languages, Vec::<String>::new());
+    assert_eq!(view.command.exec(unsupported), Err(HostError::Denied));
+    assert_eq!(
+        view.command.exec(sort)?,
+        receipt(Status::Exited(0), b"a\nb\n", 8)
+    );
+    assert!(matches!(
+        view.scope(os::Scope {
+            programs: Some(vec!["cat".into()]),
+            ..Default::default()
+        }),
+        Err(HostError::Denied)
+    ));
+    Ok(())
+}
+
+#[test]
+fn utilities_share_only_scoped_files_at_use() -> Result<(), HostError> {
+    let os = Os::create_lite(
+        os::Create::default()
+            .programs(vec![os::sh()])
+            .files(vec![("/work/src/log".into(), b"B".to_vec())]),
+    )?;
+    assert_eq!(os.fs.read_file(b"src/log", None), Err(HostError::Denied));
+    let reader = os.scope(os::Scope {
+        programs: Some(vec!["cat".into()]),
+        permissions: Some(Permissions {
+            read: vec!["/work/src/log".into()],
+            write: vec![],
+        }),
+        ..Default::default()
+    })?;
+    let cat = Options {
+        name: "cat",
+        args: &["/work/src/log"],
+        ..Options::default()
+    };
+    let mut job = reader.command.spawn(cat)?;
+    let writer = os.scope(os::Scope {
+        cwd: Some("/work/src".into()),
+        permissions: Some(Permissions {
+            read: vec![],
+            write: vec!["/work/src/log".into()],
+        }),
+        ..Default::default()
+    })?;
+    let tee = Options {
+        name: "tee",
+        args: &["-a", "log"],
+        stdin: b"A",
+    };
+    assert_eq!(
+        writer.command.exec(tee)?,
+        receipt(Status::Exited(0), b"A", 5)
+    );
+    // Cat spends three polls plus the argument and input byte counts.
+    assert_eq!(job.wait()?, &receipt(Status::Exited(0), b"BA", 18));
+    assert_eq!(writer.command.exec(cat)?, receipt(Status::Failed, b"", 2));
+    for path in [
+        "/work/src/other",
+        "/tmp/log",
+        "/etc/hosts",
+        "/w",
+        "/w/src/log",
+        "../log",
+    ] {
+        assert_eq!(
+            reader.command.exec(Options {
+                args: &[path],
+                ..cat
+            })?,
+            receipt(Status::Failed, b"", 2)
+        );
+    }
+    assert_eq!(
+        os.command.exec(Options {
+            args: &["missing"],
+            ..cat
+        })?,
+        receipt(Status::Exited(1), b"", 2)
+    );
+    let bare = reader.scope(os::Scope {
+        permissions: Some(Permissions::default()),
+        ..Default::default()
+    })?;
+    assert_eq!(bare.command.exec(cat)?, receipt(Status::Failed, b"", 2));
+    Ok(())
+}
+
+#[test]
+fn cancelled_and_limited_utilities_do_not_write() -> Result<(), HostError> {
+    let os = Os::create_lite(
+        os::Create::default()
+            .programs(vec![os::fs(), os::sh(), os::command("scratch", scratch)])
+            .files(vec![
+                ("/work/log".into(), b"old".to_vec()),
+                ("/work/large".into(), vec![0; 65537]),
+            ]),
+    )?;
+    // Host callbacks have no volume binding, even beside a utility with read access.
+    assert_eq!(
+        os.command.exec(Options {
+            name: "scratch",
+            args: &["/work/log"],
+            ..Options::default()
+        })?,
+        receipt(Status::Exited(2), b"", 2)
+    );
+    let tee = Options {
+        name: "tee",
+        args: &["log"],
+        stdin: b"X",
+    };
+    let reader = os.scope(os::Scope {
+        permissions: Some(Permissions {
+            read: vec!["/work".into()],
+            write: vec![],
+        }),
+        ..Default::default()
+    })?;
+    assert_eq!(reader.command.exec(tee)?, receipt(Status::Failed, b"", 4));
+    assert_eq!(
+        reader.command.exec(Options {
+            name: "cat",
+            args: &["large"],
+            ..Options::default()
+        })?,
+        receipt(Status::Limited, b"", 1)
+    );
+    let mut pending = os.command.spawn(tee)?;
+    assert_eq!(pending.cancel()?, &receipt(Status::Cancelled, b"", 0));
+    assert_eq!(pending.wait()?, &receipt(Status::Cancelled, b"", 0));
+    let view = os.scope(os::Scope {
+        limits: os::Limits {
+            io_bytes: Some(1),
+            ..Default::default()
+        },
+        ..Default::default()
+    })?;
+    assert_eq!(view.command.exec(tee)?, receipt(Status::Limited, b"", 3));
+    let cat = Options {
+        name: "cat",
+        args: &["log"],
+        ..Options::default()
+    };
+    assert_eq!(view.command.exec(cat)?, receipt(Status::Limited, b"", 1));
+    assert_eq!(os.fs.read_file(b"log", None)?, b"old");
+    assert_eq!(os.command.exec(tee)?, receipt(Status::Exited(0), b"X", 5));
+    assert_eq!(os.fs.read_file(b"log", None)?, b"X");
+    Ok(())
+}
+
 #[test]
 fn bytes_and_continuation() -> Result<(), HostError> {
     let os = Os::with_program(os::command("copy", |ctx| {

@@ -11,11 +11,13 @@ import type {
 } from '../Command.js'
 import { HostError, type Limits } from '../Os.js'
 import type { Command } from '../programs/index.js'
+import type { View } from './Files.js'
 import * as Wasm from './Wasm.js'
 
 type Exports = {
   jobs_buffer(handle: number): number
   jobs_cancel(handle: number): void
+  jobs_complete(handle: number, slot: number, id: number, tag: number, length: number): number
   jobs_free(handle: number): void
   jobs_limits(
     handle: number,
@@ -30,11 +32,12 @@ type Exports = {
   jobs_reply(handle: number, length: number): void
   jobs_start(handle: number, length: number): number
   jobs_state(handle: number): number
+  jobs_utilities(handle: number): void
   memory: WebAssembly.Memory
 }
-type Policy = { limits: Required<Limits>; readTmp: boolean; writeTmp: boolean }
+type Policy = { files?: View; limits: Required<Limits>; readTmp: boolean; writeTmp: boolean }
 type Registry = ReadonlyMap<string, Command['run']>
-type Run = { cancelled: boolean; handle: number; wasm: Exports }
+type Run = { cancelled: boolean; files?: View; handle: number; wasm: Exports }
 
 const decoder = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true })
 const encoder = new TextEncoder()
@@ -210,11 +213,8 @@ function poll(run: Run, commands: Registry) {
   }
 }
 
-function start(
-  run: Run,
-  options: { allowed: readonly string[]; input: Invocation; policy: Policy; stdin: Uint8Array },
-) {
-  const { allowed, input, policy, stdin } = options
+function start(run: Run, options: start.Options) {
+  const { allowed, commands, input, policy, stdin } = options
   const { ioBytes, outputBytes, pipeBytes } = policy.limits
   if (
     run.wasm.jobs_limits(
@@ -230,7 +230,7 @@ function start(
   const out = writer(run)
   out.word(allowed.length)
   for (const name of allowed) {
-    out.word(0)
+    out.word(commands.has(name) ? 0 : 1)
     out.text(name)
   }
   out.invocation(input)
@@ -241,6 +241,34 @@ function start(
   if (status !== 0) throw new HostError('unsupported')
 }
 
+declare namespace start {
+  type Options = {
+    allowed: readonly string[]
+    commands: Registry
+    input: Invocation
+    policy: Policy
+    stdin: Uint8Array
+  }
+}
+
+function complete(run: Run) {
+  const { bytes, word } = reader(run)
+  const slot = word()
+  const id = word()
+  const kind = (['read', 'write', 'append'] as const)[word()]
+  if (!kind) throw new HostError('unsupported')
+  const path = bytes()
+  const data = bytes()
+  const response = run.files?.job({ data, kind, path }) ?? { type: 'denied' }
+  const tag = ['ok', 'missing', 'denied', 'uncertain'].indexOf(response.type) + 1
+  const length = response.type === 'ok' ? response.bytes.length : 0
+  if (response.type === 'ok' && length) {
+    const view = buffer(run)
+    new Uint8Array(view.buffer, view.byteOffset, length).set(response.bytes)
+  }
+  if (run.wasm.jobs_complete(run.handle, slot, id, tag, length)) throw new HostError('unsupported')
+}
+
 async function drive(run: Run, commands: Registry) {
   const { handle, wasm } = run
   // Let the caller cancel before the first callback, then yield between bounded slices.
@@ -249,11 +277,13 @@ async function drive(run: Run, commands: Registry) {
   while (!run.cancelled) {
     const status = wasm.jobs_next(handle)
     if (status === 0) return receipt(run)
-    if (status !== 1) throw new HostError('unsupported')
-    const length = poll(run, commands)
-    if (run.cancelled) break
-    wasm.jobs_reply(handle, length)
-    if (performance.now() >= nextYield) {
+    if (status === 1) {
+      const length = poll(run, commands)
+      if (run.cancelled) break
+      wasm.jobs_reply(handle, length)
+    } else if (status === 3) complete(run)
+    else if (status !== 4) throw new HostError('unsupported')
+    if (status === 4 || performance.now() >= nextYield) {
       await new Promise<void>((resolve) => setTimeout(resolve, 0))
       nextYield = performance.now() + 8
     }
@@ -287,12 +317,30 @@ function track(run: Run | undefined, options: { active: Set<Job>; commands: Regi
   return job
 }
 
+function utilities(wasm: Exports) {
+  // Registration reads metadata only. The job's own memory ceiling applies at spawn.
+  const handle = wasm.jobs_new(0, 0xffffffff)
+  if (!handle) throw new HostError('limit')
+  try {
+    wasm.jobs_utilities(handle)
+    const { text, word } = reader({ cancelled: false, handle, wasm })
+    const names: string[] = []
+    for (let left = word(); left > 0; left--) names.push(text())
+    return names
+  } finally {
+    wasm.jobs_free(handle)
+  }
+}
+
 /** One scheduler per owner. Close drains outstanding jobs before releasing the instance. */
-export async function create(commands: Registry) {
+export async function create(commands: Registry, shellIndex: number | undefined) {
   const module = await Wasm.compile('./zembed-jobs.wasm')
   const active = new Set<Job>()
   let wasm: Exports | undefined = (await WebAssembly.instantiate(module))
     .exports as unknown as Exports
+  const names = [...commands.keys()]
+  if (shellIndex !== undefined) names.splice(shellIndex, 0, ...utilities(wasm))
+  if (new Set(names).size !== names.length) throw new HostError('unsupported')
 
   function view(allowed: readonly string[], policy: Policy): Commands {
     const { limits } = policy
@@ -306,13 +354,13 @@ export async function create(commands: Registry) {
         throw new HostError('unsupported')
       const { args = [], name, stdin = new Uint8Array() } = input
       if (!name || typeof name !== 'string') throw new HostError('unsupported')
-      if (!commands.has(name)) throw new HostError('not-found')
+      if (!names.includes(name)) throw new HostError('not-found')
       if (!allowed.includes(name)) throw new HostError('denied')
       const handle = wasm.jobs_new(limits.fuel, limits.memoryBytes)
       if (!handle) throw new HostError('limit')
-      const run = { cancelled: false, handle, wasm }
+      const run = { cancelled: false, ...(policy.files && { files: policy.files }), handle, wasm }
       try {
-        start(run, { allowed, input: { args, name }, policy, stdin })
+        start(run, { allowed, commands, input: { args, name }, policy, stdin })
       } catch (error) {
         run.wasm.jobs_free(handle)
         throw error
@@ -327,5 +375,5 @@ export async function create(commands: Registry) {
     wasm = undefined
     await Promise.all(pending)
   }
-  return { close, view }
+  return { close, names: Object.freeze(names), view }
 }
