@@ -328,24 +328,60 @@ pub const Volume = struct {
         }
         if (r.a.len == 0) return error.InvalidText;
         const window = try file.range(&self.space, r.start, r.end, .borrow);
-        const first = std.mem.find(u8, window, r.a) orelse return .no_match;
+        const first = find(window, r.a) orelse return .no_match;
         const rest = window[first + r.a.len ..];
-        if (std.mem.find(u8, rest, r.a) == null) {
-            const at = r.start + @as(u32, @intCast(first));
+        if (find(rest, r.a) == null) {
+            const at = r.start + first;
             if (stored) {
                 try file.splice(&self.space, at, at + @as(u32, @intCast(r.a.len)), r.b);
             } else try file.edit(&self.space, at, r.a, r.b);
             return .ok;
         }
         if (r.op != .all) return .ambiguous;
-        const count: u64 = std.mem.count(u8, window, r.a);
+        var count: u64 = 1;
+        var remaining = rest;
+        while (find(remaining, r.a)) |i| : (count += 1) remaining = remaining[i + r.a.len ..];
         const len = window.len - count * r.a.len + count * r.b.len;
         if (len > max_file) return error.Limit;
         const replacement = try self.space.gpa.alloc(u8, @intCast(len));
         defer self.space.gpa.free(replacement);
-        const replaced = std.mem.replace(u8, window, r.a, r.b, replacement);
-        assert(replaced == count);
+        var out = replacement;
+        remaining = window;
+        while (find(remaining, r.a)) |i| {
+            @memcpy(out[0..i], remaining[0..i]);
+            @memcpy(out[i..][0..r.b.len], r.b);
+            out = out[i + r.b.len ..];
+            remaining = remaining[i + r.a.len ..];
+        }
+        @memcpy(out, remaining);
         try file.overwrite(&self.space, .{ .bytes = replacement });
         return .ok;
     }
 };
+
+// ReleaseSmall compares long common prefixes byte by byte at each candidate.
+// Slide one fingerprint instead. Only exact byte equality can authorize an edit.
+fn find(bytes: Bytes, needle: Bytes) ?u32 {
+    assert(needle.len > 0);
+    assert(bytes.len <= max_file);
+    if (!wasm) return @intCast(std.mem.find(u8, bytes, needle) orelse return null);
+    if (bytes.len < needle.len) return null;
+    if (needle.len == 1)
+        return @intCast(std.mem.findScalar(u8, bytes, needle[0]) orelse return null);
+    const base = 16777619;
+    var power: u32 = 1;
+    var wanted: u32 = 0;
+    var hash: u32 = 0;
+    for (needle, 0..) |byte, i| {
+        wanted = wanted *% base +% byte;
+        hash = hash *% base +% bytes[i];
+        power *%= base;
+    }
+    var i: u32 = 0;
+    while (true) : (i += 1) {
+        const end = i + needle.len;
+        if (hash == wanted and std.mem.eql(u8, bytes[i..end], needle)) return i;
+        if (end == bytes.len) return null;
+        hash = hash *% base +% bytes[end] -% power *% bytes[i];
+    }
+}
