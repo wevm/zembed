@@ -208,17 +208,6 @@ The [snapshot benchmark](bench/cell_snap.zig) keeps 20,000 objects live while a 
 
 These results use `0a8d8d0` plus the strided byte reduction. The [29-script comparison](bench/README.md) uses `780eaa2` and includes buffer rotation, object rotation and log search.
 
-### Filesystem API
-
-| Operation | [Zembed proposal](specs/core/002-volume/README.md#file-surfaces) · `os.fs` | [Embedded agentOS](https://github.com/rivet-dev/agentos/blob/181205c73e9a8bd6bc6a5fc0657579861578d3b4/packages/core/src/agent-os.ts#L2551-L2569) · `vm.filesystem` |
-| :--- | :--- | :--- |
-| Paths | [Absolute or relative to the view’s directory](specs/core/003-files/README.md#addressing-and-rights) | [Normalized absolute paths](https://github.com/rivet-dev/agentos/blob/181205c73e9a8bd6bc6a5fc0657579861578d3b4/packages/core/src/agent-os.ts#L4528-L4542) |
-| Reads | `readFile` for bytes and `readText` for a range of lines | [`readFile` and `readFileRange`](https://github.com/rivet-dev/agentos/blob/181205c73e9a8bd6bc6a5fc0657579861578d3b4/packages/core/src/agent-os.ts#L4548-L4571) for bytes |
-| Discovery | `readdir`, `glob` and `grep` | [`readdirRecursive` with depth and exclusion filters](https://github.com/rivet-dev/agentos/blob/181205c73e9a8bd6bc6a5fc0657579861578d3b4/packages/core/src/agent-os.ts#L4691-L4730) |
-| Text edits | `edit` checks the original volume version at commit. | The caller edits the content. [`writeFile`](https://github.com/rivet-dev/agentos/blob/181205c73e9a8bd6bc6a5fc0657579861578d3b4/packages/core/src/agent-os.ts#L4573-L4579) takes a path and content without a version check. |
-| Multiple files | `applyPatch` commits all changes on one volume or none. | [`writeFiles`](https://github.com/rivet-dev/agentos/blob/181205c73e9a8bd6bc6a5fc0657579861578d3b4/crates/vm/src/filesystem.rs#L255-L284) reports each result and continues after a file fails. |
-| Mounts | [`Os.create` fixes the mount table](specs/core/002-volume/README.md#one-authoritative-view). | [`mount`, `unmount` and `listMounts`](https://github.com/rivet-dev/agentos/blob/181205c73e9a8bd6bc6a5fc0657579861578d3b4/packages/core/src/agent-os.ts#L4763-L4799) operate on a running VM. |
-
 ---
 
 [Benchmarks](bench/README.md) · [Specs](specs/) · [Contributing](AGENTS.md) · [djs](https://github.com/earendil-works/djs) · [MIT](LICENSE-MIT) or [Apache-2.0](LICENSE-APACHE)
