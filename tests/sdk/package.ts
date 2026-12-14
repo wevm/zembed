@@ -63,12 +63,13 @@ function mounted(name: string) {
 strictEqual(mounted('shell-checkpoint.ts'), '0 hello\n')
 fs.unlinkSync(path.join(internal, 'zembed-shell-checkpoint.wasm'))
 run('bindings/ts/examples/shell.ts')
+// The live example shares a mount claim between the shell and Python.
+mounted('mount.ts')
 for (const name of ['zembed-jobs.wasm', 'zembed-python.wasm', 'zembed-sh.wasm'])
   fs.unlinkSync(path.join(internal, name))
 run('bindings/ts/examples/files.ts')
 run('bindings/ts/examples/fork.ts')
 run('bindings/ts/examples/patch.ts')
-mounted('mount.ts')
 run('tests/sdk/os.ts')
 
 // A durable job needs only its own image, in both processes.
