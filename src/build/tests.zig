@@ -7,8 +7,10 @@ const store = "specs/core/005-store/dst";
 const oracles = ".zig-cache/oracles";
 
 pub fn groups(b: *Build, wasm_opt: []const u8) void {
-    rust(b);
-    hosts(b, wasm_opt);
+    // Let rustup install the pinned toolchain once before parallel Cargo commands start.
+    const toolchain = command(b, &.{ "rustc", "--version" });
+    rust(b, &toolchain.step);
+    hosts(b, wasm_opt, &toolchain.step);
     group(b, "test:zig:checks", "Compile tools and check examples, style and laws", &.{
         "check-tools", "examples", "tidy", "trace",
     });
@@ -54,7 +56,7 @@ fn command(b: *Build, argv: []const []const u8) *Step.Run {
     return run;
 }
 
-fn rust(b: *Build) void {
+fn rust(b: *Build, toolchain: *Step) void {
     const native = b.step("test:rust:e2e", "Check Rust and run both native libraries");
     native.dependOn(&b.addSystemCommand(&.{ "cargo", "fmt", "--check" }).step);
     native.dependOn(&command(b, &.{
@@ -67,6 +69,7 @@ fn rust(b: *Build) void {
 
     const target = "wasm32-unknown-unknown";
     const install = command(b, &.{ "rustup", "target", "add", target });
+    install.step.dependOn(toolchain);
     const build = command(b, &.{
         "cargo", "build", "--locked", "--release", "--target", target,
     });
@@ -74,13 +77,14 @@ fn rust(b: *Build) void {
         native.dependOn(&command(b, &.{ "cargo", "run", "--locked", "--example", name }).step);
         build.addArgs(&.{ "--example", name });
     }
+    for (native.dependencies.items) |check| check.dependOn(toolchain);
     build.step.dependOn(&install.step);
     const wasm = command(b, &.{ "node", "tests/sdk/rust.ts" });
     wasm.step.dependOn(&build.step);
     b.step("test:rust:wasm", "Run the Rust cell and private files on Wasm").dependOn(&wasm.step);
 }
 
-fn hosts(b: *Build, wasm_opt: []const u8) void {
+fn hosts(b: *Build, wasm_opt: []const u8, toolchain: *Step) void {
     const install = command(b, &.{ "pnpm", "install", "--frozen-lockfile" });
     install.setCwd(b.path(ts));
     const build = command(b, &.{ "pnpm", "build" });
@@ -117,6 +121,7 @@ fn hosts(b: *Build, wasm_opt: []const u8) void {
     parity.step.dependOn(&build.step);
     parity.step.dependOn(&b.top_level_steps.get("sdk-parity").?.step);
     const driver = command(b, &.{ "cargo", "build", "--locked", "--example", "parity" });
+    driver.step.dependOn(toolchain);
     parity.step.dependOn(&driver.step);
     b.step("test:sdk:conformance", "Exchange snapshots across three SDKs").dependOn(&parity.step);
     const crash = command(b, &.{ "node", "tests/sdk/crash.ts" });
