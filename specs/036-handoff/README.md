@@ -16,8 +16,9 @@ survives the driver, including when the old driver merely paused.
 the tenant's `default` machine. `Os.restore({ store })` claims that same machine.
 Both calls accept an explicit [machine ID](../037-store/README.md#machine-identity).
 
-A memory store supports handoff only while that store survives. A live attached workspace
-uses its own [volume protocol](../034-volume/README.md) instead.
+A memory store supports handoff only while that store survives. With [mounts](#mounts-on-restore),
+the same head recovers execution and `/work`. Live files follow their provider's
+[volume protocol](../034-volume/README.md#live-delivery-and-recovery).
 
 The failure boundary is loss of the driver process, including a native host or a Wasm isolate.
 Require durable acknowledgments, a linearizable head and an authenticated journal that survives
@@ -26,16 +27,17 @@ the driver. The contract assumes the store survives. It does not cover disk loss
 ```text
 One durable head per instance, swapped by compareExchange:
 writer token -> owner epoch or release
-             -> published revision + immutable tree root
+             -> private revision + immutable tree root
+             -> mount paths + authenticated binding identities
              -> active job ID + input + optional checkpoint or no active job
              -> job receipts + private request slots + outstanding intents + charges
              -> ordered completions + next delivery position
 ```
 
-Persist [complete file maps and blocks](../035-files/README.md#space-and-lifetime) first.
+Persist [complete private maps and blocks](../035-files/README.md#space-and-lifetime) first.
 Compare the current writer token and replace the head atomically. Never publish a length alone.
 The store issues a fresh token on every successful transition. Advance the published revision
-only on a visible tree change, even if the tree matches an older revision.
+only on a visible private change, even if the tree matches an older revision.
 
 The owner epoch identifies a driver across many head changes. Issue a fresh epoch on each
 claim. Never reuse a token, revision or epoch, even after a failed boot. Refuse exhaustion.
@@ -46,25 +48,33 @@ particular result. Preserve history or report uncertainty. Retain roots until al
 
 ### Jobs and branches
 
-Admit one top-level job at a time. Persist its ID and exact input before acknowledging admission
-or starting work. A caller that could lose this reply supplies the ID in advance. Reuse with
-different input fails. Authorized reuse with the same input references the original job or result.
+Admit one top-level job per stored machine at a time. Other machines can use the same live
+worker concurrently. Persist the job ID and exact input before acknowledging admission or
+starting work. A caller that could lose this reply supplies the ID in advance.
 
 Bind the ID to the tenant and instance. Include program identity, arguments or source, initial
 stdin, directory, environment, permissions and limits in the input. Refuse new admissions rather
 than discard required evidence or reuse a retired identity.
 
-Descendants share the staged root. Outside reads and forks use the published root. Reject
-another job, new direct mutation or apply with `busy`. An idle [private edit][edit] publishes
-its own receipt. After all descendants stop, commit the job receipt and selected root together.
+Reuse with different input fails. Authorized reuse with the same input references the original
+job or result.
 
-Normal exit publishes staging regardless of code. Every other terminal status drops
-staging. A completed publication wins a cancellation race. Journaled external effects survive
-either result. Never include job-local `/tmp` in a published tree.
+Descendants share the staged private root. Outside reads of `/work` and forks use the published
+root. Reject another job, direct private mutation or apply with `busy`. An idle
+[private edit][edit] publishes its own receipt.
+
+After all descendants stop, commit the job receipt and selected root together. Normal exit
+publishes staging regardless of code. Every other terminal status drops staging. A completed
+publication wins a cancellation race. External effects survive either result. Never include
+job-local `/tmp` in a published tree.
 
 `fork()` pins the parent's identity, revision and published root. The branch receives local
 file rights and embedded programs only. No processes, host tools, credentials, live mounts,
 journal or pending effects cross. Closing a branch drops its private references.
+
+Even with mounts, `fork`, `diff` and `apply` cover `/work` alone. Start the branch in `/work`
+without adding rights if the parent's `cwd` names a mount. Exclude all mounted paths from
+review. A branch cannot publish into a provider.
 
 `diff()` freezes all review entries against the base, including before and after bytes,
 metadata, deletes and link groups. Fail on excess size instead of truncating. Retain the
@@ -114,6 +124,25 @@ reset a deadline on a different clock. Refuse execution if the host cannot bound
 Only private computation since the last checkpoint may repeat. Bound journal entries and bytes.
 Reserve room for the outcome before dispatch. Retire records only once no recoverable state needs
 them. A stream observer can receive an event twice.
+
+### Mounts on restore
+
+For a machine with mounts, pass `store`, the same `mounts` and explicit `permissions` to
+`Os.restore`. The host can supply new adapters. Before claiming the head, match the table by virtual
+path, authenticated tenant, provider, workspace and incarnation. Never match by position,
+file contents or revision.
+
+Refuse missing, extra or substituted bindings before any claim or dispatch. Check retained
+handles and required capabilities against current rights. Leave the head available to a
+compatible host. A new revision on the original volume alone does not block restore.
+
+Reconcile each pending operation by its original binding, effect ID and exact input. Deliver
+the recorded reply at its saved position. A new read uses the current volume. Never write
+checkpoint bytes back to a mount, even on cancellation or recovery of an older private root.
+
+For example, an append returns `AB`. A peer commits `ABC` before delivery. The resumed
+caller receives `AB` and a fresh read returns `ABC`. Without an exact reply or provider
+receipt, report `uncertain`. Neither case dispatches the append again.
 
 ### Planned handoff and crash takeover
 
@@ -165,9 +194,10 @@ effect journal but cannot rewrite a terminal receipt. At most one dispatch can m
 
 ## Laws and invariants
 
-H1 through H8 constrain publication and review. H9 through H12 cover one effect. H13 through
-H17 and H7 also cover a pipeline after two recorded replies. Only H15 requires progress,
-under weak fairness of the finite driver. Assume atomic checkpoints and ownership claims.
+H1 through H8 constrain publication and review. H9 through H12 and H18 through H20 cover
+one mounted effect. H13 through H17 and H7 cover a pipeline after two recorded replies.
+Only H15 requires progress, under weak fairness of the finite driver. Assume atomic checkpoints
+and ownership claims.
 
 - **H1. A checkpoint does not publish staging.** Inv `Visible`. Mutation `spec:publish`.
 - **H2. A terminal transition retains its receipt.** Inv `Paired`. Mutation `spec:split`.
@@ -186,6 +216,9 @@ under weak fairness of the finite driver. Assume atomic checkpoints and ownershi
 - **H15. The finite pipeline reaches a terminal receipt.** Property `Settles`. Mutation `spec:stranded`.
 - **H16. Only the current owner publishes the pipeline.** Inv `Current`. Mutation `spec:old`.
 - **H17. Only exit publishes the complete stream.** Inv `Published`. Mutation `spec:partial`.
+- **H18. A claim preserves the mount binding.** Inv `Bound`. Mutation `spec:redirect`.
+- **H19. Recovery never rewinds a live volume.** Inv `Live`. Mutation `spec:rewind`.
+- **H20. Replay delivers the original reply.** Inv `Original`. Mutation `spec:reread`.
 
 ## Alternatives
 
@@ -204,8 +237,8 @@ return different results. Zembed needs both a continuation and distinct effect I
 which caller received which answer.
 
 [gVisor][gofer] rebinds its filesystem by ID and reconstructs deleted open files separately.
-Zembed restores private open files from the checkpoint. A live Nanocode workspace keeps its
-own history and never joins a private restore.
+Zembed restores private open files from the checkpoint. A restore reattaches Nanocode's
+worker at its current revision without replacing its files.
 
 ## Verification
 
@@ -213,9 +246,13 @@ own history and never joins a private restore.
 visible changes, one release, two rival claimants and one old ticket. TLC reached 5,644 states
 at depth 12. Witnesses require transfer with exit 7 and a change followed by a revert.
 
-The `Recovery` walk cuts one job with two possible staged roots, one charged poll, one effect
-and two takeover candidates. TLC reached 45 states at depth 7. Witnesses require a lost reply
-and a provider result that arrives after takeover. The model treats a checkpoint as one value.
+The `Recovery` walk cuts one job with two possible staged roots, one charged poll, one
+mounted append, one peer append and two takeover candidates. TLC reached 73 states at depth 8.
+The model treats a checkpoint as one value and the first append as atomic at dispatch.
+
+Witnesses require a lost reply, a provider result after takeover and delivery of `AB` while
+the mount holds `ABC`. Three faults substitute a different binding, rewind the mount or
+deliver current bytes instead of the recorded reply.
 
 The `Pipeline` walk crosses two reply orders, a one-byte pipe, at most one driver loss,
 two claimants, late publication and cancellation. TLC reached 1,420 states at depth 20 and
@@ -257,6 +294,9 @@ This planted driver fault preserves each call's value. The probe stops before di
 | Transfer after the reader consumes `A` but before the writer receives its count | Deliver the count once. Continue `AB` at `B` without resending `A`. |
 | Transfer identical calls after each possible reply prefix | Preserve the winner, settlement order and next edit. No call runs again. |
 | Restore with the wrong service, then the right one | The first attempt dispatches nothing and leaves the release available. |
+| Replace a mount at the same path and revision, then supply the original at a newer revision | Refuse the replacement without claiming. Resume with the original. |
+| Cut after saving `AB`, then append `C` through a peer | Deliver `AB` once. A fresh read returns `ABC`. Without a receipt or saved result, stop with `uncertain`. |
+| Stage a private change, commit a live append, then fork and cancel | The fork omits the mount. Cancellation discards only the private change. |
 | Launch a nonportable child or revoke a handle | Refuse the child before it runs. Never resume with wider rights. |
 | Kill around head replacement and before acknowledgment | Reopen the old pair or the new pair. Never split files from the receipt. |
 | Lose admission or result acknowledgment, then reuse the ID | The same request finds one job. Different input fails. |

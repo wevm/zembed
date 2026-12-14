@@ -1,10 +1,10 @@
-/** Proposed host contract for private durable machines. No SDK exports yet. @module */
+/** Proposed machine storage contract. Live providers retain their files. @module */
 
-/** Top-level options for Os.create and Os.restore with a private store. */
+/** Storage fields of Os.create and Os.restore, with or without live mounts. */
 export type StoredOptions = {
   /** Select one machine within this tenant. @default 'default' */
   id?: string
-  /** Host capability. Never pass it to a scoped view, guest or program. */
+  /** Recover execution and private files. Only the host holds this capability. */
   store: Store
 }
 

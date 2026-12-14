@@ -12,9 +12,9 @@ cannot authorize a second send.
 
 ### Machine identity
 
-`Os.create()` starts fresh in memory. Pass `store` to keep a private machine across owners.
-Both `Os.create` and `Os.restore` default to the exact ID `default` within the store's tenant.
-The owner exposes the resolved name as read-only `os.id`.
+`Os.create()` starts fresh in memory. Pass `store` to recover execution and private `/work`
+across owners. With a store, `Os.create` and `Os.restore` select `default` within its tenant
+unless the host specifies `id`. The owner exposes the resolved name as read-only `os.id`.
 
 ```ts
 // Proposed TypeScript API. Hand off a machine in a dedicated local database.
@@ -61,6 +61,24 @@ A driver can die after creation commits but before the caller learns a generated
 Selecting the newest machine could claim a peer's work. A stable name lets the host locate
 the head without listing machines or retrying creation.
 
+### A store and a live volume
+
+The host can [combine `store` and `mounts`](../033-kernel/README.md#stores-and-mounts).
+The store selects the private root and the continuation. Each provider selects its own live
+revision. Neither a head swap nor a private receipt commits a mounted write.
+
+Record the [mount bindings](../036-handoff/README.md#mounts-on-restore) and pending effect IDs
+in the authenticated head. Persist each exact outcome or pin an immutable journal reference
+through its last possible delivery. A path and the latest revision cannot replace read bytes.
+
+For Nanocode, use its existing journal as the authority for `/w`. Bind the machine's wait to
+that journal entry. Do not copy the live tree or open another journal that can authorize the
+same call. A files-only host can omit the machine store entirely.
+
+Before dispatch, save the waiting checkpoint and intent. Before delivery, persist the
+provider's reply, then commit its reference and delivery position. If the driver dies between
+those commits, reconcile by effect ID. Never infer success from a head swap or resend the call.
+
 ### Built-in stores
 
 The proposed [`zembed/stores` factories](stores.d.ts) live in the host. Importing `Os` adds
@@ -94,8 +112,7 @@ or create a replacement during restore. Browser eviction, database rollback and 
 lie outside the recovery guarantee. Never infer that an external call did not run from missing data.
 
 Keep the same contract on Zig, Rust and TypeScript. Native hosts can supply SQLite. A Wasm
-host can supply browser storage or its own adapter. Nanocode's live `/w` keeps its own worker,
-[volume protocol](../034-volume/README.md) and journal outside this transaction.
+host can supply browser storage or its own adapter.
 
 For a server, the next candidates are `postgres(pool, { tenant })` and `durableObject(ctx.storage)`.
 Postgres needs a transaction lock even for an absent head. A SQLite-backed Durable Object
@@ -124,8 +141,8 @@ the tenant, instance, owner, program images, grants, limits, charges and deadlin
 select the [published tree, checkpoint, journal and receipts](../036-handoff/README.md#the-durable-head).
 
 Persist every referenced block before the swap. Keep large values outside the bounded head.
-The token changes on every swap. The owner epoch changes on a claim. Only a visible tree
-change advances the file revision. A checkpoint alone cannot invalidate a reviewed edit.
+The token changes on every swap. The owner epoch changes on a claim. Only a visible private
+tree change advances the private revision. A checkpoint alone cannot invalidate a reviewed edit.
 
 ### The winner at the original token
 
@@ -286,16 +303,21 @@ loses the second answer. The probe also rejects changed input, skipped numbers a
 It does not exercise authentication or races between edit submitters.
 
 Build the [native and Wasm hosts](../034-volume/README.md#verification) first. The [cell probe](dst/cells.ts)
-saves a real JS snapshot at a pending append and kills the driver at each cut below.
-Each host starts once per cut. Only a recorded reply resumes the cell on the opposite host.
+saves a JS snapshot at a pending append and kills the driver. Six schedules start on each
+host. Only a recorded reply resumes the cell on the opposite host.
 
-| `SIGKILL` after | Separate file | Recovery |
+| Schedule | Separate file | Recovery |
 | --- | --- | --- |
-| Takeover blocks the old dispatcher | `A` | `uncertain` |
-| Acceptance, before append | `A` | `uncertain` |
-| Append, before reply commit | `AB` | `uncertain` |
-| A second dispatcher receives `replayed` after the append | `AB` | `uncertain` |
-| Reply commit | `AB` | The cell prints `appended at 1`. |
+| Kill after takeover blocks the old dispatcher | `A` | `uncertain` |
+| Kill after acceptance, before append | `A` | `uncertain` |
+| Kill after append, before reply commit | `AB` | `uncertain` |
+| Kill after a second dispatcher receives `replayed` | `AB` | `uncertain` |
+| Kill after reply commit | `AB` | The cell prints `AB/AB`. |
+| Kill after reply commit, then a peer appends `C` | `ABC` | The cell prints `AB/ABC`. |
+
+In the last schedule, the test driver first refuses missing, moved, extra, cross-tenant and
+replacement mounts. The token and head stay unchanged. The original binding still works after
+the peer write. The probe uses local identity records, not a provider authentication service.
 
 The [delivery probe](dst/order.ts) checks the [next edit after a transfer][order]. The
 following separate SQLite experiments define release checks for the production adapter:

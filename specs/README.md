@@ -55,8 +55,19 @@ native and Wasm hosts. Require the original answer without a second edit. Race t
 revoke a grant, exhaust storage and remove a block. Measure recovery time, retained space and
 bytes written per 4 KiB edit.
 
-Then add shared file handles and private branches, followed by jobs and pipes. Require the
-[same next edit](037-store/dst/order.ts) after transfer before adding more program packs.
-Check each pack's size separately and keep the file-only build free of interpreters.
+### Implementation order after the first edit
+
+1. **File tools.** Add scoped byte and text operations, shared handles, quotas and private
+   branches. Run the [packed SDK case](../tests/sdk/os.ts) without an interpreter.
+2. **Live volumes.** Check all [four store and mount combinations](033-kernel/README.md#stores-and-mounts).
+   Attach one Nanocode worker at `/w`. Require true append and guarded edits on that worker.
+   Refuse a cross-volume patch before any write.
+3. **Recovery with peers.** Reject a changed binding before claiming ownership. Reproduce
+   [the peer write](037-store/dst/cells.ts) through the adapter. Require the original result
+   `AB`, a fresh read of `ABC` and no second append.
+4. **Jobs and pipes.** Preserve waits, charges, accepted byte counts and delivery order.
+   Require the [same next edit](037-store/dst/order.ts) after transfer and one winning owner.
+5. **Optional programs.** Connect JS, then psh with utilities and RustPython. Measure each
+   pack separately. Admit durable work only with a portable continuation for every child.
 
 [Spec template](template.md)

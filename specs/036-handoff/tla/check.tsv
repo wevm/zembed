@@ -15,8 +15,12 @@ Handoff	handoff-mutation-gap	Checkpointed
 Handoff	handoff-mutation-dispatch	Authorized
 Handoff	handoff-mutation-refund	Debited
 Handoff	handoff-mutation-guess	Evidence
+Handoff	handoff-mutation-redirect	Bound
+Handoff	handoff-mutation-rewind	Live
+Handoff	handoff-mutation-reread	Original
 Handoff	handoff-witness-loss	NoLostReply
 Handoff	handoff-witness-reconcile	NoReconcile
+Handoff	handoff-witness-peer	NoPeer
 Handoff	handoff-pipeline	-
 Handoff	handoff-mutation-sort	Ordered
 Handoff	handoff-mutation-drop	Credit

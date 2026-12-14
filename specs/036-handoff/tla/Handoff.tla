@@ -65,41 +65,52 @@ Next ==
 
 \* A second walk cuts the first job without Suspend. Its only poll costs one unit.
 \* The old driver can pause between saving intent and entering the dispatcher.
-VARIABLES charged, saved, intent, sent, logged
-progress == <<charged, saved, intent, sent, logged>>
+\* Dispatch appends B and returns the new bytes. A peer can append C before delivery.
+VARIABLES charged, saved, intent, sent, logged, binding, live, peer, reply, delivered
+mount == <<binding, live, peer, reply, delivered>>
+progress == <<charged, saved, intent, sent, logged, mount>>
 VARIABLES order, run, snap, lost, author, late
 stream == <<order, run, snap, lost, author, late>>
 Idle == order = <<>> /\ run = None /\ snap = None /\ lost = FALSE /\ author = None /\ late = <<>>
 all == <<vars, progress, stream>>
-Clean == charged = 0 /\ saved = None /\ intent = FALSE /\ sent = FALSE /\ logged = {}
+Clean == /\ charged = 0 /\ saved = None /\ intent = FALSE /\ sent = FALSE /\ logged = {}
+         /\ binding = 1 /\ live = <<"A">> /\ peer = FALSE /\ reply = <<>> /\ delivered = <<>>
 Spec == Init(0) /\ Clean /\ Idle /\ [][Next /\ UNCHANGED <<progress, stream>>]_all
 Admit ==
     /\ seq = 0 /\ Begin /\ charged' = 1
-    /\ UNCHANGED <<saved, intent, sent, logged>>
+    /\ UNCHANGED <<saved, intent, sent, logged, mount>>
 SaveIntent ==
     /\ owners = {0} /\ stage # None /\ ~intent /\ Advance
     /\ intent' = TRUE /\ saved' = IF Bug = "gap" THEN None ELSE stage
-    /\ Stable /\ UNCHANGED <<root, stage, lease, fork, fault, charged, sent, logged>>
+    /\ Stable /\ UNCHANGED <<root, stage, lease, fork, fault, charged, sent, logged, mount>>
 Dispatch ==
     /\ intent /\ ~sent /\ (owners = {0} \/ Bug = "dispatch")
     /\ sent' = TRUE /\ fault' = IF owners = {0} THEN fault ELSE "dispatch"
-    /\ UNCHANGED <<head, lease, fork, charged, saved, intent, logged>>
+    /\ live' = Append(live, "B") /\ reply' = live'
+    /\ UNCHANGED <<head, lease, fork, charged, saved, intent, logged, binding, peer, delivered>>
+PeerAppend ==
+    /\ sent /\ ~peer /\ receipt = "" /\ live' = Append(live, "C") /\ peer' = TRUE
+    /\ UNCHANGED <<vars, charged, saved, intent, sent, logged, binding, reply, delivered>>
 \* A provider can return proof after the old worker loses authority.
 Record ==
     /\ sent /\ logged = {} /\ receipt = "" /\ logged' = owners
-    /\ UNCHANGED <<vars, charged, saved, intent, sent>>
+    /\ UNCHANGED <<vars, charged, saved, intent, sent, mount>>
 Takeover(i) ==
     /\ owners = {0} /\ stage # None /\ Advance
+    /\ binding' \in {1, 2} /\ (binding' = binding \/ Bug = "redirect")
+    /\ live' = IF Bug = "rewind" THEN <<"A">> ELSE live
     /\ ticket' = seq /\ owners' = {i} /\ stage' = saved
     /\ charged' = IF Bug = "refund" THEN 0 ELSE charged
     /\ Stable /\ UNCHANGED <<root, fork, fault, saved, intent, sent, logged>>
+    /\ UNCHANGED <<peer, reply, delivered>>
 Recover ==
     /\ ticket # None /\ receipt = ""
     /\ IF intent /\ logged = {} /\ Bug # "guess" THEN Finish(root, "uncertain")
        ELSE IF stage = None THEN Finish(root, "interrupted")
        ELSE Finish(stage, "exit7")
-    /\ UNCHANGED <<fault, progress>>
-Cut == Admit \/ SaveIntent \/ Dispatch \/ Record \/ (\E i \in 1..2 : Takeover(i))
+    /\ delivered' = IF logged = {} THEN <<>> ELSE IF Bug = "reread" THEN live ELSE reply
+    /\ UNCHANGED <<fault, charged, saved, intent, sent, logged, binding, live, peer, reply>>
+Cut == Admit \/ SaveIntent \/ Dispatch \/ PeerAppend \/ Record \/ (\E i \in 1..2 : Takeover(i))
        \/ Recover \/ (Late /\ UNCHANGED progress) \/ UNCHANGED all
 Recovery == Init(0) /\ Clean /\ Idle /\ [][Cut /\ UNCHANGED stream]_all
 
@@ -164,6 +175,9 @@ Debited == seq > 0 => charged = 1
 Evidence == receipt # "" =>
     IF logged # {} THEN receipt = "exit7" /\ root = saved
     ELSE root = 0 /\ receipt = (IF intent THEN "uncertain" ELSE "interrupted")
+Bound == binding = 1
+Live == live = IF peer THEN <<"A", "B", "C">> ELSE IF sent THEN <<"A", "B">> ELSE <<"A">>
+Original == delivered = IF receipt = "exit7" THEN <<"A", "B">> ELSE <<>>
 Ordered == run.seen = SubSeq(order, 1, Len(run.seen))
 Credit == run.out \o run.pipe = SubSeq(order, 1, run.offset + IF run.ack THEN 1 ELSE 0)
 Settles == <>(receipt # "")
@@ -173,6 +187,7 @@ NoTransfer == ~(owners = {2} /\ receipt = "exit7" /\ rev = 2 /\ stage = None /\ 
 NoABA == ~(base = 1 /\ review # None /\ history = <<0, 1, 0>> /\ stage = None)
 NoLostReply == ~(sent /\ receipt = "uncertain")
 NoReconcile == ~(logged = {2} /\ receipt = "exit7" /\ root = 1)
+NoPeer == ~(delivered = <<"A", "B">> /\ live = <<"A", "B", "C">> /\ logged = {0})
 NoDrain == ~(owners = {2} /\ snap.out = <<"B">> /\ snap.offset = 0 /\ snap.ack /\ receipt = "exit")
 NoRollback == ~(owners = {1} /\ snap.out = <<"A">> /\ receipt = "cancel")
 =============================================================================

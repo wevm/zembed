@@ -31,16 +31,51 @@ An owner includes the view operations. Each scope produces a distinct object wit
 methods. A job handle controls only that job. Closing an owner stops its jobs, releases its
 resources and invalidates its views. Repeated close has no effect.
 
-`Os.create()` starts in an empty private `/work`. `files` seeds that tree. `tools: [files()]`
-adds [text operations](../034-volume/README.md) without a VM. Pass a [store](../037-store/README.md)
-to keep the machine across owners. Set `id` only to select a machine other than `default`.
+`Os.create()` starts in an empty private `/work`. `files` seeds only that tree at creation.
+`tools: [files()]` adds [text operations](../034-volume/README.md) without a VM. Each job tree
+has fresh scratch space at `/tmp`. Neither directory needs a host filesystem.
 
-An attached owner instead supplies `mounts`, `cwd` and explicit `permissions`.
-Never combine live mounts with `files`, `id` or `store`.
+### Stores and mounts
 
-Private defaults allow local files and installed embedded programs. Each job tree has fresh
-scratch space at `/tmp`. Neither mode imports host paths, commands, credentials, environment,
-guest clock samples, entropy, tools or network access. Installation alone grants no host effect.
+Choose [machine storage](../037-store/README.md) and [external volumes](../034-volume/README.md)
+independently. `store` keeps execution and private files across owners. `mounts` adds live
+filesystems to the namespace. Each provider owns its files with or without a store.
+
+| Options | Private `/work` and execution | External files |
+| --- | --- | --- |
+| Neither | In memory only | None |
+| `store` | Save to the machine head | None |
+| `mounts` | In memory only | Use each live provider |
+| Both | Save to the machine head | [Rebind](../036-handoff/README.md#mounts-on-restore) each provider without rollback |
+
+`Os.create` always starts fresh. Only `Os.restore` resumes a machine. Set `id` only with a
+store. Omit it to select `default`.
+
+`cwd` defaults to `/work`. Nanocode chooses `/w` for its worker. That path has no special
+meaning to the kernel.
+
+```ts
+// Proposed API. The host supplies a machine store and a live workspace adapter.
+import { Os } from 'zembed'
+import { files } from 'zembed/tools'
+
+function createMachine(store: Os.Store, workspace: Os.Volume) {
+  return Os.create({
+    store,
+    mounts: { '/w': workspace },
+    cwd: '/w',
+    permissions: { read: ['/w', '/work'], write: ['/work'] },
+    tools: [files()],
+  })
+}
+```
+
+### Authority
+
+Without mounts, defaults allow local files and installed embedded programs. With mounts,
+require explicit `permissions`, including access to private files. Neither option imports
+host paths, commands, credentials, environment, guest clock samples, entropy, tools or network
+access. Installation alone grants no host effect.
 
 `permissions` names `read`, `write`, `run`, `env`, `tools`, `clock`, `random` and `net`.
 Omission at a scope or command inherits the parent. An explicit object replaces it.
@@ -225,6 +260,8 @@ Require public end-to-end tests in all three SDKs on native and Wasm. No model r
 
 | Mandatory host case | Observable result |
 | --- | --- |
+| Create with neither option, each alone and both | Only `store` enables recovery. Only `mounts` adds external paths. `id` alone fails. |
+| Mount `/w` with read rights only and seed `/work` | Relative paths start in `/work` unless `cwd` overrides it. Neither route grants a write. |
 | Scope with inherited rights, `{}` and a wider child | Only the first reads. The wider scope fails. No owner method leaks. |
 | Reuse a waiter, then deliver its old reply | No wake. Only the new reply completes the job. |
 | Run the [README example](../../README.md#usage) | After exit zero, `files.read` returns `Ada\nZoe\n` from the shell's output file. |

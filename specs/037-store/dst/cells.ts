@@ -5,13 +5,21 @@ import * as fs from 'node:fs'
 import * as os from 'node:os'
 import * as path from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
+import * as util from 'node:util'
 import { Runtime } from '../../../bindings/ts/dist/index.js'
+import type * as Os from '../Os.js'
 import * as Store from './sqlite.ts'
 
-const source = 'text(await tools.append("B"))'
+const source = `
+  const saved = await tools.append('B')
+  const current = await tools.read('/w/log')
+  text(saved + '/' + current)
+`
 const id = 'project-42'
-const effect = { job: 'run-8', call: 1, provider: 'log-v1', tool: 'append', input: 'B' }
-const cuts = ['stale', 'accepted', 'appended', 'replayed', 'recorded'] as const
+const volume = { tenant: 'one', provider: 'local', workspace: 'log', incarnation: 1 }
+const mounts = { '/w': volume }
+const effect = { job: 'run-8', call: 1, mount: '/w', tool: 'append', input: 'B' }
+const cuts = ['stale', 'accepted', 'appended', 'replayed', 'recorded', 'peer'] as const
 const pending = [{ id: 1, input: 'B', name: 'append', type: 'tool' }]
 const wire = [{ id: 1, input: '"B"', tool: 'append' }]
 
@@ -41,16 +49,21 @@ async function capture(start: string) {
   }
 }
 
-async function resume(snapshot: Uint8Array, options: { start: string; value: string }) {
-  const { start, value } = options
-  const output = [{ text: 'appended at 1', type: 'text' }]
+type Delivery = { start: string; value: string; current: string; expected: string }
+
+async function resume(snapshot: Uint8Array, options: Delivery) {
+  const { start, value, current, expected } = options
+  const output = [{ text: expected, type: 'text' }]
   if (start === 'wasm') {
-    const [wait, done] = native([
+    const [wait, read, done] = native([
       { thaw: Buffer.from(snapshot).toString('base64') },
       { call: 1, value, failed: false },
+      { call: 2, value: current, failed: false },
     ])
     assert.equal(wait.status, 0)
     assert.deepEqual(wait.report.calls, wire)
+    assert.equal(read.status, 0)
+    assert.deepEqual(read.report.calls, [{ id: 2, input: '"/w/log"', tool: 'read' }])
     assert.equal(done.status, 1)
     assert.deepEqual(done.report.calls, [])
     assert.deepEqual(done.report.output, output)
@@ -60,7 +73,9 @@ async function resume(snapshot: Uint8Array, options: { start: string; value: str
   try {
     assert.deepEqual(cell.state.pending, pending)
     assert.deepEqual(cell.state.events, [])
-    const done = cell.resolve({ id: 1, value })
+    const read = cell.resolve({ id: 1, value })
+    assert.deepEqual(read.pending, [{ id: 2, input: '/w/log', name: 'read', type: 'tool' }])
+    const done = cell.resolve({ id: 2, value: current })
     assert.equal(done.status, 'done')
     assert.deepEqual(done.pending, [])
     assert.deepEqual(done.events, output)
@@ -82,7 +97,7 @@ async function interrupt(dir: string, options: { start: string; cut: string }) {
   const data = await capture(start)
   const digest = Store.digest(data)
   await store.writeBlock({ data, digest, id })
-  const intent = { digest, effect, owner: 'A', phase: 'intent' }
+  const intent = { digest, effect, mounts, owner: 'A', phase: 'intent' }
   const saved = await store.compareExchange({ id, expected: null, head: bytes(intent) })
   assert.equal(saved.status, 'stored')
   const accepted = { ...intent, phase: 'accepted' }
@@ -103,20 +118,41 @@ async function interrupt(dir: string, options: { start: string; cut: string }) {
   const admission = await store.compareExchange(request)
   if (admission.status === 'stored') {
     if (cut === 'accepted') process.kill(process.pid, 'SIGKILL')
-    const offset = fs.statSync(log).size
     fs.appendFileSync(log, effect.input)
     if (cut === 'appended') process.kill(process.pid, 'SIGKILL')
-    const outcome = { ...intent, phase: 'recorded', value: `appended at ${offset}` }
+    const outcome = { ...intent, phase: 'recorded', value: fs.readFileSync(log, 'utf8') }
     const reply = { id, expected: admission.token, head: bytes(outcome) }
     assert.equal((await store.compareExchange(reply)).status, 'stored')
   } else assert.equal(admission.status, cut === 'stale' ? 'conflict' : 'replayed')
   process.kill(process.pid, 'SIGKILL')
 }
 
+type Mounts = Readonly<Record<string, typeof volume>>
+type Head = {
+  digest: string
+  effect: typeof effect
+  mounts: Mounts
+  owner: string
+} & ({ phase: 'intent' | 'accepted' } | { phase: 'recorded'; value: string })
+
+async function claim(store: Os.Store, bindings: Mounts) {
+  const current = await store.load(id)
+  assert.ok(current)
+  const state: Head = JSON.parse(new TextDecoder().decode(current.head))
+  if (!util.isDeepStrictEqual(state.mounts, bindings)) return null
+  assert.deepEqual(state.effect, effect)
+  const snapshot = await store.readBlock({ id, digest: state.digest })
+  const head = bytes({ ...state, owner: 'C' })
+  const result = await store.compareExchange({ id, expected: current.token, head })
+  assert.equal(result.status, 'stored')
+  return { snapshot, state }
+}
+
 async function check(start: string, cut: string) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'os-cell-'))
   try {
-    fs.writeFileSync(path.join(dir, 'log'), 'A')
+    const file = path.join(dir, 'log')
+    fs.writeFileSync(file, 'A')
     const run = child.spawnSync(process.execPath, [import.meta.filename, dir, start, cut], {
       encoding: 'utf8', timeout: 20_000,
     })
@@ -125,21 +161,30 @@ async function check(start: string, cut: string) {
     const db = new DatabaseSync(path.join(dir, 'store.db'))
     try {
       const store = Store.sqlite(db)
-      const current = await store.load(id)
-      assert.ok(current)
-      const state = JSON.parse(new TextDecoder().decode(current.head))
-      assert.deepEqual(state.effect, effect)
-      const snapshot = await store.readBlock({ id, digest: state.digest })
-      const head = bytes({ ...state, owner: 'C' })
-      const claim = await store.compareExchange({ id, expected: current.token, head })
-      assert.equal(claim.status, 'stored')
+      if (cut === 'peer') {
+        const before = await store.load(id)
+        assert.equal(await claim(store, {}), null)
+        assert.equal(await claim(store, { '/other': volume }), null)
+        assert.equal(await claim(store, { ...mounts, '/extra': volume }), null)
+        assert.equal(await claim(store, { '/w': { ...volume, tenant: 'other' } }), null)
+        assert.equal(await claim(store, { '/w': { ...volume, incarnation: 2 } }), null)
+        assert.deepEqual(await store.load(id), before)
+        fs.appendFileSync(file, 'C')
+      }
+      const restored = await claim(store, mounts)
+      assert.ok(restored)
+      const { snapshot, state } = restored
 
       // Recovery consults the journal, never the file, to decide whether a reply exists.
       const delivered = state.phase === 'recorded'
-      if (delivered) await resume(snapshot, { start, value: state.value })
-      const log = fs.readFileSync(path.join(dir, 'log'), 'utf8')
-      assert.equal(delivered, cut === 'recorded')
-      assert.equal(log, cut === 'stale' || cut === 'accepted' ? 'A' : 'AB')
+      assert.equal(delivered, cut === 'recorded' || cut === 'peer')
+      if (delivered) await resume(snapshot, {
+        start, value: state.value, current: fs.readFileSync(file, 'utf8'),
+        expected: cut === 'peer' ? 'AB/ABC' : 'AB/AB',
+      })
+      const log = fs.readFileSync(file, 'utf8')
+      if (cut === 'peer') assert.equal(log, 'ABC')
+      else assert.equal(log, cut === 'stale' || cut === 'accepted' ? 'A' : 'AB')
       assert.equal(state.owner, cut === 'stale' ? 'B' : 'A')
       if (!delivered) assert.equal(state.phase, cut === 'stale' ? 'intent' : 'accepted')
       const result = delivered ? state.value : 'uncertain'

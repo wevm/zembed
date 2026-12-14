@@ -12,10 +12,21 @@ with the new revision. Repeating a stale replacement loses the same write.
 
 ### One authoritative view
 
-The [kernel](../033-kernel/README.md) routes each operation to one volume. Private operations use
-the [private tree](../035-files/README.md). Attach a live workspace to its existing worker.
-Overlapping jobs observe each committed operation. Do not open a second cache, rewind peers or
-defer live writes until job exit.
+The [kernel](../033-kernel/README.md#stores-and-mounts) routes each operation to one volume.
+Every machine has a [private tree](../035-files/README.md) at `/work`. A host may also mount
+live volumes. Attach a live workspace to its existing worker. Do not open a second cache.
+
+Freeze the mount table at creation. Require canonical absolute paths without `.` or `..`.
+Reject overlapping roots, including `/work` and `/tmp`, before creating the machine.
+Compare path components, so `/w` and `/work` remain distinct. Reject seeds outside `/work`.
+
+A job can stage a private edit and commit a live append. Peers observe the append immediately.
+Cancellation drops the staged edit but leaves the append intact. Changing a live file never
+advances the private revision or invalidates an unrelated private review.
+
+Reject a cross-volume patch with `unsupported` before the first write. Even two live roots on
+the same backend cannot share a patch. Cross-volume links and renames return `EXDEV`.
+There is no transaction across volumes.
 
 The provider declares a stable ID, append, links, synchronous access and atomic batch support.
 Offer `readVersioned` and `commitIfVersion` together or neither. Refuse an unmet guarantee
@@ -98,6 +109,11 @@ even if a peer changed the file. Without a request identity, a lost reply has no
 Use the host's [effect journal](../032-sandbox/README.md). Persist the intent and exact input
 before dispatch. Persist the outcome before delivery. Reject reuse of an ID with different
 input. Preserve exact read bytes, partial results, versions and errors on replay.
+
+With a machine store, [bind the checkpoint](../036-handoff/README.md#mounts-on-restore) to
+the same effect ID. The provider owns the live commit. Only its reply or matching receipt
+can establish that outcome. Without a store, the host can recover its log but cannot resume
+the machine through `Os.restore`.
 
 After a cut, recover the recorded outcome or report `uncertain` for an unresolved intent.
 Even an intent without proof of dispatch cannot justify a retry. A late answer may reconcile
@@ -209,6 +225,8 @@ node "$consumer/os.ts"
 | Journal a one-file result for a three-file bulk write, then cut delivery | Resume at file two with the original creation records. No duplicate writes. |
 | Advance and revert the parent, or switch mounts at equal revisions | No write. The original version no longer applies. |
 | Fail hunk two, deny a move target or omit batch support | Neither file changes. No prefix reaches the store. |
+| Patch `/work/a` and `/w/b` together | `unsupported` before either volume changes. No fallback to sequential writes. |
+| Seed `/w/log` or mount over `/work`, `/tmp` or another root | Reject creation without a head or any provider mutation. |
 | Kill after intent, after mutation or after the durable result | No repeated dispatch. Exact saved outcome or uncertainty with the same ID. |
 
 ## References
