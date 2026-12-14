@@ -50,10 +50,10 @@ export type Request = {
   readonly path: string
 } & (
   | {
-      /** Reads and appends take no revision. */
+      /** Only replacements take a revision. */
       readonly expectedRevision?: never
-      /** Read the current file or append a suffix. */
-      readonly op: 'append' | 'read'
+      /** Create requires an absent file. Even an empty file causes a conflict. */
+      readonly op: 'append' | 'create' | 'read'
     }
   | {
       /** Positive revision from the last observation. */
@@ -82,6 +82,8 @@ export type Worker = {
    * Reject id reuse with different input. Never dispatch an intent without a receipt again.
    */
   execute(epoch: number, request: Request): Reply | Promise<Reply>
+  /** Opt in to atomic create only if absent. Otherwise the host rejects create as unsupported. */
+  readonly supportsCreate?: boolean
 }
 
 /** Admission or journal failure. Never infer a safe retry from a transport failure. */

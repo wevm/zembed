@@ -46,7 +46,8 @@ pub const Grants = struct {
 pub const Request = struct {
     id: Bytes,
     path: Bytes,
-    op: enum(u32) { read, append, replace },
+    /// Create publishes only if absent, without an expected revision.
+    op: enum(u32) { read, append, replace, create },
     bytes: Bytes = "",
     expected_revision: ?u32 = null,
 };
@@ -55,6 +56,8 @@ pub const Reply = struct { bytes: Bytes, revision: u32 };
 /// The context outlives the owner. Each callback borrows inputs only for the call.
 pub const Worker = struct {
     context: *anyopaque,
+    /// Opt in only if publication checks absence atomically and journals the outcome.
+    supports_create: bool = false,
     binding: *const fn (*anyopaque) Binding,
     claim: *const fn (*anyopaque, std.Io, Binding, Grants) Error!u32,
     execute: *const fn (*anyopaque, std.Io, u32, Request, []u8) Error!Reply,
@@ -126,6 +129,7 @@ pub const Session = opaque {
             else => return error.Unsupported,
         }
         const w = claim.options.worker;
+        if (request.op == .create and !w.supports_create) return error.Unsupported;
         const out = buffer[0..@min(buffer.len, grants.max_bytes)];
         // A callback can fill the caller's buffer before the delivery check rejects a rebind.
         errdefer @memset(out, 0);

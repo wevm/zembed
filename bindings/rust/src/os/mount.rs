@@ -62,6 +62,8 @@ pub enum Op {
     Append = 1,
     /// Commit only at the caller's observed revision.
     Replace = 2,
+    /// Create a file only if the path is absent.
+    Create = 3,
 }
 
 /// One immutable effect. Resume with all fields unchanged.
@@ -73,9 +75,9 @@ pub struct Request {
     pub path: String,
     /// Operation to perform.
     pub op: Op,
-    /// Empty for reads, suffix for append, whole file for replace.
+    /// Empty for reads, suffix for append, whole file (even empty) for create or replace.
     pub bytes: Vec<u8>,
-    /// Nonzero revision for replacement.
+    /// Nonzero revision for replacement, absent for all other operations.
     pub expected_revision: Option<u32>,
 }
 
@@ -103,7 +105,7 @@ pub enum Error {
     Limit,
     /// Unsupported operation.
     Unsupported,
-    /// Stale revision or reuse of an effect id with different input.
+    /// Existing create target, stale revision or reuse of an effect id with different input.
     Conflict,
     /// Another claim superseded this epoch.
     Fenced,
@@ -135,11 +137,17 @@ pub trait Worker: Send + Sync {
     /// Reject another binding or unauthorized grants without changing the epoch.
     fn claim(&self, expected: &Binding, grants: Grants) -> Result<u32, Error>;
 
+    /// Opt in to atomic create. Check absence after receipt lookup in the same transaction.
+    fn supports_create(&self) -> bool {
+        false
+    }
+
     /// Check the binding, epoch and grants before lookup or mutation. Journal the entire
     /// request under its binding and id. Return the exact saved reply across epochs.
     ///
     /// # Errors
     /// Fence stale epochs even on replay. Reject changed requests and stale replacements.
+    /// Return [`Error::Conflict`] for a fresh create at an existing path.
     /// Report an intent without a receipt as [`Error::Uncertain`] without applying it again.
     fn execute(&self, epoch: u32, request: &Request) -> Result<Reply, Error>;
 }
@@ -240,6 +248,9 @@ impl<'a> Session<'a> {
     pub fn execute(&self, request: &Request) -> Result<Reply, Error> {
         self.mount.check(self.shared)?;
         self.mount.grants.check(request)?;
+        if request.op == Op::Create && !self.mount.worker.supports_create() {
+            return Err(Error::Unsupported);
+        }
         let result = self.mount.worker.execute(self.epoch, request);
         self.mount.check(self.shared)?;
         let reply = result?;

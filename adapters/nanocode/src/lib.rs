@@ -129,8 +129,10 @@ impl Workspace {
                 return Err(Error::Conflict);
             }
             let (mut bytes, mode) = match head.get(path) {
-                None if request.op == Op::Append => (Vec::new(), 0o644),
+                None if matches!(request.op, Op::Append | Op::Create) => (Vec::new(), 0o644),
                 None => return Err(Error::NotFound),
+                // The batch commits against this same head. Never rebase a refused create.
+                Some(_) if request.op == Op::Create => return Err(Error::Conflict),
                 Some(Entry::File {
                     digest,
                     size,
@@ -231,6 +233,10 @@ fn unavailable<E>(_: E) -> Error {
 }
 
 impl Worker for Workspace {
+    fn supports_create(&self) -> bool {
+        true
+    }
+
     fn binding(&self) -> Binding {
         self.binding.clone()
     }

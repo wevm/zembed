@@ -17,7 +17,7 @@ export async function create() {
   let wasm: Exports | undefined = instance.exports as unknown as Exports
   const ptr = wasm.zfs_mount_input() >>> 0
   return {
-    check(grants: Options['grants'], request: Request) {
+    check(grants: Options['grants'], request: Omit<Request, 'id'>) {
       if (!wasm) throw new MountError('closed')
       const path = encoder.encode(request.path)
       if (path.length > pathLimit) throw new MountError('limit')
@@ -25,7 +25,7 @@ export async function create() {
       const status = wasm.zfs_mount_check(
         ptr,
         path.length,
-        { read: 0, append: 1, replace: 2 }[request.op],
+        { read: 0, append: 1, replace: 2, create: 3 }[request.op],
         Number(!!grants.read) | (Number(!!grants.write) << 1),
         request.bytes.length,
         grants.maxBytes,
@@ -67,7 +67,8 @@ function snapshot(input: Request, limit: number): Request {
   )
     throw new MountError('invalid')
   if (path.length > pathLimit) throw new MountError('limit')
-  if (op !== 'append' && op !== 'read' && op !== 'replace') throw new MountError('unsupported')
+  if (op !== 'append' && op !== 'create' && op !== 'read' && op !== 'replace')
+    throw new MountError('unsupported')
   const value = { bytes: copy(bytes, limit), id, path }
   if (op === 'replace') return { ...value, expectedRevision: positive(expectedRevision), op }
   if (expectedRevision !== undefined) throw new MountError('invalid')
@@ -99,6 +100,8 @@ export async function claim(options: Options, host: claim.Host): Promise<Session
   async function execute(request: Request): Promise<Reply> {
     await verify()
     host.check(grants, request)
+    if (request.op === 'create' && worker.supportsCreate !== true)
+      throw new MountError('unsupported')
     const reply = await worker.execute(epoch, request)
     if (!reply) throw new MountError('invalid')
     const bytes = copy(reply.bytes, grants.maxBytes)
@@ -130,7 +133,7 @@ export async function claim(options: Options, host: claim.Host): Promise<Session
 
 declare namespace claim {
   type Host = {
-    check(grants: Options['grants'], request: Request): void
+    check(grants: Options['grants'], request: Omit<Request, 'id'>): void
     signal: AbortSignal
   }
 }

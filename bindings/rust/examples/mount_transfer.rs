@@ -47,7 +47,7 @@ impl Worker for Pipe {
         let op = match request.op {
             Op::Append => "append",
             Op::Read => "read",
-            Op::Replace => return Err(Error::Unsupported),
+            Op::Create | Op::Replace => return Err(Error::Unsupported),
         };
         let bytes = std::str::from_utf8(&request.bytes).map_err(|_| Error::Invalid)?;
         let response = rpc(&format!(

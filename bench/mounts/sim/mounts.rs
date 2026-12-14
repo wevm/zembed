@@ -31,6 +31,9 @@ pub(crate) const GRANTS: Grants = Grants {
 pub(crate) struct Subtree(pub(crate) Workspace);
 
 impl Worker for Subtree {
+    fn supports_create(&self) -> bool {
+        self.0.supports_create()
+    }
     fn binding(&self) -> Binding {
         self.0.binding()
     }
