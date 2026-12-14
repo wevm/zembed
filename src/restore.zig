@@ -7,6 +7,12 @@ const regs = @import("registers.zig");
 const vm_mod = @import("vm.zig");
 const invalid = std.math.maxInt(u32);
 
+// Bytecode's dispatch table requires dense tags. Reject unknown bytes before conversion.
+fn decode(tag: u8) ?bc.Op {
+    if (tag >= @typeInfo(bc.Op).@"enum".field_names.len) return null;
+    return @fromBackingInt(tag);
+}
+
 fn raw(h: *heap.Heap, at: u32, kind: heap.RawKind) bool {
     if (at == 0) return false;
     const head = h.header(at);
@@ -48,7 +54,7 @@ const Program = struct {
         const constants = h.raw(heap.Value, p.c.consts)[0 .. h.header(p.c.consts).len / 8];
         var pc: u32 = 0;
         while (pc < p.bytes.len) {
-            const op = std.enums.fromInt(bc.Op, p.bytes[pc]) orelse return false;
+            const op = decode(p.bytes[pc]) orelse return false;
             const next = pc + bc.size(op);
             if (next > p.bytes.len) return false;
             var i = pc + 1;
@@ -156,7 +162,7 @@ const Program = struct {
 };
 
 fn math(tag: u8, unary: bool) bool {
-    return switch (std.enums.fromInt(bc.Op, tag) orelse return false) {
+    return switch (decode(tag) orelse return false) {
         .inc, .dec => unary,
         .add, .sub, .mul, .div, .mod, .band, .bor, .bxor, .shl, .sar, .shr, .lt, .le, .gt, .ge => true,
         else => false,
