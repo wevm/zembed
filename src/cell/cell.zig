@@ -36,6 +36,7 @@ const pages = if (is_wasm) std.heap.wasm_allocator else std.heap.page_allocator;
 const scratch = if (is_wasm) std.heap.wasm_allocator else std.heap.smp_allocator;
 const is_wasm = @import("builtin").cpu.arch.isWasm();
 const reuse_modules = !is_wasm or (@hasDecl(@import("root"), "reuse_modules") and @import("root").reuse_modules);
+const tuple_reports = @hasDecl(@import("root"), "tuple_reports") and @import("root").tuple_reports;
 const realm_image = @import("realm_image");
 const image_script = if (@hasDecl(realm_image, "scripts") and realm_image.scripts.len != 0) loadScript else null;
 
@@ -367,8 +368,6 @@ pub const Cell = struct {
     memory: []align(16) u8,
     buffers: []u8,
     report_bytes: std.ArrayList(u8) = .empty,
-    /// A single call or store can travel as a tuple with its JSON value inline.
-    tuple_reports: bool = false,
     source: []u8 = &.{},
     language: Language = .js,
     prepared: ?Prepared = null,
@@ -1089,7 +1088,7 @@ pub const Cell = struct {
     fn tupleReport(cell: *Cell, slot: []Value, call: bool) !void {
         const out = &cell.report_bytes;
         const heap = &cell.vm.heap;
-        assert(cell.tuple_reports);
+        assert(tuple_reports);
         assert(slot[5] != .true);
         out.clearRetainingCapacity();
         try out.append(cell.gpa, '[');
@@ -1112,7 +1111,7 @@ pub const Cell = struct {
             if (slot[5] != .true and (slot[6] == .undefined or (slot[6].isString() and slot[7].isString()))) {
                 const call = slot[0] != .undefined and slot[4] != .true;
                 const store = slot[6] != .undefined;
-                if (cell.tuple_reports and success and call != store) {
+                if (tuple_reports and success and call != store) {
                     cell.tupleReport(slot, call) catch return false;
                 } else cell.simpleReport(slot) catch return false;
                 return true;

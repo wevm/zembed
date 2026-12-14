@@ -6,6 +6,8 @@ const pages = if (@import("builtin").cpu.arch.isWasm()) std.heap.wasm_allocator 
 
 // Rust recycles owned cells on both targets.
 pub const reuse_modules = true;
+// Only the Rust host decodes a single call or store as a tuple.
+pub const tuple_reports = true;
 
 comptime {
     _ = @import("fs_bridge");
@@ -37,20 +39,16 @@ const Limits = extern struct {
 
 // The host binds the cell's private callbacks between allocation and evaluation.
 export fn zembed_open(out: *?*Cell, limits: Limits) i32 {
-    const cell = if (out.* != null and std.meta.eql(out.*.?.limits, limits.native())) reuse: {
-        const previous = out.*.?;
-        previous.recycle() catch return -1;
-        break :reuse previous;
-    } else fresh: {
+    if (out.* != null and std.meta.eql(out.*.?.limits, limits.native())) {
+        out.*.?.recycle() catch return -1;
+    } else {
         const allocated = pages.create(Cell) catch return -1;
         allocated.* = Cell.open(limits.native()) catch {
             pages.destroy(allocated);
             return -1;
         };
         out.* = allocated;
-        break :fresh allocated;
-    };
-    cell.tuple_reports = true;
+    }
     return 0;
 }
 
@@ -61,7 +59,6 @@ export fn zembed_isolated(memory: u32, fuel: u64) ?*Cell {
         pages.destroy(cell);
         return null;
     };
-    cell.tuple_reports = true;
     return cell;
 }
 
@@ -144,7 +141,6 @@ export fn zembed_restore(
     if (limits.slice != 0 and (cell.run.slice == 0 or limits.slice < cell.run.slice)) {
         cell.run.slice = limits.slice;
     }
-    cell.tuple_reports = true;
     if (cell.run.phase == .paused) {
         state.* = @backingInt(backend.State.paused);
     } else if (session == 1 and cell.run.phase == .done) {
