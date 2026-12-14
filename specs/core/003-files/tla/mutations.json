@@ -12,8 +12,8 @@
     {
       "id": "freeze",
       "breaks": "F2",
-      "find": "            const status = try self.change(&self.files.items[e.slot], r);",
-      "replace": "            if (r.op == .overwrite and self.hasOpenHandles()) {\n                _ = try self.move(access, e, .{ .op = .rm, .path = path });\n                return .{ .path = try self.insert(path, r.input()), .revision = self.revision };\n            }\n            const status = try self.change(&self.files.items[e.slot], r);",
+      "find": "            const status = try self.change(&self.files.items[e.slot], r, stored);",
+      "replace": "            if (!stored and r.op == .overwrite and self.hasOpenHandles()) {\n                _ = try self.move(access, e, .{ .op = .rm, .path = path });\n                return .{ .path = try self.insert(path, r.input()), .revision = self.revision };\n            }\n            const status = try self.change(&self.files.items[e.slot], r, stored);",
       "check": ["examples"]
     },
     {
