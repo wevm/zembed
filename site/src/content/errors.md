@@ -59,10 +59,7 @@ std.debug.assert(std.mem.eql(u8, failure.output[0].text, "before"));
 
 ```rust
 // A guest exception still produces a receipt.
-let failure = os.js.exec(os::Exec {
-    source: "text('before'); throw Error('bad input')",
-    ..Default::default()
-}).await?;
+let failure = os.js.exec("text('before'); throw Error('bad input')").await?;
 assert_eq!(failure.status, os::Outcome::Failed(os::Reason::Guest));
 assert_eq!(failure.output, [zembed::Output::Text("before".into())]);
 ```

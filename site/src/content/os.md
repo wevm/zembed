@@ -35,14 +35,8 @@ std.debug.print("{s}\n", .{worker.capabilities.languages[0]});
 
 ```rust
 // Restrict the worker without changing the owner.
-let os = Os::create(os::Create {
-    limits: os::Limits { memory_bytes: Some(8 << 20), fuel: None },
-    ..Default::default()
-})?;
-let worker = os.scope(os::Scope {
-    limits: os::Limits { fuel: Some(100_000), memory_bytes: None },
-    ..Default::default()
-})?;
+let os = Os::create(os::Create::default().memory_bytes(8 << 20))?;
+let worker = os.scope(os::Scope::default().fuel(100_000))?;
 assert!(worker.capabilities().host_tools.is_empty());
 ```
 

@@ -45,11 +45,9 @@ std.debug.print("{d}\n", .{bytes.written().len});
 ```rust
 // Use serde_json with the raw_value feature for metadata.
 let names = serde_json::value::to_raw_value(&["lookup"])?;
-let mut cell = os.js.spawn(zembed::SpawnOptions {
-    all_tools: Some(&names),
-    source: "text(await tools[ALL_TOOLS[0]]('Ada'))",
-    ..Default::default()
-})?;
+let mut cell = os.js.spawn(
+    zembed::SpawnOptions::from("text(await tools[ALL_TOOLS[0]]('Ada'))").all_tools(&names),
+)?;
 assert_eq!(cell.state().status, zembed::Status::Waiting);
 let bytes = cell.snapshot()?;
 assert!(!bytes.is_empty());

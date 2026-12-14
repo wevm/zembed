@@ -5,7 +5,7 @@ The tabs name the host language. JavaScript examples use the TypeScript SDK. Nat
 |Operation|JavaScript|Zig|Rust|
 |---|---|---|---|
 |[Register](#cells)|`javascript`|`sdk.javascript`|`os::javascript`|
-|[Create](#os)|`Os.create`|`sdk.Os.create`|`Os::create`|
+|[Create](#os)|`Os.create`|`sdk.Os.create`|`Os::new`, `Os::with_program`, `Os::create`|
 |[Inspect](#os)|`capabilities`|`capabilities`|`capabilities()`|
 |[Restrict](#permissions)|`scope`|`scope`|`scope`|
 |[Run](#errors)|`js.exec`|`js.exec`|`js.exec`|
@@ -54,9 +54,11 @@ On the owner, `javascript` accepts `tools`, `lib`, `typescript`, `module` or `im
 
 Use `Options` for a cell, `SessionOptions` for a realm and `TurnOptions` for one module. A turn can restrict the session’s `Host` callbacks. It cannot replace them. `Result` owns the turn’s output and writes.
 
-**Rust.** [The crate](https://github.com/wevm/zembed/tree/f602298/bindings/rust/src) separates `os::HostError` at admission from `os::Outcome` on a receipt. Cells and sessions return `zembed::Error`. Use `SpawnOptions` for a cell and `SessionOptions` for a realm.
+**Rust.** [The crate](https://github.com/wevm/zembed/tree/main/bindings/rust/src) separates `os::HostError` at admission from `os::Outcome` on a receipt. Cells and sessions return `zembed::Error`. A tool returns JSON or a `ToolError`. Convert a guest-facing message with `Err(message.into())`.
 
-`TurnOptions` selects source, language and `TurnLimits`. For automatic turns, put it in `ExecOptions.spawn`. Add `allowed_tools`, `on_event` or `cancel` to narrow dispatch, observe events or interrupt execution. Read output, stored writes and guest errors from `ExecResult`.
+Pass `&str` to `exec` or `spawn` for JavaScript with inherited limits. For fresh runs, customize `os::Exec::from(source)` or `SpawnOptions::from(source)`. Start a session with `js.new_session()` or pass `SessionOptions` to `js.session().create`.
+
+For manual turns, `TurnOptions` selects source, language and `TurnLimits`. For automatic turns, `ExecOptions::from(source).on_event(handler)` observes each effect. Read output, stored writes and guest errors from `ExecResult`.
 
 > **Declarations**
 >

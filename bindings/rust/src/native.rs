@@ -368,7 +368,9 @@ impl Handle {
             if bytes.len > 16 << 20 {
                 return Err(Error::ReportLimit);
             }
-            let len = usize::try_from(bytes.len).map_err(|_| Error::InvalidReport)?;
+            let Ok(len) = usize::try_from(bytes.len) else {
+                return Err(Error::InvalidReport);
+            };
             Ok(slice::from_raw_parts(bytes.ptr, len))
         }
     }

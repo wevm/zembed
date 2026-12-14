@@ -59,9 +59,7 @@ std.debug.print("{s}\n", .{resumed.state().events[0].output.text});
 
 ```rust
 // Check both the operation and its input.
-let mut cell = os.js.spawn(zembed::SpawnOptions {
-    source: "text(await tools.lookup('Ada'))", ..Default::default()
-})?;
+let mut cell = os.js.spawn("text(await tools.lookup('Ada'))")?;
 let bytes = cell.snapshot()?;
 drop(cell);
 let mut resumed = os.js.restore(&bytes)?;

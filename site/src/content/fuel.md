@@ -35,10 +35,7 @@ std.debug.assert(result.status.limited == .fuel);
 
 ```rust
 // Lower the ceiling for this request only.
-let result = os.js.exec(os::Exec {
-    limits: os::Limits { fuel: Some(21_000), memory_bytes: None },
-    source: "for (;;) {}", ..Default::default()
-}).await?;
+let result = os.js.exec(os::Exec::from("for (;;) {}").fuel(21_000)).await?;
 assert_eq!(result.status, os::Outcome::Limited(os::Limit::Fuel));
 ```
 

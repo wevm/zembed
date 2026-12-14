@@ -2,6 +2,13 @@
 use crate::{Call, Error, Event, Output, Value};
 use Error::InvalidReport;
 
+// The host exposes one report code for malformed JSON and invalid field shapes.
+impl From<serde_json::Error> for Error {
+    fn from(_: serde_json::Error) -> Self {
+        InvalidReport
+    }
+}
+
 fn string(value: &Value) -> Result<&str, Error> {
     value.as_str().ok_or(InvalidReport)
 }
@@ -14,15 +21,15 @@ fn number(value: &Value) -> Result<u32, Error> {
 }
 
 fn nested(value: &Value) -> Result<Value, Error> {
-    serde_json::from_str(string(value)?).map_err(|_| InvalidReport)
+    Ok(serde_json::from_str(string(value)?)?)
 }
 
 fn call(value: &Value) -> Result<Event, Error> {
     let id = number(&value["id"])?;
     if value["timer"] == true {
-        let delay_ms = string(&value["input"])?
-            .parse::<u32>()
-            .map_err(|_| Error::TimerLimit)?;
+        let Ok(delay_ms) = string(&value["input"])?.parse::<u32>() else {
+            return Err(Error::TimerLimit);
+        };
         return Ok(Event::Call(Call::Timer { id, delay_ms }));
     }
     Ok(Event::Call(Call::Tool {
@@ -55,10 +62,10 @@ fn group(value: Option<&Value>) -> Result<std::slice::Iter<'_, Value>, Error> {
 pub(crate) fn decode(bytes: &[u8], events: &mut Vec<Event>) -> Result<Option<String>, Error> {
     if bytes.starts_with(b"[") {
         let event = if bytes.get(1) == Some(&b'"') {
-            let (key, value) = serde_json::from_slice(bytes).map_err(|_| InvalidReport)?;
+            let (key, value) = serde_json::from_slice(bytes)?;
             Event::Store { key, value }
         } else {
-            let (id, tool, input) = serde_json::from_slice(bytes).map_err(|_| InvalidReport)?;
+            let (id, tool, input) = serde_json::from_slice(bytes)?;
             Event::Call(Call::Tool {
                 id,
                 tool,
@@ -69,7 +76,7 @@ pub(crate) fn decode(bytes: &[u8], events: &mut Vec<Event>) -> Result<Option<Str
         events.push(event);
         return Ok(None);
     }
-    let data: Value = serde_json::from_slice(bytes).map_err(|_| InvalidReport)?;
+    let data: Value = serde_json::from_slice(bytes)?;
     let data = data.as_object().ok_or(InvalidReport)?;
     let error = data
         .get("error")

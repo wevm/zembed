@@ -43,11 +43,8 @@ pub fn main(init: std.process.Init) !void {
 use zembed::{Os, os};
 
 async fn run() -> Result<(), os::HostError> {
-    let os = Os::create(os::Create::default())?;
-    let result = os.js.exec(os::Exec {
-        source: "text(6 * 7)",
-        ..Default::default()
-    }).await?;
+    let os = Os::new()?;
+    let result = os.js.exec("text(6 * 7)").await?;
     assert_eq!(result.status, os::Outcome::Exited(0));
     assert_eq!(result.output, [zembed::Output::Text("42".into())]);
     Ok(())

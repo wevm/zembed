@@ -44,11 +44,11 @@ std.debug.print("{s}\n", .{sum.state().events[0].output.text});
 
 ```rust
 // Drain the output once, after the last slice.
-let mut sum = os.js.spawn(zembed::SpawnOptions {
-    limits: zembed::Limits { slice: 1001, max_checks: 100, ..Default::default() },
-    source: "let n=0; for(let i=1;i<=10000;i++) n+=i; text(n)",
-    ..Default::default()
-})?;
+let mut sum = os.js.spawn(
+    zembed::SpawnOptions::from("let n=0; for(let i=1;i<=10000;i++) n+=i; text(n)")
+        .slice(1001)
+        .max_checks(100),
+)?;
 while sum.state().status == zembed::Status::Paused {
     sum.proceed()?;
 }

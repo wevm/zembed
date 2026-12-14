@@ -46,20 +46,13 @@ std.debug.print("{s}\n", .{next.output[0].text});
 
 ```rust
 // Initial values form a map.
-use zembed::{ExecOptions, SessionOptions, TurnOptions, json};
-let mut session = os.js.session().create(SessionOptions {
-    stored: [("count".into(), json!(41)), ("unit".into(), json!("files"))].into(),
-    ..Default::default()
-})?;
-let first = session.exec(ExecOptions {
-    spawn: TurnOptions {
-        source: "store('count', load('count') + 1)", ..Default::default()
-    }, ..Default::default()
-}).await?;
+use zembed::{SessionOptions, json};
+let mut session = os.js.session().create(SessionOptions::default().stored(
+    [("count".into(), json!(41)), ("unit".into(), json!("files"))].into(),
+))?;
+let first = session.exec("store('count', load('count') + 1)").await?;
 assert_eq!(first.stored, [("count".into(), json!(42))].into());
-let next = session.spawn(TurnOptions {
-    source: "text([load('count'), load('unit')])", ..Default::default()
-})?;
+let next = session.spawn("text([load('count'), load('unit')])")?;
 assert_eq!(next.state().events.len(), 1);
 ```
 

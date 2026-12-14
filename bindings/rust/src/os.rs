@@ -28,7 +28,7 @@ pub struct Program {
 pub fn javascript(tools: BTreeMap<String, Tool<'static>>) -> Program {
     Program {
         tools,
-        ..Default::default()
+        ..Program::default()
     }
 }
 
@@ -51,6 +51,15 @@ pub struct Create {
     pub limits: Limits,
 }
 
+impl Create {
+    /// Set the guest heap ceiling in bytes.
+    #[must_use]
+    pub const fn memory_bytes(mut self, bytes: u32) -> Self {
+        self.limits.memory_bytes = Some(bytes);
+        self
+    }
+}
+
 /// Each omitted list inherits its parent. An empty list removes every name in that list.
 #[derive(Default)]
 pub struct Scope {
@@ -60,6 +69,22 @@ pub struct Scope {
     pub tools: Option<Vec<String>>,
     /// Lower resource ceilings.
     pub limits: Limits,
+}
+
+impl Scope {
+    /// Keep only the named tools. An empty list denies all tools.
+    #[must_use]
+    pub fn tools(mut self, tools: Vec<String>) -> Self {
+        self.tools = Some(tools);
+        self
+    }
+
+    /// Lower the fuel ceiling for this view.
+    #[must_use]
+    pub const fn fuel(mut self, fuel: u64) -> Self {
+        self.limits.fuel = Some(fuel);
+        self
+    }
 }
 
 /// Inputs for a fresh JavaScript module.
@@ -75,6 +100,38 @@ pub struct Exec<'a> {
     pub limits: Limits,
     /// Completion interrupts slices and pending calls.
     pub cancel: Option<Pin<Box<dyn Future<Output = ()> + Send + 'a>>>,
+}
+
+impl<'a> From<&'a str> for Exec<'a> {
+    fn from(source: &'a str) -> Self {
+        Self {
+            source,
+            ..Self::default()
+        }
+    }
+}
+
+impl<'a> Exec<'a> {
+    /// Lower the fuel ceiling for this run.
+    #[must_use]
+    pub const fn fuel(mut self, fuel: u64) -> Self {
+        self.limits.fuel = Some(fuel);
+        self
+    }
+
+    /// Keep only the named tools. An empty list denies all tools.
+    #[must_use]
+    pub fn tools(mut self, tools: Vec<String>) -> Self {
+        self.tools = Some(tools);
+        self
+    }
+
+    /// Interrupt this run when the signal resolves.
+    #[must_use]
+    pub fn cancel(mut self, signal: impl Future<Output = ()> + Send + 'a) -> Self {
+        self.cancel = Some(Box::pin(signal));
+        self
+    }
 }
 
 /// The resource that stopped the run.
@@ -221,7 +278,10 @@ impl Shared {
         &self,
         work: impl Future<Output = Result<T, Error>>,
     ) -> Result<T, Error> {
-        let mut registration = Registration::start(self).map_err(|_| Error::Closed)?;
+        let mut registration = Registration::start(self).map_err(|error| match error {
+            HostError::Limit => Error::Limit,
+            _ => Error::Closed,
+        })?;
         let mut future = pin!(work);
         poll_fn(|cx| {
             if registration.closed(cx.waker()) {
@@ -270,6 +330,25 @@ impl JavaScript {
 }
 
 impl Os {
+    /// Start JavaScript with default ceilings and no host tools.
+    ///
+    /// # Errors
+    /// Returns the admission error from [`Self::create`].
+    pub fn new() -> Result<Self, HostError> {
+        Self::create(Create::default())
+    }
+
+    /// Register a program with the default machine ceilings.
+    ///
+    /// # Errors
+    /// Rejects empty tool names and invalid ceilings.
+    pub fn with_program(program: Program) -> Result<Self, HostError> {
+        Self::create(Create {
+            programs: [program],
+            limits: Limits::default(),
+        })
+    }
+
     /// Install one interpreter and freeze the root grant.
     ///
     /// # Errors
@@ -386,7 +465,8 @@ impl Scoped {
     ///
     /// # Errors
     /// Returns admission errors before dispatch and driver errors on host failure.
-    pub async fn exec(&self, mut options: Exec<'_>) -> Result<Receipt, HostError> {
+    pub async fn exec<'a>(&self, options: impl Into<Exec<'a>>) -> Result<Receipt, HostError> {
+        let mut options = options.into();
         let mut registration = Registration::start(&self.shared)?;
         let grants = self.grants.narrow(Scope {
             programs: options.programs,

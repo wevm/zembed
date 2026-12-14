@@ -80,11 +80,8 @@ program.sandbox.fs = Some(std::sync::Arc::new(|req| {
     }
     Some(zembed::json!({"kind":"file", "data":"NDI="}))
 }));
-let os = Os::create(os::Create { programs: [program], ..Default::default() })?;
-let cell = os.js.spawn(zembed::SpawnOptions {
-    source: "text(require('fs').readFileSync('/work/count', 'utf8'))",
-    ..Default::default()
-})?;
+let os = Os::with_program(program)?;
+let cell = os.js.spawn("text(require('fs').readFileSync('/work/count', 'utf8'))")?;
 assert_eq!(cell.state().events, [zembed::Event::Output(
     zembed::Output::Text("42".into())
 )]);

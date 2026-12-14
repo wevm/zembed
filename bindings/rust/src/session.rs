@@ -35,6 +35,15 @@ impl Default for SessionOptions<'_> {
     }
 }
 
+impl SessionOptions<'_> {
+    /// Seed the realm with entries for `load`.
+    #[must_use]
+    pub fn stored(mut self, stored: Stored) -> Self {
+        self.stored = stored;
+        self
+    }
+}
+
 /// Only fuel and slice size can change between turns. Zero inherits a nonzero ceiling.
 #[derive(Debug, Default, Clone, Copy)]
 pub struct TurnLimits {
@@ -55,10 +64,27 @@ pub struct TurnOptions<'a> {
     pub limits: TurnLimits,
 }
 
+impl<'a> From<&'a str> for TurnOptions<'a> {
+    fn from(source: &'a str) -> Self {
+        Self {
+            source,
+            ..Self::default()
+        }
+    }
+}
+
 /// Session operations under the owner's grants.
 pub struct Sessions<'r>(&'r JavaScript);
 
 impl JavaScript {
+    /// Start an empty session with the program's limits and grants.
+    ///
+    /// # Errors
+    /// Returns an error if allocation or realm initialization fails.
+    pub fn new_session(&self) -> Result<Session<'_>, Error> {
+        self.session().create(SessionOptions::default())
+    }
+
     /// Create or restore persistent realms on this machine.
     pub fn session(&self) -> Sessions<'_> {
         Sessions(self)
@@ -71,7 +97,10 @@ impl<'r> Sessions<'r> {
     /// # Errors
     /// Returns an error if allocation or realm initialization fails.
     pub fn create(&self, options: SessionOptions<'_>) -> Result<Session<'r>, Error> {
-        let limits = options.limits.restricted(self.0.limits)?;
+        let limits = options
+            .limits
+            .restricted(self.0.limits)
+            .ok_or(Error::Open)?;
         let (mut handle, context) = self.0.allocate(options, None)?;
         handle.init_session(&context)?;
         Ok(Session {
@@ -126,7 +155,7 @@ impl<'r> Sessions<'r> {
         };
         Ok(Session {
             runtime: self.0,
-            limits: limits.restricted(self.0.limits)?,
+            limits: limits.restricted(self.0.limits).ok_or(Error::Open)?,
             cell,
             phase,
         })
@@ -152,10 +181,11 @@ impl Session<'_> {
     ///
     /// # Errors
     /// Returns an error on an unavailable session, cancellation, report or timer failure.
-    pub async fn exec(
+    pub async fn exec<'a, 's>(
         &mut self,
-        mut options: ExecOptions<'_, TurnOptions<'_>>,
+        options: impl Into<ExecOptions<'a, TurnOptions<'s>>>,
     ) -> Result<ExecResult, Error> {
+        let mut options = options.into();
         run::interrupt(options.cancel.take(), async {
             if options.spawn.limits.slice == 0 && self.limits.slice == 0 {
                 options.spawn.limits.slice = 10_000;
@@ -198,8 +228,8 @@ impl Session<'_> {
     ///
     /// # Errors
     /// Returns an error on an unavailable session or invalid report.
-    pub fn spawn(&mut self, options: TurnOptions<'_>) -> Result<Turn<'_>, Error> {
-        self.begin(options)?;
+    pub fn spawn<'a>(&mut self, options: impl Into<TurnOptions<'a>>) -> Result<Turn<'_>, Error> {
+        self.begin(options.into())?;
         Ok(Turn {
             cell: &mut self.cell,
             phase: &mut self.phase,

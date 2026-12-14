@@ -55,18 +55,15 @@ std.debug.assert(active.state().status == .failed);
 
 ```rust
 // With the web feature, pass grants after the limits.
-let mut session = os.js.session().create(Default::default())?;
-let mut turn = session.spawn(zembed::TurnOptions {
-    source: "await tools.approve()", ..Default::default()
-})?;
+let mut session = os.js.new_session()?;
+let mut turn = session.spawn("await tools.approve()")?;
 let id = turn.state().pending.first().ok_or("Missing call")?.id();
 let bytes = turn.snapshot()?;
 drop(turn);
 drop(session);
-let mut restored = os.js.session().restore_scoped(
-    &bytes, zembed::Limits::default(),
-    zembed::Grants { read: Some(vec![]), ..Default::default() },
-)?;
+let mut grants = zembed::Grants::default();
+grants.read = Some(vec![]);
+let mut restored = os.js.session().restore_scoped(&bytes, zembed::Limits::default(), grants)?;
 let mut active = restored.current().ok_or("Missing turn")?;
 assert_eq!(active.state().pending.first().map(zembed::Call::id), Some(id));
 assert_eq!(active.reject(id, "Declined")?.status, zembed::Status::Failed);

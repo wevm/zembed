@@ -39,13 +39,8 @@ std.debug.print("{s}\n", .{result.output[0].text});
 
 ```rust
 // The native driver schedules the callback.
-let mut session = os.js.session().create(Default::default())?;
-let result = session.exec(zembed::ExecOptions {
-    spawn: zembed::TurnOptions {
-        source: "await new Promise(r => setTimeout(r, 1)); text('ready')",
-        ..Default::default()
-    }, ..Default::default()
-}).await?;
+let mut session = os.js.new_session()?;
+let result = session.exec("await new Promise(r => setTimeout(r, 1)); text('ready')").await?;
 assert_eq!(result.output, [zembed::Output::Text("ready".into())]);
 ```
 

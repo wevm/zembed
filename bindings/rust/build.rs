@@ -49,8 +49,8 @@ fn main() -> io::Result<()> {
     }
     if let Some(contract) = env::var_os("ZEMBED_IMAGE_CONTRACT") {
         let contract = contract
-            .into_string()
-            .map_err(|_| io::Error::other("expected a UTF-8 image contract"))?;
+            .to_str()
+            .ok_or_else(|| io::Error::other("expected a UTF-8 image contract"))?;
         zig.arg(format!("-Dimage-contract={contract}"));
     }
     for path in [

@@ -71,6 +71,9 @@ zig fetch --save git+https://github.com/wevm/zembed.git
 cargo add --git https://github.com/wevm/zembed zembed
 ```
 
+In Rust, start with `let os = Os::new()?` and call `os.js.exec("text(42)").await?`.
+Use [`os.js.new_session()`](bindings/rust/examples/session.rs) to keep bindings across turns.
+
 ## Programs
 
 Register [programs](specs/core/001-kernel/README.md#program-admission) in `Os.create`, then call their methods on the machine.

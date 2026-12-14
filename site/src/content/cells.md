@@ -41,12 +41,8 @@ std.debug.print("{s}\n", .{next.output[0].text});
 
 ```rust
 // Each exec starts a fresh module.
-os.js.exec(os::Exec {
-    source: "globalThis.count = 2", ..Default::default()
-}).await?;
-let next = os.js.exec(os::Exec {
-    source: "text([typeof count, Date.now()])", ..Default::default()
-}).await?;
+os.js.exec("globalThis.count = 2").await?;
+let next = os.js.exec("text([typeof count, Date.now()])").await?;
 assert_eq!(next.output, [zembed::Output::Text(r#"["undefined",0]"#.into())]);
 ```
 

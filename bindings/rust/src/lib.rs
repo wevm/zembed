@@ -11,7 +11,7 @@ mod session;
 #[cfg(all(target_arch = "wasm32", target_os = "unknown"))]
 pub use native::WasmHost;
 pub use os::Os;
-pub use run::{EventHandler, ExecOptions, ExecResult, Tool, ToolFuture};
+pub use run::{EventHandler, ExecOptions, ExecResult, Tool, ToolError, ToolFuture};
 #[cfg(feature = "web")]
 pub use sandbox::{ByteSource, Clock, Grants, Sandbox, Workspace};
 pub use serde_json::{Value, json};
@@ -41,13 +41,13 @@ impl Default for Limits {
 }
 
 impl Limits {
-    fn restricted(self, cap: Self) -> Result<Self, Error> {
+    fn restricted(self, cap: Self) -> Option<Self> {
         // The backend rounds smaller heaps up. Never silently exceed a requested ceiling.
         if self.memory_bytes < 1 << 20 || cap.memory_bytes < 1 << 20 {
-            return Err(Error::Open);
+            return None;
         }
         let default = Self::default();
-        Ok(Self {
+        Some(Self {
             memory_bytes: if self.memory_bytes == default.memory_bytes {
                 cap.memory_bytes
             } else {
@@ -116,6 +116,45 @@ impl Default for SpawnOptions<'_> {
             all_tools: None,
             storage_bytes: 1 << 20,
         }
+    }
+}
+
+impl<'a> From<&'a str> for SpawnOptions<'a> {
+    fn from(source: &'a str) -> Self {
+        Self {
+            source,
+            ..Self::default()
+        }
+    }
+}
+
+impl<'a> SpawnOptions<'a> {
+    /// Choose the parser for this module.
+    #[must_use]
+    pub const fn language(mut self, language: Language) -> Self {
+        self.language = language;
+        self
+    }
+
+    /// Set the fuel per slice.
+    #[must_use]
+    pub const fn slice(mut self, fuel: u64) -> Self {
+        self.limits.slice = fuel;
+        self
+    }
+
+    /// Set the maximum number of fuel checks.
+    #[must_use]
+    pub const fn max_checks(mut self, checks: u64) -> Self {
+        self.limits.max_checks = checks;
+        self
+    }
+
+    /// Expose JSON metadata as `ALL_TOOLS`.
+    #[must_use]
+    pub const fn all_tools(mut self, tools: &'a serde_json::value::RawValue) -> Self {
+        self.all_tools = Some(tools);
+        self
     }
 }
 
@@ -293,8 +332,8 @@ impl os::JavaScript {
     ///
     /// # Errors
     /// Returns an error on allocation or report decoding failure.
-    pub fn spawn(&self, options: SpawnOptions<'_>) -> Result<Cell, Error> {
-        self.spawn_reusing(options, None)
+    pub fn spawn<'a>(&self, options: impl Into<SpawnOptions<'a>>) -> Result<Cell, Error> {
+        self.spawn_reusing(options.into(), None)
     }
 
     /// Discard a previous cell and reuse its allocation when the limits match.
@@ -356,11 +395,10 @@ impl os::JavaScript {
             },
             ordered: true,
             all_tools: options.all_tools,
-        })
-        .map_err(|_| Error::InvalidReport)?;
+        })?;
         let handle = native::Handle::open(
             previous.map(|cell| cell.handle),
-            options.limits.restricted(self.limits)?,
+            options.limits.restricted(self.limits).ok_or(Error::Open)?,
             #[cfg(feature = "web")]
             self.sandbox.restrict(options.sandbox),
         )?;
@@ -432,7 +470,7 @@ impl os::JavaScript {
         self.check()?;
         let (handle, status) = native::Handle::restore(
             snapshot,
-            limits.restricted(self.limits).map_err(|_| Error::Restore)?,
+            limits.restricted(self.limits).ok_or(Error::Restore)?,
             session,
             #[cfg(feature = "web")]
             self.sandbox.restrict(grants),
