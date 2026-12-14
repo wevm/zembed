@@ -45,7 +45,7 @@ const Log = struct {
     }
 };
 var os = try sdk.Os.create(init.gpa, init.io, .{
-    .programs = .{sdk.javascript(.{ .tools = &.{"log"}, .tool = Log.read })},
+    .programs = &.{sdk.javascript(.{ .tools = &.{"log"}, .tool = Log.read })},
 });
 defer os.deinit();
 var result = try os.js.exec(.{ .source =

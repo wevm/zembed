@@ -203,6 +203,37 @@ fn wait<F: Future + Send>(future: F) -> F::Output {
 }
 
 #[test]
+fn machine_program_defaults() -> Result<(), Box<dyn std::error::Error>> {
+    let full = Os::create(os::Create::default())?;
+    assert_eq!(
+        full.capabilities(),
+        &os::Capabilities {
+            languages: vec!["js".into()],
+            host_tools: vec![],
+        }
+    );
+    assert_eq!(
+        wait(full.js.exec("text(42)"))?.output,
+        [Output::Text("42".into())]
+    );
+    let lite = Os::create_lite(os::Create::default())?;
+    assert!(matches!(lite.js.spawn(""), Err(Error::CapabilityDenied)));
+    assert!(matches!(
+        lite.js.new_session(),
+        Err(Error::CapabilityDenied)
+    ));
+    assert_eq!(wait(lite.js.exec("")), Err(os::HostError::Denied));
+    assert!(matches!(
+        Os::create(os::Create {
+            programs: vec![os::Program::default(), os::Program::default()],
+            ..Default::default()
+        }),
+        Err(os::HostError::Unsupported)
+    ));
+    Ok(())
+}
+
+#[test]
 fn machine_scopes_and_stops() -> Result<(), os::HostError> {
     let price: Tool<'static> = Box::new(|_, _| Box::pin(async { Ok(json!(21)) }));
     let os = zembed::Os::with_program(os::javascript([("price".into(), price)].into()))?;
@@ -516,7 +547,7 @@ fn session_tools_only_narrow() -> Result<(), Box<dyn std::error::Error>> {
 #[test]
 fn machine_budgets_survive_zero_and_restore() -> Result<(), Box<dyn std::error::Error>> {
     let os = Os::create(os::Create {
-        programs: [os::Program {
+        programs: vec![os::Program {
             limits: Limits {
                 max_checks: 1,
                 ..Default::default()
@@ -576,7 +607,7 @@ fn machine_budgets_survive_zero_and_restore() -> Result<(), Box<dyn std::error::
 fn synchronous_sources_follow_the_cell() -> Result<(), Box<dyn std::error::Error>> {
     use zembed::{Clock, Grants, Sandbox};
     let os = Os::create(os::Create {
-        programs: [os::Program {
+        programs: vec![os::Program {
             sandbox: Sandbox {
                 clock: Some(Clock {
                     wall: Arc::new(|| 1234.0),
@@ -631,7 +662,7 @@ fn synchronous_sources_follow_the_cell() -> Result<(), Box<dyn std::error::Error
 fn workspace_roots_and_environment_only_narrow() -> Result<(), Box<dyn std::error::Error>> {
     use zembed::{Grants, Sandbox};
     let os = Os::create(os::Create {
-        programs: [os::Program {
+        programs: vec![os::Program {
             sandbox: Sandbox {
                 env: [("KEEP".into(), "yes".into()), ("DROP".into(), "no".into())].into(),
                 read: vec!["/work".into()],

@@ -277,6 +277,8 @@ pub struct State {
 /// Host errors. A script exception instead sets `State::error` and `Status::Failed`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Error {
+    /// The owner did not install JavaScript.
+    CapabilityDenied,
     /// The machine no longer accepts operations.
     Closed,
     /// The machine cannot admit a cell within the requested budget.
@@ -308,6 +310,7 @@ pub enum Error {
 impl fmt::Display for Error {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str(match self {
+            Self::CapabilityDenied => "JavaScript not installed",
             Self::Closed => "machine closed",
             Self::Limit => "machine limit too low for a cell",
             Self::Open => "cannot allocate cell",

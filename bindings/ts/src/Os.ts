@@ -138,7 +138,7 @@ function view(machine: Machine, grants: Grants): View {
     capabilities: grants.capabilities,
     js: {
       exec: async (options) => {
-        if (!machine.engine) throw new HostError('closed')
+        if (machine.controller.signal.aborted) throw new HostError('closed')
         keys(options, ['limits', 'programs', 'signal', 'source', 'tools'])
         if (typeof options.source !== 'string') throw new HostError('unsupported')
         return exec(machine, {
@@ -149,7 +149,7 @@ function view(machine: Machine, grants: Grants): View {
       },
     },
     scope(options) {
-      if (!machine.engine) throw new HostError('closed')
+      if (machine.controller.signal.aborted) throw new HostError('closed')
       keys(options, ['limits', 'programs', 'tools'])
       return view(machine, restrict(grants, options))
     },
@@ -162,8 +162,7 @@ async function exec(
 ): Promise<Result> {
   const { controller, engine, tools } = machine
   const { capabilities, limits, source } = options
-  if (!engine) throw new HostError('closed')
-  if (!capabilities.languages.includes('js')) throw new HostError('denied')
+  if (!engine || !capabilities.languages.includes('js')) throw new HostError('denied')
   const signal = options.signal
     ? AbortSignal.any([controller.signal, options.signal])
     : controller.signal
@@ -203,7 +202,7 @@ async function exec(
 }
 
 /**
- * Install JavaScript and expose its registered tools to guest code.
+ * Install shipped programs. Explicit registrations replace their defaults.
  * Unsupported options and invalid limits throw `HostError` before execution.
  * @example
  * ```ts
@@ -217,13 +216,40 @@ async function exec(
  * await os.js.exec({ source: 'text(2 * await tools.price())' })
  * ```
  */
-export async function create(options: create.Options): Promise<Os> {
+export function create(options: create.Options = {}): Promise<Os> {
+  return open(options, true)
+}
+
+/**
+ * Install only explicit programs. The `zembed/lite` entry exports this as `Os.create`.
+ * @example
+ * ```ts
+ * // Start without interpreters or tools.
+ * import { Os } from 'zembed/lite'
+ * await using os = await Os.create()
+ * ```
+ */
+export function createLite(options: createLite.Options = {}): Promise<Os> {
+  return open(options, false)
+}
+
+/** Options for an explicit program list. */
+export declare namespace createLite {
+  /** Omit programs to start with no interpreters. */
+  type Options = create.Options
+}
+
+async function open(options: create.Options, includeDefaults: boolean): Promise<Os> {
   keys(options, ['limits', 'programs'])
-  const { programs } = options
-  if (!Array.isArray(programs) || programs.length !== 1 || programs[0]?.name !== 'js')
-    throw new HostError('unsupported')
-  keys(programs[0], ['cells', 'name', 'tools'])
-  const tools = { ...programs[0].tools }
+  const { programs = [] } = options
+  if (!Array.isArray(programs) || programs.length > 1) throw new HostError('unsupported')
+  const program = programs.length ? programs[0] : undefined
+  if (programs.length) {
+    if (program?.name !== 'js') throw new HostError('unsupported')
+    keys(program, ['cells', 'name', 'tools'])
+  }
+  const installed = includeDefaults || program !== undefined
+  const tools = { ...program?.tools }
   for (const [name, handler] of Object.entries(tools)) {
     if (!name || typeof handler !== 'function') throw new HostError('unsupported')
   }
@@ -231,14 +257,14 @@ export async function create(options: create.Options): Promise<Os> {
     {
       capabilities: Object.freeze({
         hostTools: Object.freeze(Object.keys(tools)),
-        languages: Object.freeze(['js'] as const),
+        languages: Object.freeze(installed ? (['js'] as const) : []),
       }),
       limits: { fuel: 10_000_000_000, memoryBytes: 64 << 20 },
     },
     options.limits === undefined ? {} : { limits: options.limits },
   )
   const controller = new AbortController()
-  const defaults = Policy.defaults({ ...programs[0].cells, signal: controller.signal, tools })
+  const defaults = Policy.defaults({ ...program?.cells, signal: controller.signal, tools })
   // Cell.budget includes one extra interval. Never round a machine ceiling up.
   const checks = Math.max(0, Math.floor(grants.limits.fuel / 10_000) - 1)
   const limits = defaults.limits ?? {}
@@ -247,10 +273,12 @@ export async function create(options: create.Options): Promise<Os> {
     maxChecks: Math.min(limits.maxChecks || checks, checks),
     memoryBytes: Math.min(limits.memoryBytes ?? Infinity, grants.limits.memoryBytes),
   }
-  const machine: Machine = { controller, engine: await Engine.create(defaults), tools }
+  const engine = installed ? await Engine.create(defaults) : undefined
+  const machine: Machine = { controller, engine, tools }
 
   function cells() {
-    if (!machine.engine) throw new HostError('closed')
+    if (controller.signal.aborted) throw new HostError('closed')
+    if (!machine.engine) throw new HostError('denied')
     if (checks < 1) throw new HostError('limit')
     return machine.engine
   }
@@ -279,12 +307,12 @@ export async function create(options: create.Options): Promise<Os> {
 
 /** Creation options. */
 export declare namespace create {
-  /** Register one interpreter and its tools. */
+  /** Configure programs and their tools. */
   type Options = {
     /** Set ceilings for every run on this machine. */
     limits?: Limits
-    /** Install JavaScript and grant its host calls. */
-    programs: readonly [JavaScript]
+    /** Supply at most one configuration per program. @default [] */
+    programs?: readonly JavaScript[]
   }
 }
 

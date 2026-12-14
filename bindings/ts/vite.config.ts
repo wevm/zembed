@@ -22,6 +22,7 @@ export default defineConfig({
   },
   test: {
     alias: {
+      'zembed/lite': Path.resolve(import.meta.dirname, 'src/lite/index.ts'),
       'zembed/programs': Path.resolve(import.meta.dirname, 'src/programs/index.ts'),
       zembed: Path.resolve(import.meta.dirname, 'src/index.ts'),
     },

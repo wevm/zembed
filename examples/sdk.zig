@@ -4,7 +4,7 @@ const sdk = @import("sdk");
 
 pub fn main(init: std.process.Init) !void {
     var os = try sdk.Os.create(init.gpa, init.io, .{
-        .programs = .{sdk.javascript(.{ .tools = &.{"echo"}, .tool = tool })},
+        .programs = &.{sdk.javascript(.{ .tools = &.{"echo"}, .tool = tool })},
         .limits = .{ .fuel = 60_000 },
     });
     defer os.deinit();
@@ -163,7 +163,7 @@ fn tool(_: ?*anyopaque, _: std.Io, call: sdk.Call) std.Io.Cancelable!sdk.Answer 
 // Web and Node images support synchronous providers. Only Node exposes process.env.
 fn workspace(init: std.process.Init, node: bool) !void {
     var os = try sdk.Os.create(init.gpa, init.io, .{
-        .programs = .{sdk.javascript(.{ .sandbox = .{
+        .programs = &.{sdk.javascript(.{ .sandbox = .{
             .env = &.{ .{ .name = "MODE", .value = "demo" }, .{ .name = "EXTRA", .value = "1" } },
             .fs = file,
             .read = &.{"/work"},
@@ -230,9 +230,7 @@ fn checkScope(os: sdk.Os, init: std.process.Init) !void {
         return error.Unexpected;
 
     // A checkpoint from a larger machine must respect this machine's fuel cap.
-    var unrestricted = try sdk.Os.create(init.gpa, init.io, .{
-        .programs = .{sdk.javascript(.{})},
-    });
+    var unrestricted = try sdk.Os.create(init.gpa, init.io, .{});
     defer unrestricted.deinit();
     var bytes: std.Io.Writer.Allocating = .init(init.gpa);
     defer bytes.deinit();

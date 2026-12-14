@@ -58,7 +58,7 @@ const File = struct {
     }
 };
 var os = try sdk.Os.create(init.gpa, init.io, .{
-    .programs = .{sdk.javascript(.{ .sandbox = .{
+    .programs = &.{sdk.javascript(.{ .sandbox = .{
         .fs = File.read, .read = &.{"/work/count"},
     } })},
 });

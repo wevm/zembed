@@ -3,9 +3,17 @@ const std = @import("std");
 const sdk = @import("sdk");
 
 pub fn main(init: std.process.Init) !void {
+    var empty = try sdk.Os.createLite(init.gpa, init.io, .{});
+    defer empty.deinit();
+    try std.testing.expectError(error.CapabilityDenied, empty.js.session.create(.{}));
+    try std.testing.expectError(error.Denied, empty.scope(.{ .programs = &.{"js"} }));
+    try std.testing.expectError(error.Unsupported, sdk.Os.create(init.gpa, init.io, .{
+        .programs = &.{ sdk.javascript(.{}), sdk.javascript(.{}) },
+    }));
+
     var started: std.Io.Event = .unset;
     var os = try sdk.Os.create(init.gpa, init.io, .{
-        .programs = .{sdk.javascript(.{
+        .programs = &.{sdk.javascript(.{
             .context = &started,
             .tools = &.{ "price", "hold" },
             .tool = tool,

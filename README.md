@@ -76,7 +76,17 @@ Use [`os.js.new_session()`](bindings/rust/examples/session.rs) to keep bindings 
 
 ## Programs
 
-Register [programs](specs/core/001-kernel/README.md#program-admission) in `Os.create`, then call their methods on the machine.
+`Os.create()` installs every shipped [program](specs/core/001-kernel/README.md#program-admission) without host tools. A registration in `programs` replaces the matching default. Two explicit registrations for the same name fail.
+
+For explicit registration only, use [`zembed/lite`](bindings/ts/examples/os.ts), [Zig `Os.createLite`](examples/os.zig) or [Rust `Os::create_lite`](bindings/rust/examples/os.rs). Lite starts empty and runs the same JavaScript engine when selected. On either entry, `scope({ programs: [] })` disables all programs.
+
+```ts
+// Install only JavaScript.
+import { Os } from 'zembed/lite'
+import { javascript } from 'zembed/programs'
+
+await using os = await Os.create({ programs: [javascript()] })
+```
 
 | Program | Register | Description | Status |
 | :--- | :--- | :--- | :---: |
@@ -91,11 +101,10 @@ Register [programs](specs/core/001-kernel/README.md#program-admission) in `Os.cr
 In [Code Mode](#usage), JavaScript calls the tools the harness registers. Each `os.js.exec` starts a fresh [cell](specs/javascript/018-cells/). [`os.js.session.create()`](bindings/ts/examples/basic.ts) keeps variables across turns, while `os.js.spawn` and `os.js.restore` let the harness drive a cell manually.
 
 ```ts
+// Run with the default programs and no host tools.
 import { Os } from 'zembed'
-import { javascript } from 'zembed/programs'
 
-await using os = await Os.create({ programs: [javascript()] })
-
+await using os = await Os.create()
 const result = await os.js.exec({ source: 'text(6 * 7)' })
 console.log(result.output)
 ```

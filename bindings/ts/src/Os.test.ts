@@ -1,8 +1,34 @@
 /** Drive the installed JavaScript interpreter through its owner and narrower views. @module */
 import { Os } from 'zembed'
+import { Os as Lite } from 'zembed/lite'
 import { javascript } from 'zembed/programs'
 
 describe('create', () => {
+  test('defaults grant JavaScript without tools and lite requires explicit registration', async () => {
+    await using full = await Os.create()
+    await using defaults = await Os.create({ programs: [] })
+    await using explicit = await Lite.create({ programs: [javascript()] })
+    const source = 'text(42)'
+    for (const os of [full, defaults, explicit]) {
+      expect(os.capabilities).toStrictEqual({ hostTools: [], languages: ['js'] })
+      expect(await os.js.exec({ source })).toStrictEqual({
+        code: 0,
+        output: [{ text: '42', type: 'text' }],
+        status: 'exited',
+      })
+    }
+    await using empty = await Lite.create()
+    const denied = new Os.HostError('denied')
+    expect(empty.capabilities).toStrictEqual({ hostTools: [], languages: [] })
+    expect(() => empty.scope({ programs: ['js'] })).toThrow(denied)
+    await expect(empty.js.exec({ source })).rejects.toThrow(denied)
+    expect(() => empty.js.spawn({ source })).toThrow(denied)
+    expect(() => empty.js.session.create()).toThrow(denied)
+    expect(() => empty.js.restore({ snapshot: new Uint8Array() })).toThrow(denied)
+    await empty.close()
+    expect(() => empty.scope({})).toThrow(new Lite.HostError('closed'))
+  })
+
   test('registration grants the named tool and nothing else', async () => {
     const os = await Os.create({ programs: [javascript({ tools: { price: () => 21 } })] })
     try {
@@ -24,7 +50,6 @@ describe('create', () => {
   })
 
   test('rejects duplicate programs and unsupported options', async () => {
-    // @ts-expect-error Untyped callers can request duplicate interpreters.
     await expect(Os.create({ programs: [javascript(), javascript()] })).rejects.toThrow(
       new Os.HostError('unsupported'),
     )

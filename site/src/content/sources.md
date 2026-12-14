@@ -36,7 +36,7 @@ const Clock = struct {
     fn tick(_: ?*anyopaque) f64 { return 22; }
 };
 var os = try sdk.Os.create(init.gpa, init.io, .{
-    .programs = .{sdk.javascript(.{ .sandbox = .{
+    .programs = &.{sdk.javascript(.{ .sandbox = .{
         .clock = .{ .wall = Clock.wall, .monotonic = Clock.tick },
     } })},
 });

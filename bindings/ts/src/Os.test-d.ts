@@ -1,8 +1,11 @@
 /** Check ownership and terminal receipt narrowing. @module */
 import { Os } from 'zembed'
+import { Os as Lite } from 'zembed/lite'
 import { javascript } from 'zembed/programs'
 
-await using os = await Os.create({ programs: [javascript()] })
+expectTypeOf<Lite.create.Options>().toEqualTypeOf<Os.create.Options>()
+expectTypeOf(Lite.create()).toEqualTypeOf<Promise<Os.Os>>()
+await using os = await Os.create()
 const view = os.scope({ programs: ['js'], tools: [] })
 expectTypeOf<typeof import('zembed')>().not.toHaveProperty('Runtime')
 // @ts-expect-error Only the owner can restore or drive cells.

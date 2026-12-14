@@ -42,11 +42,11 @@ pub struct Limits {
     pub memory_bytes: Option<u32>,
 }
 
-/// Grant access to one interpreter and its registered tools.
+/// Configure shipped programs and their host tools.
 #[derive(Default)]
 pub struct Create {
-    /// JavaScript registration.
-    pub programs: [Program; 1],
+    /// Explicit registrations replace defaults. Lite installs only these programs.
+    pub programs: Vec<Program>,
     /// Initial ceilings.
     pub limits: Limits,
 }
@@ -218,6 +218,10 @@ struct Grants {
 }
 
 impl Grants {
+    fn allows_js(&self) -> bool {
+        self.capabilities.languages.iter().any(|name| name == "js")
+    }
+
     fn narrow(&self, options: Scope) -> Result<Self, HostError> {
         let mut child = self.clone();
         if options.programs.is_some() || options.tools.is_some() {
@@ -322,6 +326,9 @@ impl Deref for JavaScript {
 impl JavaScript {
     pub(crate) fn check(&self) -> Result<(), Error> {
         self.shared.check()?;
+        if !self.grants.allows_js() {
+            return Err(Error::CapabilityDenied);
+        }
         if self.limits.max_checks == 0 {
             return Err(Error::Limit);
         }
@@ -344,24 +351,44 @@ impl Os {
     /// Rejects empty tool names and invalid ceilings.
     pub fn with_program(program: Program) -> Result<Self, HostError> {
         Self::create(Create {
-            programs: [program],
+            programs: vec![program],
             limits: Limits::default(),
         })
     }
 
-    /// Install one interpreter and freeze the root grant.
+    /// Install shipped programs unless an explicit registration replaces the default.
     ///
     /// # Errors
-    /// Rejects empty tool names and invalid ceilings.
+    /// Rejects duplicate programs, empty tool names and invalid ceilings.
     pub fn create(options: Create) -> Result<Self, HostError> {
-        let [program] = options.programs;
+        Self::open(options, true)
+    }
+
+    /// Install only explicit programs. An empty machine cannot run cells.
+    ///
+    /// # Errors
+    /// Rejects duplicate programs, empty tool names and invalid ceilings.
+    pub fn create_lite(options: Create) -> Result<Self, HostError> {
+        Self::open(options, false)
+    }
+
+    fn open(mut options: Create, include_defaults: bool) -> Result<Self, HostError> {
+        if options.programs.len() > 1 {
+            return Err(HostError::Unsupported);
+        }
+        let languages = if include_defaults || !options.programs.is_empty() {
+            vec!["js".into()]
+        } else {
+            Vec::new()
+        };
+        let program = options.programs.pop().unwrap_or_default();
         let tools = program.tools;
         if tools.contains_key("") {
             return Err(HostError::Unsupported);
         }
         let grants = Grants {
             capabilities: Arc::new(Capabilities {
-                languages: vec!["js".into()],
+                languages,
                 host_tools: tools.keys().cloned().collect(),
             }),
             fuel: 10_000_000_000,
@@ -473,7 +500,7 @@ impl Scoped {
             tools: options.tools,
             limits: options.limits,
         })?;
-        if grants.capabilities.languages.is_empty() {
+        if !grants.allows_js() {
             return Err(HostError::Denied);
         }
         let mut future = pin!(self.execute(&grants, options.source));

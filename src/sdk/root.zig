@@ -329,6 +329,8 @@ const CellContext = struct {
 
     fn check(runtime: CellContext) Error!void {
         if (runtime.shared.closed.isSet()) return error.Closed;
+        const grants = runtime.shared.js.scoped.policy().grants;
+        if (!Os.contains(grants.languages, "js")) return error.CapabilityDenied;
         if (runtime.config.limits.max_checks == 0) return error.Limit;
     }
 
@@ -1093,7 +1095,7 @@ pub const Os = struct {
         limits: struct { fuel: ?u64 = null, memory_bytes: ?u32 = null } = .{},
     };
     pub const Create = struct {
-        programs: [1]Program,
+        programs: []const Program = &.{},
         limits: @FieldType(Scope, "limits") = .{},
     };
     pub const Exec = struct {
@@ -1138,7 +1140,16 @@ pub const Os = struct {
 
     /// The allocator and I/O implementation must outlive this owner and all active runs.
     pub fn create(gpa: Allocator, io: Io, options: Create) Admission!Os {
-        const program = options.programs[0].js;
+        var configured = options;
+        if (configured.programs.len == 0) configured.programs = &.{javascript(.{})};
+        return createLite(gpa, io, configured);
+    }
+
+    /// Install only explicit registrations. An empty machine cannot run cells.
+    pub fn createLite(gpa: Allocator, io: Io, options: Create) Admission!Os {
+        if (options.programs.len > 1) return error.Unsupported;
+        const installed = options.programs.len != 0;
+        const program = if (installed) options.programs[0].js else JavaScriptOptions{};
         try validate(program.tools);
         if (program.tools.len != 0 and program.tool == null) return error.Unsupported;
         const shared = try gpa.create(Shared);
@@ -1154,7 +1165,7 @@ pub const Os = struct {
         const ceiling: Policy = .{
             .shared = shared,
             .grants = .{
-                .languages = &.{"js"},
+                .languages = if (installed) &.{"js"} else &.{},
                 .host_tools = try copy(shared.arena.allocator(), program.tools),
             },
         };
@@ -1313,7 +1324,7 @@ pub const Os = struct {
                 .tools = options.tools,
                 .limits = options.limits,
             });
-            if (child.grants.languages.len == 0) return error.Denied;
+            if (!contains(child.grants.languages, "js")) return error.Denied;
             const shared = child.shared;
             try shared.io.checkCancel();
             var scratch = Arena.init(shared.allocator);
