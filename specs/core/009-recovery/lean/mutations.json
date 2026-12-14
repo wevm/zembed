@@ -36,6 +36,60 @@
       "breaks": "R6",
       "find": "then some (cursor + 1)",
       "replace": "then some (cursor + 2)"
+    },
+    {
+      "id": "approve_wrong_request",
+      "breaks": "R7",
+      "find": "supplied = id ∧ exactRequest",
+      "replace": "supplied = id ∨ exactRequest"
+    },
+    {
+      "id": "free_dispatch",
+      "breaks": "R7",
+      "find": "paid + 1, .dispatch id⟩\n    else",
+      "replace": "paid, .dispatch id⟩\n    else"
+    },
+    {
+      "id": "settle_wrong_request",
+      "breaks": "R7",
+      "find": "supplied = id ∧ bound",
+      "replace": "supplied = id ∨ bound"
+    },
+    {
+      "id": "reuse_settled_id",
+      "breaks": "R7",
+      "find": "if request then .pending (last + 1)",
+      "replace": "if request then .pending last"
+    },
+    {
+      "id": "reopen_before_settlement",
+      "breaks": "R7",
+      "find": "| .approved id, .takeover =>",
+      "replace": "| .approved id, .reserve => ⟨.pending id, paid, .publish⟩\n  | .approved id, .takeover =>"
+    },
+    {
+      "id": "free_instruction",
+      "breaks": "R7",
+      "find": "⟨.reserved last, paid + 1, .publish⟩",
+      "replace": "⟨.reserved last, paid, .publish⟩"
+    },
+    {
+      "id": "reopen_lost_request",
+      "breaks": "R7",
+      "find": "consume id .uncertain, paid, .publish",
+      "replace": ".pending id, paid, .publish"
+    },
+    {
+      "id": "refund_instruction",
+      "breaks": "R7",
+      "find": ".reserved last, .takeover => ⟨.ready last, paid, .publish⟩",
+      "replace": ".reserved last, .takeover => ⟨.ready last, paid - 1, .publish⟩"
+    },
+    {
+      "id": "claim_after_approval",
+      "breaks": "R7",
+      "find": ".takeover => if job next = .terminal then .finish else .takeover",
+      "replace": ".takeover => .takeover"
     }
   ]
 }

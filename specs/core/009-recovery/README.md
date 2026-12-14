@@ -38,7 +38,7 @@ The registry contains no ambient programs. A caller must grant `cat` with bit 1 
 
 Both copies run the [tag 1 utility](../../../src/utils/jobs.zig) with no arguments. Its only live output offer equals the last read. The frame records the offer stage and acknowledgment count. The next poll advances the real utility cursor. The codec rejects partial offers and unknown stages.
 
-Stored jobs receive no file, environment, network, external operation or live stdin. A host must reject unsupported requests, never route them to an installed executable.
+Stored jobs receive no ambient files, environment, network or live stdin. Python can issue [manual file requests](#python-file-settlements). A host must reject unsupported requests, never route them to an installed executable.
 
 ### One JavaScript effect
 
@@ -108,10 +108,11 @@ R denotes a rule of the job protocol. The model assumes linearizable storage, fr
 
 - **R1. Only spawn starts a job. Only a ready owner can reserve, and only a reservation permits a checkpoint.** Inv `Reservation`. Mutation `spec:drop_checkpoint`, `code:drop_checkpoint`. Test `sim:recovery`.
 - **R2. Only a ready owner can suspend. Only a claim restores a released job.** Inv `Handoff`. Mutation `spec:drop_claim`, `code:drop_claim`. Test `sim:recovery`.
-- **R3. An authorized takeover returns a ready or reserved job to ready after the host pays any reservation.** Inv `Takeover`. Mutation `spec:drop_takeover`, `code:drop_takeover`. Test `sim:recovery`.
+- **R3. Authorized takeover keeps the charge for a lost instruction and returns ordinary work to ready if fuel remains. R7 governs accepted file requests.** Inv `Takeover`. Mutation `spec:drop_takeover`, `code:drop_takeover`. Test `sim:recovery`.
 - **R4. Only a reservation permits finish. No event changes a terminal receipt.** Inv `FinalReceipt`. Mutation `spec:drop_finish`, `code:drop_finish`. Test `sim:recovery`.
 - **R5. Only a ready owner can accept an effect. A reply or takeover seals a single effect. No later event sequence permits another acceptance.** Inv `SingleEffect`. Mutation `spec:drop_seal`, `code:drop_seal`. Test `sim:recovery`.
 - **R6. Only the next receipt of a complete batch advances the cursor by one. The last advance seals the job.** Inv `OrderedDelivery`. Mutation `spec:drop_order`, `code:drop_order`. Test `sim:recovery`.
+- **R7. Only fresh approval permits one file dispatch. A matching settlement consumes the reservation once. Takeover seals an approved request as uncertain.** Inv `FileReservation`. Mutation `spec:reopen`, `code:reopen`. Test `sim:recovery`.
 
 ## Alternatives
 
@@ -119,7 +120,13 @@ Serializing the entire kernel image would retain unused slots, uninitialized tai
 
 ## Verification
 
-The [lab](../../../tests/labs/recovery_lab.zig) walks all 572 edges in 72 model states. The model groups receipt collection into one transition and fixes receipt order at `3, 1, 2`. The simulation cuts takeover before each receipt and delivery and tests a 20,480-byte replacement snapshot.
+The [lab](../../../tests/labs/recovery_lab.zig) walks all 2,491 edges in 349 model states. The model groups receipt collection into one transition and fixes receipt order at `3, 1, 2`. The simulation cuts takeover before each receipt and delivery and tests a 20,480-byte replacement snapshot.
+
+The file branch models two requests and up to five charges. It counts dispatch permissions, not sends. The lab composes each file plan with the job transition. Witnesses reach two settlements and a lost instruction followed by uncertainty on the second request.
+
+Lean assumes exact host checks, sufficient fuel and fresh request IDs. For arbitrary charges and IDs, no finite sequence of file actions can authorize a second dispatch or settlement for the same ID. Takeover preserves the charge and seals an approved request.
+
+The recovery simulation cuts both sides of each publication in a Python append and read, for 96 cuts. A real file distinguishes a lost approval from a lost settlement. The host publishes the head in memory and checks the charge, terminal status, output and file contents.
 
 [Lean](lean/Recovery.lean) proves reservation conservation, single acceptance and receipt immutability over finite event sequences. For any journal, cursor and finite sequence of attempts, successful deliveries form a prefix of the remaining receipts. Neither check proves SQLite durability or the binary codec.
 

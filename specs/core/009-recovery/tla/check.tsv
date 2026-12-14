@@ -6,5 +6,8 @@ Recovery	recovery-mutation-drop-takeover	Takeover
 Recovery	recovery-mutation-drop-finish	FinalReceipt
 Recovery	recovery-mutation-drop-seal	SingleEffect
 Recovery	recovery-mutation-drop-order	OrderedDelivery
+Recovery	recovery-mutation-reopen	FileReservation
 Recovery	recovery-witness-finish	WitnessFinish
 Recovery	recovery-witness-delivery	WitnessDelivery
+Recovery	recovery-witness-lost	WitnessLost
+Recovery	recovery-witness-files	WitnessFiles

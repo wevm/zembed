@@ -2,6 +2,7 @@
 EXTENDS Naturals, Sequences
 CONSTANT Drop
 VARIABLES phase, prior, event, accepted, recorded, cursor, before, supplied
+VARIABLES files, request, previous, paid, lost, sent, closed, plan, failed
 
 Receipts == <<3, 1, 2>>
 Count == Len(Receipts)
@@ -13,6 +14,8 @@ Events == {"spawn", "reserve", "checkpoint", "finish", "suspend_job", "claim", "
 Init == /\ phase = "idle" /\ prior = phase
         /\ event = "none" /\ accepted = FALSE
         /\ recorded = FALSE /\ cursor = 0 /\ before = 0 /\ supplied = 0
+        /\ files = FALSE /\ request = 0 /\ previous = 0 /\ paid = 0 /\ lost = 0
+        /\ sent = 0 /\ closed = 0 /\ plan = "none" /\ failed = FALSE
 
 \* A takeover event carries the host's authorization and payment.
 Moves == {<<"idle", "spawn", "ready">>,
@@ -48,11 +51,48 @@ Deliver ==
     /\ cursor' = IF accepted' THEN cursor + 1 ELSE cursor
     /\ phase' = IF cursor' = Count THEN "terminal" ELSE phase
 
-Next == /\ prior' = phase /\ before' = cursor
-        /\ (Protocol \/ Record \/ Resume \/ Deliver)
+\* Two instructions each raise a distinct request. The search permits five charges.
+StartFiles == /\ phase = "idle" /\ files' = TRUE /\ event' = "files"
+              /\ phase' = "ready" /\ accepted' = TRUE
+              /\ UNCHANGED <<recorded, cursor, supplied>>
+
+Attempts == {"pay", "run", "approve", "settle", "replace"}
+Decide(e, id) ==
+    CASE e = "pay" /\ phase = "ready" /\ request = 0 -> "reserve"
+      [] e = "run" /\ phase = "reserved" /\ request = 0 -> "advance"
+      [] e = "approve" /\ phase = "ready" /\ request = id -> "dispatch"
+      [] e = "settle" /\ phase = "reserved" /\ request = id -> "settle"
+      [] e = "replace" /\ phase = "reserved" /\ request # 0 ->
+            IF Drop = "reopen" THEN "claim" ELSE "uncertain"
+      [] e = "replace" /\ (phase = "ready" \/ (phase = "reserved" /\ request = 0)) -> "claim"
+      [] OTHER -> "none"
+
+Bit(b) == IF b THEN 1 ELSE 0
+FileStep ==
+    /\ files /\ UNCHANGED <<files, recorded, cursor>>
+    /\ event' \in Attempts
+    /\ supplied' \in IF event' \in {"approve", "settle"} THEN 1..2 ELSE {0}
+    /\ plan' = Decide(event', supplied')
+    /\ accepted' = (plan' # "none")
+    /\ paid' = paid + Bit(plan' \in {"reserve", "dispatch"}) /\ paid' <= 5
+    /\ lost' = lost + Bit(plan' = "claim" /\ phase = "reserved" /\ request = 0)
+    /\ sent' = sent + Bit(plan' = "dispatch")
+    /\ closed' = closed + Bit(plan' \in {"settle", "uncertain"})
+    /\ failed' = (failed \/ plan' = "uncertain")
+    /\ request' = CASE plan' = "advance" -> closed + 1
+                    [] closed' # closed -> 0
+                    [] OTHER -> request
+    /\ phase' = CASE ~accepted' -> phase
+                  [] paid' > paid -> "reserved"
+                  [] accepted' /\ (failed' \/ closed' = 2) -> "terminal"
+                  [] OTHER -> "ready"
+
+Next == /\ prior' = phase /\ before' = cursor /\ previous' = request
+        /\ (FileStep \/ (~files /\ UNCHANGED <<request, paid, lost, sent, closed, plan, failed>>
+              /\ (StartFiles \/ (UNCHANGED files /\ (Protocol \/ Record \/ Resume \/ Deliver)))))
 
 TypeOK == /\ phase \in Phases /\ prior \in Phases
-          /\ event \in Events \cup {"none", "record", "resume", "deliver"}
+          /\ event \in Events \cup Attempts \cup {"none", "record", "resume", "deliver", "files"}
           /\ accepted \in BOOLEAN /\ (~accepted => phase = prior)
 
 Requires(e, sources, target) ==
@@ -81,6 +121,21 @@ OrderedDelivery ==
            {<<i, Receipts[i]>> : i \in 1..Count}))
     /\ cursor = (IF event = "deliver" /\ accepted THEN before + 1 ELSE before)
 
+FileReservation == files =>
+    /\ sent = closed + Bit(phase = "reserved" /\ request # 0)
+    /\ paid = lost + sent + closed + Bit(request # 0) + Bit(phase = "reserved" /\ request = 0)
+    /\ (request # 0 => request = closed + 1)
+    /\ (plan = "dispatch") = (event = "approve" /\ supplied = previous /\ prior = "ready")
+    /\ (plan = "settle") = (event = "settle" /\ supplied = previous /\ prior = "reserved")
+    /\ (plan = "uncertain") = (event = "replace" /\ prior = "reserved" /\ previous # 0)
+    /\ (plan = "uncertain" => failed)
+    /\ (previous # 0 /\ plan \notin {"settle", "uncertain"} => request = previous)
+    /\ (plan \in {"settle", "uncertain"} => request = 0)
+    /\ (event \in {"pay", "run"} /\ previous # 0 => ~accepted)
+    /\ (failed => phase = "terminal" /\ request = 0)
+
+WitnessLost == ~(failed /\ lost = 1 /\ closed = 2)
+WitnessFiles == ~(files /\ ~failed /\ closed = 2)
 WitnessFinish == ~(event = "finish" /\ accepted)
 WitnessDelivery == ~(recorded /\ cursor = Count)
 =============================================================================

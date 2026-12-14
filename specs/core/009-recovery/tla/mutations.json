@@ -42,6 +42,27 @@
       "find": "next_call != supplied",
       "replace": "next_call != supplied and supplied == 0",
       "check": ["sim", "-Dseeds=1"]
+    },
+    {
+      "id": "reopen",
+      "breaks": "R7",
+      "find": "if (pending != null) .uncertain else .claim",
+      "replace": ".claim",
+      "check": ["sim", "-Dseeds=1"]
+    },
+    {
+      "id": "approve_other",
+      "breaks": "R7",
+      "find": "pending == id) .dispatch",
+      "replace": "pending != id) .dispatch",
+      "check": ["sim", "-Dseeds=1"]
+    },
+    {
+      "id": "settle_other",
+      "breaks": "R7",
+      "find": "pending == id) .settle",
+      "replace": "pending != id) .settle",
+      "check": ["sim", "-Dseeds=1"]
     }
   ]
 }

@@ -23,7 +23,7 @@ const Host = struct {
         if (status != 0) return "";
         const n = std.mem.readInt(u32, buf[0..4], .little);
         const result = buf[4..][0..n];
-        if (op != 6 and op != 17 and op != 22) {
+        if (op != 6 and op != 17 and op != 22 and op != 24) {
             @memcpy(self.head[0..n], result);
             self.len = n;
         }
@@ -175,6 +175,151 @@ fn drive(buf: []u8, op: u32, input: []const u8, cut: u32) !u32 {
     return error.NoProgress;
 }
 
+// PY-011. An append distinguishes a lost approval from a lost settlement on disk.
+const Files = struct {
+    io: std.Io,
+    file: std.Io.File,
+    host: Host,
+    cut: u32,
+    calls: u32 = 0,
+    lost: u32 = 0,
+
+    const binding = "0123456789abcdef0123456789abcdef";
+    const source = binding ++ "\x03print('a')\n" ++
+        "open('log','a').write('ok')\nprint(open('log').read())";
+    const requests = [_][]const u8{
+        binding ++ "\x01\x00\x00\x00\x02\x03\x00\x00\x00log",
+        binding ++ "\x02\x00\x00\x00\x02\x03\x00\x00\x00logok",
+        binding ++ "\x03\x00\x00\x00\x00\x03\x00\x00\x00log",
+    };
+
+    // Before commit the new owner sees only the previous head, not the proposal.
+    fn commit(self: *Files, point: u32, op: u32, input: []const u8) !void {
+        var proposal = self.host;
+        _ = try proposal.call(op, input, 0);
+        if (self.cut != point) self.host = proposal;
+        if (self.cut == point or self.cut == point + 1) {
+            _ = try self.host.call(7, "", 0);
+            if (self.cut == point and (op == 2 or op == 25)) {
+                _ = try self.host.call(op, input, 0);
+            }
+        }
+    }
+
+    fn ordinary(self: *Files, point: u32) !void {
+        try self.commit(point, 2, "");
+        if (self.cut == point + 1 or self.cut == point + 2) {
+            if (self.cut == point + 2) try self.commit(point + 2, 3, "");
+            self.lost += 1;
+            _ = try self.host.call(3, "", 3);
+            _ = try self.host.call(2, "", 0);
+            _ = try self.host.call(3, "", 0);
+        } else try self.commit(point + 2, 3, "");
+    }
+
+    fn effect(self: *Files, point: u32, pending: []const u8) !bool {
+        try expect(self.calls < requests.len);
+        const request = requests[self.calls];
+        try expect(pending[0] == 0);
+        try std.testing.expectEqualSlices(u8, request, pending[1..]);
+        var reply: [48]u8 = @splat(0);
+        @memcpy(reply[0..36], request[0..36]);
+        const host = &self.host;
+        _ = try host.call(2, "", 3);
+        _ = try host.call(26, reply[0..37], 3);
+        var bad: [46]u8 = undefined;
+        @memcpy(bad[0..request.len], request);
+        for ([_]u32{ 0, 32, 36, 37, 41, 45 }) |i| {
+            if (i >= request.len) continue;
+            bad[i] ^= 1;
+            _ = try host.call(25, bad[0..request.len], 6);
+            bad[i] ^= 1;
+        }
+        try self.commit(point, 25, request);
+        _ = try host.call(25, request, 3);
+        _ = try host.call(3, "", 3);
+        var n: u32 = 37;
+        if (self.cut != point + 1) {
+            const approved = try host.call(24, "", 0);
+            try expect(approved[0] == 1);
+            try std.testing.expectEqualSlices(u8, request, approved[1..]);
+            self.calls += 1;
+            if (request[36] == 2) {
+                try self.file.writeStreamingAll(self.io, approved[45..]);
+            } else {
+                n += @intCast(try self.file.readPositionalAll(self.io, reply[37..], 0));
+            }
+            for ([_]u32{ 0, 32 }) |i| {
+                reply[i] ^= 1;
+                _ = try host.call(26, reply[0..n], 6);
+                reply[i] ^= 1;
+            }
+            try self.commit(point + 2, 26, reply[0..n]);
+        }
+        _ = try host.call(26, reply[0..n], 3);
+        _ = try host.call(25, request, 3);
+        try expect((try host.call(24, "", 0)).len == 0);
+        return self.cut == point + 1 or self.cut == point + 2;
+    }
+
+    fn run(self: *Files) !u32 {
+        try self.file.writeStreamingAll(self.io, "old:");
+        _ = try self.host.call(0, "", 0);
+        _ = try self.host.call(23, source, 0);
+        var uncertain = false;
+        for (0..64) |i| {
+            const result = try self.host.call(6, "", 0);
+            try expect(std.mem.readInt(u32, result[1..5], .little) == i + self.lost);
+            if (uncertain or result[0] != 0) {
+                try expect(result[0] == @as(u8, if (uncertain) 4 else 1));
+                const stdout: []const u8 = if (uncertain) "a\n" else "a\nold:ok\n";
+                try std.testing.expectEqualStrings(stdout, result[5..]);
+                if (uncertain) {
+                    const head = self.host.head[0..self.host.len];
+                    try expect(std.mem.endsWith(u8, head, "Uncertain\n"));
+                } else try expect(self.calls == 3);
+                var data: [12]u8 = undefined;
+                const n = try self.file.readPositionalAll(self.io, &data, 0);
+                const log: []const u8 = if (self.calls >= 2) "old:ok" else "old:";
+                try std.testing.expectEqualStrings(log, data[0..n]);
+                return @intCast(4 * i);
+            }
+            const pending = try self.host.call(24, "", 0);
+            const point: u32 = @intCast(4 * i);
+            if (pending.len == 0) {
+                try self.ordinary(point);
+            } else uncertain = try self.effect(point, pending);
+        }
+        return error.NoProgress;
+    }
+};
+
+fn files(io: std.Io, buf: []u8) !void {
+    const cwd = std.Io.Dir.cwd();
+    var random: [12]u8 = undefined;
+    io.random(&random);
+    const name = std.fmt.bytesToHex(random, .lower);
+    try cwd.createDir(io, &name, .fromMode(0o700));
+    defer cwd.deleteTree(io, &name) catch unreachable;
+    var dir = try cwd.openDir(io, &name, .{});
+    defer dir.close(io);
+    var cuts: u32 = 0;
+    for (0..257) |i| {
+        const file = try dir.createFile(io, "log", .{ .read = true });
+        defer file.close(io);
+        var sim: Files = .{
+            .io = io,
+            .file = file,
+            .host = .{ .buf = buf, .grants = 20 },
+            .cut = if (i == 0) 256 else @intCast(i - 1),
+        };
+        const count = try sim.run();
+        if (i == 0) cuts = count;
+        if (i == cuts) break;
+    }
+    std.debug.print("recovery: {d} Python file cuts\n", .{cuts});
+}
+
 fn parent(ctx: *kernel.Context) kernel.Action {
     if (!ctx.initial) return .{ .exit = ctx.code };
     return .{ .pipeline = &.{.{ .name = "child" }} };
@@ -210,6 +355,7 @@ pub fn main(init: std.process.Init) !void {
     defer init.gpa.free(buf);
     try effects(buf);
     try batches(buf);
+    try files(init.io, buf);
     var input: [4096]u8 = undefined;
     for (&input, 0..) |*byte, i| byte.* = @truncate(i * 151 + 65);
     var schedules: u32 = 0;
