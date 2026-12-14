@@ -154,7 +154,9 @@ fn buildImages(b: *std.Build, tool: *std.Build.Step.Compile, scripts: []const st
     }
     // Linux maps the stored heap copy-on-write at a whole-page offset. Wasm downloads
     // only the compressed template and expands it once per instance.
-    const stored = "const data align(16 << 10) = @embedFile(\"realm.stored\").*;\n" ++
+    // macOS reads frozen objects directly and needs only heap alignment, not page padding.
+    const stored = "const alignment = if (@import(\"builtin\").os.tag == .macos) 16 else 16 << 10;\n" ++
+        "const data align(alignment) = @embedFile(\"realm.stored\").*;\n" ++
         "pub const bytes: []const u8 = &data;\n";
     const compressed = "pub const bytes = @embedFile(\"realm.img\");\n" ++
         "pub const source = @embedFile(\"prelude.lz\");\n";

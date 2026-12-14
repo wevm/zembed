@@ -77,7 +77,7 @@ checks little-endian targets, `u32` realm fields and $H \le 16384$ at compile ti
 
 | Magic | Artifact | Placement |
 | --- | --- | --- |
-| `0x7a6a7373` | `realm.stored` | The build aligns the whole image to 16 KiB. Heap byte zero starts another 16 KiB later. |
+| `0x7a6a7373` | `realm.stored` | The build aligns the image to 16 bytes on macOS and 16 KiB elsewhere. The heap always starts at offset 16 KiB. |
 | `0x7a6a7364` | `realm.img` | The compressed heap follows the header immediately. `prelude.lz` travels separately. |
 
 `writeImage` zeroes the stored gap. The recorder fills its beginning with the prelude,
