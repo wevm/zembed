@@ -1,0 +1,210 @@
+//! Private Rust and Wasm driver. One exclusive handle owns each exchange buffer.
+//! All integers use little endian. Strings and byte vectors start with a u32 length.
+const std = @import("std");
+const kernel = @import("root.zig");
+const wasm = @import("builtin").cpu.arch.isWasm();
+const gpa = if (wasm) std.heap.wasm_allocator else std.heap.smp_allocator;
+const Bytes = []const u8;
+const Invalid = error{Invalid};
+
+const Handle = struct {
+    job: ?*kernel.Job,
+    limits: kernel.Limits,
+    buffer: [256 << 10]u8,
+    names: [65536]u8,
+    programs: [1024]kernel.Program,
+    args: [16][128]Bytes,
+    stages: [16]kernel.Stage,
+};
+
+const Reader = struct {
+    rest: Bytes,
+
+    fn word(self: *Reader) Invalid!u32 {
+        if (self.rest.len < 4) return error.Invalid;
+        const n = std.mem.readInt(u32, self.rest[0..4], .little);
+        self.rest = self.rest[4..];
+        return n;
+    }
+
+    fn bytes(self: *Reader) Invalid!Bytes {
+        const len = try self.word();
+        if (len > self.rest.len) return error.Invalid;
+        const data = self.rest[0..len];
+        self.rest = self.rest[len..];
+        return data;
+    }
+
+    fn stage(self: *Reader, args: []Bytes) Invalid!kernel.Stage {
+        const name = try self.bytes();
+        const count = try self.word();
+        if (count > args.len) return error.Invalid;
+        for (args[0..count]) |*arg| arg.* = try self.bytes();
+        return .{ .name = name, .args = args[0..count] };
+    }
+
+    fn action(self: *Reader, handle: *Handle) Invalid!kernel.Action {
+        return switch (try self.word()) {
+            0 => .yield,
+            1 => .fail,
+            2 => .{ .exit = std.math.cast(u8, try self.word()) orelse return error.Invalid },
+            3 => .{ .read = try self.word() },
+            4 => .{ .stdout = try self.bytes() },
+            5 => .{ .stderr = try self.bytes() },
+            6 => blk: {
+                const count = try self.word();
+                if (count > handle.stages.len) return error.Invalid;
+                for (handle.stages[0..count], 0..) |*item, i| item.* = try self.stage(&handle.args[i]);
+                break :blk .{ .pipeline = handle.stages[0..count] };
+            },
+            7 => .{ .file = .{
+                .id = try self.word(),
+                .kind = switch (try self.word()) {
+                    0 => .read,
+                    1 => .write,
+                    2 => .append,
+                    else => return error.Invalid,
+                },
+                .path = try self.bytes(),
+                .data = try self.bytes(),
+            } },
+            else => error.Invalid,
+        };
+    }
+};
+
+const Writer = struct {
+    rest: []u8,
+
+    fn word(self: *Writer, n: u32) void {
+        std.mem.writeInt(u32, self.rest[0..4], n, .little);
+        self.rest = self.rest[4..];
+    }
+
+    fn bytes(self: *Writer, data: Bytes) void {
+        self.word(@intCast(data.len));
+        @memcpy(self.rest[0..data.len], data);
+        self.rest = self.rest[data.len..];
+    }
+};
+
+export fn jobs_new(fuel: f64, memory_bytes: u32) ?*Handle {
+    if (!(fuel >= 0 and fuel <= 9007199254740991 and @floor(fuel) == fuel)) return null;
+    if (memory_bytes < @sizeOf(Handle) + @sizeOf(kernel.Job)) return null;
+    const handle = gpa.create(Handle) catch return null;
+    handle.job = null;
+    handle.limits = .{ .fuel = @intFromFloat(fuel), .memory_bytes = memory_bytes };
+    return handle;
+}
+
+export fn jobs_buffer(handle: *Handle) [*]u8 {
+    return &handle.buffer;
+}
+
+export fn jobs_limits(handle: *Handle, pipe: u32, output: u32, io: f64, read: u32, write: u32) u32 {
+    if (handle.job != null or pipe == 0 or pipe > 4096 or output > 65536) return 1;
+    if (!(io >= 0 and io <= 9007199254740991 and @floor(io) == io)) return 1;
+    if (read > 1 or write > 1) return 1;
+    handle.limits.pipe_bytes = pipe;
+    handle.limits.output_bytes = output;
+    handle.limits.io_bytes = @intFromFloat(io);
+    handle.limits.read = read == 1;
+    handle.limits.write = write == 1;
+    return 0;
+}
+
+// Host callbacks run outside this module between next and reply.
+fn external(_: *kernel.Context) kernel.Action {
+    return .fail;
+}
+
+export fn jobs_start(handle: *Handle, len: u32) u32 {
+    if (handle.job != null or len > handle.buffer.len) return 1;
+    var r = Reader{ .rest = handle.buffer[0..len] };
+    const count = r.word() catch return 1;
+    if (count > handle.programs.len) return 3;
+    var names: []u8 = &handle.names;
+    for (handle.programs[0..count]) |*program| {
+        const name = r.bytes() catch return 1;
+        if (name.len > names.len) return 3;
+        @memcpy(names[0..name.len], name);
+        program.* = .{ .name = names[0..name.len], .run = external };
+        names = names[name.len..];
+    }
+    const stage = r.stage(&handle.args[0]) catch return 1;
+    const stdin = r.bytes() catch return 1;
+    if (r.rest.len != 0) return 1;
+    handle.job = kernel.Job.init(gpa, handle.programs[0..count], .{
+        .name = stage.name,
+        .args = stage.args,
+        .stdin = stdin,
+    }, handle.limits) catch |err| return switch (err) {
+        error.Missing => 2,
+        error.Limit, error.OutOfMemory => 3,
+        else => 1,
+    };
+    return 0;
+}
+
+export fn jobs_next(handle: *Handle) u32 {
+    const job = handle.job orelse return 2;
+    if (job.active != null) return 2;
+    var w = Writer{ .rest = &handle.buffer };
+    if (job.next()) |ctx| {
+        w.word(ctx.slot);
+        w.word(@intFromBool(ctx.initial));
+        w.word(ctx.count);
+        w.word(ctx.code);
+        w.word(@intFromBool(ctx.eof));
+        w.word(@intFromBool(ctx.broken));
+        w.bytes(ctx.name);
+        w.word(@intCast(ctx.args.len));
+        for (ctx.args) |arg| w.bytes(arg);
+        w.bytes(ctx.input);
+        if (ctx.reply) |reply| switch (reply) {
+            .ok => |data| {
+                w.word(1);
+                w.bytes(data);
+            },
+            .missing => w.word(2),
+            .denied => w.word(3),
+            .uncertain => w.word(4),
+        } else w.word(0);
+        return 1;
+    }
+    const result = job.wait();
+    w.word(@backingInt(result.status));
+    w.word(result.code orelse 0);
+    w.word(@intFromBool(result.truncated));
+    const fuel: f64 = @floatFromInt(result.fuel);
+    std.mem.writeInt(u64, w.rest[0..8], @bitCast(fuel), .little);
+    w.rest = w.rest[8..];
+    w.bytes(result.stdout);
+    w.bytes(result.stderr);
+    return 0;
+}
+
+export fn jobs_state(handle: *Handle) ?[*]u8 {
+    const job = handle.job orelse return null;
+    const slot = job.active orelse return null;
+    return &job.image.processes[slot].state;
+}
+
+export fn jobs_reply(handle: *Handle, len: u32) void {
+    const job = handle.job orelse return;
+    if (len > handle.buffer.len) return job.submit(.fail, 1);
+    var r = Reader{ .rest = handle.buffer[0..len] };
+    const action = r.action(handle) catch return job.submit(.fail, 1);
+    const slot = job.active orelse return;
+    job.submit(if (r.rest.len == 0) action else .fail, 1);
+    if (job.pending(slot)) |file| _ = job.complete(slot, file.id, .denied);
+}
+
+export fn jobs_cancel(handle: *Handle) void {
+    if (handle.job) |job| _ = job.cancel();
+}
+
+export fn jobs_free(handle: *Handle) void {
+    if (handle.job) |job| job.deinit();
+    gpa.destroy(handle);
+}
