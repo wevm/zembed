@@ -68,8 +68,20 @@ It checks denied writes through files, shell and Python, isolated globals, an em
 environment, absent host paths and commands, and fuel and memory ceilings.
 
 All three producers checkpoint under 100,000 fuel. Wasm restores on a more generous owner.
-A 24,000-iteration loop after a promise job fits alone. The same loop before and after the wait
-exhausts fuel. A refill would let both finish.
+The 30,000-iteration loop fits alone before the wait or after the promise job. Both together
+exhaust fuel. A refill would let both finish.
+
+The [snapshot writer](../../../../../src/snapshot.zig) records `fuel` after the cell prefix,
+header, six counters and exception. The table reads that little-endian `u64` at byte 54 at
+the first wait. `fuel_overdraft` at byte 62 stays zero.
+
+| Producer | Zero iterations | 24,000 | 30,000 | Fuel per iteration |
+| --- | ---: | ---: | ---: | ---: |
+| Zig at `9b62364`, snapshot 11 | 99,920 | 27,920 | 9,920 | 3 |
+| Zig, Rust and Wasm at `7e0d00c`, snapshot 13 | 99,917 | 51,917 | 39,917 | 2 |
+
+Two 24,000-iteration loops now cost only 96,000 fuel. The original control returned `1` on
+`ff7c136` without a refill. Two 30,000-iteration loops exceed the ceiling at either rate.
 
 The [handoff contract](../../../004-handoff/README.md) separates dispatch from delivery.
 [RFC 8881 §2.10.6.5][replay] describes the related problem of matching a request to a saved reply.
