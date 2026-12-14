@@ -15,6 +15,7 @@ const Case = struct {
 };
 
 pub fn main() !void {
+    try base32Tails();
     const cases = [_]Case{
         .{ .name = "wc", .args = &.{"f"}, .output = "2 2 4 f\n" },
         .{ .name = "wc", .args = &.{ "-l", "f" }, .output = "2 f\n" },
@@ -73,6 +74,41 @@ pub fn main() !void {
     for (cases) |case| try check(case);
     for ([_]Bytes{ "l/0/2", "l/3/2", "l/1/0", "l/1/", "l/1/2/", "l/1/4294967296" }) |bad| {
         try check(.{ .name = "split", .args = &.{ "-n", bad }, .failure = error.Unsupported });
+    }
+}
+
+fn base32Tails() !void {
+    const invalid = "base32: invalid input\n";
+    for ([_]Bytes{ "AA=", "MY=====", "MZXQ==", "MZXW6=", "MY!=" }) |input| {
+        try check(.{
+            .name = "base32",
+            .args = &.{"-d"},
+            .input = input,
+            .status = 1,
+            .diagnostic = invalid,
+        });
+    }
+    try check(.{
+        .name = "base32",
+        .args = &.{"-di"},
+        .input = "MZXW6YTBMY======MY=\n",
+        .output = "foobaf",
+        .capacity = 6,
+        .status = 1,
+        .diagnostic = invalid,
+    });
+    for ([_]Bytes{ "MY=AAAAA", "MZ======", "MY!" }) |input| {
+        try check(.{
+            .name = "base32",
+            .args = &.{"-d"},
+            .input = input,
+            .output = "f",
+            .status = 1,
+            .diagnostic = invalid,
+        });
+    }
+    for ([_]Bytes{ "MY", "MY======", "MY=\n" }) |tail| {
+        try check(.{ .name = "base32", .args = &.{"-d"}, .input = tail, .output = "f" });
     }
 }
 

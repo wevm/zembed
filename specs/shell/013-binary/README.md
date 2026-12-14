@@ -36,8 +36,10 @@ backslash if any escape applies. NUL termination disables escaping. CRC output u
 
 - **Input.** Stdin and the base encoder's symbol count each fit in 32 bits. Writer exhaustion
   returns `Limit` through the dispatcher. These synchronous calls do not checkpoint or yield to the shell.
-- **Decoding.** Invalid base input returns status 1. The decoded prefix on malformed padding can
-  differ from GNU. Reverse `xxd` rejects nonhex junk rather than guessing where the data starts.
+- **Decoding.** Invalid base input returns status 1. `base32 -d` keeps prior blocks but emits
+  nothing from a short final block when input ends in `=`. A final newline permits implicit
+  padding unless `-i` removes it first. `base64 -d` rejects `AA=\n` where GNU accepts it.
+- **Hex.** Reverse `xxd` rejects nonhex junk rather than guessing where the data starts.
 - **Dumps.** Words use little-endian order on every target. `hexdump -s` indexes stdin like a
   seekable buffer, unlike util-linux on a pipe.
 - **Copies.** `dd` counts full input blocks and one possible short tail. It defaults to
@@ -59,6 +61,10 @@ xxd 2024-12-07 and shasum 6.04. The `md5` stdin convention follows nano `3bd6e6f
 A scratch Zig 0.17.1 host compared stdout, stderr and status in 517 native cases, including empty
 input, every byte value, repeated rows, invalid input and concatenated gzip members. GNU gzip also
 decoded five native streams. A Wasm host compared stdout for all 20 names with native defaults.
+
+The buffer host matched GNU `base32` stdout, stderr and status on 2,689 inputs each for `-d` and
+`-di`. Cases included every string of `A` and `=` through nine bytes, valid and malformed tails,
+and multiple blocks. `zig build test-utils` checks the tail and output limits.
 
 ## References
 

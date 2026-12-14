@@ -98,6 +98,9 @@ fn number(s: Bytes) c.Error!u32 {
     return std.fmt.parseInt(u32, s, 10) catch error.Unsupported;
 }
 
+const pad_digit = 0xfe;
+const invalid_digit = 0xff;
+
 fn base(name: Bytes, args: *Flags, context: ?c.Context) c.Error!u8 {
     var decode = false;
     var ignore = false;
@@ -122,38 +125,59 @@ fn base(name: Bytes, args: *Flags, context: ?c.Context) c.Error!u8 {
     const alphabet: Bytes = if (eq(name, "base32")) alphabet32 else alphabet64;
     const width: u4 = if (alphabet.len == 32) 5 else 6;
     const group: u8 = if (width == 5) 8 else 4;
+    if (!decode) return encode(ctx, alphabet, width, group, wrap);
+
+    var block: [8]u8 = undefined;
+    var count: u8 = 0;
+    for (ctx.stdin) |ch| {
+        if (ch == '\n') continue;
+        if (ch == '=') {
+            block[count] = pad_digit;
+        } else if (std.mem.findScalar(u8, alphabet, ch)) |i| {
+            block[count] = @intCast(i);
+        } else if (ignore) continue else block[count] = invalid_digit;
+        count += 1;
+        if (count == group) {
+            if (!try decodeBlock(ctx.out, block[0..count], width)) break;
+            count = 0;
+        }
+    } else {
+        if (count == 0) return 0;
+        // GNU base32 leaves a short block unread if the last input byte is padding.
+        // Without -i a final newline counts as that byte, but not as a symbol.
+        const padded = block[count - 1] == pad_digit;
+        const newline = !ignore and ctx.stdin[ctx.stdin.len - 1] == '\n';
+        if (width == 6 or !padded or newline) {
+            if (try decodeBlock(ctx.out, block[0..count], width)) {
+                if (width == 5 or !padded) return 0;
+            }
+        }
+    }
+    try ctx.err.print("{s}: invalid input\n", .{name});
+    return 1;
+}
+
+fn decodeBlock(out: *Writer, block: Bytes, width: u4) c.Error!bool {
+    assert(block.len != 0);
+    assert(block.len <= 8);
     var bits: u16 = 0;
     var left: u4 = 0;
-    var col: u32 = 0;
-    if (decode) {
-        var padding = false;
-        for (ctx.stdin) |ch| {
-            if (ch == '=') {
-                if (!padding and (left >= width or left == 0)) break;
-                if (bits & ((@as(u16, 1) << left) - 1) != 0) break;
-                padding = true;
-            } else if (std.mem.findScalar(u8, alphabet, ch)) |i| {
-                if (padding) break;
-                bits = (bits << width) | @as(u16, @intCast(i));
-                left += width;
-                if (left >= 8) {
-                    left -= 8;
-                    try ctx.out.writeByte(@truncate(bits >> left));
-                }
-            } else if (ignore or ch == '\n') continue else break;
-            col += 1;
-            if (col == group) {
-                col = 0;
-                left = 0;
-                padding = false;
-            }
-        } else if (!padding and left < width and bits & ((@as(u16, 1) << left) - 1) == 0) {
-            return 0;
+    var padding = false;
+    for (block) |digit| {
+        if (digit == pad_digit) {
+            if (left == 0) return false;
+            padding = true;
+            continue;
         }
-        try ctx.err.print("{s}: invalid input\n", .{name});
-        return 1;
+        if (padding or digit == invalid_digit) return false;
+        bits = (bits << width) | digit;
+        left += width;
+        if (left >= 8) {
+            left -= 8;
+            try out.writeByte(@truncate(bits >> left));
+        }
     }
-    return encode(ctx, alphabet, width, group, wrap);
+    return left < width and bits & ((@as(u16, 1) << left) - 1) == 0;
 }
 
 fn encode(ctx: c.Context, alphabet: Bytes, width: u4, group: u8, wrap: u32) c.Error!u8 {
