@@ -17,6 +17,8 @@ export type Exports = {
   zcc_lib?(): number
   zcc_close(cell: number): void
   zcc_free(ptr: number, len: number): void
+  zcc_isolated(memory: number, fuel: bigint): number
+  zcc_limit(cell: number): number
   zcc_open_sliced(memory: number, checks: bigint, slice: bigint): number
   zcc_proceed(cell: number): number
   zcc_report(cell: number): number

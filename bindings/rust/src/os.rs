@@ -1,0 +1,444 @@
+//! Scoped fresh JavaScript. Dropping the owner closes its views. Dropping a run drops its tools.
+use crate::{
+    Call, Cell, Error, Event, ExecOptions, Language, Output, Runtime, RuntimeOptions, Status, Tool,
+    native,
+};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    fmt,
+    future::{Future, poll_fn},
+    ops::Deref,
+    pin::{Pin, pin},
+    sync::{Arc, Mutex, MutexGuard, PoisonError},
+    task::{Poll, Waker},
+};
+
+/// Registered handlers. Registration alone grants no host access.
+#[derive(Default)]
+pub struct Program(BTreeMap<String, Tool<'static>>);
+
+/// Register the built-in interpreter and its host tool registry.
+pub fn javascript(tools: BTreeMap<String, Tool<'static>>) -> Program {
+    Program(tools)
+}
+
+/// A complete replacement for inherited permissions.
+#[derive(Default)]
+pub struct Permissions {
+    /// Allowed program names.
+    pub run: Vec<String>,
+    /// Allowed names in the registry.
+    pub tools: Vec<String>,
+}
+
+/// Per-run ceilings. An omitted field inherits its parent ceiling.
+#[derive(Default, Clone, Copy)]
+pub struct Limits {
+    /// Positive fuel units including setup. Defaults to ten billion.
+    pub fuel: Option<u64>,
+    /// Guest heap bytes, between 2 and 64 MiB to fit all three built-in images.
+    pub memory_bytes: Option<u32>,
+}
+
+/// Register one interpreter, allowed by default without its tools.
+#[derive(Default)]
+pub struct Create {
+    /// JavaScript registration.
+    pub programs: [Program; 1],
+    /// Initial tool and run grants.
+    pub permissions: Option<Permissions>,
+    /// Initial ceilings.
+    pub limits: Limits,
+}
+
+/// A view inherits omitted permissions. An explicit empty grant denies all access.
+#[derive(Default)]
+pub struct Scope {
+    /// Replacement grants.
+    pub permissions: Option<Permissions>,
+    /// Lower resource ceilings.
+    pub limits: Limits,
+}
+
+/// Inputs for a fresh JavaScript module.
+#[derive(Default)]
+pub struct Exec<'a> {
+    /// JavaScript source.
+    pub source: &'a str,
+    /// Narrow access for this invocation.
+    pub permissions: Option<Permissions>,
+    /// Narrow resource ceilings for this invocation.
+    pub limits: Limits,
+    /// Completion interrupts slices and pending calls.
+    pub cancel: Option<Pin<Box<dyn Future<Output = ()> + Send + 'a>>>,
+}
+
+/// The resource that stopped the run.
+#[derive(Debug, PartialEq, Eq)]
+pub enum Limit {
+    /// Instruction budget.
+    Fuel,
+    /// Guest heap.
+    MemoryBytes,
+    /// Concurrent pending calls.
+    Operations,
+    /// Report or aggregate output size.
+    OutputBytes,
+}
+
+/// Cause of a failed run.
+#[derive(Debug, PartialEq, Eq)]
+pub enum Reason {
+    /// Syntax error or uncaught guest exception.
+    Guest,
+    /// The guest requested a forbidden effect.
+    PermissionDenied,
+}
+
+/// Terminal status after admission.
+#[derive(Debug, PartialEq, Eq)]
+pub enum Outcome {
+    /// Caller cancellation or owner close.
+    Cancelled,
+    /// Normal completion with exit code zero.
+    Exited(u8),
+    /// Guest exception or denied effect.
+    Failed(Reason),
+    /// Resource exhaustion.
+    Limited(Limit),
+}
+
+/// Owned terminal result.
+#[derive(Debug, PartialEq)]
+pub struct Receipt {
+    /// Terminal status.
+    pub status: Outcome,
+    /// Text and image chunks in emission order.
+    pub output: Vec<Output>,
+}
+
+/// Failure to admit or drive a run.
+#[derive(Debug, PartialEq, Eq)]
+pub enum HostError {
+    /// Owner has closed.
+    Closed,
+    /// Missing or expanded permission.
+    Denied,
+    /// Zero, too small or expanded resource limit.
+    Limit,
+    /// Invalid registration.
+    Unsupported,
+    /// Underlying host failure.
+    Driver(Error),
+}
+
+impl fmt::Display for HostError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{self:?}")
+    }
+}
+
+impl std::error::Error for HostError {}
+
+/// The effective grants of one immutable view.
+#[derive(Debug, PartialEq, Eq)]
+pub struct Capabilities {
+    /// Allowed interpreters.
+    pub languages: Vec<String>,
+    /// Granted names in the host registry.
+    pub host_tools: Vec<String>,
+}
+
+#[derive(Clone)]
+struct Grants {
+    capabilities: Arc<Capabilities>,
+    fuel: u64,
+    memory: u32,
+}
+
+impl Grants {
+    fn narrow(&self, options: Scope) -> Result<Self, HostError> {
+        let mut child = self.clone();
+        if let Some(p) = options.permissions {
+            let base = &self.capabilities;
+            for names in [&p.run, &p.tools] {
+                let mut seen = BTreeSet::new();
+                if names
+                    .iter()
+                    .any(|name| name.is_empty() || !seen.insert(name))
+                {
+                    return Err(HostError::Unsupported);
+                }
+            }
+            if p.run.iter().any(|k| !base.languages.contains(k))
+                || p.tools.iter().any(|k| !base.host_tools.contains(k))
+            {
+                return Err(HostError::Denied);
+            }
+            child.capabilities = Arc::new(Capabilities {
+                languages: p.run,
+                host_tools: p.tools,
+            });
+        }
+        child.fuel = options.limits.fuel.unwrap_or(self.fuel);
+        child.memory = options.limits.memory_bytes.unwrap_or(self.memory);
+        if !(1..=self.fuel).contains(&child.fuel)
+            || !(2 << 20..=self.memory).contains(&child.memory)
+        {
+            return Err(HostError::Limit);
+        }
+        Ok(child)
+    }
+}
+
+#[derive(Default)]
+struct Active {
+    closed: bool,
+    next: u64,
+    waiting: BTreeMap<u64, Waker>,
+}
+
+struct Shared {
+    runtime: Runtime,
+    active: Mutex<Active>,
+}
+
+impl Shared {
+    fn lock(&self) -> MutexGuard<'_, Active> {
+        self.active.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+}
+
+/// Machine owner. Views share its tool registry and lifetime.
+pub struct Os(View);
+
+impl Os {
+    /// Install one interpreter and freeze the root grant.
+    ///
+    /// # Errors
+    /// Rejects empty tool names, unknown grants and invalid ceilings.
+    pub fn create(options: Create) -> Result<Self, HostError> {
+        let [Program(tools)] = options.programs;
+        if tools.contains_key("") {
+            return Err(HostError::Unsupported);
+        }
+        let grants = Grants {
+            capabilities: Arc::new(Capabilities {
+                languages: vec!["js".into()],
+                host_tools: tools.keys().cloned().collect(),
+            }),
+            fuel: 10_000_000_000,
+            memory: 64 << 20,
+        }
+        .narrow(Scope {
+            permissions: Some(options.permissions.unwrap_or_else(|| Permissions {
+                run: vec!["js".into()],
+                tools: vec![],
+            })),
+            limits: options.limits,
+        })?;
+        let shared = Arc::new(Shared {
+            runtime: Runtime::with_options(RuntimeOptions {
+                tools: Some(tools),
+                ..Default::default()
+            }),
+            active: Mutex::default(),
+        });
+        Ok(Self(View {
+            js: JavaScript { shared, grants },
+        }))
+    }
+
+    /// Invalidate every view and wake all pending runs. No executor runs under the lock.
+    pub fn close(&self) {
+        let mut active = self.js.shared.lock();
+        active.closed = true;
+        let waiting = std::mem::take(&mut active.waiting);
+        drop(active);
+        for waker in waiting.into_values() {
+            waker.wake();
+        }
+    }
+}
+
+impl Deref for Os {
+    type Target = View;
+    fn deref(&self) -> &View {
+        &self.0
+    }
+}
+
+impl Drop for Os {
+    fn drop(&mut self) {
+        self.close();
+    }
+}
+
+/// A view can only narrow its own grants.
+pub struct View {
+    /// Scoped JavaScript interpreter.
+    pub js: JavaScript,
+}
+
+impl View {
+    /// Inspect effective grants without borrowing any handlers.
+    pub fn capabilities(&self) -> &Capabilities {
+        &self.js.grants.capabilities
+    }
+
+    /// Derive a view without owner actions.
+    ///
+    /// # Errors
+    /// Rejects closed owners and any expansion of authority or limits.
+    pub fn scope(&self, options: Scope) -> Result<Self, HostError> {
+        if self.js.shared.lock().closed {
+            return Err(HostError::Closed);
+        }
+        Ok(Self {
+            js: JavaScript {
+                shared: Arc::clone(&self.js.shared),
+                grants: self.js.grants.narrow(options)?,
+            },
+        })
+    }
+}
+
+/// Fresh cells share no guest globals, clock samples or random state.
+pub struct JavaScript {
+    shared: Arc<Shared>,
+    grants: Grants,
+}
+
+impl JavaScript {
+    /// Drive one module. Caller cancellation and close drop outstanding tool futures.
+    ///
+    /// # Errors
+    /// Returns admission errors before dispatch and driver errors on host failure.
+    pub async fn exec(&self, mut options: Exec<'_>) -> Result<Receipt, HostError> {
+        let mut registration = Registration::start(&self.shared)?;
+        let grants = self.grants.narrow(Scope {
+            permissions: options.permissions,
+            limits: options.limits,
+        })?;
+        if grants.capabilities.languages.is_empty() {
+            return Err(HostError::Denied);
+        }
+        let mut future = pin!(self.execute(&grants, options.source));
+        poll_fn(|cx| {
+            if registration.closed(cx.waker())
+                || options
+                    .cancel
+                    .as_mut()
+                    .is_some_and(|c| c.as_mut().poll(cx).is_ready())
+            {
+                return Poll::Ready(Ok(Receipt {
+                    status: Outcome::Cancelled,
+                    output: vec![],
+                }));
+            }
+            match future.as_mut().poll(cx) {
+                Poll::Ready(Err(Error::ReportLimit)) => Poll::Ready(Ok(Receipt {
+                    status: Outcome::Limited(Limit::OutputBytes),
+                    output: vec![],
+                })),
+                other => other.map_err(HostError::Driver),
+            }
+        })
+        .await
+    }
+
+    async fn execute(&self, grants: &Grants, source: &str) -> Result<Receipt, Error> {
+        let mut handle = native::Handle::isolated(grants.memory, grants.fuel)?;
+        let status = handle.spawn(
+            source,
+            Language::Js,
+            r#"{"ordered":true,"room":0,"stored":[]}"#,
+        )?;
+        let mut cell = Cell::new(handle);
+        cell.update(status)?;
+        let mut run = Run {
+            tools: &grants.capabilities.host_tools,
+            stop: None,
+        };
+        let result = self
+            .shared
+            .runtime
+            .drive(&mut cell, ExecOptions::<()>::default(), Some(&mut run))
+            .await?;
+        let status = if let Some(stop) = run.stop {
+            stop
+        } else if result.status == Status::Done {
+            Outcome::Exited(0)
+        } else {
+            cell.handle
+                .limit()?
+                .map_or(Outcome::Failed(Reason::Guest), Outcome::Limited)
+        };
+        let output = if status == Outcome::Failed(Reason::PermissionDenied) {
+            vec![]
+        } else {
+            result.output
+        };
+        Ok(Receipt { status, output })
+    }
+}
+
+pub(crate) struct Run<'a> {
+    tools: &'a [String],
+    pub(crate) stop: Option<Outcome>,
+}
+
+impl Run<'_> {
+    pub(crate) fn admit(&mut self, events: &[Event]) -> bool {
+        for event in events {
+            if let Event::Call(call) = event {
+                if !matches!(call, Call::Tool { tool, .. } if self.tools.contains(tool)) {
+                    self.stop = Some(Outcome::Failed(Reason::PermissionDenied));
+                    return false;
+                }
+            }
+        }
+        true
+    }
+}
+
+// A dropped future must not keep an executor task alive until owner close.
+struct Registration<'a> {
+    shared: &'a Shared,
+    id: u64,
+}
+
+impl<'a> Registration<'a> {
+    fn start(shared: &'a Shared) -> Result<Self, HostError> {
+        let mut active = shared.lock();
+        if active.closed {
+            return Err(HostError::Closed);
+        }
+        active.next = active.next.checked_add(1).ok_or(HostError::Limit)?;
+        Ok(Self {
+            shared,
+            id: active.next,
+        })
+    }
+
+    fn closed(&mut self, waker: &Waker) -> bool {
+        let mut active = self.shared.lock();
+        if active.closed {
+            return true;
+        }
+        if !active
+            .waiting
+            .get(&self.id)
+            .is_some_and(|old| old.will_wake(waker))
+        {
+            active.waiting.insert(self.id, waker.clone());
+        }
+        false
+    }
+}
+
+impl Drop for Registration<'_> {
+    fn drop(&mut self) {
+        self.shared.lock().waiting.remove(&self.id);
+    }
+}

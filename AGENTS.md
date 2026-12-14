@@ -295,6 +295,7 @@ Citation keys:
 
 ## Host APIs
 
+- **Inline arguments.** In code and examples, inline single-use values and write options directly at every call site. Share the resource, not a `config` object.
 - **One release.** Each verified push to `main` releases all three SDKs. Write imperative subjects for the generated release notes. Mark a breaking change with `!` before the colon, as in `feat(cell)!: remove an option`. This bumps the minor version and resets the patch. Other pushes bump the patch. Only the tag carries the version commit.
 - **One contract.** Mirror the Zig, TypeScript and Rust APIs in the same change. Match defaults, limits, status codes, events, errors and snapshot behavior. Use each language's casing. Document language constraints in both affected modules and the commit body.
 - **One engine.** Keep execution, fuel, snapshot validation and call state in Zig. Bindings translate the wire format and drive the host. Never dispatch an outstanding call again on restore.
@@ -395,6 +396,7 @@ Apply its writing rules, not its dictionary.
 
 ## Learned facts
 
+- **The realm occupies part of the guest heap.** Check the smallest `Os` heap with `cargo test --features node --test runtime machine`. The Node image alone exceeds 1 MiB, which suffices for the default image.
 - **A closure can outlive its source slot.** Reusing `sources[2]` across turns leaves `Function.prototype.toString` with offsets into unrelated text. Keep the source on the heap with the script's code.
 - **`jsdiff` hashes comments too.** After a comment edit, recompute the first 16 SHA-256 digits over the source that `caseOf` joins. Keep the recorded replies intact.
 - **An array in the test262 host inherits the test's setters.** Two Promise cases install a throwing setter on `Array.prototype[0]`. The host keeps output in a string so `$DONE` can report success without a call to that setter.

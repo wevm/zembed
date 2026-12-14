@@ -66,6 +66,38 @@ Drive timers through `Runtime::spawn` and `Cell::resolve`. On this target `Runti
 The [specs](specs/) explain how zembed works, from the [register stack](specs/005-register-stack/)
 to the [job queue](specs/011-promises/). Below are some worth highlighting.
 
+### Scoped JavaScript
+
+Use `Os` to share a fixed set of tools across fresh runs. Each run starts with new globals, zero clocks and the same random seed. The default permissions allow JavaScript without host tools or timers.
+
+```ts
+/** Give a fresh JavaScript module access to one host call. @module */
+import { Os } from 'zembed'
+import { javascript } from 'zembed/programs'
+
+const os = await Os.create({
+  permissions: { run: ['js'], tools: ['price'] },
+  programs: [javascript({ tools: { price: () => 21 } })],
+})
+try {
+  const result = await os.js.exec({ source: 'text(2 * await tools.price())' })
+  console.log(result.output)
+} finally {
+  await os.close()
+}
+```
+
+`os.scope` and `exec` inherit permissions or accept a narrower grant. Inspect `capabilities` for the effective grant. A run can lower its fuel and heap limits, down to 1 fuel unit and 2 MiB.
+
+```zig
+    // Drop hold before sharing the view.
+    const view = try os.scope(.{ .permissions = .{ .run = &.{"js"}, .tools = &.{"price"} } });
+    var result = try view.js.exec(.{ .source = "text(2 * await tools.price())" });
+    defer result.deinit();
+```
+
+The [TypeScript](bindings/ts/examples/os.ts), [Zig](examples/os.zig) and [Rust](bindings/rust/examples/os.rs) examples return `42` as text. A run reports `exited`, `failed`, `limited` or `cancelled`. Closing the owner cancels active runs and invalidates every view. Zig propagates caller cancellation as `error.Canceled`.
+
 ### Execution as data
 
 Most applications store the result of a computation. A zembed [snapshot](src/snapshot.zig) stores the computation itself, including its variables, call frames, pending work and remaining budget.

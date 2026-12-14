@@ -47,6 +47,21 @@ export fn zembed_open(out: *?*Cell, limits: Limits) i32 {
     return 0;
 }
 
+export fn zembed_isolated(memory: u32, fuel: u64) ?*Cell {
+    if (memory < 1 << 20 or fuel == 0) return null;
+    const cell = pages.create(Cell) catch return null;
+    cell.* = Cell.openIsolated(memory, fuel) catch {
+        pages.destroy(cell);
+        return null;
+    };
+    cell.tuple_reports = true;
+    return cell;
+}
+
+export fn zembed_limit(cell: *const Cell) u32 {
+    return @backingInt(cell.limit);
+}
+
 export fn zcc_set_host(
     cell: *Cell,
     ctx: ?*anyopaque,

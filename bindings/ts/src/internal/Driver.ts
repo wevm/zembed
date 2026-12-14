@@ -119,13 +119,19 @@ function queue(options: automatic.Options) {
 }
 
 /** Keep the event loop responsive between slices and cancel unfinished work on exit. */
-export async function run(spawn: Runtime['spawn'], options: automatic.Options): Promise<Result> {
+export async function run(
+  spawn: Runtime['spawn'],
+  options: automatic.Options & {
+    onLimit?: (limit: 'operations' | 'outputBytes') => void
+  },
+): Promise<Result> {
   const { limits, signal } = options
   signal?.throwIfAborted()
   const stored = new Map<string, Json>()
   const output: Output[] = []
   let bytes = 0
-  function fail(message: string): Result {
+  function fail(limit: 'operations' | 'outputBytes', message: string): Result {
+    options.onLimit?.(limit)
     return { error: { message }, output, status: 'failed', stored: Object.fromEntries(stored) }
   }
   const slice = limits?.slice ?? 0
@@ -140,14 +146,14 @@ export async function run(spawn: Runtime['spawn'], options: automatic.Options): 
         if (event.type === 'text' || event.type === 'image') {
           const value = event.type === 'text' ? event.text : event.dataUrl
           bytes += Math.max(1, encoder.encode(value).length)
-          if (bytes > maxOutput) return fail('Output exceeds 16 MiB.')
+          if (bytes > maxOutput) return fail('outputBytes', 'Output exceeds 16 MiB.')
           output.push(event)
         }
         if (event.type === 'store') stored.set(event.key, event.value)
       }
       if (status === 'done') return { output, status, stored: Object.fromEntries(stored) }
       if (status === 'failed') return { error, output, status, stored: Object.fromEntries(stored) }
-      if (pending.length > 256) return fail('More than 256 pending calls.')
+      if (pending.length > 256) return fail('operations', 'More than 256 pending calls.')
       if (performance.now() >= nextYield || events.some((event) => event.type === 'yield')) {
         await new Promise<void>((resolve) => setTimeout(resolve, 0))
         nextYield = performance.now() + 4

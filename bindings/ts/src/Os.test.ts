@@ -1,0 +1,223 @@
+/** Drive the installed JavaScript interpreter through its owner and narrower views. @module */
+import { Os } from 'zembed'
+import { javascript } from 'zembed/programs'
+
+describe('create', () => {
+  test('registration alone permits only local JavaScript', async () => {
+    const os = await Os.create({ programs: [javascript({ tools: { price: () => 21 } })] })
+    try {
+      expect(os.capabilities).toStrictEqual({ hostTools: [], languages: ['js'] })
+      expect(await os.js.exec({ source: 'await tools.price()' })).toStrictEqual({
+        output: [],
+        reason: 'permission-denied',
+        status: 'failed',
+      })
+      expect(() => os.scope({ permissions: { tools: ['price'] } })).toThrow(
+        new Os.HostError('denied'),
+      )
+    } finally {
+      await os.close()
+    }
+  })
+
+  test('rejects duplicate programs and unsupported options', async () => {
+    // @ts-expect-error Untyped callers can request duplicate interpreters.
+    await expect(Os.create({ programs: [javascript(), javascript()] })).rejects.toThrow(
+      new Os.HostError('unsupported'),
+    )
+    // @ts-expect-error The host cannot add a filesystem to a fresh run.
+    await expect(Os.create({ mounts: {}, programs: [javascript()] })).rejects.toThrow(
+      new Os.HostError('unsupported'),
+    )
+    // @ts-expect-error The isolated interpreter accepts JavaScript only.
+    expect(() => javascript({ typescript: true })).toThrow(new Os.HostError('unsupported'))
+    await expect(
+      Os.create({ permissions: { run: ['js', 'js'] }, programs: [javascript()] }),
+    ).rejects.toThrow(new Os.HostError('unsupported'))
+    await expect(Os.create({ programs: [javascript({ tools: { '': () => 1 } })] })).rejects.toThrow(
+      new Os.HostError('unsupported'),
+    )
+  })
+})
+
+describe('scope', () => {
+  test('captures registration and checks a whole batch before dispatch', async () => {
+    const grants = ['price']
+    const calls: number[] = []
+    const tools = {
+      price: () => {
+        calls.push(21)
+        return 21
+      },
+    }
+    const owner = Os.create({
+      permissions: { run: ['js'], tools: grants },
+      programs: [javascript({ tools })],
+    })
+    grants.length = 0
+    tools.price = () => 99
+    const os = await owner
+    try {
+      const view = os.scope({})
+      expect('close' in view).toBe(false)
+      expect(view.capabilities).toStrictEqual({ hostTools: ['price'], languages: ['js'] })
+      expect(await view.js.exec({ source: 'text(2 * await tools.price())' })).toStrictEqual({
+        code: 0,
+        output: [{ text: '42', type: 'text' }],
+        status: 'exited',
+      })
+      const bare = view.scope({ permissions: { run: ['js'] } })
+      expect(bare.capabilities.hostTools).toStrictEqual([])
+      expect(await bare.js.exec({ source: 'await tools.price()' })).toStrictEqual({
+        output: [],
+        reason: 'permission-denied',
+        status: 'failed',
+      })
+      expect(
+        await view.js.exec({ source: 'await Promise.all([tools.price(),tools.hidden()])' }),
+      ).toStrictEqual({
+        output: [],
+        reason: 'permission-denied',
+        status: 'failed',
+      })
+      await expect(
+        bare.js.exec({
+          permissions: { run: ['js'], tools: ['price'] },
+          source: 'await tools.price()',
+        }),
+      ).rejects.toThrow(new Os.HostError('denied'))
+      await expect(
+        view.js.exec({ permissions: {}, source: 'await tools.price()' }),
+      ).rejects.toThrow(new Os.HostError('denied'))
+      // @ts-expect-error Reject unserved options before dispatch.
+      await expect(view.js.exec({ command: 'js', source: 'await tools.price()' })).rejects.toThrow(
+        new Os.HostError('unsupported'),
+      )
+      expect(calls).toStrictEqual([21])
+    } finally {
+      await os.close()
+    }
+  })
+})
+
+describe('exec', () => {
+  test('checks pending calls before dispatch and keeps prior output', async () => {
+    let count = 0
+    const os = await Os.create({
+      permissions: { run: ['js'], tools: ['next'] },
+      programs: [javascript({ tools: { next: () => ++count } })],
+    })
+    try {
+      expect(
+        await os.js.exec({
+          source: `text(1);await Promise.all(Array.from({length:257},()=>tools.next()))`,
+        }),
+      ).toStrictEqual({
+        limit: 'operations',
+        output: [{ text: '1', type: 'text' }],
+        status: 'limited',
+      })
+      expect(
+        await os.js.exec({
+          source: `text(Math.max(...await Promise.all(Array.from({length:256},()=>tools.next()))))`,
+        }),
+      ).toStrictEqual({ code: 0, output: [{ text: '256', type: 'text' }], status: 'exited' })
+    } finally {
+      await os.close()
+    }
+  })
+
+  test('each run starts with fresh globals, zero clocks and the same seed', async () => {
+    const os = await Os.create({ programs: [javascript()] })
+    try {
+      const source =
+        'text([typeof x,Date.now(),performance.now(),performance.timeOrigin]);text(Math.random());globalThis.x=1'
+      const first = await os.js.exec({ source })
+      expect(first.output[0]).toStrictEqual({ text: '["undefined",0,0,0]', type: 'text' })
+      expect(await os.js.exec({ source })).toStrictEqual(first)
+      expect(await os.js.exec({ source: 'await new Promise(r=>setTimeout(r,1))' })).toStrictEqual({
+        output: [],
+        reason: 'permission-denied',
+        status: 'failed',
+      })
+    } finally {
+      await os.close()
+    }
+  })
+
+  test('distinguishes guest exceptions from real fuel and heap limits', async () => {
+    const os = await Os.create({ limits: { fuel: 100_000 }, programs: [javascript()] })
+    try {
+      const view = os.scope({ limits: { memoryBytes: 2 << 20 } })
+      for (const limits of [
+        { fuel: 0 },
+        { fuel: 100_001 },
+        { memoryBytes: (2 << 20) - 1 },
+        { memoryBytes: (2 << 20) + 1 },
+      ])
+        await expect(view.js.exec({ limits, source: 'text(1)' })).rejects.toThrow(
+          new Os.HostError('limit'),
+        )
+      for (const source of [
+        "throw 'the cell ran past its step budget'",
+        "throw new InternalError('out of memory')",
+      ])
+        expect(await view.js.exec({ source })).toStrictEqual({
+          output: [],
+          reason: 'guest',
+          status: 'failed',
+        })
+      for (const fuel of [1, 21_000])
+        expect(await view.js.exec({ limits: { fuel }, source: 'for(;;){}' })).toStrictEqual({
+          limit: 'fuel',
+          output: [],
+          status: 'limited',
+        })
+      expect(
+        await view.js.exec({ source: 'let a=[];for(;;)a.push(new Array(1000).fill(100))' }),
+      ).toStrictEqual({ limit: 'memoryBytes', output: [], status: 'limited' })
+    } finally {
+      await os.close()
+    }
+  })
+})
+
+describe('close', () => {
+  test('cancel interrupts one wait, close interrupts the other and revokes all views', async () => {
+    const started = Promise.withResolvers<void>()
+    const signals: AbortSignal[] = []
+    const os = await Os.create({
+      permissions: { run: ['js'], tools: ['hold'] },
+      programs: [
+        javascript({
+          tools: {
+            hold: (_, options) => {
+              signals.push(options.signal)
+              if (signals.length === 2) started.resolve()
+              return new Promise<null>((resolve) =>
+                options.signal.addEventListener('abort', () => resolve(null)),
+              )
+            },
+          },
+        }),
+      ],
+    })
+    const view = os.scope({})
+    const controller = new AbortController()
+    try {
+      const one = view.js.exec({ signal: controller.signal, source: 'await tools.hold()' })
+      const two = os.js.exec({ source: 'await tools.hold()' })
+      await started.promise
+      controller.abort()
+      expect(await one).toStrictEqual({ output: [], status: 'cancelled' })
+      expect(signals.map((signal) => signal.aborted)).toStrictEqual([true, false])
+      await os.close()
+      expect(await two).toStrictEqual({ output: [], status: 'cancelled' })
+      expect(signals.map((signal) => signal.aborted)).toStrictEqual([true, true])
+      await expect(view.js.exec({ source: '' })).rejects.toThrow(new Os.HostError('closed'))
+      expect(() => view.scope({})).toThrow(new Os.HostError('closed'))
+    } finally {
+      await os.close()
+    }
+  })
+})

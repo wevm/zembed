@@ -86,7 +86,7 @@ impl Runtime {
                 spawn.limits.slice = 10_000;
             }
             let mut cell = self.spawn(spawn)?;
-            self.drive(&mut cell, options).await
+            self.drive(&mut cell, options, None).await
         })
         .await
     }
@@ -95,6 +95,7 @@ impl Runtime {
         &self,
         cell: &mut Cell,
         mut options: ExecOptions<'_, Input>,
+        mut machine: Option<&mut crate::os::Run<'_>>,
     ) -> Result<ExecResult, Error> {
         let mut result = ExecResult {
             status: Status::Done,
@@ -105,6 +106,11 @@ impl Runtime {
         let mut work = Work::default();
         let mut room: u64 = 16 << 20;
         loop {
+            if let Some(run) = machine.as_deref_mut() {
+                if !run.admit(&cell.state.events) {
+                    return Ok(result);
+                }
+            }
             for event in cell.state.events.drain(..) {
                 if let Some(notify) = &mut options.on_event {
                     notify(&event);
@@ -116,6 +122,11 @@ impl Runtime {
                             Output::Image { data_url, .. } => data_url.len(),
                         };
                         let Some(left) = room.checked_sub(size.max(1) as u64) else {
+                            if let Some(run) = machine {
+                                run.stop = Some(crate::os::Outcome::Limited(
+                                    crate::os::Limit::OutputBytes,
+                                ));
+                            }
                             return Ok(result.fail("Output exceeds 16 MiB."));
                         };
                         room = left;
@@ -151,6 +162,9 @@ impl Runtime {
                 continue;
             }
             if cell.state.pending.len() > 256 {
+                if let Some(run) = machine {
+                    run.stop = Some(crate::os::Outcome::Limited(crate::os::Limit::Operations));
+                }
                 return Ok(result.fail("More than 256 pending calls."));
             }
             // Bare Wasm has no timer thread. The caller can settle timers through Cell.

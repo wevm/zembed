@@ -9,7 +9,7 @@ use std::{
 };
 use zembed::{
     Call, Error, Event, ExecOptions, ExecResult, Language, Limits, Output, Runtime, RuntimeOptions,
-    SessionOptions, SpawnOptions, State, Status, Tool, TurnLimits, TurnOptions, json,
+    SessionOptions, SpawnOptions, State, Status, Tool, TurnLimits, TurnOptions, json, os,
 };
 
 fn spawn(source: &str) -> SpawnOptions<'_> {
@@ -216,6 +216,157 @@ fn wait<F: Future + Send>(future: F) -> F::Output {
         assert!(Instant::now() < until);
         thread::park_timeout(until.saturating_duration_since(Instant::now()));
     }
+}
+
+#[test]
+fn machine_scopes_and_stops() -> Result<(), os::HostError> {
+    let price: Tool<'static> = Box::new(|_, _| Box::pin(async { Ok(json!(21)) }));
+    let os = zembed::Os::create(os::Create {
+        programs: [os::javascript([("price".into(), price)].into())],
+        permissions: Some(os::Permissions {
+            run: vec!["js".into()],
+            tools: vec!["price".into()],
+        }),
+        ..Default::default()
+    })?;
+    let view = os.scope(os::Scope::default())?;
+    let bare = view.scope(os::Scope {
+        permissions: Some(os::Permissions {
+            run: vec!["js".into()],
+            tools: vec![],
+        }),
+        ..Default::default()
+    })?;
+    assert!(bare.capabilities().host_tools.is_empty());
+    assert!(matches!(
+        bare.scope(os::Scope {
+            permissions: Some(os::Permissions {
+                run: vec!["js".into()],
+                tools: vec!["price".into()]
+            }),
+            ..Default::default()
+        }),
+        Err(os::HostError::Denied)
+    ));
+    for (source, text) in [
+        ("globalThis.x=1;text(2 * await tools.price())", "42"),
+        (
+            "text([typeof x,Date.now(),performance.now()])",
+            "[\"undefined\",0,0]",
+        ),
+    ] {
+        assert_eq!(
+            wait(view.js.exec(os::Exec {
+                source,
+                ..Default::default()
+            }))?,
+            os::Receipt {
+                status: os::Outcome::Exited(0),
+                output: vec![Output::Text(text.into())],
+            }
+        );
+    }
+    assert_eq!(
+        wait(bare.js.exec(os::Exec {
+            source: "await tools.price()",
+            ..Default::default()
+        }))?,
+        os::Receipt {
+            status: os::Outcome::Failed(os::Reason::PermissionDenied),
+            output: vec![],
+        }
+    );
+    Ok(())
+}
+
+#[test]
+fn machine_limits_differ_from_guest_errors() -> Result<(), os::HostError> {
+    let os = zembed::Os::create(os::Create {
+        programs: [os::javascript([].into())],
+        ..Default::default()
+    })?;
+    let bare = os.scope(os::Scope {
+        limits: os::Limits {
+            fuel: Some(100_000),
+            memory_bytes: Some(2 << 20),
+        },
+        ..Default::default()
+    })?;
+    for memory in [(2 << 20) - 1, (2 << 20) + 1] {
+        assert_eq!(
+            wait(bare.js.exec(os::Exec {
+                limits: os::Limits {
+                    memory_bytes: Some(memory),
+                    ..Default::default()
+                },
+                ..Default::default()
+            })),
+            Err(os::HostError::Limit)
+        );
+    }
+    for (source, status) in [
+        (
+            "throw 'the cell ran past its step budget'",
+            os::Outcome::Failed(os::Reason::Guest),
+        ),
+        ("for(;;){}", os::Outcome::Limited(os::Limit::Fuel)),
+        (
+            "let a=[];for(;;)a.push(new Array(1000).fill(100))",
+            os::Outcome::Limited(os::Limit::MemoryBytes),
+        ),
+    ] {
+        assert_eq!(
+            wait(bare.js.exec(os::Exec {
+                source,
+                ..Default::default()
+            }))?,
+            os::Receipt {
+                status,
+                output: vec![]
+            }
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn machine_close_interrupts_a_wait() -> Result<(), os::HostError> {
+    let (tx, rx) = std::sync::mpsc::sync_channel(1);
+    let hold: Tool<'static> = Box::new(move |_, _| {
+        assert!(tx.try_send(()).is_ok());
+        Box::pin(pending())
+    });
+    let owner = zembed::Os::create(os::Create {
+        programs: [os::javascript([("hold".into(), hold)].into())],
+        permissions: Some(os::Permissions {
+            run: vec!["js".into()],
+            tools: vec!["hold".into()],
+        }),
+        ..Default::default()
+    })?;
+    let view = owner.scope(os::Scope::default())?;
+    thread::scope(|scope| {
+        scope.spawn(|| {
+            assert_eq!(
+                wait(view.js.exec(os::Exec {
+                    source: "await tools.hold()",
+                    ..Default::default()
+                })),
+                Ok(os::Receipt {
+                    status: os::Outcome::Cancelled,
+                    output: vec![]
+                })
+            );
+        });
+        assert_eq!(rx.recv_timeout(Duration::from_secs(5)), Ok(()));
+        owner.close();
+        owner.close();
+    });
+    assert_eq!(
+        wait(view.js.exec(os::Exec::default())),
+        Err(os::HostError::Closed)
+    );
+    Ok(())
 }
 
 fn turn(source: &str) -> TurnOptions<'_> {
