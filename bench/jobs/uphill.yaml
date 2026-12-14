@@ -4,9 +4,10 @@ jobs:
   description: "Compare the same bytes across Job, Linux pipe and direct copy."
   run: |
     set -e
+    mkdir -p zig-out
     zig build-exe -O ReleaseSafe --dep kernel -Mroot=main.zig \
-      -Mkernel=../../src/kernel/root.zig -femit-bin=jobs
-    timeout 120s ./jobs >/dev/null
+      -Mkernel=../../src/kernel/root.zig -femit-bin=zig-out/jobs
+    timeout 120s ./zig-out/jobs >/dev/null
   jobs-wall-p50: { title: "Median wall time", description: "Keep batch latency low." }
   jobs-wall-p95: { title: "Tail wall time", description: "Bound slow batches." }
   jobs-setup-p50: { title: "Median setup", weight: 0, description: "Open sessions quickly." }

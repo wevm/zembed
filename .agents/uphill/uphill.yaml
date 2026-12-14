@@ -74,6 +74,25 @@ files:
     title: "Warm operation"
     description: "Keep the median cost of each file operation within its budget."
 
+os:
+  title: "OS programs"
+  description: "Measure private file tools, forks, pipelines, shell commands and Python libraries at 1, 10 and 50 sessions."
+  # Older checkouts have the original file benchmark but none of these programs.
+  run: |
+    if test -f bench/os.py; then
+      python3 -I bench/os.py
+    elif test ! -d src/kernel && test ! -d src/python && test ! -d src/shell &&
+         test ! -f src/files/fork.zig && test ! -f src/files/search.zig; then
+      printf '%s skip\n' os-wall os-cpu os-rss os-size >> "$UPHILL_METRICS"
+    else
+      echo 'Missing OS benchmark driver' >&2
+      exit 1
+    fi
+  os-wall: { title: "Elapsed time", description: "Measure elapsed time only for workloads that return the expected output." }
+  os-cpu: { title: "Process CPU", description: "Measure process CPU for each workload and session count." }
+  os-rss: { title: "Resident memory", varies: true, description: "Measure resident bytes with the same host and workload on each revision." }
+  os-size: { title: "Program size", description: "Report the size of each measured executable or module separately." }
+
 benchmarks:
   title: "Benchmarks"
   description: "Compare peak RSS, wall time and execution for each script, session and snapshot on native and Wasm hosts."

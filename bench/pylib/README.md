@@ -12,13 +12,14 @@ Other cores ran builds during part of the sample. The VM exposed no hardware cou
 
 | Program | Native | Wasm in Node | CPython | Nanocode CLI |
 | --- | ---: | ---: | ---: | ---: |
-| JSON | 1.68 / 3,732 | 83.89 / 67,164 | 23.74 / 11,376 | 76.07 / 29,944 |
-| Dot | 1.71 / 3,732 | 83.69 / 67,168 | 84.56 / 26,228 | 291.15 / 50,312 |
-| Group | 1.65 / 3,732 | 82.97 / 67,228 | 312.14 / 69,920 | 988.82 / 140,396 |
-| Plot | 1.65 / 3,732 | 87.02 / 67,184 | 542.72 / 70,624 | 1,638.86 / 107,452 |
+| JSON | 1.582 / 3,732 | 90.804 / 66,960 | 25.226 / 11,376 | 74.071 / 30,140 |
+| Dot | 1.610 / 3,732 | 82.937 / 67,000 | 86.258 / 26,184 | 310.401 / 50,272 |
+| Group | 1.641 / 3,732 | 86.465 / 66,960 | 326.296 / 69,904 | 999.779 / 140,376 |
+| Plot | 1.635 / 3,732 | 85.442 / 65,812 | 541.717 / 70,692 | 1,611.539 / 107,416 |
 
 Node also uses more memory for dot than either reference. The CPython and Nanocode
-warm dot estimates turn negative at 50 sessions. This method cannot rank those costs.
+warm dot CPU estimates turn negative at 50 sessions. At ten sessions the native group
+and Wasm JSON estimates also turn negative. This method cannot rank those costs.
 The worker and launcher do different work on plots, so the plot row measures whole
 programs rather than equivalent renderers.
 
@@ -74,9 +75,8 @@ cannot qualify a switch for recovery, concurrent jobs or package data.
 
 ## Size includes different capabilities
 
-The library at `d091490` with VM `2df5739` produces a 538,032-byte driver and a
-146,624-byte optimized Wasm module. The corresponding worker files measure 631,528 and
-175,037 bytes. Package selection changes imports, not binary size. The style compiles into
+The integrated VM and library at `ff7c136` produce a 543,040-byte driver and a
+149,580-byte optimized Wasm module. Package selection changes imports, not binary size. The style compiles into
 both targets. No separate data file ships.
 
 The Nanocode executable measures 73,463,864 bytes and covers more operations and data.

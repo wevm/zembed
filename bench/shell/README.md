@@ -1,32 +1,55 @@
 # Shell CLI comparison
 
-Run from `zembed/bench/shell` in this Linux orb. These commands use rustc 1.100.1,
-GCC 14.2.0 and Python 3.13.5. The standalone psh workspace resolves dependencies offline.
+Run from the zembed root on Linux with Zig 0.17.1, GCC 14.2.0, static libc and Python 3.13.5.
+The [probe](../../tools/shell_probe.zig) runs the SDK shell with its private filesystem.
+The driver builds both C measurement parents before sampling.
+
+## Check the candidate
 
 ```sh
-# Build the pinned patched CLI and a small static measurement parent.
+# Validate every case and print 89 Uphill lines without reference shells or Cargo.
+zig build shell-probe -Doptimize=ReleaseSafe &&
+python3 bench/shell/run.py --candidate-only --rounds 3 --metrics
+```
+
+Candidate runs use the default Uphill subject and write JSONL under `zig-out/shell-results`.
+Use `--results PATH` to choose another directory and `--candidate PATH` to select another probe.
+The driver pins itself to the highest CPU in its affinity mask.
+
+## Compare four shells
+
+The standalone psh workspace in `../nano-ref` resolves dependencies offline with rustc 1.100.1.
+The comparison reads `psh` and writes samples in `../shell-results`.
+
+```sh
+# Build the pinned patched CLI from a clean checkout.
 set -eu
-test "$(git -C ../../../nano rev-parse HEAD)" = 3bd6e6f9e1b4343e962145e738f57ea18c12ac04
+test "$(git -C ../nano-ref rev-parse HEAD)" = 3bd6e6f9e1b4343e962145e738f57ea18c12ac04
+test -z "$(git -C ../nano-ref status --porcelain)"
 export PATH=$HOME/.cargo/bin:$PATH SHIPPY_REMOTE_BUILD=0 SHIPPY_EXEC=local CARGO_BUILD_JOBS=2
-out=$(realpath -m ../../../shell-results)
+out=$(realpath -m ../shell-results)
 mkdir -p "$out"
 export CARGO_HOME=$out/cargo CARGO_TARGET_DIR=$out/target TMPDIR=$out
 cargo build --release --locked --offline -p psh --bin psh \
-    --manifest-path ../../../nano/crates/patches/psh/Cargo.toml
+    --manifest-path ../nano-ref/crates/patches/psh/Cargo.toml
 strip -o "$out/psh" "$out/target/release/psh"
-cc -Wall -Wextra -static -O2 measure.c -o "$out/measure"
-cc -Wall -Wextra -static -O2 fleet.c -o "$out/fleet"
+
+# Build the stripped probe and rotate all four shells on CPU 3.
+zig build shell-probe -Doptimize=ReleaseSafe
+run=shell-$(date +%s)
+taskset -c 3 python3 bench/shell/run.py --name "$run" --metrics > "$out/$run.metrics"
+gzip -nc "$out/$run.jsonl" > bench/shell/matched.jsonl.gz
+cp "$out/$run.metrics" bench/shell/matched.metrics
 ```
 
-```sh
-# Build the stripped driver from the same checkout. Each run records raw samples.
-(cd ../.. && zig build shell-probe -Doptimize=ReleaseSafe)
-UPHILL_METRICS=$out/matched.metrics python3 run.py --candidate ../../zig-out/bin/shell-probe
-```
+## Read the metrics
 
 The driver appends Uphill lines to `$UPHILL_METRICS` when set. `--metrics` prints those lines
-instead of tables. Each subject reports binary bytes and median wall time, CPU time and peak RSS
-for each case and session length. A mismatch suppresses that group's timings and RSS.
+instead of tables. Comparisons prefix each line with `zembed:`, `psh:`, `bash:` or `dash:`.
+
+`shell-size` reports executable bytes. `shell-<case>-<n>-wall`, `-p95` and `-cpu` report median
+wall time, nearest-rank p95 wall time and median CPU time in ms.
+`-rss` reports median peak RSS in bytes.
 
 The first JSON line records scripts, expectations, executable hashes and sizes, and system bounds.
 Sizes omit shared libraries. Use a stripped release candidate for size comparisons.
@@ -54,5 +77,15 @@ the file contents. The driver never opens `note`. Wall time includes any externa
 the shell starts. The shell may use its own virtual filesystem.
 
 The driver checks stdout bytes, exit status and stderr presence. It retains diagnostics but permits
-shell-specific wording. Mismatches stay in the raw data and leave the timing summary.
-Any measured mismatch sets driver status 1.
+shell-specific wording. A mismatch in any round, including warmup, leaves raw samples, suppresses
+all metrics and exits 1.
+
+## Results at `ff7c136`
+
+All 2,816 [samples](matched.jsonl.gz) matched on CPU 3, including 88 warmups.
+The [metrics](matched.metrics) put zembed below psh, bash and dash on all 22 groups for median
+wall time, p95 wall time, median CPU time and median peak RSS.
+
+The stripped probe spans 677,584 bytes against 13,220,224 for psh and 129,736 for dash.
+Dash also beat the probe on the paired `lists` estimate: 3.93 versus 4.38 µs wall and
+4.04 versus 4.53 µs CPU per extra script. These cases do not measure shell language coverage.

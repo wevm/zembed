@@ -4,6 +4,7 @@ import * as buffer from 'node:buffer'
 import * as child from 'node:child_process'
 import * as crypto from 'node:crypto'
 import * as fs from 'node:fs/promises'
+import * as os from 'node:os'
 import * as path from 'node:path'
 import type { Match } from '../bindings/ts/dist/Files.js'
 import type { Os } from '../bindings/ts/dist/Os.js'
@@ -141,6 +142,20 @@ async function change(session: Session, options: { patch: boolean; reverse: bool
   }
 }
 
+async function checkFiles(session: Session, changed: number) {
+  for (const [index, file] of targets.entries()) {
+    const data = session.os
+      ? await session.os.fs.readFile({ path: file })
+      : await fs.readFile(path.join(session.dir, path.basename(file)))
+    const original = files[file]!
+    if (index < changed) {
+      const text = original.toString().split('\n')
+      text[lines[index]! - 1] = newLine
+      assert.equal(Buffer.compare(data, Buffer.from(text.join('\n'))), 0)
+    } else assert.equal(Buffer.compare(data, original), 0)
+  }
+}
+
 async function temporary(session: Session) {
   const sdk = session.os?.fs
   const file = `${sdk ? root : session.dir}/output.tmp`
@@ -263,6 +278,7 @@ async function workloads(fleet: readonly Session[], sample: Sample) {
       async run(session, batch) {
         for (let i = 0; i < batch.count; i++) {
           await change(session, { patch, reverse: false })
+          if (batch.warm) await checkFiles(session, patch ? 2 : 1)
           await change(session, { patch, reverse: true })
         }
       },
@@ -281,7 +297,7 @@ async function workloads(fleet: readonly Session[], sample: Sample) {
 
 async function worker(backend: string, options: { sessions: number; round: number }) {
   const fleet: Session[] = []
-  const scratch = backend === 'node' ? await fs.mkdtemp('bench/files-tools-') : ''
+  const scratch = backend === 'node' ? await fs.mkdtemp(path.join(os.tmpdir(), 'files-tools-')) : ''
   const before = process.cpuUsage()
   const start = process.hrtime.bigint()
   const wasm = backend === 'zembed' ? await fs.readFile('zig-out/bin/zembed-fs.wasm') : undefined
@@ -330,14 +346,7 @@ async function worker(backend: string, options: { sessions: number; round: numbe
       })
     rows.push(...(await workloads(fleet, sample)))
     if (backend !== 'memory')
-      for (const session of fleet) {
-        for (const file of targets) {
-          const data = session.os
-            ? await session.os.fs.readFile({ path: file })
-            : await fs.readFile(path.join(session.dir, path.basename(file)))
-          assert.equal(Buffer.compare(data, files[file]!), 0)
-        }
-      }
+      for (const session of fleet) await checkFiles(session, 0)
     process.stdout.write(JSON.stringify(rows))
   } finally {
     for (const session of fleet) await session.os?.close()
