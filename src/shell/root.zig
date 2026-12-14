@@ -37,7 +37,7 @@ pub fn advance(allocator: Allocator, request: Slice, output: []u8) portable.Erro
     var fixed = std.heap.FixedBufferAllocator.init(ptr[0..size]);
     const gpa = fixed.allocator();
     const commands = try grammar.parse(gpa, options.source);
-    var scan: Scan = .{ .gpa = gpa, .programs = options.programs };
+    var scan: Scan = .{ .gpa = gpa, .programs = list, .files = contains(list, "fs") };
     return switch (try scan.decide(commands, true)) {
         .deny => error.Denied,
         .reject => error.Unsupported,
@@ -94,7 +94,8 @@ pub fn registered(name: Bytes) bool {
         "wc",       "head",     "tail",    "cut",       "tr",        "rev",       "tac",       "nl",     "paste",
         "expand",   "unexpand", "fold",    "column",    "fmt",       "base32",    "base64",    "b2sum",  "cksum",
         "md5",      "md5sum",   "sha1sum", "sha224sum", "sha256sum", "sha384sum", "sha512sum", "shasum", "strings",
-        "xxd",      "od",       "hexdump", "dd",        "gzip",      "gunzip",    "zcat",
+        "xxd",      "od",       "hexdump", "dd",        "gzip",      "gunzip",    "zcat",      "sleep",  "ls",
+        "rm",
     }, name);
 }
 
@@ -114,7 +115,11 @@ pub fn run(allocator: Allocator, options: Options, comptime execute: bool) Error
     var fixed = std.heap.FixedBufferAllocator.init(storage.bytes);
     const gpa = fixed.allocator();
     const commands = try grammar.parse(gpa, options.source);
-    var scan: Scan = .{ .gpa = gpa, .programs = options.programs };
+    var scan: Scan = .{
+        .gpa = gpa,
+        .programs = options.programs,
+        .files = options.file_grant orelse if (options.programs) |p| contains(p, "fs") else options.tree != null,
+    };
     switch (try scan.decide(commands, execute)) {
         .deny => return error.Denied,
         .reject => return error.Unsupported,
@@ -144,6 +149,7 @@ pub fn run(allocator: Allocator, options: Options, comptime execute: bool) Error
 const Scan = struct {
     gpa: Allocator,
     programs: ?Names,
+    files: bool,
     names: std.ArrayList(Bytes) = .empty,
     missing: std.ArrayList(Bytes) = .empty,
     reasons: std.ArrayList(Reason) = .empty,
@@ -160,15 +166,54 @@ const Scan = struct {
         try self.reasons.append(self.gpa, .{ .code = code, .offset = offset });
     }
 
+    // Map decoded script bytes back through quote removal, from inner scripts out.
+    fn relocate(self: *Scan, w: Word, start: u32, base: u32) Error!void {
+        assert(!w.dynamic);
+        const reasons = self.reasons.items[start..];
+        if (reasons.len == 0) return;
+        const offsets = try self.gpa.alloc(u32, w.text.len);
+        defer self.gpa.free(offsets);
+        var quote: u8 = 0;
+        var i: u32 = 0;
+        var n: u32 = 0;
+        while (i < w.raw.len) : (i += 1) {
+            const c = w.raw[i];
+            if (c == quote) {
+                quote = 0;
+                continue;
+            }
+            if (quote == 0 and (c == '\'' or c == '"')) {
+                quote = c;
+                continue;
+            }
+            if (quote != '\'' and c == '\\') {
+                const next = w.raw[i + 1];
+                if (next == '\n') {
+                    i += 1;
+                    continue;
+                }
+                if (quote == 0 or std.mem.findScalar(u8, "\\\"$`", next) != null) i += 1;
+            }
+            assert(w.text[n] == w.raw[i]);
+            offsets[n] = base + w.offset + i;
+            n += 1;
+        }
+        assert(n == w.text.len);
+        for (reasons) |*r| r.offset = offsets[r.offset];
+    }
+
+    const Frame = struct {
+        rest: []const Command,
+        base: u32,
+        functions: u32,
+        visible: u32 = 0,
+        piped: bool = false,
+        literal: ?Word = null,
+        source: ?Word = null,
+        start: u32 = 0,
+    };
+
     fn walk(self: *Scan, commands: []const Command) Error!void {
-        const Frame = struct {
-            rest: []const Command,
-            base: u32,
-            functions: u32,
-            visible: u32 = 0,
-            piped: bool = false,
-            literal: ?Word = null,
-        };
         var frames: [34]Frame = undefined;
         frames[0] = .{ .rest = commands, .base = 0, .functions = 0 };
         var depth: u32 = 0;
@@ -179,9 +224,15 @@ const Scan = struct {
                 if (depth == frames.len - 1) return error.Limit;
                 frame.literal = null;
                 depth += 1;
+                const quoted = w.raw.len == w.text.len + 2 and
+                    (w.raw[0] == '\'' or w.raw[0] == '"') and w.raw[0] == w.raw[w.raw.len - 1];
+                const simple = quoted or w.raw.len == w.text.len;
+                const origin = frame.base + w.offset + @as(u32, @intFromBool(quoted));
                 frames[depth] = .{
                     .rest = try grammar.parse(self.gpa, w.text),
-                    .base = frame.base + w.offset + @as(u32, @intFromBool(w.raw.len > w.text.len)),
+                    .base = if (simple) origin else 0,
+                    .source = if (simple) null else w,
+                    .start = @intCast(self.reasons.items.len),
                     .functions = @intCast(self.functions.items.len),
                     .visible = @intCast(self.functions.items.len),
                 };
@@ -189,6 +240,7 @@ const Scan = struct {
             }
             if (frame.rest.len == 0) {
                 if (depth == 0) return;
+                if (frame.source) |w| try self.relocate(w, frame.start, frames[depth - 1].base);
                 self.functions.shrinkRetainingCapacity(frame.functions);
                 depth -= 1;
                 continue;
@@ -198,7 +250,7 @@ const Scan = struct {
             const base = frame.base;
             if (cmd.new_scope) self.functions.shrinkRetainingCapacity(frame.functions);
             if ((frame.piped or cmd.next == .pipe) and
-                (cmd.words.len == 0 or assignment(cmd.words[0]) != null))
+                (cmd.words.len == 0 or assignment(cmd.words[0]) != null or runtime.workspace(cmd.words[0].text)))
                 try self.reason("unsupported-syntax", base + cmd.offset);
             frame.piped = cmd.next == .pipe;
             if (cmd.unsupported) |offset| try self.reason("unsupported-syntax", base + offset);
@@ -206,9 +258,12 @@ const Scan = struct {
                 try self.functions.append(self.gpa, name);
                 try self.reason("unsupported-syntax", base + cmd.offset);
             }
-            for (cmd.redirects) |r| if (r.target.unsupported or r.target.dynamic) {
-                try self.reason("unsupported-syntax", base + r.target.offset);
-            };
+            for (cmd.redirects) |r| {
+                if (r.target.unsupported or r.target.dynamic)
+                    try self.reason("unsupported-syntax", base + r.target.offset);
+                if (r.op != .merge and !self.files)
+                    try self.reason("denied", base + r.target.offset);
+            }
             for (cmd.words) |w| if (w.unsupported) try self.reason("unsupported-syntax", base + w.offset);
             frame.literal = try self.command(cmd, base, frame.visible);
             if (cmd.nested.len == 0) continue;
@@ -224,11 +279,72 @@ const Scan = struct {
         return error.Limit;
     }
 
+    // Unlike psh-classify rules.rs at nano 3bd6e6f9e, inspect login scripts too.
+    // Startup files remain unsupported, but a literal script can still contain a denial.
+    fn script(args: []const Word) ?Word {
+        var code = false;
+        var i: u32 = 0;
+        while (i < args.len) {
+            if (args[i].dynamic) return null;
+            const option = args[i].text;
+            if (equal(option, "--") or equal(option, "-")) {
+                i += 1;
+                break;
+            }
+            if (option.len < 2 or (option[0] != '-' and option[0] != '+')) break;
+            i += 1;
+            if (option[1] == '-') {
+                if (contains(&.{ "--version", "--help" }, option)) return null;
+                if (contains(&.{ "--rcfile", "--init-file" }, option)) i += 1;
+                continue;
+            }
+            for (option[1..]) |flag| switch (flag) {
+                'c' => code = true,
+                'o', 'O' => i += 1,
+                else => {},
+            };
+        }
+        if (!code or i >= args.len or args[i].dynamic) return null;
+        return args[i];
+    }
+
+    // Only env consumes assignments, including those after the option terminator.
+    fn operand(name: Bytes, args: []const Word) []const Word {
+        const env = equal(name, "env");
+        const lookup = equal(name, "command");
+        var rest = args;
+        while (rest.len != 0) {
+            const option = rest[0].text;
+            if (option.len < 2 or option[0] != '-') break;
+            rest = rest[1..];
+            if (equal(option, "--")) break;
+            if (lookup) {
+                if (!equal(option, "-p")) return &.{};
+                continue;
+            }
+            if (env and (std.mem.startsWith(u8, option, "-S") or
+                std.mem.startsWith(u8, option, "--split-string"))) return &.{};
+            const valued = if (env)
+                contains(&.{ "-u", "--unset", "-C", "--chdir", "-a", "--argv0" }, option)
+            else
+                contains(&.{ "-s", "--signal", "-k", "--kill-after" }, option);
+            if (valued and rest.len != 0) rest = rest[1..];
+        }
+        if (env) {
+            if (rest.len != 0 and equal(rest[0].text, "-")) rest = rest[1..];
+            while (rest.len != 0 and std.mem.findScalar(u8, rest[0].text, '=') != null)
+                rest = rest[1..];
+        } else if (!lookup and rest.len != 0) rest = rest[1..];
+        assert(rest.len <= args.len);
+        return rest;
+    }
+
     fn command(self: *Scan, cmd: Command, base: u32, visible: u32) Error!?Word {
         var words = cmd.words;
         while (words.len != 0 and assignment(words[0]) != null) words = words[1..];
         if (words.len != 0 and words.len < cmd.words.len)
             try self.reason("unsupported-syntax", base + cmd.offset);
+        const initial = words.len;
         while (words.len != 0) {
             const first = words[0];
             const name = first.text;
@@ -238,15 +354,16 @@ const Scan = struct {
                 return null;
             }
             try self.names.append(self.gpa, name);
-            if (contains(self.functions.items[visible..], name)) return null;
+            // A wrapper resolves its operand without consulting local functions.
+            if (words.len == initial and contains(self.functions.items[visible..], name))
+                return null;
             if (std.mem.findScalar(u8, name, '/') != null) {
                 try self.reason("by-path", pos);
                 return null;
             }
             if (equal(name, "sh") or equal(name, "bash")) {
                 try self.reason("unsupported-syntax", pos);
-                if (words.len >= 3 and equal(words[1].text, "-c") and !words[2].dynamic)
-                    return words[2];
+                if (script(words[1..])) |literal| return literal;
                 try self.reason("unknown", pos);
                 return null;
             }
@@ -255,17 +372,7 @@ const Scan = struct {
                 if (registered(name) and self.programs != null and !contains(self.programs.?, name))
                     try self.reason("denied", pos);
                 try self.reason("unsupported-option", pos);
-                words = words[1..];
-                while (words.len != 0 and (assignment(words[0]) != null or
-                    std.mem.startsWith(u8, words[0].text, "-")))
-                {
-                    const option = words[0].text;
-                    words = words[1..];
-                    if (equal(option, "--")) break;
-                    if (words.len > 0 and contains(&.{ "-s", "-k", "--signal", "--kill-after", "-u" }, option))
-                        words = words[1..];
-                }
-                if (wrapper and words.len != 0) words = words[1..];
+                words = operand(name, words[1..]);
                 if (words.len == 0) try self.reason("unknown", pos);
                 continue;
             }
@@ -284,9 +391,16 @@ const Scan = struct {
                     if (w.dynamic and !w.unsupported and !(equal(name, "printf") and i > 0))
                         try self.reason("unknown", base + w.offset);
                 }
-                const file = @hasDecl(utils, "inputFile") and !equal(name, "cat") and
-                    utils.inputFile(name, args) != null;
-                if (file or !utils.supportsOptions(name, args)) try self.reason("unsupported-option", pos);
+                if (!self.files) {
+                    if (runtime.workspace(name) or utils.inputFile(name, args) != null)
+                        try self.reason("denied", pos);
+                    if (equal(name, "cat")) for (args) |arg| {
+                        if (equal(arg, "-")) continue;
+                        try self.reason("denied", pos);
+                        break;
+                    };
+                }
+                if (!runtime.accepts(name, args)) try self.reason("unsupported-option", pos);
             }
             return null;
         }

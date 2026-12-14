@@ -42,6 +42,44 @@ gzip -nc "$out/$run.jsonl" > bench/shell/matched.jsonl.gz
 cp "$out/$run.metrics" bench/shell/matched.metrics
 ```
 
+## Compare private workspace scripts
+
+`--workspace` selects scripts from `bin/nanocode-sim/src/workspacestack.rs` at `3bd6e6f9`.
+The driver checks `../nano` at the same pin if `../nano-ref` does not exist.
+
+```sh
+# Compare the built probe with psh, dash and bash in fresh directories.
+run=workspace-$(date +%s)
+taskset -c 3 python3 bench/shell/run.py --workspace --name "$run" \
+    --candidate zig-out/bin/shell-probe > "../shell-results/$run.txt"
+```
+
+Relative names replace the simulation root. `cat` exposes truncation, append and recreation
+after two `rm -f` calls. A nonempty `.keep` exposes the read in `ls .; cat .keep`.
+The listing must include `a.txt` but omit `.keep`.
+
+All shells must reject a dangling `&&` without printing the prefix. Only the probe runs
+the `cargo build` control. It must return `Unsupported`, status 2 and empty stdout.
+The table shows matching samples even on failure, but mismatches still block Uphill metrics.
+
+### Private workspace results
+
+All 1,696 [samples](workspace.jsonl.gz) matched, including 53 warmups. The run used CPU 3
+on a 2.60 GHz Xeon under a 6 GiB memory limit. It compares private paths, not live mounts.
+
+The table reports medians for one listing script over 31 rounds. Additional CPU divides
+the paired difference between 50 scripts and one script by 49.
+
+| Shell | Wall (µs) | CPU (µs) | Peak RSS (KiB) | Additional CPU (µs) | Binary (bytes) |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| zembed | 486.4 | 441 | 1,160 | 6.18 | 817,360 |
+| patched psh | 2,446.6 | 2,383 | 8,040 | 189.90 | 13,220,112 |
+| dash | 2,340.8 | 2,277 | 2,048 | 1,521.59 | 129,736 |
+| bash | 2,800.2 | 2,727 | 3,172 | 1,836.84 | 1,298,416 |
+
+Dash has the smallest executable. The probe grew 5,888 bytes from `86db496`, which
+rejected both listing and removal. Shell executable sizes exclude external programs.
+
 ## Read the metrics
 
 The driver appends Uphill lines to `$UPHILL_METRICS` when set. `--metrics` prints those lines

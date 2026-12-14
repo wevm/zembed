@@ -16,6 +16,8 @@ const assert = std.debug.assert;
 pub const Options = struct {
     source: Bytes,
     tree: ?*files.Volume = null,
+    // SDKs pass the file grant separately from utility names, even during inspection.
+    file_grant: ?bool = null,
     access: files.Access = .{},
     programs: ?[]const Bytes = null,
     fuel: u64,
@@ -36,6 +38,24 @@ pub fn assignment(word: Word) ?Bytes {
 
 fn equal(a: Bytes, b: Bytes) bool {
     return std.mem.eql(u8, a, b);
+}
+
+// Nano 3bd6e6f9, bin/nanocode-sim/src/workspacestack.rs:621-680. These commands
+// use the volume namespace, which a stream or a delayed read cannot represent.
+pub fn workspace(name: Bytes) bool {
+    return equal(name, "ls") or equal(name, "rm");
+}
+
+pub fn accepts(name: Bytes, args: []const Bytes) bool {
+    if (equal(name, "ls")) return args.len == 0 or (args.len == 1 and
+        (equal(args[0], ".") or std.mem.startsWith(u8, args[0], "/")));
+    if (equal(name, "rm")) return args.len == 2 and equal(args[0], "-f") and
+        args[1].len != 0 and args[1][0] != '-';
+    return utils.supportsOptions(name, args);
+}
+
+fn less(_: void, a: Bytes, b: Bytes) bool {
+    return std.mem.lessThan(u8, a, b);
 }
 
 pub fn buffer(gpa: Allocator) Error![]u8 {
@@ -128,8 +148,16 @@ pub const State = struct {
         }
         const args = try self.gpa.alloc(Bytes, words.len - 1);
         for (args, words[1..]) |*arg, word| arg.* = try self.expand(word);
-        if (!equal(name, "exit") and !equal(name, ":") and !utils.supportsOptions(name, args))
+        if (piped and workspace(name)) return error.Unsupported;
+        if (!equal(name, "exit") and !equal(name, ":") and !accepts(name, args))
             return error.Unsupported;
+        // The operand replaces stdin only after all explicit redirects have opened.
+        if (utils.inputFile(name, args)) |path| {
+            const reads = try self.gpa.alloc(pipeline.Redirect, redirects.len + 1);
+            @memcpy(reads[0..redirects.len], redirects);
+            reads[redirects.len] = .{ .op = .read, .path = path };
+            return .{ .name = name, .args = args[0 .. args.len - 1], .redirects = reads };
+        }
         return .{ .name = name, .args = args, .redirects = redirects };
     }
 
@@ -154,6 +182,32 @@ pub const State = struct {
         }
     }
 
+    // Unlike the direct utility's exact file operands, ls walks one readable directory.
+    // Include empty seeded directories and omit dot names, as psh-utils/src/ls.rs does.
+    fn list(self: *State, args: []const Bytes, out: Destination) Error!void {
+        const tree = self.options.tree orelse return error.Denied;
+        const access = self.options.access;
+        const dir = if (args.len == 0 or equal(args[0], ".")) access.cwd else args[0];
+        _ = try tree.apply(access, .{ .op = .scope, .path = dir, .a = dir });
+        try self.charge(tree.name_bytes);
+        var names: std.ArrayList(Bytes) = .empty;
+        var it = tree.names.keyIterator();
+        while (it.next()) |entry| {
+            const path = entry.*;
+            if (path.len <= dir.len or path[dir.len] != '/' or !std.mem.startsWith(u8, path, dir)) continue;
+            const name = path[dir.len + 1 ..];
+            if (name[0] == '.' or std.mem.findScalar(u8, name, '/') != null) continue;
+            try names.append(self.gpa, name);
+        }
+        std.sort.heap(Bytes, names.items, {}, less);
+        var w = std.Io.Writer.fixed(self.stdout);
+        for (names.items) |name| {
+            w.writeAll(name) catch return error.Limit;
+            w.writeByte('\n') catch return error.Limit;
+        }
+        try self.send(out, w.buffered());
+    }
+
     fn single(self: *State, call: pipeline.Stage) Error!void {
         var input: Bytes = "";
         var out: Destination = .stdout;
@@ -176,6 +230,14 @@ pub const State = struct {
         }
         self.status = 0;
         if (equal(call.name, ":")) return;
+        if (equal(call.name, "ls")) return self.list(call.args, out);
+        if (equal(call.name, "rm")) {
+            _ = self.file(.{ .op = .rm, .path = call.args[1] }) catch |failure| switch (failure) {
+                error.NotFound => return,
+                else => return failure,
+            };
+            return;
+        }
         var entries: std.ArrayList(utils.Entry) = .empty;
         if (equal(call.name, "cat")) for (call.args) |path| {
             if (equal(path, "-")) continue;

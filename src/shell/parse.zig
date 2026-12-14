@@ -89,7 +89,7 @@ const Token = struct {
     depth: u32 = 0,
 
     // Arithmetic and parameter expansions nest without introducing command names.
-    const Context = struct { quote: u8, close: u8 };
+    const Context = struct { quote: u8, close: u8, quoted_default: bool = false };
 
     fn enter(w: *Token, close: u8) Error!void {
         if (w.depth == max_depth) return error.Limit;
@@ -103,6 +103,12 @@ const Token = struct {
     fn delimiter(w: *Token) u8 {
         assert(w.depth <= max_depth);
         return if (w.depth == 0) 0 else w.contexts[w.depth - 1].close;
+    }
+
+    // Single quotes in a double-quoted default word do not hide substitutions.
+    fn quotedDefault(w: *Token) bool {
+        assert(w.depth <= max_depth);
+        return w.depth != 0 and w.contexts[w.depth - 1].quoted_default;
     }
 
     fn unsupportedExpansion(w: *Token) void {
@@ -355,7 +361,7 @@ const Parser = struct {
                 w.quote = 0;
                 continue;
             }
-            if (w.quote == 0 and (c == '\'' or c == '"')) {
+            if (w.quote == 0 and (c == '"' or (c == '\'' and !w.quotedDefault()))) {
                 w.quote = c;
                 continue;
             }
@@ -407,7 +413,10 @@ const Parser = struct {
                 return;
             }
             if (p.i == start and p.peek() == '}') return error.Syntax;
+            const quoted = w.quote == '"' or w.quotedDefault();
             try w.enter('}');
+            if (quoted and mem.indexOfScalar(u8, ":-+=?", p.peek()) != null)
+                w.contexts[w.depth - 1].quoted_default = true;
         } else if (c == '_' or std.ascii.isAlphabetic(c) or c == '?') {
             w.dynamic = true;
             if (w.quote == 0) w.unquoted_expansion = true;
