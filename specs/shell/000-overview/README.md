@@ -27,7 +27,7 @@ apply that command's redirections in source order. An append sends only the suff
 
 Use one utility implementation for direct and shell calls. `cat` retains a chunk and its
 write offset across waits. `sort` must bound its input and yield during comparison and merge.
-The [kernel](../../001-kernel/README.md#program-admission) schedules each runnable stage.
+The [kernel](../../core/001-kernel/README.md#program-admission) schedules each runnable stage.
 
 Check a utility at use, even when expansion supplies its name. A builtin must use the same
 resource checks as an external command. A missing command or denial never selects a host shell.
@@ -40,13 +40,13 @@ resource checks as an external command. A missing command or denial never select
 
 ## Alternatives
 
-[Direct commands](../../001-kernel/README.md#direct-commands) accept literal arguments and need
+[Direct commands](../../core/001-kernel/README.md#direct-commands) accept literal arguments and need
 no parser. Feeding source to a host shell instead would depend on the host's installed programs
 and filesystem.
 
 ## Verification
 
-The [kernel model](../../001-kernel/tla/Kernel.tla) covers a one-byte pipe, not a shell.
+The [kernel model](../../core/001-kernel/tla/Kernel.tla) covers a one-byte pipe, not a shell.
 Compare supported syntax with a pinned reference shell on defined POSIX inputs. Check exit
 status, both output streams and final files on native and Wasm hosts.
 
@@ -57,7 +57,7 @@ status, both output streams and final files on native and Wasm hosts.
 
 ## References
 
-[Pipes and output](../../001-kernel/README.md#pipes-and-output) and [volume commits](../../002-volume/README.md)
+[Pipes and output](../../core/001-kernel/README.md#pipes-and-output) and [volume commits](../../core/002-volume/README.md)
 
 ### Prior art
 

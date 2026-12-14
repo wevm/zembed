@@ -271,10 +271,10 @@ Neither check validates a production checkpoint codec or a remote store.
 ```sh
 # Check publication, handoff and crash takeover.
 zig build spec trace -Dpackets=handoff -Dtla2tools="$TLA2TOOLS_JAR"
-node specs/004-handoff/dst/head.ts
+node specs/core/004-handoff/dst/head.ts
 
 # After the native and Wasm builds, compare the next edit with an uninterrupted run.
-node specs/005-store/dst/order.ts
+node specs/core/005-store/dst/order.ts
 ```
 
 The [SQLite probe](dst/head.ts) kills the publisher during staging, after staging, after each
@@ -311,13 +311,13 @@ This planted driver fault preserves each call's value. The probe stops before di
 
 Seed the simulation with cuts before and after each store transition. Reopen on a distinct
 driver. Compare files, job IDs, dispatch counts and charges against the uncut history.
-Run the [cell transfer suite](../../tests/sdk/parity.ts) separately from machine acceptance.
+Run the [cell transfer suite](../../../tests/sdk/parity.ts) separately from machine acceptance.
 
 ## References
 
-- [Cell snapshots](../javascript/015-snapshots/README.md) and [restore validation](../javascript/030-restore-validation/README.md)
+- [Cell snapshots](../../javascript/015-snapshots/README.md) and [restore validation](../../javascript/030-restore-validation/README.md)
 - [Job receipts](../001-kernel/README.md) and [private references](../003-files/README.md)
-- [Sandbox identity and effects](../javascript/032-sandbox/README.md)
+- [Sandbox identity and effects](../../javascript/032-sandbox/README.md)
 
 [edit]: ../005-store/README.md#private-edit-receipts
 [delivery]: https://github.com/nanocodexyz/nanocode/blob/3bd6e6f9e1b4343e962145e738f57ea18c12ac04/crates/runtime/code-mode-engine/src/host.rs#L463-L513
@@ -328,4 +328,4 @@ Run the [cell transfer suite](../../tests/sdk/parity.ts) separately from machine
 [chunked]: https://github.com/rivet-dev/agentos/blob/d980ae955be7dcacd77562cdfa6c4bcbe5285930/crates/vfs/src/engine/engines/chunked.rs#L147-L181
 [save]: https://github.com/rivet-dev/agentos/blob/d980ae955be7dcacd77562cdfa6c4bcbe5285930/crates/native-sidecar/src/plugins/chunked_sqlite.rs#L701-L723
 
-[Specs](../README.md)
+[Specs](../../README.md)

@@ -9,7 +9,7 @@ import * as fs from 'node:fs'
 import * as os from 'node:os'
 import * as path from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
-import { Runtime } from '../../../bindings/ts/dist/index.js'
+import { Runtime } from '../../../../bindings/ts/dist/index.js'
 
 // The edit replaces just the A. An earlier B survives. A later B invalidates the edit.
 const source = `

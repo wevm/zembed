@@ -6,7 +6,7 @@ import * as os from 'node:os'
 import * as path from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 import * as util from 'node:util'
-import { Runtime } from '../../../bindings/ts/dist/index.js'
+import { Runtime } from '../../../../bindings/ts/dist/index.js'
 import type * as Os from '../Os.js'
 import * as Store from './sqlite.ts'
 

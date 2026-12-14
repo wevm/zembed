@@ -242,12 +242,12 @@ zig build spec trace -Dpackets=store -Dtla2tools="$TLA2TOOLS_JAR"
 zig build proofs -Dlean="$LEAN"
 
 # Run the storage probes with Node 24 from the repository root.
-node specs/005-store/dst/run.ts
-node specs/005-store/dst/edit.ts
+node specs/core/005-store/dst/run.ts
+node specs/core/005-store/dst/edit.ts
 
 # Build the native and Wasm hosts before these two probes.
-node specs/005-store/dst/cells.ts
-node specs/005-store/dst/order.ts
+node specs/core/005-store/dst/cells.ts
+node specs/core/005-store/dst/order.ts
 ```
 
 The [SQLite probe](dst/run.ts) kills a writer after commit but before its caller receives
@@ -322,4 +322,4 @@ These checks cover process loss with a surviving database. They do not cover a p
 [stage]: https://github.com/nanocodexyz/nanocode/blob/3bd6e6f9e1b4343e962145e738f57ea18c12ac04/crates/core/workspace-fs/src/sql.rs#L651-L704
 [commit]: https://github.com/nanocodexyz/nanocode/blob/3bd6e6f9e1b4343e962145e738f57ea18c12ac04/crates/core/workspace-fs/src/sql.rs#L758-L805
 
-[Specs](../README.md)
+[Specs](../../README.md)

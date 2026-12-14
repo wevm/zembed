@@ -5,7 +5,7 @@ import * as fs from 'node:fs'
 import * as os from 'node:os'
 import * as path from 'node:path'
 import * as sqlite from 'node:sqlite'
-import { Runtime } from '../../../bindings/ts/dist/index.js'
+import { Runtime } from '../../../../bindings/ts/dist/index.js'
 import * as Store from './sqlite.ts'
 
 // Observe the winner, delivery order and input order independently. Never dispatch the edit.

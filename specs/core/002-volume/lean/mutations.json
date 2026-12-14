@@ -1,5 +1,5 @@
 {
-  "file": "specs/002-volume/lean/Volume.lean",
+  "file": "specs/core/002-volume/lean/Volume.lean",
   "code": [
     {"id":"foreign","breaks":"versions bind the workspace","find":"if base = now.version then","replace":"if base.revision = now.version.revision then"},
     {"id":"redirect","breaks":"append cannot switch mounts","find":"if held.version.binding ≠ now.version.binding then none else","replace":""},

@@ -147,7 +147,7 @@ in the deterministic simulation. Check reclaimable space against live references
 ## References
 
 - [Kernel](../001-kernel/README.md) and [handoff](../004-handoff/README.md)
-- [Existing cell filesystem](../../src/lib/fs.js) and [synchronous bridge](../../src/builtins.zig)
+- [Existing cell filesystem](../../../src/lib/fs.js) and [synchronous bridge](../../../src/builtins.zig)
 - [POSIX open](https://pubs.opengroup.org/onlinepubs/9799919799/functions/open.html) and [dup](https://pubs.opengroup.org/onlinepubs/9799919799/functions/dup.html)
 
 [sync]: https://github.com/littlefs-project/littlefs/blob/6cb4e86540eca0d9ba62500a298385c9d863c8be/lfs.c#L3434-L3479
@@ -157,4 +157,4 @@ in the deterministic simulation. Check reclaimable space against live references
 [counter]: https://github.com/rivet-dev/agentos/blob/181205c73e9a8bd6bc6a5fc0657579861578d3b4/crates/vm-kernel/src/fd_table.rs#L179-L189
 [ahead]: https://github.com/nanocodexyz/nanocode/blob/3bd6e6f9e1b4343e962145e738f57ea18c12ac04/crates/patches/psh/crates/psh-engine/src/host.rs#L78-L93
 
-[Specs](../README.md)
+[Specs](../../README.md)

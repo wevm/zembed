@@ -5,7 +5,7 @@
 ## Motivation
 
 An agent must share files across programs without sharing ambient host access. A host may need
-only `fs()`. An independent [cell](../javascript/018-cells/README.md) must still run without a kernel.
+only `fs()`. An independent [cell](../../javascript/018-cells/README.md) must still run without a kernel.
 Neither a slow volume nor a full pipe may block the thread that can release it.
 
 ## Design
@@ -77,7 +77,7 @@ through the kernel. It does not remove programs or callbacks.
 
 Check resolved resources at use, including child commands, inherited handles and each HTTP hop.
 The host supplies credentials outside the guest. Recheck authority after waits before new work.
-Apply [sandbox restore rules](../javascript/032-sandbox/README.md) to saved authority. A view cannot swap providers.
+Apply [sandbox restore rules](../../javascript/032-sandbox/README.md) to saved authority. A view cannot swap providers.
 
 `capabilities` reports effective direct commands, shell commands, languages, host tools, mounts
 and network access. An absent command may lack permission. Only the host can distinguish a
@@ -105,9 +105,9 @@ Resolve names against that registry, never the host's `PATH`. Check each utility
 
 | Optional registration | Entry points | Boundary |
 | --- | --- | --- |
-| [`javascript()`](../javascript/000-overview/README.md) | `os.js`, `js -e <source>`, optional `ts` | Each cell uses the caller's files, budget and named guest tools. |
-| [`sh()`](../shell/000-overview/README.md) | `os.sh`, `sh`, `cat`, `sort` and other declared utilities | Run Zembed's shell and utilities on kernel files and pipes. Builtins need not be direct commands. |
-| [`python()`](../python/000-overview/README.md) | `os.py`, `python3` | Load Zembed's Python interpreter and modules separately. Advertise supported modules. |
+| [`javascript()`](../../javascript/000-overview/README.md) | `os.js`, `js -e <source>`, optional `ts` | Each cell uses the caller's files, budget and named guest tools. |
+| [`sh()`](../../shell/000-overview/README.md) | `os.sh`, `sh`, `cat`, `sort` and other declared utilities | Run Zembed's shell and utilities on kernel files and pipes. Builtins need not be direct commands. |
+| [`python()`](../../python/000-overview/README.md) | `os.py`, `python3` | Load Zembed's Python interpreter and modules separately. Advertise supported modules. |
 | `command({ name, run })` | `os.command.exec({ name, args })` | A trusted handler receives scoped streams, files, arguments and a stop signal. |
 | [`fs()`](../002-volume/README.md#file-surfaces) | `os.fs` | Expose byte and text operations directly. Register no command and start no process. |
 
@@ -135,7 +135,7 @@ Never block the Wasm driver on its own event loop.
 ### JavaScript sessions
 
 `os.js.exec({ source })` starts fresh. `os.js.session.create()` keeps one JavaScript realm
-across [sequential turns](../javascript/018-cells/README.md#session-turns) of `session.exec({ source })`.
+across [sequential turns](../../javascript/018-cells/README.md#session-turns) of `session.exec({ source })`.
 Both paths share the machine's files. Other programs share neither the realm nor its globals.
 
 `os.js.spawn` and `session.spawn` return a manual cell. The caller inspects `state`, calls
@@ -291,7 +291,7 @@ Require public end-to-end tests in all three SDKs on native and Wasm. No model r
 | Register `price`, then run with `tools: []` | Only the first run can call `price`. Both can run JS. The next unscoped run keeps `price`. |
 | Scope with `programs: []` or send a batch with one unknown tool | No interpreter starts in the first case. No callback runs in the second. |
 | Reuse a waiter, then deliver its old reply | No wake. Only the new reply completes the job. |
-| Run the [README example](../../README.md#usage) | The fresh JavaScript cell exits with code zero and emits `42` as text. |
+| Run the [README example](../../../README.md#usage) | The fresh JavaScript cell exits with code zero and emits `42` as text. |
 | Allow `sh` but deny `sort` | Neither direct execution nor the shell utility runs `sort`. No host fallback. |
 | Give piped stdin to a Python adapter that needs all input up front | Refuse before reading stdin. A finite byte input within the cap works. |
 | Run a synchronous-only adapter on a deferred mount | Refuse before executing source. Never rerun it to fetch a missing path. |
@@ -301,13 +301,13 @@ Require public end-to-end tests in all three SDKs on native and Wasm. No model r
 | Spend the final fuel unit in a child, then resume | Refuse the next charge. A smaller output cap alone only truncates capture. |
 | Edit `19` to `21`, then read from JS, `cat` and Python | JS and `cat` read `21`. Python doubles it to `42`. |
 
-Check the [standalone budget](../../bench/budgets.zon) independently. A file-only build must
+Check the [standalone budget](../../../bench/budgets.zon) independently. A file-only build must
 load no interpreter. Report separate native and Wasm sizes for the kernel and each pack,
 including library data. Check the imports as well as the file size.
 
 ## References
 
-- [Cell driver](../../src/cell/cellrun.zig) and [SDK parity](../../tests/sdk/parity.ts)
+- [Cell driver](../../../src/cell/cellrun.zig) and [SDK parity](../../../tests/sdk/parity.ts)
 - [Private publication](../004-handoff/README.md) and [file identity](../003-files/README.md)
 - [Nanocode routing](https://github.com/nanocodexyz/nanocode/blob/3bd6e6f9e1b4343e962145e738f57ea18c12ac04/crates/runtime/hands/src/auto.rs#L93-L150)
 - [Nanocode shell registry](https://github.com/nanocodexyz/nanocode/blob/3bd6e6f9e1b4343e962145e738f57ea18c12ac04/crates/core/shell/src/shell.rs#L24-L59) and [psh host operations](https://github.com/earendil-works/psh/blob/234d9a999dd82bed91046b018feedb2a2016a123/crates/psh-engine/src/host.rs#L397-L441)
@@ -329,4 +329,4 @@ including library data. Check the imports as well as the file size.
 [stream]: https://github.com/nanocodexyz/nanocode/blob/3bd6e6f9e1b4343e962145e738f57ea18c12ac04/crates/core/shell/src/file.rs#L544-L592
 [write-all]: https://github.com/nanocodexyz/nanocode/blob/3bd6e6f9e1b4343e962145e738f57ea18c12ac04/crates/core/shell/src/command.rs#L417-L426
 
-[Specs](../README.md)
+[Specs](../../README.md)

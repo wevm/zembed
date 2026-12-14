@@ -48,11 +48,11 @@ const Lab = struct {
 
 // A model precedes its core. Move its entry to packets when the lab can walk real code.
 const models = [_]struct { name: []const u8, dir: []const u8 }{
-    .{ .name = "kernel", .dir = "specs/001-kernel" },
-    .{ .name = "volume", .dir = "specs/002-volume" },
-    .{ .name = "files", .dir = "specs/003-files" },
-    .{ .name = "handoff", .dir = "specs/004-handoff" },
-    .{ .name = "store", .dir = "specs/005-store" },
+    .{ .name = "kernel", .dir = "specs/core/001-kernel" },
+    .{ .name = "volume", .dir = "specs/core/002-volume" },
+    .{ .name = "files", .dir = "specs/core/003-files" },
+    .{ .name = "handoff", .dir = "specs/core/004-handoff" },
+    .{ .name = "store", .dir = "specs/core/005-store" },
 };
 
 const packets = [_]Packet{
@@ -795,7 +795,7 @@ const Verdicts = struct {
     exe: *std.Build.Step.Compile,
     java: []const u8,
     jar: ?[]const u8,
-    /// `specs/<packet>/tla`, from the repository root.
+    /// `specs/<series>/<chapter>/tla`, from the repository root.
     dir: []const u8,
     /// The configs whose state graphs the packet's lab walks.
     labs: []const Lab,

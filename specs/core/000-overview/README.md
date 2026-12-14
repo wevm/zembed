@@ -14,7 +14,7 @@ that reached another system. Restarting the program can repeat the write.
 
 ### What the SDK implements
 
-`Os.create` installs [JavaScript](../javascript/000-overview/README.md) with named host tools.
+`Os.create` installs [JavaScript](../../javascript/000-overview/README.md) with named host tools.
 Each `os.js.exec` starts a fresh cell. A scope or run can remove names and lower fuel or memory
 limits. Closing the owner cancels active runs and invalidates its views.
 
@@ -35,8 +35,8 @@ Programs        javascript() | sh() | python() | command() | fs()
 Host driver     callbacks | live volumes | machine store
 ```
 
-Zembed will implement its [shell and utilities](../shell/000-overview/README.md) and
-[Python interpreter](../python/000-overview/README.md) from scratch in Zig. Each program will
+Zembed will implement its [shell and utilities](../../shell/000-overview/README.md) and
+[Python interpreter](../../python/000-overview/README.md) from scratch in Zig. Each program will
 run natively and in Wasm. A build without a program must omit its code and library data.
 
 Registration grants names. Resource permissions govern operations on files, the environment,
@@ -85,9 +85,9 @@ keeps file identity and policy independent of each program's execution format.
 
 ## Verification
 
-The [Zig](../../examples/os.zig), [Rust](../../bindings/rust/examples/os.rs) and
-[TypeScript](../../bindings/ts/examples/os.ts) examples call the same host tool and emit `42`.
-The [scope tests](../../bindings/ts/src/Os.test.ts) distinguish inheritance from an empty grant.
+The [Zig](../../../examples/os.zig), [Rust](../../../bindings/rust/examples/os.rs) and
+[TypeScript](../../../bindings/ts/examples/os.ts) examples call the same host tool and emit `42`.
+The [scope tests](../../../bindings/ts/src/Os.test.ts) distinguish inheritance from an empty grant.
 
 The five OS chapters link bounded models, Lean proofs and recovery experiments. The
 [delivery experiment](../005-store/dst/order.ts) compares the next edit across native and
@@ -102,12 +102,12 @@ zig build proofs -Dlean="$LEAN"
 
 ## References
 
-- SDKs: [Zig](../../src/sdk/root.zig), [Rust](../../bindings/rust/src/os.rs) and [TypeScript](../../bindings/ts/src/Os.ts)
-- Program contracts: [JavaScript](../javascript/000-overview/README.md), [shell](../shell/000-overview/README.md), [Python](../python/000-overview/README.md) and [direct commands](../001-kernel/README.md#direct-commands)
+- SDKs: [Zig](../../../src/sdk/root.zig), [Rust](../../../bindings/rust/src/os.rs) and [TypeScript](../../../bindings/ts/src/Os.ts)
+- Program contracts: [JavaScript](../../javascript/000-overview/README.md), [shell](../../shell/000-overview/README.md), [Python](../../python/000-overview/README.md) and [direct commands](../001-kernel/README.md#direct-commands)
 
 ### Prior art
 
 - [AgentOS](https://github.com/rivet-dev/agentos/blob/181205c73e9a8bd6bc6a5fc0657579861578d3b4/crates/vm-kernel/src/command_registry.rs#L46-L83) maps names to drivers. Zembed rejects collisions so registration order cannot change authority.
 - [Nanocode](https://github.com/nanocodexyz/nanocode/blob/3bd6e6f9e1b4343e962145e738f57ea18c12ac04/crates/runtime/code-mode-engine/src/host.rs#L463-L513) can prioritize one blocked call. Recovery must preserve the order the guest observed.
 
-[Specs](../README.md)
+[Specs](../../README.md)

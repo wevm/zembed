@@ -14,7 +14,7 @@ cost of execution depend on the size of the whole live program.
 
 ## Design
 
-The [machine](../../000-overview/README.md) starts a fresh cell for each `os.js.exec` call.
+The [machine](../../core/000-overview/README.md) starts a fresh cell for each `os.js.exec` call.
 The cell owns the JavaScript continuation and charges [fuel](../013-fuel/README.md).
 The host sets the limit and decides which tools the cell may call. A standalone `Runtime`
 can also drive a cell without `Os`.

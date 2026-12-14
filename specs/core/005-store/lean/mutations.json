@@ -1,5 +1,5 @@
 {
-  "file": "specs/005-store/lean/Store.lean",
+  "file": "specs/core/005-store/lean/Store.lean",
   "code": [
     {
       "id": "grant",

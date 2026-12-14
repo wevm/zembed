@@ -102,7 +102,7 @@ even if a peer changed the file. Without a request identity, a lost reply has no
 
 ### Live delivery and recovery
 
-Use the host's [effect journal](../javascript/032-sandbox/README.md). Persist the intent and exact input
+Use the host's [effect journal](../../javascript/032-sandbox/README.md). Persist the intent and exact input
 before dispatch. Persist the outcome before delivery. Reject reuse of an ID with different
 input. Preserve exact read bytes, partial results, versions and errors on replay.
 
@@ -184,8 +184,8 @@ pnpm --dir bindings/ts install --frozen-lockfile
 pnpm --dir bindings/ts build
 
 # Run all schedules under Node 24, then replay one lost acknowledgment.
-node specs/002-volume/dst/worker.ts
-node specs/002-volume/dst/worker.ts 16
+node specs/core/002-volume/dst/worker.ts
+node specs/core/002-volume/dst/worker.ts 16
 zig build spec trace -Dpackets=volume -Dtla2tools="$TLA2TOOLS_JAR"
 ```
 
@@ -202,7 +202,7 @@ Seed 5 catches a missing revision guard. Seed 0 catches a guessed result. Seed 1
 second dispatch. Each run checks the pending call, terminal output, dispatch log, bytes and
 revision after a fresh open. The host simulates process death, not disk loss.
 
-The [public acceptance test](../../tests/sdk/os.ts) requires the proposed filesystem program.
+The [public acceptance test](../../../tests/sdk/os.ts) requires the proposed filesystem program.
 The first change that exports `fs()` must run it after the package check installs the tarball.
 Run the same transcript through Zig and Rust. The cell test cannot satisfy this gate.
 
@@ -239,4 +239,4 @@ node "$consumer/files.ts"
 [append]: https://github.com/nanocodexyz/nanocode/blob/3bd6e6f9e1b4343e962145e738f57ea18c12ac04/crates/core/workspace-fs/src/fs.rs#L622-L695
 [commit]: https://github.com/nanocodexyz/nanocode/blob/3bd6e6f9e1b4343e962145e738f57ea18c12ac04/crates/core/workspace-fs/src/fs.rs#L507-L524
 
-[Specs](../README.md)
+[Specs](../../README.md)

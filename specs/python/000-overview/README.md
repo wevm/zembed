@@ -53,7 +53,7 @@ changes for supported programs. The kernel model alone does not check Python sem
 
 ## References
 
-[Program admission](../../001-kernel/README.md#program-admission) and [checkpoints](../../004-handoff/README.md#automatic-checkpoints)
+[Program admission](../../core/001-kernel/README.md#program-admission) and [checkpoints](../../core/004-handoff/README.md#automatic-checkpoints)
 
 ### Prior art
 

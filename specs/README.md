@@ -1,13 +1,13 @@
 # Specs
 
-## Operating system
+## Core
 
-- [000 · Machine overview](000-overview/README.md)
-- [001 · Kernel and jobs](001-kernel/README.md)
-- [002 · Volume commits and the filesystem program](002-volume/README.md)
-- [003 · File identity and storage](003-files/README.md)
-- [004 · Publication and handoff](004-handoff/README.md)
-- [005 · Durable store](005-store/README.md)
+- [000 · Machine overview](core/000-overview/README.md)
+- [001 · Kernel and jobs](core/001-kernel/README.md)
+- [002 · Volume commits and the filesystem program](core/002-volume/README.md)
+- [003 · File identity and storage](core/003-files/README.md)
+- [004 · Publication and handoff](core/004-handoff/README.md)
+- [005 · Durable store](core/005-store/README.md)
 
 ## Programs
 
@@ -46,7 +46,7 @@
 - [JS-030 · Restore validation](javascript/030-restore-validation/README.md)
 - [JS-031 · Prepared modules](javascript/031-prepared-modules/README.md)
 - [JS-032 · Sandbox](javascript/032-sandbox/README.md)
-- [Host callbacks](001-kernel/README.md#authority)
+- [Host callbacks](core/001-kernel/README.md#authority)
 
 ### Shell
 
@@ -58,11 +58,11 @@
 
 ### Commands
 
-- [Direct commands](001-kernel/README.md#direct-commands)
+- [Direct commands](core/001-kernel/README.md#direct-commands)
 
 ### Filesystem
 
-- [`os.fs` methods](002-volume/README.md#file-surfaces)
+- [`os.fs` methods](core/002-volume/README.md#file-surfaces)
 
 ---
 
