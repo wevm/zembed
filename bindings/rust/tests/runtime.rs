@@ -237,7 +237,13 @@ fn machine_scopes_and_stops() -> Result<(), os::HostError> {
         }),
         ..Default::default()
     })?;
-    assert!(bare.capabilities().host_tools.is_empty());
+    assert_eq!(
+        bare.capabilities(),
+        &os::Capabilities {
+            languages: vec!["js".into()],
+            host_tools: vec![],
+        }
+    );
     assert!(matches!(
         bare.scope(os::Scope {
             permissions: Some(os::Permissions {
