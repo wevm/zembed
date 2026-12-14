@@ -11,6 +11,11 @@ use std::{
     time::Duration,
 };
 
+#[cfg(feature = "sqlite")]
+mod sqlite;
+#[cfg(feature = "sqlite")]
+pub use sqlite::SqliteJournal;
+
 /// Monotonic job deadline on native targets.
 #[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
 pub type Deadline = std::time::Instant;
@@ -241,7 +246,7 @@ impl fmt::Display for Error {
 impl std::error::Error for Error {}
 
 /// The journal indexes by caller and hop and compares both binding and plan before replay.
-#[derive(Clone, PartialEq, Eq)]
+#[derive(Clone, Eq)]
 pub struct Effect {
     /// Unique exchange identity from the host.
     pub id: String,
@@ -251,6 +256,17 @@ pub struct Effect {
     pub binding: String,
     /// Exact bytes from the Zig planner.
     pub plan: Vec<u8>,
+    /// Absolute fresh-hop ceiling of this view. Not part of the replay identity.
+    pub ceiling: u32,
+}
+
+impl PartialEq for Effect {
+    fn eq(&self, other: &Self) -> bool {
+        self.id == other.id
+            && self.hop == other.hop
+            && self.binding == other.binding
+            && self.plan == other.plan
+    }
 }
 
 /// Only the first durable claim authorizes a dispatch.
@@ -538,6 +554,7 @@ impl Exchange<'_> {
                 hop,
                 binding: host.binding().into(),
                 plan: bytes,
+                ceiling: net.network_requests,
             };
             let reply = settle(net, host, &key, plan, deadline).await?;
             if follow && matches!(reply.status, 301 | 302 | 303 | 307 | 308) {

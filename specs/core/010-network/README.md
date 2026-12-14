@@ -17,6 +17,14 @@ The host claims a hop key and compares request bytes in one atomic operation.
 Only the caller that inserts the claim may dispatch. A crash destroys that permission,
 even if the caller never sent the request. Recovery starts with another claim.
 
+The SQLite adapters key each hop by owner, exchange ID and hop number. They compare
+the exact binding and planner bytes before consulting the remaining quota. A fresh claim
+increments `used` and inserts a pending row in one `BEGIN IMMEDIATE` transaction.
+
+The transaction requires `used` below both the original owner ceiling and the current
+scope ceiling. A refusal inserts nothing. Each committed reservation costs one slot, even
+if the process dies before dispatch. Saving an outcome only replaces a matching null value.
+
 ## Laws and invariants
 
 Status: pending jxom approval.
@@ -54,7 +62,8 @@ zig build proofs -Dlean="$LEAN"
 
 The differential runner compares the native and Wasm plans with curl, wget and Git on loopback.
 It indexes a real upload pack and reads the blob in a second repository.
-The crash runner kills a process after acceptance and after the durable save.
+The crash runner kills a process after claim, acceptance and durable save. It also drops
+a POST reply and races two processes for one slot. Each restart checks the journal directly.
 
 ```sh
 # Build both planners and run the loopback comparisons on Linux.
@@ -75,7 +84,34 @@ The owner charges each fresh dispatch against one counter across jobs, scopes an
 zig build test-native examples
 ```
 
+### Reopen the same SQLite file in three hosts
+
+The Zig program leaves a binary response, a timeout and a pending claim. Rust and
+TypeScript replay those rows and refuse a fourth dispatch. The test uses the module
+arguments from `sdk-store` to link the native SDK without changing the shared build graph.
+
+```sh
+# Run from the repository root after staging the TypeScript Wasm images.
+zig build sdk-store --verbose >zig-out/sdk-store.log 2>&1
+modules=$(sed -n 's|^.*build-exe -lsqlite3 .* -Mroot=tests/sdk/store.zig \(.*\) -lc --cache-dir .*|\1|p' zig-out/sdk-store.log)
+zig build-exe -lc -lsqlite3 --dep sdk -Mroot=tests/network/sqlite.zig $modules \
+  -femit-bin=zig-out/bin/network-sqlite
+export ZEMBED_NET_ZIG_DB="$PWD/$(mktemp -d zig-out/network.XXXXXX)/journal.db"
+zig-out/bin/network-sqlite "$ZEMBED_NET_ZIG_DB"
+cargo test --locked --features sqlite --test network -- --include-ignored
+node --import ./bindings/ts/scripts/resolve.ts tests/network/reopen.ts "$ZEMBED_NET_ZIG_DB"
+node --import ./bindings/ts/scripts/resolve.ts tests/network/crash.ts
+```
+
 ## References
 
 The [handoff protocol](../004-handoff/README.md#automatic-checkpoints) defines when the host
 records an effect and its outcome.
+
+Nanocode [Fetch at 3bd6e6f9](https://github.com/nanocodexyz/nanocode/blob/3bd6e6f9e1b4343e962145e738f57ea18c12ac04/crates/core/shell/src/fetch.rs#L4-L38)
+passes a byte limit, timeout and redirect policy to the host. Its interface specifies no
+durable effect ID or send counter. This comparison concerns the contract, not host speed.
+
+Nanocode's [Git crash simulation](https://github.com/nanocodexyz/nanocode/blob/3bd6e6f9e1b4343e962145e738f57ea18c12ac04/bin/nanocode-sim/src/workspacecrash.rs#L2449-L2517)
+repeats a push and checks ref convergence. This adapter transports individual packets
+and refuses to repeat an uncertain dispatch. It does not implement ref negotiation.

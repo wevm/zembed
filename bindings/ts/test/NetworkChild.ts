@@ -1,9 +1,8 @@
 /** Leave a durable pending claim when the parent kills a blocked exchange. @module */
-import * as Sqlite from 'node:sqlite'
-import { Os } from 'zembed/lite'
+import { Net, Os } from 'zembed/lite'
 import { local } from '../examples/network.js'
 
-using db = new Sqlite.DatabaseSync(process.argv[2]!)
+using db = Net.sqlite({ create: 1, owner: 'test', path: process.argv[2]! })
 await using os = await Os.create({
   host: local(db, Number(process.argv[3])),
   permissions: { net: ['local.test'] },

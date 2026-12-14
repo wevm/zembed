@@ -1,9 +1,11 @@
-//! Offline GETs from a job and a guest. Each host keeps one effect in memory.
+//! Offline GETs from a job and a guest. With SQLite, create then reopen one shared allowance.
+#[cfg(not(feature = "sqlite"))]
+use std::sync::Mutex;
 use std::{
     future::Future,
     io::{self, Write},
     pin::pin,
-    sync::{Arc, Mutex},
+    sync::Arc,
     task::{Context, Poll, Waker},
 };
 use zembed::{
@@ -13,8 +15,12 @@ use zembed::{
 
 type Answer = Result<net::Reply, net::Error>;
 
+#[cfg(not(feature = "sqlite"))]
 #[derive(Default)]
 struct Local(Mutex<Option<(net::Effect, Option<Answer>)>>);
+
+#[cfg(feature = "sqlite")]
+struct Local(net::SqliteJournal);
 
 impl net::Host for Local {
     fn binding(&self) -> &'static str {
@@ -25,6 +31,17 @@ impl net::Host for Local {
         &[net::Method::Get]
     }
 
+    #[cfg(feature = "sqlite")]
+    fn claim(&self, key: &net::Effect) -> net::Claim {
+        self.0.claim(key)
+    }
+
+    #[cfg(feature = "sqlite")]
+    fn finish(&self, key: &net::Effect, outcome: &Answer) -> bool {
+        self.0.finish(key, outcome)
+    }
+
+    #[cfg(not(feature = "sqlite"))]
     fn claim(&self, key: &net::Effect) -> net::Claim {
         let Ok(mut row) = self.0.lock() else {
             return net::Claim::Uncertain;
@@ -55,6 +72,7 @@ impl net::Host for Local {
         })
     }
 
+    #[cfg(not(feature = "sqlite"))]
     fn finish(&self, key: &net::Effect, outcome: &Answer) -> bool {
         let Ok(mut row) = self.0.lock() else {
             return false;
@@ -79,15 +97,33 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         seed: || 7,
     }
     .install();
-    let create = || os::Create {
-        net: Some(Arc::new(Local::default())),
+    #[cfg(feature = "sqlite")]
+    {
+        let path = std::env::temp_dir().join(format!("network-example-{}.db", std::process::id()));
+        let first = Local(net::SqliteJournal::create(&path, "demo", 2)?);
+        run(first, || {
+            Ok(Local(net::SqliteJournal::reopen(&path, "demo")?))
+        })?;
+        std::fs::remove_file(path)?;
+        Ok(())
+    }
+    #[cfg(not(feature = "sqlite"))]
+    run(Local::default(), || Ok(Local::default()))
+}
+
+fn run(
+    first: Local,
+    reopen: impl FnOnce() -> Result<Local, net::Error>,
+) -> Result<(), Box<dyn std::error::Error>> {
+    let create = |host| os::Create {
+        net: Some(Arc::new(host)),
         permissions: Some(os::Permissions {
             net: vec!["local.test".into()],
             ..Default::default()
         }),
         ..Default::default()
     };
-    let jobs = Os::create_lite(create().programs(vec![os::network("curl")]))?;
+    let jobs = Os::create_lite(create(first).programs(vec![os::network("curl")]))?;
     let mut job = pin!(jobs.command.exec_async(os::jobs::Options {
         name: "curl",
         args: &["https://local.test/"],
@@ -101,7 +137,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let receipt = receipt?;
     assert_eq!(receipt.status, os::jobs::Status::Exited(0));
     assert_eq!(receipt.stdout, b"ok");
-    let os = Os::create(create())?;
+    let os = Os::create(create(reopen()?))?;
     let denied = os.scope(os::Scope {
         permissions: Some(os::Permissions::default()),
         ..Default::default()

@@ -1,30 +1,17 @@
 /** Bind local.test to an isolated loopback fixture with a SQLite journal. @module */
 import { once } from 'node:events'
+import * as Fs from 'node:fs'
 import * as Http from 'node:http'
-import * as Sqlite from 'node:sqlite'
-import * as V8 from 'node:v8'
-import { type Net, Os } from 'zembed'
+import * as OsPath from 'node:os'
+import * as Path from 'node:path'
+import { Net, Os } from 'zembed'
 import { network } from 'zembed/programs'
 
 /** Map only this fixture's approved HTTPS name to a local HTTP listener. */
-export function local(db: Sqlite.DatabaseSync, port: number): Net.Host {
-  db.exec(`CREATE TABLE IF NOT EXISTS hops (
-    id TEXT, hop INTEGER, binding TEXT, plan TEXT, outcome BLOB, PRIMARY KEY(id,hop))`)
-  const insert = db.prepare('INSERT OR IGNORE INTO hops VALUES (?,?,?,?,NULL)')
-  const read = db.prepare('SELECT * FROM hops WHERE id=? AND hop=?')
-  const save = db.prepare(`UPDATE hops SET outcome=? WHERE id=? AND hop=?
-    AND binding=? AND plan=? AND outcome IS NULL`)
-
+export function local(journal: Net.Journal, port: number): Net.Host {
   return {
+    ...journal,
     binding: `local.test:${port}`,
-    async claim(effect) {
-      const { binding, hop, id, plan } = effect
-      if (insert.run(id, hop, binding, plan).changes) return { status: 'fresh' }
-      const row = read.get(id, hop)!
-      if (row.binding !== binding || row.plan !== plan) return { status: 'conflict' }
-      if (!(row.outcome instanceof Uint8Array)) return { status: 'uncertain' }
-      return { outcome: V8.deserialize(Buffer.from(row.outcome)), status: 'saved' }
-    },
     async fetch(hop) {
       const url = new URL(hop.url)
       if (url.origin !== 'https://local.test') throw new Error('Unexpected destination.')
@@ -57,11 +44,6 @@ export function local(db: Sqlite.DatabaseSync, port: number): Net.Host {
         status: message.statusCode!,
       }
     },
-    async finish(effect, outcome) {
-      const { binding, hop, id, plan } = effect
-      if (!save.run(V8.serialize(outcome), id, hop, binding, plan).changes)
-        throw new Error('Conflict.')
-    },
     methods: ['GET', 'HEAD', 'POST', 'PUT'],
   }
 }
@@ -72,8 +54,11 @@ if (import.meta.main) {
   await once(server, 'listening')
   const address = server.address()
   if (!address || typeof address === 'string') throw new Error('Missing port.')
-  // A persistent machine opens a file instead of a process-local database.
-  using db = new Sqlite.DatabaseSync(':memory:')
+  using dir = Fs.mkdtempDisposableSync(Path.join(OsPath.tmpdir(), 'network-'))
+  const options = { owner: 'project', path: Path.join(dir.path, 'net.db') }
+  // Supply create once. A restart must reopen the same owner without resetting its quota.
+  Net.sqlite({ ...options, create: 3 }).close()
+  using db = Net.sqlite(options)
   await using os = await Os.create({
     host: local(db, address.port),
     permissions: { net: ['local.test'] },

@@ -5,8 +5,16 @@ const Io = std.Io;
 const Allocator = std.mem.Allocator;
 const Bytes = []const u8;
 
+pub const Sqlite = @import("net_sqlite.zig");
 pub const Capabilities = struct { hosts: core.Names = &.{}, methods: core.Names = &.{} };
-pub const Effect = struct { binding: Bytes, id: Bytes, hop: u32, plan: Bytes };
+pub const Effect = struct {
+    binding: Bytes,
+    id: Bytes,
+    hop: u32,
+    plan: Bytes,
+    /// Effective scope limit for fresh claims only. Never part of the key or plan.
+    ceiling: u32 = std.math.maxInt(u32),
+};
 pub const Reply = struct {
     protocol: Bytes,
     status: u16,
@@ -174,6 +182,7 @@ pub const Driver = struct {
                 .id = options.id,
                 .hop = @intCast(i),
                 .plan = plan.written(),
+                .ceiling = self.ceiling,
             }, .{
                 .request = exchange.request,
                 .deadline = deadline,

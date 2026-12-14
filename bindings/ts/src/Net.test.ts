@@ -6,7 +6,7 @@ import * as Http from 'node:http'
 import * as System from 'node:os'
 import * as Path from 'node:path'
 import * as Sqlite from 'node:sqlite'
-import { type Net, Os } from 'zembed'
+import { Net, Os } from 'zembed'
 import { Os as Lite } from 'zembed/lite'
 import { command, network } from 'zembed/programs'
 import { local } from '../examples/network.js'
@@ -15,6 +15,23 @@ const url = 'https://local.test/'
 const get = { id: 'read', method: 'GET', url } as const
 const permissions = { net: ['local.test'] }
 const bytes = Uint8Array.of(0, 255)
+
+function journal() {
+  const directory = Fs.mkdtempDisposableSync(Path.join(System.tmpdir(), 'net-'))
+  const path = Path.join(directory.path, 'journal.db')
+  const db = Net.sqlite({ create: 1024, owner: 'test', path })
+  const reader = new Sqlite.DatabaseSync(path, { readOnly: true })
+  return {
+    ...db,
+    path,
+    prepare: reader.prepare.bind(reader),
+    [Symbol.dispose]() {
+      reader.close()
+      db.close()
+      directory.remove()
+    },
+  }
+}
 
 async function listen() {
   const paths: string[] = []
@@ -80,9 +97,47 @@ describe('network', () => {
   const curl = { args: [url], name: 'curl', networkId: 'job' }
   const programs = [network('curl'), network('git'), network('wget')] as const
 
+  test('rolls back a missing claim and isolates quotas across owners on one file', async () => {
+    await using endpoint = await listen()
+    using db = journal()
+    const path = db.path
+    expect(() => Net.sqlite({ owner: 'missing', path })).toThrow('not-found')
+    expect(() => Net.sqlite({ create: 1025, owner: 'test', path })).toThrow('already-exists')
+    using second = Net.sqlite({ create: 1, owner: 'peer', path })
+    using writer = new Sqlite.DatabaseSync(path)
+    writer.exec(`CREATE TRIGGER interrupt BEFORE INSERT ON zembed_net_hops
+      BEGIN SELECT RAISE(IGNORE); END`)
+    await using os = await Lite.create({ host: local(second, endpoint.port), permissions })
+    await expect(os.net.request(get)).rejects.toThrow('uncertain')
+    expect(endpoint.paths).toStrictEqual([])
+    writer.exec('DROP TRIGGER interrupt')
+    expect((await os.net.request(get)).body).toStrictEqual(bytes)
+    await expect(os.net.request({ ...get, id: 'over' })).rejects.toThrow('limit')
+    await using first = await Lite.create({ host: local(db, endpoint.port), permissions })
+    expect((await first.net.request(get)).body).toStrictEqual(bytes)
+    expect(endpoint.paths).toStrictEqual(['GET /', 'GET /'])
+  })
+
+  test('reopens a redirect at its next unsent hop without restoring a scoped slot', async () => {
+    await using endpoint = await listen()
+    using db = journal()
+    const request = { ...get, follow: true, url: url + 'start' }
+    const options = { owner: 'test', path: db.path }
+    for (const [attempt, networkRequests] of [1, 1, 2, 1].entries()) {
+      using reopened = Net.sqlite(options)
+      await using os = await Lite.create({ host: local(reopened, endpoint.port), permissions })
+      const scope = os.scope({ limits: { networkRequests } })
+      const result = scope.net.request(request)
+      if (attempt < 2) await expect(result).rejects.toThrow('limit')
+      else expect((await result).body).toStrictEqual(bytes)
+    }
+    expect(endpoint.paths).toStrictEqual(['GET /start', 'GET /end'])
+    expect(db.prepare('SELECT used FROM zembed_net_owners').get()?.used).toBe(2)
+  })
+
   test('requires explicit registration, transport, grants and one valid job identity', async () => {
     await using endpoint = await listen()
-    using db = new Sqlite.DatabaseSync(':memory:')
+    using db = journal()
     const host = local(db, endpoint.port)
     const denied = new Os.HostError('denied')
     // @ts-expect-error Reject other commands from untyped callers too.
@@ -104,13 +159,13 @@ describe('network', () => {
     expect((await os.command.exec({ ...curl, args: ['https://other.test/'] })).status).toBe(
       'failed',
     )
-    expect(db.prepare('SELECT * FROM hops').all()).toStrictEqual([])
+    expect(db.prepare('SELECT * FROM zembed_net_hops').all()).toStrictEqual([])
     expect(endpoint.paths).toStrictEqual([])
   })
 
   test('routes binary stdin and stdout through the planner and the job journal', async () => {
     await using endpoint = await listen()
-    using db = new Sqlite.DatabaseSync(':memory:')
+    using db = journal()
     await using os = await Lite.create({ host: local(db, endpoint.port), permissions, programs })
     const upload = { ...curl, args: ['-T', '-', url], stdin: bytes }
     for (const input of [
@@ -125,10 +180,10 @@ describe('network', () => {
     }
     expect(
       db
-        .prepare('SELECT id FROM hops WHERE hop=0 ORDER BY rowid')
+        .prepare('SELECT CAST(id AS TEXT) AS name FROM zembed_net_hops WHERE hop=0 ORDER BY name')
         .all()
-        .map((row) => row.id),
-    ).toStrictEqual(['["job","net"]', '["download","net"]', '["refs","net"]'])
+        .map((row) => row.name),
+    ).toStrictEqual(['["download","net"]', '["job","net"]', '["refs","net"]'])
     expect(endpoint.paths).toStrictEqual([
       'PUT /',
       'GET /',
@@ -138,7 +193,7 @@ describe('network', () => {
 
   test('grants only one exchange to all pipeline stages together', async () => {
     await using endpoint = await listen()
-    using db = new Sqlite.DatabaseSync(':memory:')
+    using db = journal()
     const pipe = command({
       name: 'pipe',
       run(ctx) {
@@ -158,7 +213,7 @@ describe('network', () => {
 
   test('aborts a pending job and reports the cut claim as uncertain on resume', async () => {
     await using endpoint = await listen()
-    using db = new Sqlite.DatabaseSync(':memory:')
+    using db = journal()
     await using os = await Lite.create({ host: local(db, endpoint.port), permissions, programs })
     const hold = { ...curl, args: [url + 'hold'] }
     const job = os.command.spawn(hold)
@@ -172,7 +227,7 @@ describe('network', () => {
 
   test('enforces absolute hop ceilings across direct calls, redirects, guests and jobs', async () => {
     await using endpoint = await listen()
-    using db = new Sqlite.DatabaseSync(':memory:')
+    using db = journal()
     await using os = await Os.create({
       host: local(db, endpoint.port),
       limits: { networkRequests: 4 },
@@ -202,7 +257,7 @@ describe('network', () => {
 
   test('rejects zero budgets before claims and clamps both body directions', async () => {
     await using endpoint = await listen()
-    using db = new Sqlite.DatabaseSync(':memory:')
+    using db = journal()
     await using os = await Os.create({ host: local(db, endpoint.port), permissions, programs })
     expect(() => os.scope({ limits: { networkRequests: 1025 } })).toThrow('limit')
     await expect(Lite.create({ limits: { networkRequests: 2 ** 32 } })).rejects.toThrow('limit')
@@ -219,7 +274,7 @@ describe('network', () => {
     const upload = { ...curl, args: ['-T', '-', url], stdin: bytes }
     const job = os.scope({ limits: { ioBytes: 5 } })
     expect((await job.command.exec(upload)).status).toBe('limited')
-    expect(db.prepare('SELECT * FROM hops').all()).toStrictEqual([])
+    expect(db.prepare('SELECT * FROM zembed_net_hops').all()).toStrictEqual([])
     expect((await job.command.exec(curl)).status).toBe('limited')
     await expect(tiny.net.request(get)).rejects.toThrow('limit')
     const source = `text((await tools.fetch('${url}guest')).body)`
@@ -232,7 +287,7 @@ describe('network', () => {
 
 describe('request', () => {
   test('requires both a transport and exact hosts, and only narrows effective grants', async () => {
-    using db = new Sqlite.DatabaseSync(':memory:')
+    using db = journal()
     const host: Net.Host = { ...local(db, 1), methods: ['GET'] }
     await using none = await Lite.create({ host })
     await using missing = await Lite.create({ permissions })
@@ -266,12 +321,12 @@ describe('request', () => {
       { timeoutMs: 60001 },
     ])
       await expect(view.net.request({ ...get, ...limits })).rejects.toThrow('limit')
-    expect(db.prepare('SELECT * FROM hops').all()).toStrictEqual([])
+    expect(db.prepare('SELECT * FROM zembed_net_hops').all()).toStrictEqual([])
   })
 
   test('claims both hops, preserves binary replies and replays without sending again', async () => {
     await using endpoint = await listen()
-    using db = new Sqlite.DatabaseSync(':memory:')
+    using db = journal()
     const host = local(db, endpoint.port)
     await using os = await Lite.create({ host, permissions })
     const upload = {
@@ -297,7 +352,10 @@ describe('request', () => {
     expect(await os.net.request(upload)).toStrictEqual(expected)
     await using resumed = await Lite.create({ host, permissions })
     expect(await resumed.net.request(upload)).toStrictEqual(expected)
-    const rows = db.prepare('SELECT * FROM hops ORDER BY hop').all()
+    const rows = db
+      .prepare(`SELECT CAST(id AS TEXT) AS id, hop, CAST(binding AS TEXT) AS binding,
+      CAST(plan AS TEXT) AS plan FROM zembed_net_hops ORDER BY hop`)
+      .all()
     expect(
       rows.map((row) => [row.id, row.hop, row.binding, JSON.parse(String(row.plan))]),
     ).toStrictEqual(
@@ -321,7 +379,7 @@ describe('request', () => {
 
   test('bounds ordered response pairs and combined UTF-8 metadata independently', async () => {
     await using endpoint = await listen()
-    using db = new Sqlite.DatabaseSync(':memory:')
+    using db = journal()
     await using os = await Lite.create({ host: local(db, endpoint.port), permissions })
     for (const id of ['fields62', 'size16384']) {
       const reply = await os.net.request({ ...get, id, url: url + id })
@@ -333,7 +391,7 @@ describe('request', () => {
 
   test('charges redirect bodies, rechecks grants and saves failures', async () => {
     await using endpoint = await listen()
-    using db = new Sqlite.DatabaseSync(':memory:')
+    using db = journal()
     await using os = await Lite.create({ host: local(db, endpoint.port), permissions })
     const start = { ...get, follow: true, url: url + 'start' }
     await expect(os.net.request({ ...start, maxRedirects: 0 })).rejects.toThrow('redirect')
@@ -363,7 +421,7 @@ describe('request', () => {
 
   test('grants guest GET only with a caller identity and derives the effect from the call', async () => {
     await using endpoint = await listen()
-    using db = new Sqlite.DatabaseSync(':memory:')
+    using db = journal()
     await using os = await Os.create({ host: local(db, endpoint.port), permissions })
     const source = `text((await tools.fetch('https://local.test/')).body)`
     expect((await os.js.exec({ source })).status).toBe('failed')
@@ -375,7 +433,9 @@ describe('request', () => {
       output: [{ type: 'text', text: '[0,255]' }],
       status: 'exited',
     })
-    expect(db.prepare('SELECT id FROM hops').get()?.id).toBe('["job",1]')
+    expect(db.prepare('SELECT CAST(id AS TEXT) AS id FROM zembed_net_hops').get()?.id).toBe(
+      '["job",1]',
+    )
     for (const networkId of ['', '"'.repeat(130), 'x'.repeat(241)])
       expect(await os.js.exec({ source, networkId })).toStrictEqual({
         output: [],
@@ -389,7 +449,7 @@ describe('request', () => {
 
   test('saves transport timeouts without changing their code on replay', async () => {
     await using endpoint = await listen()
-    using db = new Sqlite.DatabaseSync(':memory:')
+    using db = journal()
     const host = local(db, endpoint.port)
     const fetch = host.fetch
     host.fetch = async (hop) => {
@@ -403,7 +463,7 @@ describe('request', () => {
 
   test('passes cancellation and bounds a pending response by the earlier deadline', async () => {
     await using endpoint = await listen()
-    using db = new Sqlite.DatabaseSync(':memory:')
+    using db = journal()
     await using os = await Lite.create({ host: local(db, endpoint.port), permissions })
     const controller = new AbortController()
     endpoint.server.once('request', () => controller.abort())
@@ -419,7 +479,7 @@ describe('request', () => {
 
   test('rejects late journal answers even if a finish committed or a claim found a reply', async () => {
     await using endpoint = await listen()
-    using db = new Sqlite.DatabaseSync(':memory:')
+    using db = journal()
     const storage = local(db, endpoint.port)
     for (const stage of ['finish', 'claim']) {
       const controller = new AbortController()
@@ -458,7 +518,7 @@ describe('request', () => {
     )
     endpoint.server.once('request', () => child.kill('SIGKILL'))
     expect(await once(child, 'exit')).toStrictEqual([null, 'SIGKILL'])
-    using db = new Sqlite.DatabaseSync(file)
+    using db = Net.sqlite({ owner: 'test', path: file })
     await using os = await Lite.create({ host: local(db, endpoint.port), permissions })
     await expect(os.net.request({ ...get, id: 'cut', url: url + 'hold' })).rejects.toThrow(
       'uncertain',

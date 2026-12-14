@@ -211,6 +211,7 @@ export async function create(host: Net.Host, owner: AbortSignal) {
   if (
     typeof host.binding !== 'string' ||
     !host.binding ||
+    !host.binding.isWellFormed() ||
     [host.claim, host.finish, host.fetch].some((fn) => typeof fn !== 'function')
   )
     throw new HostError('unsupported')
@@ -223,7 +224,7 @@ export async function create(host: Net.Host, owner: AbortSignal) {
   async function request(grants: Grants, options: Net.Request): Promise<Net.Response> {
     const { ioBytes, networkRequests } = grants.limits
     const { id, timeoutMs = 10000 } = options
-    if (typeof id !== 'string' || !id || encoder.encode(id).length > 256)
+    if (typeof id !== 'string' || !id || !id.isWellFormed() || encoder.encode(id).length > 256)
       throw new HostError('invalid')
     if (!bounded(timeoutMs, 60000)) throw new HostError('limit')
     const now = performance.now()
@@ -246,7 +247,13 @@ export async function create(host: Net.Host, owner: AbortSignal) {
           requests++
           return true
         },
-        effect: Object.freeze({ binding: host.binding, hop, id, plan: text }),
+        effect: Object.freeze({
+          binding: host.binding,
+          ceiling: networkRequests,
+          hop,
+          id,
+          plan: text,
+        }),
         hop: Object.freeze({ ...fields, body: binary(body), ...clock }),
       })
       check(clock)

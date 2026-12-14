@@ -4,7 +4,7 @@ Grant an exact hostname and bind a transport to the machine. Neither a transport
 
 **Example: run a local service.**
 
-The [TypeScript example](https://github.com/wevm/zembed/blob/main/bindings/ts/examples/network.ts) maps `local.test` to a private loopback listener. It uses HTTP only for that fixture. [Zig](https://github.com/wevm/zembed/blob/main/examples/network.zig) and [Rust](https://github.com/wevm/zembed/blob/main/bindings/rust/examples/network.rs) use offline services. Each example keeps its journal in memory for one process.
+The [TypeScript example](https://github.com/wevm/zembed/blob/main/bindings/ts/examples/network.ts) maps `local.test` to a private loopback listener. It uses HTTP only for that fixture. [Zig](https://github.com/wevm/zembed/blob/main/examples/network.zig) and [Rust](https://github.com/wevm/zembed/blob/main/bindings/rust/examples/network.rs) use offline services.
 
 The TypeScript example prints `200 ok`. Its guest receives `[111,107]`, the two bytes of `ok`. The host opens a SQLite database and supplies the example's `local(db, port)` adapter.
 
@@ -41,7 +41,25 @@ Register `network('curl')`, `network('wget')` or `network('git')` from `zembed/p
 
 Each job permits one exchange within ten seconds of spawn. The kernel reserves one third of remaining I/O per body direction, up to 65,524 bytes each. It leaves the rest for output. Forks and portable jobs cannot use the transport.
 
-`limits.networkRequests` defaults to 1,024 fresh sends per owner. Direct calls, guest calls, jobs and redirects share the count. A scope can lower the absolute ceiling. A saved reply costs no send. Persist the remaining budget separately across owner recreation.
+`limits.networkRequests` defaults to 1,024 fresh sends per owner. Direct calls, guest calls, jobs and redirects share the count. A scope can lower the absolute ceiling. A saved reply costs no send. A zero limit disables requests, including replay.
+
+### Keep the quota across restarts
+
+Provision one SQLite owner per tenant and machine. Set its lifetime ceiling once. Each new hop must fit both that ceiling and the current scope. The journal commits the charge and pending claim together before transport starts.
+
+```ts
+// Provision once on Node. Never use create as a fallback after a failed reopen.
+import { Net } from 'zembed'
+const options = { owner: 'project', path: 'net.db' }
+Net.sqlite({ ...options, create: 100 }).close()
+
+// On each start, pass the journal to local(db, port) or spread it into a trusted host.
+using db = Net.sqlite(options)
+```
+
+Zig exposes `Net.Sqlite.create` and `reopen` with `-lsqlite3`. Pass `journal.host()` to the owner. Rust exposes `os::net::SqliteJournal` with the `sqlite` feature. Delegate `Host::claim` and `Host::finish` to it. Bare Wasm needs an external durable host.
+
+Keep the database and its journal files private and outside guest mounts. They contain request and response bytes. Never roll them back, delete pending rows or replace the owner after a crash. A lost reply can mean the service accepted the POST. Never retry it under a new ID.
 
 ### Keep authority in the host
 
