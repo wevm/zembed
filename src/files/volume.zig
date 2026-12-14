@@ -358,6 +358,55 @@ pub const Volume = struct {
         return std.mem.eql(u8, path, root) or self.names.get(path) == directory;
     }
 
+    fn less(_: void, a: Bytes, b: Bytes) bool {
+        return std.mem.lessThan(u8, a, b);
+    }
+
+    /// Append visible children in byte order, including empty seeded directories.
+    /// Names borrow the volume. The caller owns the list and supplies a canonical directory.
+    pub fn children(self: *Volume, access: Access, dir: Bytes, gpa: Allocator, names: *std.ArrayList(Bytes)) Error!void {
+        assert(names.items.len == 0);
+        try canonical(dir);
+        if (!allows(access.read, dir)) return error.Denied;
+        if (!self.isDir(dir)) return error.NotFound;
+        var it = self.names.keyIterator();
+        while (it.next()) |entry| {
+            const path = entry.*;
+            if (path.len <= dir.len or path[dir.len] != '/' or
+                !std.mem.startsWith(u8, path, dir)) continue;
+            const name = path[dir.len + 1 ..];
+            if (name[0] == '.' or std.mem.findScalar(u8, name, '/') != null) continue;
+            try names.append(gpa, name);
+        }
+        std.sort.heap(Bytes, names.items, {}, less);
+    }
+
+    /// Direct ls borrows the volume's search buffer until the next call.
+    pub fn list(self: *Volume, access: Access, operand: Bytes) Error!Reply {
+        if (operand.len == 0) return error.InvalidPath;
+        var buf: [max_path]u8 = undefined;
+        const dir = if (std.mem.eql(u8, operand, ".")) access.cwd else if (operand[0] == '/')
+            operand
+        else
+            try join(&buf, access.cwd, operand);
+        const gpa = self.space.gpa;
+        var names: std.ArrayList(Bytes) = .empty;
+        defer names.deinit(gpa);
+        self.children(access, dir, gpa, &names) catch |err| switch (err) {
+            error.NotFound => if (self.names.contains(dir)) try names.append(gpa, operand) else return err,
+            else => return err,
+        };
+        self.results.reset();
+        const data = &self.results.data;
+        for (names.items) |name| {
+            try data.appendSlice(gpa, name);
+            try data.append(gpa, '\n');
+            // The inspection job rejects an oversized reply before exposing any prefix.
+            if (data.items.len > 16384) break;
+        }
+        return .{ .data = data.items };
+    }
+
     fn reserveName(self: *Volume, path: Bytes) Error![]u8 {
         if (self.names.count() >= max_entries or path.len > (4 << 20) - self.name_bytes)
             return error.Limit;

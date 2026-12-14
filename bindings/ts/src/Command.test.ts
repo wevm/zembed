@@ -125,6 +125,9 @@ describe('spawn', () => {
     for (const input of [
       { args: ['-n'], name: 'cat' },
       { args: ['x', 'y'], name: 'cat' },
+      { args: ['-a'], name: 'ls' },
+      { args: ['x'], name: 'mv' },
+      { args: ['x'], name: 'rm' },
       { args: ['-a'], name: 'tee' },
       { args: ['x', 'y'], name: 'tee' },
     ])
@@ -315,6 +318,55 @@ describe('exec', () => {
       ...success,
       fuel: 8,
       stdout: Uint8Array.of(97, 10, 98, 10),
+    })
+  })
+
+  test('lists, moves and removes private entries under narrowed grants', async () => {
+    const cwd = '/work/data'
+    const source = `${cwd}/z`
+    const target = `${cwd}/a`
+    await using os = await Lite.create({
+      files: { [source]: 'Z', [target]: 'A', '/work/data/.hidden': '', '/work/data/sub/x': '' },
+      programs: [fs(), sh()],
+    })
+    const list = { name: 'ls' }
+    const move = { args: ['z', 'a'], name: 'mv' }
+    const remove = { args: ['-f', 'a'], name: 'rm' }
+    const reader = os.scope({ cwd, permissions: { read: [cwd] }, programs: ['ls', 'rm'] })
+    const denied = { ...empty, fuel: 2, status: 'failed' }
+    const success = { ...empty, code: 0, fuel: 2, status: 'exited' }
+
+    expect(reader.capabilities.commands).toStrictEqual(['ls', 'rm'])
+    expect(() => reader.command.spawn(move)).toThrow(new Os.HostError('denied'))
+    expect(await reader.command.exec(remove)).toStrictEqual(denied)
+    for (const permissions of [
+      { read: [source], write: [source] },
+      { read: [source], write: [target] },
+      { write: [cwd] },
+    ]) {
+      const view = os.scope({ cwd, permissions, programs: ['ls', 'mv'] })
+      expect(await view.command.exec(list)).toStrictEqual(denied)
+      expect(await view.command.exec(move)).toStrictEqual(denied)
+    }
+    expect(await reader.command.exec(list)).toStrictEqual({
+      ...success,
+      fuel: 3 + 8,
+      stdout: new TextEncoder().encode('a\nsub\nz\n'),
+    })
+
+    const writer = os.scope({
+      cwd,
+      permissions: { read: [source], write: [source, target] },
+      programs: ['mv', 'rm'],
+    })
+    expect(await writer.command.exec(move)).toStrictEqual(success)
+    expect(await os.fs.readFile({ path: target })).toStrictEqual(Uint8Array.of(90))
+    expect(await writer.command.exec(remove)).toStrictEqual(success)
+    expect(await writer.command.exec(remove)).toStrictEqual(success)
+    expect(await reader.command.exec(list)).toStrictEqual({
+      ...success,
+      fuel: 3 + 4,
+      stdout: new TextEncoder().encode('sub\n'),
     })
   })
 

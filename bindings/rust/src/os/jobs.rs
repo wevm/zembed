@@ -536,10 +536,14 @@ impl<'a> Reader<'a> {
 
     fn request(&mut self) -> Result<files::Request<'a>, HostError> {
         Ok(files::Request {
+            // Only kernel requests carry rename, removal and listing. Handlers use FileKind.
             op: match self.word()? {
                 0 => 2,
                 1 => 9,
                 2 => 4,
+                3 => 19,
+                4 => 20,
+                5 => 25,
                 _ => return Err(INVALID),
             },
             path: self.bytes()?,

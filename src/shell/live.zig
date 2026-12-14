@@ -103,6 +103,7 @@ pub const Run = struct {
                         .read => .read,
                         .append => .append,
                         .write => .replace,
+                        .rename, .rm, .list => return error.Denied,
                     },
                     .path = file.path,
                     .bytes = file.data,

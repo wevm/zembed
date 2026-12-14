@@ -20,6 +20,9 @@ const programs = [_]kernel.Program{
     jobs.program("sort"),
     jobs.program("cat"),
     jobs.program("cp"),
+    jobs.program("ls"),
+    jobs.program("mv"),
+    jobs.program("rm"),
     jobs.program("tee"),
     jobs.program("touch"),
     jobs.program("wc"),
@@ -40,6 +43,9 @@ fn parent(ctx: *kernel.Context) kernel.Action {
 fn admission(gpa: std.mem.Allocator) !void {
     for ([_]kernel.Request{
         .{ .name = "cp", .args = &.{ "src", "src" } },
+        .{ .name = "mv", .args = &.{ "src", "src" } },
+        .{ .name = "rm", .args = &.{"src"} },
+        .{ .name = "rm", .args = &.{ "-f", "a", "b" } },
         .{ .name = "touch", .args = &.{ "a", "b" } },
     }) |bad| try std.testing.expectError(error.Invalid, kernel.Job.init(gpa, &programs, bad, .{}));
     // A late invalid operand must stop the first stage before its write.
@@ -61,8 +67,34 @@ fn admission(gpa: std.mem.Allocator) !void {
     try std.testing.expectEqualStrings("2\n11\n", job.wait().stdout);
 }
 
+fn namespace(gpa: std.mem.Allocator) !void {
+    const move: kernel.Request = .{ .name = "mv", .args = &.{ "src", "dst" } };
+    const remove: kernel.Request = .{ .name = "rm", .args = &.{ "-f", "src" } };
+    const list: kernel.Request = .{ .name = "ls" };
+    for ([_]kernel.Request{ move, move, remove, list }, [_]kernel.Limits{
+        .{ .read = false }, .{ .write = false }, .{ .write = false }, .{ .read = false },
+    }) |request, limits| {
+        const job = try kernel.Job.init(gpa, &programs, request, limits);
+        defer job.deinit();
+        try expect(job.step());
+        try expect(job.pending(0) == null);
+        try expect(job.wait().status == .failed);
+    }
+    // A lost response can hide a committed change, but a listing has no effect.
+    for ([_]kernel.Request{ move, remove, list }) |request| {
+        const job = try kernel.Job.init(gpa, &programs, request, .{ .portable = true });
+        defer job.deinit();
+        try expect(job.step());
+        const file = job.pending(0) orelse return error.NoRequest;
+        if (file.kind == .rename) try std.testing.expectEqualStrings("dst", file.data);
+        const status: kernel.Status = if (request.args.len == 0) .cancelled else .uncertain;
+        try expect(job.cancel().status == status);
+    }
+}
+
 pub fn main(init: std.process.Init) !void {
     try @import("utility_inspect.zig").main(init);
+    try namespace(init.gpa);
     try admission(init.gpa);
     for (1..17) |capacity| {
         const first = try kernel.Job.init(init.gpa, &programs, .{

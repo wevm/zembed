@@ -122,6 +122,20 @@ fn utilities(init: std.process.Init) !void {
     try expect(sorted.code == 0);
     try equal("a\nb\n", sorted.stdout);
     try utilityLimits(os);
+    const files = try os.scope(.{
+        .cwd = "/work/data",
+        .permissions = .{ .read = &.{"/work/data"}, .write = &.{ "/work/data/list", "/work/data/saved" } },
+        .programs = &.{ "ls", "mv", "rm" },
+    });
+    var moved = try files.command.exec(.{ .name = "mv", .args = &.{ "list", "saved" } });
+    defer moved.deinit();
+    try expect(moved.code == 0);
+    var entries = try files.command.exec(.{ .name = "ls" });
+    defer entries.deinit();
+    try equal("saved\n", entries.stdout);
+    var removed = try files.command.exec(.{ .name = "rm", .args = &.{ "-f", "saved" } });
+    defer removed.deinit();
+    try expect(removed.code == 0);
 }
 
 fn utilityLimits(os: sdk.Os) !void {

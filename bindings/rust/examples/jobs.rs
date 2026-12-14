@@ -22,6 +22,21 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     })?;
     assert_eq!(sorted.status, Status::Exited(0));
     assert_eq!(sorted.stdout, b"a\nb\n");
+
+    // Each command uses the same private volume under /work.
+    for (name, args, stdout) in [
+        ("mv", ["list", "items"].as_slice(), b"".as_slice()),
+        ("ls", &[], b"items\n"),
+        ("rm", &["-f", "items"], b""),
+    ] {
+        let result = tools.command.exec(Options {
+            name,
+            args,
+            ..Options::default()
+        })?;
+        assert_eq!(result.status, Status::Exited(0));
+        assert_eq!(result.stdout, stdout);
+    }
     processes()?;
 
     let os = Os::create_lite(

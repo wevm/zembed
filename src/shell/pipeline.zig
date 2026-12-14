@@ -224,6 +224,7 @@ pub fn apply(tree: *files.Volume, access: files.Access, file: kernel.File) Error
             .read => .read,
             .write => .put,
             .append => .append,
+            .rename, .rm, .list => return error.Denied,
         },
         .path = file.path,
         .a = file.data,

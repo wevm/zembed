@@ -277,7 +277,8 @@ function complete(run: Run) {
   const { bytes, word } = reader(run)
   const slot = word()
   const id = word()
-  const kind = (['read', 'write', 'append'] as const)[word()]
+  // Only scheduler requests carry workspace operations. Custom actions stay scratch-only.
+  const kind = (['read', 'write', 'append', 'rename', 'rm', 'list'] as const)[word()]
   if (!kind) throw new HostError('unsupported')
   const path = bytes()
   const data = bytes()

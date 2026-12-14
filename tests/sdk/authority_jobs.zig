@@ -48,6 +48,7 @@ fn check(receipt: sdk.Os.CommandReceipt, expected: Expected) !void {
 
 pub fn main(init: std.process.Init) !void {
     try binaryJobs(init);
+    try namespace(init);
     try utilities(init);
     try interrupt(init);
     var os = try sdk.Os.createLite(init.gpa, init.io, .{ .programs = &.{
@@ -84,6 +85,53 @@ pub fn main(init: std.process.Init) !void {
         try check(try low.command.exec(.{ .name = "probe" }), .{ .status = .limited, .fuel = 5 });
     }
     try out.writeStreamingAll(init.io, "pipeline fuel=5:limited io=1:limited\n");
+}
+
+fn namespace(init: std.process.Init) !void {
+    const large: [65537]u8 = @splat(0);
+    var os = try sdk.Os.createLite(init.gpa, init.io, .{
+        .programs = &.{sdk.sh()},
+        .files = &.{
+            .{ .path = "/work/in/item", .data = &large },
+            .{ .path = "/work/in/.hidden", .data = "" },
+            .{ .path = "/work/in/sub/leaf", .data = "" },
+            .{ .path = "/work/out/item", .data = "old" },
+        },
+    });
+    defer os.deinit();
+    const move: sdk.Os.Command.Request = .{ .name = "mv", .args = &.{ "in/item", "out/item" } };
+    const rm: sdk.Os.Command.Request = .{ .name = "rm", .args = &.{ "-f", "out/item" } };
+    for ([_]sdk.Os.Permissions{
+        .{ .write = &.{"/work"} },
+        .{ .read = &.{"/work/in"}, .write = &.{"/work/in"} },
+        .{ .read = &.{"/work/in"}, .write = &.{"/work/out"} },
+    }) |permissions| {
+        const denied = try os.scope(.{ .permissions = permissions });
+        try check(try denied.command.exec(move), .{ .status = .failed, .fuel = 2 });
+    }
+    const reader = try os.scope(.{ .cwd = "/work/in", .permissions = .{ .read = &.{"/work/in"} } });
+    try check(try reader.command.exec(.{ .name = "ls" }), .{
+        .code = 0,
+        .stdout = "item\nsub\n",
+        .fuel = 12,
+    });
+    try check(try reader.command.exec(.{ .name = "ls", .args = &.{"/work"} }), .{
+        .status = .failed,
+        .fuel = 7,
+    });
+    try check(try reader.command.exec(rm), .{ .status = .failed, .fuel = 2 });
+    const mover = try os.scope(.{ .permissions = .{
+        .read = &.{"/work/in/item"},
+        .write = &.{ "/work/in/item", "/work/out/item" },
+    } });
+    try check(try mover.command.exec(move), .{ .code = 0, .fuel = 2 });
+    try check(try mover.command.exec(move), .{ .code = 1, .fuel = 2 });
+    var observed = try os.command.exec(.{ .name = "cat", .args = &.{"out/item"} });
+    defer observed.deinit();
+    try std.testing.expect(observed.status == .limited);
+    const writer = try os.scope(.{ .permissions = .{ .write = &.{"/work/out/item"} } });
+    for (0..2) |_| try check(try writer.command.exec(rm), .{ .code = 0, .fuel = 2 });
+    try check(try os.command.exec(.{ .name = "ls", .args = &.{"out"} }), .{ .code = 0, .fuel = 5 });
 }
 
 fn binaryJobs(init: std.process.Init) !void {

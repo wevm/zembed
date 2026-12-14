@@ -42,14 +42,15 @@ Other filters buffer up to 16 KiB each of input and output, with 1024 diagnostic
 The [inspection adapter](../../../src/utils/inspect.zig) accepts two files of 16 KiB each
 and reserves 16 KiB for each output channel. No host subprocess runs.
 
-The direct job registry contains 81 reference names and four extra builtins.
-It excludes `chmod`, `fd`, `git`, `install`, `ln`, `mkdir`, `mktemp`, `mv`, `patch`,
-`readlink`, `rm`, `rmdir`, `shuf`, `tree`, `uuidgen` and `which`.
+The direct job registry contains 83 reference names and four extra builtins.
+It excludes `chmod`, `fd`, `git`, `install`, `ln`, `mkdir`, `mktemp`, `patch`,
+`readlink`, `rmdir`, `shuf`, `tree`, `uuidgen` and `which`.
 The shell language has separate admission rules. Neither registry implies network access.
 
 | Job | Resource contract |
 | --- | --- |
-| [Views](../016-view/README.md) | Read one or two regular files. Reuse equal keys. No directory walks or stdin. |
+| [Views](../016-view/README.md) | Read one or two regular files. Only `ls` can list one private directory. |
+| [Namespace](../017-change/README.md) | `mv` renames one file. `rm -f` removes one file. Neither copies data. |
 | [Changes](../017-change/README.md) | `cp` reads then writes. `touch` appends zero bytes. `truncate -s 0` replaces with empty bytes. `tee` and `sponge` take one destination. |
 | `split -n l/K/N [FILE]` | Emit one chunk to stdout. Never create output files. |
 | [Archives](../018-archives/README.md) | Read one file or stdin. Write only stdout. |

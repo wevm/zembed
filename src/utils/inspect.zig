@@ -1,11 +1,23 @@
 //! Inspect one or two explicit private files. Only the first distinct read crosses a poll.
-//! The kernel resolves reads and owns all authority. No directory or stdin operations apply.
+//! A single ls operand asks the private volume for visible names, never file contents.
 const std = @import("std");
 const kernel = @import("kernel");
 const utils = @import("utils");
 const Bytes = []const u8;
 
 pub const names = utils.view_names;
+
+fn listing(name: Bytes, args: []const Bytes) ?Bytes {
+    if (!std.mem.eql(u8, name, "ls")) return null;
+    const paths = if (args.len > 0 and std.mem.eql(u8, args[0], "-1")) args[1..] else args;
+    if (paths.len == 0) return ".";
+    if (paths.len != 1) return null;
+    const path = paths[0];
+    if (std.mem.eql(u8, path, ".") or std.mem.eql(u8, path, "/work")) return path;
+    if (std.mem.startsWith(u8, path, "/tmp/")) return null;
+    _ = utils.viewOperands(name, paths) orelse return null;
+    return path;
+}
 
 fn operands(name: Bytes, args: []const Bytes) ?[]const Bytes {
     for (names) |key| {
@@ -20,7 +32,7 @@ fn operands(name: Bytes, args: []const Bytes) ?[]const Bytes {
 }
 
 pub fn admit(name: Bytes, args: []const Bytes) bool {
-    return operands(name, args) != null;
+    return listing(name, args) != null or operands(name, args) != null;
 }
 
 const State = extern struct {
@@ -69,11 +81,13 @@ pub fn poll(ctx: *kernel.Context) kernel.Action {
         State.left, State.right => {},
         else => return .fail,
     };
-    const paths = operands(ctx.name, ctx.args) orelse return .{ .exit = 2 };
+    const dir = listing(ctx.name, ctx.args);
     if (ctx.initial) {
         for (ctx.args) |arg| ctx.used += arg.len;
         if (ctx.used > ctx.allowance) return .fail;
         state.stage = State.left;
+        if (dir) |path| return .{ .file = .{ .kind = .list, .id = 1, .path = path } };
+        const paths = operands(ctx.name, ctx.args) orelse return .{ .exit = 2 };
         return .{ .file = .{ .kind = .read, .id = 1, .path = paths[0] } };
     }
     const bytes = switch (ctx.reply orelse return .fail) {
@@ -84,6 +98,11 @@ pub fn poll(ctx: *kernel.Context) kernel.Action {
     if (bytes.len > state.first.len) return .{ .exit = 125 };
     ctx.used += bytes.len;
     if (ctx.used > ctx.allowance) return .fail;
+    if (dir != null) {
+        state.output.append(bytes) catch return .fail;
+        return state.emit();
+    }
+    const paths = operands(ctx.name, ctx.args) orelse return .fail;
     if (paths.len == 2 and state.stage == State.left) {
         @memcpy(state.first[0..bytes.len], bytes);
         state.size = @intCast(bytes.len);

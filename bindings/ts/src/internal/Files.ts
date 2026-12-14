@@ -44,6 +44,7 @@ const op = {
   readHandle: 22,
   dup: 23,
   close: 24,
+  list: 25,
   snapshot: 40,
   load: 41,
   diff: 42,
@@ -121,12 +122,14 @@ type ShellGrants = {
   python?: OsView<'py'>['py']['command'] | null
 }
 
+type JobKind = FileAction['kind'] | 'list' | 'rename' | 'rm'
+
 /** One restricted view of the machine's shared volume. */
 export type View = {
   /** Direct operations on the view's paths. */
   fs: Files
   /** Complete one job request under this view's access, without yielding during a write. */
-  job(request: { data: Uint8Array; kind: FileAction['kind']; path: Uint8Array }): FileReply
+  job(request: { data: Uint8Array; kind: JobKind; path: Uint8Array }): FileReply
   /** Query the interpreter's command registry without dispatch. */
   registered(name: string): boolean
   /** Validate a narrower path grant. */
@@ -838,13 +841,18 @@ function view(machine: Machine, access: Access): View {
           const reply = call(machine, { access, op: op.read, path, end: 65537 })
           return { bytes: record(reply), type: 'ok' }
         }
+        if (kind === 'list') {
+          const reply = call(machine, { access, op: op.list, path })
+          return { bytes: record(reply), type: 'ok' }
+        }
         const result = call(machine, {
           access,
-          op: kind === 'append' ? op.append : op.put,
+          op: kind === 'write' ? op.put : op[kind],
           path,
           a: data,
         })
-        if (result[0] === 1) call(machine, { access, op: op.overwrite, path, a: data })
+        if (kind === 'write' && result[0] === 1)
+          call(machine, { access, op: op.overwrite, path, a: data })
         return { bytes: new Uint8Array(), type: 'ok' }
       } catch (error) {
         if (!(error instanceof HostError)) throw error

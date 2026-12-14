@@ -289,6 +289,11 @@ export fn zfs_call(
         .{ .stream = stream.?[0..stream_len], .sequence = sequence }
     else
         null;
+    // Only shell-enabled, private in-memory volumes serve direct job listings.
+    if (with_shell and op == 25) {
+        if (stream != null or (!standalone and h.owner != null)) return respond(h, error.Unsupported);
+        return respond(h, h.volume.list(access, path[0..path_len]));
+    }
     if (op > @backingInt(files.Operation.close))
         return respond(h, h.branch(op, access, data, retry));
     if (op > @backingInt(files.Operation.overwrite) and

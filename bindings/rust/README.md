@@ -44,6 +44,10 @@ The [jobs example](examples/jobs.rs) registers `os::sh()` for `yes`, `xargs`, `s
 and `gtimeout`. A positive sleep or a timeout requires `permissions.clock`, which defaults to false.
 Bare Wasm denies timers.
 
+`os.command.exec` also runs `mv`, `rm -f` and `ls` on the private volume without `os::fs()`.
+`mv` requires read and write access to the source and write access to the destination.
+`ls` lists visible entries in the current directory by default.
+
 `limits.timer_ms` accepts zero through 86,400,000 milliseconds and defaults to the maximum.
 Scopes can lower the ceiling. An explicit permission set without `clock: true` removes timer access.
 

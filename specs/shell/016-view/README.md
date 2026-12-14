@@ -36,6 +36,13 @@ The buffer host also accepts stdin as `-` for `cmp` and `diff`. One `cmp` operan
 Direct jobs require explicit files instead. They read each distinct key once in operand order.
 A missing read returns status 1. A denied read stops the job without output.
 
+Direct `ls [-1] [PATH]` requests names from the private volume. An omitted path or `.` selects the current directory.
+The volume checks read access before lookup. It returns the literal operand for a regular file.
+
+For a directory, list immediate children in byte order, including empty directories but excluding dot names.
+Terminate each name with LF. Above 16 KiB, exit 125 without a partial listing.
+Two operands or `-r` retain the exact file behavior.
+
 ## Laws and invariants
 
 Lookup admits 4096 entries and charges at most 16 MiB of equal-length key comparisons.

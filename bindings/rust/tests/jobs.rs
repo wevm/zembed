@@ -344,6 +344,63 @@ fn utilities_share_only_scoped_files_at_use() -> Result<(), HostError> {
 }
 
 #[test]
+fn direct_file_jobs_obey_scoped_paths() -> Result<(), HostError> {
+    let os = Os::create_lite(os::Create::default().programs(vec![os::sh()]).files(vec![
+        ("/work/src/z".into(), b"keep".to_vec()),
+        ("/work/src/a".into(), b"move".to_vec()),
+        ("/work/src/.hidden".into(), vec![]),
+        ("/work/src/sub/file".into(), vec![]),
+        ("/work/other".into(), vec![]),
+    ]))?;
+    let view = os.scope(os::Scope {
+        cwd: Some("/work/src".into()),
+        programs: Some(vec!["ls".into(), "mv".into(), "rm".into()]),
+        permissions: Some(Permissions {
+            read: vec!["/work/src".into()],
+            write: vec!["/work/src/a".into(), "/work/src/b".into()],
+            ..Default::default()
+        }),
+        ..Default::default()
+    })?;
+    assert_eq!(view.capabilities().commands, ["ls", "mv", "rm"]);
+    let run = |name, args| {
+        view.command.exec(Options {
+            name,
+            args,
+            ..Default::default()
+        })
+    };
+    let denied = receipt(Status::Failed, b"", 2);
+    // Listing charges for argument and reply bytes in addition to each poll.
+    assert_eq!(
+        run("ls", &["/work/other"])?,
+        receipt(Status::Failed, b"", 13)
+    );
+    assert_eq!(run("mv", &["a", "z"])?, denied);
+    assert_eq!(run("mv", &["z", "b"])?, denied);
+    assert_eq!(run("rm", &["-f", "z"])?, denied);
+    assert_eq!(
+        run("ls", &[])?,
+        receipt(Status::Exited(0), b"a\nsub\nz\n", 11)
+    );
+    let ok = receipt(Status::Exited(0), b"", 2);
+    assert_eq!(run("mv", &["a", "b"])?, ok);
+    assert_eq!(run("ls", &["b"])?, receipt(Status::Exited(0), b"b\n", 6));
+    assert_eq!(
+        os.command.exec(Options {
+            name: "cat",
+            args: &["src/b"],
+            ..Default::default()
+        })?,
+        receipt(Status::Exited(0), b"move", 12)
+    );
+    assert_eq!(run("rm", &["-f", "b"])?, ok);
+    assert_eq!(run("rm", &["-f", "b"])?, ok);
+    assert_eq!(run("ls", &[])?, receipt(Status::Exited(0), b"sub\nz\n", 9));
+    Ok(())
+}
+
+#[test]
 fn cancelled_and_limited_utilities_do_not_write() -> Result<(), HostError> {
     let os = Os::create_lite(
         os::Create::default()

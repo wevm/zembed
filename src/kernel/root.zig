@@ -41,7 +41,8 @@ pub const Limits = struct {
 };
 pub const File = struct {
     id: u32,
-    kind: enum { read, write, append },
+    // The SDK bridges use this order. A rename carries its destination in data.
+    kind: enum { read, write, append, rename, rm, list },
     path: Bytes,
     data: Bytes = "",
 };
@@ -316,7 +317,8 @@ pub const Job = struct {
         if (self.image.status != null) return;
         self.image.status = status;
         for (&self.image.processes) |*p| {
-            if (p.phase == .file and p.kind != .read) self.image.status = .uncertain;
+            if (p.phase == .file and p.kind != .read and p.kind != .list)
+                self.image.status = .uncertain;
             if (p.phase != .free) p.phase = .done;
         }
         self.active = null;
@@ -492,13 +494,24 @@ pub const Job = struct {
         if (file.path.len > p.path.len or file.data.len > size) return self.stop(.limited);
         p.id = file.id;
         p.kind = file.kind;
-        if (!(if (file.kind == .read) im.limits.read else im.limits.write)) {
+        const allowed = switch (file.kind) {
+            .read, .list => im.limits.read,
+            .write, .append, .rm => im.limits.write,
+            .rename => im.limits.read and im.limits.write,
+        };
+        if (!allowed) {
             p.response = .denied;
             return;
         }
         if (!self.charge(@intCast(file.data.len))) return;
         if (std.mem.startsWith(u8, file.path, "/tmp/")) {
-            if (!(if (file.kind == .read) im.limits.scratch_read else im.limits.scratch_write)) {
+            // Only the volume can rename, remove or list. It checks both rename paths.
+            const granted = switch (file.kind) {
+                .read => im.limits.scratch_read,
+                .write, .append => im.limits.scratch_write,
+                else => false,
+            };
+            if (!granted) {
                 p.response = .denied;
                 return;
             }

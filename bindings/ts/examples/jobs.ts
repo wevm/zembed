@@ -15,13 +15,23 @@ const report = command({
 
 await using os = await Os.create({
   files: { '/work/list': 'b\na\n' },
-  permissions: { clock: true, read: ['/work/list'] },
+  permissions: { clock: true, read: ['/work'], write: ['/work/list', '/work/saved'] },
   programs: [report, sh()],
 })
 const reader = os.scope({ permissions: { read: ['/work/list'] }, programs: ['cat', 'sort'] })
 const input = await reader.command.exec({ args: ['list'], name: 'cat' })
 const sorted = await reader.command.exec({ name: 'sort', stdin: input.stdout })
 if (new TextDecoder().decode(sorted.stdout) !== 'a\nb\n') throw new Error('unexpected order')
+
+const files = os.scope({ programs: ['ls', 'mv', 'rm'] })
+const moved = await files.command.exec({ args: ['list', 'saved'], name: 'mv' })
+Assert.equal(moved.status, 'exited')
+Assert.equal(moved.code, 0)
+const entries = await files.command.exec({ name: 'ls' })
+Assert.equal(new TextDecoder().decode(entries.stdout), 'saved\n')
+const removed = await files.command.exec({ args: ['-f', 'saved'], name: 'rm' })
+Assert.equal(removed.status, 'exited')
+Assert.equal(removed.code, 0)
 
 const tools = os.scope({ limits: { ioBytes: 4096, outputBytes: 4, timerMs: 1000 } })
 const yes = await tools.command.exec({ name: 'yes' })

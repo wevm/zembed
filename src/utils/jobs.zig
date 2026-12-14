@@ -16,7 +16,7 @@ pub const names = [_]Bytes{
     "sort", "sponge",   "tac",   "tail",    "tee",    "tr",      "true",   "unexpand", "uniq",
     "wc",   "gtimeout", "sleep", "timeout", "xargs",  "yes",     "factor", "numfmt",   "tsort",
 } ++ utils.binary_names ++ inspect.names ++ utils.archive_names ++ [_]Bytes{
-    "cp", "date", "env", "envsubst", "printenv", "realpath", "split", "touch", "truncate",
+    "cp", "date", "env", "envsubst", "mv", "printenv", "realpath", "rm", "split", "touch", "truncate",
 };
 
 pub fn supports(name: Bytes) bool {
@@ -30,6 +30,7 @@ pub fn admit(name: Bytes, args: []const Bytes) bool {
     if (!supports(name) or !utils.supportsOptions(name, args)) return false;
     if (eq(name, "cat")) return args.len == 0 or (args.len == 1 and args[0].len != 0);
     if (eq(name, "date")) return args.len >= 3;
+    if (eq(name, "rm")) return args.len == 2 and eq(args[0], "-f");
     if (eq(name, "split")) return args.len >= 2 and args.len <= 3 and eq(args[0], "-n");
     if (eq(name, "truncate")) return args.len == 3 and eq(args[1], "0");
     if (eq(name, "touch")) return args.len == 1;
@@ -164,6 +165,11 @@ fn inputFile(name: Bytes, args: []const Bytes) ?Bytes {
 fn start(ctx: *kernel.Context, state: *State, env: []const utils.Entry) kernel.Action {
     const args = ctx.args;
     if (!admit(ctx.name, args)) return .{ .exit = 2 };
+    if (eq(ctx.name, "mv") or eq(ctx.name, "rm")) {
+        state.stage = 4;
+        if (eq(ctx.name, "rm")) return .{ .file = .{ .kind = .rm, .id = 1, .path = args[1] } };
+        return .{ .file = .{ .kind = .rename, .id = 1, .path = args[0], .data = args[1] } };
+    }
     if (eq(ctx.name, "touch") or eq(ctx.name, "truncate")) {
         // Both the private volume and kernel scratch create missing files on empty append.
         state.stage = 4;
@@ -248,7 +254,7 @@ fn pollUtility(ctx: *kernel.Context, env: []const utils.Entry, comptime cat_only
             if (cat_only) return .fail;
             const bytes = switch (ctx.reply orelse return .fail) {
                 .ok => |data| data,
-                .missing => return .{ .exit = 1 },
+                .missing => return .{ .exit = if (eq(ctx.name, "rm")) 0 else 1 },
                 .denied, .uncertain => return .fail,
             };
             if (ctx.args.len == 0) return .fail;
