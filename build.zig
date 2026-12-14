@@ -272,6 +272,10 @@ pub fn build(b: *std.Build) void {
     tools.dependOn(&zembed_cell.step);
     const hosts = b.step("test-hosts", "Check migration, wasm fleets and typed cells");
     const native_tests = b.step("test-native", "Run corpora, module graphs and benchmark smoke tests");
+    const corpora = b.step("test-corpora", "Run module graphs and the three fuzz corpora");
+    const benchmarks = b.step("test-benchmarks", "Run benchmark smoke tests and the Linux fleet");
+    native_tests.dependOn(corpora);
+    native_tests.dependOn(benchmarks);
 
     const sdk_parity = b.addExecutable(.{
         .name = "sdk-parity",
@@ -303,7 +307,7 @@ pub fn build(b: *std.Build) void {
         .imports = &.{.{ .name = "sdk", .module = sdk }},
     }) });
     b.step("fuzz-store", "Fuzz stored file recovery through the Zig SDK").dependOn(&b.addRunArtifact(store_fuzz).step);
-    native_tests.dependOn(&b.addRunArtifact(store_fuzz).step);
+    corpora.dependOn(&b.addRunArtifact(store_fuzz).step);
 
     const file_bench = b.addExecutable(.{ .name = "bench-files", .root_module = b.createModule(.{
         .root_source_file = b.path("bench/files.zig"),
@@ -460,7 +464,7 @@ pub fn build(b: *std.Build) void {
         jsmod_run.addArg("tests/js/modules.txt");
         if (b.option([]const u8, "jsmod-case", "Run one jsmod case by name")) |name| jsmod_run.addArgs(&.{ "--only", name });
         b.step("jsmod", "Run ES module graphs on the engine against their recorded output").dependOn(&jsmod_run.step);
-        native_tests.dependOn(&jsmod_run.step);
+        corpora.dependOn(&jsmod_run.step);
     }
 
     // The snapshot reader reads bytes from outside the process, so it is fuzzed past the
@@ -469,7 +473,7 @@ pub fn build(b: *std.Build) void {
     // step: zig build fuzz-snapshot --fuzz=N.
     const snapshot_fuzz = b.addTest(.{ .root_module = b.createModule(.{ .root_source_file = b.path("src/snapshot_fuzz.zig"), .target = target, .optimize = .ReleaseSafe }) });
     b.step("fuzz-snapshot", "Fuzz the snapshot reader past its checksum: zig build fuzz-snapshot --fuzz[=N]").dependOn(&b.addRunArtifact(snapshot_fuzz).step);
-    native_tests.dependOn(&b.addRunArtifact(snapshot_fuzz).step);
+    corpora.dependOn(&b.addRunArtifact(snapshot_fuzz).step);
 
     const type_fuzz = b.addTest(.{ .root_module = b.createModule(.{
         .root_source_file = b.path("tests/typescript.zig"),
@@ -479,7 +483,7 @@ pub fn build(b: *std.Build) void {
     }) });
     const type_corpus = b.addRunArtifact(type_fuzz);
     b.step("fuzz-typescript", "Fuzz type erasure through a cell").dependOn(&type_corpus.step);
-    native_tests.dependOn(&type_corpus.step);
+    corpora.dependOn(&type_corpus.step);
 
     // Tidy: layering, banned APIs, prose, and formatting.
     const tidy_run = parallel(b.addRunArtifact(devTool(b, "tidy", "tools/tidy.zig", &.{})));
@@ -763,7 +767,7 @@ pub fn build(b: *std.Build) void {
     bench.addPassthruArgs();
     b.step("bench", "Compare workload time and peak memory on local JS engines").dependOn(&bench.step);
     smoke.addArgs(&.{ "--bench", "1" });
-    native_tests.dependOn(&smoke.step);
+    benchmarks.dependOn(&smoke.step);
     const density = hostTool(b, "cell-memory", "bench/memory.zig", &.{.{ .name = "backend", .module = host_cell }});
     const measure = b.addRunArtifact(density);
     measure.addArg(b.option([]const u8, "cells", "Number of concurrent cells") orelse "100");
@@ -772,7 +776,7 @@ pub fn build(b: *std.Build) void {
     if (b.graph.host.result.os.tag == .linux and b.graph.host.result.cpu.arch == .x86_64) {
         const fleet = parallel(b.addRunArtifact(density));
         fleet.addArg("512");
-        native_tests.dependOn(&fleet.step);
+        benchmarks.dependOn(&fleet.step);
     }
     cell_metrics_run.addArgs(&.{ "--djs", b.option([]const u8, "cell-metrics-djs", "djs CLI binary for the cell metrics") orelse "" });
     cell_metrics_run.addArgs(&.{ "--ibex", b.option([]const u8, "cell-metrics-ibex", "ibex CLI binary for the cell metrics") orelse "" });

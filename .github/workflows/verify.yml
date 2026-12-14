@@ -5,10 +5,10 @@ on:
   pull_request:
   workflow_dispatch:
 
-# Queue each PR separately. Main checks can overlap a release from an earlier push.
+# Superseded PRs must release their Mac slots. Never interrupt a main release.
 concurrency:
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
   group: verify-${{ github.event_name == 'push' && github.run_id || github.ref }}
-  queue: max
 
 jobs:
   changes:
@@ -399,24 +399,27 @@ jobs:
         run: '"$ZIG" build test:js -Dtest262-shard=${{ matrix.shard }} --error-style minimal'
 
   verify:
-    name: ${{ matrix.os.name }} ${{ matrix.part.name }}
+    name: ${{ matrix.name }}
     needs: changes
     if: github.event_name == 'pull_request' || needs.changes.outputs.changed == 'true'
     concurrency:
       cancel-in-progress: true
-      group: verify-${{ github.ref }}-${{ matrix.os.name }}-${{ matrix.part.name }}
+      group: verify-${{ github.ref }}-${{ matrix.name }}
     strategy:
       fail-fast: false
       matrix:
-        os:
-          - { name: Linux, runner: ubuntu-24.04 }
-          - { name: macOS, runner: macos-26 }
-        part:
-          - { name: Checks, group: 'test:zig:checks' }
-          - { name: Tests, group: 'test:zig:e2e' }
-          - { name: WebAssembly, group: 'test:zig:wasm' }
-          - { name: Simulation, group: 'test:zig:simulation' }
-    runs-on: ${{ needs.changes.outputs.changed == 'true' && matrix.os.runner || 'ubuntu-24.04' }}
+        include:
+          - { name: Linux Checks, runner: ubuntu-24.04, group: 'test:zig:checks' }
+          - { name: Linux Corpora, runner: ubuntu-24.04, group: test-corpora }
+          # The benchmark and jsdiff share the stripped native cell.
+          - { name: Linux Tests, runner: ubuntu-24.04, group: 'test-benchmarks jsdiff' }
+          - { name: Linux WebAssembly, runner: ubuntu-24.04, group: 'test:zig:wasm' }
+          - { name: Linux Simulation, runner: ubuntu-24.04, group: 'test:zig:simulation' }
+          - { name: macOS Checks, runner: macos-26, group: 'test:zig:checks' }
+          - { name: macOS Tests, runner: macos-26, group: 'test:zig:e2e' }
+          - { name: macOS WebAssembly, runner: macos-26, group: 'test:zig:wasm' }
+          - { name: macOS Simulation, runner: macos-26, group: 'test:zig:simulation' }
+    runs-on: ${{ needs.changes.outputs.changed == 'true' && matrix.runner || 'ubuntu-24.04' }}
     timeout-minutes: 15
 
     steps:
@@ -428,7 +431,7 @@ jobs:
         if: needs.changes.outputs.changed == 'true'
         uses: ./.github/actions/tools
         with:
-          cache: verify-${{ matrix.part.name }}
+          cache: verify-${{ matrix.name }}
 
       # Node 22 crashes in WASI fd_write on macOS arm64 during snapshot migration.
       - name: Install Node
@@ -439,4 +442,4 @@ jobs:
 
       - name: Run tests
         if: needs.changes.outputs.changed == 'true'
-        run: '"$ZIG" build ${{ matrix.part.group }} -j4 -Dwasm-opt="$WASM_OPT" --error-style minimal'
+        run: '"$ZIG" build ${{ matrix.group }} -j4 -Dwasm-opt="$WASM_OPT" --error-style minimal'
