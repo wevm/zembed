@@ -1,0 +1,86 @@
+# SH-010. Utility dispatch
+
+**A utility consumes literal arguments and explicit byte grants, without a host process.**
+
+## Motivation
+
+A program name does not establish which options, operands or resources a host supports.
+An inspection must reject unsupported operations before a script writes its first byte.
+
+## Design
+
+```text
+name + argv -> grammar -> host policy -> bounded call -> status and bytes
+                              |                |
+                         private paths    explicit grants
+```
+
+The [dispatcher](../../../src/utils/root.zig) recognizes 91 of 97 names in the reference registry.
+It omits `install`, `yes`, `sleep`, `xargs`, `timeout` and `gtimeout`.
+The host must reject these names unless a separate program serves them.
+Count aliases separately. No name implies full flag parity.
+
+Four extra builtins supply `echo [-n]`, `printf` with string conversions, `true` and `false`.
+`cat` concatenates literal keys and stdin at `-`. `env` and `printenv` list only supplied entries.
+`printenv NAME` requires that name. Neither program launches another command.
+
+Five extra names read virtual facts: `hostname`, `id`, `nproc`, `uname` and `whoami`.
+Each prints the matching value and a newline. `which` searches the supplied command list only.
+`date [-u] [-d @SECONDS] FORMAT` prints UTC seconds, date or time with `+%s`, `+%F` or `+%T`.
+Without `-d`, it requires the `date` fact in seconds. Accept 0 through 253402300799.
+
+`supportsOptions` checks grammar, never authority. `inputFile` identifies a single trailing
+file operand for selected line filters and selectors when the shorter form accepts stdin.
+The host checks that path before execution. It must reject modes it cannot serve.
+
+The direct call takes up to 4096 arguments of at most 1 MiB each and 16 MiB of stdin.
+It borrows caller storage for disjoint inputs, targets, scratch and both outputs.
+`Missing`, `Unsupported`, `Denied` and `Limit` distinguish dispatch failures from exit statuses.
+
+The [job adapter](../../../src/utils/jobs.zig) uses a 64 KiB process slot. `cat` streams stdin.
+Other filters buffer up to 16 KiB each of input and output, with 1024 diagnostic bytes.
+File requests cover one input or one `tee` or `sponge` destination. No timer or subprocess runs.
+
+## Laws and invariants
+
+The host intersects parent grants and ceilings at each scope, job, fork and restore.
+It validates restored state and binds it to the original program and principal before dispatch.
+No job image grants access. The host supplies current environment entries at each poll.
+
+Each file request requires a fresh check of its resolved target and operation.
+Record the request ID and outcome durably before delivery. Never repeat an uncertain mutation.
+Save pipe and pending count with the [cursor](../015-cursor/README.md).
+
+## Alternatives
+
+Executing a local binary would inherit host authority and make results depend on installation.
+Whole-input calls simplify bounded sorting but cannot suspend inside a comparison.
+Input byte charges alone do not bound CPU time. Hosts must enforce independent work limits.
+
+## Verification
+
+Run `zig build test-utils` for the [example](../../../examples/utils.zig) and the
+[native cut](../../../tests/sim/utility_cut.ts). The latter transfers one stream after SIGKILL
+to a fresh Wasm instance. It does not transfer a whole job or a durable store.
+
+Run the [job simulation](../../../tests/sim/utils.zig) in a checkout with the kernel:
+
+```sh
+# Move each pipeline after every step at pipe capacities 1 through 16.
+zig run --dep kernel --dep utility_jobs -Mroot=tests/sim/utils.zig \
+  -Mkernel=src/kernel/root.zig --dep kernel --dep utils \
+  -Mutility_jobs=src/utils/jobs.zig -Mutils=src/utils/root.zig
+```
+
+The [SDK examples](examples/) require the shell SDK. Each runs the same numeric sort and
+removes `sort` in a child scope. This checks one pipeline, not every utility or transfer pair.
+
+## References
+
+- [Host duties](../../../site/src/content/utilities.md) describe grants and isolation.
+- [Shell](../000-overview/README.md) owns inspection and routing.
+
+### Prior art
+
+The [registry](https://github.com/nanocodexyz/nanocode/blob/3bd6e6f9e1b4343e962145e738f57ea18c12ac04/crates/patches/psh/crates/psh-utils/src/lib.rs#L98-L620)
+defines 83 entries and 97 names for comparison. A match on a name alone does not qualify a replacement.

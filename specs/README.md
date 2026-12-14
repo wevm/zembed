@@ -66,6 +66,7 @@ or [JavaScript](javascript/000-overview/research/). Each paper ends with the evi
 - [SH-007 · Shell limits](shell/007-limits/README.md)
 - [SH-008 · Host isolation](shell/008-isolation/README.md)
 - [SH-009 · Recovery boundary](shell/009-recovery/README.md)
+- [SH-010 · Utility dispatch](shell/010-utilities/README.md)
 - [SH-011 · Selection](shell/011-selection/README.md)
 - [SH-012 · Line filters](shell/012-lines/README.md)
 - [SH-013 · Binary filters](shell/013-binary/README.md)
@@ -74,6 +75,9 @@ or [JavaScript](javascript/000-overview/research/). Each paper ends with the evi
 - [SH-016 · Named snapshot views](shell/016-view/README.md)
 - [SH-017 · File changes](shell/017-change/README.md)
 - [SH-018 · Archives](shell/018-archives/README.md)
+- [SH-019 · Finite filters and random choices](shell/019-misc/README.md)
+- [SH-020 · Private metadata](shell/020-metadata/README.md)
+- [SH-021 · Patches and blob IDs](shell/021-patch/README.md)
 
 ### Python
 

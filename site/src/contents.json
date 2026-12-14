@@ -18,6 +18,7 @@
   "Programs": [
     "cells",
     "shell",
+    "utilities",
     "typescript",
     "tools",
     "libraries"

@@ -103,9 +103,9 @@ To install only the listed programs, use [`zembed/lite`](bindings/ts/examples/fi
 | Program | Register | Description | Status |
 | :--- | :--- | :--- | :---: |
 | [JavaScript](#javascript) | `javascript` | An embedded JavaScript interpreter with [Code Mode](#usage) and resumable sessions. | ✅ |
-| [Shell](#shell) | `sh` | An embedded shell with pipes, redirection and a subset of Unix utilities. | Opt-in |
+| [Shell](#shell) | `sh` | An opt-in shell with pipes, redirection and a subset of Unix utilities. | ✅ |
 | [Python](#python) | `python` | An embedded Python interpreter with a subset of the standard library. | 🔜 |
-| [Commands](#commands) | `command` | Host functions with command names, arguments, standard streams and exit codes. | Opt-in |
+| [Commands](#commands) | `command` | Host functions with command names, arguments, standard streams and exit codes. | ✅ |
 | [Filesystem](#filesystem) | `fs` | A private in-memory filesystem with byte ranges and versioned text edits. | ✅ |
 
 ### JavaScript
@@ -148,7 +148,6 @@ try {
 [Zembed’s shell](specs/shell/000-overview/) inspects the whole script before it runs a command. The [TypeScript](bindings/ts/examples/shell.ts) and [Zig](examples/shell.zig) examples share private files with the shell without starting host executables.
 
 ```ts
-// Check the script before it changes the private log.
 import { Os } from 'zembed/lite'
 import { fs, sh } from 'zembed/programs'
 
@@ -182,7 +181,6 @@ console.log(result.stdout)
 The [TypeScript](bindings/ts/examples/jobs.ts), [Zig](examples/jobs.zig) and [Rust](bindings/rust/examples/jobs.rs) examples separate binary output, diagnostics and exit status.
 
 ```ts
-// The pipe character stays in the argument.
 import { Os } from 'zembed/lite'
 import { command } from 'zembed/programs'
 
@@ -225,6 +223,8 @@ const { file } = await os.fs.readText({ path: 'price.txt' })
 const result = await os.fs.edit({ file, oldText: '19', newText: '21' })
 console.log(result.status)
 ```
+
+The [patch example](bindings/ts/examples/patch.ts) finds a price with `grep` and guards `applyPatch` with the file version. A failed hunk leaves all files unchanged. An open handle keeps its bytes across rename and unlink.
 
 ### Private branches
 
