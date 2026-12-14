@@ -38,6 +38,19 @@ pub const Layout = struct {
     effect: ?vm.Request = null,
     host: bool,
 
+    /// Only a handle or bound read method can observe a snapshot. Context exit just closes it.
+    pub fn liveReads(self: *const Layout) [16]bool {
+        var live: [16]bool = @splat(false);
+        for (self.stack[0..self.sp]) |slot| switch (slot) {
+            .file, .read => |id| live[id] = true,
+            else => {},
+        };
+        for (self.names[0..self.count]) |local| {
+            if (local.slot == .file) live[local.slot.file] = true;
+        }
+        return live;
+    }
+
     fn push(self: *Layout, slot: Slot) Invalid!void {
         if (self.sp == self.stack.len) return error.Invalid;
         self.stack[self.sp] = slot;

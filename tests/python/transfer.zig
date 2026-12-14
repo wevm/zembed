@@ -17,10 +17,18 @@ export fn start(len: u32) u32 {
     return py.startFiles(&body, data[0..len], policy) orelse 0;
 }
 
-export fn advance(len: u32, answer: i32) u32 {
+export fn id(len: u32) u32 {
+    return (py.pending(body[0..len]) orelse return 0).id;
+}
+
+export fn advance(len: u32, ticket: u32, answer: i32) u32 {
     const receipt: ?py.Receipt = if (answer == -1) null else .{
         .binding = policy.binding,
-        .request = py.pending(body[0..len]) orelse return 0,
+        .request = blk: {
+            var request = py.pending(body[0..len]) orelse return 0;
+            request.id = ticket;
+            break :blk request;
+        },
         .reply = if (answer == -2) .uncertain else .{ .ok = data[0..@intCast(answer)] },
     };
     const step = py.advanceFiles(&body, len, policy, receipt) orelse return 0;
@@ -29,12 +37,15 @@ export fn advance(len: u32, answer: i32) u32 {
 
 export fn inspect(len: u32) i32 {
     const bytes = body[0..len];
-    if (py.result(bytes)) |result| {
+    const view = py.inspectFiles(bytes) orelse return -1;
+    if (!std.meta.eql(view.policy, policy)) return -1;
+    if (view.exited) {
+        const result = py.result(bytes) orelse return -1;
         const text = if (result.code == 0) result.stdout else result.stderr;
         @memcpy(data[0..text.len], text);
         return -1 - @as(i32, @intCast(text.len));
     }
-    const request = py.pending(bytes) orelse return 0;
+    const request = view.request orelse return 0;
     if (!std.mem.eql(u8, request.path, "log")) return -1;
     if (request.kind == .read) return 1;
     if (request.kind != .append) return -1;

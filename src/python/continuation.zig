@@ -13,6 +13,7 @@ const magic = "ZPY00001";
 const allocator = if (@import("builtin").cpu.arch.isWasm()) std.heap.wasm_allocator else std.heap.smp_allocator;
 
 pub const capacity = 12288;
+const max_reply = 4096;
 pub const Request = vm.Request;
 pub const Policy = struct {
     /// The host binds tenant, workspace, job, invocation, source and program revision.
@@ -32,7 +33,7 @@ pub const FileState = struct {
     source: Bytes,
 };
 const isolated: Policy = .{ .binding = @splat(0), .fuel = 512, .read = false, .write = false };
-const Phase = enum(u8) { ready, waiting, done, failed };
+const Phase = enum(u8) { ready, waiting, done, failed, refused };
 
 fn bytes(r: *Reader) !Bytes {
     const text = try r.take(try r.takeInt(u16, .little));
@@ -151,13 +152,20 @@ const State = struct {
         if ((self.phase == .done) != (pc == m.code.len)) return error.Invalid;
         self.stdout = try bytes(&r);
         self.stderr = try bytes(&r);
-        if ((self.phase == .failed) != (self.stderr.len != 0)) return error.Invalid;
+        if ((self.phase == .failed or self.phase == .refused) != (self.stderr.len != 0))
+            return error.Invalid;
+        if (self.phase == .refused) {
+            const request = self.plan.effect orelse return error.Invalid;
+            if (allowed(self.policy, request) or !eq(self.stderr, "PermissionError\n"))
+                return error.Invalid;
+        }
         if (pc == 0 and (self.stdout.len != 0 or self.phase != .ready)) return error.Invalid;
         try m.stdout.write(self.stdout);
         try m.stderr.write(self.stderr);
         m.ticket = .{ .id = self.plan.effects, .pending = self.phase == .waiting };
         if (self.phase == .waiting and self.plan.effect == null) return error.Invalid;
-        if (self.used() > self.policy.fuel) return error.Invalid;
+        if (self.used() > self.policy.fuel or
+            (m.ticket.pending and self.used() == self.policy.fuel)) return error.Invalid;
         if (!self.exited()) try self.restoreSlots(&r);
         if (r.bufferedLen() != 0) return error.Invalid;
     }
@@ -181,11 +189,13 @@ const State = struct {
     }
 
     fn exited(self: *const State) bool {
-        return self.phase == .done or self.phase == .failed;
+        return self.phase == .done or self.phase == .failed or self.phase == .refused;
     }
 
     fn used(self: *const State) u32 {
-        return self.machine.pc + self.plan.effects - @as(u32, @intFromBool(self.phase == .waiting));
+        // A local refusal, like a pending call, consumed no host settlement.
+        const unsettled = self.phase == .waiting or self.phase == .refused;
+        return self.machine.pc + self.plan.effects - @as(u32, @intFromBool(unsettled));
     }
 
     fn save(self: *State, body: []u8) !Step {
@@ -206,8 +216,11 @@ const State = struct {
         try put(&w, m.stdout.buf[0..m.stdout.len]);
         try put(&w, m.stderr.buf[0..m.stderr.len]);
         if (!self.exited()) {
-            for (p.files[0..p.opened]) |file| {
-                if (eq(file.mode, "r")) try put(&w, file.data);
+            const live = p.liveReads();
+            for (p.files[0..p.opened], 0..) |file, i| {
+                if (eq(file.mode, "r")) {
+                    try put(&w, if (live[i] and !file.closed) file.data else "");
+                }
             }
             if (m.ticket.pending) {
                 try put(&w, m.request.path);
@@ -216,6 +229,13 @@ const State = struct {
             for (p.stack[0..m.sp], m.stack[0..m.sp]) |slot, value| try writeValue(&w, slot, value);
             for (p.names[0..p.count], 1..) |name, i|
                 try writeValue(&w, name.slot, m.modules[0].names.items[i].value);
+            if (m.ticket.pending) {
+                // Settlement replaces the two counted intent fields. Reserve the largest reply
+                // or terminal diagnostic before the host can dispatch an irreversible effect.
+                const base = w.end - 4 - m.request.path.len - m.request.data.len;
+                const extra: u32 = if (m.request.kind == .read) max_reply else "FileNotFoundError\n".len;
+                if (base + extra > capacity) return error.Invalid;
+            }
         }
         if (w.end > body.len) return error.Invalid;
         Sha.hash(scratch[40..w.end], scratch[8..40], .{});
@@ -232,7 +252,7 @@ const State = struct {
             if (proof.reply == .ok) {
                 if (!allowed(self.policy, m.request)) return error.Invalid;
                 const data = proof.reply.ok;
-                if (data.len > 4096 or !std.unicode.utf8ValidateSlice(data)) return error.Invalid;
+                if (data.len > max_reply or !std.unicode.utf8ValidateSlice(data)) return error.Invalid;
                 if (m.request.kind != .read and data.len != 0) return error.Invalid;
             }
             try m.@"resume"(proof.request.id, proof.reply);
@@ -243,7 +263,11 @@ const State = struct {
             try self.plan.next(ins);
             if (m.ticket.pending) {
                 if (!same(m.request, self.plan.effect orelse return error.Invalid)) return error.Invalid;
-                if (!allowed(self.policy, m.request)) try m.@"resume"(m.request.id, .denied);
+                if (!allowed(self.policy, m.request)) {
+                    try m.@"resume"(m.request.id, .denied);
+                    self.phase = .refused;
+                    return;
+                }
             }
         }
         self.phase = if (m.status) |code| (if (code == 0) .done else .failed) else if (m.ticket.pending) .waiting else .ready;
@@ -291,7 +315,7 @@ pub fn result(body: Bytes) ?vm.Result {
     var state: State = .{ .machine = m, .source = "", .plan = undefined, .policy = undefined };
     state.load(body) catch return null;
     if (!state.exited()) return null;
-    return .{ .stdout = state.stdout, .stderr = state.stderr, .code = @intFromBool(state.phase == .failed) };
+    return .{ .stdout = state.stdout, .stderr = state.stderr, .code = @intFromBool(state.phase != .done) };
 }
 
 /// Advance one reserved bytecode instruction without any host authority.
