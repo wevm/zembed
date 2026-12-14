@@ -27,6 +27,7 @@ unsafe extern "C" {
         write: u32,
     ) -> u32;
     fn jobs_buffer(handle: *mut c_void) -> *mut u8;
+    fn jobs_utilities(handle: *mut c_void);
     fn jobs_start(handle: *mut c_void, len: u32) -> u32;
     fn jobs_next(handle: *mut c_void) -> u32;
     fn jobs_state(handle: *mut c_void) -> *mut u8;
@@ -42,6 +43,7 @@ pub(crate) enum Frame<'a> {
     File(&'a [u8]),
     Poll(&'a [u8], &'a mut [u8]),
     Terminal(&'a [u8]),
+    Yield,
 }
 
 impl Drop for Job {
@@ -54,12 +56,7 @@ impl Drop for Job {
 impl Job {
     const CAPACITY: u32 = 256 << 10;
 
-    pub(crate) fn start(
-        fuel: u64,
-        memory: u32,
-        limits: crate::os::JobLimits,
-        encode: impl FnOnce(&mut [u8]) -> Result<u32, HostError>,
-    ) -> Result<Self, HostError> {
+    fn new(fuel: u64, memory: u32) -> Result<Self, HostError> {
         #[expect(
             clippy::cast_precision_loss,
             reason = "The machine caps fuel at ten billion."
@@ -70,7 +67,26 @@ impl Job {
         if ptr.is_null() {
             return Err(HostError::Limit);
         }
-        let mut job = Self(ptr);
+        // SAFETY: The new job owns a writable 256 KiB buffer. Initialize even the unused tail.
+        unsafe { jobs_buffer(ptr).write_bytes(0, Self::CAPACITY as usize) };
+        Ok(Self(ptr))
+    }
+
+    pub(crate) fn utilities() -> Result<Self, HostError> {
+        let job = Self::new(0, u32::MAX)?;
+        // SAFETY: The fresh handle exclusively owns the buffer for the bounded registry frame.
+        unsafe { jobs_utilities(job.0) };
+        Ok(job)
+    }
+
+    pub(crate) fn start(
+        fuel: u64,
+        memory: u32,
+        limits: crate::os::JobLimits,
+        encode: impl FnOnce(&mut [u8]) -> Result<u32, HostError>,
+    ) -> Result<Self, HostError> {
+        let mut job = Self::new(fuel, memory)?;
+        let ptr = job.0;
         // SAFETY: Only scalar limits reach the new handle before admission.
         let status = unsafe {
             jobs_limits(
@@ -85,8 +101,6 @@ impl Job {
         if status != 0 {
             return Err(HostError::Limit);
         }
-        // SAFETY: The new job owns a writable 256 KiB buffer. Initialize even the unused tail.
-        unsafe { jobs_buffer(ptr).write_bytes(0, Self::CAPACITY as usize) };
         let len = encode(job.buffer())?;
         if len > Self::CAPACITY {
             return Err(HostError::Limit);
@@ -122,16 +136,9 @@ impl Job {
                 Ok(Frame::Poll(self.buffer(), state))
             }
             3 => Ok(Frame::File(self.buffer())),
+            4 => Ok(Frame::Yield),
             _ => Err(HostError::Driver(Error::InvalidReport)),
         }
-    }
-
-    pub(crate) fn deny_file(&mut self, slot: u32, id: u32) -> Result<(), HostError> {
-        // SAFETY: The job owns the pending request. Denied carries no buffer bytes.
-        if unsafe { jobs_complete(self.0, slot, id, 3, 0) } != 0 {
-            return Err(HostError::Driver(Error::InvalidReport));
-        }
-        Ok(())
     }
 
     pub(crate) fn reply(&mut self, len: u32) -> Result<(), HostError> {
@@ -140,6 +147,25 @@ impl Job {
         }
         // SAFETY: The job owns len initialized bytes. No poll borrow remains.
         unsafe { jobs_reply(self.0, len) };
+        Ok(())
+    }
+
+    pub(crate) fn complete(
+        &mut self,
+        slot: u32,
+        id: u32,
+        tag: u32,
+        data: &[u8],
+    ) -> Result<(), HostError> {
+        let len = u32::try_from(data.len()).map_err(|_overflow| HostError::Limit)?;
+        self.buffer()
+            .get_mut(..data.len())
+            .ok_or(HostError::Limit)?
+            .copy_from_slice(data);
+        // SAFETY: The buffer borrow ended. The bridge checks the pending slot, id and tag.
+        if unsafe { jobs_complete(self.0, slot, id, tag, len) } != 0 {
+            return Err(HostError::Driver(Error::InvalidReport));
+        }
         Ok(())
     }
 

@@ -73,7 +73,7 @@ impl Shell {
     pub(super) fn new(view: &Scoped, fs: &files::Files) -> Self {
         Self {
             shared: Arc::clone(&view.shared),
-            access: fs.access.clone(),
+            access: if fs.enabled { fs.access.clone() } else { None },
             grants: view.grants.clone(),
         }
     }

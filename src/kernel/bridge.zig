@@ -2,7 +2,6 @@
 //! All integers use little endian. Strings and byte vectors start with a u32 length.
 const std = @import("std");
 const kernel = @import("kernel");
-const utils = @import("utils");
 const utility_jobs = @import("utility_jobs");
 const wasm = @import("builtin").cpu.arch.isWasm();
 const gpa = if (wasm) std.heap.wasm_allocator else std.heap.smp_allocator;
@@ -107,6 +106,12 @@ export fn jobs_buffer(handle: *Handle) [*]u8 {
     return &handle.buffer;
 }
 
+export fn jobs_utilities(handle: *Handle) void {
+    var w = Writer{ .rest = &handle.buffer };
+    w.word(utility_jobs.names.len);
+    for (utility_jobs.names) |name| w.bytes(name);
+}
+
 export fn jobs_limits(handle: *Handle, pipe: u32, output: u32, io: f64, read: u32, write: u32) u32 {
     if (handle.job != null or pipe == 0 or pipe > 4096 or output > 65536) return 1;
     if (!(io >= 0 and io <= 9007199254740991 and @floor(io) == io)) return 1;
@@ -114,8 +119,8 @@ export fn jobs_limits(handle: *Handle, pipe: u32, output: u32, io: f64, read: u3
     handle.limits.pipe_bytes = pipe;
     handle.limits.output_bytes = output;
     handle.limits.io_bytes = @intFromFloat(io);
-    handle.limits.read = read == 1;
-    handle.limits.write = write == 1;
+    handle.limits.scratch_read = read == 1;
+    handle.limits.scratch_write = write == 1;
     return 0;
 }
 
@@ -139,8 +144,8 @@ export fn jobs_start(handle: *Handle, len: u32) u32 {
         // Only a host-selected utility slot can run native code, even for a known name.
         program.* = switch (kind) {
             0 => .{ .name = owned, .run = external },
-            1 => if (utils.supports(owned))
-                .{ .name = owned, .run = utility_jobs.poll, .portable = true }
+            1 => if (utility_jobs.supports(owned))
+                utility_jobs.program(owned)
             else
                 return 2,
             else => return 1,
@@ -232,12 +237,17 @@ export fn jobs_reply(handle: *Handle, len: u32) void {
     const action = r.action(handle) catch return job.submit(.fail, 1);
     const slot = job.active orelse return;
     job.submit(if (r.rest.len == 0) action else .fail, 1);
-    if (job.pending(slot) != null) handle.file_slot = slot;
+    // Host callbacks have no private volume binding, even beside a registered utility.
+    if (job.pending(slot)) |file| {
+        const resumed = job.complete(slot, file.id, .denied);
+        std.debug.assert(resumed);
+    }
 }
 
 export fn jobs_complete(handle: *Handle, slot: u32, id: u32, tag: u32, len: u32) u32 {
     const job = handle.job orelse return 1;
-    if (!handle.dispatched or handle.file_slot != slot or len > 65536) return 1;
+    // One extra byte lets the kernel report the same limited receipt as the Zig driver.
+    if (!handle.dispatched or handle.file_slot != slot or len > 65537) return 1;
     if (tag != 1 and len != 0) return 1;
     const reply: kernel.Reply = switch (tag) {
         1 => .{ .ok = handle.buffer[0..len] },

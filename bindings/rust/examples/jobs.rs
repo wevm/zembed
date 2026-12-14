@@ -1,4 +1,4 @@
-//! Run a trusted command without a shell or host process.
+//! Run direct utilities and a trusted command without a shell script or host process.
 use std::io::{self, Write};
 use zembed::{
     Os,
@@ -9,6 +9,20 @@ use zembed::{
 };
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
+    // The shell registration supplies utilities without granting direct filesystem access.
+    let tools = Os::create_lite(
+        os::Create::default()
+            .programs(vec![os::sh()])
+            .files(vec![("/work/list".into(), b"b\na\n".to_vec())]),
+    )?;
+    let sorted = tools.command.exec(Options {
+        name: "sort",
+        args: &["/work/list"],
+        ..Options::default()
+    })?;
+    assert_eq!(sorted.status, Status::Exited(0));
+    assert_eq!(sorted.stdout, b"a\nb\n");
+
     let os = Os::create_lite(
         os::Create::default().programs(vec![os::command("emit", |ctx| {
             assert_eq!(ctx.args, ["a | b"]);

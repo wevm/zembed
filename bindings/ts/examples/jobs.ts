@@ -1,6 +1,6 @@
-/** Run a trusted byte command without an interpreter or filesystem. @module */
+/** Run direct utilities and a trusted byte command under separate grants. @module */
 import { Os } from 'zembed/lite'
-import { command } from 'zembed/programs'
+import { command, sh } from 'zembed/programs'
 
 const report = command({
   name: 'report',
@@ -12,7 +12,12 @@ const report = command({
   },
 })
 
-await using os = await Os.create({ programs: [report] })
+await using os = await Os.create({ files: { '/work/list': 'b\na\n' }, programs: [report, sh()] })
+const reader = os.scope({ permissions: { read: ['/work/list'] }, programs: ['cat', 'sort'] })
+const input = await reader.command.exec({ args: ['list'], name: 'cat' })
+const sorted = await reader.command.exec({ name: 'sort', stdin: input.stdout })
+if (new TextDecoder().decode(sorted.stdout) !== 'a\nb\n') throw new Error('unexpected order')
+
 const view = os.scope({ limits: { fuel: 3 }, programs: ['report'] })
 const job = view.command.spawn({ args: ['a | b'], name: 'report' })
 const result = await job.wait()

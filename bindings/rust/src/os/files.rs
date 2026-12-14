@@ -187,6 +187,8 @@ pub(crate) struct Request<'a> {
 pub struct Files {
     pub(super) shared: Arc<Shared>,
     pub(super) access: Option<Arc<Access>>,
+    // A command can retain scoped workspace rights without exposing direct file methods.
+    pub(super) enabled: bool,
 }
 
 /// A read-only descriptor borrows its issuing view. Explicit close consumes the descriptor.
@@ -307,6 +309,7 @@ impl Files {
         Self {
             shared,
             access: None,
+            enabled: false,
         }
     }
 
@@ -314,6 +317,7 @@ impl Files {
         shared.lock().volume = Some(native::Volume::open()?);
         let root = Self {
             shared,
+            enabled: true,
             access: Some(Arc::new(Access {
                 cwd: "/work".into(),
                 read: "/work".into(),
@@ -328,14 +332,13 @@ impl Files {
                 ..Request::default()
             })?;
         }
-        root.scope(options.cwd, options.permissions, true)
+        root.scope(options.cwd, options.permissions)
     }
 
     pub(super) fn scope(
         &self,
         cwd: Option<String>,
         permissions: Option<Permissions>,
-        enabled: bool,
     ) -> Result<Self, HostError> {
         let mut access = self.access.clone();
         if cwd.is_some() || permissions.is_some() {
@@ -347,18 +350,20 @@ impl Files {
                 child.read = roots(&p.read)?;
                 child.write = roots(&p.write)?;
             }
-            self.call(Request {
+            let request = Request {
                 op: 0,
                 path: child.cwd.as_bytes(),
                 a: child.read.as_bytes(),
                 b: child.write.as_bytes(),
                 ..Request::default()
-            })?;
+            };
+            self.with_workspace(|volume, parent| volume.call(parent, request))?;
             access = Some(Arc::new(child));
         }
         Ok(Self {
             shared: Arc::clone(&self.shared),
-            access: if enabled { access } else { None },
+            access,
+            enabled: self.enabled,
         })
     }
 
@@ -367,6 +372,18 @@ impl Files {
     }
 
     fn with_volume<T>(
+        &self,
+        run: impl FnOnce(&mut native::Volume, &Access) -> Result<T, HostError>,
+    ) -> Result<T, HostError> {
+        self.with_workspace(|volume, access| {
+            if !self.enabled {
+                return Err(HostError::Denied);
+            }
+            run(volume, access)
+        })
+    }
+
+    fn with_workspace<T>(
         &self,
         run: impl FnOnce(&mut native::Volume, &Access) -> Result<T, HostError>,
     ) -> Result<T, HostError> {

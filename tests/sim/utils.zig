@@ -15,14 +15,48 @@ fn pipeline(ctx: *kernel.Context) kernel.Action {
 
 const programs = [_]kernel.Program{
     .{ .name = "pipeline", .run = pipeline, .portable = true },
-    .{ .name = "jq", .run = jobs.poll, .portable = true },
-    .{ .name = "sort", .run = jobs.poll, .portable = true },
-    .{ .name = "cat", .run = jobs.poll, .portable = true },
-    .{ .name = "tee", .run = jobs.poll, .portable = true },
+    .{ .name = "parent", .run = parent, .portable = true },
+    jobs.program("jq"),
+    jobs.program("sort"),
+    jobs.program("cat"),
+    jobs.program("tee"),
+    // Only this host supplies an environment, outside the direct command registry.
     .{ .name = "printenv", .run = jobs.poll, .portable = true },
 };
 
+fn parent(ctx: *kernel.Context) kernel.Action {
+    if (!ctx.initial) return .{ .exit = ctx.code };
+    if (ctx.clock == null) return .{ .pipeline = &.{
+        .{ .name = "tee", .args = &.{"/work/log"} },
+        .{ .name = "cat", .args = &.{ "a", "b" } },
+    } };
+    ctx.child_args[0] = ctx.args[0];
+    ctx.child.* = .{ .name = "sort", .args = ctx.child_args[0..1] };
+    return .{ .pipeline = @as(*[1]kernel.Stage, ctx.child) };
+}
+
+fn admission(gpa: std.mem.Allocator) !void {
+    // A late invalid operand must stop the first stage before its write.
+    const invalid = try kernel.Job.init(gpa, &programs, .{ .name = "parent" }, .{});
+    defer invalid.deinit();
+    const refused = invalid.wait();
+    try expect(refused.status == .failed);
+    try expect(refused.fuel == 1);
+    var clock: u64 = 0;
+    const request: kernel.Request = .{
+        .name = "parent",
+        .clock = &clock,
+        .args = &.{"-n"},
+        .stdin = "11\n2\n",
+    };
+    try std.testing.expectError(error.Denied, kernel.Job.init(gpa, &programs, request, .{ .portable = true }));
+    const job = try kernel.Job.init(gpa, &programs, request, .{});
+    defer job.deinit();
+    try std.testing.expectEqualStrings("2\n11\n", job.wait().stdout);
+}
+
 pub fn main(init: std.process.Init) !void {
+    try admission(init.gpa);
     for (1..17) |capacity| {
         const first = try kernel.Job.init(init.gpa, &programs, .{
             .name = "pipeline",

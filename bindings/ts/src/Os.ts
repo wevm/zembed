@@ -123,9 +123,11 @@ type Programs = readonly (Command | Filesystem | JavaScript | Python | ShellProg
 type Valid<P extends Programs> = Extract<P[number], Command> extends never ? Builtins : Programs
 type Namespace<T> = T extends Command
   ? 'command'
-  : T extends { name: infer N extends Name }
-    ? N
-    : never
+  : T extends ShellProgram
+    ? 'command' | 'sh'
+    : T extends { name: infer N extends Name }
+      ? N
+      : never
 type Name = keyof Namespaces
 type Namespaces = {
   /** Commands run only by registration, without access to guest tools. */
@@ -198,7 +200,7 @@ function names(input: readonly string[], allowed: (name: string) => boolean) {
 
 // A command's /tmp belongs to its job, never to the workspace volume.
 function workspace<T extends { permissions?: Permissions }>(options: T, grants: Grants): T {
-  if (options.permissions === undefined || !grants.capabilities.commands) return options
+  if (options.permissions === undefined) return options
   keys(options.permissions, ['read', 'write'])
   const { read = [], write = [] } = options.permissions
   if (!Array.isArray(read) || !Array.isArray(write)) throw new HostError('unsupported')
@@ -211,7 +213,11 @@ function workspace<T extends { permissions?: Permissions }>(options: T, grants: 
     read: read.filter((root) => root !== '/tmp'),
     write: write.filter((root) => root !== '/tmp'),
   }
-  if (!grants.files && !grants.fs && (permissions.read.length || permissions.write.length))
+  if (
+    !grants.fs &&
+    grants.shell === undefined &&
+    (permissions.read.length || permissions.write.length)
+  )
     throw new HostError('denied')
   return { ...options, permissions }
 }
@@ -276,7 +282,10 @@ function view(machine: Machine, grants: Grants): Installed {
     ...(machine.jobs && {
       command: machine.jobs.view(grants.capabilities.commands ?? [], grants),
     }),
-    ...(machine.fs && grants.files && { fs: grants.files.fs }),
+    ...(machine.fs &&
+      grants.files && {
+        fs: grants.fs ? grants.files.fs : grants.files.scope({ permissions: {} }).fs,
+      }),
     ...(machine.engine && {
       js: {
         exec: async (options: Exec) => {
@@ -307,22 +316,22 @@ function view(machine: Machine, grants: Grants): Installed {
     scope(options) {
       if (machine.controller.signal.aborted) throw new HostError('closed')
       keys(options, [
-        ...(machine.fs ? ['cwd'] : []),
+        ...(grants.files ? ['cwd'] : []),
         ...(machine.fs || machine.jobs ? ['permissions'] : []),
         'limits',
         'programs',
         'tools',
       ])
       const next = restrict(grants, options)
-      const access = workspace(options, next)
+      const access = machine.jobs ? workspace(options, next) : options
       if (grants.files) {
         if (
           !grants.fs &&
+          grants.shell === undefined &&
           (options.cwd !== undefined || (!machine.jobs && options.permissions !== undefined))
         )
           throw new HostError('denied')
-        const files = grants.files.scope(access)
-        next.files = next.fs ? files : files.scope({ permissions: {} })
+        next.files = grants.files.scope(access)
       }
       return view(machine, next)
     },
@@ -417,10 +426,10 @@ export function createLite(options: create.Options = {}) {
 
 /** Explicit registration options. */
 export declare namespace createLite {
-  /** File options require a filesystem registration. */
+  /** Shell utilities can use a private workspace without exposing the filesystem namespace. */
   type Options<P extends Programs = Programs> = Pick<create.Options, 'limits'> &
     (P extends readonly [] ? { programs?: P } : { programs: P & Valid<P> }) &
-    ('fs' extends Namespace<P[number]> ? FileOptions : {}) &
+    (Extract<Namespace<P[number]>, 'fs' | 'sh'> extends never ? {} : FileOptions) &
     ('command' extends Namespace<P[number]> ? Pick<FileOptions, 'permissions'> : {})
 }
 
@@ -431,6 +440,7 @@ function registry(programs: Programs, includeDefaults: boolean) {
   let js: JavaScript | undefined
   let py: Python | undefined
   let sh: ShellProgram | undefined
+  let shellIndex: number | undefined
   for (const program of programs) {
     if (!program || typeof program !== 'object') throw new HostError('unsupported')
     if ('run' in program) {
@@ -452,25 +462,28 @@ function registry(programs: Programs, includeDefaults: boolean) {
     } else if (program.name === 'fs' && !fs) fs = program
     else if (program.name === 'js' && !js) js = program
     else if (program.name === 'py' && !py) py = program
-    else if (program.name === 'sh' && !sh) sh = program
-    else throw new HostError('unsupported')
+    else if (program.name === 'sh' && !sh) {
+      sh = program
+      shellIndex = commands.size
+    } else throw new HostError('unsupported')
   }
   if (includeDefaults) {
     js ??= { cells: {}, name: 'js', tools: {} }
     fs ??= { name: 'fs' }
   }
-  return { commands, fs, js, py, sh }
+  return { commands, fs, js, py, sh, shellIndex }
 }
 
 async function install(options: create.Options, includeDefaults: boolean) {
   keys(options, ['cwd', 'files', 'limits', 'permissions', 'programs'])
   const { programs = [] } = options
-  const { commands, fs, js, py, sh } = registry(programs, includeDefaults)
+  const { commands, fs, js, py, sh, shellIndex } = registry(programs, includeDefaults)
   if (js) keys(js, ['cells', 'name', 'tools'])
   if (py) keys(py, ['module', 'name'])
   if (sh) keys(sh, ['name'])
   if (fs) keys(fs, ['module', 'name'])
-  else keys(options, commands.size ? ['limits', 'permissions', 'programs'] : ['limits', 'programs'])
+  else if (!sh)
+    keys(options, commands.size ? ['limits', 'permissions', 'programs'] : ['limits', 'programs'])
   const tools = { ...js?.tools }
   for (const [name, handler] of Object.entries(tools)) {
     if (!name || typeof handler !== 'function') throw new HostError('unsupported')
@@ -482,7 +495,6 @@ async function install(options: create.Options, includeDefaults: boolean) {
   const grants = restrict(
     {
       capabilities: Object.freeze({
-        ...(commands.size && { commands: Object.freeze([...commands.keys()]) }),
         hostTools: Object.freeze(Object.keys(tools)),
         languages: Object.freeze(languages),
       }),
@@ -502,15 +514,27 @@ async function install(options: create.Options, includeDefaults: boolean) {
   )
   const machine: Machine = { controller: new AbortController(), engine: undefined, fs: !!fs, tools }
   // Snapshot grants and seed bytes before any program can suspend creation.
-  const access = workspace(options, grants)
+  const access = commands.size || sh ? workspace(options, grants) : options
   const input = (fs || sh) && structuredClone({ ...access, programs: undefined })
   const image = py?.module
   if (js) machine.engine = await openEngine(machine, js, grants)
-  if (commands.size) machine.jobs = await (await import('./internal/Jobs.js')).create(commands)
+  if (commands.size || sh) {
+    machine.jobs = await (await import('./internal/Jobs.js')).create(commands, shellIndex)
+    grants.capabilities = Object.freeze({ ...grants.capabilities, commands: machine.jobs.names })
+  }
   if (py) machine.python = await (await import('./internal/Python.js')).create(image)
   const volume =
     input && (await (await import('./internal/Files.js')).create({ ...input, ...fs, shell: !!sh }))
   if (volume) grants.files = volume.view
+  if (sh && volume) {
+    try {
+      for (const name of commands.keys())
+        if (volume.view.registered(name)) throw new HostError('unsupported')
+    } catch (error) {
+      volume.close()
+      throw error
+    }
+  }
   const root = view(machine, grants)
   async function close() {
     machine.engine = undefined

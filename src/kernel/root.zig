@@ -10,6 +10,8 @@ pub const Error = error{ Denied, Invalid, Limit, OutOfMemory, Missing };
 pub const Program = struct {
     name: Bytes,
     run: *const fn (*Context) Action,
+    /// Check the entire pipeline before any stage can submit a write.
+    admit: ?*const fn (Bytes, []const Bytes) bool = null,
     context: ?*anyopaque = null,
     /// Certifies a canonical, pointer-free continuation without external state.
     portable: bool = false,
@@ -20,6 +22,8 @@ pub const Request = struct {
     args: []const Bytes = &.{},
     stdin: Bytes = "",
     host: ?*anyopaque = null,
+    /// Borrow the host's explicit timer driver until deinit. Portable jobs reject it.
+    clock: ?*anyopaque = null,
 };
 pub const Limits = struct {
     fuel: u64 = 1_000_000,
@@ -29,6 +33,8 @@ pub const Limits = struct {
     io_bytes: u64 = 64 << 20,
     read: bool = true,
     write: bool = true,
+    scratch_read: bool = true,
+    scratch_write: bool = true,
     portable: bool = false,
 };
 pub const File = struct {
@@ -41,6 +47,10 @@ pub const Reply = union(enum) { ok: Bytes, missing, denied, uncertain };
 pub const Context = struct {
     slot: u32,
     host: ?*anyopaque,
+    clock: ?*anyopaque = null,
+    /// Scratch for one child action. The driver copies its arguments during submit.
+    child: *Stage,
+    child_args: *[128]Bytes,
     name: Bytes,
     args: []const Bytes,
     state: []align(8) u8,
@@ -168,8 +178,11 @@ pub const Job = struct {
     allocator: std.mem.Allocator,
     programs: []const Program,
     host: ?*anyopaque,
+    clock: ?*anyopaque = null,
     image: Image,
     args: [128]Bytes = undefined,
+    child: Stage = undefined,
+    child_args: [128]Bytes = undefined,
     active: ?u32 = null,
 
     /// Borrows the immutable registry and host until deinit. Copies argv and stdin.
@@ -184,7 +197,7 @@ pub const Job = struct {
         if (limits.memory_bytes < 5 << 20 or request.stdin.len > size) return error.Limit;
         if (limits.pipe_bytes == 0 or limits.pipe_bytes > 4096) return error.Invalid;
         if (limits.output_bytes > size or programs.len > 1024) return error.Limit;
-        if (limits.portable and request.host != null) return error.Denied;
+        if (limits.portable and (request.host != null or request.clock != null)) return error.Denied;
         for (programs, 0..) |program, i| {
             if (program.name.len == 0) return error.Invalid;
             for (programs[0..i]) |other| {
@@ -199,6 +212,7 @@ pub const Job = struct {
         errdefer job.deinit();
         job.programs = programs;
         job.host = request.host;
+        job.clock = request.clock;
         job.active = null;
         const image = &job.image;
         // Avoid touching inactive slots and unoccupied buffer tails on admission.
@@ -237,6 +251,9 @@ pub const Job = struct {
             if (!std.mem.eql(u8, program.name, stage.name)) continue;
             if (self.image.limits.portable and (!program.portable or program.context != null))
                 return error.Denied;
+            if (program.admit) |admit| {
+                if (!admit(stage.name, stage.args)) return error.Invalid;
+            }
             return @intCast(i);
         }
         return error.Missing;
@@ -387,6 +404,9 @@ pub const Job = struct {
             return .{
                 .slot = slot,
                 .host = self.host orelse program.context,
+                .clock = self.clock,
+                .child = &self.child,
+                .child_args = &self.child_args,
                 .name = program.name,
                 .args = self.args[0..p.argc],
                 .state = &p.state,
@@ -456,6 +476,10 @@ pub const Job = struct {
         }
         if (!self.charge(@intCast(file.data.len))) return;
         if (std.mem.startsWith(u8, file.path, "/tmp/")) {
+            if (!(if (file.kind == .read) im.limits.scratch_read else im.limits.scratch_write)) {
+                p.response = .denied;
+                return;
+            }
             const name = file.path[5..];
             if (name.len == 0 or name.len > 255 or std.mem.indexOfScalar(u8, name, '/') != null or
                 std.mem.eql(u8, name, ".") or std.mem.eql(u8, name, ".."))

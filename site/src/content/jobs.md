@@ -30,6 +30,30 @@ console.log(`${result.stdout.length} bytes, stderr: ${note}, exit: ${result.code
 The example prints `3 bytes, stderr: note, exit: 7`. The pipe character stays in one argument.
 Only an `exited` result carries a code. A nonzero exit still preserves both streams.
 
+## Run a utility without a script
+
+`sh()` installs direct commands alongside the script interpreter. Check `capabilities.commands`
+for the names in a view. A scope can retain `cat` and `sort` without granting `sh` or `fs`.
+
+```js
+// Sort a private file without exposing the filesystem namespace.
+import { Os } from 'zembed/lite'
+import { sh } from 'zembed/programs'
+
+await using os = await Os.create({ files: { '/work/list': 'b\na\n' }, programs: [sh()] })
+const reader = os.scope({ permissions: { read: ['/work/list'] }, programs: ['cat', 'sort'] })
+const input = await reader.command.exec({ args: ['list'], name: 'cat' })
+const sorted = await reader.command.exec({ name: 'sort', stdin: input.stdout })
+if (new TextDecoder().decode(sorted.stdout) !== 'a\nb\n') throw new Error('unexpected order')
+```
+
+Direct `cat` accepts stdin or one path. Filters such as `sort` accept one optional input path.
+`tee` and `sponge` require one destination. Add `-a` to append. The driver checks the whole
+pipeline before the first stage runs.
+
+`cat` streams stdin. File operands and other filters use a 16 KiB input buffer. A larger file
+up to 64 KiB exits with code 125. A larger read exceeds the job reply limit and returns `limited`.
+
 ## Choose when to run
 
 `spawn` checks admission and copies finite input. `wait` drives execution. `cancel` stops the
@@ -61,8 +85,11 @@ external executor. `permissions: {}` denies even scratch access. An explicit scr
 `/tmp` under `read` or `write`. A narrower view cannot undo a denial.
 
 The `file` action accepts `/tmp/name` for up to eight job-local files of 65,536 bytes each.
-Use increasing request IDs within a process. The next poll receives `reply`. The SDK denies
-other paths, including paths on the owner’s private volume.
+Use increasing request IDs within a process. The next poll receives `reply`. Host callbacks
+cannot use this action to access the owner's private volume.
+
+Registered utilities resolve relative paths against the view's working directory. They check
+the view's grants on the private `/work` volume at dispatch. Jobs cannot access live `/w` mounts.
 
 Handlers run in the host. Only install trusted code that returns promptly. A callback can use
 resources it captures independently of the kernel. Check explicit grants before any such effect.

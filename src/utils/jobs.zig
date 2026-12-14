@@ -4,6 +4,37 @@ const std = @import("std");
 const kernel = @import("kernel");
 const utils = @import("utils");
 
+const Bytes = []const u8;
+
+// Direct jobs supply finite input, one optional file and no host environment or metadata.
+pub const names = [_]Bytes{
+    "awk",  "basename", "cat",   "column", "cut",    "dirname", "echo", "egrep",    "expand",
+    "expr", "false",    "fgrep", "fmt",    "fold",   "gawk",    "grep", "head",     "jq",
+    "mawk", "nawk",     "nl",    "paste",  "printf", "rev",     "rg",   "sed",      "seq",
+    "sort", "sponge",   "tac",   "tail",   "tee",    "tr",      "true", "unexpand", "uniq",
+    "wc",
+};
+
+pub fn supports(name: Bytes) bool {
+    for (names) |key| if (eq(name, key)) return true;
+    return false;
+}
+
+pub fn admit(name: Bytes, args: []const Bytes) bool {
+    if (!supports(name) or !utils.supportsOptions(name, args)) return false;
+    if (eq(name, "cat")) return args.len == 0 or (args.len == 1 and args[0].len != 0);
+    if (sink(name)) {
+        const append = args.len > 0 and eq(args[0], "-a");
+        return args.len == 1 + @as(u32, @intFromBool(append));
+    }
+    return true;
+}
+
+/// The registry owns the name for the life of the job.
+pub fn program(name: Bytes) kernel.Program {
+    return .{ .name = name, .run = poll, .admit = admit, .portable = true };
+}
+
 const State = extern struct {
     output: utils.Stream,
     input: [16384]u8,

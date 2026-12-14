@@ -159,13 +159,15 @@ export type Shell = {
 }
 
 /**
- * Install the private shell. Unsupported options throw `Os.HostError`.
+ * Install the private shell and direct utilities in `capabilities.commands`.
+ * Utilities share a private workspace even without `fs()`. Unsupported options throw `Os.HostError`.
  * @example
  * ```ts
  * import { Os } from 'zembed/lite'
  * import { sh } from 'zembed/programs'
  * await using os = await Os.create({ programs: [sh()] })
  * await os.sh.exec({ source: 'printf A' })
+ * await os.command.exec({ name: 'sort', stdin: new TextEncoder().encode('b\na\n') })
  * ```
  */
 export function sh(): Shell {

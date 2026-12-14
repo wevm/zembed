@@ -1,7 +1,8 @@
 /** Drive real cooperative jobs through both public entrypoints. @module */
+import * as Timers from 'node:timers/promises'
 import { Os } from 'zembed'
 import { Os as Lite } from 'zembed/lite'
-import { command } from 'zembed/programs'
+import { command, fs, sh } from 'zembed/programs'
 
 const empty = { stderr: new Uint8Array(), stdout: new Uint8Array(), truncated: false }
 const cat = command({
@@ -29,6 +30,9 @@ describe('command', () => {
     const error = new Os.HostError('unsupported')
     expect(() => command({ ...cat, name: '' })).toThrow(error)
     await expect(Lite.create({ programs: [cat, cat] })).rejects.toThrow(error)
+    await expect(Lite.create({ programs: [cat, sh()] })).rejects.toThrow(error)
+    const exit = command({ ...cat, name: 'exit' })
+    await expect(Lite.create({ programs: [sh(), exit] })).rejects.toThrow(error)
     await expect(Lite.create({ programs: [command({ ...cat, name: 'fs' })] })).rejects.toThrow(
       error,
     )
@@ -51,6 +55,51 @@ describe('command', () => {
 })
 
 describe('spawn', () => {
+  test('checks utility names and argument modes before dispatch', async () => {
+    await using os = await Lite.create({ programs: [sh()] })
+    const reader = os.scope({ programs: ['cat'] })
+    expect(reader.capabilities).toStrictEqual({ commands: ['cat'], hostTools: [], languages: [] })
+    const denied = new Os.HostError('denied')
+    expect(() => reader.scope({ programs: ['tee'] })).toThrow(denied)
+    expect(() => reader.command.spawn({ name: 'sort' })).toThrow(denied)
+    await expect(reader.sh.exec({ source: 'cat data' })).rejects.toThrow(denied)
+    for (const name of ['sh', 'exit', '/bin/cat'])
+      expect(() => os.command.spawn({ name })).toThrow(new Os.HostError('not-found'))
+    for (const input of [
+      { args: ['-n'], name: 'cat' },
+      { args: ['x', 'y'], name: 'cat' },
+      { args: ['-a'], name: 'tee' },
+      { args: ['x', 'y'], name: 'tee' },
+    ])
+      expect(() => os.command.spawn(input)).toThrow(new Os.HostError('unsupported'))
+  })
+
+  test('yields to the event loop during an all-utility pipeline', async () => {
+    const copy = command({
+      name: 'copy',
+      run(ctx) {
+        if (!ctx.initial) return { code: ctx.code, type: 'exit' }
+        return { commands: [{ name: 'cat' }, { name: 'cat' }], type: 'pipeline' }
+      },
+    })
+    await using os = await Lite.create({ limits: { pipeBytes: 1 }, programs: [copy, sh()] })
+    const view = os.scope({ programs: ['cat', 'copy'] })
+    expect(view.capabilities.commands).toStrictEqual(['copy', 'cat'])
+    const job = view.command.spawn({ name: 'copy', stdin: new Uint8Array(4096) })
+    const waiting = job.wait()
+    await Timers.scheduler.yield()
+    const result = await job.cancel()
+    expect(await waiting).toBe(result)
+    expect(result.status).toBe('cancelled')
+    expect(result.fuel).toBeGreaterThan(0)
+    expect(result.stdout.length).toBeLessThan(4096)
+    expect(await view.scope({ programs: ['copy'] }).command.exec({ name: 'copy' })).toStrictEqual({
+      ...empty,
+      fuel: 1,
+      status: 'failed',
+    })
+  })
+
   test('owns input and output across two jobs, cancellation and owner close', async () => {
     await using os = await Lite.create({ programs: [cat, pipe] })
     const stdin = Uint8Array.of(255, 0)
@@ -115,6 +164,89 @@ describe('spawn', () => {
 })
 
 describe('exec', () => {
+  test('reads the current workspace through direct utilities without an fs namespace', async () => {
+    const path = '/work/data/list'
+    await using os = await Lite.create({ files: { [path]: 'b\n' }, programs: [sh()] })
+    expect('fs' in os).toBe(false)
+    const reader = os.scope({ permissions: { read: [path] }, programs: ['cat'] })
+    const pending = reader.command.spawn({ args: [path], name: 'cat' })
+    const writer = os.scope({
+      cwd: '/work/data',
+      permissions: { write: ['/work/data'] },
+      programs: ['tee'],
+    })
+    const stdin = Uint8Array.of(97, 10)
+    const append = await writer.command.exec({ args: ['-a', 'list'], name: 'tee', stdin })
+    // Tee reads twice, requests an append, emits and exits.
+    const success = { ...empty, code: 0, status: 'exited' }
+    expect(append).toStrictEqual({ ...success, fuel: 5, stdout: stdin })
+    const result = await pending.wait()
+    // Cat requests a file, charges one compute poll plus path and input bytes, then exits.
+    expect(result).toStrictEqual({
+      ...success,
+      fuel: 3 + path.length + 4,
+      stdout: Uint8Array.of(98, 10, 97, 10),
+    })
+    expect(await os.command.exec({ name: 'sort', stdin: result.stdout })).toStrictEqual({
+      ...success,
+      fuel: 8,
+      stdout: Uint8Array.of(97, 10, 98, 10),
+    })
+  })
+
+  test('enforces path grants and transfer budgets before workspace writes', async () => {
+    await using os = await Lite.create({
+      files: { '/work/large': new Uint8Array(65537), '/work/x': 'AB' },
+      programs: [fs(), sh()],
+    })
+    const read = { args: ['x'], name: 'cat' }
+    const write = { args: ['x'], name: 'tee', stdin: Uint8Array.of(255) }
+    const reader = os.scope({ permissions: { read: ['/work'] } })
+    const denied = { ...empty, fuel: 2, status: 'failed' }
+    for (const path of ['/tmp/item', '/etc/hosts', '/w/x', '../x'])
+      expect(await reader.command.exec({ ...read, args: [path] })).toStrictEqual(denied)
+    const tmp = os.scope({ permissions: { read: ['/tmp'] } })
+    expect(await tmp.command.exec(read)).toStrictEqual(denied)
+    expect(await reader.command.exec(write)).toStrictEqual({ ...denied, fuel: 4 })
+    expect(await reader.command.exec({ ...read, args: ['absent'] })).toStrictEqual({
+      ...empty,
+      code: 1,
+      fuel: 2,
+      status: 'exited',
+    })
+    expect(await reader.command.exec({ ...read, args: ['large'] })).toStrictEqual({
+      ...empty,
+      fuel: 1,
+      status: 'limited',
+    })
+    const limited = os.scope({ limits: { ioBytes: 1 } })
+    expect(await limited.command.exec(read)).toStrictEqual({ ...empty, fuel: 1, status: 'limited' })
+    expect(await limited.command.exec(write)).toStrictEqual({
+      ...empty,
+      fuel: 3,
+      status: 'limited',
+    })
+    const small = os.scope({ limits: { fuel: 1 }, programs: ['tee'] })
+    expect(await small.command.exec(write)).toStrictEqual({ ...empty, fuel: 1, status: 'limited' })
+    const tiny = small.scope({ limits: { memoryBytes: 1 } })
+    expect(() => tiny.command.spawn(write)).toThrow(new Os.HostError('limit'))
+    expect(await os.command.spawn(write).cancel()).toStrictEqual({
+      ...empty,
+      fuel: 0,
+      status: 'cancelled',
+    })
+    expect(await os.fs.readFile({ path: 'x' })).toStrictEqual(Uint8Array.of(65, 66))
+    const clipped = os.scope({ limits: { outputBytes: 0 }, programs: ['tee'] })
+    expect(await clipped.command.exec(write)).toStrictEqual({
+      ...empty,
+      code: 0,
+      fuel: 5,
+      status: 'exited',
+      truncated: true,
+    })
+    expect(await os.fs.readFile({ path: 'x' })).toStrictEqual(write.stdin)
+  })
+
   test('isolates scratch bytes across jobs and denies paths outside the scratch root', async () => {
     const scratch = command({
       name: 'scratch',
@@ -144,6 +276,11 @@ describe('exec', () => {
     const denied = { ...empty, code: 2, fuel: 2, status: 'exited' }
     for (const path of ['/tmp/../x', '/work/x', '/tmp/.'])
       expect(await os.command.exec({ ...input, args: [path] })).toStrictEqual(denied)
+    await using mixed = await Lite.create({
+      files: { '/work/x': 'private' },
+      programs: [sh(), fs(), scratch],
+    })
+    expect(await mixed.command.exec({ ...input, args: ['/work/x'] })).toStrictEqual(denied)
     const read = tmp.scope({ permissions: { read: ['/tmp'] } })
     expect(await read.command.exec(input)).toStrictEqual({ ...denied, code: 3, fuel: 3 })
     const none = read.scope({ permissions: {} })
