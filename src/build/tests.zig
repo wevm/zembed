@@ -124,7 +124,36 @@ fn hosts(b: *Build, wasm_opt: []const u8, toolchain: *Step) void {
     driver.step.dependOn(toolchain);
     parity.step.dependOn(&driver.step);
     parity.step.dependOn(&b.top_level_steps.get("jobs-example").?.step);
-    b.step("test:sdk:conformance", "Exchange snapshots across three SDKs").dependOn(&parity.step);
+    const conformance = b.step("test:sdk:conformance", "Exchange snapshots across three SDKs");
+    conformance.dependOn(&parity.step);
+
+    const sdk = b.modules.get("sdk").?;
+    const executable = b.addExecutable(.{
+        .name = "sdk-authority",
+        .root_module = b.createModule(.{
+            .root_source_file = b.path("tests/sdk/authority.zig"),
+            .target = sdk.resolved_target,
+            .optimize = sdk.optimize,
+            .imports = &.{.{ .name = "sdk", .module = sdk }},
+        }),
+    });
+    b.step("sdk-authority", "Install the Zig authority host").dependOn(
+        &b.addInstallArtifact(executable, .{}).step,
+    );
+    const authority = command(b, &.{ "node", "tests/sdk/authority.ts" });
+    authority.step.dependOn(&build.step);
+    const zig_host = command(b, &.{
+        b.graph.zig_exe, "build", "sdk-authority", "-Dlib=node", "-p", "zig-out/node",
+    });
+    const rust_host = command(b, &.{
+        "cargo", "build", "--locked", "--features", "node", "--example", "authority",
+    });
+    rust_host.step.dependOn(toolchain);
+    authority.step.dependOn(&zig_host.step);
+    authority.step.dependOn(&rust_host.step);
+    b.step("test:sdk:authority", "Check scope and restore grants").dependOn(&authority.step);
+    conformance.dependOn(&authority.step);
+
     const crash = command(b, &.{ "node", "tests/sdk/crash.ts" });
     crash.step.dependOn(&build.step);
     b.step("test:crash", "Recover Code Mode calls across process kills").dependOn(&crash.step);
