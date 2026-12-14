@@ -29,6 +29,8 @@ Read https://github.com/wevm/zembed#readme, then show me how to let an agent run
 
 ## Usage
 
+The harness registers a `price` tool. The script calls it and emits the total for two items, `42`.
+
 **[TypeScript](bindings/ts/examples/os.ts)**
 
 ```ts
@@ -43,33 +45,35 @@ const result = await os.js.exec({ source: 'text(2 * await tools.price())' })
 console.log(result.output)
 ```
 
-**[Zig](examples/os.zig)**
+**[Zig](examples/hello.zig)**
 
 ```zig
-    var started: std.Io.Event = .unset;
+const std = @import("std");
+const sdk = @import("sdk");
+
+pub fn main(init: std.process.Init) !void {
     var os = try sdk.Os.create(init.gpa, init.io, .{
-        .programs = &.{sdk.javascript(.{
-            .context = &started,
-            .tools = &.{ "price", "hold" },
-            .tool = tool,
-        })},
+        .programs = &.{sdk.javascript(.{ .tools = &.{"price"}, .tool = price })},
     });
     defer os.deinit();
-```
 
-```zig
-    const view = try os.scope(.{ .tools = &.{"price"} });
-    var result = try view.js.exec(.{ .source = "text(2 * await tools.price())" });
+    var result = try os.js.exec(.{ .source = "text(2 * await tools.price())" });
     defer result.deinit();
+    std.debug.print("{s}\n", .{result.output[0].text});
+}
+
+fn price(_: ?*anyopaque, _: std.Io, _: sdk.Call) std.Io.Cancelable!sdk.Answer {
+    return .{ .value = "21" };
+}
 ```
 
 **[Rust](bindings/rust/examples/os.rs)**
 
 ```rust
-    let price: Tool<'static> = Box::new(|_, _| Box::pin(async { Ok(json!(21)) }));
-    let os = Os::with_program(os::javascript([("price".into(), price)].into()))?;
+use zembed::{Os, json};
 
-    let result = os.js.exec("text(2 * await tools.price())").await?;
+let os = Os::with_tool("price", |_, _| async { Ok(json!(21)) })?;
+let result = os.js.exec("text(2 * await tools.price())").await?;
 ```
 
 ## Installation
