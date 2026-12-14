@@ -4,7 +4,8 @@
 use crate::{Os, native};
 use std::{collections::BTreeMap, fmt, sync::Mutex};
 
-pub(crate) const CAPACITY: u32 = 16 << 10;
+pub(crate) const CAPACITY: u32 = 18 << 10;
+const MAX_SNAPSHOT: usize = 16 << 10;
 pub(crate) const MAX_HEAD: u32 = CAPACITY - 128;
 
 /// Only a new commit permits the caller to continue.
@@ -164,7 +165,7 @@ pub struct CheckpointCell<'a> {
     pub call: u32,
     /// Tool name with the same syntax as a machine ID.
     pub tool: &'a str,
-    /// Opaque snapshot from the trusted host, 1 to 15,200 bytes.
+    /// Opaque snapshot from the trusted host, 1 to 16,384 bytes.
     pub snapshot: &'a [u8],
     /// Exact UTF-8 JSON input, 1 to 256 bytes.
     pub arguments: &'a [u8],
@@ -218,7 +219,7 @@ impl CheckpointCell<'_> {
     fn header(self) -> Result<[u8; 68], Error> {
         if self.call == 0
             || !valid(self.tool)
-            || !(1..=15_200).contains(&self.snapshot.len())
+            || !(1..=MAX_SNAPSHOT).contains(&self.snapshot.len())
             || !(1..=256).contains(&self.arguments.len())
         {
             return Err(Error::Invalid);
@@ -258,7 +259,7 @@ impl Cell {
             .ok_or(Error::Storage)?;
         if !valid(tool)
             || u32::from_le_bytes(*call) == 0
-            || !(1..=15_200).contains(&snapshot.len())
+            || !(1..=MAX_SNAPSHOT).contains(&snapshot.len())
             || !(1..=256).contains(&arguments.len())
             || reply.len() > 512
             || (phase == Phase::Recorded) == reply.is_empty()

@@ -20,7 +20,7 @@ export type Checkpoint = {
   call: number
   /** Job identifier with the same grammar as the machine id. */
   id: string
-  /** Opaque waiting cell snapshot, 1 through 15200 bytes. */
+  /** Opaque waiting cell snapshot, 1 through 16384 bytes. */
   snapshot: Uint8Array
   /** Tool identifier with the same grammar as the machine id. */
   tool: string

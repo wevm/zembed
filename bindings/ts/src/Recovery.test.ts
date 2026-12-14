@@ -71,8 +71,8 @@ describe('createStored', () => {
   })
 })
 
-async function pendingAppend() {
-  await using vm = await Os.create({ programs: [javascript()] })
+async function pendingAppend(lib: readonly ('node' | 'web')[] = []) {
+  await using vm = await Os.create({ programs: [javascript({ lib })] })
   const cell = vm.js.spawn({ source: `text(await tools.append('B'))` })
   try {
     expect(cell.state.pending).toStrictEqual([{ id: 1, input: 'B', name: 'append', type: 'tool' }])
@@ -89,6 +89,15 @@ async function pendingAppend() {
 }
 
 describe('checkpointCell', () => {
+  test.each(['node', 'web'] as const)('stores a waiting %s cell', async (image) => {
+    const store = Recovery.memory()
+    const os = await Os.createStored({ grants: 16, store })
+    const request = await pendingAppend([image])
+    await os.checkpointCell(request)
+    const next = await Os.restoreStored({ grants: 16, store, takeover: true })
+    expect((await next.getCell(request.id)).snapshot).toStrictEqual(request.snapshot)
+  })
+
   test('requires fresh grants and excludes ordinary job operations', async () => {
     const store = Recovery.memory()
     const request = await pendingAppend()
@@ -136,7 +145,7 @@ describe('checkpointCell', () => {
       { call: 1.5 },
       { call: 2 ** 32 + 1 },
       { snapshot: new Uint8Array() },
-      { snapshot: new Uint8Array(15201) },
+      { snapshot: new Uint8Array(16385) },
       { tool: 'bad/name' },
       { tool: 'a'.repeat(65) },
     ])
@@ -417,7 +426,7 @@ describe('scope', () => {
 })
 
 describe('restoreStored', () => {
-  test.each([16256, 16257])(
+  test.each([18304, 18305])(
     'rejects a malformed %i-byte head without publication',
     async (size) => {
       const store = Recovery.memory()

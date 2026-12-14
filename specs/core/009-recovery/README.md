@@ -58,7 +58,7 @@ Bit `16` permits a manual cell checkpoint. It grants no tool. The trusted host c
 
 Only a recorded reply permits manual resolution. A crash after resolution can repeat local computation, never acceptance. No fork, automatic step or cancellation can duplicate or erase the call. The host retains the terminal head and enforces the VM's independent execution limits.
 
-The cell body stores a positive 32-bit call number, a zero-padded 64-byte tool name and two 32-bit lengths in little-endian order. Snapshot bytes, argument bytes and any reply follow. Their respective limits are 15,200, 256 and 512 bytes. No field may be empty except an absent reply.
+The cell body stores a positive 32-bit call number, a zero-padded 64-byte tool name and two 32-bit lengths in little-endian order. Snapshot bytes, argument bytes and any reply follow. Their respective limits are 16,384, 256 and 512 bytes. No field may be empty except an absent reply.
 
 The decoder checks the envelope and UTF-8 JSON arguments. It rejects unpaired surrogate escapes. The host must verify the sole pending call against the manual cell before acceptance and delivery. Multiple effects, delivery cursors and reply ordering lie outside this contract.
 
@@ -72,7 +72,7 @@ Only admission accepts source, at most 4,096 bytes. The required mask selects on
 
 `ZSL1` stores one literal `echo`, single-pass `printf` or stdin `cat`, optionally piped to `cat`. The shell rebuilds stage topology and loads saved process frames before the next child poll. It exposes stdout only at exit. Its limits include 128 polls, a 256-byte pipe and 8 MiB of scratch memory.
 
-The host lends 16 KiB per call. Machine and job names occupy 128 bytes. The checkpoint and any admission input share the remaining 16,256 bytes. The host bounds compilation attempts, wall time and memory separately. Neither codec accepts live capabilities or retries uncertain effects.
+The host lends 18 KiB per call. Machine and job names occupy 128 bytes. The checkpoint and any admission input share the remaining 18,304 bytes. The host bounds compilation attempts, wall time and memory separately. Neither codec accepts live capabilities or retries uncertain effects.
 
 ### Scopes and forks
 

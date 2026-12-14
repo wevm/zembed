@@ -11,8 +11,12 @@ const journal = @hasDecl(@import("root"), "journal") or
     (!copies_only and (!@import("builtin").cpu.arch.isWasm() or @import("root") != @This()));
 const cell_grant = 16;
 const Sha = std.crypto.hash.sha2.Sha256;
-pub const capacity = 16 << 10;
+pub const capacity = 18 << 10;
+pub const max_snapshot = 16 << 10;
 const prefix = 128;
+comptime {
+    std.debug.assert(prefix + @sizeOf(Header) + 76 + max_snapshot + 256 + 512 <= capacity);
+}
 const max_input = 4096;
 const magic = "ZJOB0002";
 const Id = [64]u8;
@@ -190,7 +194,8 @@ fn validateCell(h: *const Header, body: []const u8, state: protocol.State) Error
     if (body.len < 76 or read(body[0..4]) == 0 or !valid(body[4..68].*)) return error.Storage;
     const snapshot = read(body[68..72]);
     const arguments = read(body[72..76]);
-    if (snapshot == 0 or snapshot > 15200 or arguments == 0 or arguments > 256) return error.Storage;
+    if (snapshot == 0 or snapshot > max_snapshot or arguments == 0 or arguments > 256)
+        return error.Storage;
     const end = 76 + snapshot + arguments;
     if (body.len < end or !validArguments(body[76 + snapshot .. end])) return error.Storage;
     const paid = read(&h.charge);
@@ -213,7 +218,7 @@ fn effect(h: *Header, op: Op, id: Id, body: []u8, len: u32, input: []const u8) E
         if (!valid(id) or input.len < 74 or read(input[0..4]) == 0 or !valid(input[4..68].*))
             return error.Invalid;
         const size = read(input[68..72]);
-        if (size == 0 or size > 15200 or input.len <= 72 + size or input.len > 72 + size + 256)
+        if (size == 0 or size > max_snapshot or input.len <= 72 + size or input.len > 72 + size + 256)
             return error.Invalid;
         if (!validArguments(input[72 + size ..])) return error.Invalid;
         try h.transition(.spawn);
@@ -353,7 +358,7 @@ fn propose(buf: []u8, op: Op, size: u32, input: u32, fuel: u32, grants: u8) Erro
     write(buf[0..4], length);
 }
 
-/// The caller lends one exclusive 16 KiB buffer. Only success returns a length-prefixed value.
+/// The caller lends one exclusive 18 KiB buffer. Only success returns a length-prefixed value.
 pub export fn recovery_run(
     buffer: [*]u8,
     op: u32,
@@ -364,7 +369,7 @@ pub export fn recovery_run(
 ) callconv(.c) u32 {
     const action = std.enums.fromInt(Op, op) orelse return 1;
     const limit: u32 = switch (action) {
-        .intent => 72 + 15200 + 256,
+        .intent => 72 + max_snapshot + 256,
         .cat, .pipe, .python, .sh, .accept, .record => max_input,
         else => 0,
     };

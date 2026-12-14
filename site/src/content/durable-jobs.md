@@ -130,7 +130,7 @@ Only a fresh `acceptEffect` success permits one send. The owner compares the job
 
 An `intent` still needs independent approval. An `uncertain` result means the call may have run. Reconcile at the destination without redispatch. Takeover fences store writes but cannot stop a delayed send. Fence the destination too, or block conflicting work.
 
-The host authenticates the snapshot and binds the tool to the same tenant and destination across restores. Snapshot, JSON argument and reply limits are 15,200, 256 and 512 bytes. Arguments require UTF-8 JSON without unpaired surrogate escapes.
+The host authenticates the snapshot and binds the tool to the same tenant and destination across restores. Snapshot, JSON argument and reply limits are 16,384, 256 and 512 bytes. Arguments require UTF-8 JSON without unpaired surrogate escapes.
 
 Reject multiple waits. The journal supports neither forks nor multi-effect ordering.
 

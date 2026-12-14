@@ -304,7 +304,7 @@ fn main() -> Result<(), Error> {
 fn main() -> io::Result<()> {
     let read_head = || -> io::Result<Vec<u8>> {
         let mut bytes = Vec::new();
-        io::stdin().take(16 << 10).read_to_end(&mut bytes)?;
+        io::stdin().take(18 << 10).read_to_end(&mut bytes)?;
         Ok(bytes)
     };
     let output = match std::env::args().nth(1).as_deref() {

@@ -108,14 +108,14 @@ pub fn main(init: std.process.Init) !void {
 }
 
 fn writeHead(init: std.process.Init, store: sdk.Os.JobStore) !void {
-    const bytes = try init.arena.allocator().alloc(u8, 16 << 10);
+    const bytes = try init.arena.allocator().alloc(u8, 18 << 10);
     const head = (try store.load(store.context, "default", bytes)) orelse return error.NotFound;
     return std.Io.File.stdout().writeStreamingAll(init.io, bytes[0..head.len]);
 }
 
 fn readHead(init: std.process.Init, store: sdk.Os.JobStore) !void {
     var stdin = std.Io.File.stdin().readerStreaming(init.io, &.{});
-    const bytes = try stdin.interface.allocRemaining(init.arena.allocator(), .limited(16 << 10));
+    const bytes = try stdin.interface.allocRemaining(init.arena.allocator(), .limited(18 << 10));
     const result = try store.compare_exchange(store.context, .{
         .id = "default",
         .expected = null,
@@ -145,7 +145,7 @@ fn checkpointJs(
     var cell = try vm.js.spawn(.{ .source = "text(await tools.append('B'))" });
     defer cell.deinit();
     const call = try pending(cell.state());
-    var bytes: [15_200]u8 = undefined;
+    var bytes: [16 << 10]u8 = undefined;
     var writer: std.Io.Writer = .fixed(&bytes);
     try cell.snapshot(&writer);
     const request: sdk.Os.StoredOwner.Request = .{
@@ -171,7 +171,7 @@ fn checkpointJs(
     });
     defer os.deinit();
     try os.checkpointCell(request);
-    var output: [16 << 10]u8 = undefined;
+    var output: [18 << 10]u8 = undefined;
     const inspect: sdk.Os.StoredOwner.Inspect = .{ .id = request.id, .buffer = &output };
     const intent = try os.getCell(inspect);
     try expect(intent.phase == .intent);
@@ -208,7 +208,7 @@ fn substitutions(os: *sdk.Os.StoredOwner, request: sdk.Os.StoredOwner.Request) !
     other.call += 1;
     try expectError(error.PermissionDenied, os.acceptEffect(other));
     other = request;
-    var bytes: [15_200]u8 = undefined;
+    var bytes: [16 << 10]u8 = undefined;
     @memcpy(bytes[0..request.snapshot.len], request.snapshot);
     bytes[0] ^= 1;
     other.snapshot = bytes[0..request.snapshot.len];
@@ -223,7 +223,7 @@ fn resumeJs(init: std.process.Init, store: sdk.Os.JobStore, id: []const u8, reco
         .takeover = true,
     });
     defer os.deinit();
-    var buffer: [16 << 10]u8 = undefined;
+    var buffer: [18 << 10]u8 = undefined;
     const saved = try os.getCell(.{ .id = "copy", .buffer = &buffer });
     try expect(saved.fuel == 1);
     try expect(saved.call == 1);

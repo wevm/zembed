@@ -12,7 +12,8 @@ import type {
 } from '../Recovery.js'
 import * as Wasm from './Wasm.js'
 
-const capacity = 16 << 10
+const capacity = 18 << 10
+const maxSnapshot = 16 << 10
 const errors = [
   'invalid',
   'not-found',
@@ -74,7 +75,7 @@ export function checkpoint(options: Checkpoint) {
   )
     throw new RecoveryError('not-checkpointable')
   identifier(id)
-  bounded(snapshot, 15200)
+  bounded(snapshot, maxSnapshot)
   bounded(args, 256)
   const input = payload(call, 72 + snapshot.length + args.length)
   input.set(identifier(tool), 4)
@@ -98,7 +99,7 @@ function decodeCell(bytes: Uint8Array): Cell {
   const snapshot = bytes.subarray(81, end)
   const args = bytes.subarray(end, offset)
   const reply = bytes.subarray(offset)
-  bounded(snapshot, 15200)
+  bounded(snapshot, maxSnapshot)
   bounded(args, 256)
   if (phase === 'recorded') bounded(reply, 512)
   else if (reply.length) throw new RecoveryError('invalid')

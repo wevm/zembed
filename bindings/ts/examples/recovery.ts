@@ -59,7 +59,7 @@ if (action === 'create') {
   if (!row) throw new Error('Missing head.')
   process.stdout.write(row.head)
 } else {
-  const bytes = new Uint8Array(16256)
+  const bytes = new Uint8Array(18304)
   let length = 0
   for await (const chunk of process.stdin) {
     if (length + chunk.length > bytes.length) throw new Error('Head exceeds capacity.')

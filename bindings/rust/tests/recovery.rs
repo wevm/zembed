@@ -179,7 +179,7 @@ fn cell_bounds_and_grants_apply_before_publication() -> Result<(), Error> {
             ..JS
         },
     )?;
-    let request = append(&[0; 15_200]);
+    let request = append(&[0; 16_384]);
     assert_eq!(
         denied.checkpoint_cell(request),
         Err(Error::PermissionDenied)
@@ -188,7 +188,7 @@ fn cell_bounds_and_grants_apply_before_publication() -> Result<(), Error> {
     let saved = store.load(machine.id())?;
     for invalid in [
         append(b""),
-        append(&[0; 15_201]),
+        append(&[0; 16_385]),
         CheckpointCell {
             tool: "a\0",
             ..request
