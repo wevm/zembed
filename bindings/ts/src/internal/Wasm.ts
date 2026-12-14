@@ -41,9 +41,8 @@ export type Exports = {
   zcc_waiting(cell: number): number
 }
 
-async function compile(lib: number, typed = false) {
-  const suffix = ['', '-web', '-node'][lib]
-  const name = `./zembed-cell${suffix}${typed ? '-ts' : ''}.wasm`
+/** Read one packaged program image without importing Node APIs in a browser. */
+export async function compile(name: string) {
   const url = new URL(/* @vite-ignore */ name, import.meta.url)
   const fs = (
     globalThis as { process?: { getBuiltinModule?: (name: string) => unknown } }
@@ -63,7 +62,11 @@ export async function load(options: CellOptions, policies: Map<number, Sandbox>)
     if (index < 0) throw new TypeError('Unknown library.')
     lib = Math.max(index, lib)
   }
-  const module = options.image ?? options.module ?? (await compile(lib, options.typescript))
+  const suffix = ['', '-web', '-node'][lib]
+  const module =
+    options.image ??
+    options.module ??
+    (await compile(`./zembed-cell${suffix}${options.typescript ? '-ts' : ''}.wasm`))
   let memory: WebAssembly.Memory
   const encoder = new TextEncoder()
   const decoder = new TextDecoder()

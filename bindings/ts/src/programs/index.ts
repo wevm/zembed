@@ -2,6 +2,41 @@
 import { HostError } from '../Os.js'
 import type { CellOptions, Tool } from '../Cell.js'
 
+/** The private filesystem requires no interpreter. */
+export type Filesystem = {
+  /** Optional precompiled zembed-fs.wasm. */
+  readonly module?: WebAssembly.Module
+  /** Direct workspace namespace. */
+  readonly name: 'fs'
+}
+
+/**
+ * Expose private files to the harness. Guest code receives no new callbacks.
+ * @example
+ * ```ts
+ * import { Os } from 'zembed'
+ * import { fs } from 'zembed/programs'
+ * await using os = await Os.create({ programs: [fs()] })
+ * await os.fs.writeText({ path: 'log', text: 'ready' })
+ * ```
+ */
+export function fs(options: fs.Options = {}): Filesystem {
+  if (
+    !options ||
+    typeof options !== 'object' ||
+    Array.isArray(options) ||
+    Object.keys(options).some((key) => key !== 'module')
+  )
+    throw new HostError('unsupported')
+  return Object.freeze({ ...options, name: 'fs' })
+}
+
+/** Filesystem registration. */
+export declare namespace fs {
+  /** Supply a precompiled module instead of loading the bundled file. */
+  type Options = Pick<Filesystem, 'module'>
+}
+
 /** A JavaScript image and the host tools its guests may call. */
 export type JavaScript = {
   /** Image and policy for the owner's manual cells and sessions. */

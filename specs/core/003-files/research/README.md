@@ -53,6 +53,20 @@ For many retained versions, a tree lets two roots share entire index sections. I
 lookup and more code. Measure the cost of the first write after a fork and the frequency of
 middle edits before choosing a second level. File size alone predicts neither.
 
+## Charge the index to the operation that needs it
+
+Byte writes can replace a file many times without a text read. Copy adjacent private pages
+in runs and defer the line index until the first text operation. Measure that first read
+with the write, or a faster write can hide a slower workload.
+
+For a large file, a second pass can fetch the same data from memory twice. If the CPU can
+stream writes past the cache, count newlines and check text from the incoming bytes instead.
+Reserve any extra pages before changing the first byte.
+
+At the Wasm boundary, a staging buffer costs another copy and can outlive the write.
+For whole byte writes, lend the input for one call and copy directly into reserved runs.
+Keep staging where the operation must inspect the new text before it can accept it.
+
 ## Choose the smallest result that answers the request
 
 | What the caller needs | Candidate operation | Work it avoids |
@@ -89,6 +103,7 @@ allocation, permission checks, interrupted reads and recovery.
 
 ### Index and memory costs
 
+- [Native storage](evidence/native-storage.md) compares the private SDKs with LatticeDB, Wasmer and `vfs` on the same bytes.
 - [Index depth](evidence/file-index.md) compares front and scattered edits in flat and two-level indexes.
 - [Wasm capacity](evidence/wasm-memory.md) separates resident data from input and output buffers.
 - [Packed pages](evidence/copy-costs.md) reached 22.92 GB/s for native range reads against a 25.64 GB/s copy control.

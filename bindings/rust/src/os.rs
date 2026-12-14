@@ -1,4 +1,5 @@
-//! Scoped fresh JavaScript. Dropping the owner closes its views. Dropping a run drops its tools.
+//! Scoped JavaScript and private files. Dropping the owner closes its views.
+pub mod files;
 use crate::{Call, Cell, Error, Event, ExecOptions, Language, Output, Status, Tool, native};
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -10,9 +11,23 @@ use std::{
     task::{Poll, Waker},
 };
 
+/// Register each program once. Only JavaScript installs guest callbacks.
+pub struct Program(ProgramKind);
+
+enum ProgramKind {
+    JavaScript(Box<JavaScriptOptions>),
+    // Keep the volume constructor out of JavaScript-only binaries.
+    Filesystem(fn(Arc<Shared>, Create) -> Result<files::Files, HostError>),
+}
+
+/// Register the private filesystem without an interpreter.
+pub fn fs() -> Program {
+    Program(ProgramKind::Filesystem(files::Files::install))
+}
+
 /// Registered handlers become callable by guest code. Each enforces its own policy.
 #[derive(Default)]
-pub struct Program {
+pub struct JavaScriptOptions {
     /// Named host calls shared by fresh runs and sessions.
     pub tools: BTreeMap<String, Tool<'static>>,
     /// Additional ceilings for manual cells and sessions.
@@ -24,12 +39,19 @@ pub struct Program {
     pub sandbox: crate::Sandbox,
 }
 
+impl From<JavaScriptOptions> for Program {
+    fn from(options: JavaScriptOptions) -> Self {
+        Self(ProgramKind::JavaScript(Box::new(options)))
+    }
+}
+
 /// Register the built-in interpreter and its host tool registry.
 pub fn javascript(tools: BTreeMap<String, Tool<'static>>) -> Program {
-    Program {
+    JavaScriptOptions {
         tools,
         ..Default::default()
     }
+    .into()
 }
 
 /// Per-run ceilings. An omitted field inherits its parent ceiling.
@@ -42,18 +64,39 @@ pub struct Limits {
     pub memory_bytes: Option<u32>,
 }
 
-/// Grant access to one interpreter and its registered tools.
-#[derive(Default)]
+/// Install programs and freeze the machine's grants. Defaults to JavaScript alone.
 pub struct Create {
-    /// JavaScript registration.
-    pub programs: [Program; 1],
+    /// One registration per program.
+    pub programs: Vec<Program>,
+    /// Seed absolute paths under /work in order. Duplicate paths fail creation.
+    pub files: Vec<(String, Vec<u8>)>,
+    /// Directory for relative paths. Defaults to /work.
+    pub cwd: Option<String>,
+    /// Private reads and writes by default.
+    pub permissions: Option<files::Permissions>,
     /// Initial ceilings.
     pub limits: Limits,
+}
+
+impl Default for Create {
+    fn default() -> Self {
+        Self {
+            programs: vec![javascript(BTreeMap::new())],
+            files: Vec::new(),
+            cwd: None,
+            permissions: None,
+            limits: Limits::default(),
+        }
+    }
 }
 
 /// Each omitted list inherits its parent. An empty list removes every name in that list.
 #[derive(Default)]
 pub struct Scope {
+    /// Change the directory for relative paths.
+    pub cwd: Option<String>,
+    /// Restrict the private roots. Empty grants deny all file access.
+    pub permissions: Option<files::Permissions>,
     /// Keep only these programs.
     pub programs: Option<Vec<String>>,
     /// Keep only these host tools.
@@ -128,6 +171,14 @@ pub enum HostError {
     Closed,
     /// Missing or expanded permission.
     Denied,
+    /// The name is not a canonical virtual path.
+    InvalidPath,
+    /// The window does not cover the required lines.
+    InvalidRange,
+    /// Invalid UTF-8 or an empty edit pattern.
+    InvalidText,
+    /// A file or parent directory does not exist.
+    NotFound,
     /// Zero, too small or expanded resource limit.
     Limit,
     /// Invalid registration.
@@ -156,6 +207,7 @@ pub struct Capabilities {
 #[derive(Clone)]
 struct Grants {
     capabilities: Arc<Capabilities>,
+    files: bool,
     fuel: u64,
     memory: u32,
 }
@@ -165,8 +217,12 @@ impl Grants {
         let mut child = self.clone();
         if options.programs.is_some() || options.tools.is_some() {
             let base = &self.capabilities;
+            let mut installed = base.languages.clone();
+            if self.files {
+                installed.push("fs".into());
+            }
             for (names, allowed) in [
-                (options.programs.as_ref(), &base.languages),
+                (options.programs.as_ref(), &installed),
                 (options.tools.as_ref(), &base.host_tools),
             ] {
                 let Some(names) = names else { continue };
@@ -181,8 +237,11 @@ impl Grants {
                     return Err(HostError::Denied);
                 }
             }
+            let mut languages = options.programs.unwrap_or(installed);
+            child.files = languages.iter().any(|p| p == "fs");
+            languages.retain(|p| p != "fs");
             child.capabilities = Arc::new(Capabilities {
-                languages: options.programs.unwrap_or_else(|| base.languages.clone()),
+                languages,
                 host_tools: options.tools.unwrap_or_else(|| base.host_tools.clone()),
             });
         }
@@ -200,6 +259,7 @@ impl Grants {
 #[derive(Default)]
 struct Active {
     closed: bool,
+    volume: Option<native::Volume>,
     next: u64,
     waiting: BTreeMap<u64, Waker>,
 }
@@ -262,6 +322,9 @@ impl Deref for JavaScript {
 impl JavaScript {
     pub(crate) fn check(&self) -> Result<(), Error> {
         self.shared.check()?;
+        if self.grants.capabilities.languages.is_empty() {
+            return Err(Error::Denied);
+        }
         if self.limits.max_checks == 0 {
             return Err(Error::Limit);
         }
@@ -270,21 +333,44 @@ impl JavaScript {
 }
 
 impl Os {
-    /// Install one interpreter and freeze the root grant.
+    /// Install programs and freeze the root grant.
     ///
     /// # Errors
     /// Rejects empty tool names and invalid ceilings.
-    pub fn create(options: Create) -> Result<Self, HostError> {
-        let [program] = options.programs;
+    pub fn create(mut options: Create) -> Result<Self, HostError> {
+        let mut js = None;
+        let mut files = None;
+        for Program(program) in std::mem::take(&mut options.programs) {
+            match program {
+                ProgramKind::JavaScript(value) if js.is_none() => js = Some(value),
+                ProgramKind::Filesystem(install) if files.is_none() => files = Some(install),
+                _ => return Err(HostError::Unsupported),
+            }
+        }
+        if files.is_none()
+            && (js.is_none()
+                || !options.files.is_empty()
+                || options.cwd.is_some()
+                || options.permissions.is_some())
+        {
+            return Err(HostError::Unsupported);
+        }
+        let languages = if js.is_some() {
+            vec!["js".into()]
+        } else {
+            vec![]
+        };
+        let program = js.unwrap_or_default();
         let tools = program.tools;
         if tools.contains_key("") {
             return Err(HostError::Unsupported);
         }
         let grants = Grants {
             capabilities: Arc::new(Capabilities {
-                languages: vec!["js".into()],
+                languages,
                 host_tools: tools.keys().cloned().collect(),
             }),
+            files: files.is_some(),
             fuel: 10_000_000_000,
             memory: 64 << 20,
         }
@@ -308,9 +394,14 @@ impl Os {
                 .collect(),
             active: Mutex::default(),
         });
+        let fs = match files {
+            Some(install) => install(Arc::clone(&shared), options)?,
+            None => files::Files::disabled(Arc::clone(&shared)),
+        };
         Ok(Self {
             js: JavaScript {
                 view: View {
+                    fs,
                     js: Scoped { shared, grants },
                 },
                 limits,
@@ -325,8 +416,10 @@ impl Os {
     pub fn close(&self) {
         let mut active = self.js.shared.lock();
         active.closed = true;
+        let volume = active.volume.take();
         let waiting = std::mem::take(&mut active.waiting);
         drop(active);
+        drop(volume);
         for waker in waiting.into_values() {
             waker.wake();
         }
@@ -348,6 +441,8 @@ impl Drop for Os {
 
 /// A view can only narrow its own grants.
 pub struct View {
+    /// Private files. Unregistered and disabled programs deny calls.
+    pub fs: files::Files,
     /// Scoped JavaScript interpreter.
     pub js: Scoped,
 }
@@ -366,10 +461,20 @@ impl View {
         if self.js.shared.lock().closed {
             return Err(HostError::Closed);
         }
+        let Scope {
+            cwd, permissions, ..
+        } = options;
+        let grants = self.js.grants.narrow(Scope {
+            programs: options.programs,
+            tools: options.tools,
+            limits: options.limits,
+            ..Scope::default()
+        })?;
         Ok(Self {
+            fs: self.fs.scope(cwd, permissions, grants.files)?,
             js: Scoped {
                 shared: Arc::clone(&self.js.shared),
-                grants: self.js.grants.narrow(options)?,
+                grants,
             },
         })
     }
@@ -392,6 +497,7 @@ impl Scoped {
             programs: options.programs,
             tools: options.tools,
             limits: options.limits,
+            ..Scope::default()
         })?;
         if grants.capabilities.languages.is_empty() {
             return Err(HostError::Denied);

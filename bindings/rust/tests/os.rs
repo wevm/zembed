@@ -12,6 +12,154 @@ use zembed::{
     SpawnOptions, State, Status, Tool, TurnLimits, TurnOptions, json, os,
 };
 
+#[test]
+fn private_volume_transcript() -> Result<(), os::HostError> {
+    use os::files::{Commit, Permissions, Target};
+    let os = Os::create(os::Create {
+        files: vec![("/work/log".into(), b"A".to_vec())],
+        programs: vec![os::fs()],
+        ..Default::default()
+    })?;
+    assert_eq!(os.capabilities().languages, Vec::<String>::new());
+    assert!(matches!(os.js.spawn(spawn("text(1)")), Err(Error::Denied)));
+    let reader = os.scope(os::Scope {
+        permissions: Some(Permissions {
+            read: vec!["/work".into()],
+            ..Default::default()
+        }),
+        ..Default::default()
+    })?;
+    let first = reader
+        .scope(os::Scope::default())?
+        .fs
+        .read_text("log", None)?;
+    assert_eq!(first.text, "A");
+    assert_eq!(
+        reader.fs.edit(&first.file, "A", "X", false),
+        Err(os::HostError::Denied)
+    );
+    assert_eq!(
+        reader.fs.append_file(b"log", b"B"),
+        Err(os::HostError::Denied)
+    );
+    let bare = reader.scope(os::Scope {
+        permissions: Some(Permissions::default()),
+        ..Default::default()
+    })?;
+    assert_eq!(bare.fs.read_text("log", None), Err(os::HostError::Denied));
+    assert!(matches!(
+        reader.scope(os::Scope {
+            permissions: Some(Permissions {
+                write: vec!["/work".into()],
+                ..Default::default()
+            }),
+            ..Default::default()
+        }),
+        Err(os::HostError::Denied)
+    ));
+    assert_eq!(reader.fs.read_text("log", None)?, first);
+    let peer = os.scope(os::Scope::default())?;
+    assert!(matches!(
+        peer.fs.append_file(b"/work/log", b"B")?,
+        Commit::Committed { .. }
+    ));
+    assert_eq!(os.fs.edit(&first.file, "A", "X", false)?, Commit::Conflict);
+    let second = reader.fs.read_text("log", None)?;
+    assert_eq!(second.text, "AB");
+    assert_ne!(first.file.version, second.file.version);
+    let fresh = os.fs.edit(&second.file, "A", "X", false)?;
+    assert_eq!(reader.fs.read_file(b"log", None)?, b"XB");
+    let current = reader.fs.read_text("log", None)?;
+    assert!(current.file.whole);
+    assert_eq!(
+        fresh,
+        Commit::Committed {
+            paths: [b"/work/log".to_vec()],
+            version: current.file.version.clone()
+        }
+    );
+    let reset = os.fs.write_text(Target::File(&current.file), "A")?;
+    assert_eq!(os.fs.edit(&first.file, "A", "X", false)?, Commit::Conflict);
+    let reverted = reader.fs.read_text("log", None)?;
+    assert_eq!(reverted.text, "A");
+    assert_eq!(
+        reset,
+        Commit::Committed {
+            paths: [b"/work/log".to_vec()],
+            version: reverted.file.version
+        }
+    );
+    assert!(matches!(
+        os.fs.write_text(Target::Path("lines"), "A\nA")?,
+        Commit::Committed { .. }
+    ));
+    assert_eq!(
+        os.fs.write_text(Target::Path("lines"), "B")?,
+        Commit::Conflict
+    );
+    let line = reader.fs.read_text("lines", Some((2, 1)))?;
+    assert!(!line.file.whole);
+    assert!(!line.truncated);
+    assert!(matches!(
+        os.fs.edit(&line.file, "A", "X", false)?,
+        Commit::Committed { .. }
+    ));
+    assert_eq!(reader.fs.read_text("lines", None)?.text, "A\nX");
+    os.close();
+    assert_eq!(reader.fs.read_text("log", None), Err(os::HostError::Closed));
+    Ok(())
+}
+
+#[test]
+fn private_reads_own_split_ranges_through_eof() -> Result<(), os::HostError> {
+    use os::files::Mode;
+    // Split one scalar across two 192 KiB slabs. The last read requests more than remains.
+    let prefix = "x".repeat((192 << 10) - 2);
+    let contents = format!("{prefix}🦀\nlast");
+    let os = Os::create(os::Create {
+        files: vec![("/work/data".into(), contents.as_bytes().to_vec())],
+        programs: vec![os::fs()],
+        ..Default::default()
+    })?;
+    let text = os.fs.read_text("data", Some((1, 1)))?;
+    let bytes = os
+        .fs
+        .read_file(b"data", Some((prefix.len() as u64, u32::MAX)))?;
+    os.fs.write_file(b"data", b"short", Mode::Replace)?;
+    os.close();
+    assert_eq!(bytes, "🦀\nlast".as_bytes());
+    assert_eq!(text.text, format!("{prefix}🦀\n"));
+    assert_eq!(text.file.end_byte, (192 << 10) + 3);
+    Ok(())
+}
+
+#[test]
+fn private_writers_share_one_version() -> Result<(), os::HostError> {
+    use os::files::{Commit, Mode};
+    let os = Os::create(os::Create {
+        programs: vec![os::fs(), os::javascript([].into())],
+        ..Default::default()
+    })?;
+    os.fs.write_file(b"log", b"start", Mode::Create)?;
+    let before = os.fs.read_text("log", None)?;
+    let a = os.scope(os::Scope::default())?;
+    let b = os.scope(os::Scope::default())?;
+    let (one, two) = thread::scope(|s| {
+        let first = s.spawn(|| a.fs.edit(&before.file, "start", "left", false));
+        let other = b.fs.edit(&before.file, "start", "right", false);
+        (first.join(), other)
+    });
+    let one = one.map_err(|_| os::HostError::Unsupported)??;
+    let two = two?;
+    let text = match (one, two) {
+        (Commit::Committed { .. }, Commit::Conflict) => "left",
+        (Commit::Conflict, Commit::Committed { .. }) => "right",
+        _ => return Err(os::HostError::Unsupported),
+    };
+    assert_eq!(os.fs.read_text("log", None)?.text, text);
+    Ok(())
+}
+
 fn spawn(source: &str) -> SpawnOptions<'_> {
     SpawnOptions {
         source,
@@ -224,7 +372,7 @@ fn wait<F: Future + Send>(future: F) -> F::Output {
 fn machine_scopes_and_stops() -> Result<(), os::HostError> {
     let price: Tool<'static> = Box::new(|_, _| Box::pin(async { Ok(json!(21)) }));
     let os = zembed::Os::create(os::Create {
-        programs: [os::javascript([("price".into(), price)].into())],
+        programs: vec![os::javascript([("price".into(), price)].into())],
         ..Default::default()
     })?;
     let view = os.scope(os::Scope {
@@ -302,7 +450,7 @@ fn machine_scopes_and_stops() -> Result<(), os::HostError> {
 #[test]
 fn machine_limits_differ_from_guest_errors() -> Result<(), os::HostError> {
     let os = zembed::Os::create(os::Create {
-        programs: [os::javascript([].into())],
+        programs: vec![os::javascript([].into())],
         ..Default::default()
     })?;
     let bare = os.scope(os::Scope {
@@ -357,7 +505,7 @@ fn machine_close_interrupts_a_wait() -> Result<(), os::HostError> {
         Box::pin(pending())
     });
     let owner = zembed::Os::create(os::Create {
-        programs: [os::javascript([("hold".into(), hold)].into())],
+        programs: vec![os::javascript([("hold".into(), hold)].into())],
         ..Default::default()
     })?;
     let view = owner.scope(os::Scope::default())?;
@@ -397,10 +545,7 @@ fn session_exec_preserves_bindings_and_reports_only_turn_writes()
 -> Result<(), Box<dyn std::error::Error>> {
     let echo: Tool<'static> = Box::new(|_, input| Box::pin(async move { Ok(input) }));
     let os = Os::create(os::Create {
-        programs: [os::Program {
-            tools: [("echo".into(), echo)].into(),
-            ..Default::default()
-        }],
+        programs: vec![os::javascript([("echo".into(), echo)].into())],
         ..Default::default()
     })?;
     let mut session = os.js.session().create(SessionOptions {
@@ -552,10 +697,7 @@ fn session_exhaustion_requires_restore() -> Result<(), Box<dyn std::error::Error
 fn session_tools_only_narrow() -> Result<(), Box<dyn std::error::Error>> {
     let echo: Tool<'static> = Box::new(|_, input| Box::pin(async move { Ok(input) }));
     let os = Os::create(os::Create {
-        programs: [os::Program {
-            tools: [("echo".into(), echo)].into(),
-            ..Default::default()
-        }],
+        programs: vec![os::javascript([("echo".into(), echo)].into())],
         ..Default::default()
     })?;
     let script = "text(await tools.echo(7).catch(e=>e.message));
@@ -588,14 +730,17 @@ fn session_tools_only_narrow() -> Result<(), Box<dyn std::error::Error>> {
 #[test]
 fn machine_budgets_survive_zero_and_restore() -> Result<(), Box<dyn std::error::Error>> {
     let os = Os::create(os::Create {
-        programs: [os::Program {
-            limits: Limits {
-                max_checks: 1,
+        programs: vec![
+            os::JavaScriptOptions {
+                limits: Limits {
+                    max_checks: 1,
+                    ..Default::default()
+                },
+                storage_bytes: Some(1),
                 ..Default::default()
-            },
-            storage_bytes: Some(1),
-            ..Default::default()
-        }],
+            }
+            .into(),
+        ],
         ..Default::default()
     })?;
     let script = "for(let i=0;i<100000;i++){} text(1)";
@@ -648,21 +793,24 @@ fn machine_budgets_survive_zero_and_restore() -> Result<(), Box<dyn std::error::
 fn synchronous_sources_follow_the_cell() -> Result<(), Box<dyn std::error::Error>> {
     use zembed::{Clock, Grants, Sandbox};
     let os = Os::create(os::Create {
-        programs: [os::Program {
-            sandbox: Sandbox {
-                clock: Some(Clock {
-                    wall: Arc::new(|| 1234.0),
-                    monotonic: Arc::new(|| 17.0),
-                }),
-                random: Some(Arc::new(|| 0.25)),
-                bytes: Some(Arc::new(|bytes| {
-                    bytes.fill(9);
-                    true
-                })),
+        programs: vec![
+            os::JavaScriptOptions {
+                sandbox: Sandbox {
+                    clock: Some(Clock {
+                        wall: Arc::new(|| 1234.0),
+                        monotonic: Arc::new(|| 17.0),
+                    }),
+                    random: Some(Arc::new(|| 0.25)),
+                    bytes: Some(Arc::new(|bytes| {
+                        bytes.fill(9);
+                        true
+                    })),
+                    ..Default::default()
+                },
                 ..Default::default()
-            },
-            ..Default::default()
-        }],
+            }
+            .into(),
+        ],
         ..Default::default()
     })?;
     let mut cell = os.js.spawn(spawn(
@@ -701,19 +849,22 @@ fn synchronous_sources_follow_the_cell() -> Result<(), Box<dyn std::error::Error
 fn workspace_roots_and_environment_only_narrow() -> Result<(), Box<dyn std::error::Error>> {
     use zembed::{Grants, Sandbox};
     let os = Os::create(os::Create {
-        programs: [os::Program {
-            sandbox: Sandbox {
-                env: [("KEEP".into(), "yes".into()), ("DROP".into(), "no".into())].into(),
-                read: vec!["/work".into()],
-                write: vec!["/work".into()],
-                fs: Some(Arc::new(|request| match request.get("path")?.as_str()? {
-                    "/work" => Some(json!({"kind":"dir"})),
-                    _ => Some(json!({"kind":"file", "data":"b2s="})),
-                })),
+        programs: vec![
+            os::JavaScriptOptions {
+                sandbox: Sandbox {
+                    env: [("KEEP".into(), "yes".into()), ("DROP".into(), "no".into())].into(),
+                    read: vec!["/work".into()],
+                    write: vec!["/work".into()],
+                    fs: Some(Arc::new(|request| match request.get("path")?.as_str()? {
+                        "/work" => Some(json!({"kind":"dir"})),
+                        _ => Some(json!({"kind":"file", "data":"b2s="})),
+                    })),
+                    ..Default::default()
+                },
                 ..Default::default()
-            },
-            ..Default::default()
-        }],
+            }
+            .into(),
+        ],
         ..Default::default()
     })?;
     let cell = os.js.spawn(SpawnOptions {
@@ -757,7 +908,7 @@ fn concurrent_tools_and_timers() -> Result<(), Box<dyn std::error::Error>> {
     });
     let echo: Tool<'static> = Box::new(|_, input| Box::pin(async move { Ok(input) }));
     let os = Os::create(os::Create {
-        programs: [os::javascript(
+        programs: vec![os::javascript(
             [("slow".into(), slow), ("echo".into(), echo)].into(),
         )],
         ..Default::default()
@@ -800,7 +951,7 @@ fn concurrent_tools_and_timers() -> Result<(), Box<dyn std::error::Error>> {
 fn output_budget_spans_reports() -> Result<(), Box<dyn std::error::Error>> {
     let next: Tool<'static> = Box::new(|_, _| Box::pin(async { Ok(json!(null)) }));
     let os = Os::create(os::Create {
-        programs: [os::javascript([("next".into(), next)].into())],
+        programs: vec![os::javascript([("next".into(), next)].into())],
         ..Default::default()
     })?;
     let mut session = os.js.session().create(SessionOptions::default())?;

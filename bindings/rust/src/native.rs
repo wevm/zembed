@@ -5,10 +5,170 @@
 )]
 #[cfg(feature = "web")]
 use crate::Sandbox;
+use crate::os::{
+    HostError,
+    files::{Access, Request},
+};
 use crate::{Error, Language, Limits, Status};
 #[cfg(feature = "web")]
 use std::sync::Arc;
 use std::{ffi::c_void, ptr, slice};
+
+#[repr(C)]
+struct RawReply {
+    status: u32,
+    revision: u32,
+    start: u32,
+    count: u32,
+    whole: u32,
+    len: u32,
+    path_len: u32,
+    data: *const u8,
+    path: *const u8,
+}
+
+#[repr(C)]
+struct Reserve {
+    context: *mut c_void,
+    allocate: unsafe extern "C" fn(*mut c_void, u32) -> *mut u8,
+}
+
+unsafe extern "C" fn reserve(context: *mut c_void, len: u32) -> *mut u8 {
+    // SAFETY: Volume::call lends its empty result exclusively for the duration of zfs_call.
+    let data = unsafe { &mut *context.cast::<Vec<u8>>() };
+    if data.try_reserve_exact(len as usize).is_err() {
+        return ptr::null_mut();
+    }
+    data.as_mut_ptr()
+}
+
+// SAFETY: Scalar arguments and the repr(C) reply match src/files/bridge.zig.
+unsafe extern "C" {
+    fn zfs_open() -> *mut c_void;
+    fn zfs_close(handle: *mut c_void);
+    fn zfs_call(
+        handle: *mut c_void,
+        op: u32,
+        revision: u32,
+        start: u32,
+        end: u32,
+        whole: u32,
+        cwd: *const u8,
+        cwd_len: u32,
+        read: *const u8,
+        read_len: u32,
+        write: *const u8,
+        write_len: u32,
+        path: *const u8,
+        path_len: u32,
+        a: *const u8,
+        a_len: u32,
+        b: *const u8,
+        b_len: u32,
+        output: *const Reserve,
+    ) -> *const RawReply;
+}
+
+pub(crate) struct Volume(*mut c_void);
+
+// SAFETY: Ownership moves exclusively. The volume retains no caller buffers or callbacks.
+unsafe impl Send for Volume {}
+
+impl Drop for Volume {
+    fn drop(&mut self) {
+        // SAFETY: Open returned a unique non-null handle. No borrow survives drop.
+        unsafe { zfs_close(self.0) }
+    }
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) struct Reply {
+    pub status: u32,
+    pub revision: u32,
+    pub start: u32,
+    pub count: u32,
+    pub whole: bool,
+    pub data: Vec<u8>,
+    pub path: Vec<u8>,
+}
+
+impl Volume {
+    pub(crate) fn open() -> Result<Self, HostError> {
+        // SAFETY: Open takes no inputs and transfers ownership on success.
+        let handle = unsafe { zfs_open() };
+        if handle.is_null() {
+            return Err(HostError::Limit);
+        }
+        Ok(Self(handle))
+    }
+
+    pub(crate) fn call(&mut self, access: &Access, r: Request<'_>) -> Result<Reply, HostError> {
+        let len = |s: &[u8]| u32::try_from(s.len()).map_err(|_| HostError::Limit);
+        let mut data = Vec::new();
+        // SAFETY: All six slices live across the call. The exclusive handle owns the reply
+        // through the copies below. The allocator and its context never escape this call.
+        let raw = unsafe {
+            &*zfs_call(
+                self.0,
+                r.op,
+                r.revision,
+                r.start,
+                r.end,
+                u32::from(r.whole),
+                access.cwd.as_ptr(),
+                len(access.cwd.as_bytes())?,
+                access.read.as_ptr(),
+                len(access.read.as_bytes())?,
+                access.write.as_ptr(),
+                len(access.write.as_bytes())?,
+                r.path.as_ptr(),
+                len(r.path)?,
+                r.a.as_ptr(),
+                len(r.a)?,
+                r.b.as_ptr(),
+                len(r.b)?,
+                &Reserve {
+                    context: ptr::from_mut(&mut data).cast(),
+                    allocate: reserve,
+                },
+            )
+        };
+        match raw.status {
+            0..=3 => {}
+            4 => return Err(HostError::Denied),
+            5 => return Err(HostError::Limit),
+            6 => return Err(HostError::InvalidPath),
+            7 => return Err(HostError::InvalidRange),
+            8 => return Err(HostError::InvalidText),
+            10 => return Err(HostError::NotFound),
+            _ => return Err(HostError::Unsupported),
+        }
+        if data.capacity() > 0 {
+            debug_assert_eq!(data.as_ptr(), raw.data);
+            debug_assert!(raw.len as usize <= data.capacity());
+            // SAFETY: A split read fills exactly the reserved range before reporting success.
+            unsafe { data.set_len(raw.len as usize) };
+        } else if raw.len != 0 {
+            // SAFETY: A single contiguous span borrows initialized bytes from the locked volume.
+            data = unsafe { slice::from_raw_parts(raw.data, raw.len as usize) }.to_vec();
+        }
+        let path = if raw.path_len == 0 {
+            Vec::new()
+        } else {
+            // SAFETY: The volume owns the canonical name through the end of this call.
+            unsafe { slice::from_raw_parts(raw.path, raw.path_len as usize) }.to_vec()
+        };
+        Ok(Reply {
+            status: raw.status,
+            revision: raw.revision,
+            start: raw.start,
+            count: raw.count,
+            whole: raw.whole != 0,
+            data,
+            path,
+        })
+    }
+}
 
 /// Clock and entropy sources for a single-threaded bare Wasm instance.
 #[cfg(all(target_arch = "wasm32", target_os = "unknown"))]

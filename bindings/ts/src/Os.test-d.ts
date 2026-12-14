@@ -1,8 +1,22 @@
 /** Check ownership and terminal receipt narrowing. @module */
 import { Os } from 'zembed'
-import { javascript } from 'zembed/programs'
+import { fs, javascript } from 'zembed/programs'
 
 await using os = await Os.create({ programs: [javascript()] })
+expectTypeOf(os).not.toHaveProperty('fs')
+await using disk = await Os.create({ programs: [fs()] })
+expectTypeOf(disk).not.toHaveProperty('js')
+await using both = await Os.create({ programs: [javascript(), fs()] })
+expectTypeOf(both.js).toEqualTypeOf(os.js)
+expectTypeOf(both.scope({}).fs).toEqualTypeOf(disk.fs)
+const { file } = await disk.fs.readText({ path: 'log' })
+// @ts-expect-error Replacement requires a whole-file observation.
+await disk.fs.writeText({ file, text: '' })
+// @ts-expect-error A second path cannot redirect a guarded edit.
+await disk.fs.edit({ file, oldText: 'a', newText: 'b', path: 'other' })
+if (file.whole) await disk.fs.writeText({ file, text: 'new' })
+// @ts-expect-error Each program can register only once.
+await Os.create({ programs: [fs(), fs()] })
 const view = os.scope({ programs: ['js'], tools: [] })
 expectTypeOf<typeof import('zembed')>().not.toHaveProperty('Runtime')
 // @ts-expect-error Only the owner can restore or drive cells.

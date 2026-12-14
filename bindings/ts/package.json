@@ -47,7 +47,8 @@
     "./zembed-cell-node-ts.wasm": "./src/internal/zembed-cell-node-ts.wasm",
     "./zembed-cell-ts.wasm": "./src/internal/zembed-cell-ts.wasm",
     "./zembed-cell-web.wasm": "./src/internal/zembed-cell-web.wasm",
-    "./zembed-cell-web-ts.wasm": "./src/internal/zembed-cell-web-ts.wasm"
+    "./zembed-cell-web-ts.wasm": "./src/internal/zembed-cell-web-ts.wasm",
+    "./zembed-fs.wasm": "./src/internal/zembed-fs.wasm"
   },
   "engines": {
     "node": ">=23.6"

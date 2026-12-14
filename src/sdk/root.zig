@@ -2,6 +2,7 @@
 //! The host owns tool calls, timer deadlines and any effects it commits from a report.
 const std = @import("std");
 const backend = @import("backend");
+const volume = @import("files");
 const assert = std.debug.assert;
 const Allocator = std.mem.Allocator;
 const Io = std.Io;
@@ -159,7 +160,7 @@ const Adapter = struct {
 
     fn workspace(self: Adapter, input: std.json.Value, out: *Io.Writer) !void {
         const s = self.sandbox;
-        const fs = s.fs orelse return error.Denied;
+        const provider = s.fs orelse return error.Denied;
         const op = try field(input, "op");
         const rename = eql(op, "rename");
         const path = try field(input, if (rename) "from" else "path");
@@ -179,7 +180,7 @@ const Adapter = struct {
             if (rename and !allowed(s.write, self.grants.write, try field(input, "to")))
                 return error.Denied;
         }
-        if (!fs(s.context, input, out)) return error.Denied;
+        if (!provider(s.context, input, out)) return error.Denied;
     }
 
     fn field(input: std.json.Value, key: []const u8) ![]const u8 {
@@ -329,6 +330,7 @@ const CellContext = struct {
 
     fn check(runtime: CellContext) Error!void {
         if (runtime.shared.closed.isSet()) return error.Closed;
+        if (!runtime.shared.has_js) return error.CapabilityDenied;
         if (runtime.config.limits.max_checks == 0) return error.Limit;
     }
 
@@ -1050,27 +1052,38 @@ pub fn javascript(program: Os.JavaScriptOptions) Os.Program {
     return .{ .js = program };
 }
 
+/// Install a private tree at /work without a host filesystem or interpreter.
+pub fn fs() Os.Program {
+    return .fs;
+}
+
 /// A machine owns its programs. Only the owner can create sessions and restore snapshots.
 /// Close requests cancellation. Await active calls before deinit, which invalidates all borrows.
 pub const Os = struct {
     owner: *Shared,
     js: *const JavaScript,
+    fs: *const Files,
     capabilities: Capabilities,
 
     const Names = []const []const u8;
-    const Admission = Error || error{ Denied, Unsupported };
+    const Admission = Error || volume.Error;
     const Shared = struct {
         allocator: Allocator,
         arena: Arena,
         io: Io,
         host: Host,
         js: JavaScript,
+        has_js: bool,
+        tree: ?volume.Volume = null,
+        identity: [16]u8 = @splat(0),
         mutex: Io.Mutex = .init,
         closed: Io.Event = .unset,
         active: std.DoublyLinkedList = .{},
     };
 
-    pub const Program = union(enum) { js: JavaScriptOptions };
+    pub const Program = union(enum) { js: JavaScriptOptions, fs };
+    pub const Permissions = struct { read: Names = &.{}, write: Names = &.{} };
+    pub const Seed = struct { path: []const u8, data: []const u8 };
 
     /// One Zig dispatch function serves the named tools. The machine borrows provider data.
     pub const JavaScriptOptions = struct {
@@ -1088,12 +1101,17 @@ pub const Os = struct {
     pub const Capabilities = struct { languages: Names, host_tools: Names };
     /// Each omitted list inherits its parent. An empty list disables that category.
     pub const Scope = struct {
+        cwd: ?[]const u8 = null,
+        permissions: ?Permissions = null,
         programs: ?Names = null,
         tools: ?Names = null,
         limits: struct { fuel: ?u64 = null, memory_bytes: ?u32 = null } = .{},
     };
     pub const Create = struct {
-        programs: [1]Program,
+        programs: []const Program,
+        files: []const Seed = &.{},
+        cwd: ?[]const u8 = null,
+        permissions: ?Permissions = null,
         limits: @FieldType(Scope, "limits") = .{},
     };
     pub const Exec = struct {
@@ -1138,7 +1156,19 @@ pub const Os = struct {
 
     /// The allocator and I/O implementation must outlive this owner and all active runs.
     pub fn create(gpa: Allocator, io: Io, options: Create) Admission!Os {
-        const program = options.programs[0].js;
+        var js: ?JavaScriptOptions = null;
+        var files = false;
+        if (options.programs.len == 0) return error.Unsupported;
+        for (options.programs) |entry| switch (entry) {
+            .js => |opts| if (js != null) return error.Unsupported else {
+                js = opts;
+            },
+            .fs => if (files) return error.Unsupported else {
+                files = true;
+            },
+        };
+        if (!files and options.files.len != 0) return error.Unsupported;
+        const program = js orelse JavaScriptOptions{};
         try validate(program.tools);
         if (program.tools.len != 0 and program.tool == null) return error.Unsupported;
         const shared = try gpa.create(Shared);
@@ -1149,17 +1179,44 @@ pub const Os = struct {
             .io = io,
             .host = .{ .tool = program.tool, .context = program.context },
             .js = undefined,
+            .has_js = js != null,
         };
         errdefer shared.arena.deinit();
+        errdefer if (shared.tree) |*tree| tree.deinit();
+        if (files) {
+            io.random(&shared.identity);
+            shared.tree = .init(gpa);
+            for (options.files) |seed| _ = try shared.tree.?.apply(.{}, .{
+                .op = .seed,
+                .path = seed.path,
+                .a = seed.data,
+            });
+        }
         const ceiling: Policy = .{
             .shared = shared,
+            .files = files,
             .grants = .{
-                .languages = &.{"js"},
+                .languages = if (js != null) &.{"js"} else &.{},
                 .host_tools = try copy(shared.arena.allocator(), program.tools),
             },
         };
-        const root = try ceiling.view(.{ .limits = options.limits });
-        const policy = root.js.policy();
+        const root = try ceiling.view(.{
+            .limits = options.limits,
+            .cwd = options.cwd,
+            .permissions = options.permissions,
+        });
+        shared.js = configure(root.js, program);
+        return .{
+            .js = &shared.js,
+            .fs = root.fs,
+            .capabilities = root.capabilities,
+            .owner = shared,
+        };
+    }
+
+    fn configure(scoped: *const Scoped, program: JavaScriptOptions) JavaScript {
+        const policy = scoped.policy();
+        const shared = policy.shared;
         // Cell.budget adds an interval. Zero means unbounded, so reject it on cell entry.
         const checks = (policy.fuel / 10_000) -| 1;
         var limits = program.limits;
@@ -1167,10 +1224,10 @@ pub const Os = struct {
         limits.memory_bytes = @min(policy.memory, limits.memory_bytes orelse policy.memory);
         var host = shared.host;
         host.on_event = program.on_event;
-        shared.js = .{
-            .scoped = root.js,
+        return .{
+            .scoped = scoped,
             .session = .{ .runtime = .{
-                .allocator = gpa,
+                .allocator = shared.allocator,
                 .shared = shared,
                 .config = .{
                     .host = host,
@@ -1182,7 +1239,6 @@ pub const Os = struct {
                 },
             } },
         };
-        return .{ .js = &shared.js, .capabilities = root.capabilities, .owner = shared };
     }
 
     /// The owner retains each view's grants until deinit. Views have no close operation.
@@ -1209,12 +1265,14 @@ pub const Os = struct {
         self.close();
         assert(shared.active.first == null);
         assert(shared.active.last == null);
+        if (shared.tree) |*tree| tree.deinit();
         shared.arena.deinit();
         shared.allocator.destroy(shared);
         self.* = undefined;
     }
 
     pub const View = struct {
+        fs: *const Files,
         js: *const Scoped,
         capabilities: Capabilities,
 
@@ -1226,6 +1284,8 @@ pub const Os = struct {
     const Policy = struct {
         shared: *Shared,
         grants: Capabilities,
+        files: bool,
+        access: volume.Access = .{},
         fuel: u64 = 10_000_000_000,
         memory: u32 = 64 << 20,
 
@@ -1239,7 +1299,17 @@ pub const Os = struct {
         fn narrow(self: Policy, options: Scope) Admission!Policy {
             if (self.shared.closed.isSet()) return error.Closed;
             var child = self;
-            child.grants.languages = try subset(self.grants.languages, options.programs);
+            if (options.programs) |names| {
+                const allowed: Names = if (!self.files)
+                    self.grants.languages
+                else if (self.grants.languages.len > 0)
+                    &.{ "js", "fs" }
+                else
+                    &.{"fs"};
+                _ = try subset(allowed, names);
+                child.files = contains(names, "fs");
+                if (!contains(names, "js")) child.grants.languages = &.{};
+            }
             child.grants.host_tools = try subset(self.grants.host_tools, options.tools);
             child.fuel = options.limits.fuel orelse self.fuel;
             child.memory = options.limits.memory_bytes orelse self.memory;
@@ -1250,13 +1320,203 @@ pub const Os = struct {
         }
 
         fn view(self: Policy, options: Scope) Admission!View {
+            self.shared.mutex.lockUncancelable(self.shared.io);
+            defer self.shared.mutex.unlock(self.shared.io);
             const gpa = self.shared.arena.allocator();
-            const narrowed = try self.narrow(options);
+            var narrowed = try self.narrow(options);
+            if (options.cwd != null or options.permissions != null) {
+                const tree = if (self.shared.tree) |*t| t else return error.Unsupported;
+                if (!self.files) return error.Denied;
+                var read: [volume.max_roots]u8 = undefined;
+                var write: [volume.max_roots]u8 = undefined;
+                const a = if (options.permissions) |p|
+                    try roots(&read, p.read)
+                else
+                    self.access.read;
+                const b = if (options.permissions) |p|
+                    try roots(&write, p.write)
+                else
+                    self.access.write;
+                const path = options.cwd orelse self.access.cwd;
+                _ = try tree.apply(self.access, .{ .op = .scope, .path = path, .a = a, .b = b });
+                if (options.cwd != null) narrowed.access.cwd = try gpa.dupe(u8, path);
+                if (options.permissions != null) {
+                    narrowed.access.read = try gpa.dupe(u8, a);
+                    narrowed.access.write = try gpa.dupe(u8, b);
+                }
+            }
             const child = try gpa.create(Policy);
             child.* = narrowed;
-            if (options.programs) |names| child.grants.languages = try copy(gpa, names);
             if (options.tools) |names| child.grants.host_tools = try copy(gpa, names);
-            return .{ .js = @ptrCast(child), .capabilities = child.grants };
+            return .{ .js = @ptrCast(child), .fs = @ptrCast(child), .capabilities = child.grants };
+        }
+
+        fn roots(buf: []u8, names: Names) Admission![]const u8 {
+            var out = Io.Writer.fixed(buf);
+            for (names, 0..) |path, i| {
+                if (path.len == 0 or std.mem.findScalar(u8, path, 0) != null)
+                    return error.InvalidPath;
+                if (i != 0) out.writeByte(0) catch return error.Limit;
+                out.writeAll(path) catch return error.Limit;
+            }
+            return out.buffered();
+        }
+    };
+
+    /// Paths borrow from the owner until deinit. Read bytes borrow from the caller's buffer.
+    pub const Files = opaque {
+        pub const Version = struct { machine: [16]u8, revision: u32 };
+        pub const File = struct {
+            path: []const u8,
+            version: Version,
+            start_byte: u32,
+            end_byte: u32,
+            whole: bool,
+        };
+        pub const Text = struct {
+            file: File,
+            text: []const u8,
+            start_line: u32,
+            line_count: u32,
+            truncated: bool = false,
+        };
+        pub const Commit = union(enum) {
+            committed: struct { paths: [1][]const u8, version: Version },
+            conflict,
+            no_match,
+            ambiguous,
+        };
+        pub const Read = struct { path: []const u8, offset: u64 = 0, buffer: []u8 };
+        pub const Lines = struct {
+            path: []const u8,
+            start_line: u32 = 1,
+            line_count: u32 = std.math.maxInt(u32),
+            buffer: []u8,
+        };
+        pub const Write = struct {
+            path: []const u8,
+            data: []const u8,
+            mode: enum { create, replace },
+        };
+        pub const WriteText = struct {
+            target: union(enum) { path: []const u8, file: File },
+            text: []const u8,
+        };
+        pub const Edit = struct {
+            file: File,
+            old_text: []const u8,
+            new_text: []const u8,
+            replace_all: bool = false,
+        };
+
+        fn policy(self: *const Files) *const Policy {
+            return @ptrCast(@alignCast(self));
+        }
+
+        fn call(self: *const Files, request: volume.Request) Admission!volume.Reply {
+            const p = self.policy();
+            const owner = p.shared;
+            owner.mutex.lockUncancelable(owner.io);
+            defer owner.mutex.unlock(owner.io);
+            if (owner.closed.isSet()) return error.Closed;
+            if (!p.files) return error.Denied;
+            return owner.tree.?.apply(p.access, request);
+        }
+
+        /// Read at most buffer.len bytes. A range past EOF returns an empty slice.
+        pub fn readFile(self: *const Files, options: Read) Admission![]const u8 {
+            const reply = try self.call(.{
+                .op = .read,
+                .path = options.path,
+                .start = @intCast(@min(options.offset, volume.max_file)),
+                .end = @intCast(@min(options.buffer.len, volume.max_file)),
+                .output = .{ .buffer = options.buffer },
+            });
+            return reply.data;
+        }
+
+        /// Refuse the entire window if the caller's buffer is too small.
+        pub fn readText(self: *const Files, options: Lines) Admission!Text {
+            const reply = try self.call(.{
+                .op = .text,
+                .path = options.path,
+                .start = options.start_line,
+                .end = options.line_count,
+                .output = .{ .buffer = options.buffer },
+            });
+            return .{
+                .file = .{
+                    .path = reply.path,
+                    .version = .{
+                        .machine = self.policy().shared.identity,
+                        .revision = reply.revision,
+                    },
+                    .start_byte = reply.start,
+                    .end_byte = reply.start + @as(u32, @intCast(reply.data.len)),
+                    .whole = reply.whole,
+                },
+                .text = reply.data,
+                .start_line = options.start_line,
+                .line_count = reply.count,
+            };
+        }
+
+        fn change(self: *const Files, input: volume.Request, file: ?File) Admission!Commit {
+            const identity = self.policy().shared.identity;
+            var request = input;
+            if (file) |f| {
+                if (std.mem.eql(u8, &identity, &f.version.machine))
+                    request.revision = f.version.revision;
+                request.start = f.start_byte;
+                request.end = f.end_byte;
+                request.whole = f.whole;
+            }
+            const reply = try self.call(request);
+            return switch (reply.status) {
+                .ok => .{ .committed = .{
+                    .paths = .{reply.path},
+                    .version = .{ .machine = identity, .revision = reply.revision },
+                } },
+                .conflict => .conflict,
+                .no_match => .no_match,
+                .ambiguous => .ambiguous,
+            };
+        }
+
+        pub fn appendFile(self: *const Files, options: Seed) Admission!Commit {
+            return self.change(.{ .op = .append, .path = options.path, .a = options.data }, null);
+        }
+
+        pub fn writeFile(self: *const Files, options: Write) Admission!Commit {
+            return self.change(.{
+                .op = if (options.mode == .create) .put else .overwrite,
+                .path = options.path,
+                .a = options.data,
+            }, null);
+        }
+
+        pub fn writeText(self: *const Files, options: WriteText) Admission!Commit {
+            return switch (options.target) {
+                .path => |path| self.change(.{
+                    .op = .create,
+                    .path = path,
+                    .a = options.text,
+                }, null),
+                .file => |file| self.change(.{
+                    .op = .replace,
+                    .path = file.path,
+                    .a = options.text,
+                }, file),
+            };
+        }
+
+        pub fn edit(self: *const Files, options: Edit) Admission!Commit {
+            return self.change(.{
+                .op = if (options.replace_all) .all else .edit,
+                .path = options.file.path,
+                .a = options.old_text,
+                .b = options.new_text,
+            }, options.file);
         }
     };
 

@@ -20,8 +20,18 @@ child.execFileSync('npm', ['install', '--ignore-scripts', path.join(stage.path, 
   cwd: consumer.path,
 })
 
-for (const name of ['basic.ts', 'os.ts']) {
-  const file = path.join(consumer.path, name)
-  fs.copyFileSync(`bindings/ts/examples/${name}`, file)
+function run(source: string) {
+  const file = path.join(consumer.path, path.basename(source))
+  fs.copyFileSync(source, file)
   child.execFileSync(process.execPath, [file], { cwd: consumer.path })
 }
+
+run('bindings/ts/examples/basic.ts')
+run('bindings/ts/examples/os.ts')
+
+// A files-only machine must work without any interpreter image.
+const internal = path.join(consumer.path, 'node_modules/zembed/dist/internal')
+for (const name of fs.globSync('zembed-cell*.wasm', { cwd: internal }))
+  fs.unlinkSync(path.join(internal, name))
+run('bindings/ts/examples/files.ts')
+run('tests/sdk/os.ts')

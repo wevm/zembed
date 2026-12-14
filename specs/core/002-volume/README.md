@@ -1,6 +1,6 @@
 # 002. Volume commits and the filesystem program
 
-**A proposed volume binds bytes to the revision that supplied them and commits each guarded change against that revision.**
+**The private volume binds bytes to the revision that supplied them and commits each guarded change against that revision.**
 
 ## Motivation
 
@@ -9,6 +9,27 @@ after a second job advances the manifest. A counter sampled on delivery can labe
 with the new revision. Repeating a stale replacement loses the same write.
 
 ## Design
+
+### Current SDK
+
+The [private volume](../../../src/files/volume.zig) serves `readFile`, `writeFile`, `appendFile`,
+`readText`, `writeText` and `edit`. Only `fs()` installs it. The rest of this chapter also
+describes proposed mounts, search, patches and recovery.
+
+Seed absolute paths with `files` at creation. Seeds create their parent directories. Other
+writes require an existing parent. Relative names start at `cwd`, which defaults to `/work`.
+Reject dot components, empty components, backslashes and NUL.
+
+Omit `permissions` to inherit both grants, initially `/work`. An explicit object grants only
+its `read` and `write` roots. A guarded write requires both. A scope cannot expand either.
+`writeFile` requires `mode: 'create'` or `mode: 'replace'`. Replacement requires an existing file.
+
+Each successful write returns the absolute path and the new volume version. Byte writes
+return paths as bytes, even for names that lack a UTF-8 representation.
+
+One owner serializes access. The native SDKs expose both namespaces and deny uninstalled programs.
+TypeScript exposes only installed namespaces. Zig takes caller buffers and lends paths until
+`deinit`. Rust and TypeScript return owned bytes. No reference survives a new owner.
 
 ### One authoritative view
 
@@ -226,9 +247,9 @@ Seed 5 catches a missing revision guard. Seed 0 catches a guessed result. Seed 1
 second dispatch. Each run checks the pending call, terminal output, dispatch log, bytes and
 revision after a fresh open. The host simulates process death, not disk loss.
 
-The [public acceptance test](../../../tests/sdk/os.ts) requires the proposed filesystem program.
-The first change that exports `fs()` must run it after the package check installs the tarball.
-Run the same transcript through Zig and Rust. The cell test cannot satisfy this gate.
+The [public acceptance test](../../../tests/sdk/os.ts) runs on the packed SDK without an interpreter.
+[Zig](../../../examples/files.zig) and [Rust](../../../bindings/rust/tests/os.rs) run the same
+transcript, including a stale edit after the bytes revert.
 
 ```sh
 # From the repository root, with the packed SDK installed in the consumer.

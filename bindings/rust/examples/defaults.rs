@@ -10,23 +10,26 @@ use zembed::{ExecOptions, Limits, Os, Output, SessionOptions, Status, Tool, Turn
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let echo: Tool<'static> = Box::new(|_, value| Box::pin(async move { Ok(value) }));
     let os = Os::create(os::Create {
-        programs: [os::Program {
-            tools: [("echo".into(), echo)].into(),
-            limits: Limits {
-                max_checks: 10,
+        programs: vec![
+            os::JavaScriptOptions {
+                tools: [("echo".into(), echo)].into(),
+                limits: Limits {
+                    max_checks: 10,
+                    ..Default::default()
+                },
+                #[cfg(feature = "node")]
+                sandbox: zembed::Sandbox {
+                    env: [
+                        ("LABEL".into(), "hello".into()),
+                        ("OTHER".into(), "private".into()),
+                    ]
+                    .into(),
+                    ..Default::default()
+                },
                 ..Default::default()
-            },
-            #[cfg(feature = "node")]
-            sandbox: zembed::Sandbox {
-                env: [
-                    ("LABEL".into(), "hello".into()),
-                    ("OTHER".into(), "private".into()),
-                ]
-                .into(),
-                ..Default::default()
-            },
-            ..Default::default()
-        }],
+            }
+            .into(),
+        ],
         ..Default::default()
     })?;
     let mut session = os.js.session().create(SessionOptions {

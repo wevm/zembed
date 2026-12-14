@@ -8,20 +8,23 @@ use zembed::{Clock, Event, Grants, Os, Output, Sandbox, SpawnOptions, Status, os
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     // These fixed values suit replay, not cryptographic use.
     let os = Os::create(os::Create {
-        programs: [os::Program {
-            sandbox: Sandbox {
-                clock: Some(Clock {
-                    wall: Arc::new(|| 1_700_000_000_000.0),
-                    monotonic: Arc::new(|| 42.0),
-                }),
-                bytes: Some(Arc::new(|bytes| {
-                    bytes.fill(7);
-                    true
-                })),
+        programs: vec![
+            os::JavaScriptOptions {
+                sandbox: Sandbox {
+                    clock: Some(Clock {
+                        wall: Arc::new(|| 1_700_000_000_000.0),
+                        monotonic: Arc::new(|| 42.0),
+                    }),
+                    bytes: Some(Arc::new(|bytes| {
+                        bytes.fill(7);
+                        true
+                    })),
+                    ..Default::default()
+                },
                 ..Default::default()
-            },
-            ..Default::default()
-        }],
+            }
+            .into(),
+        ],
         ..Default::default()
     })?;
     for bytes in [None, Some(false)] {
