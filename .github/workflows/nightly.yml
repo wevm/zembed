@@ -5,6 +5,36 @@ on:
   workflow_dispatch:
 
 jobs:
+  # Verify runs jsdiff and the Wasm group on Darwin. Repeat the other Linux groups here.
+  macos:
+    name: macOS ${{ matrix.name }}
+    runs-on: macos-26
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { name: Checks, group: 'test:zig:checks' }
+          - { name: Native, group: test-native }
+          - { name: Simulation, group: 'test:zig:simulation' }
+    timeout-minutes: 15
+
+    steps:
+      - name: Clone repository
+        uses: actions/checkout@v4
+
+      - name: Install tools
+        uses: ./.github/actions/tools
+        with:
+          cache: nightly-${{ matrix.name }}
+
+      - name: Install Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+
+      - name: Run tests
+        run: '"$ZIG" build ${{ matrix.group }} -j4 -Dwasm-opt="$WASM_OPT" --error-style minimal'
+
   sessions:
     name: Session benchmarks
     runs-on: ubuntu-24.04
