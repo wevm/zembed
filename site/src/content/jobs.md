@@ -85,7 +85,7 @@ Only an `exited` result carries a code. A nonzero exit still preserves both stre
 
 ### Run a utility without a script
 
-`sh()` installs 42 direct [utility names](#utilities) alongside the [shell](#shell). Check `capabilities.commands`
+`sh()` installs the [direct utilities](#utilities) alongside the [shell](#shell). Check `capabilities.commands`
 for the names in a view. A scope can retain `cat` and `sort` without granting `sh` or `fs`.
 
 **Example: sort a private file.**
