@@ -44,6 +44,7 @@ jobs:
           - { name: Model checks, args: spec -Dfull }
           - { name: Model comparisons, args: lab -Dfull }
           - { name: Cell mutations, args: mutate -Dpackets=cellrun }
+          - { name: Fork mutations, args: mutate -Dpackets=forks }
           - { name: Promise mutations, args: mutate -Dpackets=jobs }
           - { name: Module mutations, args: mutate -Dpackets=modules }
           - { name: Lean proofs, args: 'proofs -Dlean="$LEAN"', lean: true }
@@ -83,6 +84,7 @@ jobs:
           - { name: Simulation, args: mutate -Dpackets=sim-zembed -j3, shard: 2/5 }
           - { name: Simulation, args: mutate -Dpackets=sim-zembed -j3, shard: 3/5 }
           - { name: Simulation, args: mutate -Dpackets=sim-zembed -j3, shard: 4/5 }
+          - { name: Fork integration, args: mutants -Dpackets=forks, shard: 0/1 }
           - { name: Cell integration, args: mutants -Dpackets=cellrun, shard: 0/7 }
           - { name: Cell integration, args: mutants -Dpackets=cellrun, shard: 1/7 }
           - { name: Cell integration, args: mutants -Dpackets=cellrun, shard: 2/7 }

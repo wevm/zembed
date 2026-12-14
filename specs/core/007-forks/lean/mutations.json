@@ -1,0 +1,8 @@
+{
+  "file": "specs/core/007-forks/lean/Forks.lean",
+  "code": [
+    {"id":"aba","breaks":"any intervening write invalidates the base","find":"base ≠ current","replace":"base + 1 = current"},
+    {"id":"rights","breaks":"one missing grant blocks publication","find":"else if false ∈ rights","replace":"else if False"},
+    {"id":"live","breaks":"only the frozen bytes reach the parent","find":"current + 1, frozen","replace":"current + 1, _live"}
+  ]
+}

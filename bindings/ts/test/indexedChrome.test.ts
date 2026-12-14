@@ -1,0 +1,185 @@
+/** Run IndexedDB in Chrome and merge each page's precise V8 coverage into Vitest. @module */
+import * as Child from 'node:child_process'
+import Events from 'node:events'
+import * as Files from 'node:fs'
+import * as Fs from 'node:fs/promises'
+import * as Http from 'node:http'
+import * as Module from 'node:module'
+import * as Os from 'node:os'
+import * as Path from 'node:path'
+import * as Stream from 'node:stream'
+import * as Url from 'node:url'
+
+const storeUrl = Url.pathToFileURL(Module.createRequire(import.meta.url).resolve('zembed/stores'))
+
+type Script = { url: string; functions: readonly unknown[] }
+type Response = {
+  error?: { message: string }
+  id?: number
+  method?: string
+  result: { result: Script[]; sessionId: string; targetId: string }
+}
+
+// Chrome frames DevTools JSON with NUL on its private pipes. Commands run in order.
+async function* messages(input: Stream.Readable) {
+  let rest = ''
+  for await (const chunk of input.setEncoding('utf8')) {
+    const parts = (rest + chunk).split('\0')
+    rest = parts.pop() ?? ''
+    for (const message of parts) yield JSON.parse(message) as Response
+  }
+  throw new Error('Chrome closed the DevTools pipe')
+}
+
+function connect(child: Child.ChildProcess) {
+  const [, , , output, input] = child.stdio
+  if (!(output instanceof Stream.Writable) || !(input instanceof Stream.Readable))
+    throw new Error('Chrome needs DevTools pipes')
+  const replies = messages(input)
+  let id = 0
+  let sessionId: string | undefined
+  return async (method: string, params: Record<string, unknown> = {}) => {
+    if (method.startsWith('Target.')) sessionId = undefined
+    output.write(JSON.stringify({ id: ++id, method, params, sessionId }) + '\0')
+    for (;;) {
+      const { done, value } = await replies.next()
+      if (done) throw new Error('Missing DevTools reply')
+      // Page.crash never replies. Wait for Chrome to confirm renderer death instead.
+      if (method === 'Page.crash' && value.method === 'Inspector.targetCrashed') return value.result
+      if (value.id !== id) continue
+      if (value.error) throw new Error(value.error.message)
+      sessionId ??= value.result.sessionId
+      return value.result
+    }
+  }
+}
+
+async function exercise(child: Child.ChildProcess, server: Http.Server) {
+  const address = server.address()
+  if (!address || typeof address === 'string') throw new Error('missing-port')
+  const url = `http://127.0.0.1:${address.port}/`
+  const send = connect(child)
+  let targetId: string | undefined
+
+  for (const phase of ['seed', 'reload', 'reopen']) {
+    if (phase !== 'reload') {
+      if (targetId) {
+        await send('Inspector.enable')
+        await send('Page.crash')
+        await send('Target.closeTarget', { targetId })
+      }
+      const next = await send('Target.createTarget', { url: 'about:blank' })
+      expect(next.targetId).not.toBe(targetId)
+      targetId = next.targetId
+      await send('Target.attachToTarget', { flatten: true, targetId })
+      await send('Profiler.enable')
+      await send('Profiler.startPreciseCoverage', { callCount: true, detailed: true })
+    }
+    const completion = Events.once(server, 'result')
+    if (phase === 'reload') await send('Page.reload')
+    else await send('Page.navigate', { url: phase === 'seed' ? url : `${url}reopen` })
+    const [text] = await completion
+    expect(text).toMatch(new RegExp(`^PASS ${phase}:`))
+    process.stdout.write(`${text}\n`)
+
+    const { result } = await send('Profiler.takePreciseCoverage')
+    const script = result.find((entry) => entry.url === `${url}store?${phase}`)
+    if (!script?.functions.length) throw new Error(`Missing Chrome coverage: ${phase}`)
+    // Vitest strips types with the same Node API for subprocess coverage. Keep all offsets.
+    const dir = process.env.NODE_V8_COVERAGE
+    if (dir) {
+      await Fs.mkdir(dir, { recursive: true })
+      const result = [{ ...script, url: storeUrl.href }]
+      await Fs.writeFile(Path.join(dir, `chrome-${phase}.json`), JSON.stringify({ result }))
+    }
+  }
+}
+
+async function serve() {
+  const root = Files.existsSync('dist/lite/index.js') ? 'dist' : 'src'
+  const store = Module.stripTypeScriptTypes(await Fs.readFile(storeUrl, 'utf8'))
+  let phase = 'seed'
+  const server = Http.createServer((request, response) => {
+    const path = request.url ?? ''
+    if (path === '/' || path === '/reopen') {
+      response.setHeader('Content-Type', 'text/html')
+      // Give each page a fresh script ID. Chrome otherwise loses block counts on reload.
+      if (path === '/reopen') phase = 'reopen'
+      response.end(`<script type="importmap">{"imports":{
+          "zembed/lite":"/sdk/lite/index.js",
+          "zembed/programs":"/sdk/programs/index.js",
+          "zembed/stores":"/store?${phase}"
+        }}</script>
+        <body><script type="module">
+        import('/test/indexedDb.js').then(() => document.body.textContent, error => error.stack)
+          .then(body => fetch('/result', { method: 'POST', body }))
+        </script></body>`)
+      phase = 'reload'
+    } else if (request.url === '/result') {
+      let text = ''
+      request.setEncoding('utf8').on('data', (chunk) => {
+        text += chunk
+      })
+      request.on('end', () => {
+        response.end()
+        server.emit('result', text)
+      })
+    } else if (path.startsWith('/store?')) {
+      response.setHeader('Content-Type', 'text/javascript')
+      response.end(store)
+    } else if (path === '/examples/indexed.js' || path === '/test/indexedDb.js') {
+      asset(response, path.slice(1, -3) + '.ts')
+    } else if (/^\/sdk\/(?:[\w-]+\/)*[\w-]+\.(js|wasm)$/.test(path)) {
+      const file = root + path.slice(4)
+      asset(response, root === 'src' ? file.replace(/\.js$/, '.ts') : file)
+    } else response.writeHead(404).end()
+  })
+  server.listen(0, '127.0.0.1')
+  await Events.once(server, 'listening')
+  return server
+}
+
+function asset(response: Http.ServerResponse, file: string) {
+  Files.readFile(file, (error, bytes) => {
+    if (error) return response.writeHead(404).end()
+    response.setHeader(
+      'Content-Type',
+      file.endsWith('.wasm') ? 'application/wasm' : 'text/javascript',
+    )
+    response.end(file.endsWith('.ts') ? Module.stripTypeScriptTypes(bytes.toString()) : bytes)
+  })
+}
+
+test('indexedDb survives reload and resolves only committed writes', async () => {
+  const profile = await Fs.mkdtemp(Path.join(Os.tmpdir(), 'zembed-chrome-'))
+  const server = await serve()
+  const chrome =
+    process.env.CHROME ??
+    (process.platform === 'darwin'
+      ? '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome'
+      : 'google-chrome')
+  const child = Child.spawn(
+    chrome,
+    ['--headless', '--no-first-run', '--remote-debugging-pipe', `--user-data-dir=${profile}`],
+    { stdio: ['ignore', 'ignore', 'pipe', 'pipe', 'pipe'], timeout: 20000 },
+  )
+  let diagnostics = ''
+  child.stderr?.on('data', (chunk) => {
+    diagnostics += chunk
+  })
+  const closed = Events.once(child, 'close')
+  try {
+    await Promise.race([
+      exercise(child, server),
+      closed.then(() => {
+        throw new Error(diagnostics)
+      }),
+    ])
+  } finally {
+    server.close()
+    server.closeAllConnections()
+    child.kill()
+    await closed.catch(() => undefined)
+    await Fs.rm(profile, { force: true, maxRetries: 3, recursive: true })
+  }
+}, 30000)

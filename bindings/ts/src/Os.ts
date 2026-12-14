@@ -3,6 +3,7 @@
 import type { Cells, Output, Tool } from './Cell.js'
 import * as Errors from './Errors.js'
 import type { Bytes, Files, Permissions } from './Files.js'
+import type { Branch, Owner } from './Forks.js'
 import * as Driver from './internal/Driver.js'
 import * as Engine from './internal/Engine.js'
 import type * as Volume from './internal/Files.js'
@@ -44,7 +45,8 @@ export type Os<name extends Name = Defaults> = View<name> & {
   [Symbol.asyncDispose](): Promise<void>
   /** Stop active runs and invalidate all views. Safe to call again. */
   close(): Promise<void>
-} & Pick<{ readonly js: Cells }, Extract<name, 'js'>>
+} & Pick<{ readonly js: Cells }, Extract<name, 'js'>> &
+  ('fs' extends name ? Owner : {})
 
 /** Terminal receipt. No diagnostic text determines the status. */
 export type Result = {
@@ -369,7 +371,40 @@ async function install(options: create.Options, includeDefaults: boolean) {
     ...root,
     [Symbol.asyncDispose]: close,
     close,
+    ...(volume && forks(volume, grants.limits)),
     ...(root.js && { js: { ...root.js, ...cells(machine, grants) } }),
+  }
+}
+
+function forks(volume: Awaited<ReturnType<typeof Volume.create>>, limits: Required<Limits>): Owner {
+  return {
+    apply: volume.apply,
+    async fork() {
+      const branch = await volume.fork()
+      const controller = new AbortController()
+      const root = view(
+        { controller, engine: undefined, tools: {} },
+        {
+          capabilities: Object.freeze({
+            hostTools: Object.freeze([]),
+            languages: Object.freeze([]),
+          }),
+          files: branch.view,
+          fs: true,
+          limits,
+        },
+      )
+      async function close() {
+        branch.close()
+        controller.abort()
+      }
+      return {
+        ...root,
+        [Symbol.asyncDispose]: close,
+        close,
+        diff: branch.diff,
+      } as Branch
+    },
   }
 }
 

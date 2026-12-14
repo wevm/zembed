@@ -1,5 +1,7 @@
 //! Private /work files. Versions identify one live machine, never a permission.
+mod branch;
 use super::{Create, HostError, Shared, native};
+pub use branch::{Apply, Branch, Changes, Entry};
 use std::sync::{Arc, Weak};
 
 /// An explicit permission set grants only the listed absolute roots.
@@ -194,16 +196,19 @@ impl Files {
     }
 
     fn call(&self, r: Request<'_>) -> Result<native::Reply, HostError> {
+        self.with_volume(|volume, access| volume.call(access, r))
+    }
+
+    fn with_volume<T>(
+        &self,
+        run: impl FnOnce(&mut native::Volume, &Access) -> Result<T, HostError>,
+    ) -> Result<T, HostError> {
         let mut active = self.shared.lock();
         if active.closed {
             return Err(HostError::Closed);
         }
         let access = self.access.as_ref().ok_or(HostError::Denied)?;
-        active
-            .volume
-            .as_mut()
-            .ok_or(HostError::Denied)?
-            .call(access, r)
+        run(active.volume.as_mut().ok_or(HostError::Denied)?, access)
     }
 
     /// Copy up to `length` bytes at `offset`, or the whole file without a range.

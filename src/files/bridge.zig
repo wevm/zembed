@@ -14,7 +14,24 @@ const Handle = struct {
     volume: files.Volume,
     input: std.ArrayList(u8) = .empty,
     output: []const u8 = "",
+    record: []u8 = &.{},
     reply: Result = undefined,
+
+    fn branch(h: *Handle, op: u32, access: files.Access, data: []const u8) files.Error!files.Reply {
+        const forks = files.forks;
+        switch (op) {
+            40, 42 => {
+                gpa.free(h.record);
+                h.record = &.{};
+                h.record = try forks.encode(&h.volume, access, if (op == 42) data else null);
+                return .{ .data = h.record, .revision = h.volume.revision };
+            },
+            41 => try forks.load(&h.volume, data),
+            43 => return forks.apply(&h.volume, access, data),
+            else => return error.Unsupported,
+        }
+        return .{ .revision = h.volume.revision };
+    }
 };
 
 const Result = extern struct {
@@ -37,6 +54,7 @@ export fn zfs_open() ?*Handle {
 
 export fn zfs_close(handle: *Handle) void {
     handle.volume.deinit();
+    gpa.free(handle.record);
     handle.input.deinit(gpa);
     gpa.free(handle.output);
     gpa.destroy(handle);
@@ -142,29 +160,30 @@ export fn zfs_call(
     b_len: u32,
     reserve: if (standalone) ?*const files.Reserve else *const files.Reserve,
 ) *const Result {
-    if (op > @backingInt(files.Operation.overwrite)) {
-        h.reply = .{ .status = 9 };
-        return &h.reply;
-    }
-    const result = h.volume.apply(.{
+    const access: files.Access = .{
         .cwd = cwd[0..cwd_len],
         .read = read[0..read_len],
         .write = write[0..write_len],
-    }, .{
-        .op = @fromBackingInt(op),
-        .revision = revision,
-        .start = start,
-        .end = end,
-        .whole = whole != 0,
-        .path = path[0..path_len],
-        .a = if (!standalone) a[0..a_len] else if (a) |ptr| ptr[0..a_len] else "",
-        .b = b[0..b_len],
-        .upload = if (!wasm) {} else if (standalone and a == null)
-            .{ .len = a_len, .copy = copy }
-        else
-            null,
-        .output = if (standalone) .borrow else .{ .reserve = reserve },
-    }) catch |err| {
+    };
+    const data = if (!standalone) a[0..a_len] else if (a) |ptr| ptr[0..a_len] else "";
+    const result = (if (op > @backingInt(files.Operation.overwrite))
+        h.branch(op, access, data)
+    else
+        h.volume.apply(access, .{
+            .op = @fromBackingInt(op),
+            .revision = revision,
+            .start = start,
+            .end = end,
+            .whole = whole != 0,
+            .path = path[0..path_len],
+            .a = data,
+            .b = b[0..b_len],
+            .upload = if (!wasm) {} else if (standalone and a == null)
+                .{ .len = a_len, .copy = copy }
+            else
+                null,
+            .output = if (standalone) .borrow else .{ .reserve = reserve },
+        })) catch |err| {
         h.reply = .{ .status = switch (err) {
             error.Denied => 4,
             error.Limit, error.OutOfMemory => 5,
