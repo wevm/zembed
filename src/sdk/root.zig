@@ -1109,20 +1109,21 @@ pub const Os = struct {
         context: ?*anyopaque = null,
         tool: ?*const fn (?*anyopaque, Io, Call) Io.Cancelable!Answer = null,
     };
-    pub const Permissions = struct { run: Names = &.{}, tools: Names = &.{} };
     pub const Capabilities = struct { languages: Names, host_tools: Names };
+    /// Each omitted list inherits its parent. An empty list disables that category.
     pub const Scope = struct {
-        permissions: ?Permissions = null,
+        programs: ?Names = null,
+        tools: ?Names = null,
         limits: struct { fuel: ?u64 = null, memory_bytes: ?u32 = null } = .{},
     };
     pub const Create = struct {
         programs: [1]Program,
-        permissions: ?Permissions = null,
         limits: @FieldType(Scope, "limits") = .{},
     };
     pub const Exec = struct {
         source: []const u8,
-        permissions: ?Permissions = null,
+        programs: ?Names = null,
+        tools: ?Names = null,
         limits: @FieldType(Scope, "limits") = .{},
     };
     pub const Outcome = union(enum) {
@@ -1175,12 +1176,12 @@ pub const Os = struct {
         errdefer shared.arena.deinit();
         const ceiling: Policy = .{
             .shared = shared,
-            .grants = .{ .run = &.{"js"}, .tools = program.tools },
+            .grants = .{
+                .languages = &.{"js"},
+                .host_tools = try copy(shared.arena.allocator(), program.tools),
+            },
         };
-        const root = try ceiling.view(.{
-            .permissions = options.permissions orelse .{ .run = &.{"js"} },
-            .limits = options.limits,
-        });
+        const root = try ceiling.view(.{ .limits = options.limits });
         return .{ .js = root.js, .capabilities = root.capabilities, .owner = shared };
     }
 
@@ -1224,20 +1225,22 @@ pub const Os = struct {
 
     const Policy = struct {
         shared: *Shared,
-        grants: Permissions,
+        grants: Capabilities,
         fuel: u64 = 10_000_000_000,
         memory: u32 = 64 << 20,
+
+        fn subset(allowed: Names, requested: ?Names) Admission!Names {
+            const names = requested orelse return allowed;
+            try validate(names);
+            for (names) |name| if (!contains(allowed, name)) return error.Denied;
+            return names;
+        }
 
         fn narrow(self: Policy, options: Scope) Admission!Policy {
             if (self.shared.closed.isSet()) return error.Closed;
             var child = self;
-            if (options.permissions) |requested| {
-                try validate(requested.run);
-                try validate(requested.tools);
-                for (requested.run) |name| if (!contains(self.grants.run, name)) return error.Denied;
-                for (requested.tools) |name| if (!contains(self.grants.tools, name)) return error.Denied;
-                child.grants = requested;
-            }
+            child.grants.languages = try subset(self.grants.languages, options.programs);
+            child.grants.host_tools = try subset(self.grants.host_tools, options.tools);
             child.fuel = options.limits.fuel orelse self.fuel;
             child.memory = options.limits.memory_bytes orelse self.memory;
             if (child.fuel == 0 or child.fuel > self.fuel) return error.Limit;
@@ -1251,14 +1254,9 @@ pub const Os = struct {
             const narrowed = try self.narrow(options);
             const child = try gpa.create(Policy);
             child.* = narrowed;
-            if (options.permissions != null) {
-                child.grants.run = try copy(gpa, child.grants.run);
-                child.grants.tools = try copy(gpa, child.grants.tools);
-            }
-            return .{ .js = @ptrCast(child), .capabilities = .{
-                .languages = child.grants.run,
-                .host_tools = child.grants.tools,
-            } };
+            if (options.programs) |names| child.grants.languages = try copy(gpa, names);
+            if (options.tools) |names| child.grants.host_tools = try copy(gpa, names);
+            return .{ .js = @ptrCast(child), .capabilities = child.grants };
         }
     };
 
@@ -1271,18 +1269,19 @@ pub const Os = struct {
         /// The caller owns the receipt. Caller cancellation propagates through std.Io.
         pub fn exec(self: *const JavaScript, options: Exec) (Admission || Io.Cancelable)!Receipt {
             const child = try self.policy().narrow(.{
-                .permissions = options.permissions,
+                .programs = options.programs,
+                .tools = options.tools,
                 .limits = options.limits,
             });
-            if (child.grants.run.len == 0) return error.Denied;
+            if (child.grants.languages.len == 0) return error.Denied;
             const shared = child.shared;
             try shared.io.checkCancel();
             var scratch = Arena.init(shared.allocator);
             defer scratch.deinit();
-            const tools = if (options.permissions == null) child.grants.tools else try copy(
-                scratch.allocator(),
-                child.grants.tools,
-            );
+            const tools = if (options.tools) |names|
+                try copy(scratch.allocator(), names)
+            else
+                child.grants.host_tools;
             const raw = try backend.Cell.openIsolated(child.memory, child.fuel);
             var cell = try Cell.init(.init(shared.allocator, .{}), raw, .{});
             defer cell.deinit();

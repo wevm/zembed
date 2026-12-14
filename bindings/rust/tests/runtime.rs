@@ -223,18 +223,14 @@ fn machine_scopes_and_stops() -> Result<(), os::HostError> {
     let price: Tool<'static> = Box::new(|_, _| Box::pin(async { Ok(json!(21)) }));
     let os = zembed::Os::create(os::Create {
         programs: [os::javascript([("price".into(), price)].into())],
-        permissions: Some(os::Permissions {
-            run: vec!["js".into()],
-            tools: vec!["price".into()],
-        }),
         ..Default::default()
     })?;
-    let view = os.scope(os::Scope::default())?;
+    let view = os.scope(os::Scope {
+        programs: Some(vec!["js".into()]),
+        ..Default::default()
+    })?;
     let bare = view.scope(os::Scope {
-        permissions: Some(os::Permissions {
-            run: vec!["js".into()],
-            tools: vec![],
-        }),
+        tools: Some(vec![]),
         ..Default::default()
     })?;
     assert_eq!(
@@ -246,14 +242,30 @@ fn machine_scopes_and_stops() -> Result<(), os::HostError> {
     );
     assert!(matches!(
         bare.scope(os::Scope {
-            permissions: Some(os::Permissions {
-                run: vec!["js".into()],
-                tools: vec!["price".into()]
-            }),
+            tools: Some(vec!["price".into()]),
             ..Default::default()
         }),
         Err(os::HostError::Denied)
     ));
+    assert_eq!(
+        wait(view.js.exec(os::Exec {
+            programs: Some(vec![]),
+            source: "text(42)",
+            ..Default::default()
+        })),
+        Err(os::HostError::Denied)
+    );
+    assert_eq!(
+        wait(view.js.exec(os::Exec {
+            tools: Some(vec![]),
+            source: "await tools.price()",
+            ..Default::default()
+        }))?,
+        os::Receipt {
+            status: os::Outcome::Failed(os::Reason::PermissionDenied),
+            output: vec![],
+        }
+    );
     for (source, text) in [
         ("globalThis.x=1;text(2 * await tools.price())", "42"),
         (
@@ -344,10 +356,6 @@ fn machine_close_interrupts_a_wait() -> Result<(), os::HostError> {
     });
     let owner = zembed::Os::create(os::Create {
         programs: [os::javascript([("hold".into(), hold)].into())],
-        permissions: Some(os::Permissions {
-            run: vec!["js".into()],
-            tools: vec!["hold".into()],
-        }),
         ..Default::default()
     })?;
     let view = owner.scope(os::Scope::default())?;

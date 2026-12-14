@@ -3,18 +3,21 @@ import { Os } from 'zembed'
 import { javascript } from 'zembed/programs'
 
 describe('create', () => {
-  test('registration alone permits only local JavaScript', async () => {
+  test('registration grants the named tool and nothing else', async () => {
     const os = await Os.create({ programs: [javascript({ tools: { price: () => 21 } })] })
     try {
-      expect(os.capabilities).toStrictEqual({ hostTools: [], languages: ['js'] })
-      expect(await os.js.exec({ source: 'await tools.price()' })).toStrictEqual({
+      expect(os.capabilities).toStrictEqual({ hostTools: ['price'], languages: ['js'] })
+      expect(await os.js.exec({ source: 'text(await tools.price())' })).toStrictEqual({
+        code: 0,
+        output: [{ text: '21', type: 'text' }],
+        status: 'exited',
+      })
+      expect(await os.js.exec({ source: 'await tools.other()' })).toStrictEqual({
         output: [],
         reason: 'permission-denied',
         status: 'failed',
       })
-      expect(() => os.scope({ permissions: { tools: ['price'] } })).toThrow(
-        new Os.HostError('denied'),
-      )
+      expect(() => os.scope({ tools: ['other'] })).toThrow(new Os.HostError('denied'))
     } finally {
       await os.close()
     }
@@ -31,9 +34,10 @@ describe('create', () => {
     )
     // @ts-expect-error The isolated interpreter accepts JavaScript only.
     expect(() => javascript({ typescript: true })).toThrow(new Os.HostError('unsupported'))
-    await expect(
-      Os.create({ permissions: { run: ['js', 'js'] }, programs: [javascript()] }),
-    ).rejects.toThrow(new Os.HostError('unsupported'))
+    // @ts-expect-error Never silently ignore an obsolete restriction.
+    await expect(Os.create({ permissions: {}, programs: [javascript()] })).rejects.toThrow(
+      new Os.HostError('unsupported'),
+    )
     await expect(Os.create({ programs: [javascript({ tools: { '': () => 1 } })] })).rejects.toThrow(
       new Os.HostError('unsupported'),
     )
@@ -50,15 +54,12 @@ describe('scope', () => {
         return 21
       },
     }
-    const owner = Os.create({
-      permissions: { run: ['js'], tools: grants },
-      programs: [javascript({ tools })],
-    })
-    grants.length = 0
+    const owner = Os.create({ programs: [javascript({ tools })] })
     tools.price = () => 99
     const os = await owner
     try {
-      const view = os.scope({})
+      const view = os.scope({ tools: grants })
+      grants.length = 0
       expect('close' in view).toBe(false)
       expect(view.capabilities).toStrictEqual({ hostTools: ['price'], languages: ['js'] })
       expect(await view.js.exec({ source: 'text(2 * await tools.price())' })).toStrictEqual({
@@ -66,8 +67,8 @@ describe('scope', () => {
         output: [{ text: '42', type: 'text' }],
         status: 'exited',
       })
-      const bare = view.scope({ permissions: { run: ['js'] } })
-      expect(bare.capabilities.hostTools).toStrictEqual([])
+      const bare = view.scope({ tools: [] })
+      expect(bare.capabilities).toStrictEqual({ hostTools: [], languages: ['js'] })
       expect(await bare.js.exec({ source: 'await tools.price()' })).toStrictEqual({
         output: [],
         reason: 'permission-denied',
@@ -80,15 +81,23 @@ describe('scope', () => {
         reason: 'permission-denied',
         status: 'failed',
       })
-      await expect(
-        bare.js.exec({
-          permissions: { run: ['js'], tools: ['price'] },
-          source: 'await tools.price()',
-        }),
-      ).rejects.toThrow(new Os.HostError('denied'))
-      await expect(
-        view.js.exec({ permissions: {}, source: 'await tools.price()' }),
-      ).rejects.toThrow(new Os.HostError('denied'))
+      const source = 'await tools.price()'
+      await expect(bare.js.exec({ source, tools: ['price'] })).rejects.toThrow(
+        new Os.HostError('denied'),
+      )
+      expect(await view.js.exec({ source, tools: [] })).toStrictEqual({
+        output: [],
+        reason: 'permission-denied',
+        status: 'failed',
+      })
+      const disabled = view.scope({ programs: [] })
+      expect(disabled.capabilities).toStrictEqual({ hostTools: ['price'], languages: [] })
+      expect(() => disabled.scope({ programs: ['js'] })).toThrow(new Os.HostError('denied'))
+      expect(() => view.scope({ programs: ['js', 'js'] })).toThrow(new Os.HostError('unsupported'))
+      await expect(view.js.exec({ programs: [], source })).rejects.toThrow(
+        new Os.HostError('denied'),
+      )
+      await expect(disabled.js.exec({ source })).rejects.toThrow(new Os.HostError('denied'))
       // @ts-expect-error Reject unserved options before dispatch.
       await expect(view.js.exec({ command: 'js', source: 'await tools.price()' })).rejects.toThrow(
         new Os.HostError('unsupported'),
@@ -104,7 +113,6 @@ describe('exec', () => {
   test('checks pending calls before dispatch and keeps prior output', async () => {
     let count = 0
     const os = await Os.create({
-      permissions: { run: ['js'], tools: ['next'] },
       programs: [javascript({ tools: { next: () => ++count } })],
     })
     try {
@@ -187,7 +195,6 @@ describe('close', () => {
     const started = Promise.withResolvers<void>()
     const signals: AbortSignal[] = []
     const os = await Os.create({
-      permissions: { run: ['js'], tools: ['hold'] },
       programs: [
         javascript({
           tools: {

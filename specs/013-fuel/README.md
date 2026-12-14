@@ -152,6 +152,23 @@ zig build sim
 zig build mutate -Dpackets=sim-zembed
 ```
 
+### Example: flag teams over their travel budgets
+
+```js
+// Compare expenses and limits in cents. Return only the overages.
+const month = '2026-11'
+const teams = await tools.travelLimits({ month })
+const over = []
+for (const team of teams) {
+  const charges = await tools.expenses({ team: team.id, month })
+  const spent = charges.reduce((sum, charge) => sum + charge.cents, 0)
+  if (spent > team.limit) over.push({ team: team.id, cents: spent - team.limit })
+}
+text(over)
+```
+
+For the same teams and charges, a host can split the sums across shorter slices without spending more fuel. The number of expense lookups stays the same.
+
 ## References
 
 - [Counters and paused state](../../src/vm.zig), [poll table](../../src/bytecode.zig) and [run loop](../../src/run.zig)

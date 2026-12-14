@@ -11,10 +11,6 @@ fn main() -> io::Result<()> {
     let price: Tool<'static> = Box::new(|_, _| Box::pin(async { Ok(json!(21)) }));
     let os = Os::create(os::Create {
         programs: [os::javascript([("price".into(), price)].into())],
-        permissions: Some(os::Permissions {
-            run: vec!["js".into()],
-            tools: vec!["price".into()],
-        }),
         ..Default::default()
     })
     .map_err(io::Error::other)?;

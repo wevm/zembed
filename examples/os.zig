@@ -10,12 +10,11 @@ pub fn main(init: std.process.Init) !void {
             .tools = &.{ "price", "hold" },
             .tool = tool,
         })},
-        .permissions = .{ .run = &.{"js"}, .tools = &.{ "price", "hold" } },
     });
     defer os.deinit();
 
     // Drop hold before sharing the view.
-    const view = try os.scope(.{ .permissions = .{ .run = &.{"js"}, .tools = &.{"price"} } });
+    const view = try os.scope(.{ .tools = &.{"price"} });
     var result = try view.js.exec(.{ .source = "text(2 * await tools.price())" });
     defer result.deinit();
     if (result.status != .exited or result.status.exited != 0) return error.Unexpected;
@@ -48,11 +47,24 @@ pub fn main(init: std.process.Init) !void {
 
 fn checkScope(view: sdk.Os.View) !void {
     if (view.capabilities.host_tools.len != 1) return error.Unexpected;
-    const bare = try view.scope(.{ .permissions = .{ .run = &.{"js"} } });
+    const disabled = try view.scope(.{ .programs = &.{} });
+    if (disabled.capabilities.host_tools.len != 1) return error.Unexpected;
+    if (disabled.js.exec(.{ .source = "text(1)" })) |_| {
+        return error.Unexpected;
+    } else |err| if (err != error.Denied) return err;
+    if (view.js.exec(.{ .source = "text(1)", .programs = &.{} })) |receipt| {
+        var unexpected = receipt;
+        unexpected.deinit();
+        return error.Unexpected;
+    } else |err| if (err != error.Denied) return err;
+    var once = try view.js.exec(.{ .source = "await tools.price()", .tools = &.{} });
+    defer once.deinit();
+    if (once.status.failed != .permission_denied) return error.Unexpected;
+    const bare = try view.scope(.{ .tools = &.{} });
     var denied = try bare.js.exec(.{ .source = "await tools.price()" });
     defer denied.deinit();
     if (denied.status.failed != .permission_denied) return error.Unexpected;
-    if (bare.scope(.{ .permissions = .{ .tools = &.{"price"} } })) |_| {
+    if (bare.scope(.{ .tools = &.{"price"} })) |_| {
         return error.Unexpected;
     } else |err| if (err != error.Denied) return err;
     var first = try bare.js.exec(.{ .source = "globalThis.x=1" });

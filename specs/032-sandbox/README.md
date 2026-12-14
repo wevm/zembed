@@ -15,6 +15,10 @@ the durable journal, authentication of snapshots and the mapping of providers to
 
 ### Resolve authority
 
+The default image serves `esnext`. `web` adds Web APIs and `node` includes both plus a subset of Node modules. Build with `zig build -Dlib=node`, enable the `node` Cargo feature or select `lib: ['node']` in TypeScript on `Runtime.create`.
+
+Node starts with private files and a synthetic environment. A workspace provider must confine resolved paths to its grants. Custom tools enforce their own policy.
+
 Runtime creation fixes `lib` (`esnext`, `web` or `node`) and the compatible image identity.
 A run cannot switch either. The host may supply `tools`, `sandbox` and `limits` at creation
 and at run entry. Guest inputs and tool metadata confer no authority.
@@ -146,6 +150,10 @@ The model assumes correct identity comparison, scope classification and atomic r
 It does not check bridge code, handler identity, filesystem resolution, synchronous delivery,
 fuel conversion, memory limits, multiple effects, snapshot authentication or stale snapshot reuse.
 Those require host integration checks.
+
+The [Os host tests](../../bindings/ts/src/Os.test.ts) check the narrower JavaScript interface.
+Registration grants exactly the supplied callbacks. Views and runs select names from the parent
+without replacing handlers. A denied call in a batch prevents dispatch of the entire batch.
 
 ## References
 

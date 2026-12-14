@@ -3,7 +3,6 @@ import { Os } from 'zembed'
 import { javascript } from 'zembed/programs'
 
 const os = await Os.create({
-  permissions: { run: ['js'], tools: ['price'] },
   programs: [javascript({ tools: { price: () => 21 } })],
 })
 try {

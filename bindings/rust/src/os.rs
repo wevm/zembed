@@ -13,22 +13,13 @@ use std::{
     task::{Poll, Waker},
 };
 
-/// Registered handlers. Registration alone grants no host access.
+/// Registered handlers become callable by guest code. Each enforces its own policy.
 #[derive(Default)]
 pub struct Program(BTreeMap<String, Tool<'static>>);
 
 /// Register the built-in interpreter and its host tool registry.
 pub fn javascript(tools: BTreeMap<String, Tool<'static>>) -> Program {
     Program(tools)
-}
-
-/// A complete replacement for inherited permissions.
-#[derive(Default)]
-pub struct Permissions {
-    /// Allowed program names.
-    pub run: Vec<String>,
-    /// Allowed names in the registry.
-    pub tools: Vec<String>,
 }
 
 /// Per-run ceilings. An omitted field inherits its parent ceiling.
@@ -40,22 +31,22 @@ pub struct Limits {
     pub memory_bytes: Option<u32>,
 }
 
-/// Register one interpreter, allowed by default without its tools.
+/// Grant access to one interpreter and its registered tools.
 #[derive(Default)]
 pub struct Create {
     /// JavaScript registration.
     pub programs: [Program; 1],
-    /// Initial tool and run grants.
-    pub permissions: Option<Permissions>,
     /// Initial ceilings.
     pub limits: Limits,
 }
 
-/// A view inherits omitted permissions. An explicit empty grant denies all access.
+/// Each omitted list inherits its parent. An empty list removes every name in that list.
 #[derive(Default)]
 pub struct Scope {
-    /// Replacement grants.
-    pub permissions: Option<Permissions>,
+    /// Keep only these programs.
+    pub programs: Option<Vec<String>>,
+    /// Keep only these host tools.
+    pub tools: Option<Vec<String>>,
     /// Lower resource ceilings.
     pub limits: Limits,
 }
@@ -65,8 +56,10 @@ pub struct Scope {
 pub struct Exec<'a> {
     /// JavaScript source.
     pub source: &'a str,
-    /// Narrow access for this invocation.
-    pub permissions: Option<Permissions>,
+    /// Keep only these programs for this invocation.
+    pub programs: Option<Vec<String>>,
+    /// Keep only these host tools for this invocation.
+    pub tools: Option<Vec<String>>,
     /// Narrow resource ceilings for this invocation.
     pub limits: Limits,
     /// Completion interrupts slices and pending calls.
@@ -159,9 +152,13 @@ struct Grants {
 impl Grants {
     fn narrow(&self, options: Scope) -> Result<Self, HostError> {
         let mut child = self.clone();
-        if let Some(p) = options.permissions {
+        if options.programs.is_some() || options.tools.is_some() {
             let base = &self.capabilities;
-            for names in [&p.run, &p.tools] {
+            for (names, allowed) in [
+                (options.programs.as_ref(), &base.languages),
+                (options.tools.as_ref(), &base.host_tools),
+            ] {
+                let Some(names) = names else { continue };
                 let mut seen = BTreeSet::new();
                 if names
                     .iter()
@@ -169,15 +166,13 @@ impl Grants {
                 {
                     return Err(HostError::Unsupported);
                 }
-            }
-            if p.run.iter().any(|k| !base.languages.contains(k))
-                || p.tools.iter().any(|k| !base.host_tools.contains(k))
-            {
-                return Err(HostError::Denied);
+                if names.iter().any(|name| !allowed.contains(name)) {
+                    return Err(HostError::Denied);
+                }
             }
             child.capabilities = Arc::new(Capabilities {
-                languages: p.run,
-                host_tools: p.tools,
+                languages: options.programs.unwrap_or_else(|| base.languages.clone()),
+                host_tools: options.tools.unwrap_or_else(|| base.host_tools.clone()),
             });
         }
         child.fuel = options.limits.fuel.unwrap_or(self.fuel);
@@ -216,7 +211,7 @@ impl Os {
     /// Install one interpreter and freeze the root grant.
     ///
     /// # Errors
-    /// Rejects empty tool names, unknown grants and invalid ceilings.
+    /// Rejects empty tool names and invalid ceilings.
     pub fn create(options: Create) -> Result<Self, HostError> {
         let [Program(tools)] = options.programs;
         if tools.contains_key("") {
@@ -231,11 +226,8 @@ impl Os {
             memory: 64 << 20,
         }
         .narrow(Scope {
-            permissions: Some(options.permissions.unwrap_or_else(|| Permissions {
-                run: vec!["js".into()],
-                tools: vec![],
-            })),
             limits: options.limits,
+            ..Scope::default()
         })?;
         let shared = Arc::new(Shared {
             runtime: Runtime::with_options(RuntimeOptions {
@@ -317,7 +309,8 @@ impl JavaScript {
     pub async fn exec(&self, mut options: Exec<'_>) -> Result<Receipt, HostError> {
         let mut registration = Registration::start(&self.shared)?;
         let grants = self.grants.narrow(Scope {
-            permissions: options.permissions,
+            programs: options.programs,
+            tools: options.tools,
             limits: options.limits,
         })?;
         if grants.capabilities.languages.is_empty() {

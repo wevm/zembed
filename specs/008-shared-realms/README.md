@@ -168,6 +168,21 @@ zig build jsdiff
 zig build cell-memory -Dcells=10000
 ```
 
+### Example: deduplicate blocked issues within each workspace
+
+```js
+// One cell per workspace. An issue can appear on several boards.
+const boards = await tools.listBoards()
+const blocked = new Set()
+for (const board of boards) {
+  const issues = await tools.blockedIssues({ board })
+  for (const issue of issues) blocked.add(issue.id)
+}
+text([...blocked])
+```
+
+Two workspaces can both have issue 17. Their cells share the initial `Set` implementation, but each cell counts its own issue once.
+
 ## References
 
 - [Heap addressing](../../src/heap.zig): `bind`, `region`

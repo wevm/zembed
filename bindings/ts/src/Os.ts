@@ -7,7 +7,7 @@ import type { Output, Tool } from './Runtime.js'
 
 /** Effective grants for this view. */
 export type Capabilities = {
-  /** Granted host calls in permission order. */
+  /** Names of the host calls available to this view. */
   readonly hostTools: readonly string[]
   /** Interpreters this view can run. */
   readonly languages: readonly 'js'[]
@@ -35,14 +35,6 @@ export type Os = View & {
   close(): Promise<void>
 }
 
-/** Omitted fields in an explicit grant allow nothing. */
-export type Permissions = {
-  /** Allowed embedded interpreters. */
-  run?: readonly 'js'[]
-  /** Allowed names from the installed registry. */
-  tools?: readonly string[]
-}
-
 /** Terminal receipt. No diagnostic text determines the status. */
 export type Result = {
   /** Text and image chunks in emission order. */
@@ -58,8 +50,10 @@ export type Result = {
 export type Scope = {
   /** Inherit omitted ceilings individually. */
   limits?: Limits
-  /** Omit to inherit. An explicit object replaces the entire grant. */
-  permissions?: Permissions
+  /** Keep only these installed programs. Omit to inherit, or pass `[]` to disable all. */
+  programs?: readonly 'js'[]
+  /** Keep only these host tools. Omit to inherit, or pass `[]` to disable all. */
+  tools?: readonly string[]
 }
 
 /** A view holds no owner operations. */
@@ -105,15 +99,13 @@ function names<T extends string>(input: readonly T[], allowed: readonly T[]): re
 }
 
 function restrict(base: Grants, options: Scope): Grants {
-  const { permissions, limits } = options
-  if (permissions === undefined && limits === undefined) return base
+  const { limits, programs, tools } = options
   let capabilities = base.capabilities
-  if (permissions !== undefined) {
-    keys(permissions, ['run', 'tools'])
-    const { run = [], tools = [] } = permissions
+  if (programs !== undefined || tools !== undefined) {
+    const { hostTools, languages } = capabilities
     capabilities = Object.freeze({
-      hostTools: names(tools, capabilities.hostTools),
-      languages: names(run, capabilities.languages),
+      hostTools: tools === undefined ? hostTools : names(tools, hostTools),
+      languages: programs === undefined ? languages : names(programs, languages),
     })
   }
   if (limits === undefined) return { capabilities, limits: base.limits }
@@ -137,7 +129,7 @@ function view(machine: Machine, grants: Grants): View {
     js: {
       exec: async (options) => {
         if (!machine.spawn) throw new HostError('closed')
-        keys(options, ['source', 'permissions', 'limits', 'signal'])
+        keys(options, ['limits', 'programs', 'signal', 'source', 'tools'])
         if (typeof options.source !== 'string') throw new HostError('unsupported')
         return exec(machine, {
           ...restrict(grants, options),
@@ -148,7 +140,7 @@ function view(machine: Machine, grants: Grants): View {
     },
     scope(options) {
       if (!machine.spawn) throw new HostError('closed')
-      keys(options, ['permissions', 'limits'])
+      keys(options, ['limits', 'programs', 'tools'])
       return view(machine, restrict(grants, options))
     },
   }
@@ -198,16 +190,15 @@ async function exec(
 }
 
 /**
- * Load one JavaScript reactor. By default only the installed interpreter can run.
- * Unsupported options, invalid limits and unknown grants throw `HostError` before execution.
+ * Install JavaScript and expose its registered tools to guest code.
+ * Unsupported options and invalid limits throw `HostError` before execution.
  * @example
  * ```ts
- * // Register and grant a host call separately.
+ * // Give JavaScript one price lookup.
  * import { Os } from 'zembed'
  * import { javascript } from 'zembed/programs'
  * const os = await Os.create({
  *   programs: [javascript({ tools: { price: () => 21 } })],
- *   permissions: { run: ['js'], tools: ['price'] },
  * })
  * try {
  *   await os.js.exec({ source: 'text(2 * await tools.price())' })
@@ -217,7 +208,7 @@ async function exec(
  * ```
  */
 export async function create(options: create.Options): Promise<Os> {
-  keys(options, ['programs', 'permissions', 'limits'])
+  keys(options, ['limits', 'programs'])
   const { programs } = options
   if (!Array.isArray(programs) || programs.length !== 1 || programs[0]?.name !== 'js')
     throw new HostError('unsupported')
@@ -228,13 +219,13 @@ export async function create(options: create.Options): Promise<Os> {
   }
   const grants = restrict(
     {
-      capabilities: { hostTools: Object.keys(tools), languages: ['js'] },
+      capabilities: Object.freeze({
+        hostTools: Object.freeze(Object.keys(tools)),
+        languages: Object.freeze(['js'] as const),
+      }),
       limits: { fuel: 10_000_000_000, memoryBytes: 64 << 20 },
     },
-    {
-      ...options,
-      permissions: options.permissions === undefined ? { run: ['js'] } : options.permissions,
-    },
+    options.limits === undefined ? {} : { limits: options.limits },
   )
   const machine: Machine = {
     controller: new AbortController(),
@@ -252,9 +243,11 @@ export async function create(options: create.Options): Promise<Os> {
 
 /** Creation options. */
 export declare namespace create {
-  /** Register one interpreter before granting access to its tools. */
-  type Options = Scope & {
-    /** Install the JavaScript namespace. */
+  /** Register one interpreter and its tools. */
+  type Options = {
+    /** Set ceilings for every run on this machine. */
+    limits?: Limits
+    /** Install JavaScript and grant its host calls. */
     programs: readonly [JavaScript]
   }
 }

@@ -173,6 +173,36 @@ zig build mutate -Dpackets=sim-zembed
 zig build migration
 ```
 
+### Example: count server errors across replicas
+
+```js
+// Each log line holds an HTTP status and a route, such as "503 /cart".
+const files = await tools.listLogs({ deploy: 'v42' }) // ['east.log', 'west.log']
+const failures = {}
+for (const file of files) {
+  const log = await tools.readLog({ file })
+  for (const line of log.split('\n')) {
+    const [status, route] = line.split(' ')
+    if (status.startsWith('5')) failures[route] = (failures[route] ?? 0) + 1
+  }
+}
+text(failures)
+```
+
+If each replica logs one `503 /cart`, the agent receives `{"/cart":2}`. A worker can resume halfway through a file with the counts intact.
+
+### Example: move a release check from a laptop to a worker
+
+```js
+// Pin the build to the commit under review, even if the branch moves.
+const sha = await tools.head({ pull: 218 }) // 'a31f07c'
+const run = await tools.startBuild({ sha }) // 914
+const jobs = await tools.waitForBuild({ run })
+text({ sha, failed: jobs.filter(job => job.status === 'failed').map(job => job.name) })
+```
+
+The native host saves the cell at `waitForBuild`. A compatible WASI worker supplies the job results for run 914 without starting another build.
+
 ## References
 
 - [Record format and heap runs](../../src/snapshot.zig): `write`, `writeRealm`, `readPopulated`

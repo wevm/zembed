@@ -2,7 +2,7 @@
 import { HostError } from '../Os.js'
 import type { Tool } from '../Runtime.js'
 
-/** A JavaScript image and its maximum tool registry. Registration grants no access. */
+/** A JavaScript image and the host tools its guests may call. */
 export type JavaScript = {
   /** Interpreter namespace. */
   readonly name: 'js'
@@ -38,7 +38,7 @@ export function javascript(options: javascript.Options = {}): JavaScript {
 export declare namespace javascript {
   /** Named host calls. */
   type Options = {
-    /** Only explicitly granted names can run. @default {} */
+    /** Expose these handlers to guest code. Each handler enforces its own policy. @default {} */
     tools?: Readonly<Record<string, Tool>>
   }
 }

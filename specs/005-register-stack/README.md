@@ -145,6 +145,22 @@ zig build migration
 zig build jsdiff -Djscase=register-leaf-guards
 ```
 
+### Example: find the slowest service in a failed checkout
+
+```js
+// Each call compares one span against the slowest span so far.
+function slower(a, b) {
+  const duration = b.end - b.start
+  return duration > a.end - a.start ? b : a
+}
+const trace = await tools.failedTrace({ route: '/checkout' }) // 'tr_82'
+const spans = await tools.serviceSpans({ trace })
+if (spans.length) text({ trace, service: spans.reduce(slower).service })
+else text('No service spans')
+```
+
+The caller keeps `trace` live while `slower` uses its own slots for the two spans and their comparison. Each call returns the span to keep.
+
 ## References
 
 - [Instruction effects](../../src/bytecode.zig) and [function allocation](../../src/compiler.zig)

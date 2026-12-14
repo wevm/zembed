@@ -124,6 +124,22 @@ zig build proofs -Dlean="$(command -v lean)"
 zig build sim
 ```
 
+### Example: validate a config change and wait for approval
+
+```js
+// Check the exact revision that the reviewer will see.
+const config = await tools.readConfig({ service: 'checkout' }) // { rev: 42, replicas: 2 }
+const patch = { service: 'checkout', base: config.rev, replicas: config.replicas + 1 }
+const errors = await tools.validate(patch) // []
+if (errors.length) text(errors)
+else if (await tools.approve(patch)) text(await tools.apply(patch))
+else text('No change')
+```
+
+The host can save the cell at `approve` and shut down. On approval, the cell submits the same patch without reading the config again.
+
+On Rust's `wasm32-unknown-unknown` target, install [`WasmHost`](../../bindings/rust/examples/cell.rs) with two clocks and a seed source before a standalone cell starts. Drive timers through `Runtime::spawn` and `Cell::resolve`. On this target `Runtime::exec` returns `Error::Timer` for pending timers.
+
 ## References
 
 - [Protocol](../../src/cell/cellrun.zig): `State`, `Event`, `refuel`, `step`, `ran`
