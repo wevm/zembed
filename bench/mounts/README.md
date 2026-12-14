@@ -1,5 +1,7 @@
 # Mount admission microbenchmark
 
+The [Nanocode simulations](sim/) exercise the worker, the shared store and the SQLite journal.
+
 Compare one in-memory worker with and without `src/mount/root.zig`'s `check` before each operation.
 The [table](results.md) shows p50/p95 wall and CPU in **µs per cold process** or **ns per warm
 operation**, peak RSS in KiB and artifact bytes. Each pair uses nearest ranks 15 and 29 of 30.
