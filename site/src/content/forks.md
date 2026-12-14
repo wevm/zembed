@@ -54,6 +54,8 @@ assert_eq!(os.fs.read_file(b"log", None)?, b"X");
 
 Pass the original review to its owner. A different owner, a copied JavaScript object or a parent write returns `conflict`. Fork again and review the new result. Never replay a stale write automatically.
 
+A deletion has no `after` bytes. A rename records the source removal and destination change together. Close every parent handle, including duplicates, before publishing a nonempty review. Otherwise `apply` reports `unsupported` and leaves the parent intact.
+
 Each base and review must fit in 16 MiB, including paths and framing. A larger record fails with `limit`. A write grant outside the read roots prevents review, even when the bytes match. This stops a comparison from revealing a hidden value.
 
 **Keep host authority separate.**

@@ -134,7 +134,7 @@ impl Volume {
             )
         };
         match raw.status {
-            0..=3 => {}
+            0..=3 | 16 => {}
             4 => return Err(HostError::Denied),
             5 => return Err(HostError::Limit),
             6 => return Err(HostError::InvalidPath),

@@ -4,6 +4,134 @@ import { fs, javascript } from 'zembed/programs'
 
 const denied = new Os.HostError('denied')
 
+describe('glob and grep', () => {
+  test('finds matches across pages, including a first byte at a line boundary', async () => {
+    const path = '/work/lines'
+    const data = 'x\n'.repeat(2047) + 'abcd\n' + ' '.repeat(125) + 'abcd'
+    await using os = await Os.create({ files: { [path]: data }, programs: [fs()] })
+    expect(await os.fs.grep({ path: '/work', text: 'abcd' })).toStrictEqual({
+      matches: [
+        { path, line: 2048, startByte: 4094, endByte: 4098 },
+        { path, line: 2049, startByte: 4224, endByte: 4228 },
+      ],
+      truncated: false,
+    })
+  })
+
+  test('bounds results and reports UTF-8 byte offsets within a scoped directory', async () => {
+    await using os = await Os.create({
+      files: {
+        '/work/src/bin': new Uint8Array([97, 97, 255]),
+        '/work/src/lib/a.ts': '猫\naaa aa',
+        '/work/src2/a.ts': 'aa',
+      },
+      programs: [fs()],
+    })
+    const view = os.scope({ permissions: { read: ['/work/src'] } })
+    const path = '/work/src/lib/a.ts'
+    expect(await view.fs.glob({ path: 'src', pattern: '**/?.ts' })).toStrictEqual({
+      paths: [path],
+      truncated: false,
+    })
+    expect(await view.fs.glob({ maxEntries: 1, path: 'src', pattern: '**/?.ts' })).toStrictEqual({
+      paths: [],
+      truncated: true,
+    })
+    expect(await view.fs.grep({ maxBytes: 2, path: 'src', text: 'aa' })).toStrictEqual({
+      matches: [],
+      truncated: true,
+    })
+    const first = { endByte: 6, line: 2, path, startByte: 4 }
+    expect(await view.fs.grep({ path: 'src', text: 'aa' })).toStrictEqual({
+      matches: [first, { endByte: 10, line: 2, path, startByte: 8 }],
+      truncated: false,
+    })
+    expect(await view.fs.grep({ maxResults: 1, path: 'src', text: 'aa' })).toStrictEqual({
+      matches: [first],
+      truncated: true,
+    })
+    await expect(view.fs.glob({ path: 'src2', pattern: '*' })).rejects.toThrow(denied)
+    await expect(view.fs.grep({ path: 'src2', text: 'aa' })).rejects.toThrow(denied)
+    await expect(view.fs.glob({ maxBytes: -1, path: 'src', pattern: '*' })).rejects.toThrow(
+      new Os.HostError('invalid-range'),
+    )
+  })
+})
+
+describe('applyPatch', () => {
+  test('commits both files once or leaves the observation valid', async () => {
+    await using os = await Os.create({
+      files: { '/work/a': 'one\n', '/work/b': 'two\n' },
+      programs: [fs()],
+    })
+    const { file } = await os.fs.readText({ path: 'a' })
+    const patch =
+      '--- a/a\n+++ b/a\n@@ -1,1 +1,1 @@\n-one\n+1\n' +
+      '--- a/b\n+++ b/b\n@@ -1,1 +1,1 @@\n-two\n+2\n'
+    const change = { ifVersion: file.version, patch, path: '/work' }
+    const view = os.scope({ permissions: { read: ['/work'], write: ['/work/a'] } })
+    await expect(view.fs.applyPatch(change)).rejects.toThrow(denied)
+    expect(await os.fs.applyPatch({ ...change, patch: 'bad' })).toStrictEqual({
+      status: 'invalid-patch',
+    })
+    expect(await os.fs.applyPatch({ ...change, patch: patch.replace('two', 'bad') })).toStrictEqual(
+      {
+        status: 'no-match',
+      },
+    )
+    expect((await os.fs.readText({ path: 'a' })).file).toStrictEqual(file)
+    const result = await os.fs.applyPatch(change)
+    const a = await os.fs.readText({ path: 'a' })
+    expect(result).toStrictEqual({
+      paths: ['/work/a', '/work/b'],
+      status: 'committed',
+      version: a.file.version,
+    })
+    expect(a.text).toBe('1\n')
+    expect((await os.fs.readText({ path: 'b' })).text).toBe('2\n')
+    expect(await os.fs.applyPatch(change)).toStrictEqual({ status: 'conflict' })
+  })
+})
+
+describe('open', () => {
+  test('shares a cursor across duplicates but not positional reads or another owner', async () => {
+    await using os = await Os.create({ files: { '/work/a': 'abc' }, programs: [fs()] })
+    await using other = await Os.create({ files: { '/work/a': 'xyz' }, programs: [fs()] })
+    const view = os.scope({ permissions: { read: ['/work/a'] } })
+    const file = await view.fs.open({ path: 'a' })
+    const peer = await other.fs.open({ path: 'a' })
+    const dup = await file.dup()
+    expect(await file.read({ length: 1 })).toStrictEqual(new Uint8Array([97]))
+    expect(await dup.read({ length: 1, offset: 0n })).toStrictEqual(new Uint8Array([97]))
+    expect(await dup.read({ length: 1, offset: 2n ** 54n })).toStrictEqual(new Uint8Array())
+    expect(await peer.read({ length: 1 })).toStrictEqual(new Uint8Array([120]))
+    await peer.close()
+    await file.close()
+    await expect(file.read({ length: 1 })).rejects.toThrow(new Os.HostError('not-found'))
+    expect(await dup.read({ length: 3 })).toStrictEqual(new Uint8Array([98, 99]))
+    await dup.close()
+  })
+
+  test('checks both rename grants and retains a file after unlink and name reuse', async () => {
+    await using os = await Os.create({ files: { '/work/a': 'old' }, programs: [fs()] })
+    const view = os.scope({ permissions: { write: ['/work/a'] } })
+    const writer = os.scope({ permissions: { read: ['/work/b'], write: ['/work'] } })
+    await expect(writer.fs.rename({ path: 'a', to: 'b' })).rejects.toThrow(denied)
+    const path = new Uint8Array([255])
+    await expect(view.fs.open({ path: 'a' })).rejects.toThrow(denied)
+    await expect(view.fs.rename({ path: 'a', to: path })).rejects.toThrow(denied)
+    const file = await os.fs.open({ path: 'a' })
+    await os.fs.rename({ path: 'a', to: path })
+    await expect(view.fs.rename({ path, to: 'a' })).rejects.toThrow(denied)
+    await expect(view.fs.rm({ path })).rejects.toThrow(denied)
+    await os.fs.rm({ path })
+    await expect(os.fs.open({ path })).rejects.toThrow(new Os.HostError('not-found'))
+    await os.fs.writeFile({ data: 'new', mode: 'create', path })
+    expect(await file.read({ length: 3 })).toStrictEqual(new Uint8Array([111, 108, 100]))
+    await file.close()
+  })
+})
+
 describe('scope', () => {
   test('checks each grant on a hot path and rereads mutable path bytes', async () => {
     await using os = await Os.create({

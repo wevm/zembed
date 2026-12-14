@@ -214,6 +214,8 @@ pub fn validText(data: []const u8) bool {
 
 pub const File = struct {
     blocks: std.ArrayList(Block) = .empty,
+    orphan: bool = false,
+    vacant: bool = false,
     head: u32 = 0,
     origin: Counts = @splat(0),
     indexed: bool = false,
@@ -222,6 +224,15 @@ pub const File = struct {
     fn live(self: File) []Block {
         assert(self.head <= self.blocks.items.len);
         return self.blocks.items[self.head..];
+    }
+
+    pub fn discard(self: *File, space: *Space) void {
+        const payloads = self.live();
+        assert(space.live >= payloads.len);
+        space.live -= @intCast(payloads.len);
+        space.release(payloads);
+        self.blocks.deinit(space.gpa);
+        self.* = .{ .vacant = true };
     }
 
     pub fn size(self: File) u32 {
@@ -266,6 +277,18 @@ pub const File = struct {
         }
         assert(lo == hi);
         return lo;
+    }
+
+    /// Count newlines before a match without rescanning the gap since the previous match.
+    pub fn lineAt(self: File, pos: u32) u32 {
+        assert(self.indexed);
+        assert(pos < self.size());
+        const i = self.locate(.end, pos);
+        const within = pos - self.offset(i);
+        const bucket = within / stride;
+        const before = if (bucket == 0) 0 else self.live()[i].page.ranks[bucket - 1];
+        const tail = self.bytes(i)[bucket * stride .. within];
+        return 1 + self.lines(i) + before + @as(u32, @intCast(std.mem.countScalar(u8, tail, '\n')));
     }
 
     pub fn lineCount(self: File) u32 {

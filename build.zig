@@ -45,12 +45,12 @@ const Lab = struct {
     deep: bool = false,
 };
 
-// A model precedes its core. Move its entry to packets when the lab can walk real code.
 const Model = struct { name: []const u8, dir: []const u8 };
+const file_model: Model = .{ .name = "files", .dir = "specs/core/003-files" };
+// A model precedes its core. Move its entry to packets when the lab can walk real code.
 const models = [_]Model{
     .{ .name = "kernel", .dir = "specs/core/001-kernel" },
     .{ .name = "volume", .dir = "specs/core/002-volume" },
-    .{ .name = "files", .dir = "specs/core/003-files" },
     .{ .name = "handoff", .dir = "specs/core/004-handoff" },
     .{ .name = "store", .dir = "specs/core/005-store" },
 };
@@ -59,6 +59,9 @@ const packets = [_]Packet{
     .{ .name = "forks", .dir = "specs/core/007-forks", .labs = &.{
         .{ .config = "forks", .args = &.{} },
     }, .module = "src/files/fork_plan.zig" },
+    .{ .name = file_model.name, .dir = file_model.dir, .labs = &.{
+        .{ .config = "files", .args = &.{} },
+    }, .module = "src/files/volume.zig" },
     // The arguments are each config's `Budget` and `Slice`.
     .{ .name = "cellrun", .dir = "specs/javascript/018-cells", .labs = &.{
         .{ .config = "cellrun-lab", .args = &.{ "3", "1" } },
@@ -211,8 +214,10 @@ pub fn build(b: *std.Build) void {
     files.entry = .disabled;
     files.rdynamic = true;
     files.stack_size = 128 << 10;
+    // Restrict output to deployed features. Exact function types need experimental V8 flags.
     const shrink = b.addSystemCommand(&.{
-        wasm_opt, "-Oz", "--converge", "--strip-debug", "--strip-producers", "--all-features",
+        wasm_opt,        "-Oz",                  "--converge",        "--strip-debug",                     "--strip-producers",
+        "--enable-simd", "--enable-bulk-memory", "--enable-sign-ext", "--enable-nontrapping-float-to-int",
     });
     shrink.addArtifactArg(files);
     shrink.addArg("-o");
@@ -284,6 +289,8 @@ pub fn build(b: *std.Build) void {
         const exe = b.addExecutable(.{ .name = b.fmt("example-{s}", .{name}), .root_module = b.createModule(.{ .root_source_file = b.path(b.fmt("examples/{s}.zig", .{name})), .target = target, .optimize = optimize, .imports = &.{ .{ .name = "zembed", .module = zembed }, .{ .name = "cell", .module = cell }, .{ .name = "sdk", .module = sdk } } }) });
         check.dependOn(&exe.step);
         examples.dependOn(&parallel(b.addRunArtifact(exe)).step);
+        if (std.mem.eql(u8, name, "files"))
+            b.top_level_steps.get("sdk-parity").?.step.dependOn(&b.addInstallArtifact(exe, .{}).step);
     }
 
     // Each case of tests/js on the engine against its recorded replies, ReleaseSafe whatever the
@@ -429,6 +436,15 @@ pub fn build(b: *std.Build) void {
     b.step("fuzz-snapshot", "Fuzz the snapshot reader past its checksum: zig build fuzz-snapshot --fuzz[=N]").dependOn(&b.addRunArtifact(snapshot_fuzz).step);
     native_tests.dependOn(&b.addRunArtifact(snapshot_fuzz).step);
 
+    const patch_fuzz = b.addTest(.{ .root_module = b.createModule(.{
+        .root_source_file = b.path("src/files/patch.zig"),
+        .target = target,
+        .optimize = .ReleaseSafe,
+    }) });
+    const corpus = b.addRunArtifact(patch_fuzz);
+    b.step("fuzz-patch", "Fuzz unified diffs and exact line matches").dependOn(&corpus.step);
+    native_tests.dependOn(&corpus.step);
+
     const type_fuzz = b.addTest(.{ .root_module = b.createModule(.{
         .root_source_file = b.path("tests/typescript.zig"),
         .target = b.graph.host,
@@ -546,8 +562,7 @@ pub fn build(b: *std.Build) void {
     // with the Zig core (tests/labs/fuel_lab.zig).
     const proofs = b.step("proofs", "Check the Lean proofs, require each planted bug to break one, and compare the model with the core");
     if (b.option([]const u8, "lean", "Lean 4 for the proofs step")) |lean_exe| {
-        // Forks also has a Zig lab, so its TLC rows belong to packets instead of models.
-        for (models ++ [_]Model{.{ .name = "forks", .dir = "specs/core/007-forks" }}) |model| {
+        for (models ++ [_]Model{ file_model, .{ .name = "forks", .dir = "specs/core/007-forks" } }) |model| {
             const file = b.fmt("{s}/lean/{s}.lean", .{ model.dir, capitalized(b, model.name) });
             _ = plantAll(b, .{
                 .step = proofs,

@@ -85,13 +85,17 @@ export fn zfs_call(
     b_len: u32,
     reserve: if (standalone) ?*const files.Reserve else *const files.Reserve,
 ) *const Result {
+    if (op > @backingInt(files.Operation.overwrite) and op < @backingInt(files.Operation.glob)) {
+        h.reply = .{ .status = 9 };
+        return &h.reply;
+    }
     const access: files.Access = .{
         .cwd = cwd[0..cwd_len],
         .read = read[0..read_len],
         .write = write[0..write_len],
     };
     const data = if (!standalone) a[0..a_len] else if (a) |ptr| ptr[0..a_len] else "";
-    const result = (if (op > @backingInt(files.Operation.overwrite))
+    const result = (if (op > @backingInt(files.Operation.close))
         h.branch(op, access, data)
     else
         h.volume.apply(access, .{

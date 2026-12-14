@@ -3,6 +3,12 @@
   "code": [
     {"id":"past","breaks":"zero length still checks the offset","find":"offset ≤ size ∧ length","replace":"length"},
     {"id":"alias","breaks":"block indices include the last byte","find":"offset % 4096","replace":"offset % 4095"},
-    {"id":"tail","breaks":"a truncated byte cannot reappear","find":"key.2 < boundary.2","replace":"key.2 ≤ boundary.2"}
+    {"id":"tail","breaks":"a truncated byte cannot reappear","find":"key.2 < boundary.2","replace":"key.2 ≤ boundary.2"},
+    {"id":"short","breaks":"aliases advance by bytes read","find":"start + count","replace":"start + length"},
+    {"id":"distinct","breaks":"other opens keep their cursor","find":"else cursors key","replace":"else start"},
+    {"id":"position","breaks":"positional reads preserve cursors","find":"then cursors else next","replace":"then next else next"},
+    {"id":"partial","breaks":"one failed hunk rejects the patch","find":"draft.bind hunk","replace":"draft.bind hunk <|> draft"},
+    {"id":"stale","breaks":"publication requires the original revision","find":"if revision = expected","replace":"if revision ≥ expected"},
+    {"id":"refusal","breaks":"failure preserves the revision","find":"none => (root, revision)","replace":"none => (root, revision + 1)"}
   ]
 }

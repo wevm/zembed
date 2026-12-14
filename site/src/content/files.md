@@ -1,0 +1,42 @@
+# Search and patch private files
+
+Install `fs()` alone to work in a private `/work` tree. The host supplies every seed and controls which paths each view may read or write. Installation grants no host files, network access, environment variables or external commands.
+
+**Example: change a price and keep the original file open.** A search locates the price. A fresh read supplies the volume version that guards the patch.
+
+```js
+// The private tree and its handles live only as long as the owner.
+import { Os } from 'zembed/lite'
+import { fs } from 'zembed/programs'
+
+await using os = await Os.create({
+  files: { '/work/src/price.txt': '19\n' },
+  permissions: { read: ['/work/src'], write: ['/work/src'] },
+  programs: [fs()],
+})
+const reader = os.scope({ permissions: { read: ['/work/src'] } })
+const { matches, truncated } = await reader.fs.grep({ path: 'src', text: '19' })
+if (truncated || matches.length !== 1) throw Error('Expected one price.')
+const { file } = await reader.fs.readText({ path: matches[0].path })
+const handle = await reader.fs.open({ path: file.path })
+try {
+  const result = await os.fs.applyPatch({
+    ifVersion: file.version,
+    patch: '--- a/price.txt\n+++ b/price.txt\n@@ -1 +1 @@\n-19\n+21\n',
+    path: 'src',
+  })
+  if (result.status !== 'committed') throw Error(result.status)
+  await os.fs.rm({ path: file.path })
+  console.log(new TextDecoder().decode(await handle.read({ length: 2 }))) // 21
+} finally {
+  await handle.close()
+}
+```
+
+`glob` matches relative paths with `*`, `?` and `**` components. `grep` returns literal matches in path and byte order. Set `maxEntries`, `maxBytes` and `maxResults` separately. Check `truncated` before treating either result as exhaustive.
+
+`applyPatch` accepts unified diffs for existing files. Use one section per file. A malformed patch returns `invalid-patch`, mismatched lines return `no-match` and a stale version returns `conflict`. None changes any file. Review fresh text before retrying.
+
+Keep the owner and broader handles out of restricted callbacks. Each handle retains its original read grant across `rename` and `rm`. `dup` shares the next byte position. Pass `offset` for a positional read. Close each duplicate separately.
+
+Use explicit [workspace grants](#workspace) for host resources. A private version cannot authorize a host operation or survive owner loss.

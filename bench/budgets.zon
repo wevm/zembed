@@ -6,6 +6,6 @@
     .cell_bytes = 2_175_000,
     .wasm_bytes = 780_000,
     .typed_wasm_bytes = 796_000,
-    // The private filesystem includes frozen review records and atomic publication.
-    .fs_wasm_bytes = 26_000,
+    // Only fs loads scans, patches, handles and private fork publication.
+    .fs_wasm_bytes = 41_000,
 }
