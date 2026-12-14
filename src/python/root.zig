@@ -58,6 +58,7 @@ const Frame = struct {
     globals: u32,
     function: bool = false,
     targets: u32 = 0,
+    integer_index: bool = false,
     builder: collect.Builder = .{},
     local: Names = .{},
 };
@@ -448,11 +449,53 @@ pub const Machine = struct {
         }
     }
 
+    // As in array_loop.zig, check the callable itself, not its source spelling. A pure
+    // conversion cannot rebind the name or observe the intermediate target bindings.
+    fn integerIndex(self: *Machine) bool {
+        const code = self.code.instructions[0..self.code.len];
+        const pc = self.pc + 1;
+        if (pc + 2 > code.len or self.sp + 2 > self.stack.len) return false;
+        if (code[pc].op != .bind_comp or code[pc + 1].op != .jump) return false;
+        const body = code[pc + 1].arg;
+        if (body + 5 > pc or code[body + 4].op != .collect_dict or code[body + 4].arg != pc - 1)
+            return false;
+        const target = code[pc].text;
+        const load = code[body];
+        const call = code[body + 2];
+        if (load.op != .load and load.op != .load_local) return false;
+        if (eq(load.text, target) or !collect.reads(code[body + 1], target) or
+            !collect.reads(code[body + 3], target)) return false;
+        if (call.op != .call or call.arg != 1 or call.text.len != 0) return false;
+        const convert = self.lookup(load) catch return false;
+        return convert == .builtin and (eq(convert.builtin, "str") or eq(convert.builtin, "repr"));
+    }
+
+    fn indexIntegers(self: *Machine, it: *v.Iterator, floor: u64) Error!bool {
+        const builder = &self.frames[self.depth].builder;
+        const initial = it.pos;
+        // Next already cost one. Allow twenty decimal bytes before the final put,
+        // which charges the same probes and can cross the slice as in dispatch.
+        while (it.pos < it.len and self.fuel -| floor >= 28) : (it.pos += 1) {
+            const item: Value = switch (it.input) {
+                .range => |r| .{ .int = @intCast(r.start + @as(i128, it.pos) * r.step) },
+                .list => |items| items[@intCast(it.pos)],
+                else => unreachable,
+            };
+            if (item != .int) break;
+            self.fuel -= if (it.pos == initial) @as(u64, 7) else 8;
+            const key = try ops.format(self, item, false);
+            try builder.put(self, .{ .str = key }, item);
+        }
+        return it.pos != initial;
+    }
+
     // Fuse complete integer additions only. Fall back before the first overflowing add
     // so an exception observes the exact loop variable, stack and fuel of the slow path.
     fn accumulate(self: *Machine, top: Value, cursor: ?*Bytes, floor: u64) Error!bool {
-        if (cursor == null and self.frames[self.depth].targets != 0)
+        if (cursor == null and self.frames[self.depth].targets != 0) {
+            if (self.frames[self.depth].integer_index) return self.indexIntegers(top.iterator, floor);
             return collect.batch(self, top.iterator, floor);
+        }
         if (cursor == null and top.iterator.input != .range and top.iterator.input != .list) return false;
         const convert = cursor != null or top.iterator.input == .list;
         const add: u32 = if (convert) 5 else 3;
@@ -555,6 +598,13 @@ pub const Machine = struct {
                 const scope = &self.frames[self.depth];
                 scope.base -= 1;
                 scope.targets = ins.arg;
+                const top = self.stack[scope.base];
+                if (top == .iterator and top.iterator.len != 0 and
+                    (top.iterator.input == .range or top.iterator.input == .list) and self.integerIndex())
+                {
+                    scope.integer_index = true;
+                    if (top.iterator.input == .range) try scope.builder.reserveRange(self, top.iterator.len);
+                }
             },
             .bind_comp => try frame.local.put(text, try self.pop()),
             .collect_list, .collect_dict => {
