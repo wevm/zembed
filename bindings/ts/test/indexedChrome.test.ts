@@ -92,12 +92,15 @@ async function exercise(child: Child.ChildProcess, options: Run) {
     if (dir) {
       await Fs.mkdir(dir, { recursive: true })
       const result = [{ ...script, url: storeUrl.href }]
-      await Fs.writeFile(Path.join(dir, `chrome-${phase}.json`), JSON.stringify({ result }))
+      await Fs.writeFile(
+        Path.join(dir, `chrome-${address.port}-${phase}.json`),
+        JSON.stringify({ result }),
+      )
     }
   }
 }
 
-async function serve() {
+async function serve(page: string) {
   const root = Files.existsSync('dist/lite/index.js') ? 'dist' : 'src'
   const store = Module.stripTypeScriptTypes(await Fs.readFile(storeUrl, 'utf8'))
   let phase = 'seed'
@@ -113,7 +116,7 @@ async function serve() {
           "zembed/stores":"/store?${phase}"
         }}</script>
         <body><script type="module">
-        import('/test/indexedDb.js').then(() => document.body.textContent, error => error.stack)
+        import('/test/${page}.js').then(() => document.body.textContent, error => error.stack)
           .then(body => fetch('/result', { method: 'POST', body }))
         </script></body>`)
       phase = 'reload'
@@ -129,7 +132,7 @@ async function serve() {
     } else if (path.startsWith('/store?')) {
       response.setHeader('Content-Type', 'text/javascript')
       response.end(store)
-    } else if (path === '/examples/indexed.js' || path === '/test/indexedDb.js') {
+    } else if (path === '/examples/indexed.js' || path === `/test/${page}.js`) {
       asset(response, path.slice(1, -3) + '.ts')
     } else if (/^\/sdk\/(?:[\w-]+\/)*[\w-]+\.(js|wasm)$/.test(path)) {
       const file = root + path.slice(4)
@@ -182,16 +185,20 @@ async function runChrome(profile: string, options: Run) {
   }
 }
 
-test('indexedDb survives reload, renderer crash and browser restart', async () => {
-  const profile = await Fs.mkdtemp(Path.join(Os.tmpdir(), 'zembed-chrome-'))
-  let server: Http.Server | undefined
-  try {
-    server = await serve()
-    await runChrome(profile, { phases: ['seed', 'reload', 'reopen'], server })
-    await runChrome(profile, { phases: ['restart'], server })
-  } finally {
-    server?.close()
-    server?.closeAllConnections()
-    await Fs.rm(profile, { force: true, maxRetries: 3, recursive: true })
-  }
-}, 50000)
+test.each(['indexedDb', 'indexedRestore'])(
+  '%s survives reload, renderer crash and browser restart',
+  async (page) => {
+    const profile = await Fs.mkdtemp(Path.join(Os.tmpdir(), 'zembed-chrome-'))
+    let server: Http.Server | undefined
+    try {
+      server = await serve(page)
+      await runChrome(profile, { phases: ['seed', 'reload', 'reopen'], server })
+      await runChrome(profile, { phases: ['restart'], server })
+    } finally {
+      server?.close()
+      server?.closeAllConnections()
+      await Fs.rm(profile, { force: true, maxRetries: 3, recursive: true })
+    }
+  },
+  50000,
+)
