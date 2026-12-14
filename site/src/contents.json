@@ -1,0 +1,54 @@
+{
+  "Introduction": [
+    "install",
+    "why",
+    "faq",
+    "benchmarks"
+  ],
+  "OS": [
+    "os",
+    "permissions",
+    "fuel",
+    "cancellation",
+    "errors"
+  ],
+  "Programs": [
+    "cells",
+    "typescript",
+    "tools",
+    "libraries"
+  ],
+  "JavaScript sessions": [
+    "sessions",
+    "storage",
+    "events",
+    "timers"
+  ],
+  "JavaScript cells": [
+    "states",
+    "slices",
+    "snapshots",
+    "restore",
+    "rejection",
+    "recovery",
+    "portability"
+  ],
+  "JavaScript environment": [
+    "workspace",
+    "sources",
+    "realms",
+    "images"
+  ],
+  "Native hosts": [
+    "zig",
+    "rust",
+    "cli"
+  ],
+  "Reference": [
+    "api",
+    "machine",
+    "compression",
+    "registers",
+    "loops"
+  ]
+}
