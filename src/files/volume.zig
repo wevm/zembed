@@ -465,8 +465,24 @@ pub const Volume = struct {
         return name;
     }
 
+    fn cachedRelative(self: *const Volume, cwd: Bytes, path: Bytes) bool {
+        const last = self.last.name;
+        if (last.len <= cwd.len or last[cwd.len] != '/') return false;
+        return std.mem.eql(u8, last[cwd.len + 1 ..], path) and std.mem.startsWith(u8, last, cwd);
+    }
+
     /// Reply data lasts until the next call. Names remain valid until volume teardown.
     pub fn apply(self: *Volume, access: Access, r: Request) Error!Reply {
+        // Keep one dispatch path in the size-limited Wasm bridge. The cache holds no grant.
+        if (!wasm and r.op == .append and r.path.len != 0 and r.b.len == 0 and
+            (std.mem.eql(u8, self.last.name, r.path) or self.cachedRelative(access.cwd, r.path)))
+        {
+            if (!allows(access.write, self.last.name)) return error.Denied;
+            if (self.revision == std.math.maxInt(u32)) return error.Limit;
+            try self.files.items[self.last.slot].append(&self.space, r.a);
+            self.revision += 1;
+            return .{ .path = self.last.name, .revision = self.revision };
+        }
         return self.applyMode(access, r, false);
     }
 
@@ -497,17 +513,21 @@ pub const Volume = struct {
                 return error.InvalidPath;
             if (r.path.len >= max_path or cwd.len >= max_path - r.path.len) return error.Limit;
         }
-        // Safe builds fill the whole scratch buffer. Skip it when the path already exists.
-        if (std.debug.runtime_safety) {
+        if (!wasm) {
             if (!relative) return self.applyPath(access, r, r.path, stored);
-            const last = self.last.name;
-            if (last.len == cwd.len + 1 + r.path.len and last[cwd.len] == '/' and
-                std.mem.startsWith(u8, last, cwd) and std.mem.eql(u8, last[cwd.len + 1 ..], r.path))
-                return self.applyPath(access, r, last, stored);
+            if (self.cachedRelative(cwd, r.path))
+                return self.applyPath(access, r, self.last.name, stored);
+            return self.joined(access, r, stored);
         }
         var buf: [max_path]u8 = undefined;
         const path = if (!relative) r.path else try join(&buf, cwd, r.path);
         return self.applyPath(access, r, path, stored);
+    }
+
+    // Keep the 4 KiB stack probe off cached appends, even when the buffer needs no fill.
+    noinline fn joined(self: *Volume, access: Access, r: Request, comptime stored: bool) Error!Reply {
+        var buf: [max_path]u8 = undefined;
+        return self.applyPath(access, r, try join(&buf, access.cwd, r.path), stored);
     }
 
     fn applyPath(self: *Volume, access: Access, r: Request, path: Bytes, comptime stored: bool) Error!Reply {
