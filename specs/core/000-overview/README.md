@@ -43,6 +43,9 @@ Registration grants names. Resource permissions govern operations on files, the 
 clocks, randomness and the network. A registered callback still runs with the host's authority.
 The harness must enforce its own policy inside the callback.
 
+The harness owns the agent loop, tool schemas, approvals and choice of local or remote execution.
+The machine reports what it can run and enforces the caller's limits. It never reroutes work.
+
 ### Workspace lifetimes
 
 The [filesystem program](../002-volume/README.md#file-surfaces) exposes `os.fs` without an
@@ -100,32 +103,29 @@ zig build spec trace -Dpackets=kernel,volume,files,handoff,store -Dtla2tools="$T
 zig build proofs -Dlean="$LEAN"
 ```
 
-### Nanocode adoption gates
+### Cross-program requirements
 
-Use [Nanocode at `3bd6e6f9`][nano] as a compatibility target. Keep its agent loop, tool
-schemas, approvals, routing and remote execution in the harness. Its store and journal remain
-authoritative for the live workspace. No SDK type depends on Nanocode.
+| Boundary | Required behavior on native and Wasm |
+| --- | --- |
+| [JavaScript host calls](../../javascript/000-overview/README.md#host-calls-and-replay) | Preserve call identity, timer order, output and the next request across restore. |
+| [Live workspaces](../002-volume/README.md#live-workspaces) | Share one provider and journal. Preserve peer writes when a job waits, stops or recovers. |
+| [Shell and utilities](../../shell/000-overview/README.md#script-inspection) | Inspect the whole script before dispatch. Never run a prefix on a different executor. |
+| [HTTP transport](../001-kernel/README.md#http-transport) | Check each hop and preserve binary Git transfers. Never repeat an unresolved request. |
+| [Python](../../python/000-overview/README.md#compatibility-levels) | Resume imports and writes in the same workspace. Verify each optional package with a workload. |
 
-Replace one component at a time. Start new jobs on the candidate only for workloads that pass
-the corresponding gate. Keep each active job and its snapshots on the original implementation,
-including during rollback. Never compare two implementations by sending a live effect twice.
+Run each workload in isolation on native and Wasm with identical inputs, initial files, grants,
+replies and seeds. Compare event order, errors, dispatch counts and reopened files against an
+uninterrupted run. Never send a live effect twice for comparison. Report differences and skipped
+cases separately.
 
-| Order | Candidate | Required comparison with Nanocode |
-| --- | --- | --- |
-| 1 | [JavaScript](../../javascript/000-overview/README.md#code-mode) for Code Mode | Replace `djs-embed` behind the host. Match calls, timers, output and recovery in `cell_calls`. |
-| 2 | [Live volumes](../002-volume/README.md#live-workspaces) and job scheduling | Share one worker first. Replace its scheduling only after `workspace_stack` and `workspace_crash` preserve peer writes and cancellation. |
-| 3 | [Shell](../../shell/000-overview/README.md#script-inspection) and utilities | Match whole-script routes and file changes in `hand_router` and `workspace_stack`. Require `git_remote` for [network Git](../001-kernel/README.md#http-transport). |
-| 4 | [Python](../../python/000-overview/README.md#compatibility-levels) | Compare supported scripts with embedded RustPython, including imports and delayed writes in the same workspace. |
-| 5 | Optional packages | Match the required package workloads on each target before retiring the last interpreter that serves them. |
+Verify each program independently. Upgrades and rollbacks may change the program image for
+new jobs only. Active jobs and their snapshots retain the original image.
 
-Pin inputs, initial files, grants, replies and seeds. Run each [simulation][sim] through the
-candidate adapter as well as the reference. Compare native and Wasm transcripts, including
-errors, dispatch counts and reopened files. Record deliberate differences. Never count a skipped
-case, unsupported feature or run of the reference alone as agreement.
+### Recovery across programs
 
-**Recovery case.** Start with `[31,11]` in `input.json` and no log. From JavaScript, request
-one shell script. Run `jq -r '.[]' input.json | sort -n > numbers`, append the sum to `log`
-from Python, then return `cat log`. Require `11\n31\n` in `numbers`.
+Start with `[31,11]` in `input.json` and no log. From JavaScript, request one shell script.
+Run `jq -r '.[]' input.json | sort -n > numbers`. Use Python to append the sum without a
+newline to `log`, then return `cat log`. Require `11\n31\n` in `numbers`.
 
 Cut delivery after the journal saves `42`. Let a peer append `B`. Restore on the other target
 and emit the saved answer and a fresh read. Require `42/42B` and one script dispatch.
@@ -134,13 +134,14 @@ Repeating the script produces `42B42/42B42`.
 Repeat the cut after the append but before the journal saves the result. Without a matching
 receipt, require `uncertain` and leave `42B` intact.
 
-**Performance gate.** Compare matched release builds on the same machine, one at a time.
-Follow [Nanocode's systems suite][systems] for cold start, warm calls and resume with 1, 10
-and 50 concurrent sessions. Record p50 and p95 latency, CPU, peak memory, errors and timeouts
-per workload and target. Compare paired samples with the suite's 95% bootstrap intervals.
+### Performance
+
+Alternate release builds on the same machine, one at a time. Measure cold start, warm calls
+and resume with 1, 10 and 50 concurrent sessions. Record p50 and p95 latency, CPU, peak memory,
+errors and timeouts per workload and target. Report 95% bootstrap intervals for paired differences.
 
 Measure native bytes, optimized Wasm bytes and separately loaded data for each program mix.
-Keep the [standalone budgets](../../../bench/budgets.zon). Block a switch on a missed budget,
+Keep the [standalone budgets](../../../bench/budgets.zon). Block release on a missed budget,
 a repeatable regression or a missing comparison. A faster workload cannot offset a slower one.
 
 ## References
@@ -148,13 +149,9 @@ a repeatable regression or a missing comparison. A faster workload cannot offset
 - SDKs: [Zig](../../../src/sdk/root.zig), [Rust](../../../bindings/rust/src/os.rs) and [TypeScript](../../../bindings/ts/src/Os.ts)
 - Program contracts: [JavaScript](../../javascript/000-overview/README.md), [shell](../../shell/000-overview/README.md), [Python](../../python/000-overview/README.md) and [direct commands](../001-kernel/README.md#direct-commands)
 
-[nano]: https://github.com/nanocodexyz/nanocode/tree/3bd6e6f9e1b4343e962145e738f57ea18c12ac04
-[sim]: https://github.com/nanocodexyz/nanocode/tree/3bd6e6f9e1b4343e962145e738f57ea18c12ac04/bin/nanocode-sim/src
-[systems]: https://github.com/nanocodexyz/nanocode/blob/3bd6e6f9e1b4343e962145e738f57ea18c12ac04/docs/RELEASE-CHAIN.md#L71-L82
-
 ### Prior art
 
-- [AgentOS](https://github.com/rivet-dev/agentos/blob/181205c73e9a8bd6bc6a5fc0657579861578d3b4/crates/vm-kernel/src/command_registry.rs#L46-L83) maps names to drivers. Zembed rejects collisions so registration order cannot change authority.
-- [Nanocode](https://github.com/nanocodexyz/nanocode/blob/3bd6e6f9e1b4343e962145e738f57ea18c12ac04/crates/runtime/code-mode-engine/src/host.rs#L463-L513) can prioritize one blocked call. Recovery must preserve the order the guest observed.
+[AgentOS](https://github.com/rivet-dev/agentos/blob/181205c73e9a8bd6bc6a5fc0657579861578d3b4/crates/vm-kernel/src/command_registry.rs#L46-L83)
+maps names to drivers. Zembed rejects collisions so registration order cannot change authority.
 
 [Specs](../../README.md)

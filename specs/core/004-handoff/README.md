@@ -107,8 +107,8 @@ with the continuation that consumed the prefix. On restore, supply only the rema
 Keep the original order even if call IDs, arrival times or the next host's queue disagree.
 
 For example, three calls return `A`, `B` and `C` by ID. Delivering `C` first makes it win
-`Promise.race` even though `Promise.all` returns `ABC`. [Nanocode][delivery] can select a
-blocked call ahead of other queued results. Preserve that choice across the transfer.
+`Promise.race` even though `Promise.all` returns `ABC`. If a synchronous call blocks the
+guest, deliver its reply first. Preserve the order of all other replies across the transfer.
 
 Before granting work, durably reserve its bounded allowance. Settle actual use at the next
 checkpoint. If a crash loses the count, charge the outstanding reservation in full. Never
@@ -242,8 +242,8 @@ return different results. Zembed needs both a continuation and distinct effect I
 which caller received which answer.
 
 [gVisor][gofer] rebinds its filesystem by ID and reconstructs deleted open files separately.
-Zembed restores private open files from the checkpoint. A restore reattaches Nanocode's
-worker at its current revision without replacing its files.
+Zembed restores private open files from the checkpoint. It reattaches each live volume at
+the provider's current revision without replacing any files.
 
 ## Verification
 
@@ -320,7 +320,6 @@ Run the [cell transfer suite](../../../tests/sdk/parity.ts) separately from mach
 - [Sandbox identity and effects](../../javascript/032-sandbox/README.md)
 
 [edit]: ../005-store/README.md#private-edit-receipts
-[delivery]: https://github.com/nanocodexyz/nanocode/blob/3bd6e6f9e1b4343e962145e738f57ea18c12ac04/crates/runtime/code-mode-engine/src/host.rs#L463-L513
 [monty]: https://github.com/pydantic/monty/blob/c0204f9134d40db27d68cf91c537e2864ede50ec/crates/monty/src/run_progress.rs#L33-L51
 [snapshot]: https://github.com/pydantic/monty/blob/c0204f9134d40db27d68cf91c537e2864ede50ec/crates/monty/src/run_progress.rs#L824-L866
 [replay]: https://github.com/eryx-org/eryx/blob/7396f792dbdc4863efd58959596d131089e62313/crates/eryx/src/replay.rs#L96-L106

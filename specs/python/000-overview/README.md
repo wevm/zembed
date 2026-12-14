@@ -38,12 +38,12 @@ predict every import. A missing dependency after dispatch never selects another 
 
 | Level | Required behavior |
 | --- | --- |
-| Language and commands | Document syntax and builtins. Match [invocation][args] via `-c`, `-m`, stdin and files, including `sys.argv`, exit status and exceptions. |
+| Language and commands | Document syntax and builtins. Support `-c`, `-m`, stdin and files. Preserve `sys.argv`, exit status and exceptions for each invocation. |
 | Standard library | List supported modules and operations. Resolve imports and file calls on the [live volume](../../core/002-volume/README.md#live-workspaces). Use kernel jobs for any supported subprocess calls. |
 | Optional packages | Load versioned code and data separately. Advertise only the tested operations for each package. Bind saved work to matching images. |
 
-Preserve the caller's directory, environment, streams, limits and cancellation. Treat explicit
-`/usr/bin/python` and `/usr/bin/python3` [aliases][aliases] as virtual names only when registered.
+Preserve the caller's directory, environment, streams, limits and cancellation. Accept
+`/usr/bin/python` and `/usr/bin/python3` only when the host registers those exact virtual names.
 Never search the host. Report unsupported nesting, streaming or handoff before starting that mode.
 
 ## Laws and invariants
@@ -69,30 +69,22 @@ changes for supported programs. The kernel model alone does not check Python sem
 - **Delayed import.** Append a marker before importing a module from a cold mount. Resume inside the import. Require one marker and one module initialization.
 - **Commands.** Run both aliases directly and from a pipeline. Compare `argv`, binary stdin, both output streams and `sys.exit(7)`. Cancel a blocked child.
 
-For [Nanocode adoption](../../core/000-overview/README.md#nanocode-adoption-gates), compare with
-its [embedded RustPython][embedded] separately from its [downloadable CLI helper][cli].
-Keep the existing interpreter for workloads outside the verified subset. Neither comparison
-implies support for arbitrary CPython wheels or native extensions.
+Run each [required workload](../../core/000-overview/README.md#cross-program-requirements)
+inside the embedded interpreter on both targets. A host executable cannot satisfy this check.
+Report unsupported workloads separately. Do not infer support for arbitrary wheels or native extensions.
 
-Before retiring that interpreter, inventory the required [packages][packages] and their data.
-For example, require `numpy.dot([2, 5], [6, 6])` to return `42`, a pandas grouping to match
-the reference rows and a Matplotlib plot to render with the expected dimensions and data.
-An import alone cannot establish package compatibility.
+Test optional packages with their versioned data, including fonts and time zone rules.
+Require `numpy.dot([2, 5], [6, 6])` to return `42`. Compare a pandas grouping with the
+reference rows and check a Matplotlib plot's dimensions and data. An import alone cannot
+establish package compatibility.
 
 ## References
 
 [Program admission](../../core/001-kernel/README.md#program-admission) and [checkpoints](../../core/004-handoff/README.md#automatic-checkpoints)
 
-[args]: https://github.com/nanocodexyz/nanocode/blob/3bd6e6f9e1b4343e962145e738f57ea18c12ac04/crates/core/python/src/lib.rs#L303-L397
-[aliases]: https://github.com/nanocodexyz/nanocode/blob/3bd6e6f9e1b4343e962145e738f57ea18c12ac04/crates/core/python/src/shell.rs#L99-L165
-[embedded]: https://github.com/nanocodexyz/nanocode/blob/3bd6e6f9e1b4343e962145e738f57ea18c12ac04/crates/core/python/src/lib.rs#L438-L472
-[cli]: https://github.com/nanocodexyz/nanocode/blob/3bd6e6f9e1b4343e962145e738f57ea18c12ac04/bin/nanocode/src/python.rs#L21-L79
-[packages]: https://github.com/nanocodexyz/nanocode/blob/3bd6e6f9e1b4343e962145e738f57ea18c12ac04/crates/core/python-data/build.rs#L15-L22
-
 ### Prior art
 
 - [Python's execution model](https://docs.python.org/3/reference/executionmodel.html#resolution-of-names) defines local scope across the entire block, including references before an assignment.
-- [Nanocode's limiter](https://github.com/nanocodexyz/nanocode/blob/3bd6e6f9e1b4343e962145e738f57ea18c12ac04/crates/patches/rustpython-vm/src/vm/limit.rs#L1-L29) identifies native work between polls. Each adapter needs a bound on that interval.
-- [Its shell adapter](https://github.com/nanocodexyz/nanocode/blob/3bd6e6f9e1b4343e962145e738f57ea18c12ac04/crates/core/python/src/shell.rs#L168-L260) can rerun code against a larger file copy. That strategy cannot preserve an exact continuation.
+- [Python's command line](https://docs.python.org/3/using/cmdline.html#interface-options) defines how each invocation selects the program and `sys.argv[0]`.
 
 [Specs](../../README.md)

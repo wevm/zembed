@@ -54,8 +54,8 @@ filesystems to the namespace. Each provider owns its files with or without a sto
 `Os.create` always starts fresh. Only `Os.restore` resumes a machine. Set `id` only with a
 store. Omit it to select `default`.
 
-`cwd` defaults to `/work`. Nanocode chooses `/w` for its worker. That path has no special
-meaning to the kernel.
+`cwd` defaults to `/work`. To start a job on a live volume, set `cwd` to a directory on
+that mount. Mounting a volume does not change the default.
 
 ### Authority
 
@@ -81,7 +81,7 @@ Apply [sandbox restore rules](../../javascript/032-sandbox/README.md) to saved a
 
 `capabilities` reports effective direct commands, shell commands, languages, host tools, mounts
 and network access. Include aliases, supported modules and execution modes for this target.
-Account for [disabled commands][offers], optional Git and the available transport. Do not
+Account for disabled commands, optional Git and the available transport. Do not
 advertise a command merely because the build contains it.
 
 An absent name alone cannot distinguish a missing program from a denial. The harness uses
@@ -99,9 +99,9 @@ The driver can use an optional `host.fetch` for one hop. Disable automatic redir
 retries. Check the resolved URL before each hop, including a relative redirect. Require a
 transport that exposes the redirect or refuse that mode. Never expose raw sockets to a guest.
 
-Before replacing `curl`, `wget` or Git transport, match [Nanocode's request contract][http].
-Support explicit methods, including HEAD, POST and PUT, ordered header pairs and binary bodies.
-Preserve protocol, status, reason, headers, body bytes, final URL and redirect count.
+For `curl`, `wget` and Git, accept a URL, an explicit method, ordered header pairs and a binary
+body. Support GET, HEAD, POST and PUT. Preserve the response protocol, status, reason, header
+pairs, body bytes, final URL and redirect count.
 
 Report transport capabilities per target. A GET-only host cannot serve a Git fetch.
 Reject unsupported methods before dispatch. Never substitute a GET or enable new methods
@@ -283,18 +283,13 @@ to drivers. Zembed rejects conflicting names rather than let registration order 
 binding before it wakes the receiver. [CapROS][capros] records a restart error when a volatile
 service holds the reply and [checks the call count][restart] before waking the process.
 
-[Wasmtime][fuel] separates the yield interval from total fuel. [psh][psh-step] counts
-safepoints and [runs its own tasks][psh-sched]. Map `Yield` and `Blocked` separately, as
-[Nanocode does][poll]. One shell safepoint does not bound a whole utility.
+[Wasmtime][fuel] separates the yield interval from total fuel. A shell that checks fuel only
+between commands cannot bound a long utility. Charge work inside loops, iterators, regular
+expressions and native primitives. Bound the work between stops as well as the total.
 
-[RustPython's `enter`][python] runs a closure. [Nanocode's limiter][limit] meters bytecode,
-iterators and regex work but leaves some native operations unbounded. Its [shell adapter][adapter]
-also buffers stdin and can retry against a larger copy of a deferred tree. Neither behavior
-qualifies as a streaming, resumable call.
-
-[gVisor][pipe] preserves atomicity for small pipe writes. Zembed follows [Nanocode][stream]
-instead. A one-byte pipe can accept a longer write in parts. The adapter must
-[finish the suffix][write-all].
+[gVisor][pipe] preserves atomicity for small pipe writes. Zembed permits a write larger than
+the entire pipe. Accepting a prefix lets a one-byte pipe make progress. The adapter retains
+the suffix until the next write.
 
 ## Verification
 
@@ -327,7 +322,7 @@ Require public end-to-end tests in all three SDKs on native and Wasm. No model r
 | Run the [README example](../../../README.md#usage) | The fresh JavaScript cell exits with code zero and emits `42` as text. |
 | Allow `sh` but deny `sort` | Neither direct execution nor the shell utility runs `sort`. No host fallback. |
 | Redirect an allowed GET to an unlisted host | One transport call. The second host receives no request. |
-| Fetch [Git refs and a pack][git] over HTTPS | Match the GET, POST, content types and binary bytes. No credential enters the guest. |
+| Fetch Git refs and a pack over HTTPS | GET `info/refs?service=git-upload-pack`, then POST to `git-upload-pack`. Preserve content types and binary bytes. No credential enters the guest. |
 | Time out, cancel or exceed the byte cap mid-response | Stop the transport. No partial success or late wake. |
 | After the server accepts a POST, kill the driver before or after saving the reply | Return `uncertain` or the exact saved outcome respectively. The server observes one POST. |
 | Give piped stdin to a Python adapter that needs all input up front | Refuse before reading stdin. A finite byte input within the cap works. |
@@ -346,13 +341,8 @@ including library data. Check the imports as well as the file size.
 
 - [Cell driver](../../../src/cell/cellrun.zig) and [SDK parity](../../../tests/sdk/parity.ts)
 - [Private publication](../004-handoff/README.md) and [file identity](../003-files/README.md)
-- [Nanocode routing](https://github.com/nanocodexyz/nanocode/blob/3bd6e6f9e1b4343e962145e738f57ea18c12ac04/crates/runtime/hands/src/auto.rs#L93-L150)
-- [Nanocode shell registry](https://github.com/nanocodexyz/nanocode/blob/3bd6e6f9e1b4343e962145e738f57ea18c12ac04/crates/core/shell/src/shell.rs#L24-L59) and [psh host operations](https://github.com/earendil-works/psh/blob/234d9a999dd82bed91046b018feedb2a2016a123/crates/psh-engine/src/host.rs#L397-L441)
 
-[offers]: https://github.com/nanocodexyz/nanocode/blob/3bd6e6f9e1b4343e962145e738f57ea18c12ac04/crates/runtime/workspace/src/lib.rs#L78-L86
 [get]: ../../../bindings/ts/src/internal/Policy.ts#L121-L164
-[http]: https://github.com/nanocodexyz/nanocode/blob/3bd6e6f9e1b4343e962145e738f57ea18c12ac04/crates/core/shell/src/fetch.rs#L5-L55
-[git]: https://github.com/nanocodexyz/nanocode/blob/3bd6e6f9e1b4343e962145e738f57ea18c12ac04/crates/patches/psh/crates/psh-utils/src/git/remote.rs#L263-L344
 [lkl]: https://github.com/lkl/linux/blob/642b93a78e92460fa95bb9fab0c9ed9565f3173d/arch/lkl/kernel/setup.c#L79-L110
 [tock]: https://github.com/tock/tock/blob/3a7569fc41fe5ddb8138692faa035a1f46de517c/kernel/src/kernel.rs#L100-L113
 [sel4]: https://github.com/seL4/seL4/blob/6afa59fbcddffdb7029ab5559c10a0cad5caaa74/src/kernel/thread.c#L130-L166
@@ -360,14 +350,6 @@ including library data. Check the imports as well as the file size.
 [restart]: https://github.com/capros-os/capros/blob/39a3b3e9bbd6723042e47f95193ec964346a385c/src/sys/kernel/kern_Activity.c#L937-L945
 [registry]: https://github.com/rivet-dev/agentos/blob/181205c73e9a8bd6bc6a5fc0657579861578d3b4/crates/vm-kernel/src/command_registry.rs#L46-L83
 [fuel]: https://github.com/bytecodealliance/wasmtime/blob/b3e41b606e082e98c8de485942a5543ed6800c8c/crates/wasmtime/src/runtime/store.rs#L1122-L1157
-[psh-step]: https://github.com/earendil-works/psh/blob/234d9a999dd82bed91046b018feedb2a2016a123/crates/psh-engine/src/lib.rs#L366-L432
-[psh-sched]: https://github.com/earendil-works/psh/blob/234d9a999dd82bed91046b018feedb2a2016a123/crates/psh-engine/src/sched.rs#L303-L365
-[poll]: https://github.com/nanocodexyz/nanocode/blob/3bd6e6f9e1b4343e962145e738f57ea18c12ac04/crates/core/shell/src/shell.rs#L406-L421
-[python]: https://github.com/RustPython/RustPython/blob/b2626c56dedfbd7d6f516e53f2fc392a514a0b31/crates/vm/src/vm/interpreter.rs#L586-L632
-[limit]: https://github.com/nanocodexyz/nanocode/blob/3bd6e6f9e1b4343e962145e738f57ea18c12ac04/crates/patches/rustpython-vm/src/vm/limit.rs#L1-L29
-[adapter]: https://github.com/nanocodexyz/nanocode/blob/3bd6e6f9e1b4343e962145e738f57ea18c12ac04/crates/core/python/src/shell.rs#L168-L260
 [pipe]: https://github.com/gvisor/gvisor/blob/fd71ae9235f9c2e1aaf24aa2e1ab2f4076fc32b9/pkg/sentry/kernel/pipe/pipe.go#L272-L292
-[stream]: https://github.com/nanocodexyz/nanocode/blob/3bd6e6f9e1b4343e962145e738f57ea18c12ac04/crates/core/shell/src/file.rs#L544-L592
-[write-all]: https://github.com/nanocodexyz/nanocode/blob/3bd6e6f9e1b4343e962145e738f57ea18c12ac04/crates/core/shell/src/command.rs#L417-L426
 
 [Specs](../../README.md)

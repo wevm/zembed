@@ -2,7 +2,7 @@
 
 ## Core
 
-- [000 · Machine overview](core/000-overview/README.md) and [Nanocode adoption gates](core/000-overview/README.md#nanocode-adoption-gates)
+- [000 · Machine overview](core/000-overview/README.md) and [cross-program requirements](core/000-overview/README.md#cross-program-requirements)
 - [001 · Kernel and jobs](core/001-kernel/README.md) and [HTTP transport](core/001-kernel/README.md#http-transport)
 - [002 · Volume commits and the filesystem program](core/002-volume/README.md)
 - [003 · File identity and storage](core/003-files/README.md)

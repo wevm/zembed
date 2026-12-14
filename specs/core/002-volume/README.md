@@ -64,20 +64,19 @@ append. If a peer advances the revision during a guarded edit, return `conflict`
 
 ### Live workspaces
 
-Attach `os.fs`, JavaScript, shell utilities and Python to the same live provider. Preserve
-[its operations][ops]: create, replace, append, directory walks, metadata, links, rename,
-removal, transfers and ordered bulk writes. Keep file data as bytes. Verify transfer digests
-before publication. Never approximate an unsupported operation with weaker semantics.
+Attach `os.fs`, JavaScript, shell utilities and Python to the same live provider. Support
+creation, replacement, append, directory walks, metadata, links, rename, removal, transfers
+and ordered bulk writes. Keep file data as bytes. Verify transfer digests before publication.
+Refuse operations the provider cannot guarantee.
 
-Each operation can [answer now or later][reply]. On a wait, save the request, instruction,
+Each operation can complete immediately or later. On a wait, save the request, instruction,
 open handle, offset and partial progress. Resume that operation once, including inside a
 synchronous guest API. Never restart a script, copy a workspace to discover missing paths or
 block the driver. Reject incompatible adapters [before admission](../001-kernel/README.md#program-admission).
 
-For Nanocode, attach the [shared worker][worker] at `/w`. Each [command][run] starts with
-its own directory, environment, stdin, deadline and cancellation signal. Other jobs can run
-while one waits. A replacement scheduler must preserve these boundaries and use the same
-provider and journal. It must never keep a second writable view.
+Each command starts with its own directory, environment, stdin, deadline and cancellation
+signal. Other jobs can run while one waits. All jobs on a live workspace share one worker
+and one journal, even across a change of scheduler.
 
 ### File surfaces
 
@@ -140,13 +139,13 @@ On [takeover](../004-handoff/README.md#planned-handoff-and-crash-takeover), the 
 reject new dispatches from the old owner. A manifest version checks file freshness alone.
 It cannot prevent a stale driver from submitting the first append at a still-current version.
 
-Nanocode owns the `/w` journal and the Code Mode replay policy. Keep its model schemas,
-read-first checks and matching rules. Its worker must carry the original version through the
-prepared edit. Its public handle alone lacks this guarantee.
+The harness can require a prior read or apply stricter matching rules. Pass the version from
+that read through every layer of a prepared edit. A worker that accepts only a path and
+replacement bytes cannot enforce the caller's condition.
 
-Keep three results distinct at this boundary. A [pipe write](../001-kernel/README.md) returns
-a byte count. Nanocode's [bulk write][bulk] returns a count of complete files plus the entries
-it created. An atomic patch returns one result for the whole change set.
+Keep three results distinct. A [pipe write](../001-kernel/README.md#pipes-and-output) returns
+a byte count. An ordered bulk write returns the count of complete files and the entries it
+created. An atomic patch returns one result for the whole change set.
 
 For a bulk write, record the exact prefix before sending any remaining files. A resumed
 transfer skips that prefix. If the count is unknown, stop with `uncertain`. Never use a
@@ -169,17 +168,9 @@ Progress requires a responsive provider or a bounded stop. The model checks safe
 Checking a digest accepts a change followed by a revert. A revision per file reduces conflicts
 but needs a validated read set for directory lookup and moves. Start with one workspace revision.
 
-[Nanocode's store][store] checks the base it receives. The [append path][append] can await
-an old blob before [commit][commit] samples a newer base. Checking that newer base cannot
-detect the stale bytes. The worker must capture the revision and entry [together][lookup].
-
-On Nanocode `3bd6e6f9`, a native and Wasm probe paused a cold `MemStore` reply with `A`
-until a peer committed `AB`. Both direct append and `printf C >> log` succeeded, yet a fresh
-open read `AC`. The probe shared one `WorkspaceFs` and bypassed the worker queue.
-
-The same race through one native [worker][worker] lost `B` via both psh and [FileHost][host].
-Pausing before the lookup preserved `ABC`. Forward the suffix to the worker instead of
-reading the whole file and replacing it. Keep Nanocode's journal authoritative for `/w`.
+Sampling the revision after a blob fetch can pair old bytes `A` with the revision of `AB`.
+An append of `C` could then commit `AC` and lose the peer's `B`. A shared worker alone cannot
+prevent this race if another command runs during the fetch.
 
 ## Verification
 
@@ -206,9 +197,10 @@ node specs/core/002-volume/dst/worker.ts 16
 zig build spec trace -Dpackets=volume -Dtla2tools="$TLA2TOOLS_JAR"
 ```
 
-The [seeded host](dst/worker.ts) checks the existing cell protocol and a SQLite driver,
-not `Os` or Nanocode. Seeds 0 through 11 start native and recover on Wasm. Seeds 12 through
-23 reverse the hosts. Each group crosses four peer timings with three `SIGKILL` points.
+The [seeded host](dst/worker.ts) checks the existing cell protocol and a SQLite driver.
+It does not exercise the proposed `Os` filesystem. Seeds 0 through 11 start native and recover
+on Wasm. Seeds 12 through 23 reverse the hosts. Each group crosses four peer timings with
+three `SIGKILL` points.
 
 Seeds 24 and 25 change the owner on a second SQLite connection between intent and dispatch,
 once in each direction. The original revision still matches. Both reject the stale dispatch,
@@ -247,19 +239,9 @@ node "$consumer/files.ts"
 
 ## References
 
-- [psh prefix contract](https://github.com/nanocodexyz/nanocode/blob/3bd6e6f9e1b4343e962145e738f57ea18c12ac04/crates/patches/psh/crates/psh-engine/src/host.rs#L476-L487)
-- [Prepared edit](https://github.com/nanocodexyz/nanocode/blob/3bd6e6f9e1b4343e962145e738f57ea18c12ac04/crates/backends/claude/src/host_tools.rs#L134-L154)
+- [Open files and cursors](../003-files/README.md#open-files-and-cursors)
+- [Live volumes and machine storage](../005-store/README.md#a-store-and-a-live-volume)
 
 [slot]: ../005-store/README.md#private-edit-receipts
-[ops]: https://github.com/nanocodexyz/nanocode/blob/3bd6e6f9e1b4343e962145e738f57ea18c12ac04/crates/core/shell/src/fs.rs#L104-L185
-[reply]: https://github.com/nanocodexyz/nanocode/blob/3bd6e6f9e1b4343e962145e738f57ea18c12ac04/crates/core/shell/src/fs.rs#L4-L31
-[run]: https://github.com/nanocodexyz/nanocode/blob/3bd6e6f9e1b4343e962145e738f57ea18c12ac04/crates/runtime/workspace/src/worker.rs#L357-L415
-[worker]: https://github.com/nanocodexyz/nanocode/blob/3bd6e6f9e1b4343e962145e738f57ea18c12ac04/crates/runtime/workspace/src/worker.rs#L102-L162
-[host]: https://github.com/nanocodexyz/nanocode/blob/3bd6e6f9e1b4343e962145e738f57ea18c12ac04/crates/core/process/src/lib.rs#L268-L285
-[bulk]: https://github.com/nanocodexyz/nanocode/blob/3bd6e6f9e1b4343e962145e738f57ea18c12ac04/crates/core/shell/src/fs.rs#L95-L104
-[store]: https://github.com/nanocodexyz/nanocode/blob/3bd6e6f9e1b4343e962145e738f57ea18c12ac04/crates/core/workspace-fs/src/mem.rs#L120-L127
-[lookup]: https://github.com/nanocodexyz/nanocode/blob/3bd6e6f9e1b4343e962145e738f57ea18c12ac04/crates/core/workspace-fs/src/fs.rs#L590-L619
-[append]: https://github.com/nanocodexyz/nanocode/blob/3bd6e6f9e1b4343e962145e738f57ea18c12ac04/crates/core/workspace-fs/src/fs.rs#L622-L695
-[commit]: https://github.com/nanocodexyz/nanocode/blob/3bd6e6f9e1b4343e962145e738f57ea18c12ac04/crates/core/workspace-fs/src/fs.rs#L507-L524
 
 [Specs](../../README.md)

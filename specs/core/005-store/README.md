@@ -45,9 +45,9 @@ Record the [mount bindings](../004-handoff/README.md#mounts-on-restore) and pend
 in the authenticated head. Persist each exact outcome or pin an immutable journal reference
 through its last possible delivery. A path and the latest revision cannot replace read bytes.
 
-For Nanocode, use its existing journal as the authority for `/w`. Bind the machine's wait to
-that journal entry. Do not copy the live tree or open another journal that can authorize the
-same call. A files-only host can omit the machine store entirely.
+Bind each wait on a live volume to one entry in the host's effect journal. If the provider
+already journals dispatches, use that journal. Never copy the live tree or let a second
+journal authorize the same call. A files-only host can omit the machine store.
 
 Before dispatch, save the waiting checkpoint and intent. Before delivery, persist the
 provider's reply, then commit its reference and delivery position. If the driver dies between
@@ -149,7 +149,7 @@ A job receipt proves a terminal result. Only exact effect evidence can settle an
 
 A [direct edit][edit] on `/work` can outlive the comparison witness for its head change.
 Keep its answer in the machine head, separate from job receipts. The driver implements this
-protocol with the same four store operations. It does not cover live `/w` effects.
+protocol with the same four store operations. It does not cover effects on live mounts.
 
 Scope each stream to the authenticated tenant, machine and caller. Allow one outstanding
 request per stream. Start at sequence 1. Before sending N+1, the caller must durably save
@@ -222,9 +222,9 @@ Comparing only the current bytes loses the original decision after a second writ
 success status for both fresh and historical commits lets two dispatchers send one call twice.
 Keeping every proposal forever would grow storage with each checkpoint.
 
-Nanocode's SQL adapter [stages objects][stage] before a [conditional transaction][commit].
-The private machine also needs a durable witness because it can lose the transaction reply.
-It does not need a database transaction around the guest or a remote tool.
+Stage immutable blocks before the conditional transaction. Commit the head and its witness
+together so the driver can recover a lost reply. Never hold the transaction open while a
+guest runs or a remote tool responds.
 
 ## Verification
 
@@ -319,7 +319,5 @@ These checks cover process loss with a surviving database. They do not cover a p
 [persistent]: https://www.rfc-editor.org/rfc/rfc8881.html#section-2.10.6.5
 [order]: ../004-handoff/README.md#verification
 [takeover]: ../004-handoff/README.md#planned-handoff-and-crash-takeover
-[stage]: https://github.com/nanocodexyz/nanocode/blob/3bd6e6f9e1b4343e962145e738f57ea18c12ac04/crates/core/workspace-fs/src/sql.rs#L651-L704
-[commit]: https://github.com/nanocodexyz/nanocode/blob/3bd6e6f9e1b4343e962145e738f57ea18c12ac04/crates/core/workspace-fs/src/sql.rs#L758-L805
 
 [Specs](../../README.md)

@@ -36,7 +36,8 @@ work. Never expand a word, open a file, invoke a callback or start a job during 
 
 Inspect nested substitutions, function bodies, wrappers and literal scripts passed to another
 shell. Report computed names as `dynamic` and unregistered paths as `by-path`. Only explicit
-virtual aliases can match a path. Use `unknown` for other unresolved calls or options.
+virtual aliases can match a path. Never strip `/usr/bin/` to find a registered basename.
+Use `unknown` for other unresolved calls or options.
 
 Report unsupported syntax separately from a malformed script. Reject invalid input and limit
 exhaustion without returning a partial verdict. Only the harness may choose another executor
@@ -86,41 +87,40 @@ status, both output streams and final files on native and Wasm hosts.
 
 ### Utility coverage
 
-Build the comparison list from Nanocode's [registry][registry] at the pinned revision:
-83 entries and 97 distinct names including aliases. Count builtins, host facts, extra commands
-and [network utilities][net] separately. Test both Git configurations. Never treat a registered
-name as evidence that its options work.
+Start with [workspace pipelines](../../core/000-overview/README.md#recovery-across-programs).
+For each name below, record supported flags, input formats and limits per target. These are
+test targets. Registration alone does not establish support for any option.
 
-Start with [workspace scripts][scripts], then cover `jq`, `sort`, `rg`, `grep`, `sed`, `awk`,
-`find`, `xargs`, archives and Git. Record supported flags, input formats and limits per target.
-Compare routes with [Nanocode][router] and utility behavior with its patched `psh-utils`.
+| Workload | Commands and aliases to exercise |
+| --- | --- |
+| Search and selection | `fd`, `find`, `rg`, `grep`, `egrep`, `fgrep`, `xargs` |
+| Structured data and scripts | `jq`, `sed`, `awk`, `gawk`, `mawk`, `nawk` |
+| Streams | `cat`, `cut`, `head`, `nl`, `paste`, `rev`, `split`, `sponge`, `tac`, `tail`, `tee`, `tr`, `wc`, `yes` |
+| Ordering and layout | `column`, `comm`, `expand`, `fmt`, `fold`, `join`, `shuf`, `sort`, `tsort`, `unexpand`, `uniq` |
+| Paths and metadata | `basename`, `dirname`, `du`, `ls`, `readlink`, `realpath`, `stat`, `tree` |
+| File changes | `chmod`, `cp`, `install`, `ln`, `mkdir`, `mktemp`, `mv`, `rm`, `rmdir`, `touch`, `truncate` |
+| Binary data | `base32`, `base64`, `cmp`, `dd`, `hexdump`, `od`, `strings`, `xxd` |
+| Checksums | `b2sum`, `cksum`, `md5`, `md5sum`, `sha1sum`, `sha224sum`, `sha256sum`, `sha384sum`, `sha512sum`, `shasum` |
+| Archives | `gunzip`, `gzip`, `tar`, `unzip`, `zcat`, `zip` |
+| Patches and repositories | `diff`, `patch`, `git` |
+| Expressions and numbers | `expr`, `factor`, `numfmt`, `seq` |
+| Environment and time | `date`, `env`, `envsubst`, `printenv`, `sleep`, `timeout`, `gtimeout`, `uuidgen`, `which` |
+
+Check builtins, host commands and virtual host facts (`hostname`, `id`, `nproc`, `uname`,
+`whoami`) separately. Test with and without Git. For `curl`, `wget` and remote Git, require
+the [HTTP cases](../../core/001-kernel/README.md#http-transport) before advertising network support.
 
 Pin the corresponding upstream tool version for each advertised behavior. Record differences
 from Bash or the upstream utility instead of normalizing them away. Exercise empty matches,
 binary input, error exits, cancellation and [deferred I/O](../../core/002-volume/README.md#live-workspaces).
-Require the [HTTP cases](../../core/001-kernel/README.md#http-transport) before claiming network support.
 
 ## References
 
 [Pipes and output](../../core/001-kernel/README.md#pipes-and-output) and [volume commits](../../core/002-volume/README.md)
 
-[registry]: https://github.com/nanocodexyz/nanocode/blob/3bd6e6f9e1b4343e962145e738f57ea18c12ac04/crates/patches/psh/crates/psh-utils/src/lib.rs#L98-L620
-[net]: https://github.com/nanocodexyz/nanocode/blob/3bd6e6f9e1b4343e962145e738f57ea18c12ac04/crates/core/shell/src/net.rs#L10-L25
-[scripts]: https://github.com/nanocodexyz/nanocode/blob/3bd6e6f9e1b4343e962145e738f57ea18c12ac04/bin/nanocode-sim/src/workspacestack.rs#L621-L680
-[router]: https://github.com/nanocodexyz/nanocode/blob/3bd6e6f9e1b4343e962145e738f57ea18c12ac04/crates/runtime/hands/src/auto.rs#L93-L150
-
 ### Prior art
 
 [POSIX shell commands](https://pubs.opengroup.org/onlinepubs/9799919799/utilities/V3_chap02.html)
 define expansion and redirection order. Section 2.9.2 assigns pipe endpoints before redirections.
-
-[Nanocode's classifier](https://github.com/nanocodexyz/nanocode/blob/3bd6e6f9e1b4343e962145e738f57ea18c12ac04/crates/patches/psh/crates/psh-classify/src/lib.rs#L1-L11)
-walks the same syntax tree as execution, including commands inside other commands.
-
-[Its path rules](https://github.com/nanocodexyz/nanocode/blob/3bd6e6f9e1b4343e962145e738f57ea18c12ac04/crates/patches/psh/crates/psh-classify/src/rules.rs#L84-L109)
-strip known system prefixes. Zembed requires an explicit alias so a path cannot silently select a different program.
-
-[Nanocode's psh driver](https://github.com/nanocodexyz/nanocode/blob/3bd6e6f9e1b4343e962145e738f57ea18c12ac04/crates/core/shell/src/shell.rs#L406-L421)
-requests another poll on yield and waits for a wake on block. This distinction prevents a full pipe from spinning.
 
 [Specs](../../README.md)

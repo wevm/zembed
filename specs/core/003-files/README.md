@@ -111,8 +111,8 @@ from stream cursors. Use those rules at the adapter boundary. The kernel also ac
 paths. Reject names a string-only adapter cannot represent rather than replace invalid bytes.
 
 [AgentOS][description] shares an open description with a cursor. Zembed uses an owner-local
-ID instead of a [process-global counter][counter]. [Nanocode's psh][ahead] can read past a line
-and return the excess. A cursor that counts the whole buffer skips the next line in a child.
+ID instead of a [process-global counter][counter]. If a shell reads two lines but consumes
+only the first, a child must start at the second. Counting the whole buffer skips that line.
 
 ## Verification
 
@@ -155,6 +155,5 @@ in the deterministic simulation. Check reclaimable space against live references
 [position]: https://github.com/WebAssembly/wasi-filesystem/blob/943f04e9bb60e4d610a919729874ac342b97a35a/wit/types.wit#L398-L432
 [description]: https://github.com/rivet-dev/agentos/blob/181205c73e9a8bd6bc6a5fc0657579861578d3b4/crates/vm-kernel/src/fd_table.rs#L426-L435
 [counter]: https://github.com/rivet-dev/agentos/blob/181205c73e9a8bd6bc6a5fc0657579861578d3b4/crates/vm-kernel/src/fd_table.rs#L179-L189
-[ahead]: https://github.com/nanocodexyz/nanocode/blob/3bd6e6f9e1b4343e962145e738f57ea18c12ac04/crates/patches/psh/crates/psh-engine/src/host.rs#L78-L93
 
 [Specs](../../README.md)

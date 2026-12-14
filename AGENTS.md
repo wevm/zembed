@@ -375,7 +375,8 @@ Apply its writing rules, not its dictionary.
 
 ### Documents
 
-- Headings use sentence case. Numbered specs follow `specs/template.md`. Define the engine contract independently of test cases. Headings in `AGENTS.md` are short labels. No questions or gerunds.
+- Headings use sentence case. Headings in `AGENTS.md` are short labels. No questions or gerunds.
+- **Specs.** Follow `specs/template.md`. Define observable behavior independently of test cases. Turn downstream requirements into machine or program contracts without naming or linking the consuming harness.
 - `README.md` opens with Overview, Quick Prompt, Usage, Installation, Programs and Comparison. Copy Usage from `bindings/ts/examples/os.ts` starting at the imports. Put one install command per SDK in Installation. In the Programs table, mark implemented APIs with ✅ and proposed APIs with 🔜. Group comparisons by program.
 - **Usage examples.** Each TypeScript example must stand alone. Include imports, `Os.create` with inline options, the program or tool call and `os.close()` in `finally` in the same block. Copy each `zig` block verbatim from a program in `examples/`.
 - Keep a paragraph to one topic. In a record, at most six sentences. In a guide or README, two or three sentences and at most 50 words.

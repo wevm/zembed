@@ -131,35 +131,28 @@ zig build proofs -Dlean="$(command -v lean)"
 zig build spec lab -Dtla2tools="$JAR" -Djava="$(command -v java)"
 ```
 
-### Code Mode
+### Host calls and replay
 
-Before replacing `djs-embed`, drive the same Nanocode [host events][events] through both
-engines. Keep its prelude, tool definitions, approvals and journal in the harness. Compare
-observable behavior on native and Wasm. Neither matching final text nor loading a foreign
-snapshot establishes compatibility.
+The harness owns its prelude, tool definitions, approvals and journal. For each delivery order,
+the proposed machine must resume at the saved instruction and issue the same next request as
+an uninterrupted run. Matching the final text alone can hide an extra tool call.
 
 | Schedule | Required observation |
 | --- | --- |
-| Issue concurrent tools, then a [blocking call][calls] | Preserve call IDs, inputs and rejection values. An unrelated promise cannot release the blocked instruction. |
+| Issue concurrent tools, then a synchronous call | Preserve call IDs, inputs and rejection values. An unrelated promise cannot release the blocked instruction. |
 | Queue a result before the blocked reply | Deliver the blocked reply first. Preserve the order of the remaining batch and its promise reactions. |
-| Race a timer against tool replies, then restore | Follow [journal order][order], including timers, clock and random samples. Match the race winner and next tool input. |
+| Race a timer against tool replies, then restore | Follow [journal order](../../core/004-handoff/README.md#automatic-checkpoints), including timers, clock and random samples. Match the race winner and next tool input. |
 | Hold, yield, interrupt or exhaust a cell | Match notifications, content, stored values and terminal events. Do not emit prior output after restore. |
-| Change one pending call or finish before the journal ends | Report [divergence][replay] before any new dispatch. Never substitute a live result. |
+| Change one pending call or finish before the journal ends | Report divergence before any new dispatch. Never substitute a live result. |
 
-Use the [delivery schedules](../../core/005-store/dst/order.ts) and Nanocode's [cell simulator][sim].
-Cut before and after settlement in both transfer directions. Check the remaining budget against
-an uninterrupted run of the same engine. The engines need not share fuel units or snapshot formats.
+Use the [delivery schedules](../../core/005-store/dst/order.ts) in both directions between
+native and Wasm. Cut before and after settlement. Compare the event sequence and remaining
+fuel with the uninterrupted run.
 
 ## References
 
 - [Engine boundary](../../../src/zembed.zig), [machine state](../../../src/vm.zig) and [cell driver](../../../src/cell/cell.zig)
 - [Embedding](../017-embedding/README.md), [fuel](../013-fuel/README.md) and [shared realms](../008-shared-realms/README.md)
-
-[events]: https://github.com/nanocodexyz/nanocode/blob/3bd6e6f9e1b4343e962145e738f57ea18c12ac04/crates/runtime/code-mode-engine/src/cell.rs#L29-L70
-[calls]: https://github.com/nanocodexyz/nanocode/blob/3bd6e6f9e1b4343e962145e738f57ea18c12ac04/crates/runtime/code-mode-engine/src/host.rs#L180-L220
-[order]: https://github.com/nanocodexyz/nanocode/blob/3bd6e6f9e1b4343e962145e738f57ea18c12ac04/crates/runtime/code-mode-engine/src/host.rs#L463-L513
-[replay]: https://github.com/nanocodexyz/nanocode/blob/3bd6e6f9e1b4343e962145e738f57ea18c12ac04/crates/runtime/code-mode-engine/src/cell.rs#L610-L650
-[sim]: https://github.com/nanocodexyz/nanocode/blob/3bd6e6f9e1b4343e962145e738f57ea18c12ac04/bin/nanocode-sim/src/cellcalls.rs
 
 ### Prior art
 
