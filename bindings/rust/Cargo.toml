@@ -20,5 +20,9 @@ serde_json.workspace = true
 workspace = true
 
 [[example]]
+name = "authority"
+required-features = ["node"]
+
+[[example]]
 name = "sandbox"
 required-features = ["web"]
