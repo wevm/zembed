@@ -1,4 +1,4 @@
-/** Drive src/net/bridge.zig once per hop, before the host can claim an effect. @module */
+/** Resolve each hop through the stateless planner before claiming an effect. @module */
 import type { Tool } from '../Cell.js'
 import type * as Net from '../Net.js'
 import { HostError, type Limits } from '../Os.js'
@@ -94,27 +94,25 @@ function response(reply: Net.Reply, max: number): Net.Outcome {
   )
     return { error: 'transport' }
   if (body.length > max || headers.length > 64) return { error: 'limit' }
+  const copy: [string, string][] = []
   const fields = [protocol, reason]
   for (const pair of headers) {
-    if (
-      !Array.isArray(pair) ||
-      pair.length !== 2 ||
-      typeof pair[0] !== 'string' ||
-      typeof pair[1] !== 'string'
-    )
-      return { error: 'transport' }
-    fields.push(pair[0], pair[1])
+    if (!Array.isArray(pair) || pair.length !== 2) return { error: 'transport' }
+    const [name, value] = pair
+    if (typeof name !== 'string' || typeof value !== 'string') return { error: 'transport' }
+    copy.push([name, value])
+    fields.push(name, value)
   }
   let remaining = 16384
   for (const field of fields) {
     if (field.length > remaining) return { error: 'limit' }
-    remaining -= encoder.encode(field).length
+    remaining -= /[\u0080-\uffff]/.test(field) ? encoder.encode(field).length : field.length
     if (remaining < 0) return { error: 'limit' }
   }
   return {
     response: {
       body: new Uint8Array(body),
-      headers: structuredClone(headers),
+      headers: copy,
       protocol,
       reason,
       status,
@@ -163,28 +161,31 @@ async function send(host: Net.Host, hop: Net.Hop): Promise<Net.Outcome> {
 
 async function settle(
   host: Net.Host,
-  options: { charge(): boolean; effect: Net.Effect; hop: Net.Hop },
+  options: { charge(): boolean; clock: Clock; effect: Net.Effect; plan: Plan },
 ) {
-  const { effect, hop } = options
-  const claim = await wait(hop, () => host.claim(effect)).catch(() => {
-    check(hop)
+  const { clock, effect, plan } = options
+  const claim = await wait(clock, () => host.claim(effect)).catch(() => {
+    check(clock)
     throw new HostError('uncertain')
   })
   if (claim.status === 'conflict') throw new HostError('conflict')
   try {
     if (claim.status === 'saved') {
-      if ('response' in claim.outcome) return response(claim.outcome.response, hop.maxResponseBytes)
+      if ('response' in claim.outcome)
+        return response(claim.outcome.response, plan.maxResponseBytes)
       if (!['timeout', 'limit', 'transport', 'cancelled'].includes(claim.outcome.error))
         throw new HostError('uncertain')
       return claim.outcome
     }
     if (claim.status !== 'fresh') throw new HostError('uncertain')
+    const { body, follow: _, ...fields } = plan
+    const hop = Object.freeze({ ...fields, body: binary(body), ...clock })
     // Save a refusal too, rather than strand an unfulfilled claim in the journal.
     const outcome: Net.Outcome = options.charge() ? await send(host, hop) : { error: 'limit' }
     await wait(hop, () => host.finish(effect, structuredClone(outcome)))
     return outcome
   } catch {
-    check(hop)
+    check(clock)
     throw new HostError('uncertain')
   }
 }
@@ -224,6 +225,9 @@ export async function create(host: Net.Host, owner: AbortSignal) {
   )
   const wasm = instance.exports as unknown as Exports
 
+  // Only immutable bytes from this machine's last pure call. Never reuse a claim or host reply.
+  type Memo = { input: string; text: string }
+  let last: Memo | undefined
   let requests = 0
   async function request(grants: Grants, options: Net.Request): Promise<Net.Response> {
     const { ioBytes, networkRequests } = grants.limits
@@ -241,16 +245,19 @@ export async function create(host: Net.Host, owner: AbortSignal) {
     const previous: Redirect[] = []
     for (let hop = 0; hop <= input.maxRedirects; hop++) {
       check(clock)
-      const text = plan(wasm, JSON.stringify({ ...input, previous }))
+      const key = JSON.stringify({ ...input, previous })
+      const text = last?.input === key ? last.text : plan(wasm, key)
       const next: Plan | { error: HostError['code'] } = JSON.parse(text)
       if ('error' in next) throw new HostError(next.error)
-      const { body, follow, ...fields } = next
+      // Cap retained strings at 256 Ki code units, including grants, limits and redirect history.
+      last = key.length + text.length <= 256 << 10 ? { input: key, text } : undefined
       const outcome = await settle(host, {
         charge() {
           if (requests >= networkRequests) return false
           requests++
           return true
         },
+        clock,
         effect: Object.freeze({
           binding: host.binding,
           ceiling: networkRequests,
@@ -258,13 +265,17 @@ export async function create(host: Net.Host, owner: AbortSignal) {
           id,
           plan: text,
         }),
-        hop: Object.freeze({ ...fields, body: binary(body), ...clock }),
+        plan: next,
       })
       check(clock)
       if ('error' in outcome) throw new HostError(outcome.error)
       const reply = outcome.response
       const location = reply.headers.find((pair) => pair[0].toLowerCase() === 'location')?.[1]
-      if (!follow || location === undefined || ![301, 302, 303, 307, 308].includes(reply.status))
+      if (
+        !next.follow ||
+        location === undefined ||
+        ![301, 302, 303, 307, 308].includes(reply.status)
+      )
         return { ...reply, redirects: hop, url: next.url }
       previous.push({ bytes: reply.body.length, location, status: reply.status })
     }

@@ -286,6 +286,21 @@ describe('network', () => {
 })
 
 describe('request', () => {
+  test('rechecks narrower grants and changed bytes after an identical plan', async () => {
+    await using endpoint = await listen()
+    using db = journal()
+    await using os = await Lite.create({ host: local(db, endpoint.port), permissions })
+    const upload = { ...get, body: bytes.slice(), method: 'PUT' } as const
+    expect((await os.net.request(upload)).body).toStrictEqual(bytes)
+    expect((await os.net.request(upload)).body).toStrictEqual(bytes)
+    const denied = os.scope({ permissions: {} })
+    await expect(denied.net.request(upload)).rejects.toThrow('denied')
+    await expect(os.net.request({ ...upload, maxRequestBytes: 1 })).rejects.toThrow('limit')
+    upload.body[1] = 254
+    await expect(os.net.request(upload)).rejects.toThrow('conflict')
+    expect(endpoint.paths).toStrictEqual(['PUT /'])
+  })
+
   test('requires both a transport and exact hosts, and only narrows effective grants', async () => {
     using db = journal()
     const host: Net.Host = { ...local(db, 1), methods: ['GET'] }
