@@ -248,6 +248,23 @@ The [snapshot benchmark](bench/cell_snap.zig) keeps 20,000 objects live while a 
 
 These results use `0a8d8d0` plus the strided byte reduction. The [29-script comparison](bench/README.md) uses `780eaa2` and includes buffer rotation, object rotation and log search.
 
+### Filesystem performance
+
+Each host replaces an **8 MiB in-memory file** by path, alternating two input buffers.
+The table compares median times on one Linux x86-64 core against the fastest alternative
+in each host’s trials.
+
+| Host | zembed | Alternative | Alternative time | Speedup |
+| :--- | ---: | :--- | ---: | ---: |
+| Zig | 553 µs | LatticeDB MemoryVfs | 956 µs | 1.73× |
+| Rust | 619 µs | Wasmer `virtual-fs` | 896 µs | 1.45× |
+| Node.js (Wasm) | 686 µs | Node VFS | 2,816 µs | 4.10× |
+| Bun (Wasm) | 899 µs | memfs | 1,449 µs | 1.61× |
+
+Native and Wasm runs use different inputs, so compare times within each row.
+The [filesystem benchmarks](bench/README.md#private-filesystem) also cover 64 KiB files,
+range reads, appends and versioned edits.
+
 ## Tests
 
 Run `zig build test` from the root for every test in [Verify](.github/workflows/verify.yml). Use Zig 0.17.1, wasm-opt, Node 24, npm, pnpm, Git and Rust with rustup, Clippy and rustfmt. Zig fetches the pinned compiler suites and installs the SDK dependencies.

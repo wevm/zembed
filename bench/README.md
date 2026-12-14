@@ -1,4 +1,9 @@
-# Code Mode benchmarks
+# Zembed benchmarks
+
+[Code Mode](#code-mode-benchmarks) · [Private filesystem](#private-filesystem) ·
+[CI checks](#uphill-compares-each-workload-separately)
+
+## Code Mode benchmarks
 
 | Lowest median across 29 scripts | zembed `780eaa2` | djs `21eda41a` | Ibex `97a44c3` | QuickJS `1febd3c` |
 | :--- | ---: | ---: | ---: | ---: |
@@ -10,7 +15,7 @@ All 1,392 script runs matched the expected output. Each engine ran each script 1
 
 [All medians](results.md) · [Eight heap limits](heaps.md) · [Method and builds](METHOD.md) · [Raw samples](samples.csv)
 
-## CPU time: zembed leads on 27 scripts, Ibex on both rotations
+### CPU time: zembed leads on 27 scripts, Ibex on both rotations
 
 ![CPU time by live object count](charts/memory-live-cpu_ms.png)
 
@@ -26,7 +31,7 @@ All 1,392 script runs matched the expected output. Each engine ran each script 1
 | Rotate 160 batches of 5,000 objects | 131.764 | 227.174 | **70.567** | 156.229 |
 | Cycle through 64 buffers | 81.444 | 107.790 | **38.629** | 54.925 |
 
-## Peak RSS: zembed leads on 28 scripts, QuickJS on object rotation
+### Peak RSS: zembed leads on 28 scripts, QuickJS on object rotation
 
 ![Peak resident memory by buffer size](charts/memory-u8-peak_mib.png)
 
@@ -38,7 +43,7 @@ All 1,392 script runs matched the expected output. Each engine ran each script 1
 | Touch one 16 MiB buffer | **18.301** | 21.328 | 27.023 | 19.740 |
 | Cycle through 64 buffers of 1 to 8 MiB | **17.252** | 26.436 | 36.982 | 21.920 |
 
-## Memory after 51.2 million objects or 9,216 buffers
+### Memory after 51.2 million objects or 9,216 buffers
 
 | Median RSS during 1 s idle (MiB) | zembed | djs | Ibex | QuickJS |
 | :--- | ---: | ---: | ---: | ---: |
@@ -53,7 +58,7 @@ Each line ends after one idle second, before shutdown.
 
 [Buffer CPU](charts/pages-cpu.png) · [Object CPU](charts/batches-cpu.png) · [Trace data](trace.csv) · [Method](METHOD.md#reproduce-the-memory-traces)
 
-## 20 MiB was the smallest tested heap that ran all 45 workloads
+### 20 MiB was the smallest tested heap that ran all 45 workloads
 
 | zembed heap limit (MiB) | 4 | 8 | 16 | 20 | 24 | 32 | 64 (default) | 128 |
 | :--- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
@@ -65,7 +70,7 @@ All 16 sessions passed at 4 MiB. At 16 MiB, the object sort and the 16 MiB array
 
 [Rotation CPU](charts/heap-cpu_ms.png) · [Rotation peak RSS](charts/heap-peak_mib.png) · [All 2,880 runs](heaps.md)
 
-## Long sessions on zembed
+### Long sessions on zembed
 
 | Work in one process | Cells | Total CPU (ms) | Peak RSS (MiB) |
 | :--- | ---: | ---: | ---: |
@@ -77,7 +82,7 @@ Only zembed runs the persistent cell protocol here. The other three commands sta
 
 Extended traces: 400,000 counter cells, 3,000 object cells and 10,000 tool cells. [CPU over time](charts/sessions-cpu.png) · [RSS over time](charts/sessions-rss.png)
 
-## All 13 standard sessions on zembed
+### All 13 standard sessions on zembed
 
 | Session | Cells | Work per cell | Total CPU (ms) | Peak RSS (MiB) |
 | :--- | ---: | :--- | ---: | ---: |
@@ -95,7 +100,7 @@ Extended traces: 400,000 counter cells, 3,000 object cells and 10,000 tool cells
 | Store-long | 1,000 | Increment one counter | 9.507 | 2.34 |
 | Journal | 2 | Record 128 answers, then replay | 1.112 | 2.42 |
 
-## Snapshots with 20,000 live objects
+### Snapshots with 20,000 live objects
 
 | Operation | zembed | djs |
 | :--- | ---: | ---: |
@@ -105,7 +110,7 @@ Extended traces: 400,000 counter cells, 3,000 object cells and 10,000 tool cells
 
 Both engines paused on a tool call. All 24 restores returned `20001`. [Write by run](charts/snapshot-write.png) · [Restore by run](charts/snapshot-thaw.png)
 
-## Memory across live cells
+### Memory across live cells
 
 | Native cells | Waiting PSS (MiB) | After recycle PSS (MiB) |
 | ---: | ---: | ---: |
@@ -116,7 +121,7 @@ Both engines paused on a tool call. All 24 restores returned `20001`. [Write by 
 
 PSS counts shared pages once. In a separate Wasm run with 512 cells, Node used 164.16 MiB RSS after the second recycle.
 
-## Cell and compiler costs
+### Cell and compiler costs
 
 | zembed operation | Result |
 | :--- | ---: |
@@ -127,6 +132,66 @@ PSS counts shared pages once. In a separate Wasm run with 512 cells, Node used 1
 | 32 comparisons, TypeScript / JavaScript compile time | 1.074× |
 
 [Runner output](measurements.txt) · [Fleet and compiler probes](METHOD.md#other-measurements)
+
+## Private filesystem
+
+The benchmark uses one writer and a warm in-memory file at `/work/log` with zembed `6161d51`.
+Each call uses a path. The timings exclude disk I/O, durable commits and startup.
+
+Trials rotate the order of fresh processes on one Linux x86-64 Xeon core.
+Each process discards one warm-up batch and reports the median of seven batch means.
+The [README](../README.md#filesystem-performance) divides each alternative’s median across
+trials by zembed’s before rounding.
+
+[Method and builds](METHOD.md#measure-private-files) ·
+[Storage study](../specs/core/003-files/research/evidence/native-storage.md) ·
+[Raw samples](../specs/core/003-files/research/evidence/replacement-paths.csv)
+
+### Native reads, appends and replacements
+
+Compare each SDK with the library alongside it. [Zig](storage/workload.zig) reuses a caller
+buffer for reads (36 trials per backend). [Rust](storage/files.rs) returns a new vector per
+read (42 trials per backend).
+
+| Operation | File | zembed (Zig) | LatticeDB MemoryVfs | zembed (Rust) | Wasmer `virtual-fs` |
+| :--- | ---: | ---: | ---: | ---: | ---: |
+| Read 64 B | 8 MiB | **78 ns** | 200 ns | **134 ns** | 300 ns |
+| Read 64 KiB | 8 MiB | **2.836 µs** | 3.390 µs | **2.858 µs** | 2.967 µs |
+| Read 64 KiB, offset by 1 B | 8 MiB | **2.900 µs** | 3.524 µs | **2.949 µs** | 2.986 µs |
+| Append 64 B | 8 MiB | **80 ns** | 409 ns | **152 ns** | 252 ns |
+| Replace file | 64 KiB | **1.440 µs** | 2.253 µs | **1.559 µs** | 1.632 µs |
+| Replace file | 8 MiB | **553 µs** | 956 µs | **619 µs** | 896 µs |
+
+A direct 64 KiB copy at the same aligned offsets took 2.575 µs in Zig and 2.606 µs in Rust.
+The control keeps each SDK’s buffer ownership and skips the filesystem.
+
+### TypeScript replacements on Wasm
+
+Native trials alternate the original bytes and their reverse. Node.js and Bun alternate
+ASCII lines and `0xfe` bytes over seven trials per backend. Both hosts await each write
+and check the entire file after each batch.
+
+| Host | File | zembed | Node VFS | memfs 4.80.1 |
+| :--- | ---: | ---: | ---: | ---: |
+| Node.js 26.13.1 | 64 KiB | **3.04 µs** | 14.82 µs | 20.18 µs |
+| Node.js 26.13.1 | 8 MiB | **686 µs** | 2,816 µs | 4,020 µs |
+| Bun 1.4.4 | 64 KiB | **5.43 µs** | N/A | 18.46 µs |
+| Bun 1.4.4 | 8 MiB | **899 µs** | N/A | 1,449 µs |
+
+### Text reads and edits
+
+On an 8 MiB file with a warm line index, [Zig](files.zig) read the penultimate line in 172 ns.
+A read and a versioned one-byte edit on that line took 317 ns together.
+A read and a one-byte change in the first line’s length took 699 ns.
+
+A byte write can defer indexing until the first text read. This separate workload changes
+one buffer, replaces the file and reads the penultimate line. The
+[TypeScript results](../bindings/ts/scripts/files.ts) cover 21 trials per host.
+
+| Replace 8 MiB and read one line | Zig | Node.js (Wasm) | Bun (Wasm) |
+| :--- | ---: | ---: | ---: |
+| ASCII | 489 µs | 1,265 µs | 1,184 µs |
+| One four-byte UTF-8 character per line | 1,297 µs | 3,438 µs | 3,013 µs |
 
 ## Uphill compares each workload separately
 
