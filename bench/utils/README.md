@@ -1,5 +1,84 @@
 # Utility jobs
 
+## Fresh processes
+
+[Results](results.md) compare all 87 direct jobs with host commands and 66 with BusyBox.
+Zembed beat BusyBox on CPU for `sort` and `sed`, but lost for `cat` and `sha256sum`.
+Startup dominates short calls. These numbers describe whole commands, not filter throughput.
+
+[Raw samples](programs.csv) cover the union of `utility_jobs.names` and `utils.names` at
+`7c616a0`. The driver runs a fresh kernel job for each direct name, including aliases.
+It serves file requests in an isolated fixture directory and uses the monotonic clock.
+
+The other 18 names call `utils.run` with explicit grants. The host commits edits to real files.
+Six rows compare supplied facts or command paths with host discovery. The report excludes
+those unequal tasks from win counts. The warm psh calls and copy controls below stay separate.
+
+### Reproduce the comparison
+
+The run used Debian 13 x86-64, Linux 6.1.190+, Intel Xeon 2.60 GHz, Zig 0.17.1,
+Python 3.13.5, GNU coreutils 9.7 and static BusyBox 1.36.1. The BusyBox SHA-256 was
+`d7cce939adb09a41a22a5f846d22ba8d576b38dbb2b46a5c77a3a3e27ec52520`.
+
+Install the named commands, including `bsdextrautils`, `fd-find`, `gawk`, `gettext-base`,
+`jq`, `mawk`, `moreutils`, `ripgrep`, `tree`, `unzip`, `uuid-runtime`, `xxd` and `zip`.
+The runner requires `/usr/bin/busybox` with the applets in [programs.py](programs.py).
+
+```bash
+# Build the stripped driver and a small Linux measurement parent from the repository root.
+set -eu
+out=$(mktemp -d)
+cc -O2 -Wall -Werror bench/utils/measure.c -o "$out/measure"
+zig build-exe -O ReleaseSafe -fstrip --dep kernel --dep utils --dep utility_jobs \
+  -Mroot=bench/utils/command.zig -O ReleaseSafe --dep kernel --dep utils \
+  -Mutility_jobs=src/utils/jobs.zig -O ReleaseSafe -Mkernel=src/kernel/root.zig \
+  -O ReleaseSafe -Mutils=src/utils/root.zig -femit-bin="$out/zutil"
+
+# Pin one idle CPU. Replace the samples only after every comparison passes.
+taskset -c 2 python3 -B bench/utils/programs.py "$out/zutil" "$out/measure" > "$out/raw.csv"
+python3 -B bench/utils/report.py < "$out/raw.csv" > "$out/results.md"
+cp "$out/raw.csv" bench/utils/programs.csv
+cp "$out/results.md" bench/utils/results.md
+```
+
+### Read the measurements
+
+Each workload runs once per subject before 12 serial rounds. Each round rotates the first
+subject by one slot. `measure.c` times fork through `wait4` on a monotonic clock, with regular
+files for stdin and stdout. Fixture setup and validation fall outside that interval.
+
+`wait4` reports user plus system CPU at microsecond resolution and peak RSS in KiB.
+CPU includes children the command reaps. RSS counts the largest process, not the process tree.
+Bytes count the complete driver, multicall binary or command file once per row.
+
+File sizes exclude shared libraries, script interpreters and helper commands.
+`gunzip`, `zcat`, `which` and `shasum` use scripts here. Never sum rows to estimate an install.
+The CSV records the resolved executable and the report labels the zembed workload.
+
+`xargs` runs embedded children in zembed and external commands on Linux.
+BusyBox `timeout` leaves a watchdog outside the measured process tree, so both timeout names
+use GNU `timeout` alone. The BusyBox subset also omits incompatible options such as `split -n`.
+
+### Match each workload
+
+[Jobs](programs.py) use 512 shuffled text records, 8 KiB of binary data or the case-specific
+inputs in `cases()`. [Library cases](extra.py) include filesystem effects and random outputs.
+The runner rejects missing names, missing commands, wrong statuses, stderr and changed outputs.
+
+Every invocation must match the host preflight bytes and expected file effects.
+`cmp`, `diff` and `false` exit 1. `yes` must emit exactly 16 KiB of repeated lines.
+The job exhausts fuel (driver exit 125) and external producers hit `SIGXFSZ`. Other commands exit 0.
+
+`egrep` and `fgrep` use `grep -E` and `grep -F` on the host. `gtimeout` uses `timeout`.
+`md5` compares the digest without `md5sum`'s stdin label. `fd` uses single-threaded `fdfind`
+without ignore files. `tree` uses ASCII branches.
+
+The runner decodes gzip and zip output and checks the zip member name.
+It validates UUID version and variant, shuffled line membership and temporary directory names,
+modes and contents before comparison. These checks allow different encodings and random choices.
+
+## Historical job control
+
 Run from the repository root on Linux with Zig 0.17.1. Use an idle CPU for both binaries.
 The baseline lacks `wc -l FILE`, so only the candidate measures it.
 
