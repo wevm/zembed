@@ -42,6 +42,16 @@ The intent carries little-endian 32-bit slot, increasing request id, kind
 (read 0, write 1, append 2) and length-prefixed path and data. Paths fit 4,096 bytes.
 Data and read replies fit 65,536 bytes. A receipt names the digest, slot and id.
 
+### Local jobs have no effects
+
+`shell.local` fits a narrower `ZSL1` body in 12,288 bytes. The outer owner must
+authenticate that body and grant bit 8. `start` accepts up to 4,096 source bytes:
+literal `echo`, single-pass `printf` or stdin `cat`, optionally piped to stdin `cat`.
+
+`advance` commits one poll in place. The first poll launches the pipeline.
+The driver caps execution at 128 polls and uses a 256-byte pipe. `valid` checks
+the body, exit flag and charge floor. `output` borrows terminal stdout from the body.
+
 ## Laws and invariants
 
 - **Result.** A nonzero guest exit still returns stdout, stderr and status. An SDK

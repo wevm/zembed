@@ -139,7 +139,43 @@ const Driver = struct {
     }
 };
 
+fn local() !void {
+    var body: [12288]u8 = undefined;
+    const sh = shell.local;
+    for ([_][]const u8{ "cat /etc/passwd", "printf hi > log", "env", "false", "echo $HOME", "echo ok; env" }) |source| {
+        try expect(sh.start(&body, source) == null);
+    }
+    var text: [4097]u8 = @splat('a');
+    @memcpy(text[0..7], "printf ");
+    @memcpy(text[4090..4096], " | cat");
+    try expect(sh.start(&body, &text) == null);
+    for ([_][]const u8{ "printf hi | cat", text[0..4096], "echo OK" }, [_][]const u8{ "hi", text[7..4090], "OK\n" }) |source, expected| {
+        var len = sh.start(&body, source) orelse return error.Start;
+        try expect(sh.valid(body[0..len], 0, false));
+        try expect(sh.advance(body[0..len], len) == null);
+        for (1..129) |i| {
+            try expect(sh.output(body[0..len]) == null);
+            const step = sh.advance(&body, len) orelse return error.Stalled;
+            len = step.len;
+            const charge: u32 = @intCast(i);
+            try expect(!sh.valid(body[0..len], charge - 1, step.exited));
+            try expect(!sh.valid(body[0..len], charge, !step.exited));
+            body[len - 1] ^= 1;
+            try expect(!sh.valid(body[0..len], charge, step.exited));
+            body[len - 1] ^= 1;
+            try expect(sh.valid(body[0..len], charge, step.exited));
+            if (!step.exited) continue;
+            try expect(i > 1);
+            try equal(expected, sh.output(body[0..len]).?);
+            try expect(sh.advance(&body, len) == null);
+            std.debug.print("local: {d} source bytes, {d} polls, {d} output bytes\n", .{ source.len, i, expected.len });
+            break;
+        } else return error.Stalled;
+    }
+}
+
 pub fn main(init: std.process.Init) !void {
+    try local();
     const gpa = init.arena.allocator();
     var driver: Driver = .{
         .gpa = init.gpa,

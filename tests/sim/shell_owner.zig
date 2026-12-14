@@ -3,8 +3,8 @@ const std = @import("std");
 const shell = @import("shell");
 const wasm = @import("builtin").cpu.arch.isWasm();
 const allocator = if (wasm) std.heap.wasm_allocator else std.heap.smp_allocator;
-var input: [8192]u8 = undefined;
-var output: [8192]u8 = undefined;
+var input: [12290]u8 = undefined;
+var output: [12290]u8 = undefined;
 
 export fn incoming() [*]u8 {
     return &input;
@@ -15,6 +15,21 @@ export fn outgoing() [*]u8 {
 }
 
 export fn advance(n: u32) u32 {
+    if (n >= 2 and n <= input.len and input[0] == 0xff and input[1] <= 128) {
+        const charge = input[1];
+        output[0..2].* = .{ 0xff, charge + 1 };
+        const body = output[2..];
+        if (n == 2) return 2 + (shell.local.start(body, "printf hi | cat") orelse return 0);
+        @memcpy(body[0 .. n - 2], input[2..n]);
+        const step = shell.local.advance(body, n - 2) orelse return 0;
+        if (!shell.local.valid(body[0..step.len], charge, step.exited)) return 0;
+        if (step.exited) {
+            const bytes = shell.local.output(body[0..step.len]) orelse return 0;
+            @memmove(output[0..bytes.len], bytes);
+            return @intCast(bytes.len);
+        }
+        return step.len + 2;
+    }
     var req: shell.Slice = .{
         .tenant = "tenant",
         .workspace = "tree",
