@@ -15,12 +15,12 @@ the durable journal, authentication of snapshots and the mapping of providers to
 
 ### Resolve authority
 
-The default image serves `esnext`. `web` adds Web APIs and `node` includes both plus a subset of Node modules. Build with `zig build -Dlib=node`, enable the `node` Cargo feature or use `Os.create({ programs: [javascript({ lib: ['node'] })] })` in TypeScript.
+The default image serves `esnext`. `web` adds Web APIs and `node` includes both plus a subset of Node modules. Build with `zig build -Dlib=node`, enable the `node` Cargo feature or use `Sandbox.create({ programs: [javascript({ lib: ['node'] })] })` in TypeScript.
 
 Node starts with private files and a synthetic environment. A workspace provider must confine resolved paths to its grants. Custom tools enforce their own policy.
 
 Registration fixes the library, image identity and available tools. Manual cells and sessions
-can narrow the program's sandbox. Fresh `os.js.exec` calls never inherit sandbox providers.
+can narrow the program's sandbox. Fresh `sandbox.js.exec` calls never inherit sandbox providers.
 Guest inputs and tool metadata confer no authority.
 
 The model treats the tool map and sandbox grants independently. The SDK always supplies a
@@ -155,7 +155,7 @@ It does not check bridge code, handler identity, filesystem resolution, synchron
 fuel conversion, memory limits, multiple effects, snapshot authentication or stale snapshot reuse.
 Those require host integration checks.
 
-The [Os host tests](../../../bindings/ts/src/Os.test.ts) check the narrower JavaScript interface.
+The [Sandbox host tests](../../../bindings/ts/src/Sandbox.test.ts) check the narrower JavaScript interface.
 Registration grants exactly the supplied callbacks. Views and runs select names from the parent
 without replacing handlers. A denied call in a batch prevents dispatch of the entire batch.
 

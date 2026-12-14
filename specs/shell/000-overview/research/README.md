@@ -45,7 +45,7 @@ saved count of one makes the producer send just `B`, so the reader receives `AB`
 
 Repeat with an early reader exit and with a redirection that replaces the pipe endpoint.
 Compare supported syntax with the [POSIX order][order] and utility output with each named
-implementation. A passing [pipe model](../../../core/001-kernel/research/evidence/short-writes.md)
+implementation. A passing [pipe model](../../../core/001-execution/research/evidence/short-writes.md)
 does not establish Bash or GNU utility compatibility.
 
 [host]: https://github.com/earendil-works/psh/blob/234d9a999dd82bed91046b018feedb2a2016a123/crates/psh-engine/src/host.rs#L1-L16

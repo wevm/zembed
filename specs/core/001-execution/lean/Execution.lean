@@ -1,5 +1,5 @@
 /- One entry per charge across all descendants. A wait or a restore contributes no credit. -/
-namespace Kernel
+namespace Execution
 
 def debit (balance : Option Nat) (cost : Nat) : Option Nat := do
   let left ← balance
@@ -38,4 +38,4 @@ theorem suffix (counts : List Nat) (input : List UInt8) (valid : counts.sum ≤ 
   rw [rest, List.take_append_drop, List.length_drop, Nat.sub_add_cancel valid]
   exact ⟨rfl, rfl⟩
 
-end Kernel
+end Execution

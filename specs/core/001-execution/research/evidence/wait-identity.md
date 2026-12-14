@@ -1,10 +1,10 @@
 # A portable wait needs an identity and a continuation
 
-**Keep host services replaceable and the state of a wait explicit.** The proposed kernel
-can replace its driver only if it can identify both the next instruction and the reply it awaits.
+**Keep host services replaceable and the state of a wait explicit.** The proposed handoff
+requires both the next instruction and the identity of the reply it awaits.
 
 ```text
-Kernel.tla: one reader slot, two generations
+Execution.tla: one reader slot, two generations
 
 wait(1) --+-- Answer(1) --------------------> open(1)
           |
@@ -32,10 +32,10 @@ with a process ID fails even when each process runs only one command.
 
 Consider a blocked append. Cancel the waiter, reuse its slot, then deliver the original
 completion. It cannot wake the new waiter. Its result can still settle the original effect.
-The old driver cannot publish either job after takeover.
+The old driver cannot publish either result after takeover.
 
-The [kernel model](../../tla/Kernel.tla) exercises two ticket generations. Negating correlation
-in [the late-reply case](../../tla/kernel-mutation-late.cfg) distinguishes slot reuse from
+The [execution model](../../tla/Execution.tla) exercises two ticket generations. Negating correlation
+in [the late-reply case](../../tla/execution-mutation-late.cfg) distinguishes slot reuse from
 cancellation alone. The [handoff model](../../../004-handoff/tla/Handoff.tla) covers takeover separately.
 
 Neither model saves an arbitrary host stack. A thread-backed adapter would need to export

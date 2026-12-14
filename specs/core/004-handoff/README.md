@@ -1,6 +1,9 @@
 # 004. Publication and handoff
 
-**The proposed `Os` recovers a job by ID after driver loss without restarting its command.**
+**This proposal extends private file recovery to an interrupted run without restarting its command.**
+
+Only [private files and edit receipts](../005-store/README.md) survive a change of owner today.
+In this proposal, a job denotes one durable run and its descendants. The SDK exposes no job handle.
 
 ## Motivation
 
@@ -12,8 +15,8 @@ survives the driver, including when the old driver merely paused.
 
 ### The durable head
 
-`Os.create()` starts fresh in memory. `Os.create({ store })` requires an absent head for
-the tenant's `default` machine. `Os.restore({ store })` claims that same machine.
+`Sandbox.create()` starts fresh in memory. `Sandbox.create({ store })` requires an absent head for
+the tenant's `default` machine. `Sandbox.restore({ store })` claims that same machine.
 Both calls accept an explicit [machine ID](../005-store/README.md#machine-identity).
 
 A memory store supports handoff only while that store survives. The SDK recovers private files
@@ -86,7 +89,7 @@ parent, revision and current rights in one idle publication. Never recompute fro
 ### Automatic checkpoints
 
 The driver saves checkpoints even without a call to `suspend()`. The host sets a finite work interval
-between safe points. At each boundary, stop the entire tree between kernel steps and commit
+between safe points. At each boundary, stop the entire tree between execution steps and commit
 one checkpoint. Keep the owner and the published root unchanged. A failed save permits no
 further work against the proposed state.
 
@@ -96,12 +99,12 @@ Include the effective program and tool lists, resource permissions, limits, cumu
 and the original deadline. Require a portable continuation from each live adapter, including
 descendants, before admitting it to durable work.
 
-Each live resource needs one of two representations. Save kernel state by value with internal
+Each live resource needs one of two representations. Save shared state by value with internal
 references by ID. For an external service, save its binding identity and the exact pending
 operation. Never serialize a host descriptor, native stack address, promise or callback.
 
 Distinguish a request that awaits work from a completion that awaits delivery. Capture the
-latter with its ticket and result, including a [short write](../001-kernel/README.md) count.
+latter with its ticket and result, including a [short write](../../shell/000-overview/README.md#pipes-and-output) count.
 Do not infer progress from the pipe contents. The reader may already have drained them.
 
 Before delivery, persist the order the guest must observe. Save the next delivery position
@@ -131,7 +134,7 @@ them. A stream observer can receive an event twice.
 ### Mounts on restore
 
 For a machine with mounts, pass `store`, the same `mounts` and explicit `permissions` to
-`Os.restore`. The host can supply new adapters. Before claiming the head, match the table by virtual
+`Sandbox.restore`. The host can supply new adapters. Before claiming the head, match the table by virtual
 path, authenticated tenant, provider, workspace and incarnation. Never match by position,
 file contents or revision.
 
@@ -154,7 +157,7 @@ lacks a complete continuation, return `not-checkpointable` and keep the owner ac
 snapshot cannot stand in for a shell or Python stack. After release, old waits fail with
 `ownership-lost`. Old `close()` releases only local state.
 
-`Os.restore` validates tenant, instance, providers, images, blocks and references first. Version
+`Sandbox.restore` validates tenant, instance, providers, images, blocks and references first. Version
 the machine envelope separately from each program snapshot. Validate both before claiming
 ownership. Bind services by identity, never by position. Rebuild shared objects once
 before attaching their aliases. Reject a missing binding or an incompatible adapter before
@@ -183,7 +186,7 @@ calls by name and arguments alone.
 
 ### Recovery order
 
-`os.getJob({ id })` recovers the live handle or its retained receipt. Reconcile the journal before
+`sandbox.getJob({ id })` recovers the live handle or its retained receipt. Reconcile the journal before
 new dispatch. Consult provider evidence only for the exact saved operation. Apply the first
 matching row to a validated head.
 
@@ -282,7 +285,7 @@ node specs/core/005-store/dst/order.ts
 The [SQLite probe](dst/head.ts) kills the publisher during staging, after staging, after each
 uncommitted update and after commit. The first four cuts preserve `old` with no receipt.
 The last preserves all 262,147 replacement bytes and exit 7. This checks one storage protocol,
-not a running `Os` or a power failure.
+not a running `Sandbox` or a power failure.
 
 The [delivery probe](../005-store/dst/order.ts) kills the driver after SQLite saves a real
 cell snapshot, three fixture replies and a cursor. Six orders, three cursor positions and
@@ -315,10 +318,35 @@ Seed the simulation with cuts before and after each store transition. Reopen on 
 driver. Compare files, job IDs, dispatch counts and charges against the uncut history.
 Run the [cell transfer suite](../../../tests/sdk/parity.ts) separately from machine acceptance.
 
+### Recovery across programs
+
+Run each proposed workload on native and Wasm with identical initial files, grants, replies
+and seeds. Compare events, errors, dispatch counts and reopened files against an uninterrupted
+run. Never send a live effect twice for comparison. Report differences and skipped cases separately.
+
+| Boundary | Required observation |
+| --- | --- |
+| [JavaScript](../../javascript/000-overview/README.md#host-calls-and-replay) | Preserve call identity, timer order, output and the next request. |
+| [Live workspaces](../002-volume/README.md#live-workspaces) | Preserve peer writes during waits, cancellation and recovery. |
+| [Shell](../../shell/000-overview/README.md#script-inspection) | Inspect the complete script before dispatch. Never reroute a prefix. |
+| [HTTP](../../shell/000-overview/README.md#http-transport) | Check each hop. Preserve binary transfers. Never repeat an unresolved request. |
+| [Python](../../python/000-overview/README.md#compatibility-levels) | Resume imports and writes in the same workspace. |
+
+Start with `[31,11]` in `input.json` and no log. From JavaScript, request one shell script.
+Run `jq -r '.[]' input.json | sort -n > numbers`. Use Python to append the sum without a
+newline to `log`, then return `cat log`. Require `11\n31\n` in `numbers`.
+
+Cut delivery after the journal saves `42`. Let a peer append `B`. Restore on the other target
+and emit the saved answer and a fresh read. Require `42/42B` and one script dispatch.
+Repeating the script produces `42B42/42B42`.
+
+Repeat the cut after the append but before the journal saves the result. Without a matching
+receipt, require `uncertain` and leave `42B` intact.
+
 ## References
 
 - [Cell snapshots](../../javascript/015-snapshots/README.md) and [restore validation](../../javascript/030-restore-validation/README.md)
-- [Job receipts](../001-kernel/README.md) and [private references](../003-files/README.md)
+- [Fresh run results](../001-execution/README.md#results) and [private references](../003-files/README.md)
 - [Sandbox identity and effects](../../javascript/032-sandbox/README.md)
 
 [edit]: ../005-store/README.md#private-edit-receipts

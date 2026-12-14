@@ -29,7 +29,7 @@ the writer wakes. Three implementations now disagree:
 deadlock this smaller pipe even with a ready reader. A program that requires atomic records
 needs an explicit bound that fits the pipe.
 
-The [kernel cases](../../tla/check.tsv) include a read before acknowledgment and a wrong count.
+The [execution cases](../../tla/check.tsv) include a read before acknowledgment and a wrong count.
 The [pipeline walk](../../../004-handoff/README.md#verification) adds two delivery orders,
 one possible driver loss and two claimants. It reached 1,420 states and caught six faults.
 

@@ -1,9 +1,9 @@
 # 005. Durable store
 
-**`Os.Store` persists immutable blocks and atomically selects one machine head.**
+**`Sandbox.Store` persists immutable blocks and atomically selects one machine head.**
 
 The SDK restores private files and guarded edit receipts. Jobs, live mounts, browser persistence
-and external effects remain proposals. JavaScript starts fresh after `Os.restore`.
+and external effects remain proposals. JavaScript starts fresh after `Sandbox.restore`.
 
 ## Motivation
 
@@ -15,9 +15,9 @@ cannot authorize a second send.
 
 ### Machine identity
 
-`Os.create()` starts fresh in memory. Pass `store` to recover private `/work`
-across owners. With a store, `Os.create` and `Os.restore` select `default` within its tenant
-unless the host specifies `id`. The owner exposes the resolved name as read-only `os.id`.
+`Sandbox.create()` starts fresh in memory. Pass `store` to recover private `/work`
+across owners. With a store, `Sandbox.create` and `Sandbox.restore` select `default` within its tenant
+unless the host specifies `id`. The owner exposes the resolved name as read-only `sandbox.id`.
 
 Each machine in a shared store has its own `/work` and receipts. Use the same machine ID,
 working directory and file grants for creation and restore. A new claim invalidates the old
@@ -25,9 +25,9 @@ owner's file access. It cannot cancel an external operation.
 
 | Call | Selected machine | Guard |
 | --- | --- | --- |
-| `Os.create()` | A new private tree on every call | No store, ID or restore handle. |
-| `Os.create({ store })` | `default` | Create only. An existing machine returns `already-exists`. |
-| `Os.restore({ store })` | `default` | Claim only. Absence returns `not-found`, even with one named machine. |
+| `Sandbox.create()` | A new private tree on every call | No store, ID or restore handle. |
+| `Sandbox.create({ store })` | `default` | Create only. An existing machine returns `already-exists`. |
+| `Sandbox.restore({ store })` | `default` | Claim only. Absence returns `not-found`, even with one named machine. |
 | Either call with `{ id, store }` | Exactly `id` | Apply the same guard to that name only. |
 
 Resolve the ID before any adapter call. Reject an empty or malformed string, `null` or an ID
@@ -40,7 +40,8 @@ the head without listing machines or retrying creation.
 
 ### A store and a live volume (proposal)
 
-The host can [combine `store` and `mounts`](../001-kernel/README.md#stores-and-mounts).
+The host could combine `store` and [live mounts](../002-volume/README.md#live-workspaces).
+Neither option implies the other. Mounts alone would leave private files in memory.
 The store selects the private root and the continuation. Each provider selects its own live
 revision. Neither a head swap nor a private receipt commits a mounted write.
 
@@ -58,7 +59,7 @@ those commits, reconcile by effect ID. Never infer success from a head swap or r
 
 ### Built-in stores
 
-The [`zembed/stores` factories](../../../bindings/ts/src/stores/index.ts) live in the host. Importing `Os` adds
+The [`zembed/stores` factories](../../../bindings/ts/src/stores/index.ts) live in the host. Importing `Sandbox` adds
 no database driver to the engine or Wasm image. All stores use the same four operations.
 The lifetime of the backing data determines which failures a machine can survive.
 
@@ -80,7 +81,7 @@ Keep blocking SQLite calls off the driver loop. A lock holder may need that loop
 the lock. Bound waits by the remaining deadline. Retry a lock refusal only when the transaction
 could not have committed.
 
-`os.close()` never deletes a machine or closes a shared store. After the last owner stops,
+`sandbox.close()` never deletes a machine or closes a shared store. After the last owner stops,
 the host closes its SQLite connection or calls `store.close()` on the IndexedDB adapter.
 On `versionchange`, close old browser connections. Reopen and validate before another claim.
 
@@ -98,7 +99,7 @@ in the first set of factories.
 
 ### Four operations
 
-The [adapter types](../../../bindings/ts/src/Os.ts) describe the host boundary. The driver owns the checkpoint
+The [adapter types](../../../bindings/ts/src/Sandbox.ts) describe the host boundary. The driver owns the checkpoint
 format and recovery decisions. The store sees opaque bytes and tokens. Use the same semantics
 in Zig, Rust and TypeScript.
 
@@ -158,20 +159,20 @@ The native memory store retains two digests instead and assumes collision resist
 | `stored` | This call installed the head. Only this result carries a fresh `token`. | Use that token for the next conditional write. |
 | `replayed` | The same bytes won earlier at `expected`. | Reload. The witness grants no work. |
 | `conflict` | Different bytes won at `expected`. | Discard the stale plan. Never silently rebase it. |
-| `uncertain` | The store lacks evidence of the winner. | Stop and reconcile by job and effect ID. |
+| `uncertain` | The store lacks evidence of the winner. | Stop and reconcile against retained receipts. |
 
 Reject invalid input, corruption and exhausted tokens. Never report a timeout as a conflict.
 If a write might have committed, stop dispatch. An identical resubmission can still commit
 if the first request never arrived. Repeat it only while that exact decision remains authorized.
 
-After driver loss, load the current head and follow the [recovery order](../004-handoff/README.md#recovery-order).
-Do not reconstruct a lost proposal from the latest head. A witness proves a storage decision.
-A job receipt proves a terminal result. Only exact effect evidence can settle an external call.
+After driver loss, load the current head. Do not reconstruct a lost proposal from the latest
+head. A witness proves a storage decision. Only exact effect evidence can settle an external call
+under the proposed [recovery order](../004-handoff/README.md#recovery-order).
 
 ### Private edit receipts
 
 A [direct edit][edit] on `/work` can outlive the comparison witness for its head change.
-Keep its answer in the machine head, separate from job receipts. The driver implements this
+Keep its answer in the machine head, separate from the witness. The driver implements this
 protocol with the same four store operations. It does not cover effects on live mounts.
 
 The host assigns at most 32 distinct streams per machine and keeps each private to one caller.
@@ -199,6 +200,8 @@ bounds retained answers without an extra acknowledgment call.
 
 ### Dispatch and takeover
 
+This proposal concerns external effects, not private edit receipts.
+
 The trusted dispatcher validates the owner epoch, current rights and exact pending effect
 against one head. It proposes a change from intent to accepted using that head's token.
 Takeover competes for the same token. Only `stored` for that acceptance permits one send.
@@ -217,7 +220,7 @@ that work until reconciliation rules out a late write. Cancellation alone cannot
 
 ### Retention and limits
 
-Bound head size, staged bytes, journal growth, witnesses and receipts. Reserve room before
+For handoff, bound head size, staged bytes, journal growth, witnesses and receipts. Reserve room before
 admission and dispatch. Refuse new work before losing required evidence. Comparison witnesses
 may expire into `uncertain`. Required job receipts and unresolved effects must survive eviction.
 
@@ -338,7 +341,7 @@ following separate SQLite experiments define release checks for the production a
 
 The [test adapter](dst/sqlite.ts) trusts local fixtures and keeps two witnesses per instance.
 These checks cover process loss with a surviving database. They do not cover a production
-`Os`, power loss, rollback, replication, remote fencing or portable shell and Python stacks.
+`Sandbox`, power loss, rollback, replication, remote fencing or portable shell and Python stacks.
 
 ## References
 

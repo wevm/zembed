@@ -1,5 +1,5 @@
 {
-  "file": "specs/core/001-kernel/lean/Kernel.lean",
+  "file": "specs/core/001-execution/lean/Execution.lean",
   "code": [
     {"id":"credit","breaks":"a child pays its cost","find":"some (left - cost)","replace":"some left"},
     {"id":"boundary","breaks":"a charge can spend the last unit","find":"cost ≤ left","replace":"cost < left"},

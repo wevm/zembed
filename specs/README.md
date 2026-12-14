@@ -1,21 +1,18 @@
 # Specs
 
-Each chapter defines a contract. Its research paper explains the design choices and tradeoffs.
-Start with [the machine](core/000-overview/research/), [private storage](core/003-files/research/)
-or [JavaScript](javascript/000-overview/research/). Each paper ends with the evidence behind it.
+Start with the [Sandbox overview](core/000-overview/README.md). Each chapter defines observable
+behavior. Its research paper explains the choices and reports evidence. A model or prototype
+alone does not establish SDK support.
 
-## Core
+## Sandbox and programs
 
-- [000 · Machine overview](core/000-overview/README.md)
-- [001 · Kernel and jobs](core/001-kernel/README.md) and [HTTP transport](core/001-kernel/README.md#http-transport)
-- [002 · Volume commits and the filesystem program](core/002-volume/README.md)
-- [003 · File identity and storage](core/003-files/README.md)
-- [004 · Publication and handoff](core/004-handoff/README.md)
-- [005 · Durable store](core/005-store/README.md)
+- [000 · Sandbox overview](core/000-overview/README.md) covers ownership and state lifetime.
+- [001 · Sandbox execution](core/001-execution/README.md) defines [programs](core/001-execution/README.md#program-admission), [scope](core/001-execution/README.md#scope), [cancellation](core/001-execution/README.md#cancellation), [limits](core/001-execution/README.md#limits) and [results](core/001-execution/README.md#results).
+- [002 · Private volume](core/002-volume/README.md#current-sdk) exposes [filesystem methods](core/002-volume/README.md#file-surfaces).
+- [003 · Private storage](core/003-files/README.md#current-private-storage) describes file data and space limits.
+- [005 · Durable store](core/005-store/README.md) covers private files and edit receipts across owners.
 
-## Programs
-
-### JavaScript
+## JavaScript
 
 - [JS-000 · JavaScript engine](javascript/000-overview/README.md)
 - [JS-001 · Values](javascript/001-values/README.md)
@@ -50,23 +47,13 @@ or [JavaScript](javascript/000-overview/research/). Each paper ends with the evi
 - [JS-030 · Restore validation](javascript/030-restore-validation/README.md)
 - [JS-031 · Prepared modules](javascript/031-prepared-modules/README.md)
 - [JS-032 · Sandbox](javascript/032-sandbox/README.md)
-- [Host callbacks](core/001-kernel/README.md#authority)
 
-### Shell
+## Proposals
 
-- [SH-000 · Shell and utilities](shell/000-overview/README.md)
-
-### Python
-
+- [002 · Live workspaces](core/002-volume/README.md#live-workspaces) and [003 · Open files](core/003-files/README.md#open-files-and-cursors)
+- [004 · Publication and handoff](core/004-handoff/README.md) and [005 · Store with live volumes](core/005-store/README.md#a-store-and-a-live-volume-proposal)
+- [SH-000 · Shell and utilities](shell/000-overview/README.md), [direct commands](shell/000-overview/README.md#direct-commands) and [HTTP transport](shell/000-overview/README.md#http-transport)
 - [PY-000 · Python interpreter](python/000-overview/README.md)
-
-### Commands
-
-- [Direct commands](core/001-kernel/README.md#direct-commands)
-
-### Filesystem
-
-- [`os.fs` methods](core/002-volume/README.md#file-surfaces)
 
 ---
 

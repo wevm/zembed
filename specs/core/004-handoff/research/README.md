@@ -40,7 +40,7 @@ the next reply in that sequence. Saving the cursor with the continuation prevent
 driver from delivering a result that the script already consumed.
 
 The same issue appears inside a pipeline. A reader may consume a byte before the writer
-learns that its write succeeded. The [kernel](../../001-kernel/research/) needs to preserve
+learns that its write succeeded. The [driver](../../001-execution/research/) needs to preserve
 the pending acknowledgment even when the pipe is empty.
 
 ## A missing external receipt can block recovery

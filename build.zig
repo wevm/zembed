@@ -47,7 +47,7 @@ const Lab = struct {
 
 // A model precedes its core. Move its entry to packets when the lab can walk real code.
 const models = [_]struct { name: []const u8, dir: []const u8 }{
-    .{ .name = "kernel", .dir = "specs/core/001-kernel" },
+    .{ .name = "execution", .dir = "specs/core/001-execution" },
     .{ .name = "volume", .dir = "specs/core/002-volume" },
     .{ .name = "files", .dir = "specs/core/003-files" },
     .{ .name = "handoff", .dir = "specs/core/004-handoff" },
@@ -623,7 +623,7 @@ pub fn build(b: *std.Build) void {
             .step = proofs,
             .exe = mutate_exe,
             .table = "specs/javascript/018-cells/lean/execution.mutations.json",
-            .name = "proofs-execution",
+            .name = "proofs-js-execution",
             .check = &.{ "specs/javascript/018-cells/lean/proofs_check.sh", lean_exe, execution },
             .after = &.{},
             .shard = mutate_shard,

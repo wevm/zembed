@@ -1,4 +1,4 @@
--------------------------------- MODULE Kernel --------------------------------
+-------------------------------- MODULE Execution --------------------------------
 EXTENDS Naturals, Sequences
 CONSTANT Bug
 

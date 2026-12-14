@@ -22,7 +22,7 @@ Copying a private workspace into each interpreter makes the cell snapshot self-c
 It also lets an old snapshot undo a peer's edit. Linking every interpreter into one module
 allows direct access to a common workspace but makes each host load every language.
 
-The proposed [kernel](../../001-kernel/research/) decides who may run and which wait a reply
+The proposed [execution model](../../001-execution/research/) identifies which wait a reply
 settles. The [volume](../../002-volume/research/) decides which file version an operation
 observes. Each interpreter owns its frames and its language semantics. The host supplies I/O.
 
@@ -53,7 +53,7 @@ filesystem or process operations. Restoring a private copy per interpreter would
 JavaScript cell return `A`. The volume must also bind each read to its source revision.
 
 This experiment used existing interpreters for comparison. Only JavaScript crossed the
-snapshot boundary. It did not demonstrate shell or Python recovery, or a complete Zembed OS.
+snapshot boundary. It did not demonstrate shell or Python recovery or a shared SDK runtime.
 
 ### The combined module grew from 6.3 MB to 58.9 MB with RustPython
 

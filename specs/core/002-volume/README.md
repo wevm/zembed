@@ -5,7 +5,7 @@
 ## Motivation
 
 An agent can lose a peer's write even if the store compares revisions. A blob can arrive
-after a second job advances the manifest. A counter sampled on delivery can label old bytes
+after a peer advances the manifest. A counter sampled on delivery can label old bytes
 with the new revision. Repeating a stale replacement loses the same write.
 
 ## Design
@@ -34,8 +34,8 @@ the volume identity across claims. Copy borrowed paths before releasing a Zig ow
 
 ### One authoritative view
 
-The [kernel](../001-kernel/README.md#stores-and-mounts) routes each operation to one volume.
-Every machine has a [private tree](../003-files/README.md) at `/work`. A host may also mount
+The proposed mount table routes each operation to one volume.
+The [private tree](../003-files/README.md) starts at `/work`. A host could also mount
 live volumes. Attach a live workspace to its existing worker. Do not open a second cache.
 
 Freeze the mount table at creation. Require canonical absolute paths without `.` or `..`.
@@ -86,7 +86,7 @@ append. If a peer advances the revision during a guarded edit, return `conflict`
 
 ### Live workspaces
 
-Attach `os.fs`, JavaScript, shell utilities and Python to the same live provider. Support
+Attach `sandbox.fs`, JavaScript, shell utilities and Python to the same live provider. Support
 creation, replacement, append, directory walks, metadata, links, rename, removal, transfers
 and ordered bulk writes. Keep file data as bytes. Verify transfer digests before publication.
 Refuse operations the provider cannot guarantee.
@@ -94,7 +94,7 @@ Refuse operations the provider cannot guarantee.
 Each operation can complete immediately or later. On a wait, save the request, instruction,
 open handle, offset and partial progress. Resume that operation once, including inside a
 synchronous guest API. Never restart a script, copy a workspace to discover missing paths or
-block the driver. Reject incompatible adapters [before admission](../001-kernel/README.md#program-admission).
+block the driver. Reject incompatible adapters before admission.
 
 Each command starts with its own directory, environment, stdin, deadline and cancellation
 signal. Other jobs can run while one waits. All jobs on a live workspace share one worker
@@ -102,7 +102,7 @@ and one journal, even across a change of scheduler.
 
 ### File surfaces
 
-Register `fs()` from `zembed/programs` to expose `os.fs` to the harness. Its
+Register `fs()` from `zembed/programs` to expose `sandbox.fs` to the harness. Its
 [byte operations](../003-files/README.md#addressing-and-rights) and text methods share
 one directory, resolver, budget and permission policy. Neither path needs an interpreter.
 
@@ -118,23 +118,28 @@ across turns. A different working directory cannot redirect the edit.
 range short. A successful one-line read can have both flags false. Validate the range and
 coverage against the original revision. Never trust a flag as proof of a prior read.
 
-| `os.fs` method | Contract |
+| `sandbox.fs` method | Contract |
 | --- | --- |
 | `readText({ path, startLine, lineCount })` | Return a bounded window. Omit both line options to request the whole file. |
 | `edit({ file, oldText, newText })` | Replace one nonempty exact match within the returned range. Only a whole file permits `replaceAll: true`. |
 | `writeText({ path, text })` | Create only. If the path exists at commit, return `conflict`. |
 | `writeText({ file, text })` | Replace only after a whole-file read at the same version. |
-| `applyPatch({ path, ifVersion, patch })` | Use `file.version` for the entire volume. Resolve all paths and plan every hunk before one atomic commit. |
-| `glob` | Return paths in byte order. Do not descend through links by default. |
-| `grep` | Search for literal text. Order results by path and byte offset. Return line and byte range. |
 
 Reject a second path or version alongside `file`. Check the calling view's permissions on the
 resolved target at use. For a new edit, check `file.version` before matching and again at commit.
 Never refresh it implicitly.
 
 Match nonoverlapping occurrences from left to right on the original range. Return `no-match`
-for none and `ambiguous` for multiple matches without `replaceAll`. A malformed patch returns
-`invalid-patch`. Reject incomplete references for whole-file operations before mutation.
+for none and `ambiguous` for multiple matches without `replaceAll`. Reject incomplete references
+for whole-file operations before mutation.
+
+### Search and patches (proposal)
+
+| Proposed method | Contract |
+| --- | --- |
+| `applyPatch({ path, ifVersion, patch })` | Use `file.version` for the entire volume. Resolve all paths and plan every hunk before one atomic commit. Reject malformed patches with `invalid-patch`. |
+| `glob` | Return paths in byte order. Do not descend through links by default. |
+| `grep` | Search for literal text. Order results by path and byte offset. Return line and byte range. |
 
 A walk bounds entries, scanned bytes and results separately. Report truncation. A live search
 can span revisions and never supplies a commit precondition.
@@ -146,7 +151,7 @@ an atomic patch. Do not expose raw writable views to an agent restricted to guar
 ### Direct private edits
 
 For a recoverable edit on an idle stored machine, the host saves the input and request identity
-before submission. The machine ID selects the workspace. The `request` field of `os.fs.edit`
+before submission. The machine ID selects the workspace. The `request` field of `sandbox.fs.edit`
 identifies the request across owners by `stream` and `sequence`. Neither grants access.
 
 Authorize the caller and target before disclosing any result. Match the [private receipt][slot]
@@ -162,7 +167,7 @@ input. Preserve exact read bytes, partial results, versions and errors on replay
 With a machine store, [bind the checkpoint](../004-handoff/README.md#mounts-on-restore) to
 the same effect ID. The provider owns the live commit. Only its reply or matching receipt
 can establish that outcome. Without a store, the host can recover its log but cannot resume
-the machine through `Os.restore`.
+the machine through `Sandbox.restore`.
 
 After a cut, recover the recorded outcome or report `uncertain` for an unresolved intent.
 Even an intent without proof of dispatch cannot justify a retry. A late answer may reconcile
@@ -180,7 +185,7 @@ The harness can require a prior read or apply stricter matching rules. Pass the 
 that read through every layer of a prepared edit. A worker that accepts only a path and
 replacement bytes cannot enforce the caller's condition.
 
-Keep three results distinct. A [pipe write](../001-kernel/README.md#pipes-and-output) returns
+Keep three results distinct. A [pipe write](../../shell/000-overview/README.md#pipes-and-output) returns
 a byte count. An ordered bulk write returns the count of complete files and the entries it
 created. An atomic patch returns one result for the whole change set.
 
@@ -235,7 +240,7 @@ zig build spec trace -Dpackets=volume -Dtla2tools="$TLA2TOOLS_JAR"
 ```
 
 The [seeded host](dst/worker.ts) checks the existing cell protocol and a SQLite driver.
-It does not exercise the proposed `Os` filesystem. Seeds 0 through 11 start native and recover
+It does not exercise the proposed `Sandbox` filesystem. Seeds 0 through 11 start native and recover
 on Wasm. Seeds 12 through 23 reverse the hosts. Each group crosses four peer timings with
 three `SIGKILL` points.
 
@@ -249,7 +254,7 @@ second dispatch. Each run checks the pending call, terminal output, dispatch log
 revision after a fresh open. The host simulates process death, not disk loss.
 
 The [public acceptance test](../../../tests/sdk/os.ts) runs on the packed SDK without an interpreter.
-[Zig](../../../examples/files.zig) and [Rust](../../../bindings/rust/tests/os.rs) run the same
+[Zig](../../../examples/files.zig) and [Rust](../../../bindings/rust/tests/sandbox.rs) run the same
 transcript, including a stale edit after the bytes revert.
 
 ```sh
@@ -280,7 +285,7 @@ node "$consumer/files.ts"
 ## References
 
 - [Open files and cursors](../003-files/README.md#open-files-and-cursors)
-- [Live volumes and machine storage](../005-store/README.md#a-store-and-a-live-volume)
+- [Live volumes and private storage](../005-store/README.md#a-store-and-a-live-volume-proposal)
 
 [slot]: ../005-store/README.md#private-edit-receipts
 
