@@ -348,12 +348,14 @@ pub fn build(b: *std.Build) void {
         .imports = &.{.{ .name = "sdk", .module = sdk }},
     }) });
     b.step("shell-probe", "Build the isolated shell driver").dependOn(&b.addInstallArtifact(probe, .{}).step);
-    for ([_][]const u8{ "evaluate", "cell", "sdk", "os", "files", "hello", "python", "shell" }) |name| {
+    const programs = b.step("test:programs", "Resume a cell after a shared workspace change");
+    for ([_][]const u8{ "evaluate", "cell", "sdk", "os", "files", "hello", "python", "shell", "programs" }) |name| {
         const exe = b.addExecutable(.{ .name = b.fmt("example-{s}", .{name}), .root_module = b.createModule(.{ .root_source_file = b.path(b.fmt("examples/{s}.zig", .{name})), .target = target, .optimize = optimize, .imports = &.{ .{ .name = "zembed", .module = zembed }, .{ .name = "cell", .module = cell }, .{ .name = "sdk", .module = sdk } } }) });
         check.dependOn(&exe.step);
         const run = parallel(b.addRunArtifact(exe));
         examples.dependOn(&run.step);
         if (std.mem.eql(u8, name, "shell")) shell_tests.dependOn(&run.step);
+        if (std.mem.eql(u8, name, "programs")) programs.dependOn(&run.step);
     }
 
     // Each case of tests/js on the engine against its recorded replies, ReleaseSafe whatever the
