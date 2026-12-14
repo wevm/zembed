@@ -180,12 +180,28 @@ fn storedShell(init: std.process.Init) !void {
     adapter.execute = Nested.effect;
     var store = sdk.Os.MemoryStore{ .gpa = init.gpa, .io = init.io };
     defer store.deinit();
-    var os = try sdk.Os.createLite(init.gpa, init.io, .{
+    const options: sdk.Os.Create = .{
         .programs = &.{ sdk.fs(), sdk.sh() },
         .mount = .{ .binding = original, .worker = adapter, .grants = writer },
-    });
+    };
+    // Recycled host pages can hold private bytes even on the owner's first call.
+    {
+        const pages = try init.gpa.alloc(u8, 18 << 20);
+        defer init.gpa.free(pages);
+        @memset(pages, 0x5a);
+        var dirty = std.heap.FixedBufferAllocator.init(pages);
+        var cold = try sdk.Os.createLite(dirty.allocator(), init.io, options);
+        defer cold.deinit();
+        const scope = try cold.scope(.{ .programs = &.{ "sh", "fs", "printf", "cat" } });
+        var recycled = Nested{ .view = scope, .store = store.store() };
+        try fails(error.Storage, recycled.copy(scope));
+        recycled.interrupt = true;
+        try fails(error.Storage, recycled.copy(scope));
+    }
+    var os = try sdk.Os.createLite(init.gpa, init.io, options);
     defer os.deinit();
     const view = try os.scope(.{ .programs = &.{ "sh", "fs", "printf", "cat" } });
+    try Spill.check(view);
     var nested = Nested{ .view = view, .store = store.store() };
     worker.nested = &nested;
     try fails(error.Storage, nested.copy(view));
@@ -215,6 +231,52 @@ fn storedShell(init: std.process.Init) !void {
     }
     return error.Limit;
 }
+
+// One job can exceed the memory store's row limit without exceeding the shell's output limit.
+const Spill = struct {
+    const Store = sdk.Os.JobStore;
+    bytes: [66 << 10]u8 = undefined,
+    head: ?Store.Head = null,
+
+    fn check(view: sdk.Os.View) !void {
+        var row = Spill{};
+        var runner = Nested{
+            .view = view,
+            .store = .{ .context = &row, .load = load, .compare_exchange = save },
+        };
+        // Each of 64 arguments repeats the format's 1,023 literal bytes and adds one byte.
+        const prefix: [1023]u8 = @splat('A');
+        const args = " A A A A A A A A";
+        const source = "printf " ++ prefix ++ "%s" ++ args ++ args ++ args ++ args ++
+            args ++ args ++ args ++ args;
+        const expected: [65536]u8 = @splat('A');
+        try runner.run("spill", source, &expected);
+        const terminal = row.head.?;
+        try expect(terminal.len > 65536);
+        try runner.run("spill", source, &expected);
+        try expect(row.head.?.token == terminal.token);
+    }
+
+    fn load(ctx: *anyopaque, id: []const u8, out: []u8) Store.Error!?Store.Head {
+        const self: *Spill = @ptrCast(@alignCast(ctx));
+        if (!std.mem.eql(u8, id, "spill")) return error.Storage;
+        const head = self.head orelse return null;
+        if (head.len > out.len) return error.Storage;
+        @memcpy(out[0..head.len], self.bytes[0..head.len]);
+        return head;
+    }
+
+    fn save(ctx: *anyopaque, p: Store.Proposal) Store.Error!Store.Exchange {
+        const self: *Spill = @ptrCast(@alignCast(ctx));
+        if (!std.mem.eql(u8, p.id, "spill") or p.head.len > self.bytes.len) return error.Storage;
+        const current: ?u64 = if (self.head) |h| h.token else null;
+        if (p.expected != current) return .conflict;
+        const token = (current orelse 0) + 1;
+        @memcpy(self.bytes[0..p.head.len], p.head);
+        self.head = .{ .len = @intCast(p.head.len), .token = token };
+        return .{ .stored = token };
+    }
+};
 
 // Each callback borrows outer bytes across another job on the same owner and store.
 const Nested = struct {
@@ -250,13 +312,14 @@ const Nested = struct {
 
     fn load(ctx: *anyopaque, job: Bytes, out: []u8) Store.Error!?Store.Head {
         const self: *Nested = @ptrCast(@alignCast(ctx));
+        if (!std.mem.allEqual(u8, out, 0)) return error.OutOfMemory;
+        // The callback can use the tail before it fails, reports absence or returns a short row.
+        out[out.len - 1] = 42;
         if (self.interrupt) {
             self.interrupt = false;
             @memcpy(out[0..7], "partial");
             return error.Storage;
         }
-        // Neither a partial load nor the prior head may leak into the next callback.
-        if (!std.mem.allEqual(u8, out[0..7], 0)) return error.Storage;
         const row = try self.store.load(self.store.context, job, out) orelse return null;
         if (row.token == 1) self.run("load", "printf loaded", "loaded") catch return error.Storage;
         return row;

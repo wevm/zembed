@@ -67,6 +67,9 @@ pub const Input = struct {
 };
 
 pub const Effect = struct {
+    request: shell.Slice,
+    slot: u32,
+    file_id: u32,
     id: Bytes,
     op: enum(u32) { read, append, replace, create },
     lookup: bool,
@@ -110,7 +113,7 @@ pub fn advance(arena: std.mem.Allocator, input: Input, old: Bytes, output: []u8)
         req.previous = .{ .bytes = saved, .digest = digest(saved) };
     }
     const body = output[header..];
-    var step = try shell.advance(arena, req, body);
+    const step = try shell.advance(arena, req, body);
     if (step.restored and step.intent != null) {
         const intent = step.intent.?;
         const file = intent.file;
@@ -119,6 +122,9 @@ pub fn advance(arena: std.mem.Allocator, input: Input, old: Bytes, output: []u8)
         if (file.data.len > input.maxBytes) return error.Limit;
         const lookup = file.kind == .write and expected == 0 and !create;
         const effect: Effect = .{
+            .request = req,
+            .slot = intent.slot,
+            .file_id = file.id,
             .lookup = lookup,
             .id = try arena.dupe(u8, &std.fmt.bytesToHex(old[0..32].*, .lower)),
             .op = switch (@as(u32, @backingInt(file.kind))) {
@@ -139,31 +145,45 @@ pub fn advance(arena: std.mem.Allocator, input: Input, old: Bytes, output: []u8)
             input.maxBytes,
             expected,
         ) != 0) return error.Denied;
-        if (input.missing) {
-            if (!lookup or input.reply != null or input.revision != null) return error.InvalidHead;
-            if (old.len == capacity) return error.Limit;
-            body[0] = 'C';
-            @memcpy(body[1..][0 .. old.len - header], old[header..]);
-            return .{ .head = seal(output, @intCast(old.len - header + 1), 0) };
-        }
-        const bytes = input.reply orelse return .{ .effect = effect };
-        const revision = input.revision orelse return error.InvalidHead;
-        if (revision == 0 or bytes.len > input.maxBytes) return error.InvalidHead;
-        if (lookup) {
-            @memcpy(body[0 .. old.len - header], old[header..]);
-            return .{ .head = seal(output, @intCast(old.len - header), revision) };
-        }
-        if (file.kind == .write and (!std.mem.eql(u8, bytes, file.data) or revision <= expected))
-            return error.InvalidHead;
-        if (file.kind == .append and !std.mem.endsWith(u8, bytes, file.data)) return error.InvalidHead;
-        req.receipt = .{
-            .slot = intent.slot,
-            .id = file.id,
-            .intent = step.head.digest,
-            .reply = .{ .ok = if (file.kind == .read) bytes else "" },
-        };
-        step = try shell.advance(arena, req, body);
+        if (!input.missing and input.reply == null) return .{ .effect = effect };
+        return complete(arena, effect, input, old, output);
     } else if (create or expected != 0 or input.reply != null or input.missing) return error.InvalidHead;
+    return publish(step, output);
+}
+
+/// Only the synchronous owner can carry a validated wait across its worker callback.
+/// A new host call must load the head and run advance again.
+pub fn complete(arena: std.mem.Allocator, effect: Effect, input: Input, old: Bytes, output: []u8) !Output {
+    const body = output[header..];
+    if (input.missing) {
+        if (!effect.lookup or input.reply != null or input.revision != null) return error.InvalidHead;
+        if (old.len == capacity) return error.Limit;
+        body[0] = 'C';
+        @memcpy(body[1..][0 .. old.len - header], old[header..]);
+        return .{ .head = seal(output, @intCast(old.len - header + 1), 0) };
+    }
+    const bytes = input.reply orelse return error.InvalidHead;
+    const revision = input.revision orelse return error.InvalidHead;
+    if (revision == 0 or bytes.len > input.maxBytes) return error.InvalidHead;
+    if (effect.lookup) {
+        @memcpy(body[0 .. old.len - header], old[header..]);
+        return .{ .head = seal(output, @intCast(old.len - header), revision) };
+    }
+    if ((effect.op == .replace or effect.op == .create) and
+        (!std.mem.eql(u8, bytes, effect.bytes) or revision <= (effect.expectedRevision orelse 0)))
+        return error.InvalidHead;
+    if (effect.op == .append and !std.mem.endsWith(u8, bytes, effect.bytes)) return error.InvalidHead;
+    var req = effect.request;
+    req.receipt = .{
+        .slot = effect.slot,
+        .id = effect.file_id,
+        .intent = req.previous.?.digest,
+        .reply = .{ .ok = if (effect.op == .read) bytes else "" },
+    };
+    return publish(try shell.advance(arena, req, body), output);
+}
+
+fn publish(step: shell.Step, output: []u8) Output {
     return .{
         .head = if (step.restored) "" else seal(output, @intCast(step.head.bytes.len), 0),
         .result = if (step.result) |r| .{ .stdout = r.stdout, .stderr = r.stderr, .exitCode = r.status } else null,

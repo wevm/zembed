@@ -1,0 +1,11 @@
+.{
+    .name = .shell_match,
+    .version = "0.0.0",
+    .fingerprint = 0x52701e2e27af1ab9,
+    .dependencies = .{
+        .baseline = .{ .path = "baseline" },
+        .prior = .{ .path = "prior" },
+        .current = .{ .path = "candidate" },
+    },
+    .paths = .{ "build.zig", "build.zig.zon", "main.zig", "Recycle.zig", "Trace.zig" },
+}
