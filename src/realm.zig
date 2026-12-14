@@ -128,10 +128,90 @@ const Group = struct {
         } else try lz.compressImage(arena, raw.written(), &buf.writer);
         try w.writeInt(u32, end, .little);
         try w.writeInt(u32, offset, .little);
-        try w.writeInt(u32, @intCast(buf.written().len), .little);
-        try w.writeAll(buf.written());
+        const bytes = buf.written();
+        // Both the LZ input and its output must fit the first cell's mutable suffix.
+        if (bytes.len <= limit - offset and try packPairs(arena, w, bytes)) return;
+        try w.writeInt(u32, @intCast(bytes.len), .little);
+        try w.writeAll(bytes);
     }
 };
+
+// Each mask describes eight pairs. A clear bit selects one byte from the stream
+// as a dictionary index. A set bit takes both bytes literally.
+const paired = 1 << 31;
+
+fn frequent(freq: []const u32, a: u16, b: u16) bool {
+    if (freq[a] != freq[b]) return freq[a] > freq[b];
+    return a < b;
+}
+
+fn packPairs(arena: std.mem.Allocator, w: *Writer, bytes: []const u8) !bool {
+    const groups = bytes.len / 16;
+    if (groups * 8 <= 512 + groups) return false;
+    const words = std.mem.bytesAsSlice(u16, bytes[0 .. groups * 16]);
+    const freq = try arena.alloc(u32, 1 << 16);
+    @memset(freq, 0);
+    const keys = try arena.alloc(u16, freq.len);
+    var used: u32 = 0;
+    for (words) |word| {
+        if (freq[word] == 0) {
+            keys[used] = word;
+            used += 1;
+        }
+        freq[word] += 1;
+    }
+    std.mem.sortUnstable(u16, keys[0..used], @as([]const u32, freq), frequent);
+    const ranks = try arena.alloc(u16, freq.len);
+    @memset(ranks, 256);
+    var hits: u32 = 0;
+    for (keys[0..@min(256, used)], 0..) |word, i| {
+        hits += freq[word];
+        ranks[word] = @intCast(i);
+    }
+    assert(hits <= words.len);
+    // Pay for one additional pass only above a sixteenth in net savings.
+    if (hits <= 513 + groups + bytes.len / 16) return false;
+    assert(bytes.len < paired);
+    try w.writeInt(u32, paired | @as(u32, @intCast(bytes.len)), .little);
+    if (used < 256) @memset(keys[used..256], 0);
+    try w.writeAll(std.mem.sliceAsBytes(keys[0..256]));
+    for (0..groups) |j| {
+        const group = words[j * 8 ..][0..8];
+        var mask: u8 = 0;
+        for (group, 0..) |word, i| mask |= @as(u8, @intFromBool(ranks[word] == 256)) << @intCast(i);
+        try w.writeByte(mask);
+        for (group) |word| {
+            if (ranks[word] == 256) {
+                try w.writeAll(std.mem.asBytes(&word));
+            } else try w.writeByte(@intCast(ranks[word]));
+        }
+    }
+    // The decoder fetches a full pair even for the last dictionary index.
+    try w.writeByte(0);
+    try w.writeAll(bytes[groups * 16 ..]);
+    return true;
+}
+
+fn unpackPairs(p: *[*]const u8, dst: []u8) void {
+    const dict: *align(1) const [256]u16 = @ptrCast(p.*);
+    var src = p.* + 512;
+    var at: u32 = 0;
+    while (at + 16 <= dst.len) : (at += 16) {
+        const mask = src[0];
+        // Each earlier literal adds a byte. Count them in parallel across the mask.
+        inline for (0..8) |i| {
+            const off = 1 + i + @as(u32, @popCount(mask & ((1 << i) - 1)));
+            const pair: *align(1) const u16 = @ptrCast(src + off);
+            const literal = 0 -% @as(u16, (mask >> i) & 1);
+            const out = ptr(u16, dst, at + @as(u32, 2 * i));
+            out.* = (pair.* & literal) | (dict[src[off]] & ~literal);
+        }
+        src += 9 + @as(u32, @popCount(mask));
+    }
+    src += 1;
+    @memcpy(dst[at..], src[0 .. dst.len - at]);
+    p.* = src + (dst.len - at);
+}
 
 /// The input has the forwarding addresses and line positions from filterImage.
 pub fn encode(arena: std.mem.Allocator, data: []u8, w: *Writer) !void {
@@ -240,8 +320,14 @@ pub fn decode(gpa: std.mem.Allocator, src: []const u8, memory: []u8) ![]u8 {
         const end = take(&p, u32);
         const scratch = memory[frozen..][0..take(&p, u32)];
         const size = take(&p, u32);
-        try lz.decompress(p[0..size], scratch);
-        p += size;
+        if (size & paired != 0) {
+            const bytes = memory[frozen + scratch.len ..][0 .. size ^ paired];
+            unpackPairs(&p, bytes);
+            try lz.decompress(bytes, scratch);
+        } else {
+            try lz.decompress(p[0..size], scratch);
+            p += size;
+        }
         var g: Input = undefined;
         var offsets: [*]const u8 = scratch.ptr;
         for (&g.columns) |*c| c.* = scratch.ptr + take(&offsets, u32);
