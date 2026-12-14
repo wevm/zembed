@@ -8,7 +8,7 @@ export type * as Files from './Files.js'
 export type * as Forks from './Forks.js'
 export * as Mount from './Mount.js'
 export * as Net from './Net.js'
-export * as Os from './Os.js'
+export * as Os from './full/Os.js'
 export * as Recovery from './Recovery.js'
 export type * as Shell from './Shell.js'
 export type {
