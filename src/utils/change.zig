@@ -1,5 +1,6 @@
 //! Exact buffer edits, unlike the filesystem operations in nano 3bd6e6f9,
 //! crates/patches/psh/crates/psh-utils/src/{cp,mv,rm,touch,tee,small,lines}.rs.
+//! GNU coreutils 9.7 defines split -n l/K/N, which psh rejects.
 //! No clock or path resolution. Validate every destination before the first write.
 const std = @import("std");
 const c = @import("context.zig");
@@ -10,6 +11,7 @@ pub const names = [_]Bytes{ "cp", "mv", "rm", "split", "sponge", "tee", "touch",
 const Options = struct {
     paths: c.Args,
     count: u32 = 1000,
+    chunk: ?u32 = null,
     bytes: bool = false,
     append: bool = false,
     force: bool = false,
@@ -19,14 +21,29 @@ fn eq(a: Bytes, b: Bytes) bool {
     return std.mem.eql(u8, a, b);
 }
 
+fn decimal(text: Bytes) ?u32 {
+    if (text.len == 0) return null;
+    for (text) |digit| if (!std.ascii.isDigit(digit)) return null;
+    return std.fmt.parseInt(u32, text, 10) catch null;
+}
+
 fn parse(name: Bytes, args: c.Args) ?Options {
     var options: Options = .{ .paths = args };
     const first = if (args.len == 0) "" else args[0];
-    if (eq(name, "truncate") or (eq(name, "split") and (eq(first, "-l") or eq(first, "-b")))) {
-        if (args.len < 2 or args[1].len == 0) return null;
+    const number = eq(first, "-n");
+    const sized = eq(name, "split") and (eq(first, "-l") or eq(first, "-b") or number);
+    if (eq(name, "truncate") or sized) {
+        if (args.len < 2) return null;
         if (eq(name, "truncate") and !eq(first, "-s")) return null;
-        for (args[1]) |digit| if (!std.ascii.isDigit(digit)) return null;
-        options.count = std.fmt.parseInt(u32, args[1], 10) catch return null;
+        var count = args[1];
+        if (number) {
+            if (!std.mem.startsWith(u8, count, "l/")) return null;
+            const slash = std.mem.findScalarPos(u8, count, 2, '/') orelse return null;
+            options.chunk = decimal(count[2..slash]) orelse return null;
+            count = count[slash + 1 ..];
+        }
+        options.count = decimal(count) orelse return null;
+        if (options.chunk) |k| if (k == 0 or k > options.count) return null;
         if (eq(name, "split") and options.count == 0) return null;
         options.bytes = eq(first, "-b");
         options.paths = args[2..];
@@ -114,11 +131,31 @@ fn piece(data: Bytes, options: Options) Bytes {
     return data;
 }
 
+// GNU assigns surplus bytes to the first chunks. Each line belongs to the chunk
+// that contains its first byte, even if it crosses several boundaries.
+fn boundary(input: Bytes, k: u32, n: u32) u32 {
+    assert(k <= n);
+    assert(n > 0);
+    const size: u32 = @intCast(input.len);
+    const offset = size / n * k + @min(k, size % n);
+    assert(offset <= size);
+    if (offset == 0 or offset == size or input[offset - 1] == '\n') return offset;
+    const end = std.mem.findScalarPos(u8, input, offset, '\n') orelse return size;
+    return @intCast(end + 1);
+}
+
 fn split(ctx: c.Context, options: Options) c.Error!void {
     const paths = options.paths;
     const prefix = if (paths.len == 2) paths[1] else "x";
     const stdin = paths.len == 0 or eq(paths[0], "-");
     const input = if (stdin) ctx.stdin else try read(ctx, paths[0]);
+    if (options.chunk) |k| {
+        if (input.len > 16 << 20) return error.Limit;
+        const start = boundary(input, k - 1, options.count);
+        const end = boundary(input, k, options.count);
+        assert(start <= end);
+        return ctx.out.writeAll(input[start..end]);
+    }
     for ([_]bool{ false, true }) |commit| {
         var rest = input;
         var index: u32 = 0;

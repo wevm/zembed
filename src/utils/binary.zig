@@ -457,6 +457,7 @@ fn words(out: *Writer, row: Bytes, kind: Bytes, od: bool) c.Error!void {
         }
     }
     const cols: u32 = if (kind.len == 3) 8 else if (size == 2) 5 else 4;
+    // Match util-linux hexdump even on a short row. The psh builtin omits this padding.
     if (!od) try out.splatByteAll(' ', (16 - i) / size * cols);
 }
 

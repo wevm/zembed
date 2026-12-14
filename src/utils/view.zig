@@ -1,4 +1,5 @@
-//! SH-016. Exact named file operands only, unlike psh-utils at nano 3bd6e6f.
+//! SH-016. Exact host files and comparison stdin, unlike psh-utils at nano 3bd6e6f.
+//! GNU cmp compares stdin with itself without consuming it twice, unlike psh.
 //! GNU coreutils 9.7, findutils 4.10 and diffutils 3.10 in the C locale define output.
 const std = @import("std");
 const c = @import("context.zig");
@@ -51,8 +52,12 @@ fn operands(name: Bytes, args: c.Args) ?c.Args {
         paths = args[1..];
     } else {
         if (eq(name, "diff")) {
-            if (!eq(opt, "-q") and !eq(opt, "--brief")) return null;
-            paths = args[1..];
+            if (eq(opt, "-q") or eq(opt, "--brief")) {
+                paths = args[1..];
+            } else if (args.len != 2 or !eq(args[0], args[1])) {
+                // Only identical operands guarantee that normal diff needs no edit script.
+                return null;
+            }
         } else if (eq(name, "cmp")) {
             if (eq(opt, "-s") or eq(opt, "--silent")) paths = args[1..];
         } else if (eq(name, "comm")) {
@@ -61,10 +66,13 @@ fn operands(name: Bytes, args: c.Args) ?c.Args {
                 paths = args[1..];
             }
         } else if (!eq(name, "join")) return null;
-        if (paths.len != 2) return null;
+        if (paths.len != 2 and !(eq(name, "cmp") and paths.len == 1)) return null;
     }
     if (paths.len == 0) return null;
-    for (paths) |path| if (!validPath(path)) return null;
+    for (paths) |path| {
+        if (eq(path, "-") and (eq(name, "cmp") or eq(name, "diff"))) continue;
+        if (!validPath(path)) return null;
+    }
     return paths;
 }
 
@@ -96,7 +104,9 @@ fn stat(out: *std.Io.Writer, fmt: Bytes, entry: c.Entry) c.Error!void {
 }
 
 pub fn run(name: Bytes, ctx: c.Context) c.Error!u8 {
-    const paths = operands(name, ctx.args) orelse return error.Unsupported;
+    const explicit = operands(name, ctx.args) orelse return error.Unsupported;
+    const implicit = [2]Bytes{ explicit[0], "-" };
+    const paths = if (eq(name, "cmp") and explicit.len == 1) &implicit else explicit;
     if (ctx.files.len > 4096) return error.Limit;
     var keys: [max_args]Bytes = undefined;
     var values: [max_args]Bytes = undefined;
@@ -109,6 +119,10 @@ pub fn run(name: Bytes, ctx: c.Context) c.Error!u8 {
     // Resolve all operands before the first write. Duplicate keys follow cat's first match.
     var budget: u32 = max_bytes;
     for (files, 0..) |path, i| {
+        if (eq(path, "-")) {
+            values[i] = ctx.stdin;
+            continue;
+        }
         for (ctx.files) |entry| {
             if (entry.name.len != path.len) continue;
             if (path.len > budget) return error.Limit;
@@ -137,19 +151,21 @@ pub fn run(name: Bytes, ctx: c.Context) c.Error!u8 {
             const pair = [2]Bytes{ bytes, values[1] };
             for (pair) |input| if (input.len > max_bytes) return error.Limit;
             if (eq(name, "comm") or eq(name, "join")) return merge(ctx, pair, eq(name, "join"));
-            return compare(ctx, pair, eq(name, "diff"));
+            const brief = eq(name, "diff");
+            if (!brief and ctx.args.len > explicit.len) return @intFromBool(!eq(bytes, values[1]));
+            return compare(ctx, pair, files, brief);
         }
     }
     return 0;
 }
 
-fn compare(ctx: c.Context, pair: [2]Bytes, brief: bool) c.Error!u8 {
+fn compare(ctx: c.Context, pair: [2]Bytes, paths: c.Args, brief: bool) c.Error!u8 {
     const a, const b = pair;
-    const paths = ctx.args[ctx.args.len - 2 ..];
+    std.debug.assert(paths.len == 2);
     const offset = mem.findDiff(u8, a, b) orelse return 0;
     if (brief) {
         try ctx.out.print("Files {s} and {s} differ\n", .{ paths[0], paths[1] });
-    } else if (ctx.args.len == 2) {
+    } else {
         const lines = mem.countScalar(u8, a[0..offset], '\n');
         if (offset < @min(a.len, b.len)) {
             try ctx.out.print("{s} {s} differ: char {d}, line {d}\n", .{

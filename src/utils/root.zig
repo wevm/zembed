@@ -17,6 +17,7 @@ const groups = .{
 };
 
 pub const Entry = c.Entry;
+pub const duration = @import("duration.zig");
 pub const Node = @import("node.zig").Node;
 pub const Target = c.Target;
 pub const Stream = @import("stream.zig").Stream;

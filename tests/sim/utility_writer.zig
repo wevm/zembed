@@ -3,6 +3,8 @@ const std = @import("std");
 const cut = @import("utility_cut.zig");
 
 pub fn main(init: std.process.Init) !void {
+    try @import("utility_layout.zig").main();
+    try @import("utility_operands.zig").main();
     try cut.exercise();
     try std.Io.File.stdout().writeStreamingAll(init.io, std.mem.asBytes(&cut.stream));
     var buf: [1]u8 = undefined;

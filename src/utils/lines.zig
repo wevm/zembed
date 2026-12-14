@@ -605,20 +605,35 @@ fn translate(ctx: c.Context, o: *const Options) c.Error!void {
 }
 
 fn reverse(ctx: c.Context) c.Error!void {
+    // Reversal preserves byte length, including a missing final newline.
+    if (ctx.stdin.len > ctx.out.unusedCapacityLen()) return error.Limit;
+    const output = try ctx.out.writableSlice(ctx.stdin.len);
     var it = Lines{ .rest = ctx.stdin };
+    var offset: u32 = 0;
     while (it.next()) |line| {
+        const dest = output[offset..][0..line.len];
         var end: u32 = @intCast(line.len);
         while (end != 0) {
             var start = end - 1;
+            if (line[start] < 128) {
+                dest[line.len - end] = line[start];
+                end = start;
+                continue;
+            }
             while (start != 0 and end - start < 4 and line[start] & 0xc0 == 0x80) start -= 1;
             if (end - start > 1 and !std.unicode.utf8ValidateSlice(line[start..end])) {
                 start = end - 1;
             }
-            try ctx.out.writeAll(line[start..end]);
+            @memcpy(dest[line.len - end ..][0 .. end - start], line[start..end]);
             end = start;
         }
-        if (it.rest.len > 0 or ctx.stdin[ctx.stdin.len - 1] == '\n') try ctx.out.writeByte('\n');
+        offset += @intCast(line.len);
+        if (offset < output.len) {
+            output[offset] = '\n';
+            offset += 1;
+        }
     }
+    std.debug.assert(offset == output.len);
 }
 
 fn tac(ctx: c.Context) c.Error!void {
@@ -802,11 +817,14 @@ const Word = struct {
 const Layout = struct {
     indent: u32 = 0,
     tabbed: bool = false,
+    previous: u32 = 0,
 
     fn space(layout: Layout, ctx: c.Context, from: u32, to: u32) c.Error!void {
         std.debug.assert(from <= to);
         var start = from;
-        if (layout.tabbed and from / 8 < to / 8) {
+        // GNU fmt retains tab stops only when a tab saves at least one byte.
+        // The psh builtin instead counts each input tab as one space.
+        if (layout.tabbed and from + 1 < to - to % 8) {
             try ctx.out.splatByteAll('\t', to / 8 - from / 8);
             start = to - to % 8;
         }
@@ -815,12 +833,32 @@ const Layout = struct {
     }
 };
 
+// GNU coreutils v9.7 src/fmt.c flush_paragraph favors later breaks by nine points per line.
+fn splitPoint(words: []const Word) u32 {
+    std.debug.assert(words.len > 0);
+    var split: u32 = @intCast(words.len);
+    var best: u64 = std.math.maxInt(u64);
+    var i = words[0].next;
+    while (i < words.len) : (i = words[i].next) {
+        const next = words[i].next;
+        std.debug.assert(next > i);
+        const cost = words[i].cost - if (next == words.len) 0 else words[next].cost;
+        if (cost < best) {
+            best = cost;
+            split = i;
+        }
+        best +|= 9;
+    }
+    return split;
+}
+
 // Minimize squared shortfall and raggedness, without GNU's punctuation penalties.
-fn paragraph(ctx: c.Context, words: []Word, layout: Layout, width: u32) c.Error!void {
+fn paragraph(ctx: c.Context, words: []Word, layout: *Layout, width: u32, more: bool) c.Error!u32 {
     const goal: i64 = width * 187 / 200;
     var i: u32 = @intCast(words.len);
     while (i > 0) {
         i -= 1;
+        words[i].next = 0;
         var len = layout.indent;
         for (words[i..], i + 1..) |word, next| {
             len += @intCast(word.text.len);
@@ -832,6 +870,10 @@ fn paragraph(ctx: c.Context, words: []Word, layout: Layout, width: u32) c.Error!
                 cost = words[next].cost +| @as(u64, @intCast(short * short * 100));
                 if (words[next].next < words.len) cost +|= @intCast(delta * delta * 50);
             }
+            if (i == 0 and layout.previous != 0) {
+                const delta = @as(i64, len) - layout.previous;
+                cost +|= @intCast(delta * delta * 50);
+            }
             if (cost < words[i].cost or words[i].next == 0) {
                 words[i].cost = cost;
                 words[i].next = @intCast(next);
@@ -841,10 +883,12 @@ fn paragraph(ctx: c.Context, words: []Word, layout: Layout, width: u32) c.Error!
         }
         words[i].cost +|= 4900;
         // Penalize a final line with a single short word.
-        if (i + 1 == words.len) words[i].cost +|= 22500 / (words[i].text.len + 2);
+        if (!more and i + 1 == words.len) words[i].cost +|= 22500 / (words[i].text.len + 2);
     }
-    while (i < words.len) {
+    const split = if (more) splitPoint(words) else words.len;
+    while (i < split) {
         const stop = words[i].next;
+        layout.previous = words[i].width;
         std.debug.assert(stop > i);
         std.debug.assert(stop <= words.len);
         var column = layout.indent;
@@ -857,6 +901,8 @@ fn paragraph(ctx: c.Context, words: []Word, layout: Layout, width: u32) c.Error!
         }
         try ctx.out.writeByte('\n');
     }
+    if (!more) layout.previous = 0;
+    return i;
 }
 
 fn formatText(ctx: c.Context, o: *const Options) c.Error!void {
@@ -864,14 +910,16 @@ fn formatText(ctx: c.Context, o: *const Options) c.Error!void {
     var words: std.ArrayList(Word) = .empty;
     defer words.deinit(ctx.allocator);
     var layout: Layout = .{};
+    var bytes: u32 = 0;
     while (it.next()) |line| {
         const content = mem.trimStart(u8, line, blank);
         const prefix = line[0 .. line.len - content.len];
         var column: u32 = 0;
         for (prefix) |ch| column += if (ch == '\t') 8 - column % 8 else 1;
         if (content.len == 0 or o.flags['s'] or column != layout.indent) {
-            try paragraph(ctx, words.items, layout, o.width);
+            _ = try paragraph(ctx, words.items, &layout, o.width, false);
             words.clearRetainingCapacity();
+            bytes = 0;
         }
         if (content.len == 0) {
             try ctx.out.writeByte('\n');
@@ -894,8 +942,19 @@ fn formatText(ctx: c.Context, o: *const Options) c.Error!void {
                 const sentence = has(".!?", word[word.len - 1]) and (gap > 1 or rest.len == 0);
                 gap = if (sentence) 2 else 1;
             }
+            // GNU reserves two sentinel slots in its 1000-word table and stores 5000 bytes.
+            // A word longer than the byte window stays intact as a borrowed slice.
+            while (words.items.len > 0 and (words.items.len == 998 or bytes + word.len > 5000)) {
+                const n = try paragraph(ctx, words.items, &layout, o.width, true);
+                std.debug.assert(n > 0);
+                for (words.items[0..n]) |used| bytes -= @intCast(used.text.len);
+                const tail = words.items[n..];
+                @memmove(words.items[0..tail.len], tail);
+                words.items.len = tail.len;
+            }
             try words.append(ctx.allocator, .{ .text = word, .gap = gap });
+            bytes += @intCast(word.len);
         }
     }
-    try paragraph(ctx, words.items, layout, o.width);
+    _ = try paragraph(ctx, words.items, &layout, o.width, false);
 }

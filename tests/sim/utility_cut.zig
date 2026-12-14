@@ -3,6 +3,25 @@ const std = @import("std");
 const utils = @import("utils");
 pub var stream = utils.Stream{};
 
+fn finite(options: utils.Options) !void {
+    var call = options;
+    call.args = &.{"0.000"};
+    if ((try utils.run("sleep", call)).status != 0) return error.WrongStatus;
+    call.args = &.{".000000001"};
+    if (utils.run("sleep", call)) |_| return error.MissingTimer else |err| {
+        if (err != error.Unsupported) return err;
+    }
+    call.args = &.{};
+    call.stdin = "one\n";
+    if (!std.mem.eql(u8, (try utils.run("shuf", call)).stdout, "one\n")) return error.WrongRow;
+    call.stdin = "one\ntwo\n";
+    if (utils.run("shuf", call)) |_| return error.AmbientEntropy else |err| {
+        if (err != error.Denied) return err;
+    }
+    call.entropy = &.{1};
+    if (!std.mem.eql(u8, (try utils.run("shuf", call)).stdout, "two\none\n")) return error.WrongDraw;
+}
+
 pub fn exercise() !void {
     var stdout: [64]u8 = undefined;
     var stderr: [64]u8 = undefined;
@@ -14,6 +33,7 @@ pub fn exercise() !void {
         .stderr = &stderr,
         .scratch = &scratch,
     };
+    try finite(options);
     for ([_][]const u8{ "cat", "printenv", "tee" }) |name| {
         if (utils.run(name, options)) |_| return error.AmbientAccess else |err| {
             if (err != error.Denied) return err;

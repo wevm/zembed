@@ -215,7 +215,6 @@ fn draw(bytes: *Bytes, bound: u32) c.Error!u32 {
 }
 
 fn shuffle(ctx: c.Context, o: Shuffle) c.Error!u8 {
-    if (ctx.entropy.len == 0) return error.Denied;
     var rows: c.Args = &.{};
     if (o.echo) |args| {
         rows = args;
