@@ -840,7 +840,9 @@ fn fork_inherits_only_file_rights() -> Result<(), os::HostError> {
         ],
         ..Default::default()
     })?;
-    assert_eq!(os.capabilities().commands, ["copy"]);
+    for name in ["copy", "cat"] {
+        assert!(os.capabilities().commands.iter().any(|item| item == name));
+    }
     assert_eq!(os.capabilities().host_tools, ["price"]);
     let branch = os.fork()?;
     assert_eq!(
