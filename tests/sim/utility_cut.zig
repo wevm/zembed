@@ -5,6 +5,28 @@ pub var stream = utils.Stream{};
 
 fn finite(options: utils.Options) !void {
     var call = options;
+    call.stdin = "a1\nABC\na42 z\nA7\nb88";
+    call.args = &.{ "-Einm2", "^a[0-9]+$|^b" };
+    const hits = try utils.run("grep", call);
+    if (!std.mem.eql(u8, hits.stdout, "1:a1\n4:A7\n")) return error.WrongMatch;
+    call.args = &.{ "-ow", "a[0-9]+" };
+    const words = try utils.run("rg", call);
+    if (!std.mem.eql(u8, words.stdout, "a1\na42\n")) return error.WrongWord;
+    call.args = &.{ "-En", "s/[0-9]+/(&)/gp" };
+    const edits = try utils.run("sed", call);
+    if (!std.mem.eql(u8, edits.stdout, "a(1)\na(42) z\nA(7)\nb(88)")) return error.WrongEdit;
+    call.args = &.{"/^[[:alpha:]][[:digit:]]+$/ {print NR}"};
+    const rows = try utils.run("awk", call);
+    if (!std.mem.eql(u8, rows.stdout, "1\n4\n5\n")) return error.WrongRecord;
+    call.stdin = "[{\"ok\":false},{\"ok\":true}]";
+    call.args = &.{ "-c", ".[] | select(.ok == true) | keys" };
+    const keys = try utils.run("jq", call);
+    if (!std.mem.eql(u8, keys.stdout, "[\"ok\"]\n")) return error.WrongKeys;
+    call.stdin = "aaB\n";
+    call.args = &.{"s/a*/x/g"};
+    if (!std.mem.eql(u8, (try utils.run("sed", call)).stdout, "xBx\n")) return error.EmptyMatch;
+    if (utils.supportsOptions("grep", &.{ "-E", "[z-a]" })) return error.InvalidRange;
+    if (utils.supportsOptions("sed", &.{"s/a/b/e"})) return error.ExternalOperation;
     call.args = &.{"0.000"};
     if ((try utils.run("sleep", call)).status != 0) return error.WrongStatus;
     call.args = &.{".000000001"};
@@ -51,6 +73,8 @@ pub fn exercise() !void {
     if (!std.mem.eql(u8, value.stdout, "red\n")) return error.WrongVariable;
     options.args = &.{ "-n", "key" };
     options.stdin = "wrong source";
+    if (!utils.supportsStream("sort", options.args)) return error.MissingOperand;
+    if (utils.supportsStream("tee", &.{"key"})) return error.AmbientAccess;
     const result = try utils.run("sort", options);
     if (!std.mem.eql(u8, result.stdout, "2\n10\n")) return error.WrongFile;
     try stream.append(result.stdout);

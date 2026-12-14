@@ -1,9 +1,15 @@
 # Private utilities
 
 Installing a utility adds code. It exposes no host directory, environment, network, clock or subprocess.
-The [shell](#shell) registers 42 names for direct [jobs](#jobs). The list counts aliases separately:
+The [shell](#shell) registers 65 names for direct [jobs](#jobs). The list counts aliases separately:
 
-`awk`, `basename`, `cat`, `column`, `cut`, `dirname`, `echo`, `egrep`, `expand`, `expr`, `false`, `fgrep`, `fmt`, `fold`, `gawk`, `grep`, `gtimeout`, `head`, `jq`, `mawk`, `nawk`, `nl`, `paste`, `printf`, `rev`, `rg`, `sed`, `seq`, `sleep`, `sort`, `sponge`, `tac`, `tail`, `tee`, `timeout`, `tr`, `true`, `unexpand`, `uniq`, `wc`, `xargs`, `yes`.
+- **Binary stdin.** `b2sum`, `base32`, `base64`, `cksum`, `dd`, `gunzip`, `gzip`, `hexdump`, `md5`, `md5sum`, `od`, `sha1sum`, `sha224sum`, `sha256sum`, `sha384sum`, `sha512sum`, `shasum`, `strings`, `xxd`, `zcat`.
+- **Selection.** `awk`, `egrep`, `fgrep`, `gawk`, `grep`, `jq`, `mawk`, `nawk`, `rg`, `sed`.
+- **Text and numbers.** `basename`, `cat`, `column`, `cut`, `dirname`, `echo`, `expand`, `expr`, `factor`, `fmt`, `fold`, `head`, `nl`, `numfmt`, `paste`, `printf`, `rev`, `seq`, `sort`, `sponge`, `tac`, `tail`, `tee`, `tr`, `tsort`, `unexpand`, `uniq`, `wc`.
+- **Process control and output.** `false`, `gtimeout`, `sleep`, `timeout`, `true`, `xargs`, `yes`.
+
+Direct jobs and shell scripts use separate dispatchers. Registering a direct job does not enable every shell spelling.
+For example, `base64` takes stdin and emits at most 16 KiB. It cannot open a host file.
 
 **Example: sort two numbers without files.**
 

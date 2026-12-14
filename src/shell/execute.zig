@@ -51,7 +51,7 @@ pub fn accepts(name: Bytes, args: []const Bytes) bool {
         (equal(args[0], ".") or std.mem.startsWith(u8, args[0], "/")));
     if (equal(name, "rm")) return args.len == 2 and equal(args[0], "-f") and
         args[1].len != 0 and args[1][0] != '-';
-    return utils.supportsOptions(name, args);
+    return utils.supportsStream(name, args);
 }
 
 fn less(_: void, a: Bytes, b: Bytes) bool {

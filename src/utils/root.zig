@@ -20,6 +20,7 @@ const groups = stream_groups ++ .{
 };
 
 pub const Entry = c.Entry;
+pub const binary_names = @import("binary.zig").names;
 pub const duration = @import("duration.zig");
 pub const Node = @import("node.zig").Node;
 pub const Target = c.Target;
@@ -52,10 +53,15 @@ pub fn supports(name: []const u8) bool {
     return false;
 }
 
-fn accepts(name: []const u8, args: c.Args) bool {
+fn bounded(args: c.Args) bool {
     if (args.len > 4096) return false;
     for (args) |arg| if (arg.len > 1 << 20) return false;
-    inline for (groups) |group| {
+    return true;
+}
+
+fn accepts(comptime registry: anytype, name: []const u8, args: c.Args) bool {
+    if (!bounded(args)) return false;
+    inline for (registry) |group| {
         for (group.names) |key| {
             if (std.mem.eql(u8, key, name)) return group.accepts(name, args);
         }
@@ -74,14 +80,20 @@ pub fn inputFile(name: []const u8, args: c.Args) ?[]const u8 {
     };
     for (filters) |key| {
         if (!std.mem.eql(u8, name, key)) continue;
-        if (accepts(name, args) or !accepts(name, args[0 .. args.len - 1])) return null;
+        if (accepts(stream_groups, name, args)) return null;
+        if (!accepts(stream_groups, name, args[0 .. args.len - 1])) return null;
         return last;
     }
     return null;
 }
 
 pub fn supportsOptions(name: []const u8, args: c.Args) bool {
-    return accepts(name, args) or inputFile(name, args) != null;
+    return accepts(groups, name, args) or inputFile(name, args) != null;
+}
+
+/// Match runStream's registry, including operands the shell resolves before execution.
+pub fn supportsStream(name: []const u8, args: c.Args) bool {
+    return accepts(stream_groups, name, args) or inputFile(name, args) != null;
 }
 
 /// Output borrows the two caller buffers. Inputs, scratch and outputs must not overlap.
@@ -114,7 +126,7 @@ fn dispatch(comptime registry: anytype, name: []const u8, options: Options) Erro
     inline for (registry) |group| {
         for (group.names) |key| {
             if (!std.mem.eql(u8, key, name)) continue;
-            if (!accepts(name, options.args)) return error.Unsupported;
+            if (!bounded(options.args) or !group.accepts(name, options.args)) return error.Unsupported;
             const status = group.run(name, .{
                 .args = options.args,
                 .stdin = options.stdin,

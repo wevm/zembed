@@ -18,6 +18,29 @@ pub fn exercise(gpa: Allocator) !void {
     try simulation(gpa);
     try children(gpa);
     try siblings(gpa);
+    try filters(gpa);
+}
+
+fn filters(gpa: Allocator) !void {
+    const payload = "abc\x00def";
+    const registry = [_]kernel.Program{ jobs.program("gzip"), jobs.program("gunzip"), jobs.program("zcat") };
+    const compressed = try kernel.Job.init(gpa, &registry, .{
+        .name = "gzip",
+        .stdin = payload,
+    }, .{ .portable = true });
+    defer compressed.deinit();
+    const result = compressed.wait();
+    try expect(result.code == 0);
+    for (registry[1..]) |reader| {
+        const job = try kernel.Job.init(gpa, &registry, .{
+            .name = reader.name,
+            .stdin = result.stdout,
+        }, .{ .portable = true });
+        defer job.deinit();
+        const decoded = job.wait();
+        try expect(decoded.code == 0);
+        try equal(payload, decoded.stdout);
+    }
 }
 
 const programs = [_]kernel.Program{

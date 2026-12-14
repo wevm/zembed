@@ -9,12 +9,12 @@ const Bytes = []const u8;
 
 // Direct jobs supply finite input, one optional file and no host environment or metadata.
 pub const names = [_]Bytes{
-    "awk",  "basename", "cat",   "column",  "cut",    "dirname", "echo", "egrep",    "expand",
-    "expr", "false",    "fgrep", "fmt",     "fold",   "gawk",    "grep", "head",     "jq",
-    "mawk", "nawk",     "nl",    "paste",   "printf", "rev",     "rg",   "sed",      "seq",
-    "sort", "sponge",   "tac",   "tail",    "tee",    "tr",      "true", "unexpand", "uniq",
-    "wc",   "gtimeout", "sleep", "timeout", "xargs",  "yes",
-};
+    "awk",  "basename", "cat",   "column",  "cut",    "dirname", "echo",   "egrep",    "expand",
+    "expr", "false",    "fgrep", "fmt",     "fold",   "gawk",    "grep",   "head",     "jq",
+    "mawk", "nawk",     "nl",    "paste",   "printf", "rev",     "rg",     "sed",      "seq",
+    "sort", "sponge",   "tac",   "tail",    "tee",    "tr",      "true",   "unexpand", "uniq",
+    "wc",   "gtimeout", "sleep", "timeout", "xargs",  "yes",     "factor", "numfmt",   "tsort",
+} ++ utils.binary_names;
 
 pub fn supports(name: Bytes) bool {
     for (names) |key| if (eq(name, key)) return true;
@@ -87,14 +87,17 @@ fn compute(ctx: *kernel.Context, state: *State, env: []const utils.Entry) kernel
     if (ctx.used > ctx.allowance) return .fail;
     // Scratch can contain local pointers. No pointer may survive a yield.
     defer @memset(&state.scratch, 0);
-    const result = utils.run(ctx.name, .{
+    const options: utils.Options = .{
         .args = if (state.stage == 3) ctx.args[0 .. ctx.args.len - 1] else ctx.args,
         .env = env,
         .stdin = state.input[0..state.size],
         .stdout = &state.output.bytes,
         .stderr = &state.diagnostic,
         .scratch = &state.scratch,
-    }) catch |failure| return switch (failure) {
+    };
+    const compressed = eq(ctx.name, "gzip") or eq(ctx.name, "gunzip") or eq(ctx.name, "zcat");
+    const call = if (compressed) gzip(ctx.name, options) else utils.run(ctx.name, options);
+    const result = call catch |failure| return switch (failure) {
         error.Unsupported => .{ .exit = 2 },
         error.Missing => .{ .exit = 127 },
         error.Denied => .fail,
@@ -105,6 +108,15 @@ fn compute(ctx: *kernel.Context, state: *State, env: []const utils.Entry) kernel
     state.status = result.status;
     state.stage = 1;
     return emit(state);
+}
+
+// The decompression window exceeds the slot's scratch. Borrow one per driver call,
+// never per suspended job. Keep this frame off the stack of unrelated filters.
+noinline fn gzip(name: Bytes, options: utils.Options) utils.Error!utils.Result {
+    var window: [std.compress.flate.max_window_len]u8 = undefined;
+    var call = options;
+    call.scratch = &window;
+    return utils.run(name, call);
 }
 
 fn emit(state: *State) kernel.Action {

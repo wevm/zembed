@@ -3,6 +3,8 @@ const std = @import("std");
 const cut = @import("utility_cut.zig");
 
 pub fn main(init: std.process.Init) !void {
+    try @import("utility_awk.zig").main();
+    try @import("utility_json.zig").main();
     try @import("utility_layout.zig").main();
     try @import("utility_operands.zig").main();
     try cut.exercise();

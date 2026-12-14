@@ -40,6 +40,11 @@ The [job adapter](../../../src/utils/jobs.zig) uses a 64 KiB process slot. `cat`
 Other filters buffer up to 16 KiB each of input and output, with 1024 diagnostic bytes.
 File requests cover one input or one `tee` or `sponge` destination. No host subprocess runs.
 
+With `sh()`, all three SDKs expose 65 job names, including four extra builtins.
+The [binary filters](../013-binary/README.md), `factor`, `numfmt` and `tsort` take no host grants.
+Binary filters accept stdin only. Decompression borrows a 64 KiB stack window during the poll.
+Scopes can remove any of these names or lower fuel and output limits.
+
 ### Optional stages
 
 The SDKs register [process stages](../../../src/utils/process.zig) through `jobs.program` with `sh()`.

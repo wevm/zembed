@@ -56,7 +56,7 @@ fn parse(gpa: std.mem.Allocator, source: Bytes) ![]const grammar.Command {
         if (std.mem.eql(u8, name, "printf") and cmd.words.len > 3) return error.Unsupported;
         const args = try gpa.alloc(Bytes, cmd.words.len - 1);
         for (args, cmd.words[1..]) |*arg, word| arg.* = word.text;
-        if (!utils.supportsOptions(name, args)) return error.Unsupported;
+        if (!utils.supportsStream(name, args)) return error.Unsupported;
     }
     return commands;
 }

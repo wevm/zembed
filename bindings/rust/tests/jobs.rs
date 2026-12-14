@@ -233,6 +233,41 @@ fn utility_registration_and_admission() -> Result<(), HostError> {
 }
 
 #[test]
+fn binary_jobs_obey_the_named_grant_and_fuel_ceiling() -> Result<(), HostError> {
+    let os = Os::create_lite(os::Create::default().programs(vec![os::sh()]))?;
+    let bounded = os.scope(os::Scope::default().fuel(7))?;
+    let digest = b"c933d2fe5a3675b959c287c271739ac2db888cc8c0d68c1c5b58ac5b80f5d735  -\n";
+    for (name, other, output) in [
+        ("base64", "sha256sum", b"/wAK\n".as_slice()),
+        ("sha256sum", "base64", digest.as_slice()),
+    ] {
+        let view = bounded.scope(os::Scope {
+            programs: Some(vec![name.into()]),
+            ..Default::default()
+        })?;
+        let input = Options {
+            name,
+            stdin: &[255, 0, 10],
+            ..Default::default()
+        };
+        assert_eq!(
+            view.command.exec(input)?,
+            receipt(Status::Exited(0), output, 7)
+        );
+        assert_eq!(
+            view.command.exec(Options {
+                name: other,
+                ..input
+            }),
+            Err(HostError::Denied)
+        );
+        let low = view.scope(os::Scope::default().fuel(1))?;
+        assert_eq!(low.command.exec(input)?, receipt(Status::Limited, b"", 1));
+    }
+    Ok(())
+}
+
+#[test]
 fn utilities_share_only_scoped_files_at_use() -> Result<(), HostError> {
     let os = Os::create_lite(
         os::Create::default()

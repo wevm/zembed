@@ -131,6 +131,35 @@ describe('spawn', () => {
       expect(() => os.command.spawn(input)).toThrow(new Os.HostError('unsupported'))
   })
 
+  test('keeps binary jobs within the named grant and fuel ceiling', async () => {
+    await using os = await Lite.create({ programs: [sh()] })
+    const bounded = os.scope({ limits: { fuel: 7 } })
+    const digest = 'c933d2fe5a3675b959c287c271739ac2db888cc8c0d68c1c5b58ac5b80f5d735  -\n'
+    const stdin = Uint8Array.of(255, 0, 10)
+
+    for (const [name, other, output] of [
+      ['base64', 'sha256sum', '/wAK\n'],
+      ['sha256sum', 'base64', digest],
+    ] as const) {
+      const view = bounded.scope({ programs: [name] })
+      expect(await view.command.exec({ name, stdin })).toStrictEqual({
+        ...empty,
+        code: 0,
+        fuel: 7,
+        status: 'exited',
+        stdout: new TextEncoder().encode(output),
+      })
+      expect(() => view.command.spawn({ name: other, stdin })).toThrow(new Os.HostError('denied'))
+
+      const low = view.scope({ limits: { fuel: 1 } })
+      expect(await low.command.exec({ name, stdin })).toStrictEqual({
+        ...empty,
+        fuel: 1,
+        status: 'limited',
+      })
+    }
+  })
+
   test('yields to the event loop during an all-utility pipeline', async () => {
     const copy = command({
       name: 'copy',

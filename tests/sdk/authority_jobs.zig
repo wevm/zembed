@@ -32,6 +32,7 @@ const Expected = struct {
     status: kernel.Status = .exited,
     code: ?u8 = null,
     fuel: u64,
+    stdout: []const u8 = "",
 };
 
 fn check(receipt: sdk.Os.CommandReceipt, expected: Expected) !void {
@@ -40,12 +41,13 @@ fn check(receipt: sdk.Os.CommandReceipt, expected: Expected) !void {
     try std.testing.expectEqual(expected.status, result.status);
     try std.testing.expectEqual(expected.code, result.code);
     try std.testing.expectEqual(expected.fuel, result.fuel);
-    try std.testing.expectEqual(0, result.stdout.len);
+    try std.testing.expectEqualStrings(expected.stdout, result.stdout);
     try std.testing.expectEqual(0, result.stderr.len);
     try std.testing.expect(!result.truncated);
 }
 
 pub fn main(init: std.process.Init) !void {
+    try binaryJobs(init);
     try utilities(init);
     try interrupt(init);
     var os = try sdk.Os.createLite(init.gpa, init.io, .{ .programs = &.{
@@ -82,6 +84,26 @@ pub fn main(init: std.process.Init) !void {
         try check(try low.command.exec(.{ .name = "probe" }), .{ .status = .limited, .fuel = 5 });
     }
     try out.writeStreamingAll(init.io, "pipeline fuel=5:limited io=1:limited\n");
+}
+
+fn binaryJobs(init: std.process.Init) !void {
+    var os = try sdk.Os.createLite(init.gpa, init.io, .{ .programs = &.{.sh} });
+    defer os.deinit();
+    const digest = "c933d2fe5a3675b959c287c271739ac2db888cc8c0d68c1c5b58ac5b80f5d735  -\n";
+    const names = [_][]const u8{ "base64", "sha256sum" };
+    // Two reads, one compute poll plus three input bytes, then exit.
+    const bounded = try os.scope(.{ .limits = .{ .fuel = 7 } });
+    for (names, [_][]const u8{ "/wAK\n", digest }, 0..) |name, stdout, i| {
+        const view = try bounded.scope(.{ .programs = &.{name} });
+        const input: sdk.Os.Command.Request = .{ .name = name, .stdin = "\xff\x00\n" };
+        try check(try view.command.exec(input), .{ .code = 0, .fuel = 7, .stdout = stdout });
+        try std.testing.expectError(error.Denied, view.command.spawn(.{
+            .name = names[1 - i],
+            .stdin = input.stdin,
+        }));
+        const low = try view.scope(.{ .limits = .{ .fuel = 1 } });
+        try check(try low.command.exec(input), .{ .status = .limited, .fuel = 1 });
+    }
 }
 
 fn pair(ctx: *kernel.Context) kernel.Action {
