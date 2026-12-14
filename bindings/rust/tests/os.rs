@@ -374,6 +374,431 @@ fn wait<F: Future + Send>(future: F) -> F::Output {
     }
 }
 
+mod network {
+    use super::{Arc, Duration, Instant, Os, Output, os, pending, wait};
+    use os::net::{
+        Claim, Effect, Error, Fetch, Hop, Host, Method, Options, Reply, Request, Response,
+    };
+    use std::sync::{Mutex, MutexGuard, PoisonError};
+
+    type Answer = Result<Reply, Error>;
+
+    #[derive(Default)]
+    struct Local {
+        deadline: Mutex<Option<Instant>>,
+        journal: Mutex<Vec<(Effect, Option<Answer>)>>,
+        sent: Mutex<Vec<Hop>>,
+    }
+
+    fn lock<T>(value: &Mutex<T>) -> MutexGuard<'_, T> {
+        value.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    impl Host for Local {
+        fn binding(&self) -> &'static str {
+            "local"
+        }
+        fn methods(&self) -> &[Method] {
+            &[Method::Get, Method::Post]
+        }
+
+        fn claim(&self, key: &Effect) -> Claim {
+            let mut journal = lock(&self.journal);
+            for (old, outcome) in journal.iter() {
+                if old.id == key.id && old.hop == key.hop {
+                    if key != old {
+                        return Claim::Conflict;
+                    }
+                    return outcome.clone().map_or(Claim::Uncertain, Claim::Saved);
+                }
+            }
+            journal.push((key.clone(), None));
+            Claim::Fresh
+        }
+
+        fn finish(&self, key: &Effect, outcome: &Answer) -> bool {
+            let mut journal = lock(&self.journal);
+            let Some((_, answer)) = journal.iter_mut().find(|(old, _)| old == key) else {
+                return false;
+            };
+            answer.replace(outcome.clone()).is_none()
+        }
+
+        fn fetch(&self, hop: Hop, deadline: Instant) -> Fetch<'_> {
+            *lock(&self.deadline) = Some(deadline);
+            let url = hop.url.clone();
+            lock(&self.sent).push(hop);
+            Box::pin(async move {
+                let location = match url.as_str() {
+                    "https://local.test/start" => "end",
+                    "https://local.test/away" => "https://other.test/",
+                    "https://local.test/wait" => return pending().await,
+                    "https://local.test/error" => return Err(Error::Transport),
+                    "https://local.test/fields" => {
+                        return Ok(Reply {
+                            headers: vec![("x".into(), String::new()); 65],
+                            ..not_found()
+                        });
+                    }
+                    "https://local.test/bound" | "https://local.test/over" => {
+                        // HTTP/2 and the header name consume seven bytes. Each accented letter uses two.
+                        let extra = usize::from(url.ends_with("over"));
+                        return Ok(Reply {
+                            protocol: "HTTP/2".into(),
+                            reason: "a".repeat(1 + extra),
+                            headers: vec![("x".into(), "é".repeat(8188))],
+                            ..not_found()
+                        });
+                    }
+                    _ => return Ok(not_found()),
+                };
+                Ok(Reply {
+                    protocol: "HTTP/2".into(),
+                    status: 307,
+                    reason: String::new(),
+                    headers: vec![("Location".into(), location.into())],
+                    body: vec![1],
+                })
+            })
+        }
+    }
+
+    fn not_found() -> Reply {
+        Reply {
+            protocol: "HTTP/1.1".into(),
+            status: 404,
+            reason: "Not Found".into(),
+            headers: vec![("X".into(), "a".into()), ("X".into(), "b".into())],
+            body: vec![0, 255],
+        }
+    }
+
+    fn create(host: &Arc<Local>) -> os::Create {
+        os::Create {
+            net: Some(host.clone()),
+            permissions: Some(os::Permissions {
+                net: vec!["local.test".into(), "other.test".into()],
+                ..Default::default()
+            }),
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn redirects_replay_each_plan() -> Result<(), Box<dyn std::error::Error>> {
+        let host = Arc::new(Local::default());
+        let argv = [
+            "curl",
+            "-L",
+            "--data-binary",
+            "@-",
+            "https://local.test/start",
+        ]
+        .map(String::from);
+        for _ in 0..2 {
+            let os = Os::create_lite(create(&host))?;
+            let mut options = Options::new("upload");
+            options.max_response_bytes = 3;
+            options.max_request_bytes = 4;
+            assert_eq!(
+                wait(os.net.command(&argv, &[0, 255], options))?,
+                Response {
+                    reply: not_found(),
+                    url: "https://local.test/end".into(),
+                    redirects: 1
+                }
+            );
+        }
+        let os = Os::create_lite(create(&host))?;
+        assert_eq!(
+            wait(
+                os.net
+                    .request(Request::get("https://local.test/"), Options::new("upload"))
+            ),
+            Err(Error::Conflict)
+        );
+        assert_eq!(
+            lock(&host.sent)
+                .iter()
+                .map(|h| (h.method, h.body.clone(), h.max_response_bytes))
+                .collect::<Vec<_>>(),
+            [
+                (Method::Post, vec![0, 255], 3),
+                (Method::Post, vec![0, 255], 2)
+            ]
+        );
+        let journal = lock(&host.journal);
+        assert_eq!(journal.len(), 2);
+        for (index, (effect, answer)) in journal.iter().enumerate() {
+            assert_eq!(effect.hop as usize, index);
+            assert_eq!(effect.binding, "local");
+            assert_eq!(effect.id, "upload");
+            assert!(std::str::from_utf8(&effect.plan)?.contains(r#""body":"00ff""#));
+            assert!(answer.is_some());
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn scope_denies_before_dispatch() -> Result<(), os::HostError> {
+        let host = Arc::new(Local::default());
+        let empty = Os::create(os::Create {
+            net: Some(host.clone()),
+            ..Default::default()
+        })?;
+        assert_eq!(
+            wait(
+                empty
+                    .net
+                    .request(Request::get("https://local.test/"), Options::new("empty"))
+            ),
+            Err(Error::Denied)
+        );
+        let os = Os::create_lite(create(&host))?;
+        let view = os.scope(os::Scope {
+            permissions: Some(os::Permissions {
+                net: vec!["local.test".into()],
+                ..Default::default()
+            }),
+            ..Default::default()
+        })?;
+        assert_eq!(view.capabilities().net.methods, [Method::Get, Method::Post]);
+        let bare = view.scope(os::Scope {
+            permissions: Some(os::Permissions::default()),
+            ..Default::default()
+        })?;
+        assert_eq!(bare.capabilities().net, os::net::Capabilities::default());
+        assert!(matches!(
+            bare.scope(os::Scope {
+                permissions: create(&host).permissions,
+                ..Default::default()
+            }),
+            Err(os::HostError::Denied)
+        ));
+        for url in [
+            "https://sub.local.test/",
+            "https://u@local.test/",
+            "https://local.test:81/",
+            "http://local.test/",
+        ] {
+            assert_eq!(
+                wait(view.net.request(Request::get(url), Options::new("bad"))),
+                Err(Error::Denied)
+            );
+        }
+        let mut request = Request::get("https://local.test/away");
+        request.method = Method::Put;
+        assert_eq!(
+            wait(view.net.request(request.clone(), Options::new("put"))),
+            Err(Error::Unsupported)
+        );
+        assert!(lock(&host.journal).is_empty());
+        request.method = Method::Get;
+        request.follow = true;
+        assert_eq!(
+            wait(view.net.request(request, Options::new("away"))),
+            Err(Error::Denied)
+        );
+        assert_eq!(lock(&host.sent).len(), 1);
+        Ok(())
+    }
+
+    #[test]
+    fn bounded_guest_get() -> Result<(), os::HostError> {
+        let host = Arc::new(Local::default());
+        let os = Os::create(create(&host))?;
+        let source = "text((await tools.fetch('https://local.test/')).body)";
+        assert_eq!(
+            wait(os.js.exec(source))?.status,
+            os::Outcome::Failed(os::Reason::PermissionDenied)
+        );
+        let exec = |source| os::Exec {
+            network_id: Some("run"),
+            source,
+            ..Default::default()
+        };
+        assert_eq!(
+            wait(os.js.exec(exec(
+                "await tools.fetch({method:'POST',url:'https://local.test/'})"
+            )))?
+            .status,
+            os::Outcome::Failed(os::Reason::Guest)
+        );
+        assert!(lock(&host.sent).is_empty());
+        for _ in 0..2 {
+            assert_eq!(
+                wait(os.js.exec(exec(source)))?,
+                os::Receipt {
+                    status: os::Outcome::Exited(0),
+                    output: vec![Output::Text("[0,255]".into())]
+                }
+            );
+        }
+        assert_eq!(lock(&host.sent).len(), 1);
+        assert_eq!(
+            lock(&host.journal).first().map(|r| r.0.id.clone()),
+            Some(r#"["run",1]"#.into())
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn guest_fetch_scope_and_identity() -> Result<(), os::HostError> {
+        let host = Arc::new(Local::default());
+        let os = Os::create(create(&host))?;
+        let bare = os.scope(os::Scope {
+            permissions: Some(os::Permissions::default()),
+            tools: Some(vec!["fetch".into()]),
+            ..Default::default()
+        })?;
+        assert_eq!(bare.capabilities().host_tools, Vec::<String>::new());
+        assert!(matches!(
+            bare.scope(os::Scope::default().tools(vec!["fetch".into()])),
+            Err(os::HostError::Denied)
+        ));
+        let source = "text((await tools.fetch('https://local.test/')).status)";
+        for id in ["", "a\"b", "a\\b", "\x1f", "\x7f", "é", &"x".repeat(241)] {
+            let receipt = wait(os.js.exec(os::Exec {
+                network_id: Some(id),
+                source,
+                ..Default::default()
+            }))?;
+            assert_eq!(
+                receipt.status,
+                os::Outcome::Failed(os::Reason::PermissionDenied)
+            );
+        }
+        assert!(lock(&host.journal).is_empty());
+        assert_eq!(
+            wait(os.js.exec(os::Exec {
+                network_id: Some(&" ~".repeat(120)),
+                source,
+                ..Default::default()
+            }))?
+            .output,
+            [Output::Text("404".into())]
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn guest_fetch_spends_one_attempt_per_run() -> Result<(), os::HostError> {
+        let host = Arc::new(Local::default());
+        let checkpoint = Arc::new(Mutex::new(None));
+        let marker = checkpoint.clone();
+        let js = os::JavaScriptOptions::default().tool("mark", move |_, value| {
+            *lock(&marker) = Some(Instant::now());
+            async move { Ok(value) }
+        });
+        let os = Os::create(os::Create {
+            programs: vec![js.into()],
+            ..create(&host)
+        })?;
+        for (id, first, expected) in [
+            (
+                "invalid",
+                "await tools.fetch({}).catch(e=>e.message)",
+                "invalid",
+            ),
+            ("parallel", "tools.fetch(url).then(r=>r.status)", "404"),
+        ] {
+            let source = format!(
+                "await tools.mark(0); const url='https://local.test/';
+                 const a={first}; const b=tools.fetch(url).catch(e=>e.message);
+                 text(await a); text(await b)"
+            );
+            let start = Instant::now();
+            assert_eq!(
+                wait(os.js.exec(os::Exec {
+                    network_id: Some(id),
+                    source: &source,
+                    ..Default::default()
+                }))?,
+                os::Receipt {
+                    status: os::Outcome::Exited(0),
+                    output: vec![Output::Text(expected.into()), Output::Text("limit".into())]
+                }
+            );
+            if id == "invalid" {
+                assert!(lock(&host.journal).is_empty());
+            } else {
+                let budget = Duration::from_secs(10);
+                assert!(lock(&host.deadline).is_some_and(|d| d >= start + budget
+                    && lock(&checkpoint).is_some_and(|mark| d <= mark + budget)));
+            }
+        }
+        assert_eq!(lock(&host.journal).len(), 1);
+        assert_eq!(lock(&host.sent).len(), 1);
+        Ok(())
+    }
+
+    #[test]
+    fn bounded_response_metadata() -> Result<(), Box<dyn std::error::Error>> {
+        let host = Arc::new(Local::default());
+        let os = Os::create(create(&host))?;
+        let get = |name| {
+            wait(os.net.request(
+                Request::get(format!("https://local.test/{name}")),
+                Options::new(name),
+            ))
+        };
+        assert_eq!(get("bound")?.reply.status, 404);
+        for name in ["over", "fields"] {
+            assert_eq!(get(name), Err(Error::Limit));
+            assert_eq!(get(name), Err(Error::Limit));
+        }
+        assert_eq!(get("error"), Err(Error::Transport));
+        assert_eq!(get("error"), Err(Error::Transport));
+        assert_eq!(lock(&host.sent).len(), 4);
+        Ok(())
+    }
+
+    #[test]
+    fn limits_and_interruption() -> Result<(), os::HostError> {
+        let host = Arc::new(Local::default());
+        let os = Os::create(create(&host))?;
+        let start = Request {
+            follow: true,
+            ..Request::get("https://local.test/start")
+        };
+        let mut options = Options::new("size");
+        options.max_response_bytes = 2;
+        assert_eq!(
+            wait(os.net.request(start.clone(), options)),
+            Err(Error::Limit)
+        );
+        let mut options = Options::new("redirect");
+        options.max_redirects = 0;
+        assert_eq!(wait(os.net.request(start, options)), Err(Error::Redirect));
+        let wait_url = Request::get("https://local.test/wait");
+        let mut options = Options::new("cancel");
+        options.cancel = Some(Box::pin(std::future::ready(())));
+        assert_eq!(
+            wait(os.net.request(wait_url.clone(), options)),
+            Err(Error::Cancelled)
+        );
+        let mut options = Options::new("late");
+        options.deadline = Some(Instant::now());
+        assert_eq!(
+            wait(os.net.request(wait_url.clone(), options)),
+            Err(Error::Timeout)
+        );
+        assert_eq!(lock(&host.sent).len(), 3);
+        let mut options = Options::new("cut");
+        options.timeout_ms = 50;
+        assert_eq!(
+            wait(os.net.request(wait_url.clone(), options)),
+            Err(Error::Timeout)
+        );
+        assert_eq!(
+            wait(os.net.request(wait_url, Options::new("cut"))),
+            Err(Error::Uncertain)
+        );
+        assert_eq!(lock(&host.sent).len(), 4);
+        Ok(())
+    }
+}
+
 #[test]
 fn machine_scopes_and_stops() -> Result<(), os::HostError> {
     let os = Os::with_tool("price", |id, input| async move {
@@ -390,6 +815,7 @@ fn machine_scopes_and_stops() -> Result<(), os::HostError> {
     assert_eq!(
         bare.capabilities(),
         &os::Capabilities {
+            net: os::net::Capabilities::default(),
             languages: vec!["js".into()],
             host_tools: vec![],
         }

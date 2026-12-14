@@ -42,6 +42,28 @@ unsafe extern "C" fn reserve(context: *mut c_void, len: u32) -> *mut u8 {
     data.as_mut_ptr()
 }
 
+// SAFETY: The pointer and length pairs match src/net/bridge.zig.
+unsafe extern "C" {
+    fn znet_plan(input: *const u8, len: u32, out: *mut u8, cap: u32) -> u32;
+}
+
+pub(crate) fn plan(input: &[u8]) -> Option<Vec<u8>> {
+    let len = u32::try_from(input.len()).ok()?;
+    if len > 4 << 20 {
+        return None;
+    }
+    // A relative location can expand the original URL. Reserve space for the plan fields too.
+    let cap = (len * 2 + 65536).min(4 << 20);
+    let mut out = vec![0; cap as usize];
+    // SAFETY: Both slices stay live and disjoint. Zig writes at most cap bytes and retains none.
+    let used = unsafe { znet_plan(input.as_ptr(), len, out.as_mut_ptr(), cap) };
+    if !(1..=cap).contains(&used) {
+        return None;
+    }
+    out.truncate(used as usize);
+    Some(out)
+}
+
 // SAFETY: Scalar arguments and the repr(C) reply match src/files/bridge.zig.
 unsafe extern "C" {
     fn zfs_open() -> *mut c_void;
@@ -183,6 +205,11 @@ pub struct WasmHost {
 
 #[cfg(all(target_arch = "wasm32", target_os = "unknown"))]
 static HOST: std::sync::OnceLock<WasmHost> = std::sync::OnceLock::new();
+
+#[cfg(all(target_arch = "wasm32", target_os = "unknown"))]
+pub(crate) fn monotonic() -> Option<std::time::Duration> {
+    std::time::Duration::try_from_secs_f64((HOST.get()?.monotonic_ms)() / 1000.0).ok()
+}
 
 #[cfg(all(target_arch = "wasm32", target_os = "unknown"))]
 impl WasmHost {

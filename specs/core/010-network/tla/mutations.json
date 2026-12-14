@@ -1,0 +1,33 @@
+{
+  "file": "src/net/journal.zig",
+  "code": [
+    {
+      "id": "retry",
+      "breaks": "N1, N4",
+      "find": ".uncertain => .uncertain",
+      "replace": ".uncertain => .dispatch",
+      "check": ["sim", "-Dpackets=network"]
+    },
+    {
+      "id": "alias",
+      "breaks": "N5",
+      "find": ".conflict => .conflict",
+      "replace": ".conflict => .deliver",
+      "check": ["sim", "-Dpackets=network"]
+    },
+    {
+      "id": "replay",
+      "breaks": "N3",
+      "find": ".saved => .deliver",
+      "replace": ".saved => .dispatch",
+      "check": ["sim", "-Dpackets=network"]
+    },
+    {
+      "id": "drop",
+      "breaks": "N2",
+      "find": ".fresh => .dispatch",
+      "replace": ".fresh => .uncertain",
+      "check": ["sim", "-Dpackets=network"]
+    }
+  ]
+}

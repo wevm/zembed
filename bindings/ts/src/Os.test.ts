@@ -3,13 +3,15 @@ import { Os } from 'zembed'
 import { Os as Lite } from 'zembed/lite'
 import { fs, javascript } from 'zembed/programs'
 
+const net = { hosts: [], methods: [] }
+
 describe('create', () => {
   test('fills missing programs without granting guest tools or widening views', async () => {
     await using full = await Os.create()
     await using defaults = await Os.create({ programs: [] })
     await using disk = await Os.create({ programs: [fs()] })
     for (const os of [full, defaults, disk]) {
-      expect(os.capabilities).toStrictEqual({ hostTools: [], languages: ['js'] })
+      expect(os.capabilities).toStrictEqual({ hostTools: [], languages: ['js'], net })
       await os.fs.writeText({ path: 'x', text: 'private' })
       expect((await os.fs.readText({ path: 'x' })).text).toBe('private')
       expect(await os.js.exec({ source: 'text(typeof globalThis.fs)' })).toStrictEqual({
@@ -34,7 +36,7 @@ describe('create', () => {
     const os = await Os.create({ programs: [javascript({ tools: { price: () => 21 } })] })
     try {
       await os.fs.writeText({ path: 'price', text: '21' })
-      expect(os.capabilities).toStrictEqual({ hostTools: ['price'], languages: ['js'] })
+      expect(os.capabilities).toStrictEqual({ hostTools: ['price'], languages: ['js'], net })
       expect(await os.js.exec({ source: 'text(await tools.price())' })).toStrictEqual({
         code: 0,
         output: [{ text: '21', type: 'text' }],
@@ -62,10 +64,10 @@ describe('create', () => {
     )
     // @ts-expect-error The program cannot grant itself host files.
     expect(() => javascript({ mounts: {} })).toThrow(new Os.HostError('unsupported'))
-    // @ts-expect-error File permissions require the filesystem in lite.
-    await expect(Lite.create({ permissions: {}, programs: [javascript()] })).rejects.toThrow(
-      new Os.HostError('unsupported'),
-    )
+    await expect(
+      // @ts-expect-error File permissions require the filesystem in lite.
+      Lite.create({ permissions: { read: [] }, programs: [javascript()] }),
+    ).rejects.toThrow(new Os.HostError('unsupported'))
     await expect(Os.create({ programs: [javascript({ tools: { '': () => 1 } })] })).rejects.toThrow(
       new Os.HostError('unsupported'),
     )
@@ -89,14 +91,14 @@ describe('scope', () => {
       const view = os.scope({ tools: grants })
       grants.length = 0
       expect('close' in view).toBe(false)
-      expect(view.capabilities).toStrictEqual({ hostTools: ['price'], languages: ['js'] })
+      expect(view.capabilities).toStrictEqual({ hostTools: ['price'], languages: ['js'], net })
       expect(await view.js.exec({ source: 'text(2 * await tools.price())' })).toStrictEqual({
         code: 0,
         output: [{ text: '42', type: 'text' }],
         status: 'exited',
       })
       const bare = view.scope({ tools: [] })
-      expect(bare.capabilities).toStrictEqual({ hostTools: [], languages: ['js'] })
+      expect(bare.capabilities).toStrictEqual({ hostTools: [], languages: ['js'], net })
       expect(await bare.js.exec({ source: 'await tools.price()' })).toStrictEqual({
         output: [],
         reason: 'permission-denied',
@@ -119,7 +121,7 @@ describe('scope', () => {
         status: 'failed',
       })
       const disabled = view.scope({ programs: [] })
-      expect(disabled.capabilities).toStrictEqual({ hostTools: ['price'], languages: [] })
+      expect(disabled.capabilities).toStrictEqual({ hostTools: ['price'], languages: [], net })
       expect(() => disabled.scope({ programs: ['js'] })).toThrow(new Os.HostError('denied'))
       expect(() => view.scope({ programs: ['js', 'js'] })).toThrow(new Os.HostError('unsupported'))
       await expect(view.js.exec({ programs: [], source })).rejects.toThrow(

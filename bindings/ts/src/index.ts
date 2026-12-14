@@ -4,6 +4,7 @@
  */
 export * as Errors from './Errors.js'
 export type * as Files from './Files.js'
+export type * as Net from './Net.js'
 export * as Os from './Os.js'
 export type {
   Call,

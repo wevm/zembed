@@ -1,0 +1,11 @@
+{
+  "file": "specs/core/010-network/lean/Network.lean",
+  "code": [
+    {
+      "id": "retry",
+      "breaks": "an unresolved hop grants no dispatch",
+      "find": "| .uncertain => .uncertain",
+      "replace": "| .uncertain => .dispatch"
+    }
+  ]
+}

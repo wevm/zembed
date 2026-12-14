@@ -1,0 +1,10 @@
+# spec	config	expect
+Network	network	-
+Network	network-mutation-split	Once
+Network	network-mutation-drop	FreshOnly
+Network	network-mutation-retry	Unresolved
+Network	network-mutation-replay	Replay
+Network	network-mutation-alias	Mismatch
+Network	network-witness-recovery	NoRecovery
+Network	network-witness-delivery	NoDelivery
+Network	network-witness-race	NoRace

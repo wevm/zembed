@@ -2,9 +2,11 @@
 use super::{Create, HostError, Shared, native};
 use std::sync::{Arc, Weak};
 
-/// An explicit permission set grants only the listed absolute roots.
-#[derive(Default)]
+/// An explicit permission set grants only the listed roots and hosts.
+#[derive(Clone, Default)]
 pub struct Permissions {
+    /// Exact HTTPS hostnames. No network by default.
+    pub net: Vec<String>,
     /// Readable paths and subtrees.
     pub read: Vec<String>,
     /// Writable paths and subtrees.
@@ -169,6 +171,14 @@ impl Files {
         enabled: bool,
     ) -> Result<Self, HostError> {
         let mut access = self.access.clone();
+        if access.is_none()
+            && cwd.is_none()
+            && permissions
+                .as_ref()
+                .is_some_and(|p| p.read.is_empty() && p.write.is_empty())
+        {
+            return Ok(Self::disabled(Arc::clone(&self.shared)));
+        }
         if cwd.is_some() || permissions.is_some() {
             let mut child = access.as_deref().ok_or(HostError::Denied)?.clone();
             if let Some(path) = cwd {

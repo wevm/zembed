@@ -1,11 +1,18 @@
 /** Check ownership and terminal receipt narrowing. @module */
-import { Os } from 'zembed'
+import { type Net, Os } from 'zembed'
 import { Os as Lite } from 'zembed/lite'
 import { fs, javascript } from 'zembed/programs'
 
 await using empty = await Lite.create()
 expectTypeOf(empty).not.toHaveProperty('js')
 expectTypeOf(empty).not.toHaveProperty('fs')
+expectTypeOf(empty.net).toEqualTypeOf<Net.Net>()
+// @ts-expect-error Only the owner installs a transport.
+empty.scope({ host: {} })
+// @ts-expect-error A request must carry a durable identity.
+await empty.net.request({ method: 'GET', url: 'https://local.test/' })
+// @ts-expect-error Utility argv cannot override a direct request.
+await empty.net.request({ argv: ['curl'], id: 'x', method: 'GET', url: 'https://local.test/' })
 await using os = await Lite.create({ programs: [javascript()] })
 expectTypeOf(os).not.toHaveProperty('fs')
 await using disk = await Lite.create({ programs: [fs()] })

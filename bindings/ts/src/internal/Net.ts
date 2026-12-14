@@ -1,0 +1,250 @@
+/** Drive src/net/bridge.zig once per hop, before the host can claim an effect. @module */
+import type { Tool } from '../Cell.js'
+import type * as Net from '../Net.js'
+import { HostError } from '../Os.js'
+import * as Wasm from './Wasm.js'
+
+type Exports = {
+  memory: WebAssembly.Memory
+  znet_alloc(len: number): number
+  znet_free(ptr: number, len: number): void
+  znet_plan(ptr: number, len: number, out: number, cap: number): number
+}
+type Clock = Pick<Net.Hop, 'deadline' | 'signal'>
+type Plan = Omit<Net.Hop, 'body' | keyof Clock> & { body: string; follow: boolean }
+type Redirect = { bytes: number; location: string; status: number }
+
+const decoder = new TextDecoder('utf-8', { fatal: true })
+const encoder = new TextEncoder()
+
+function plan(wasm: Exports, input: string) {
+  if (input.length > 4 << 20) throw new HostError('limit')
+  const bytes = encoder.encode(input)
+  const ptr = wasm.znet_alloc(bytes.length)
+  if (!ptr) throw new HostError('limit')
+  // Hex may double a utility argument. Reserve room for escaping fields and URL resolution.
+  const capacity = Math.min(4 << 20, 2 * bytes.length + 65536)
+  const out = wasm.znet_alloc(capacity)
+  try {
+    if (!out) throw new HostError('limit')
+    new Uint8Array(wasm.memory.buffer, ptr, bytes.length).set(bytes)
+    const size = wasm.znet_plan(ptr, bytes.length, out, capacity)
+    if (!size || size > capacity) throw new HostError('limit')
+    return decoder.decode(new Uint8Array(wasm.memory.buffer, out, size))
+  } finally {
+    if (out) wasm.znet_free(out, capacity)
+    wasm.znet_free(ptr, bytes.length)
+  }
+}
+
+function bounded(n: number, max: number) {
+  if (!Number.isSafeInteger(n) || n < 0 || n > max) throw new HostError('limit')
+  return n
+}
+
+function hex(bytes: Uint8Array = new Uint8Array()) {
+  if (!(bytes instanceof Uint8Array)) throw new HostError('invalid')
+  bounded(bytes.length, 1 << 20)
+  if (typeof Uint8Array.prototype.toHex === 'function')
+    return Uint8Array.prototype.toHex.call(bytes)
+  return Array.from(bytes, (n) => n.toString(16).padStart(2, '0')).join('')
+}
+
+function binary(body: string) {
+  if (typeof Uint8Array.fromHex === 'function') return Uint8Array.fromHex(body)
+  const bytes = new Uint8Array(body.length / 2)
+  for (let i = 0; i < bytes.length; i++) bytes[i] = parseInt(body.slice(2 * i, 2 * i + 2), 16)
+  return bytes
+}
+
+function original(options: Net.Request) {
+  const { maxRedirects = 5, maxRequestBytes = 65536, maxResponseBytes = 65536 } = options
+  const limits = {
+    maxRedirects: bounded(maxRedirects, 10),
+    maxRequestBytes: bounded(maxRequestBytes, 1 << 20),
+    maxResponseBytes: bounded(maxResponseBytes, 1 << 20),
+  }
+  if (options.argv !== undefined) {
+    if ('url' in options || !Array.isArray(options.argv)) throw new HostError('invalid')
+    return { ...limits, argv: [...options.argv], stdin: hex(options.stdin) }
+  }
+  const { body, follow = false, headers = [], method, url } = options
+  return {
+    ...limits,
+    request: { url, method, headers: structuredClone(headers), body: hex(body), follow },
+  }
+}
+
+function response(reply: Net.Reply, max: number): Net.Outcome {
+  const { body, headers, protocol, reason, status } = reply
+  if (
+    !(body instanceof Uint8Array) ||
+    !Array.isArray(headers) ||
+    typeof protocol !== 'string' ||
+    typeof reason !== 'string' ||
+    !Number.isInteger(status) ||
+    status < 100 ||
+    status > 599
+  )
+    return { error: 'transport' }
+  if (body.length > max || headers.length > 64) return { error: 'limit' }
+  const fields = [protocol, reason]
+  for (const pair of headers) {
+    if (
+      !Array.isArray(pair) ||
+      pair.length !== 2 ||
+      typeof pair[0] !== 'string' ||
+      typeof pair[1] !== 'string'
+    )
+      return { error: 'transport' }
+    fields.push(pair[0], pair[1])
+  }
+  let remaining = 16384
+  for (const field of fields) {
+    if (field.length > remaining) return { error: 'limit' }
+    remaining -= encoder.encode(field).length
+    if (remaining < 0) return { error: 'limit' }
+  }
+  return {
+    response: {
+      body: new Uint8Array(body),
+      headers: structuredClone(headers),
+      protocol,
+      reason,
+      status,
+    },
+  }
+}
+
+function check(clock: Clock) {
+  const { deadline, signal } = clock
+  if (signal.aborted)
+    throw new HostError(signal.reason?.name === 'TimeoutError' ? 'timeout' : 'cancelled')
+  if (performance.now() >= deadline) throw new HostError('timeout')
+}
+
+// A cut claim or dispatch stays uncertain. No late reply may authorize another hop.
+async function wait<T>(clock: Clock, operation: () => Promise<T>) {
+  check(clock)
+  const { signal } = clock
+  const pending = operation()
+  const stopped = Promise.withResolvers<never>()
+  const abort = () => stopped.reject()
+  if (signal.aborted) abort()
+  else signal.addEventListener('abort', abort, { once: true })
+  try {
+    return await Promise.race([stopped.promise, pending])
+  } finally {
+    signal.removeEventListener('abort', abort)
+    check(clock)
+  }
+}
+
+async function send(host: Net.Host, hop: Net.Hop): Promise<Net.Outcome> {
+  const { maxResponseBytes } = hop
+  try {
+    const reply = await wait(hop, () => host.fetch(hop))
+    return response(reply, maxResponseBytes)
+  } catch (error) {
+    check(hop)
+    if (error instanceof HostError) {
+      const { code } = error
+      if (code === 'limit' || code === 'timeout' || code === 'cancelled') return { error: code }
+    }
+    return { error: 'transport' }
+  }
+}
+
+async function settle(host: Net.Host, options: { effect: Net.Effect; hop: Net.Hop }) {
+  const { effect, hop } = options
+  const claim = await wait(hop, () => host.claim(effect)).catch(() => {
+    check(hop)
+    throw new HostError('uncertain')
+  })
+  if (claim.status === 'conflict') throw new HostError('conflict')
+  try {
+    if (claim.status === 'saved') {
+      if ('response' in claim.outcome) return response(claim.outcome.response, hop.maxResponseBytes)
+      if (!['timeout', 'limit', 'transport', 'cancelled'].includes(claim.outcome.error))
+        throw new HostError('uncertain')
+      return claim.outcome
+    }
+    if (claim.status !== 'fresh') throw new HostError('uncertain')
+    const outcome = await send(host, hop)
+    await wait(hop, () => host.finish(effect, structuredClone(outcome)))
+    return outcome
+  } catch {
+    check(hop)
+    throw new HostError('uncertain')
+  }
+}
+
+function guest(net: Net.Net, networkId: string): Tool | undefined {
+  if (networkId.length > 240 || /[^\x20-\x7e]|["\\]/.test(networkId)) return undefined
+  const deadline = performance.now() + 10000
+  let used = false
+  return async (url, options) => {
+    if (used) throw new HostError('limit')
+    used = true
+    if (typeof url !== 'string') throw new HostError('invalid')
+    const id = JSON.stringify([networkId, options.id])
+    const reply = await net.request({
+      deadline,
+      follow: true,
+      id,
+      method: 'GET',
+      signal: options.signal,
+      url,
+    })
+    return { ...reply, body: [...reply.body], headers: reply.headers.map((pair) => [...pair]) }
+  }
+}
+
+/** Load the planner only when the owner supplies transport and journal callbacks. */
+export async function create(host: Net.Host, owner: AbortSignal) {
+  if (
+    typeof host.binding !== 'string' ||
+    !host.binding ||
+    [host.claim, host.finish, host.fetch].some((fn) => typeof fn !== 'function')
+  )
+    throw new HostError('unsupported')
+  const instance = await WebAssembly.instantiate(
+    host.module ?? (await Wasm.compile('./zembed-net.wasm')),
+  )
+  const wasm = instance.exports as unknown as Exports
+
+  async function request(access: Net.Capabilities, options: Net.Request): Promise<Net.Response> {
+    const { id, timeoutMs = 10000 } = options
+    if (typeof id !== 'string' || !id || encoder.encode(id).length > 256)
+      throw new HostError('invalid')
+    if (!bounded(timeoutMs, 60000)) throw new HostError('limit')
+    const now = performance.now()
+    const duration = Math.min(timeoutMs, (options.deadline ?? Infinity) - now)
+    if (!(duration > 0)) throw new HostError('timeout')
+    const signals = [owner, AbortSignal.timeout(Math.ceil(duration))]
+    if (options.signal) signals.push(options.signal)
+    const clock = { deadline: now + duration, signal: AbortSignal.any(signals) }
+    const input = { ...access, ...original(options) }
+    const previous: Redirect[] = []
+    for (let hop = 0; hop <= input.maxRedirects; hop++) {
+      check(clock)
+      const text = plan(wasm, JSON.stringify({ ...input, previous }))
+      const next: Plan | { error: HostError['code'] } = JSON.parse(text)
+      if ('error' in next) throw new HostError(next.error)
+      const { body, follow, ...fields } = next
+      const outcome = await settle(host, {
+        effect: Object.freeze({ binding: host.binding, hop, id, plan: text }),
+        hop: Object.freeze({ ...fields, body: binary(body), ...clock }),
+      })
+      check(clock)
+      if ('error' in outcome) throw new HostError(outcome.error)
+      const reply = outcome.response
+      const location = reply.headers.find((pair) => pair[0].toLowerCase() === 'location')?.[1]
+      if (!follow || location === undefined || ![301, 302, 303, 307, 308].includes(reply.status))
+        return { ...reply, redirects: hop, url: next.url }
+      previous.push({ bytes: reply.body.length, location, status: reply.status })
+    }
+    throw new HostError('redirect')
+  }
+  return { guest, request }
+}

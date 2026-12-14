@@ -36,7 +36,11 @@ describe('scope', () => {
     read[0] = '/work'
     seed[0] = 66
     await using os = await opening
-    expect(os.capabilities).toStrictEqual({ hostTools: [], languages: ['js'] })
+    expect(os.capabilities).toStrictEqual({
+      hostTools: [],
+      languages: ['js'],
+      net: { hosts: [], methods: [] },
+    })
     const view = os.scope({ permissions: { read: ['/work/src/x'] }, programs: ['fs'] })
     const { file, text } = await view.fs.readText({ path: 'x' })
     expect(text).toBe('A')

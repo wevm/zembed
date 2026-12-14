@@ -27,6 +27,7 @@ function run(source: string) {
 }
 
 run('bindings/ts/examples/basic.ts')
+run('bindings/ts/examples/network.ts')
 run('bindings/ts/examples/os.ts')
 
 // A files-only machine must work without any interpreter image.

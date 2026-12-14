@@ -1,8 +1,10 @@
 //! Scoped JavaScript and private files. Dropping the owner closes its views.
 pub mod files;
+pub mod net;
 use crate::{
     Call, Cell, Error, Event, ExecOptions, Language, Output, Status, Tool, ToolError, Value, native,
 };
+pub use files::Permissions;
 use std::{
     collections::{BTreeMap, BTreeSet},
     fmt,
@@ -89,13 +91,15 @@ pub struct Limits {
 /// Configure shipped programs and freeze the machine's grants.
 #[derive(Default)]
 pub struct Create {
+    /// One-hop transport and durable journal. No ambient transport.
+    pub net: Option<Arc<dyn net::Host>>,
     /// Explicit registrations replace matching defaults. Lite installs only these programs.
     pub programs: Vec<Program>,
     /// Seed absolute paths under /work in order. Duplicate paths fail creation.
     pub files: Vec<(String, Vec<u8>)>,
     /// Directory for relative paths. Defaults to /work.
     pub cwd: Option<String>,
-    /// Private reads and writes by default.
+    /// Private reads and writes only by default.
     pub permissions: Option<files::Permissions>,
     /// Initial ceilings.
     pub limits: Limits,
@@ -129,7 +133,7 @@ impl Create {
 pub struct Scope {
     /// Change the directory for relative paths.
     pub cwd: Option<String>,
-    /// Restrict the private roots. Empty grants deny all file access.
+    /// Replace the private roots and network hosts. Empty grants deny both.
     pub permissions: Option<files::Permissions>,
     /// Keep only these programs.
     pub programs: Option<Vec<String>>,
@@ -158,6 +162,9 @@ impl Scope {
 /// Inputs for a fresh JavaScript module.
 #[derive(Default)]
 pub struct Exec<'a> {
+    /// Grant one `tools.fetch` attempt within ten seconds of run creation.
+    /// Use a unique host identity of 1 to 240 printable ASCII bytes except `"` and `\`.
+    pub network_id: Option<&'a str>,
     /// JavaScript source.
     pub source: &'a str,
     /// Keep only these programs for this invocation.
@@ -278,8 +285,10 @@ impl fmt::Display for HostError {
 impl std::error::Error for HostError {}
 
 /// The effective grants of one immutable view.
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Capabilities {
+    /// Exact host grants and effective HTTP methods.
+    pub net: net::Capabilities,
     /// Allowed interpreters.
     pub languages: Vec<String>,
     /// Granted names in the host registry.
@@ -298,7 +307,7 @@ impl Grants {
     fn narrow(&self, options: Scope) -> Result<Self, HostError> {
         let mut child = self.clone();
         if options.programs.is_some() || options.tools.is_some() {
-            let base = &self.capabilities;
+            let base = &child.capabilities;
             let mut installed = base.languages.clone();
             if self.files {
                 installed.push("fs".into());
@@ -323,9 +332,18 @@ impl Grants {
             child.files = languages.iter().any(|p| p == "fs");
             languages.retain(|p| p != "fs");
             child.capabilities = Arc::new(Capabilities {
+                net: child.capabilities.net.clone(),
                 languages,
                 host_tools: options.tools.unwrap_or_else(|| base.host_tools.clone()),
             });
+        }
+        if let Some(p) = options.permissions {
+            let caps = Arc::make_mut(&mut child.capabilities);
+            let fetch = caps.net.methods.contains(&net::Method::Get);
+            caps.net.narrow(p.net)?;
+            if fetch && caps.net.hosts.is_empty() {
+                caps.host_tools.retain(|tool| tool != "fetch");
+            }
         }
         child.fuel = options.limits.fuel.unwrap_or(self.fuel);
         child.memory = options.limits.memory_bytes.unwrap_or(self.memory);
@@ -347,6 +365,7 @@ struct Active {
 }
 
 pub(crate) struct Shared {
+    net: Option<Arc<dyn net::Host>>,
     pub(crate) tools: BTreeMap<String, Mutex<Tool<'static>>>,
     active: Mutex<Active>,
 }
@@ -479,7 +498,12 @@ impl Os {
             files.get_or_insert(files::Files::install);
         }
         if files.is_none()
-            && (!options.files.is_empty() || options.cwd.is_some() || options.permissions.is_some())
+            && (!options.files.is_empty()
+                || options.cwd.is_some()
+                || options
+                    .permissions
+                    .as_ref()
+                    .is_some_and(|p| !p.read.is_empty() || !p.write.is_empty()))
         {
             return Err(HostError::Unsupported);
         }
@@ -490,13 +514,20 @@ impl Os {
         };
         let program = js.unwrap_or_default();
         let tools = program.tools;
-        if tools.contains_key("") {
+        if tools.contains_key("") || (options.net.is_some() && tools.contains_key("fetch")) {
             return Err(HostError::Unsupported);
+        }
+        let net = net::Capabilities::install(&options)?;
+        let mut host_tools: Vec<_> = tools.keys().cloned().collect();
+        if !languages.is_empty() && net.methods.contains(&net::Method::Get) {
+            host_tools.push("fetch".into());
+            host_tools.sort();
         }
         let grants = Grants {
             capabilities: Arc::new(Capabilities {
+                net,
                 languages,
-                host_tools: tools.keys().cloned().collect(),
+                host_tools,
             }),
             files: files.is_some(),
             fuel: 10_000_000_000,
@@ -516,6 +547,7 @@ impl Os {
         };
         limits.memory_bytes = limits.memory_bytes.min(u64::from(grants.memory));
         let shared = Arc::new(Shared {
+            net: options.net.take(),
             tools: tools
                 .into_iter()
                 .map(|(name, tool)| (name, Mutex::new(tool)))
@@ -530,6 +562,7 @@ impl Os {
             js: JavaScript {
                 view: View {
                     fs,
+                    net: net::Net::new(&shared, &grants),
                     js: Scoped { shared, grants },
                 },
                 limits,
@@ -569,6 +602,8 @@ impl Drop for Os {
 
 /// A view can only narrow its own grants.
 pub struct View {
+    /// Scoped HTTP operations over the owner's explicit transport.
+    pub net: net::Net,
     /// Private files. Unregistered and disabled programs deny calls.
     pub fs: files::Files,
     /// Scoped JavaScript interpreter.
@@ -589,17 +624,13 @@ impl View {
         if self.js.shared.lock().closed {
             return Err(HostError::Closed);
         }
-        let Scope {
-            cwd, permissions, ..
-        } = options;
-        let grants = self.js.grants.narrow(Scope {
-            programs: options.programs,
-            tools: options.tools,
-            limits: options.limits,
-            ..Scope::default()
-        })?;
+        let mut options = options;
+        let cwd = options.cwd.take();
+        let permissions = options.permissions.clone();
+        let grants = self.js.grants.narrow(options)?;
         Ok(Self {
             fs: self.fs.scope(cwd, permissions, grants.files)?,
+            net: net::Net::new(&self.js.shared, &grants),
             js: Scoped {
                 shared: Arc::clone(&self.js.shared),
                 grants,
@@ -631,7 +662,7 @@ impl Scoped {
         if grants.capabilities.languages.is_empty() {
             return Err(HostError::Denied);
         }
-        let mut future = pin!(self.execute(&grants, options.source));
+        let mut future = pin!(self.execute(&grants, options.source, options.network_id));
         poll_fn(|cx| {
             if registration.closed(cx.waker())
                 || options
@@ -655,7 +686,24 @@ impl Scoped {
         .await
     }
 
-    async fn execute(&self, grants: &Grants, source: &str) -> Result<Receipt, Error> {
+    async fn execute(
+        &self,
+        grants: &Grants,
+        source: &str,
+        network_id: Option<&str>,
+    ) -> Result<Receipt, Error> {
+        let fetch = network_id
+            .filter(|id| {
+                self.shared.net.is_some()
+                    && (1..=240).contains(&id.len())
+                    && id
+                        .bytes()
+                        .all(|b| matches!(b, b' '..=b'~') && !matches!(b, b'"' | b'\\'))
+            })
+            .and_then(|id| {
+                let deadline = net::after(std::time::Duration::from_secs(10)).ok()?;
+                Some((net::Net::new(&self.shared, grants), id, deadline))
+            });
         let mut handle = native::Handle::isolated(grants.memory, grants.fuel)?;
         let status = handle.spawn(
             source,
@@ -665,6 +713,8 @@ impl Scoped {
         let mut cell = Cell::new(handle, None);
         cell.update(status)?;
         let mut run = Run {
+            fetch,
+            requires_id: self.shared.net.is_some(),
             tools: &grants.capabilities.host_tools,
             stop: None,
         };
@@ -696,6 +746,8 @@ impl Scoped {
 }
 
 pub(crate) struct Run<'a> {
+    pub(crate) fetch: Option<(net::Net, &'a str, net::Deadline)>,
+    requires_id: bool,
     tools: &'a [String],
     pub(crate) stop: Option<Outcome>,
 }
@@ -704,7 +756,9 @@ impl Run<'_> {
     pub(crate) fn admit(&mut self, events: &[Event]) -> bool {
         for event in events {
             if let Event::Call(call) = event {
-                if !matches!(call, Call::Tool { tool, .. } if self.tools.contains(tool)) {
+                if !matches!(call, Call::Tool { tool, .. } if self.tools.contains(tool)
+                    && (tool != "fetch" || !self.requires_id || self.fetch.is_some()))
+                {
                     self.stop = Some(Outcome::Failed(Reason::PermissionDenied));
                     return false;
                 }
