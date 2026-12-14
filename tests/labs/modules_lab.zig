@@ -1,5 +1,5 @@
 //! Conformance lab for the module evaluation of `src/modules.js` against
-//! `specs/js-012-modules/tla/Modules.tla`.
+//! `specs/javascript/012-modules/tla/Modules.tla`.
 //!
 //! Usage: modules_lab <graph.dot> <N>
 //!

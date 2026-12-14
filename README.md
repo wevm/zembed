@@ -17,7 +17,7 @@
 
 ## Overview
 
-Zembed runs agent code inside an application, natively or in WebAssembly. The harness chooses the [machine's programs](specs/os-000-overview/), exposes tools and sets execution limits. The agent supplies code.
+Zembed runs agent code inside an application, natively or in WebAssembly. The harness chooses the [machine's programs](specs/000-overview/), exposes tools and sets execution limits. The agent supplies code.
 
 ## Quick Prompt
 
@@ -67,7 +67,7 @@ Releases through v0.6.6 use the [standalone `Runtime`](bindings/ts/examples/basi
 
 ## Programs
 
-Register [programs](specs/os-001-kernel/README.md#program-admission) in `Os.create`, then call their methods on the machine.
+Register [programs](specs/001-kernel/README.md#program-admission) in `Os.create`, then call their methods on the machine.
 
 | Program | Register | Call | Status |
 | :--- | :--- | :--- | :---: |
@@ -79,7 +79,7 @@ Register [programs](specs/os-001-kernel/README.md#program-admission) in `Os.crea
 
 ### JavaScript
 
-Run JavaScript in an isolated [cell](specs/js-018-cells/).
+Run JavaScript in an isolated [cell](specs/javascript/018-cells/).
 
 ```ts
 // Return 42 as text.
@@ -97,7 +97,7 @@ try {
 
 ### Shell
 
-Use pipes and redirection to combine commands in [Zembed’s shell](specs/sh-000-overview/). Utilities such as `cat`, `grep` and `sort` will run without host executables.
+Use pipes and redirection to combine commands in [Zembed’s shell](specs/shell/000-overview/). Utilities such as `cat`, `grep` and `sort` will run without host executables.
 
 ```ts
 // Coming soon. Write a greeting and read it back.
@@ -115,7 +115,7 @@ try {
 
 ### Python
 
-Run scripts in [Zembed’s Python interpreter](specs/py-000-overview/). Python will share the shell’s workspace without a host Python installation.
+Run scripts in [Zembed’s Python interpreter](specs/python/000-overview/). Python will share the shell’s workspace without a host Python installation.
 
 ```ts
 // Coming soon. Print the sum of two numbers.
@@ -161,7 +161,7 @@ try {
 
 ### Filesystem
 
-The proposed [filesystem program](specs/os-002-volume/README.md#file-surfaces) shares the machine’s workspace without loading an interpreter. Use `readFile` for bytes or `readText` for a window of text and its version. Pass that version to `edit` to protect newer changes.
+The proposed [filesystem program](specs/002-volume/README.md#file-surfaces) shares the machine’s workspace without loading an interpreter. Use `readFile` for bytes or `readText` for a window of text and its version. Pass that version to `edit` to protect newer changes.
 
 ```ts
 // Coming soon. Edit one file in the private workspace.

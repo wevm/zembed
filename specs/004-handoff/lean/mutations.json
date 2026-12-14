@@ -1,0 +1,7 @@
+{
+  "file": "specs/004-handoff/lean/Handoff.lean",
+  "code": [
+    {"id":"reuse","breaks":"a transfer fences old writers","find":"h.token + 1,","replace":"h.token,"},
+    {"id":"reject","breaks":"a checkpoint preserves a review","find":"else h.revision⟩","replace":"else h.revision + 1⟩"}
+  ]
+}

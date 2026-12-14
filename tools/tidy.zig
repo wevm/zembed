@@ -64,7 +64,7 @@ pub fn main(init: std.process.Init) !void {
         const text = try std.Io.Dir.cwd().readFileAlloc(io, path, arena, .limited(16 << 20));
         const chapter = std.mem.startsWith(u8, path, "specs/") and
             std.mem.endsWith(u8, path, "/README.md") and
-            std.mem.countScalar(u8, path, '/') == 2;
+            std.ascii.isDigit(std.fs.path.basename(std.fs.path.dirname(path).?)[0]);
         problems += checkProse(path, text, if (chapter) template else null);
     }
     var programs: std.ArrayList([]const u8) = .empty;

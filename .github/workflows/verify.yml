@@ -141,19 +141,19 @@ jobs:
       - name: Exchange snapshots
         run: |
           node tests/sdk/parity.ts
-          node specs/os-002-volume/dst/worker.ts
-          node specs/os-004-handoff/dst/head.ts
+          node specs/002-volume/dst/worker.ts
+          node specs/004-handoff/dst/head.ts
 
       - name: Check the proposed storage adapter
         run: |
           bindings/ts/node_modules/.bin/tsc --noEmit --allowImportingTsExtensions \
             --target esnext --module esnext --moduleResolution bundler --strict \
             --noUncheckedIndexedAccess --types node --typeRoots ./bindings/ts/node_modules/@types \
-            specs/os-005-store/dst/*.ts
-          node specs/os-005-store/dst/run.ts
-          node specs/os-005-store/dst/cells.ts
-          node specs/os-005-store/dst/edit.ts
-          node specs/os-005-store/dst/order.ts
+            specs/005-store/dst/*.ts
+          node specs/005-store/dst/run.ts
+          node specs/005-store/dst/cells.ts
+          node specs/005-store/dst/edit.ts
+          node specs/005-store/dst/order.ts
 
       - name: Test package
         working-directory: bindings/ts

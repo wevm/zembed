@@ -1,6 +1,6 @@
-# OS-000. Title
+# 000. Title
 
-<!-- Use the next number within OS, JS, SH or PY. Each namespace starts with its own overview. -->
+<!-- Number each series from 000. Only interpreter titles take a prefix: JS-, SH- or PY-. -->
 <!-- Define the abstraction and its scope in one bold sentence. Keep the headings in order. -->
 
 ## Motivation

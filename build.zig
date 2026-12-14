@@ -48,25 +48,25 @@ const Lab = struct {
 
 // A model precedes its core. Move its entry to packets when the lab can walk real code.
 const models = [_]struct { name: []const u8, dir: []const u8 }{
-    .{ .name = "kernel", .dir = "specs/os-001-kernel" },
-    .{ .name = "volume", .dir = "specs/os-002-volume" },
-    .{ .name = "files", .dir = "specs/os-003-files" },
-    .{ .name = "handoff", .dir = "specs/os-004-handoff" },
-    .{ .name = "store", .dir = "specs/os-005-store" },
+    .{ .name = "kernel", .dir = "specs/001-kernel" },
+    .{ .name = "volume", .dir = "specs/002-volume" },
+    .{ .name = "files", .dir = "specs/003-files" },
+    .{ .name = "handoff", .dir = "specs/004-handoff" },
+    .{ .name = "store", .dir = "specs/005-store" },
 };
 
 const packets = [_]Packet{
     // The arguments are each config's `Budget` and `Slice`.
-    .{ .name = "cellrun", .dir = "specs/js-018-cells", .labs = &.{
+    .{ .name = "cellrun", .dir = "specs/javascript/018-cells", .labs = &.{
         .{ .config = "cellrun-lab", .args = &.{ "3", "1" } },
         .{ .config = "cellrun-whole", .args = &.{ "4", "0" } },
     }, .module = "src/cell/cellrun.zig" },
     // The arguments are each config's `N` and `R`. The lab drives the whole engine.
-    .{ .name = "jobs", .dir = "specs/js-011-promises", .labs = &.{
+    .{ .name = "jobs", .dir = "specs/javascript/011-promises", .labs = &.{
         .{ .config = "jobs-lab", .args = &.{ "2", "3" } },
     }, .module = "src/zembed.zig" },
     // The argument is each config's `N`. The lab drives the whole engine with modules.
-    .{ .name = "modules", .dir = "specs/js-012-modules", .labs = &.{
+    .{ .name = "modules", .dir = "specs/javascript/012-modules", .labs = &.{
         .{ .config = "modules-lab", .args = &.{"2"} },
     }, .module = "src/zembed.zig" },
 };
@@ -453,7 +453,7 @@ pub fn build(b: *std.Build) void {
     var last_tree_run: ?*std.Build.Step.Run = null;
     // Host grants have a verdict table but no engine step or state-graph lab.
     if (selected(only_packets, "sandbox")) {
-        _ = modelCheck(b, .{ .step = spec, .exe = tlc_exe, .java = java, .jar = tla2tools, .dir = "specs/js-032-sandbox/tla", .labs = &.{}, .spec = "Sandbox", .full = full, .rows = only_rows });
+        _ = modelCheck(b, .{ .step = spec, .exe = tlc_exe, .java = java, .jar = tla2tools, .dir = "specs/javascript/032-sandbox/tla", .labs = &.{}, .spec = "Sandbox", .full = full, .rows = only_rows });
     }
     for (models) |model| {
         if (!selected(only_packets, model.name)) continue;
@@ -537,7 +537,7 @@ pub fn build(b: *std.Build) void {
                 .exe = mutate_exe,
                 .table = b.pathJoin(&.{ model.dir, "lean/mutations.json" }),
                 .name = b.fmt("proofs-{s}", .{model.name}),
-                .check = &.{ "specs/js-018-cells/lean/proofs_check.sh", lean_exe, file },
+                .check = &.{ "specs/javascript/018-cells/lean/proofs_check.sh", lean_exe, file },
                 .after = &.{},
                 .shard = mutate_shard,
             });
@@ -545,13 +545,13 @@ pub fn build(b: *std.Build) void {
         _ = plantAll(b, .{
             .step = proofs,
             .exe = mutate_exe,
-            .table = "specs/js-032-sandbox/lean/mutations.json",
+            .table = "specs/javascript/032-sandbox/lean/mutations.json",
             .name = "proofs-sandbox",
-            .check = &.{ "specs/js-018-cells/lean/proofs_check.sh", lean_exe, "specs/js-032-sandbox/lean/Sandbox.lean" },
+            .check = &.{ "specs/javascript/018-cells/lean/proofs_check.sh", lean_exe, "specs/javascript/032-sandbox/lean/Sandbox.lean" },
             .after = &.{},
             .shard = mutate_shard,
         });
-        const execution = "specs/js-018-cells/lean/Execution.lean";
+        const execution = "specs/javascript/018-cells/lean/Execution.lean";
         const register_lab = parallel(b.addSystemCommand(&.{ lean_exe, "--run" }));
         register_lab.addFileArg(b.path(execution));
         register_lab.addArtifactArg(diff_zembed);
@@ -560,24 +560,24 @@ pub fn build(b: *std.Build) void {
         _ = plantAll(b, .{
             .step = proofs,
             .exe = mutate_exe,
-            .table = "specs/js-018-cells/lean/execution.mutations.json",
+            .table = "specs/javascript/018-cells/lean/execution.mutations.json",
             .name = "proofs-execution",
-            .check = &.{ "specs/js-018-cells/lean/proofs_check.sh", lean_exe, execution },
+            .check = &.{ "specs/javascript/018-cells/lean/proofs_check.sh", lean_exe, execution },
             .after = &.{},
             .shard = mutate_shard,
         });
-        const proved = parallel(b.addSystemCommand(&.{ lean_exe, "specs/js-018-cells/lean/Fuel.lean" }));
+        const proved = parallel(b.addSystemCommand(&.{ lean_exe, "specs/javascript/018-cells/lean/Fuel.lean" }));
         proved.setCwd(b.path("."));
-        proved.addFileInput(b.path("specs/js-018-cells/lean/Fuel.lean"));
+        proved.addFileInput(b.path("specs/javascript/018-cells/lean/Fuel.lean"));
         proved.expectStdOutEqual("");
         proofs.dependOn(&proved.step);
-        _ = plantAll(b, .{ .step = proofs, .exe = mutate_exe, .table = "specs/js-018-cells/lean/proofs.mutations.json", .name = "proofs-cellrun", .check = &.{ "specs/js-018-cells/lean/proofs_check.sh", lean_exe }, .after = &.{}, .shard = mutate_shard });
+        _ = plantAll(b, .{ .step = proofs, .exe = mutate_exe, .table = "specs/javascript/018-cells/lean/proofs.mutations.json", .name = "proofs-cellrun", .check = &.{ "specs/javascript/018-cells/lean/proofs_check.sh", lean_exe }, .after = &.{}, .shard = mutate_shard });
         const fuel_lab = b.addExecutable(.{ .name = "fuel_lab", .root_module = b.createModule(.{ .root_source_file = b.path("tests/labs/fuel_lab.zig"), .target = b.graph.host, .optimize = .ReleaseSafe, .imports = &.{.{ .name = "cellrun", .module = b.createModule(.{ .root_source_file = b.path("src/cell/cellrun.zig"), .target = b.graph.host, .optimize = .ReleaseSafe }) }} }) });
         const fuel_run = parallel(b.addRunArtifact(fuel_lab));
         fuel_run.setCwd(b.path("."));
-        fuel_run.addArgs(&.{ lean_exe, "specs/js-018-cells/lean/Fuel.lean" });
+        fuel_run.addArgs(&.{ lean_exe, "specs/javascript/018-cells/lean/Fuel.lean" });
         proofs.dependOn(&fuel_run.step);
-        _ = plantAll(b, .{ .step = proofs, .exe = mutate_exe, .table = "specs/js-018-cells/lean/fuel.mutations.json", .name = "fuel-cellrun", .check = &.{ "tests/labs/fuel_check.sh", b.graph.zig_exe, lean_exe }, .after = &.{}, .shard = mutate_shard });
+        _ = plantAll(b, .{ .step = proofs, .exe = mutate_exe, .table = "specs/javascript/018-cells/lean/fuel.mutations.json", .name = "fuel-cellrun", .check = &.{ "tests/labs/fuel_check.sh", b.graph.zig_exe, lean_exe }, .after = &.{}, .shard = mutate_shard });
     } else proofs.dependOn(&b.addFail("the proofs step needs -Dlean=PATH to Lean 4").step);
 
     // The deterministic simulation (tests/sim/zembed.zig) over seeds `-Dseed` to `-Dseed + -Dseeds`.
@@ -596,7 +596,7 @@ pub fn build(b: *std.Build) void {
     const Sim = struct { seeds: u64, gate_seeds: u64, mutate_seeds: u64, tables: []const []const u8 };
     const sim: Sim = .{ .seeds = 4000, .gate_seeds = 400, .mutate_seeds = 200, .tables = &.{
         "tests/sim/zembed",
-        "specs/js-018-cells/dst/zembed_cell",
+        "specs/javascript/018-cells/dst/zembed_cell",
         "tests/sim/zembed_engine",
         "tests/sim/zembed_strings",
         "tests/sim/zembed_run",

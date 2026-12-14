@@ -1,8 +1,0 @@
-{
-  "file": "specs/os-002-volume/lean/Volume.lean",
-  "code": [
-    {"id":"foreign","breaks":"versions bind the workspace","find":"if base = now.version then","replace":"if base.revision = now.version.revision then"},
-    {"id":"redirect","breaks":"append cannot switch mounts","find":"if held.version.binding ≠ now.version.binding then none else","replace":""},
-    {"id":"stale","breaks":"append preserves a peer write","find":"commit now now.version (now.data ++ suffix)","replace":"commit now now.version (held.data ++ suffix)"}
-  ]
-}

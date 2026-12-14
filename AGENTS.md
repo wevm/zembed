@@ -2,7 +2,7 @@
 
 Follow the [Uphill rules](.agents/uphill/rules.md), which `uphill rules --write` rewrites from each metric's `description`: @.agents/uphill/rules.md
 
-Zembed is an embeddable OS for agent harnesses. `Os` runs JavaScript in a fresh cell with scoped tools and limits. The standalone engine does no I/O and takes every buffer from its host. The [machine overview](specs/os-000-overview/) separates the SDK from proposed contracts.
+Zembed is an embeddable OS for agent harnesses. `Os` runs JavaScript in a fresh cell with scoped tools and limits. The standalone engine does no I/O and takes every buffer from its host. The [machine overview](specs/000-overview/) separates the SDK from proposed contracts.
 
 > **Update this file after a lesson.** When a correction, a new convention, or a hard-won fact comes up during work, add it to the section that owns it in the same change. A fact that cost an hour to learn belongs in **Learned facts** at the end.
 
@@ -139,9 +139,9 @@ vendor/          test262, checked out by `zig build test262`, never committed
 
 ## Proof packets
 
-Number the OS and each interpreter independently. Use `000` for each overview. Keep each chapter directly under `specs/`, as in `specs/js-018-cells/`, so `tidy` checks its headings. Link it from the [index](specs/README.md).
+Keep OS chapters directly under `specs/` without a prefix, as in `specs/001-kernel/`. Put interpreter chapters under `specs/javascript/`, `specs/shell/` or `specs/python/`. Number each series from `000` for its overview. Link each chapter from the [index](specs/README.md).
 
-Keep each packet with its chapter. Keep law IDs and `-Dpackets` names independent of chapter numbers. For example, `cellrun` selects `JS-018` and `kernel` selects `OS-001`.
+Keep each packet with its chapter. Keep law IDs and `-Dpackets` names independent of chapter numbers. For example, `cellrun` selects `specs/javascript/018-cells/` and `kernel` selects `specs/001-kernel/`.
 
 Keep the chapter in `README.md`. Put models and lab mutations in `tla/`, proofs and their checks in `lean/`, and simulation cases in `dst/`. Link shared runners under `tests/`. Use ASCII for layouts and Mermaid for flows.
 
@@ -153,7 +153,7 @@ Keep the chapter in `README.md`. Put models and lab mutations in `tla/`, proofs 
 6. **Code mutations.** For each law, a find and replace in `specs/<packet>/tla/mutations.json`. `find` must match exactly once. Its `check` holds the `zig build` arguments of the integration test that must catch it. `zig build mutate` requires the lab to catch it, and `zig build mutants` requires the integration check to catch it.
 7. **Traceability.** `zig build trace` fails when a law lacks an invariant, a mutation, or a test, or when its mutation's `check` does not run that test.
 
-**Proofs.** TLC checks the models within bounds. Where a law rests on a claim about every input, a Lean file proves it with no bound, in core Lean with no library. `specs/js-018-cells/lean/Fuel.lean` proves that a sliced run ends as an unsliced run. `zig build proofs` requires each file to check with no output, plants each bug in `specs/js-018-cells/lean/proofs.mutations.json` and requires the proof to break, and runs the fuel lab, which compares the Zig core with the Lean model's executable definitions over every program up to 5 steps, every budget up to 6, and every slice up to 4. The Lean model is the oracle, as AWS's Cedar checks its Rust against its Lean model.
+**Proofs.** TLC checks the models within bounds. Where a law rests on a claim about every input, a Lean file proves it with no bound, in core Lean with no library. `specs/javascript/018-cells/lean/Fuel.lean` proves that a sliced run ends as an unsliced run. `zig build proofs` requires each file to check with no output, plants each bug in `specs/javascript/018-cells/lean/proofs.mutations.json` and requires the proof to break, and runs the fuel lab, which compares the Zig core with the Lean model's executable definitions over every program up to 5 steps, every budget up to 6, and every slice up to 4. The Lean model is the oracle, as AWS's Cedar checks its Rust against its Lean model.
 
 Use these evidence words and no others: proved, model-checked (bounds), compile-time checked, exhaustively tested (domain), conformance-tested, simulated, fuzzed, differential (N). Give the bound or domain every time.
 

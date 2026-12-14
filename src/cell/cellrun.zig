@@ -4,8 +4,8 @@
 //! an event, `step` answers with a `Plan`, and the cell carries out the plan on the engine. Pure:
 //! no I/O, no clock, no allocation.
 //!
-//! Model: `specs/js-018-cells/tla/Cellrun.tla`. Laws: `specs/js-018-cells/README.md` (C1 to C7).
-//! Each rule below names its law.
+//! Model: `specs/javascript/018-cells/tla/Cellrun.tla`.
+//! Each rule names its law in `specs/javascript/018-cells/README.md` (C1 to C7).
 //!
 //! A run is one engine call: the cell's module, the prelude's `resolve` for a settled nested
 //! call, or the job queue. The engine stops a run between two instructions when its fuel is

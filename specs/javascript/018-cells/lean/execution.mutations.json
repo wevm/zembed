@@ -1,0 +1,102 @@
+{
+  "about": "Each change breaks a distinct execution or snapshot law in Execution.lean.",
+  "file": "specs/javascript/018-cells/lean/Execution.lean",
+  "code": [
+    {
+      "id": "alias_realms",
+      "breaks": "restoring one realm preserves the other cells",
+      "find": "if id = owner then saved else cells id",
+      "replace": "if id ≥ owner then saved else cells id"
+    },
+    {
+      "id": "shared_boundary",
+      "breaks": "the first private byte comes from the cell",
+      "find": "if offset < cut then base offset",
+      "replace": "if offset ≤ cut then base offset"
+    },
+    {
+      "id": "stale_record",
+      "breaks": "the last ordinary iteration restores the materialized record",
+      "find": "| 1, s => ordinary step cost s",
+      "replace": "| 1, s => { (ordinary step cost s) with material := s.material }"
+    },
+    {
+      "id": "free_next",
+      "breaks": "an exchange charges the method call as well as both bodies",
+      "find": "fuel - (producer + consumer + 1)",
+      "replace": "fuel - (producer + consumer)"
+    },
+    {
+      "id": "overwrite_left",
+      "breaks": "a fused store writes its destination, even when it aliases the right operand",
+      "find": "if i = d then op x y else s.slots i",
+      "replace": "if i = a ∨ i = d then op x y else s.slots i"
+    },
+    {
+      "id": "swap_conversion",
+      "breaks": "coercion receives the left operand below the right operand",
+      "find": "stack := y :: x :: s.stack",
+      "replace": "stack := x :: y :: s.stack"
+    },
+    {
+      "id": "skip_temporary",
+      "breaks": "the register prefix must preserve the temporary for the continuation",
+      "find": ":= fused i.op s i.a i.b i.dst",
+      "replace": ":= if i.dst.isNone then .next s else fused i.op s i.a i.b i.dst"
+    },
+    {
+      "id": "extra_iteration",
+      "breaks": "a loop cannot commit a partially funded iteration",
+      "find": "min n (fuel / cost)",
+      "replace": "min n (fuel / cost + 1)"
+    },
+    {
+      "id": "absolute_handler",
+      "breaks": "a suspended handler must move with its frame",
+      "find": "sp := h.sp - base",
+      "replace": "sp := h.sp"
+    },
+    {
+      "id": "forget_match_overdraft",
+      "breaks": "a cache hit charges the part of the match beyond the slice too",
+      "find": "b.fuel + b.overdraft - after.fuel - after.overdraft",
+      "replace": "b.fuel - after.fuel"
+    },
+    {
+      "id": "shadowed_method",
+      "breaks": "an intervening own property can shadow the cached method",
+      "find": "o.ordinary && o.keys.isEmpty",
+      "replace": "o.ordinary"
+    },
+    {
+      "id": "delta_stale_base",
+      "breaks": "the next delta refers to restored words rather than encoded words",
+      "find": "decode hash (put t b restored) cs",
+      "replace": "decode hash (put t b c) cs"
+    },
+    {
+      "id": "drop_first_block",
+      "breaks": "the first changed block must travel too",
+      "find": "if now i = base i then none",
+      "replace": "if i = 0 ∨ now i = base i then none"
+    },
+    {
+      "id": "overwrite_completion",
+      "breaks": "iterator close preserves the pending completion register",
+      "find": "if i < limit then caller i",
+      "replace": "if i + 1 < limit then caller i"
+    },
+    {
+      "id": "wide_boundary",
+      "breaks": "register 255 needs the wide payload too",
+      "find": "if offset ≥ 255 then offset else 0",
+      "replace": "if offset > 255 then offset else 0"
+    },
+    {
+      "id": "drop_exceptional_roots",
+      "breaks": "a throwing instruction leaves the old destination visible to the handler",
+      "find": "(!write i && normal i) || abrupt i",
+      "replace": "(!write i && (normal i || abrupt i))"
+    }
+  ]
+}
