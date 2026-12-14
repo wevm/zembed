@@ -85,9 +85,26 @@ cp ../nano/target/zembed-os/programs zig-out/bin/bench-os-nano
 
 # Supply a new CSV path. Omit any stacks outside the comparison.
 zig-out/bin/os-driver 20 zig-out/os.csv native rust wasm nano host > zig-out/os.txt
+
+# Compare a complete five-stack run. A tie or loss exits 1 after all rows print.
+jq -Rne --rawfile metrics zig-out/os.txt -f bench/os/compare.jq zig-out/os.csv
 ```
 
 The driver appends to `UPHILL_METRICS` if set. Otherwise it prints lines such as `native: os-1-cold-wall-p50 4617281ns`. A one-round smoke run checks all fleet sizes. Use at least 20 rounds for percentiles.
+
+The [comparison](compare.jq) requires 20–100 rounds and takes worker sizes from the same run's metrics.
+Each SDK faces 67 Nanocode comparisons and 30 host comparisons. The host lacks comparable restore, snapshot, peak memory and size numbers.
+Burst counts once per width and rank. Copy cost stays a hardware control.
+
+## Restore and snapshot size account for every native loss
+
+The [20 rounds](e470039.csv) at `e470039` miss 117 of 291 [comparisons](e470039.txt).
+Zig and Rust each lose 24 to Nanocode, all on restore and snapshot bytes.
+Wasm misses 54 against Nanocode and 15 against the host. Each comparison uses observed ranks without a significance claim.
+
+For 50 warm owners, Zig, Rust and Wasm resume in 40.54, 40.96 and 89.62 ms at p50.
+Nanocode resumes in 17.37 ms. Its snapshots occupy 49,400 bytes against 741,900, 736,050 and 738,800 bytes respectively.
+Wasm takes 1,893 ms for the burst against Nanocode's 427 ms.
 
 ## What each stack runs
 
