@@ -1,18 +1,34 @@
-# Installing zembed
+# Getting started
 
-zembed runs JavaScript inside another application. The application, or host, decides which operations a script may request and how much work it may do. The script runs in a cell.
+Suppose an agent needs a quote for two seats. It can ask for the unit price and calculate the total itself. The application keeps the price list and decides which lookups to allow.
 
-Choose the SDK for the host language. All three can run JavaScript and TypeScript. The walkthrough uses the published TypeScript package on Node.js.
+Install the TypeScript SDK with Node.js 24 or later. It includes the JavaScript interpreter as WebAssembly.
 
 ```sh
-# Install the version used in this manual.
-npm install zembed@0.5.0
+# Install the SDK beside the example.
+npm install zembed@0.7.4
 ```
 
-Save the first example as `manual.mjs` beside the installed package. Run it with `node manual.mjs`. Append later JavaScript examples to that file in order. The strings inside `source` run in the cell. Everything outside them runs in Node.
+Save this example as `quote.mjs` and run `node quote.mjs`. Each JavaScript example in this manual runs on its own.
 
-For a native host, start with [Zig](#zig) or [Rust](#rust). For a process boundary, use the [command line](#cli).
+```js
+// Give the agent one price lookup.
+import { Os } from 'zembed'
+import { javascript } from 'zembed/programs'
 
-> **Edition**
+await using os = await Os.create({
+  programs: [javascript({ tools: { price: () => 21 } })],
+})
+const result = await os.js.exec({
+  source: 'text(2 * await tools.price())',
+})
+console.log(result.status, result.output)
+```
+
+The process prints `exited` and one text item containing `42`. Only the code inside `source` runs on the embedded machine. The host runs `price` and receives the output from `text`.
+
+`Os.create` returns the machine’s owner. `await using` closes it when the module ends. In a service, keep the owner alive and give each request a [narrower view](#permissions).
+
+> **Native hosts**
 >
-> Node.js 23.6 or later. The [package](https://www.npmjs.com/package/zembed/v/0.5.0) includes the WebAssembly modules. The native examples use [zembed db4d4e0](https://github.com/wevm/zembed/tree/db4d4e0e178db77e0958185eec975274787f7b3d) and Zig 0.17.1.
+> The same quote runs in [Zig](#zig) and [Rust](#rust). Use the [cell process](#cli) to drive JavaScript over standard input instead.

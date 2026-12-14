@@ -4,8 +4,13 @@ Start a script that asks the host for a lookup. At the wait, inspect the request
 
 ```js
 // Save the cell before the lookup returns.
-const cell = runtime.start({
-  source: `text(await tools.lookup('Ada'))`,
+import { Os } from 'zembed'
+import { javascript } from 'zembed/programs'
+
+await using os = await Os.create({ programs: [javascript()] })
+const cell = os.js.spawn({
+  allTools: ['lookup'],
+  source: `text(await tools[ALL_TOOLS[0]]('Ada'))`,
 })
 const snapshot = (() => {
   try {
@@ -17,9 +22,10 @@ const snapshot = (() => {
     cell.close()
   }
 })()
+console.log(snapshot.byteLength)
 ```
 
-The pending call names `lookup` and carries the input `Ada`. The snapshot retains the promise, variables, stack and remaining budget. Closing the original cell does not invalidate the copy.
+The pending call names `lookup` and carries the input `Ada`. `allTools` supplies metadata to `ALL_TOOLS`. It grants no permissions. Authorize each manual request before dispatch. The snapshot retains the promise, variables, stack and remaining budget. Closing the original cell does not invalidate the copy.
 
 > **Checkpoint**
 >

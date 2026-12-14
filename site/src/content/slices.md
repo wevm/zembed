@@ -6,7 +6,11 @@ A long loop can run without a single `await`. A positive `slice` lets the host t
 
 ```js
 // Sum the integers from 1 through 10,000.
-const sum = runtime.start({
+import { Os } from 'zembed'
+import { javascript } from 'zembed/programs'
+
+await using os = await Os.create({ programs: [javascript()] })
+const sum = os.js.spawn({
   limits: { slice: 1001, maxChecks: 100 },
   source: `
     let n = 0

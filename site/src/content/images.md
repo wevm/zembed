@@ -16,4 +16,4 @@ For TypeScript, build the wasm target with the same image flags and pass the com
 
 > **Build limits**
 >
-> Setup shares 10 million fuel units and a 16 MiB heap. Each script may occupy up to 4 MiB. [Ledger source](https://github.com/wevm/zembed/tree/db4d4e0e178db77e0958185eec975274787f7b3d/examples/image.js)
+> Setup shares 10 million fuel units and a 16 MiB heap. Each script may occupy up to 4 MiB. [Ledger source](https://github.com/wevm/zembed/tree/f602298/examples/image.js)

@@ -1,22 +1,29 @@
-# Running a cell
+# Programs and runs
 
-Create a runtime once. Each call to `run` creates an independent cell, drives it to completion and releases it. A later call starts with fresh JavaScript globals.
+A program supplies an interpreter. A cell holds one execution of a module. Installing JavaScript once lets the host run many independent modules without reinstalling their tools.
 
 ```js
-// Run a cell and read its first output.
-import { Runtime } from 'zembed'
+// Check which state crosses a run boundary.
+import { Os } from 'zembed'
+import { javascript } from 'zembed/programs'
 
-const runtime = await Runtime.create()
-const result = await runtime.run({
-  source: `text('Hello, Ada!')`,
+await using os = await Os.create({ programs: [javascript()] })
+await os.js.exec({ source: 'globalThis.seats = 2' })
+const next = await os.js.exec({
+  source: 'text([typeof seats, Date.now()])',
 })
-console.log(result.status, result.output)
+console.log(next.output)
 ```
 
-The host receives `done` and one text item. The string in `text()` crosses the boundary. A return value from an ordinary JavaScript function stays inside the cell.
+The second module emits `["undefined",0]`. Each fresh run starts with clean globals, zero clocks and the same random seed. Never use that seed for secrets. A module may use top-level `await`. Call `text` or `image` to return output.
 
-Read `status` before treating the run as successful. A script can emit output and then fail.
+|Use case|Entry point|Host receives|
+|---|---|---|
+|Independent request|`os.js.exec`|A terminal [receipt](#errors).|
+|Related turns|`session.exec`|Output, writes and any guest error.|
+|Approval or custom scheduling|`os.js.spawn`|A live cell at its first stop.|
+|Pause within a conversation|`session.spawn`|A live turn inside the session.|
 
-> **Expected output**
+> **Ownership**
 >
-> `done` and a text item with the value `Hello, Ada!`. Use [manual execution](#states) if the application must save work before completion.
+> A view exposes only fresh runs and further scopes. Keep the owner for sessions, manual cells, restore and shutdown.

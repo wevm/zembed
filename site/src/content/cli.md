@@ -17,4 +17,4 @@ Add `"snapshot":true` to a start or settlement to request a snapshot at a wait. 
 
 > **Wire limits**
 >
-> Each input line may occupy up to 16 MiB. The process omits snapshots larger than 8 MiB before base64 encoding. [Process protocol](https://github.com/wevm/zembed/tree/db4d4e0e178db77e0958185eec975274787f7b3d/specs/018-cells)
+> Each input line may occupy up to 16 MiB. The process omits snapshots larger than 8 MiB before base64 encoding. [Process protocol](https://github.com/wevm/zembed/tree/f602298/specs/javascript/018-cells)

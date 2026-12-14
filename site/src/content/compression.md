@@ -6,4 +6,4 @@ LZ77 compresses repeated patterns in that stream. A thousand unique values can t
 
 > **Further reading**
 >
-> [Shape-delta compression](https://github.com/wevm/zembed/tree/db4d4e0e178db77e0958185eec975274787f7b3d/specs/016-shape-delta-compression) and [restore validation](https://github.com/wevm/zembed/tree/db4d4e0e178db77e0958185eec975274787f7b3d/specs/030-restore-validation) describe the format and its checks.
+> [Shape-delta compression](https://github.com/wevm/zembed/tree/f602298/specs/javascript/016-shape-delta-compression) and [restore validation](https://github.com/wevm/zembed/tree/f602298/specs/javascript/030-restore-validation) describe the format and its checks.

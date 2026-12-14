@@ -1,24 +1,32 @@
 # Calling a host tool
 
-Give the runtime a map of names to functions. A script calls a function through `tools` and awaits the reply. The host receives a JSON value and can return a JSON value or a promise for one.
+Register a function under the name the guest will call. The function accepts one JSON value and returns a JSON value or a promise. Validate the argument before looking up a record.
 
 ```js
-// Expose a single operation to the script.
-const host = await Runtime.create({
-  tools: {
-    greet: name => `Hello, ${name}!`,
-  },
+// Return only a price for the permitted product.
+import { Os } from 'zembed'
+import { javascript } from 'zembed/programs'
+
+await using os = await Os.create({
+  programs: [javascript({
+    tools: {
+      price(product) {
+        if (product !== 'seat') throw Error('Unknown product')
+        return 21
+      },
+    },
+  })],
 })
-const greeting = await host.run({
-  source: `text(await tools.greet('Ada'))`,
+const quote = await os.js.exec({
+  source: `text(await tools.price('seat'))`,
 })
-console.log(greeting.output)
+console.log(quote.output)
 ```
 
-The script produces the same greeting as the first example. This time the host decides how to format the name. In an application, validate the input in the handler before it acts on the request.
+The guest sees `21`. If a handler throws or rejects, the guest can catch `Tool failed`. The original host exception stays private. A call to an ungranted name instead ends a fresh run with `permission-denied`.
 
-A handler also receives a second argument with the call `id` and an abort `signal`. A thrown error rejects the guest promise with `Tool failed`. The guest does not receive the original exception.
+The handler’s second argument carries the cell-local `id` and an abort `signal`. Pass the signal to downstream requests. Keep credentials and account identity in the handler’s closure.
 
-> **Two runtimes**
+> **Concurrent calls**
 >
-> `host` exposes `greet`. The first `runtime` has no registered tools. The examples below keep these names distinct.
+> A guest can issue several calls with `Promise.all`. The fresh-run driver checks the whole batch before dispatch. A denied sibling prevents that batch from starting.

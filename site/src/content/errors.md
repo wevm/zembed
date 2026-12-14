@@ -1,21 +1,36 @@
-# Diagnosing a failed run
+# Reading receipts and errors
 
-First check whether the SDK returned a result or threw. A guest exception returns `failed` with an error and any earlier output. A host operation can throw `Errors.HostError`. Use its `code` rather than matching prose.
+A fresh run returns an `Os.Result` receipt. Check `status` before using the output. A guest can print a price before it discovers a missing field.
+
+|Status|Meaning|
+|---|---|
+|`exited`|The module finished with code `0`.|
+|`failed`|Check `reason` for `guest` or `permission-denied`.|
+|`limited`|Check `limit` for `fuel`, `memoryBytes`, `operations` or `outputBytes`.|
+|`cancelled`|The host aborted the request or closed the owner.|
 
 ```js
 // Inspect a guest exception without losing output.
-const failure = await runtime.run({
+import { Os } from 'zembed'
+import { javascript } from 'zembed/programs'
+
+await using os = await Os.create({ programs: [javascript()] })
+const failure = await os.js.exec({
   source: `text('before'); throw Error('bad input')`,
 })
 if (failure.status === 'failed')
-  console.log(failure.output, failure.error.message)
+  console.log(failure.output, failure.reason)
 ```
 
-The output still contains `before`. The failure message is `Error: bad input`. A rejected host promise from cancellation instead carries the abort reason.
+The output still contains `before`. The reason is `guest`. A request that cannot start throws `Os.HostError` instead. Check `code` for a closed owner (`closed`), a forbidden grant (`denied`), invalid ceilings (`limit`) or malformed options (`unsupported`).
+
+Session turns return `done` or `failed`. A failed turn includes `error.message` and sometimes `error.stack`. Cell operations can also throw `Errors.HostError` with these codes.
 
 |Host error code|What to check|
 |---|---|
 |`closed`|The application used a cell after cleanup.|
+|`busy`|Finish the active turn before starting another.|
+|`session-unavailable`|Check initialization or restore the last usable checkpoint.|
 |`not-paused`|Only call `proceed` after a pause.|
 |`unknown-call`|Use a current pending ID. Do not answer a settled or cleared call.|
 |`invalid-snapshot`|Check the bytes, image, memory ceiling and phase.|
@@ -32,4 +47,4 @@ If a run reports `The cell waits without a pending call.`, the promise has no ex
 
 > **Diagnostics**
 >
-> Use `error.stack` when present. The guest cannot inspect the original exception thrown inside a host handler. [Host errors](https://github.com/wevm/zembed/tree/db4d4e0e178db77e0958185eec975274787f7b3d/bindings/ts/src/Errors.ts)
+> Use `error.stack` when present. The guest cannot inspect the original exception thrown inside a host handler. [Host errors](https://github.com/wevm/zembed/tree/f602298/bindings/ts/src/Errors.ts)

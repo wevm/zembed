@@ -1,23 +1,30 @@
-# Narrowing a runtime’s grants
+# Sharing a narrower view
 
-Use separate policies for custom tools and built-in operations. Omitting a tool map inherits the runtime’s handlers. Passing an empty map removes them for that run.
+Let the owner reserve seats and quote prices. Give the comparison step only the lookup. A view borrows the machine and cannot close it or regain a removed tool.
 
 ```js
-// Restrict this run to an empty tool map.
-const restricted = await host.run({
-  tools: {},
-  source: `
-    try { await tools.greet('Ada') }
-    catch (err) { text(err.message) }
-  `,
+// Remove one tool for the view and the other for one run.
+import { Os } from 'zembed'
+import { javascript } from 'zembed/programs'
+
+await using os = await Os.create({
+  programs: [javascript({
+    tools: { price: () => 21, reserve: () => true },
+  })],
 })
-console.log(restricted.output)
+const quotes = os.scope({ tools: ['price'] })
+console.log(quotes.capabilities)
+const result = await quotes.js.exec({
+  source: 'text(await tools.price())',
+  tools: [],
+})
+console.log(result)
 ```
 
-The guest prints `Unknown tool: greet`. If the runtime sets a tool map, a run may keep a subset of the same handlers. Replacing one with a different function under the same name fails policy validation.
+The view reports `languages: ['js']` and `hostTools: ['price']`. The run fails with `permission-denied`. A later run on `quotes` can still call `price`.
 
-For built-ins, set `sandbox` when creating the runtime. An explicit per-run sandbox replaces inherited access grants within that ceiling. Set an empty runtime policy to prevent runs from adding access.
+Omit `tools`, `programs` or a limit to inherit it. Pass `programs: []` to disable JavaScript. The method still exists, but `exec` rejects before the guest starts. `quotes.scope({ tools: ['reserve'] })` throws `Os.HostError` with code `denied`.
 
-> **Metadata**
+> **Two policies**
 >
-> `allTools` populates the guest’s `ALL_TOOLS` value. It describes tools. It does not register a handler or grant access.
+> Scopes restrict program and tool names. Configure built-in [file and network access](#workspace) separately for owner cells and sessions.

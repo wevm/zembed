@@ -1,24 +1,32 @@
-# Carrying data between cells
+# Carrying named values between turns
 
-Use `stored` to supply named JSON values. Inside the cell, `load` returns a fresh copy or `undefined` for a missing key. Use `store` to write a change back.
+Seed a session with JSON values in `stored`. Guest code reads a copy with `load` and records a change with `store`. A missing key returns `undefined`.
 
 ```js
-// Seed a value, then carry its update forward.
-const first = await runtime.run({
-  stored: { count: 41 },
-  source: `store('count', load('count') + 1)`,
+// Change one key and keep another untouched.
+import { Os } from 'zembed'
+import { javascript } from 'zembed/programs'
+
+await using os = await Os.create({ programs: [javascript()] })
+const session = os.js.session.create({
+  stored: { count: 41, unit: 'seats' },
 })
-const next = await runtime.run({
-  stored: first.stored,
-  source: `text(load('count'))`,
-})
-console.log(next.output)
+try {
+  const first = await session.exec({
+    source: `store('count', load('count') + 1)`,
+  })
+  console.log(first.stored)
+  const next = await session.exec({
+    source: `text([load('count'), load('unit')])`,
+  })
+  console.log(next.output, next.stored)
+} finally {
+  session.close()
+}
 ```
 
-The second cell emits `42` because the host passes the first result into the next run. Reusing a runtime alone does not transfer the values.
-
-For durable storage, persist `result.stored` in the application. Decide whether to commit writes from a failed run. A [snapshot](#snapshots) serves a different purpose: it continues the same computation.
+The first result contains only `count: 42`. The next turn emits `[42,"seats"]` and reports no writes. Merge each turn’s last write per key into the application store. Replacing everything with `first.stored` would lose `unit`.
 
 > **Capacity**
 >
-> The TypeScript start option `storageBytes` defaults to 1 MiB of room for writes. Each write consumes room, including a replacement of an existing key.
+> Set `storageBytes` at creation or on a standalone cell. The default reserves 1 MiB for writes. A [snapshot](#snapshots) also keeps the computation itself.

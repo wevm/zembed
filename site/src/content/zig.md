@@ -1,33 +1,23 @@
 # Embedding with Zig
 
-Install Zig 0.17.1. In a consuming Zig project, fetch the package and expose its `sdk` module to the application’s root module.
+Use Zig 0.17.1 and expose the dependency’s `sdk` module to the host. Pass the application allocator and `Io` to `sdk.Os.create`. Register tool names with a callback and keep its context alive until shutdown.
 
 ```sh
-# Add the dependency to a Zig project.
-zig fetch --save git+https://github.com/wevm/zembed.git
-```
-
-Create the runtime with the application allocator. `runtime.run` takes an `Io` for host work. `runtime.start` leaves the application in charge of tools and timers. Deinitialize each result, cell and runtime after its last use.
-
-The [SDK example](https://github.com/wevm/zembed/tree/db4d4e0e178db77e0958185eec975274787f7b3d/examples/sdk.zig) writes a snapshot into an allocating writer, closes the first cell and resolves the original lookup in a second cell. The following lines come from its `main` function.
-
-```zig
-var restored = try runtime.restore(bytes.written());
-defer restored.deinit();
-const call = restored.state().pending[0];
-if (!std.mem.eql(u8, call.tool, "lookup")) return error.Unexpected;
-if (!call.omitted) return error.Unexpected;
-try restored.resolve(.{ .id = call.id, .value = "42" });
-if (restored.state().status != .done) return error.Unexpected;
-```
-
-The Zig SDK takes JSON bytes for the answer. The string literal `"42"` in Zig contains the two bytes of a JSON number. The restored cell emits the text `42`.
-
-```sh
-# Run the examples in the zembed checkout.
+# Run the native examples from the repository root.
 zig build examples
 ```
 
-> **Expected output**
+The [OS example](https://github.com/wevm/zembed/blob/f602298/examples/os.zig) registers `price` and `hold`. These lines from `main` restrict the quote to one tool. Release the result after reading its output.
+
+```zig
+    // Drop hold before sharing the view.
+    const view = try os.scope(.{ .tools = &.{"price"} });
+    var result = try view.js.exec(.{ .source = "text(2 * await tools.price())" });
+    defer result.deinit();
+```
+
+The program prints `42`. It then closes the owner during a pending call. The active request returns `.cancelled` and the next run on the view returns `error.Closed`. Use `defer os.deinit()` to release the owner.
+
+> **JSON bytes**
 >
-> The SDK example prints `lookup: 42, sum: 42`. Use `restoreScoped` to supply fresh grants. [Zig SDK](https://github.com/wevm/zembed/tree/db4d4e0e178db77e0958185eec975274787f7b3d/src/sdk/root.zig)
+> The tool returns `.value = "21"`. Those two bytes encode a JSON number. The [SDK example](https://github.com/wevm/zembed/blob/f602298/examples/sdk.zig) covers manual calls and snapshots.

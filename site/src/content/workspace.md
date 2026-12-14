@@ -1,5 +1,7 @@
 # Connecting a workspace
 
+Set `sandbox` on `javascript()` for manual cells and sessions. They inherit these grants unless the host supplies a narrower sandbox. Pass `{}` at creation to remove external access from one session. A fresh `os.js.exec` does not inherit these grants.
+
 In a Node image, supply `sandbox.fs.provider` for synchronous file requests. Define `read` and `write` separately as lists of absolute guest paths. Keep the provider bound to the intended workspace.
 
 |Operation|Provider request|
@@ -14,4 +16,4 @@ For simple HTTPS GET requests, choose a Web or Node image. Put exact hostnames i
 
 > **Environment**
 >
-> In the TypeScript Node image, `sandbox.env` names the host variables to copy at start. Keep the list narrow. The [SDK integration examples](https://github.com/wevm/zembed/tree/db4d4e0e178db77e0958185eec975274787f7b3d/bindings/ts/src/Runtime.test.ts) include real workspace operations.
+> In the TypeScript Node image, `sandbox.env` names the host variables to copy at start. Keep the list narrow. The [SDK integration examples](https://github.com/wevm/zembed/tree/f602298/bindings/ts/src/Cell.test.ts) include real workspace operations.

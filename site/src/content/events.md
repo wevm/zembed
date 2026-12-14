@@ -1,20 +1,27 @@
 # Reading output in order
 
-`onEvent` reports effects as the driver receives them. The final `output` array contains only text and images. `stored` holds the resulting key/value map.
+Pass `onEvent` to `session.exec` to observe effects before the driver dispatches calls. The final `output` array contains only text and images. `stored` contains this turn’s writes.
 
 ```js
 // Listen to events in the order the cell emits them.
-const pair = await runtime.run({
-  tools: { double: n => Number(n) * 2 },
-  onEvent: event => console.log(event.type),
-  source: `
-    const values = await Promise.all([
-      tools.double(3), tools.double(7)
-    ])
-    text(values)
-  `,
+import { Os } from 'zembed'
+import { javascript } from 'zembed/programs'
+
+await using os = await Os.create({
+  programs: [javascript({ tools: { double: n => Number(n) * 2 } })],
 })
-console.log(pair.output)
+const session = os.js.session.create()
+try {
+  const pair = await session.exec({
+    onEvent: event => console.log(event.type),
+    source: `text(await Promise.all([
+      tools.double(3), tools.double(7)
+    ]))`,
+  })
+  console.log(pair.output)
+} finally {
+  session.close()
+}
 ```
 
 The host observes `tool`, `tool`, then `text`. The handlers can overlap. `Promise.all` preserves the input order in the result, so the single text item contains `[6,14]`.

@@ -1,21 +1,29 @@
 # Running TypeScript source
 
-The language of the host does not select the language of the script. Enable TypeScript support at runtime creation and set `language` to `ts` on each typed source.
+Select the typed image when installing JavaScript. Choose `language: 'ts'` for each typed turn or manual cell. A later JavaScript turn can use the same functions.
 
 ```js
-// Enable the TypeScript parser for this cell.
-const typed = await Runtime.create({
-  typescript: true,
+// Define a typed function and call it from JavaScript.
+import { Os } from 'zembed'
+import { javascript } from 'zembed/programs'
+
+await using os = await Os.create({
+  programs: [javascript({ typescript: true })],
 })
-const answer = await typed.run({
-  language: 'ts',
-  source: `const n: number = 21; text(n * 2)`,
-})
-console.log(answer.output)
+const session = os.js.session.create()
+try {
+  await session.exec({
+    language: 'ts',
+    source: 'globalThis.total = (n: number) => n * 21',
+  })
+  console.log((await session.exec({ source: 'text(total(2))' })).output)
+} finally {
+  session.close()
+}
 ```
 
-The parser erases the type annotation. The cell runs the multiplication and emits `42`. Run a separate type checker when the application needs static diagnostics.
+The second turn emits `42`. The parser erases annotations. Run a separate type checker for static diagnostics. For a single typed module, use `os.js.spawn` with the same language option.
 
-> **Default syntax**
+> **Syntax selection**
 >
-> A start without `language` uses JavaScript. If the runtime lacks the requested parser, the SDK reports `unsupported-language`.
+> Fresh `os.js.exec` accepts JavaScript source only. A request for TypeScript on an untyped cell image raises `unsupported-language`.

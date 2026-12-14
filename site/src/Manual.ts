@@ -1,6 +1,6 @@
 /** Shared metadata for the browser and agent representations. @module */
 export const description =
-  'Run JavaScript in an app, pause it mid-loop and pick up where it stopped in another process.'
+  'zembed is an embeddable operating system for agents. Choose which programs an agent can run, what it can access and when it must stop.'
 
 /** The repository that owns the manual. */
 export const repository = 'https://github.com/wevm/zembed'

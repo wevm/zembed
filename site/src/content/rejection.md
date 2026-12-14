@@ -4,7 +4,11 @@ Use `reject` to send a deliberate error message to a waiting guest. The guest ca
 
 ```js
 // Let the guest recover from a refused call.
-const request = runtime.start({
+import { Os } from 'zembed'
+import { javascript } from 'zembed/programs'
+
+await using os = await Os.create({ programs: [javascript()] })
+const request = os.js.spawn({
   source: `
     try { await tools.lookup('Ada') }
     catch (err) { text(err.message) }

@@ -1,23 +1,16 @@
 # Embedding with Rust
 
-Use a Rust toolchain that supports edition 2024, with Zig 0.17.1 on `PATH`. The crate builds the native engine through Zig. Add the dependency from the repository in the consuming project.
+Use a Rust toolchain with edition 2024 support and Zig 0.17.1 on `PATH`. The crate builds the native engine through Zig.
 
 ```sh
-# Add the SDK to a Cargo project.
-cargo add --git https://github.com/wevm/zembed zembed
+# Run the quote from the zembed checkout.
+cargo run --example os
 ```
 
-`Runtime::new()` creates a default runtime. Use `Runtime::with_options` for shared handlers and limits. `run` returns a future. The manual API exposes `start`, `state`, `snapshot`, `restore`, `resolve`, `reject` and `proceed`.
+The [Rust host](https://github.com/wevm/zembed/blob/f602298/bindings/rust/examples/os.rs) registers `price` with `os::javascript` and passes that program to `Os::create`. The handler returns a future for `json!(21)`. Await `os.js.exec` on the application executor and check `os::Outcome::Exited(0)` before using the output.
 
-The [Rust example](https://github.com/wevm/zembed/tree/db4d4e0e178db77e0958185eec975274787f7b3d/bindings/rust/examples/cell.rs) starts a TypeScript guest, snapshots its pending call and drops the first cell. The restored cell receives 10,000 and sums the integers across several slices.
+The example prints `[Text("42")]`. Call `os.close()` to stop the machine. For several turns in one realm, follow the [session example](https://github.com/wevm/zembed/blob/f602298/bindings/rust/examples/session.rs). The [cell example](https://github.com/wevm/zembed/blob/f602298/bindings/rust/examples/cell.rs) resumes a pending call manually.
 
-```sh
-# Run from the zembed checkout.
-cargo run --example cell
-```
-
-On `wasm32-unknown-unknown`, install `WasmHost` with wall and monotonic clocks and a seed source before starting a cell. Drive pending timers manually. The automatic driver returns `Error::Timer` on that target.
-
-> **Expected output**
+> **Tool lifetime**
 >
-> `[Output(Text("50005000"))]`. The `web` and `node` Cargo features select larger libraries. [Runtime options](https://github.com/wevm/zembed/tree/db4d4e0e178db77e0958185eec975274787f7b3d/bindings/rust/examples/defaults.rs)
+> The example polls an immediately ready tool with a no-op waker. Use a real executor for a tool that waits on I/O.

@@ -1,35 +1,40 @@
 {
-  "Getting started": {
-    "install": "Installation",
-    "cells": "First cell",
-    "tools": "Host tools",
-    "typescript": "TypeScript"
+  "Introduction": {
+    "install": "Getting started",
+    "why": "Why zembed",
+    "faq": "FAQ",
+    "benchmarks": "Benchmarks"
   },
-  "Inputs and effects": {
+  "OS guides": {
+    "cells": "Programs and runs",
+    "tools": "Host tools",
+    "permissions": "Scopes and grants",
+    "fuel": "Limits",
+    "cancellation": "Cancellation",
+    "errors": "Receipts and errors"
+  },
+  "Session guides": {
+    "sessions": "Persistent sessions",
+    "typescript": "TypeScript",
     "storage": "Stored values",
     "events": "Events",
     "timers": "Timers"
   },
-  "Manual execution": {
+  "Cell guides": {
     "states": "Cell states",
+    "slices": "Slices",
     "snapshots": "Snapshots",
     "restore": "Restore",
     "rejection": "Rejection",
-    "recovery": "Recovery"
-  },
-  "Scheduling": {
-    "slices": "Slices",
-    "fuel": "Limits",
-    "cancellation": "Cancellation"
+    "recovery": "Recovery",
+    "portability": "Portability"
   },
   "Host environment": {
     "libraries": "Libraries",
-    "permissions": "Permissions",
     "workspace": "Files and network",
     "sources": "Clocks and data",
     "realms": "Realms",
-    "images": "Custom images",
-    "portability": "Portability"
+    "images": "Custom images"
   },
   "Native hosts": {
     "zig": "Zig",
@@ -38,7 +43,7 @@
   },
   "Reference": {
     "api": "SDK reference",
-    "errors": "Diagnostics",
+    "machine": "Machine design",
     "compression": "Compression",
     "registers": "Registers",
     "loops": "Hot loops"

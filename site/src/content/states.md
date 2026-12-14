@@ -1,6 +1,6 @@
 # Driving a cell one stop at a time
 
-Choose `start` instead of `run` when a worker must stop between calls. It returns a live cell synchronously. Inspect `cell.state` now and after every operation.
+Choose `os.js.spawn` when a worker must stop between calls. For a turn in an existing realm, use `session.spawn`. Both return a live cell synchronously. Inspect `cell.state` now and after every operation.
 
 |Status|Next action|
 |---|---|
@@ -11,8 +11,36 @@ Choose `start` instead of `run` when a worker must stop between calls. It return
 
 `events` describes the new effects at this stop. `pending` describes work still outstanding at a wait. An older call can remain pending without appearing in the latest events.
 
+```js
+// Resume an approval inside a session, then start a new turn.
+import { Os } from 'zembed'
+import { javascript } from 'zembed/programs'
+
+await using os = await Os.create({ programs: [javascript()] })
+const session = os.js.session.create()
+try {
+  const turn = session.spawn({
+    source: 'globalThis.approved = await tools.approve(42)',
+  })
+  try {
+    const call = turn.state.pending[0]
+    if (call?.type !== 'tool' || call.name !== 'approve')
+      throw Error('Expected approval')
+    const end = turn.resolve({ id: call.id, value: call.input === 42 })
+    if (end.status !== 'done') throw Error(end.status)
+  } finally {
+    turn.close()
+  }
+  console.log((await session.exec({ source: 'text(approved)' })).output)
+} finally {
+  session.close()
+}
+```
+
+The next turn emits `true`. The manual host answered the call directly. No registered handler ran. For a decision that outlives the worker, save `session.snapshot()` at the wait and answer through the restored session’s `current` cell.
+
 A pause carries no report. Continue to the next wait before deciding that an earlier pending call disappeared. Always close manual cells, including on error.
 
 > **Ownership**
 >
-> `close()` releases the cell. Repeated closes have no effect. `run()` handles cleanup automatically.
+> `close()` releases the cell. Repeated closes have no effect. Closing an unfinished session turn discards the session. Save a session checkpoint first.

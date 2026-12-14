@@ -73,7 +73,7 @@ function Page() {
         </main>
       </div>
       <footer>
-        <a href={`${Manual.repository}/tree/db4d4e0`}>zembed / db4d4e0</a>
+        <a href={`${Manual.repository}/tree/f602298`}>zembed / f602298</a>
         <a href="/manual.md">Markdown</a>
         <a href="/llms.txt">llms.txt</a>
         <a href="#start">Back to top ↑</a>

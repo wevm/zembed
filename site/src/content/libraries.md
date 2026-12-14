@@ -1,6 +1,6 @@
 # Selecting a library
 
-The library determines which APIs exist. Choose the smallest one that covers the script. The runtime cannot switch libraries between cells.
+Choose the smallest library that covers the script when registering JavaScript. A library supplies APIs. Host grants determine which external resources those APIs may reach.
 
 |Library|What the cell can use|
 |---|---|
@@ -10,8 +10,13 @@ The library determines which APIs exist. Choose the smallest one that covers the
 
 ```js
 // Select the Web library without network grants.
-const web = await Runtime.create({ lib: ['web'] })
-const encoded = await web.run({
+import { Os } from 'zembed'
+import { javascript } from 'zembed/programs'
+
+await using os = await Os.create({
+  programs: [javascript({ lib: ['web'] })],
+})
+const encoded = await os.js.exec({
   source: `text(new TextEncoder().encode('A')[0])`,
 })
 console.log(encoded.output)

@@ -1,25 +1,27 @@
-# Setting a total budget
+# Setting limits
 
-`slice` determines when the worker returns control. `maxChecks` limits the total work across all slices, waits and restores. A smaller slice does not buy a larger total budget.
-
-|TypeScript option|Default and meaning|
-|---|---|
-|`memoryBytes`|64 MiB of guest heap. The minimum is 1 MiB.|
-|`maxChecks`|1,000,000 checks. Zero means unlimited.|
-|`slice`|Zero disables slice pauses for `start`. For `run`, zero selects 10,000 fuel units per slice.|
+Set per-run ceilings on the machine. Lower either ceiling on a view or for one request. Fuel counts interpreter work, including setup. It does not measure elapsed time or charge for a slow host tool.
 
 ```js
-// Exercise the total budget, not the slice.
-const limited = await runtime.run({
-  limits: { maxChecks: 1 },
+// Bound a loop even if the guest never awaits a tool.
+import { Os } from 'zembed'
+import { javascript } from 'zembed/programs'
+
+await using os = await Os.create({
+  limits: { fuel: 1_000_000, memoryBytes: 8 << 20 },
+  programs: [javascript()],
+})
+const result = await os.js.exec({
+  limits: { fuel: 21_000 },
   source: 'for (;;) {}',
 })
-if (limited.status === 'failed')
-  console.log(limited.error.message)
+if (result.status === 'limited') console.log(result.limit)
 ```
 
-The cell fails with `the cell ran past its step budget`. A check is not a millisecond. Time spent waiting for a host operation needs a separate deadline.
+This prints `fuel`. Fresh runs take an exact positive integer. The OS defaults to 10 billion fuel units and 64 MiB of guest heap. The minimum OS heap is 2 MiB. Both defaults also serve as upper bounds.
 
-> **Set a ceiling**
+Manual cells and sessions require at least 20,000 fuel. They round the ceiling down to whole 10,000-unit intervals. A positive `maxChecks` adds that many intervals to the first one. A [slice](#slices) controls when the host regains control within that budget.
+
+> **Restore**
 >
-> A run inherits omitted limit fields. It cannot raise a finite runtime ceiling for memory or checks. A tighter restore budget counts work already spent.
+> A lower ceiling counts past work. After 60 units spent, a new cap of 70 leaves 10. The [fuel research](https://github.com/wevm/zembed/tree/f602298/specs/javascript/032-sandbox/research) explains the arithmetic.

@@ -12,7 +12,9 @@ test('the HTML, directory and full manual share every chapter in reading order',
   const index = await (await fetch(`${origin}/llms.txt`)).text()
   const full = await (await fetch(`${origin}/llms-full.txt`)).text()
   const ids = [...html.matchAll(/<section id="([\w-]+)"/g)].map((match) => match[1])
-  assert.equal(ids.length, 30)
+  assert.deepEqual(ids.slice(0, 4), ['install', 'why', 'faq', 'benchmarks'])
+  assert.match(full, /Os\.create\(/)
+  assert.doesNotMatch(full, /Runtime\.create\(/)
   assert.equal(new Set(ids).size, ids.length)
   const paths = [...index.matchAll(/\]\(([^)]+\.md)\)/g)].map((match) => match[1]!)
   assert.deepEqual(

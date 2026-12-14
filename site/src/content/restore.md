@@ -4,11 +4,23 @@ Restore the saved bytes. The waiting cell lists its outstanding calls without em
 
 ```js
 // Supply the answer to the original call.
-const resumed = runtime.restore({ snapshot })
+import { Os } from 'zembed'
+import { javascript } from 'zembed/programs'
+
+await using os = await Os.create({ programs: [javascript()] })
+const original = os.js.spawn({ source: `text(await tools.lookup('Ada'))` })
+const snapshot = (() => {
+  try {
+    return original.snapshot()
+  } finally {
+    original.close()
+  }
+})()
+const resumed = os.js.restore({ snapshot })
 try {
   const call = resumed.state.pending[0]
   if (call?.type !== 'tool' ||
-      call.name !== 'lookup')
+      call.name !== 'lookup' || call.input !== 'Ada')
     throw Error('Expected lookup')
   const state = resumed.resolve({
     id: call.id, value: 42,
