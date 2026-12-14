@@ -19,7 +19,7 @@
 
 Zembed is a lightweight OS for agent harnesses. The harness creates an `Os` in Zig, Rust or TypeScript, chooses its [programs](#programs) and sets permissions and resource limits. The agent writes scripts that use the tools the harness exposes.
 
-**Code Mode** scripts can survive a restart. The harness can [save a snapshot](bindings/ts/examples/basic.ts) while a script waits for a tool, then restore it and supply the tool’s result. The script picks up where it left off without repeating the call.
+For example, the [JavaScript](#javascript) program powers **Code Mode**. The agent writes a script that calls tools the harness provides, combines their results and returns only what the model needs.
 
 ## Quick Prompt
 
@@ -29,20 +29,7 @@ Read https://github.com/wevm/zembed#readme, then show me how to let an agent run
 
 ## Usage
 
-**Agent script.** If the harness exposes `Bash`, the agent can check two repositories in parallel and return only the changed test files. The harness runs `Bash` independently of Zembed’s proposed [shell](#shell).
-
-```js
-async function changedTests(repo) {
-  const result = await tools.Bash({ command: `git -C ${repo} diff --name-only HEAD` })
-  if (result.exit_code !== 0) throw new Error(result.stderr)
-  const tests = result.stdout.split('\n').filter(path => path.endsWith('.test.ts'))
-  return { repo, tests }
-}
-
-text(await Promise.all([changedTests('api'), changedTests('web')]))
-```
-
-**Harness setup.** This minimal TypeScript example registers a single `price` tool. The agent supplies only the script in `source`.
+**[TypeScript](bindings/ts/examples/os.ts)**
 
 ```ts
 import { Os } from 'zembed'
@@ -51,9 +38,28 @@ import { javascript } from 'zembed/programs'
 await using os = await Os.create({
   programs: [javascript({ tools: { price: () => 21 } })],
 })
+```
 
-const result = await os.js.exec({ source: 'text(2 * await tools.price())' })
-console.log(result.output)
+**[Zig](examples/os.zig)**
+
+```zig
+    var started: std.Io.Event = .unset;
+    var os = try sdk.Os.create(init.gpa, init.io, .{
+        .programs = &.{sdk.javascript(.{
+            .context = &started,
+            .tools = &.{ "price", "hold" },
+            .tool = tool,
+        })},
+    });
+    defer os.deinit();
+```
+
+**[Rust](bindings/rust/examples/os.rs)**
+
+```rust
+    let price: Tool<'static> = Box::new(|_, _| Box::pin(async { Ok(json!(21)) }));
+    let os = Os::with_program(os::javascript([("price".into(), price)].into()))
+        .map_err(io::Error::other)?;
 ```
 
 ## Installation
