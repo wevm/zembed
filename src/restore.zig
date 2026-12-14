@@ -10,10 +10,16 @@ const invalid = std.math.maxInt(u32);
 // The verifier visits every instruction, even in functions the turn never calls.
 const effects = blk: {
     const names = @typeInfo(bc.Op).@"enum".field_names;
-    var table: [names.len]bc.Effect = undefined;
+    const Entry = packed struct { pop: u3, push: u3, dynamic: bool };
+    var table: [names.len]Entry = undefined;
     for (names) |name| {
         const op = @field(bc.Op, name);
-        table[@backingInt(op)] = bc.effect(op);
+        const effect = bc.effect(op);
+        table[@backingInt(op)] = .{
+            .pop = effect.pop,
+            .push = effect.push,
+            .dynamic = effect.dynamic,
+        };
     }
     break :blk table;
 };
