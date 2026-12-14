@@ -4,7 +4,11 @@ The [binary utilities](../../../src/utils/binary.zig) use the same option parser
 execution. They read one byte slice and write to the caller's bounded stdout and stderr. They never
 open files, start processes or read a clock.
 
-## Options on native and Wasm
+## Motivation
+
+Binary pipelines must preserve NUL bytes and reject expansions beyond the host budget.
+
+## Design
 
 Except for `dd` and `md5`, a final `-` denotes stdin. Numeric arguments use unsigned decimal
 within 32 bits. An unsupported option, operand or number fails inspection. Execution rejects the
@@ -24,10 +28,10 @@ same syntax with `Unsupported` before output.
 | `dd` | `bs=`, `ibs=`, `obs=`, `skip=`, `count=`, `status=none`, `status=noxfer`. Suffixes `b`, `k`/`K`, `M` and `G` scale by 512, 1024, 1024² and 1024³. |
 | `gzip`, `gunzip`, `zcat` | `-c`/`--stdout`/`--to-stdout`, `-d`/`--decompress`/`--uncompress`, `-n`/`--no-name`, `-t`/`--test`. Both aliases decode by default. |
 
-## Bounds and differences
+## Laws and invariants
 
 - **Input.** Stdin and the base encoder's symbol count each fit in 32 bits. Writer exhaustion
-  returns `WriteFailed`. These synchronous calls do not checkpoint or yield to the shell.
+  returns `Limit` through the dispatcher. These synchronous calls do not checkpoint or yield to the shell.
 - **Decoding.** Invalid base input returns status 1. The decoded prefix on malformed padding can
   differ from GNU. Reverse `xxd` rejects nonhex junk rather than guessing where the data starts.
 - **Dumps.** Words use little-endian order on every target. `hexdump -s` indexes stdin like a
@@ -37,6 +41,10 @@ same syntax with `Unsupported` before output.
 - **Gzip.** Encoding uses stored DEFLATE blocks, not size reduction. Decoding accepts concatenated
   members and checks each payload CRC and length. It needs 64 KiB of scratch. The combined expansion
   limit is 64 MiB even for `-t`. Invalid data returns 1. Diagnostics can differ from GNU.
+
+## Alternatives
+
+Stored blocks trade compression for predictable work and a small encoder.
 
 ## Verification
 
@@ -48,4 +56,10 @@ A scratch Zig 0.17.1 host compared stdout, stderr and status in 517 native cases
 input, every byte value, repeated rows, invalid input and concatenated gzip members. GNU gzip also
 decoded five native streams. A Wasm host compared stdout for all 20 names with native defaults.
 
+## References
+
 [Shell overview](../000-overview/README.md)
+
+### Prior art
+
+[RFC 4648](https://www.rfc-editor.org/rfc/rfc4648) defines the alphabets and padding.
