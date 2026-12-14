@@ -1,0 +1,7 @@
+.{
+    .name = .network,
+    .version = "0.0.0",
+    .fingerprint = 0x608487bcc2269fff,
+    .dependencies = .{ .zembed = .{ .path = "../.." } },
+    .paths = .{""},
+}

@@ -2,10 +2,12 @@
 
 ## Network programs
 
-The [program comparison](programs.md) measures `Os.command.exec` against installed curl, GNU Wget
-and Git. Every sample starts one process for one command. The SDK loads Node, the bundled driver,
-the jobs and network Wasm modules, and a fresh SQLite journal. Native clients skip SDK policy and
-journaling.
+The [Node comparison](programs.md) and [native Zig comparison](native.md) rank separate runs.
+Each measures `Os.command.exec` against installed curl, GNU Wget and Git.
+Every sample starts one process for one command.
+
+The Node run loads Node, the bundled driver, the jobs and network Wasm modules, and a fresh SQLite
+journal. The installed commands skip SDK policy and journaling.
 
 All clients use one HTTP/1.1 connection to the same IPv4 loopback listener with `Host: local.test`.
 The SDK transport maps its approved HTTPS origin to this socket. No client pays for TLS or DNS.
@@ -43,6 +45,34 @@ taskset -c 0 node bench/network/programs.mjs 24 2 > bench/network/programs.jsonl
 
 # Regenerate the table from the samples alone.
 node bench/network/programs.mjs --report < bench/network/programs.jsonl > bench/network/programs.md
+```
+
+## Native Zig SDK
+
+The [Zig driver](native.zig) registers one program through `Os.createLite` and runs it to exit.
+Its host uses `std.http.Client` instead of Node HTTP on the same loopback fixture.
+Neither SDK delegates commands to installed programs. The Git heads case includes packet selection.
+
+Both SDKs create a fresh SQLite journal with WAL and `synchronous=FULL`.
+Zig links system SQLite through `Net.Sqlite`. Node uses `node:sqlite`.
+Both commit the claim and outcome. The runner reopens each database after exit.
+The installed commands skip these writes.
+
+The [native table](native.md) includes fresh CLI samples from the same rotation as the Zig driver.
+The driver size excludes shared SQLite and libc. Node runs the fixture and meter orchestration only.
+Install SQLite development files and `pkg-config` before this run.
+
+```sh
+# Build the stripped ReleaseSafe driver and meter from the repository root.
+set -e
+mkdir -p .zig-cache/network
+zig build-exe bench/network/measure.zig -O ReleaseSafe -fstrip -femit-bin=.zig-cache/network/meter
+zig build --build-file bench/network/build.zig \
+  --cache-dir "$PWD/.zig-cache/network/cache" -p "$PWD/zig-out"
+
+# Pin the fixture and clients to separate cores. Keep the Node samples intact.
+taskset -c 0 node bench/network/programs.mjs 24 2 --native > bench/network/native.jsonl
+node bench/network/programs.mjs --report < bench/network/native.jsonl > bench/network/native.md
 ```
 
 ## HTTPS planner controls

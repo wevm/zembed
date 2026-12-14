@@ -27,10 +27,18 @@ function metadata(rounds) {
   const status = fs.readFileSync('/proc/self/status', 'utf8')
   const affinity = status.match(/^Cpus_allowed_list:\s*(.+)$/m)
   assert.match(affinity[1], /^\d+$/, 'Pin the fixture with taskset')
-  const jobs = 'zig-out/bin/zembed-jobs.wasm'
-  const files = { node: process.execPath, bundle, image, jobs, meter }
-  const versions = { node: process.version, bun: run('bun', '-v'), zig: run('zig', 'version'),
-    binaryen: run('wasm-opt', '--version') }
+  const files = { meter }
+  const versions = { node: process.version, zig: run('zig', 'version') }
+  if (process.argv[4] === '--native') {
+    files.native = 'zig-out/bin/network-sdk'
+    versions.sqlite = run('pkg-config', '--modversion', 'sqlite3')
+  } else {
+    assert.equal(process.argv[4], undefined)
+    const jobs = 'zig-out/bin/zembed-jobs.wasm'
+    Object.assign(files, { node: process.execPath, bundle, image, jobs })
+    versions.bun = run('bun', '-v')
+    versions.binaryen = run('wasm-opt', '--version')
+  }
   for (const tool of ['curl', 'wget', 'git']) {
     files[tool] = run('which', tool)
     versions[tool] = run(tool, '--version').split('\n')[0]
@@ -96,15 +104,22 @@ async function collect(meta) {
       const { client, name } = key
       const path = `${dir}/${rows.length}.db`
       const sdk = client.startsWith('sdk-')
-      const args = sdk ? [process.execPath, bundle, String(server.port), name, '1', path,
-        image, client.slice(4), `${dir}/data`] : cli[name][client]
+      const args = (() => {
+        if (!sdk) return cli[name][client]
+        const input = `${dir}/data`
+        const port = String(server.port)
+        const native = meta.binaries.native
+        if (native) return [native.path, port, path, name, client.slice(4), input]
+        return [process.execPath, bundle, port, name, '1', path, image, client.slice(4), input]
+      })()
       const pinned = ['-c', String(meta.clientCpu), meter, ...args]
       const { stdout, stderr } = await exec('taskset', pinned, {
         encoding: 'buffer', timeout: 15000, env: { ...env, PATH: process.env.PATH },
       })
       const body = server.check(name, 1, stdout)
       if (sdk) journal(path, body)
-      rows.push({ ...key, ...JSON.parse(stderr.toString()), bytes: stdout.length,
+      rows.push({ ...key, nativeSha256: meta.binaries.native?.sha256,
+        ...JSON.parse(stderr.toString()), bytes: stdout.length,
         sha256: sha(stdout), journalBytes: sdk ? fs.statSync(path).size : 0 })
     }
   } finally {
@@ -120,6 +135,7 @@ function validate(meta, rows) {
   const outputs = new Map()
   for (const [i, row] of rows.entries()) {
     const { round, name, client, bytes, sha256 } = row
+    assert.equal(row.nativeSha256, meta.binaries.native?.sha256)
     assert.deepEqual({ round, name, client }, keys[i])
     for (const n of [bytes, row.cpuMs, row.wallMs, row.rssKiB]) {
       assert.ok(Number.isFinite(n) && n > 0)
@@ -137,11 +153,18 @@ function checkRounds(n) {
 function report(meta, rows) {
   const { rounds, revision, cpu, clientCpu, fixtureCpu, kernel, versions, binaries } = meta
   const print = line => process.stdout.write(`${line}\n`)
-  print('# Network programs on loopback\n')
+  const native = binaries.native
+  print(native ? '# Native Zig network programs on loopback\n' : '# Network programs on loopback\n')
   print(`The [runner](programs.mjs) checked ${rows.length} fresh processes at \`${revision}\`.`)
   print(`Each row covers ${rounds} rotated rounds on ${cpu}, Linux ${kernel}.`)
   print(`Clients ran on CPU ${clientCpu} and the fixture on CPU ${fixtureCpu}.\n`)
-  print('[Method and commands](README.md#network-programs) · [Raw samples](programs.jsonl)\n')
+  if (native) {
+    print('SDK rows include Zig HTTP and a fresh SQLite journal. CLI rows skip the journal.')
+    print('All clients use plain HTTP. This run ranks only the clients below.\n')
+    print('[Method and commands](README.md#native-zig-sdk) · [Raw samples](native.jsonl)\n')
+  } else {
+    print('[Method and commands](README.md#network-programs) · [Raw samples](programs.jsonl)\n')
+  }
   print('Lower medians win (bold). Wall also shows p95. Both use nearest ranks.\n')
   const labels = { get: 'GET', post: 'POST', raw: 'Git packets', git: 'Git heads' }
   const fields = ['wallMs', 'cpuMs', 'rssKiB']
@@ -176,7 +199,11 @@ function report(meta, rows) {
   print('| Case | SDK | CLI | SDK / CLI | SDK result |\n| --- | --- | --- | ---: | --- |')
   for (const line of comparisons) print(line)
   print('\n## File sizes exclude shared libraries\n')
-  print(`Node ${versions.node}, Bun ${versions.bun}, Zig ${versions.zig}, ${versions.binaryen}.`)
+  if (native) {
+    print(`Zig ${versions.zig} ReleaseSafe, SQLite ${versions.sqlite}.`)
+  } else {
+    print(`Node ${versions.node}, Bun ${versions.bun}, Zig ${versions.zig}, ${versions.binaryen}.`)
+  }
   print(`${versions.curl.split(' (')[0]}, ${versions.wget.split(' built')[0]}, ${versions.git}.\n`)
   print('| File | Bytes |\n| --- | ---: |')
   for (const [key, file] of Object.entries(binaries)) {
