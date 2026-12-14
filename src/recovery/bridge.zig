@@ -28,7 +28,8 @@ comptime {
 const max_input = 4096;
 const magic = "ZJOB0002";
 const Id = [64]u8;
-const Op = enum(u32) { create, cat, reserve, advance, suspend_job, restore, inspect, takeover, cancel, pipe, scope, fork, python, sh, intent, accept, record, cell, batch, authorize, reply, deliver, receipts };
+const files_grant = 4 | cell_grant;
+const Op = enum(u32) { create, cat, reserve, advance, suspend_job, restore, inspect, takeover, cancel, pipe, scope, fork, python, sh, intent, accept, record, cell, batch, authorize, reply, deliver, receipts, files, pending, approve, settle };
 const Error = error{ Invalid, NotFound, Busy, Lost, Nonportable, Denied, Storage, Limited, Programs, Journal };
 
 // The grant requirement pins the decoder. No failed decode falls back to source execution.
@@ -123,6 +124,11 @@ const Header = extern struct {
         }
         const required = if (self.required == batch_tag) cell_grant else self.required;
         if (!valid(self.job) or required & self.grants != required) return error.Storage;
+        if (required == files_grant) {
+            if (grants & required != required) return error.Denied;
+            if (copies_only) return error.Programs;
+            return;
+        }
         const kind = std.enums.fromInt(Kind, self.required) orelse {
             if (required != cell_grant) return error.Storage;
             if (grants & cell_grant == 0) return error.Denied;
@@ -412,7 +418,7 @@ fn inspect(buf: []u8, h: *const Header, id: Id, op: Op, body: []const u8) Error!
         buf[4] = if (h.status == 1) 2 else @intFromBool(read(&h.charge) == 1);
         break :cell body;
     } else job: {
-        const kind: Kind = @fromBackingInt(h.required);
+        const kind: Kind = if (!copies_only and h.required == files_grant) .python else @fromBackingInt(h.required);
         buf[4] = h.status;
         break :job kind.output(body) orelse return error.Storage;
     };
@@ -447,6 +453,128 @@ fn restore(h: *Header, op: Op, grants: u8, fuel: u32, batch: ?Batch) Error!void 
     h.status = 4;
 }
 
+// PY-011. The same reservation pays for one instruction or one settlement. Only a
+// reservation made against an exact pending request can authorize a host operation.
+const Files = struct {
+    const reserved = @backingInt(protocol.State.reserved);
+    // At most one settlement per instruction. The owner enforces its narrower ceiling
+    // before exposing any intent, including one reached on the last paid step.
+    const steps = 2 * 512;
+
+    fn start(h: *Header, id: Id, body: []u8, input: []const u8) Error!u32 {
+        if (h.grants & files_grant != files_grant) return error.Denied;
+        if (copies_only) return error.Programs;
+        if (!valid(id) or input.len <= 33 or input[32] > 3 or
+            std.mem.allEqual(u8, input[0..32], 0)) return error.Invalid;
+        try h.transition(.spawn);
+        h.required = files_grant;
+        h.job = id;
+        return python.startFiles(body, input[33..], .{
+            .binding = input[0..32].*,
+            .read = input[32] & 1 != 0,
+            .write = input[32] & 2 != 0,
+            .fuel = steps,
+        }) orelse error.Nonportable;
+    }
+
+    fn check(h: *const Header, body: []const u8) Error!python.FileState {
+        const view = python.inspectFiles(body) orelse return error.Storage;
+        const paid = read(&h.charge);
+        if (view.used + @as(u32, @intFromBool(h.phase == reserved)) > paid or
+            h.phase == @backingInt(protocol.State.accepted) or
+            view.policy.fuel != steps or
+            std.mem.allEqual(u8, &view.policy.binding, 0) or
+            view.exited != (h.status == 1 or h.status == 4)) return error.Storage;
+        if (view.exited) {
+            const result = python.result(body) orelse return error.Storage;
+            if ((result.code != 0) != (h.status == 4)) return error.Storage;
+        }
+        return view;
+    }
+
+    fn pending(buf: []u8, h: *const Header, view: python.FileState) void {
+        write(buf[0..4], 0);
+        if (h.status != 0) return;
+        const req = view.request orelse return;
+        buf[4] = @intFromBool(h.phase == reserved);
+        buf[5..37].* = view.policy.binding;
+        write(buf[37..41], req.id);
+        buf[41] = @backingInt(req.kind);
+        write(buf[42..46], @intCast(req.path.len));
+        // The checkpoint stores path before data, beyond the response prefix.
+        @memmove(buf[46..][0..req.path.len], req.path);
+        @memmove(buf[46 + req.path.len ..][0..req.data.len], req.data);
+        write(buf[0..4], @intCast(42 + req.path.len + req.data.len));
+    }
+
+    fn approve(h: *Header, view: python.FileState, input: []const u8) Error!void {
+        const req = view.request orelse return error.Busy;
+        if (input.len != 41 + req.path.len + req.data.len or
+            !std.mem.eql(u8, &view.policy.binding, input[0..32]) or read(input[32..36]) != req.id or
+            input[36] != @backingInt(req.kind) or read(input[37..41]) != req.path.len or
+            !std.mem.eql(u8, input[41..][0..req.path.len], req.path) or
+            !std.mem.eql(u8, input[41 + req.path.len ..], req.data)) return error.Denied;
+        try h.reserve();
+    }
+
+    fn receipt(view: python.FileState, input: []const u8) Error!python.Receipt {
+        const req = view.request orelse return error.Busy;
+        if (input.len < 37 or (input[36] != 0 and input.len != 37)) return error.Invalid;
+        if (!std.mem.eql(u8, input[0..32], &view.policy.binding) or read(input[32..36]) != req.id)
+            return error.Denied;
+        if (input.len > 37 and (req.kind != .read or !std.unicode.utf8ValidateSlice(input[37..])))
+            return error.Invalid;
+        return .{ .binding = view.policy.binding, .request = req, .reply = switch (input[36]) {
+            0 => .{ .ok = input[37..] },
+            1 => .missing,
+            2 => .denied,
+            3 => .uncertain,
+            else => return error.Invalid,
+        } };
+    }
+
+    fn advance(h: *Header, body: []u8, len: u32, view: python.FileState, reply: ?python.Receipt) Error!u32 {
+        if (h.phase != reserved) return error.Busy;
+        if ((view.request == null) != (reply == null)) return error.Busy;
+        const step = python.advanceFiles(body, len, view.policy, reply) orelse return error.Nonportable;
+        if (step.exited) {
+            const result = python.result(body[0..step.len]) orelse return error.Storage;
+            h.status = if (result.code == 0) 1 else 4;
+        } else if (read(&h.charge) == read(&h.ceiling)) h.status = 2;
+        try h.transition(if (h.status == 0) .checkpoint else .finish);
+        return step.len;
+    }
+
+    fn run(h: *Header, op: Op, body: []u8, len: u32, input: []const u8, view: python.FileState, grants: u8, fuel: u32) Error!u32 {
+        switch (op) {
+            .approve => try approve(h, view, input),
+            .settle => return advance(h, body, len, view, try receipt(view, input)),
+            .reserve => {
+                if (view.request != null) return error.Busy;
+                try h.reserve();
+            },
+            .advance => return advance(h, body, len, view, null),
+            .restore, .takeover, .scope => {
+                if (op == .scope and h.status != 0) return error.Busy;
+                if (op == .takeover and h.phase == reserved and view.request != null) {
+                    if (fuel < read(&h.charge)) return error.Limited;
+                    h.grants &= grants;
+                    write(&h.ceiling, @min(fuel, read(&h.ceiling)));
+                    return advance(h, body, len, view, .{
+                        .binding = view.policy.binding,
+                        .request = view.request.?,
+                        .reply = .uncertain,
+                    });
+                }
+                try h.claim(op, grants, fuel);
+            },
+            .cancel, .suspend_job => return mutate(h, op, body, len, h.job, ""),
+            else => return error.Nonportable,
+        }
+        return len;
+    }
+};
+
 fn propose(buf: []u8, op: Op, size: u32, input: u32, fuel: u32, grants: u8) Error!void {
     const machine = buf[0..64].*;
     const id = buf[64..128].*;
@@ -471,7 +599,18 @@ fn propose(buf: []u8, op: Op, size: u32, input: u32, fuel: u32, grants: u8) Erro
         });
         const body = head[fixed..];
         const batch = if (journal) try checkJournal(h, op, body[0 .. size - fixed]) else null;
-        switch (op) {
+        if (!copies_only and h.required == files_grant) {
+            const view = try Files.check(h, body[0 .. size - fixed]);
+            switch (op) {
+                .approve, .settle, .pending => if (!std.mem.eql(u8, &id, &h.job)) return error.NotFound,
+                else => {},
+            }
+            if (op == .pending) return Files.pending(buf, h, view);
+            if (op == .inspect) return inspect(buf, h, id, op, body[0 .. size - fixed]);
+            length = fixed + try Files.run(h, op, body, size - fixed, head[size..][0..input], view, grants, fuel);
+        } else switch (op) {
+            .files => length = fixed + try Files.start(h, id, body, head[size..][0..input]),
+            .approve, .settle, .pending => return error.NotFound,
             .intent, .accept, .record, .batch => {
                 if (h.grants & cell_grant == 0) return error.Denied;
                 if (!journal) return error.Journal;
@@ -526,6 +665,9 @@ pub export fn recovery_run(
         .batch, .authorize => max_intent,
         .deliver => max_batch_snapshot + 4,
         .reply => 516,
+        .files => 33 + max_input,
+        .approve => 41 + 12288,
+        .settle => 37 + max_input,
         .cat, .pipe, .python, .sh, .accept, .record => max_input,
         else => 0,
     };

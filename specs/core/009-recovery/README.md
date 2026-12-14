@@ -88,6 +88,14 @@ Only admission accepts source, at most 4,096 bytes. The required mask selects on
 
 The host lends 50 KiB per call. Machine and job names occupy 128 bytes. The checkpoint and any admission input share the remaining 51,072 bytes. The host bounds compilation attempts, wall time and memory separately. Neither codec accepts live capabilities or retries uncertain effects.
 
+### Python file settlements
+
+The [file continuation](../../python/011-continuations/README.md) stores the next instruction or the exact pending file request. Grant mask 20 selects Python plus manual effects. Neither grant authorizes a file operation. The host authenticates the head and binds the invocation to the workspace, tenant, source and program revision.
+
+An instruction reservation never permits dispatch. A pending request stops ordinary steps. Only a fresh reservation for that exact request permits one host call. The host checks the binding, operation, path and bytes before acceptance and fences the destination. File jobs cannot fork.
+
+The settlement consumes that reservation and publishes the next frame in one exchange. Takeover of a reserved file request consumes an uncertain reply instead. It cannot reissue the request. Takeover of a reserved instruction loses one quantum as usual. An unaccepted request can transfer without dispatch.
+
 ### Scopes and forks
 
 Scope narrows an idle or running machine by compare-and-swap. Fork reads a token and matching bytes, then publishes that snapshot only to an absent machine in the same store. A concurrent takeover after that read cannot change the snapshot. No transaction spans two machines.
