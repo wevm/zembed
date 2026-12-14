@@ -3,11 +3,11 @@
 
 mod gates;
 
-use nanocode_gatelog::GateStore;
+use nanocode_gatelog::{GateStore, Session};
 use nanocode_workspace_fs::Digest;
 use serde::{Deserialize, Serialize};
 use std::fs::{self, File};
-use std::io::{self, Read, Seek, Write};
+use std::io::{self, BufRead, Read, Seek, Write};
 use std::path::Path;
 use zembed::os::mount::{Binding, Error, Grants, Reply, Request};
 
@@ -89,33 +89,45 @@ pub(super) struct Locked<'a> {
     dir: &'a Path,
     lock: File,
     claim: Claim,
-    store: Option<&'a dyn GateStore>,
+    gates: Option<(&'a dyn GateStore, &'a Session)>,
 }
 
 impl<'a> Locked<'a> {
-    pub(super) fn open(
-        dir: &'a Path,
-        binding: &Binding,
-        store: Option<&'a dyn GateStore>,
-    ) -> Result<Self, Error> {
+    pub(super) fn open(workspace: &'a crate::Workspace) -> Result<Self, Error> {
+        let dir = &workspace.journal;
         let lock = File::open(dir).map_err(unavailable)?;
         lock.lock().map_err(unavailable)?;
         let file = File::open(dir.join("claim")).map_err(unavailable)?;
-        let claim: Claim =
-            serde_json::from_reader(io::BufReader::new(file)).map_err(unavailable)?;
-        if claim.identity != identity(binding) {
+        let size = file.metadata().map_err(unavailable)?.len();
+        let mut reader = io::BufReader::new(file);
+        let bytes = reader.fill_buf().map_err(unavailable)?;
+        // The locked file is immutable. Stream long identities and short reads from byte zero.
+        let claim: Claim = if bytes.len() as u64 == size {
+            serde_json::from_slice(bytes)
+        } else {
+            serde_json::from_reader(reader)
+        }
+        .map_err(unavailable)?;
+        if claim.identity != identity(&workspace.binding) {
             return Err(Error::Binding);
         }
-        match (&claim.gates, store) {
-            (Some(position), Some(store)) => position.check(store, &claim)?,
-            (None, None) => (),
+        let gates = match (&claim.gates, workspace.gates.as_deref()) {
+            (Some(position), Some(store)) => {
+                // Only the session name and its hash are stable. Never cache the gate head.
+                let session = workspace
+                    .session
+                    .get_or_init(|| Session::new(&position.session));
+                position.check(store, session, &claim)?;
+                Some((store, session))
+            }
+            (None, None) => None,
             _ => return Err(Error::Binding),
-        }
+        };
         Ok(Self {
             dir,
             lock,
             claim,
-            store,
+            gates,
         })
     }
 
@@ -176,8 +188,8 @@ impl<'a> Locked<'a> {
         limit: u32,
         dispatch: impl FnOnce(&Self) -> Result<Reply, Error>,
     ) -> Result<Reply, Error> {
-        if let Some(store) = self.store {
-            return self.run_gated(store, request, limit, dispatch);
+        if let Some(gates) = self.gates {
+            return self.run_gated(gates, request, limit, dispatch);
         }
         let key = Digest::of(request.id.as_bytes()).hex();
         let receipt = format!("{key}.result");

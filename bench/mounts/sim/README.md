@@ -15,6 +15,8 @@ Use Linux, GNU time, Zig 0.17.1 and Rust 1.100.1. Populate Cargo's registry cach
 python3 bench/mounts/sim/compare.py ../nano ../comparison
 # Compare the same jobs with and without the handoff.
 python3 bench/mounts/sim/cost.py ../comparison/mounted
+# Pair guarded jobs with a separate build from 74e1c05.
+python3 bench/mounts/sim/cost.py ../comparison/mounted --before ../previous/mounted
 ```
 
 The script keeps both binaries and four logs in the scratch directory. It adds the
@@ -53,7 +55,11 @@ The crash probe reuses the seed's before or after choice. It does not replace th
 random commit index or exercise every crash subscenario through the adapter. `Dying` cuts
 the in-memory workspace commit. SQLite closes normally in this scenario.
 
-## Process loss
+## Process ownership and loss
+
+One process keeps a worker with B in its cache while a second process replaces B with
+X through the SDK. The first process must reopen its worker exactly once, read X at
+revision 3 and write Y at revision 4. The supervisor serializes access through pipes.
 
 The [supervisor](compare.py) also kills three [publishers](loss.rs) with SIGKILL and
 starts separate recovery processes. Each runtime wrote B at revision 2. Each SDK replacement
@@ -73,14 +79,15 @@ loss on a local filesystem. They do not model power loss or remote failover.
 
 GNU time measured one serial run per row on Linux x86-64, Intel Xeon 2.60 GHz. CPU sums user
 and system time. Cargo used the unoptimized dev profile without debug info or incremental
-builds. The simulator binary grew from 522,261,720 to 529,972,512 bytes.
+builds. The simulator binary grew from 522,261,720 to 530,052,352 bytes.
+The mounted simulator at `74e1c05` measured 530,002,160 bytes.
 
 | Scenario | Checks | Wall s | CPU s | Peak KiB |
 | --- | --- | ---: | ---: | ---: |
-| Stack | Upstream | 17.82 | 18.87 | 248760 |
-| Stack | With mount | 71.60 | 58.44 | 264052 |
-| Crash | Upstream | 98.88 | 98.68 | 151456 |
-| Crash | With mount | 100.35 | 99.68 | 167496 |
+| Stack | Upstream | 16.97 | 17.36 | 251960 |
+| Stack | With mount | 69.50 | 56.88 | 263884 |
+| Crash | Upstream | 98.59 | 98.39 | 158712 |
+| Crash | With mount | 99.54 | 98.81 | 167744 |
 
 Both rows with mounts cost more time and memory. They add checks, SQLite syncs and full
 journal scans to the original work. They do not measure equivalent runtime replacements.
@@ -88,17 +95,25 @@ The [direct store comparison](../nanocode/) measures edits separately with a loc
 
 ## Handoff costs
 
-[Six pairs](cost.py) alternated order for each [workload](cost.rs) on the same dev binary.
+[Six pairs](cost.py) alternated order for each [workload](cost.rs) on two dev binaries.
 Each process used `MemStore`, SQLite gates and 64-byte files. Times include startup, one
 seed write and one warm read. RSS covers the whole process.
 
-| Median | Wall µs per job | CPU µs per job | Peak KiB |
+| Guarded median | Wall µs per job | CPU µs per job | Peak KiB |
 | --- | ---: | ---: | ---: |
-| 10,000 reads without a guard | 57.126 | 57.009 | 62902 |
-| 10,000 reads with a guard | 196.292 | 195.677 | 63214 |
-| 64 SDK replacements and reads with manual reopen | 9983.186 | 6482.688 | 63538 |
-| 64 SDK replacements and reads with handoff | 11505.641 | 7266.867 | 63856 |
+| 10,000 reads at `74e1c05` | 193.305 | 191.126 | 63682 |
+| 10,000 reads with slice parsing and session reuse | 166.109 | 166.448 | 63002 |
+| 64 SDK replacements and reads at `74e1c05` | 9950.743 | 6257.891 | 63806 |
+| 64 SDK replacements and reads with both changes | 10227.140 | 6409.016 | 63906 |
 
-Median within-pair costs rose by 136 µs and 448 KiB for reads and 1,412 µs and 376 KiB
-for replacements. Even a cache hit locks the directory and checks the claim and gate head.
-The unguarded baseline assumes no other writer.
+Reads took less wall and CPU time in all six pairs. Median within-pair costs fell by
+31.6 µs wall, 26.7 µs CPU and 680 KiB peak RSS. Replacement cycles took longer in four
+pairs. Their median costs rose by 216 µs wall, 55 µs CPU and 26 KiB peak RSS.
+
+Separate `Instant` probes in `Locked::open` at `74e1c05` averaged 3.9 µs for directory
+open and lock, 34.8 µs for claim load and validation, and 97.9 µs for the gate check.
+These means cover 10,000 warm reads. The paired binaries omit the probes.
+
+Six more pairs on the new binary measured 55.3 µs unguarded versus 170.2 µs guarded.
+The unguarded path assumes no other writer. A cached session saves a hash, but each job
+still reads the claim and queries SQLite through Nanocode's gate thread.

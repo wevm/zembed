@@ -1,14 +1,20 @@
 // Included by Nanocode's workspace_stack simulation at 3bd6e6f9.
 use nanocode_workspace_fs::{Entry, SqlStore};
 
-// The supervisor kills the publisher with stdin still open. Never continue on EOF.
-fn loss_cut() -> ! {
+// The supervisor keeps stdin open across a cut. Never continue on EOF.
+fn loss_pause(marker: &[u8]) -> std::io::Result<u8> {
     use std::io::{Read, Write};
 
     let mut out = std::io::stdout().lock();
-    if out.write_all(b"CUT\n").and_then(|()| out.flush()).is_ok() {
-        let _ = std::io::stdin().read(&mut [0]);
-    }
+    out.write_all(marker)?;
+    out.flush()?;
+    let mut ack = [0];
+    std::io::stdin().read_exact(&mut ack)?;
+    Ok(ack[0])
+}
+
+fn loss_cut() -> ! {
+    let _ = loss_pause(b"CUT\n");
     std::process::exit(1);
 }
 
@@ -69,8 +75,9 @@ pub(crate) fn loss(mode: &str) -> Result<(), String> {
     use nanocode_store_sqlite::{Sqlite, Synchronous, home_gates};
     use zembed::os::mount::Binding;
 
-    let (case, recover) = match mode {
-        "receipt" | "pending" | "ack" => (mode, false),
+    let (case, reopen) = match mode {
+        "receipt" | "pending" | "ack" | "live" => (mode, false),
+        "takeover" => ("live", true),
         "recover-ack" => ("ack", true),
         "recover-receipt" => ("receipt", true),
         "recover-pending" => ("pending", true),
@@ -81,13 +88,13 @@ pub(crate) fn loss(mode: &str) -> Result<(), String> {
     if mode == "recover-ack" {
         std::fs::remove_dir(owner.join("pending")).map_err(|e| e.to_string())?;
     }
-    if !recover {
+    if !reopen {
         std::fs::create_dir(&dir).map_err(|e| e.to_string())?;
         std::fs::create_dir(&owner).map_err(|e| e.to_string())?;
     }
     let db = Sqlite::open(&dir.join("workspace.sqlite"), Synchronous::Full)
         .map_err(|e| e.to_string())?;
-    let schema = if recover {
+    let schema = if reopen {
         block_on(SqlStore::check(&db))
     } else {
         block_on(SqlStore::migrate(&db))
@@ -112,12 +119,10 @@ pub(crate) fn loss(mode: &str) -> Result<(), String> {
         block_claim: (mode == "ack").then(|| owner.join("pending")),
     });
     let subtree = Subtree(worker(store.clone()));
-    if !recover {
+    if !reopen {
         subtree.0.provision().map_err(|e| e.to_string())?;
     }
-    let runtime_store = sql.clone();
-    let mut handoff = worker(sql).handoff(move || runtime(runtime_store.clone()));
-    loss_effect(mode, &store, subtree, &owner, gates.as_ref(), &mut handoff)
+    loss_run(mode, &store, subtree, &owner, gates.as_ref(), worker(sql))
 }
 
 fn loss_mount(subtree: crate::mounts::Subtree) -> Result<zembed::Os, String> {
@@ -152,6 +157,45 @@ fn loss_head(
         .ok_or_else(|| "missing gate head".to_string())
 }
 
+fn loss_run(
+    mode: &str,
+    store: &LossStore,
+    subtree: crate::mounts::Subtree,
+    owner: &std::path::Path,
+    gates: &dyn nanocode_gatelog::GateStore,
+    worker: zembed_nanocode::Workspace,
+) -> Result<(), String> {
+    let starts = Cell::new(0_u32);
+    let mut handoff = worker.handoff(|| {
+        starts.set(starts.get() + 1);
+        runtime(store.sql.clone())
+    });
+    if !mode.starts_with("recover-") {
+        let read = |files: &Workspace| block_on(files.read(b"/w/file"));
+        assert_eq!(loss_head(owner, gates)?.last, 0);
+        if mode != "takeover" {
+            handoff
+                .run(|files| block_on(files.write(b"/w/file", b"B")))
+                .map_err(|e| e.to_string())??;
+            assert_eq!(handoff.run(read), Ok(Ok(Some(b"B".to_vec()))));
+        }
+        // The runtime commits mkdir /w and then the file, once each.
+        loss_file(&store.sql, 2, b"B")?;
+        if mode == "live" {
+            assert_eq!(starts.get(), 1);
+            assert_eq!(loss_pause(b"LIVE\n").map_err(|e| e.to_string())?, b'X');
+            assert_eq!(handoff.run(read), Ok(Ok(Some(b"X".to_vec()))));
+            handoff
+                .run(|files| block_on(files.write(b"/w/file", b"Y")))
+                .map_err(|e| e.to_string())??;
+            assert_eq!(starts.get(), 2);
+            assert_eq!(loss_head(owner, gates)?.last, 2);
+            return loss_file(&store.sql, 4, b"Y");
+        }
+    }
+    loss_effect(mode, store, subtree, owner, gates, &mut handoff)
+}
+
 fn loss_effect(
     mode: &str,
     store: &LossStore,
@@ -173,14 +217,6 @@ fn loss_effect(
         if mode == "recover-ack" {
             assert_eq!(handoff.run(read), Err(Error::Uncertain));
         }
-    } else {
-        assert_eq!(before.last, 0);
-        handoff
-            .run(|files| block_on(files.write(b"/w/file", b"B")))
-            .map_err(|e| e.to_string())??;
-        assert_eq!(handoff.run(read), Ok(Ok(Some(b"B".to_vec()))));
-        // The runtime commits mkdir /w and then the file, once each.
-        loss_file(&store.sql, 2, b"B")?;
     }
     let os = loss_mount(subtree)?;
     let mount = os.mount().map_err(|e| e.to_string())?;
@@ -199,11 +235,14 @@ fn loss_effect(
         if mode == "ack" {
             assert_eq!(result, Err(Error::Uncertain));
         } else {
-            assert_eq!(mode, "receipt");
+            assert!(matches!(mode, "receipt" | "takeover"));
             assert_eq!(result, written);
         }
         assert_eq!(head()?.last, 2);
         assert_eq!(store.commits.load(Ordering::SeqCst), 1);
+        if mode == "takeover" {
+            return loss_file(&store.sql, 3, b"X");
+        }
         loss_cut();
     }
     assert_eq!(head()?, before);

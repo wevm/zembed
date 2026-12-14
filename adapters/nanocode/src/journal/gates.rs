@@ -20,7 +20,7 @@ const TOOL: &str = "zembed.mount";
 
 #[derive(Serialize, Deserialize)]
 pub(super) struct Position {
-    session: String,
+    pub(super) session: String,
     epoch: u64,
     last: u64,
 }
@@ -46,9 +46,16 @@ impl Position {
         })
     }
 
-    pub(super) fn check(&self, store: &dyn GateStore, claim: &Claim) -> Result<(), Error> {
-        let session = Session::new(&self.session);
-        let tip = block_on(store.tip(&session))
+    pub(super) fn check(
+        &self,
+        store: &dyn GateStore,
+        session: &Session,
+        claim: &Claim,
+    ) -> Result<(), Error> {
+        if session.id() != self.session {
+            return Err(Error::Binding);
+        }
+        let tip = block_on(store.tip(session))
             .map_err(unavailable)?
             .ok_or(Error::Binding)?;
         if tip.head.epoch != self.epoch {
@@ -199,10 +206,9 @@ impl SnapshotSink for NoSnapshot {
 impl Locked<'_> {
     // The directory lock serializes local claims. A gate owner can also change during a blob wait.
     pub(crate) fn before_commit(&self) -> Result<(), Error> {
-        if let Some(store) = self.store {
+        if let Some((store, session)) = self.gates {
             let position = self.claim.gates.as_ref().ok_or(Error::Binding)?;
-            let session = Session::new(&position.session);
-            let tip = block_on(store.tip(&session))
+            let tip = block_on(store.tip(session))
                 .map_err(uncertain)?
                 .ok_or(Error::Binding)?;
             if tip.head.epoch != position.epoch {
@@ -230,16 +236,15 @@ impl Locked<'_> {
 
     pub(super) fn run_gated(
         mut self,
-        store: &dyn GateStore,
+        (store, session): (&dyn GateStore, &Session),
         request: &Request,
         limit: u32,
         dispatch: impl FnOnce(&Self) -> Result<Reply, Error>,
     ) -> Result<Reply, Error> {
         let position = self.claim.gates.as_mut().ok_or(Error::Binding)?;
-        let session = Session::new(&position.session);
         let body = intent(request, &self.claim.identity)?;
         let mut history = History {
-            session: &session,
+            session,
             id: &request.id,
             intent: &body,
             seen: 0,
@@ -249,8 +254,7 @@ impl Locked<'_> {
         };
         // Nanocode 3bd6e6f9 gatelog/src/sqlite.rs restores a sole writer's slot on open_live.
         let OpenedLive::Live(head, _) =
-            block_on(store.open_live(&session, &mut NoSnapshot, &mut history))
-                .map_err(uncertain)?
+            block_on(store.open_live(session, &mut NoSnapshot, &mut history)).map_err(uncertain)?
         else {
             return Err(Error::Uncertain);
         };
@@ -277,9 +281,9 @@ impl Locked<'_> {
         if history.pending.is_some() || self.claim.inflight.is_some() {
             return Err(Error::Uncertain);
         }
-        let first = gate(&session, head, body, Kind::Effect)?;
+        let first = gate(session, head, body, Kind::Effect)?;
         let reserve = self.reserve(&request.id, first.bytes.len() as u64, limit)?;
-        let next = block_on(store.append(&session, head, &first)).map_err(uncertain)?;
+        let next = block_on(store.append(session, head, &first)).map_err(uncertain)?;
         if next != head.after(Kind::Effect, head.next()) {
             return Err(Error::Uncertain);
         }
@@ -289,11 +293,11 @@ impl Locked<'_> {
             Err(Error::Uncertain) => return Err(Error::Uncertain),
             Err(e) => Outcome::Failed(e),
         };
-        let last = gate(&session, next, result(&request.id, &outcome)?, Kind::Reply)?;
+        let last = gate(session, next, result(&request.id, &outcome)?, Kind::Reply)?;
         let refund = reserve
             .checked_sub(last.bytes.len() as u64)
             .ok_or(Error::Uncertain)?;
-        let end = block_on(store.append(&session, next, &last)).map_err(uncertain)?;
+        let end = block_on(store.append(session, next, &last)).map_err(uncertain)?;
         if end != next.after(Kind::Reply, next.next()) {
             return Err(Error::Uncertain);
         }

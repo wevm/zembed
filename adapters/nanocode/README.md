@@ -35,6 +35,10 @@ let bytes = worker.run(|files| block_on(files.read(b"/w/file")))??;
 epoch and fences earlier mounts. A mount claim invalidates the cached worker, even on a
 read. A failed job drops the cache. An unresolved intent blocks runtime access.
 
+Every job reopens the claim under the directory lock. If the claim fits in one buffer,
+the parser reads it as a slice. Longer claims stream through the same buffer. The worker
+reuses the gate session name and hash, then checks the current gate head on every job.
+
 Never reenter the lock or let clones, streams or unfinished work escape. Nanocode's
 detached worker offers no drain operation. Dropping a future cannot guarantee cancellation.
 If a job may still run, stop the owner before transfer and reconcile its effects separately.
@@ -81,14 +85,15 @@ Do not allow independent gate claims or remote writers to bypass this lock for t
 
 ## Integration evidence
 
-`cargo test --locked --offline -j2` ran thirteen cases on Linux. Two writes produced four
+`cargo test --locked --offline -j2` ran fourteen cases on Linux. Two writes produced four
 `MemoryGates` appends. Replay returned `AB` at revision 1 without another append. A new
 read returned `ABC` at revision 2. A lost intent acknowledgment left the workspace at revision 0.
 
 Both modes refused a fresh ID after an ambiguous workspace commit. Both retried the same
 append after a 2-byte grant grew to 1,024 bytes. The cases reopen workers, not processes.
-They cover `MemoryGates` and `MemStore`. The [process cuts](../../bench/mounts/sim/)
-exercise SQLite persistence. Neither suite covers power loss or distributed leases.
+They cover `MemoryGates` and `MemStore`. A gate takeover fences the runtime even when
+the local claim stays unchanged. The [process checks](../../bench/mounts/sim/) exercise
+SQLite persistence and live takeover. Neither suite covers power loss or distributed leases.
 
 ## Upstream limits
 

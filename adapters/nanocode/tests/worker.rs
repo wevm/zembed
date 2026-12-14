@@ -243,7 +243,39 @@ fn runtime_cache_follows_the_publication_epoch() -> Result<(), Error> {
     );
     assert_eq!(runtime.run(inspect)??, 2);
     assert_eq!(starts.get(), 3);
+    // A valid prefix that fills the read buffer cannot hide a malformed tail.
+    let path = host.dir.join("claim");
+    let mut claim = std::fs::read(&path).map_err(unavailable)?;
+    claim.resize(64 << 10, b' ');
+    std::fs::write(&path, &claim).map_err(unavailable)?;
+    assert_eq!(runtime.run(inspect)??, 2);
+    claim.push(b'!');
+    std::fs::write(&path, &claim).map_err(unavailable)?;
+    assert_eq!(runtime.run(inspect), Err(Error::Unavailable));
     host.check(b"BX", 2)
+}
+
+fn gate_session(host: &Host) -> Result<Session, Error> {
+    let claim: serde_json::Value =
+        serde_json::from_reader(std::fs::File::open(host.dir.join("claim")).map_err(unavailable)?)
+            .map_err(unavailable)?;
+    let id = claim
+        .pointer("/gates/session")
+        .and_then(serde_json::Value::as_str)
+        .ok_or(Error::Binding)?;
+    Ok(Session::new(id))
+}
+
+#[test]
+fn unchanged_claim_cannot_hide_gate_takeover() -> Result<(), Error> {
+    let gates = Arc::new(MemoryGates::new());
+    let host = Host::configured("gate-runtime", Some(gates.clone()), 128 << 20)?;
+    let mut runtime = host.worker().handoff(|| Ok::<_, Error>(()));
+    runtime.run(|()| Ok(()))??;
+    block_on(gates.claim(&gate_session(&host)?)).map_err(unavailable)?;
+    assert_eq!(gates.meter().appends, 0);
+    assert_eq!(runtime.run(|()| Ok(())), Err(Error::Fenced));
+    Ok(())
 }
 
 #[test]
@@ -253,14 +285,8 @@ fn takeover_during_blob_wait_fences_publication() -> Result<(), Error> {
     let os = host.os()?;
     let session = os.mount()?;
     session.execute(&append("seed", b"A"))?;
-    let claim: serde_json::Value =
-        serde_json::from_reader(std::fs::File::open(host.dir.join("claim")).map_err(unavailable)?)
-            .map_err(unavailable)?;
-    let id = claim
-        .pointer("/gates/session")
-        .and_then(serde_json::Value::as_str)
-        .ok_or(Error::Binding)?;
-    *host.data.takeover.lock().map_err(|_| Error::Unavailable)? = Some((gates, Session::new(id)));
+    *host.data.takeover.lock().map_err(|_| Error::Unavailable)? =
+        Some((gates, gate_session(&host)?));
     let result = session.execute(&append("late", b"C"));
     host.check(b"A", 1)?;
     assert_eq!(result, Err(Error::Fenced));

@@ -4,11 +4,11 @@
 
 mod journal;
 
-use nanocode_gatelog::GateStore;
+use nanocode_gatelog::{GateStore, Session};
 use nanocode_sync::block_on;
 use nanocode_workspace_fs::{Batch, Blob, Caps, Entry, Failure, Manifest, Refusal, Store};
 use std::path::PathBuf;
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 use std::time::SystemTime;
 use zembed::os::mount::{Binding, Error, Grants, Op, Reply, Request, Worker};
 
@@ -20,6 +20,7 @@ pub struct Workspace {
     ceiling: Grants,
     journal: PathBuf,
     gates: Option<Arc<dyn GateStore>>,
+    session: OnceLock<Session>,
 }
 
 /// A trusted host's private runtime cache. Never distribute the underlying worker or its clones.
@@ -39,7 +40,7 @@ impl<T, F> Handoff<T, F> {
     where
         F: FnMut() -> Result<T, E>,
     {
-        let mut owner = self.workspace.lock()?;
+        let mut owner = journal::Locked::open(&self.workspace)?;
         let epoch = owner.runtime(self.cached.as_ref().map(|(epoch, _)| *epoch))?;
         let worker = match self.cached.take() {
             Some((held, worker)) if held == epoch => worker,
@@ -57,10 +58,6 @@ impl<T, F> Handoff<T, F> {
 }
 
 impl Workspace {
-    fn lock(&self) -> Result<journal::Locked<'_>, Error> {
-        journal::Locked::open(&self.journal, &self.binding, self.gates.as_deref())
-    }
-
     /// Start a private worker on first use and after each transfer from another owner.
     /// The factory must open a fresh view of this binding's store, never clone an existing view.
     pub fn handoff<T, E, F: FnMut() -> Result<T, E>>(self, start: F) -> Handoff<T, F> {
@@ -87,6 +84,7 @@ impl Workspace {
             ceiling,
             journal,
             gates: None,
+            session: OnceLock::new(),
         }
     }
 
@@ -247,11 +245,11 @@ impl Worker for Workspace {
         if !(1..=self.ceiling.max_bytes.min(16 << 20)).contains(&grants.max_bytes) {
             return Err(Error::Limit);
         }
-        self.lock()?.claim(grants)
+        journal::Locked::open(self)?.claim(grants)
     }
 
     fn execute(&self, epoch: u32, request: &Request) -> Result<Reply, Error> {
-        let owner = self.lock()?;
+        let owner = journal::Locked::open(self)?;
         let mut grants = owner.grants(epoch)?;
         grants.read &= self.ceiling.read;
         grants.write &= self.ceiling.write;

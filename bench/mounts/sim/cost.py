@@ -30,13 +30,16 @@ def sample(binary, mode):
     return (int(count), int(size)), (wall, usage.ru_utime + usage.ru_stime, usage.ru_maxrss)
 
 
-def compare(binary, repetitions, pair, unit):
+def compare(binary, repetitions, pair, unit, before=None):
     baseline, candidate = pair
     samples = {mode: [] for mode in pair}
     workload = None
     for index in range(repetitions):
         for mode in pair if index % 2 == 0 else reversed(pair):
-            current, values = sample(binary, mode)
+            if before and mode == baseline:
+                current, values = sample(before, candidate)
+            else:
+                current, values = sample(binary, mode)
             if workload is not None and current != workload:
                 raise ValueError(f'workload mismatch: {current} != {workload}')
             workload = current
@@ -58,6 +61,7 @@ def compare(binary, repetitions, pair, unit):
 if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('binary', type=Path)
+    parser.add_argument('--before', type=Path, help='pair identical guarded jobs across revisions')
     parser.add_argument('--repetitions', type=int, default=6)
     args = parser.parse_args()
     if args.repetitions < 2:
@@ -66,5 +70,8 @@ if __name__ == '__main__':
     print('Whole process including startup, one SDK seed write and one warm read.')
     print('CPU sums user and system time. Differences use paired runs.')
     print('pair mode wall_s cpu_s peak_KiB')
-    compare(mounted, args.repetitions, ('unguarded', 'guarded'), 'steady runtime read')
-    compare(mounted, args.repetitions, ('reopen', 'handoff'), 'SDK replace + runtime read')
+    before = args.before.resolve(strict=True) if args.before else None
+    compare(mounted, args.repetitions, ('before' if before else 'unguarded', 'guarded'),
+            'steady runtime read', before)
+    compare(mounted, args.repetitions, ('before' if before else 'reopen', 'handoff'),
+            'SDK replace + runtime read', before)

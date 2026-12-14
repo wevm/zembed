@@ -99,15 +99,25 @@ def prepare(nano, tree):
 
 
 def loss(tree):
-    for cut in ('receipt', 'ack', 'pending'):
+    for cut in ('receipt', 'ack', 'pending', 'live'):
         with tempfile.TemporaryDirectory(dir=tree) as run:
             env = dict(os.environ, MOUNT_RUN=run, MOUNT_LOSS=cut)
+            marker = b'LIVE\n' if cut == 'live' else b'CUT\n'
             with sp.Popen([tree / 'mounted'], cwd=tree, env=env,
                           stdin=sp.PIPE, stdout=sp.PIPE) as child:
                 try:
                     ready, _, _ = select.select([child.stdout], [], [], 30)
-                    if not ready or os.read(child.stdout.fileno(), 64) != b'CUT\n':
+                    if not ready or os.read(child.stdout.fileno(), 64) != marker:
                         raise RuntimeError(f'{cut}: missing publication marker')
+                    if cut == 'live':
+                        # Serialize the two hosts. Only the SDK process reopens SQLite.
+                        env['MOUNT_LOSS'] = 'takeover'
+                        sp.run([tree / 'mounted'], cwd=tree, env=env, check=True, timeout=30)
+                        child.communicate(input=b'X', timeout=30)
+                        if child.returncode:
+                            raise RuntimeError(f'live: runtime exited {child.returncode}')
+                        print('live handoff read X and wrote Y after cross-process takeover')
+                        continue
                 finally:
                     if child.poll() is None:
                         child.kill()
