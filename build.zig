@@ -144,7 +144,8 @@ fn buildImages(b: *std.Build, tool: *std.Build.Step.Compile, scripts: []const st
     const run = b.addRunArtifact(tool);
     const files = b.addWriteFiles();
     _ = files.addCopyFile(run.addOutputFileArg("realm.img"), "realm.img");
-    _ = files.addCopyFile(run.addOutputFileArg("realm.stored"), "realm.stored");
+    const heap = run.addOutputFileArg("realm.stored");
+    _ = files.addCopyFile(heap, "realm.stored");
     run.addFileArg(b.path("src/cell/prelude.js"));
     _ = files.addCopyFile(run.addOutputFileArg("prelude.lz"), "prelude.lz");
     if (scripts.len != 0 or contract.len != 0) {
@@ -157,9 +158,30 @@ fn buildImages(b: *std.Build, tool: *std.Build.Step.Compile, scripts: []const st
         "pub const bytes: []const u8 = &data;\n";
     const compressed = "pub const bytes = @embedFile(\"realm.img\");\n" ++
         "pub const source = @embedFile(\"prelude.lz\");\n";
+    // An initializer may change any global the sample program needs. Only train on
+    // the standard realm, even when the host embeds its own scripts.
+    const training = if (scripts.len == 0) heap else blk: {
+        const standard = b.addRunArtifact(tool);
+        _ = standard.addOutputFileArg("realm.img");
+        const base = standard.addOutputFileArg("realm.stored");
+        standard.addFileArg(b.path("src/cell/prelude.js"));
+        _ = standard.addOutputFileArg("prelude.lz");
+        break :blk base;
+    };
+    const bootstrap = b.addWriteFiles();
+    _ = bootstrap.addCopyFile(training, "realm.stored");
+    const image = b.createModule(.{ .root_source_file = bootstrap.add("bootstrap.zig", stored) });
+    const backend = jsCellModule(b, b.graph.host, .Debug, image);
+    const generator = devTool(b, "dictionary", "tools/dictionary.zig", &.{
+        .{ .name = "cell", .module = backend },
+        .{ .name = "js", .module = backend.import_table.get("js").? },
+    });
+    const generate = b.addRunArtifact(generator);
+    _ = files.addCopyFile(generate.addOutputFileArg("dictionary.lz"), "dictionary.lz");
+    const dict = "pub const dictionary = @embedFile(\"dictionary.lz\");\n";
     return .{
-        .stored = b.createModule(.{ .root_source_file = files.add("stored.zig", stored) }),
-        .compressed = b.createModule(.{ .root_source_file = files.add("image.zig", compressed) }),
+        .stored = b.createModule(.{ .root_source_file = files.add("stored.zig", stored ++ dict) }),
+        .compressed = b.createModule(.{ .root_source_file = files.add("image.zig", compressed ++ dict) }),
     };
 }
 

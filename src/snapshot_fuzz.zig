@@ -65,11 +65,12 @@ fn record(gpa: std.mem.Allocator, space: *Space) ![]u8 {
 
 const Context = struct {
     space: *Space,
+    plain: []const u8,
     edited: []u8,
 };
 
 fn fuzzOne(context: Context, smith: *testing.Smith) anyerror!void { // tidy: vtable
-    const base = context.space.snapshot;
+    const base = if (smith.value(bool)) context.plain else context.space.snapshot;
     const body_len = base.len - 8;
     const edited = context.edited[0..base.len];
     @memcpy(edited, base);
@@ -100,7 +101,7 @@ fn fuzzOne(context: Context, smith: *testing.Smith) anyerror!void { // tidy: vta
     try testing.expect(js.gc.verify(&space.vm));
 }
 
-const Find = enum { tag, null_object, class, collection_count, inline_cap, props_count };
+const Find = enum { tag, null_object, class, collection_count, array_cap, inline_cap, props_count };
 
 /// Writes one edit into a heap: the first slot of the first raw value cell, or the class of
 /// the first object. A size that overflows the walk cannot pass the writer, which asserts each
@@ -134,6 +135,13 @@ fn plant(heap: []u8, find: Find) !void {
                 const b = std.mem.readInt(u32, heap[at + 40 ..][0..4], .little);
                 std.mem.writeInt(u32, heap[at + 44 ..][0..4], b + 1, .little);
                 return;
+            },
+            .array_cap => if (is_object and class == @backingInt(js.heap.Class.array)) {
+                const o: *js.heap.Object = @ptrCast(@alignCast(heap[at..].ptr));
+                if (o.a != 0) {
+                    o.c = std.math.maxInt(u32);
+                    return;
+                }
             },
             // An inline table whose room runs past its object's cell.
             .inline_cap => if (inline_table) {
@@ -200,9 +208,9 @@ fn plantInterior(vm: *js.vm.Vm) !void {
 }
 
 /// A corpus entry as `fuzzOne` reads it: one edit of `kind` at `at`, with `byte`.
-fn entry(comptime at: u32, comptime kind: u8, comptime byte: u8) *const [7]u8 {
+fn entry(comptime at: u32, comptime kind: u8, comptime byte: u8) *const [8]u8 {
     const where = comptime std.mem.toBytes(std.mem.nativeToLittle(u32, at));
-    const bytes = comptime [_]u8{1} ++ where ++ [_]u8{ kind, byte };
+    const bytes = comptime [_]u8{ kind % 2, 1 } ++ where ++ [_]u8{ kind, byte };
     return &bytes;
 }
 
@@ -217,7 +225,11 @@ test "fuzz: an edited snapshot with a fresh checksum is refused or reads as a so
     // The unedited snapshot reads back.
     try js.snapshot.read(&space.vm, space.buffers, snapshot);
     try testing.expect(space.vm.fp >= 2);
-    const edited = try gpa.alloc(u8, snapshot.len);
+    var plain = std.Io.Writer.Allocating.init(gpa);
+    defer plain.deinit();
+    try js.snapshot.encode(&space.vm, gpa, &plain.writer, &.{}, null, true);
+    try js.snapshot.read(&space.vm, space.buffers, plain.written());
+    const edited = try gpa.alloc(u8, @max(snapshot.len, plain.written().len));
     defer gpa.free(edited);
     // Check the first unknown opcode as well as the largest byte, with a valid checksum.
     for (0..4) |fault| {
@@ -250,6 +262,7 @@ test "fuzz: an edited snapshot with a fresh checksum is refused or reads as a so
         .null_object,
         .class,
         .collection_count,
+        .array_cap,
         .inline_cap,
         .props_count,
     };
@@ -284,7 +297,8 @@ test "fuzz: an edited snapshot with a fresh checksum is refused or reads as a so
         js.snapshot.read(&space.vm, space.buffers, interior.written()),
     );
     // The corpus edits the header, the scalars, the frames, and the heap.
-    try testing.fuzz(Context{ .space = &space, .edited = edited }, fuzzOne, .{ .corpus = &.{
+    const context = Context{ .space = &space, .edited = edited, .plain = plain.written() };
+    try testing.fuzz(context, fuzzOne, .{ .corpus = &.{
         entry(8, 0, 0xff),
         entry(20, 3, 0),
         entry(200, 1, 0),

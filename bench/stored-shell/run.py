@@ -46,7 +46,8 @@ def candidate():
         target.unlink()
     target.mkdir()
     # Copy the SDK package inputs, including new sources outside the Git index.
-    for name in ('build.zig', 'build.zig.zon', 'tools/jsimage.zig', 'tools/pack.zig'):
+    for name in ('build.zig', 'build.zig.zon', 'tools/dictionary.zig', 'tools/jsimage.zig',
+                 'tools/pack.zig'):
         (target / name).parent.mkdir(exist_ok=True)
         shutil.copy2(repo / name, target / name)
     shutil.copytree(repo / 'src', target / 'src')

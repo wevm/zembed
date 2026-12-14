@@ -202,6 +202,19 @@ pub fn compress(
     w: *std.Io.Writer,
     comptime chain_depth: u32,
 ) CompressError!void {
+    return compressAfter(gpa, src, w, chain_depth, 0);
+}
+
+/// Seed the search from an immutable prefix that both ends already hold.
+pub fn compressAfter(
+    gpa: std.mem.Allocator,
+    src: []const u8,
+    w: *std.Io.Writer,
+    comptime chain_depth: u32,
+    prefix_len: usize,
+) CompressError!void {
+    assert(prefix_len <= src.len);
+    assert(prefix_len <= window);
     const bits = bitsFor(src.len);
     const head = try gpa.alloc(u32, @as(usize, 1) << bits);
     defer gpa.free(head);
@@ -209,8 +222,14 @@ pub fn compress(
     // A position indexes the ring at `i % ring`, below `src.len` when the input is shorter.
     const chain = try gpa.alloc(u32, @max(1, @min(ring, src.len)));
     defer gpa.free(chain);
-    var anchor: usize = 0;
+    var anchor = prefix_len;
     var i: usize = 0;
+    while (i < prefix_len and i + min_match <= src.len) : (i += 1) {
+        const h = hash(src[i..], bits);
+        chain[i] = head[h];
+        head[h] = @intCast(i);
+    }
+    i = prefix_len;
     while (i + min_match <= src.len) {
         var best_len: usize = 0;
         var best_at: usize = 0;
@@ -326,8 +345,15 @@ fn copyMatch(span: []u8, offset: usize) void {
 
 /// Decodes `src` into exactly `dst`. Fails on input that is malformed, short, or long.
 pub fn decompress(src: []const u8, dst: []u8) DecodeError!void {
+    return decompressAfter(src, dst, 0);
+}
+
+/// The caller initializes the dictionary at the front of `dst` before decoding.
+pub fn decompressAfter(src: []const u8, dst: []u8, prefix_len: usize) DecodeError!void {
+    assert(prefix_len <= dst.len);
+    assert(prefix_len <= window);
     var in: usize = 0;
-    var out: usize = 0;
+    var out = prefix_len;
     while (true) {
         if (in >= src.len) return error.BadImage;
         const token = src[in];

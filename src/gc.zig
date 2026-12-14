@@ -428,7 +428,7 @@ fn objectFields(ctx: *Ctx, at: u32) void {
     // A collection's `b` entries, `c` of them live, index its entries cell (`natives.zig`), and
     // marking and lookups read them without checks.
     const table = switch (o.class) {
-        .map, .set, .weakmap, .weakset, .registry => true,
+        .array, .map, .set, .weakmap, .weakset, .registry => true,
         else => false,
     };
     if (ctx.mode == .check and table and !entriesFit(ctx.vm, o)) ctx.bad += 1;
@@ -533,13 +533,17 @@ fn cellStart(ctx: *const Ctx, at: u32) bool {
 
 fn entriesFit(vm: *Vm, o: *const heap_mod.Object) bool {
     const heap = &vm.heap;
-    if (o.c > o.b) return false;
-    if (o.a == 0) return o.b == 0;
+    // An array may have a sparse length beyond its dense capacity. Each table entry
+    // holds two values, whereas each dense element holds one.
+    const array = o.class == .array;
+    if (!array and o.c > o.b) return false;
+    const count: u64 = if (array) o.c else @as(u64, o.b) * 2;
+    if (o.a == 0) return count == 0;
     if (o.a % 16 != 0 or o.a < 16 or o.a >= heap.top) return false;
     const h = heap.header(o.a);
     if (h.kind != .raw or h.flags != @backingInt(heap_mod.RawKind.values) or h.size < 16)
         return false;
-    return @as(u64, o.b) * 16 <= h.size - 16;
+    return count * @sizeOf(Value) <= h.size - 16;
 }
 
 fn propsFit(vm: *Vm, o: *const heap_mod.Object) bool {

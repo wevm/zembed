@@ -63,6 +63,7 @@ fn main() -> io::Result<()> {
         "../../src",
         "../../build.zig",
         "../../build.zig.zon",
+        "../../tools/dictionary.zig",
         "../../tools/jsimage.zig",
     ] {
         writeln!(stdout, "cargo:rerun-if-changed={path}")?;

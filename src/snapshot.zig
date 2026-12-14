@@ -93,6 +93,18 @@ pub fn writeImage(
     base: []const u8,
     image: ?*const Image,
 ) WriteError!void {
+    return encode(engine, gpa, writer, base, image, false);
+}
+
+/// Small cells compress the fields and heap together against the same dictionary.
+pub fn encode(
+    engine: *const Vm,
+    gpa: std.mem.Allocator,
+    writer: *std.Io.Writer,
+    base: []const u8,
+    image: ?*const Image,
+    plain: bool,
+) WriteError!void {
     assert(!engine.in_native);
     assert(!engine.gc_retry);
     assert(engine.redirect == .undefined);
@@ -100,7 +112,7 @@ pub fn writeImage(
     var out: Out = .{ .w = writer };
     const w = &out;
     try w.int(u32, magic);
-    try w.int(u32, version);
+    try w.int(u32, if (plain) 14 else version);
     try w.int(u32, engine.heap.top);
     inline for (scalars) |name| try field(w, @field(engine, name));
     try field(w, engine.paused);
@@ -120,7 +132,9 @@ pub fn writeImage(
     if (image) |im| assert(im.base.ptr == base.ptr and im.base.len == base.len);
     try w.int(u64, if (image) |im| im.sum else baseHash(base));
     try writeRealm(w, engine.heap.bytes[0..engine.pinned], base, engine.heap.frozen);
-    try writeRest(w, gpa, engine.heap.bytes[0..engine.heap.top], engine.pinned);
+    if (plain) {
+        try w.all(engine.heap.bytes[engine.pinned..engine.heap.top]);
+    } else try writeRest(w, gpa, engine.heap.bytes[0..engine.heap.top], engine.pinned);
     try writer.writeInt(u64, out.hash.final(), .little);
 }
 
@@ -252,6 +266,7 @@ const Decoder = struct {
     index: []u32,
     count: u32 = 0,
     rest: u32,
+    plain: bool,
 
     // Only plain objects and property payloads can change without invalidating other
     // cells' checks. Their incoming references depend on headers, never on field values.
@@ -281,7 +296,7 @@ const Decoder = struct {
         const h = vm.heap.header(at);
         if (at < vm.pinned) {
             if (h.size > vm.pinned - at) return false;
-        } else d.expand(vm.heap.bytes, at, h);
+        } else if (!d.plain) d.expand(vm.heap.bytes, at, h);
         if (h.kind == .code or (h.kind == .object and h.size >= @sizeOf(heap_mod.Object) and
             (vm.heap.bytes[at + 16] == @backingInt(heap_mod.Class.activation) or
                 vm.heap.bytes[at + 16] == @backingInt(heap_mod.Class.closure))))
@@ -353,7 +368,9 @@ pub fn readImage(
     const sum = std.mem.readInt(u64, snapshot[bytes.len..][0..8], .little);
     if (std.hash.Wyhash.hash(checksum_seed, bytes) != sum) return error.BadSnapshot;
     var r: Reader = .{ .bytes = bytes };
-    if (try r.int(u32) != magic or try r.int(u32) != version) return error.BadSnapshot;
+    if (try r.int(u32) != magic) return error.BadSnapshot;
+    const format = try r.int(u32);
+    if (format != version and format != 14) return error.BadSnapshot;
     const top = try r.int(u32);
     engine.* = .{
         .heap = .init(buffers.memory),
@@ -382,6 +399,7 @@ pub fn readImage(
     _ = engine.heap.bind(buffers.template, engine.pinned) catch return error.BadSnapshot;
     const words = (top / 16 + 31) / 32;
     var decoder: Decoder = .{
+        .plain = format == 14,
         .image = image,
         .index = engine.marks[@min(words, engine.marks.len)..],
         .rest = top,
@@ -424,6 +442,10 @@ fn readHeap(
             return error.BadSnapshot;
         @memcpy(heap[start..][0..len], try r.slice(len));
         if (decoder.image != null and !decoder.changed(arena, start, len)) decoder.image = null;
+    }
+    if (decoder.plain) {
+        @memcpy(heap[pinned..], try r.slice(@intCast(heap.len - pinned)));
+        return;
     }
     const packed_len = try r.int(u32);
     const packed_bytes = try r.slice(packed_len);

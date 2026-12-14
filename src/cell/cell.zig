@@ -814,8 +814,41 @@ pub const Cell = struct {
         const embedded = cell.vm.sources[1];
         defer cell.vm.sources[1] = embedded;
         cell.vm.sources[1] = .{};
+        if (cell.vm.heap.top - cell.vm.pinned < snapshot_collect_bytes and try cell.writeSmall(w)) return;
         js.snapshot.writeImage(cell.vm, cell.gpa, w, cell.all.template, cell.snapshotImage()) catch
             return error.WriteFailed;
+    }
+
+    // No regular expression runs at a stop. Reuse its scratch for a single LZ window.
+    const marker: u32 = 0x7a6a6431;
+    const prefix = std.mem.readInt(u16, realm_image.dictionary[0..2], .little);
+
+    fn window(cell: *Cell) []u8 {
+        const bytes = cell.all.regexp[0..snapshot_collect_bytes];
+        js.lz.decompress(realm_image.dictionary[2..], bytes[0..prefix]) catch unreachable;
+        return bytes;
+    }
+
+    fn writeSmall(cell: *Cell, w: *std.Io.Writer) std.Io.Writer.Error!bool {
+        const bytes = cell.window();
+        var raw = std.Io.Writer.fixed(bytes[prefix..]);
+        js.snapshot.encode(cell.vm, cell.gpa, &raw, cell.all.template, cell.snapshotImage(), true) catch
+            return false;
+        try w.writeInt(u32, marker, .little);
+        try w.writeInt(u16, @intCast(raw.end), .little);
+        js.lz.compressAfter(cell.gpa, bytes[0 .. prefix + raw.end], w, 68, prefix) catch
+            return error.WriteFailed;
+        return true;
+    }
+
+    fn unpack(cell: *Cell, body: []const u8) error{InvalidSnapshot}![]const u8 {
+        if (body.len < 6) return error.InvalidSnapshot;
+        if (std.mem.readInt(u32, body[0..4], .little) != marker) return body;
+        const len: u32 = std.mem.readInt(u16, body[4..6], .little);
+        if (len > snapshot_collect_bytes - prefix) return error.InvalidSnapshot;
+        const bytes = cell.window()[0 .. prefix + len];
+        js.lz.decompressAfter(body[6..], bytes, prefix) catch return error.InvalidSnapshot;
+        return bytes[prefix..];
     }
 
     // One immutable template per embedded module. A concurrent first reader can always
@@ -860,7 +893,8 @@ pub const Cell = struct {
         const own = cell.vm.sources;
         const backing = if (comptime linux_host) populate else null;
         const image = cell.snapshotImage();
-        js.snapshot.readImage(cell.vm, cell.all, bytes[10..], backing, image) catch |err| switch (err) {
+        const body = try cell.unpack(bytes[10..]);
+        js.snapshot.readImage(cell.vm, cell.all, body, backing, image) catch |err| switch (err) {
             error.BadSnapshot => return error.InvalidSnapshot,
             error.OutOfMemory => return error.OutOfMemory,
         };
