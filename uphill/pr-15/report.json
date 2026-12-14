@@ -1,6 +1,6 @@
 {
   "version": 1,
-  "score": 92,
+  "score": 91,
   "categories": [
     {
       "name": "cells",
@@ -16,9 +16,9 @@
           "description": "Start a cell process at once. Restore the realm from its image and touch no memory a cell does not use.",
           "kind": "time",
           "unit": "ns",
-          "value": 910000,
+          "value": 1109000,
           "item": null,
-          "score": 100,
+          "score": 99,
           "target": 2000000,
           "default": 2000000,
           "note": null,
@@ -33,7 +33,7 @@
           "description": "Keep a later cell in an open process cheap. Reuse the process's buffers instead of rebuilding them.",
           "kind": "time",
           "unit": "ns",
-          "value": 39000,
+          "value": 23000,
           "item": null,
           "score": 100,
           "target": 500000,
@@ -50,9 +50,9 @@
           "description": "Hand a nested call to the host and resume on its answer without delay.",
           "kind": "time",
           "unit": "ns",
-          "value": 29800,
+          "value": 17550,
           "item": null,
-          "score": 99,
+          "score": 100,
           "target": 50000,
           "default": 50000,
           "note": null,
@@ -67,7 +67,7 @@
           "description": "Run a numeric loop at the speed of the best engine. Keep dispatch and number arithmetic off the slow path.",
           "kind": "time",
           "unit": "ns",
-          "value": 805500,
+          "value": 986000,
           "item": null,
           "score": 100,
           "target": 250000000,
@@ -84,7 +84,7 @@
           "description": "Call a function at the speed of the best engine. Keep frames in the host's buffers and allocate none per call.",
           "kind": "time",
           "unit": "ns",
-          "value": 4952500,
+          "value": 4299500,
           "item": null,
           "score": 100,
           "target": 11000000,
@@ -101,7 +101,7 @@
           "description": "Parse and stringify JSON at the speed of the best engine.",
           "kind": "time",
           "unit": "ns",
-          "value": 19072500,
+          "value": 16171000,
           "item": null,
           "score": 100,
           "target": 45000000,
@@ -118,7 +118,7 @@
           "description": "Match and replace at the speed of the best engine. Build each result string once, never by repeated concatenation.",
           "kind": "time",
           "unit": "ns",
-          "value": 7999000,
+          "value": 7354500,
           "item": null,
           "score": 98,
           "target": 12000000,
@@ -135,7 +135,7 @@
           "description": "Join, split, and search strings at the speed of the best engine. Build each result string once.",
           "kind": "time",
           "unit": "ns",
-          "value": 12064000,
+          "value": 11250500,
           "item": null,
           "score": 99,
           "target": 21000000,
@@ -152,7 +152,7 @@
           "description": "Fill a Map and sort its objects at the speed of the best engine. Find a key by its hash, never by a scan.",
           "kind": "time",
           "unit": "ns",
-          "value": 146207000,
+          "value": 123764000,
           "item": null,
           "score": 100,
           "target": 370000000,
@@ -169,7 +169,7 @@
           "description": "Settle and await promises at the speed of the best engine.",
           "kind": "time",
           "unit": "ns",
-          "value": 6244500,
+          "value": 5455000,
           "item": null,
           "score": 100,
           "target": 15000000,
@@ -186,7 +186,7 @@
           "description": "Keep an empty cell's memory small. Reserve the heap and buffers without touching them.",
           "kind": "size",
           "unit": "B",
-          "value": 2109440,
+          "value": 2113536,
           "item": null,
           "score": 99,
           "target": 3500000,
@@ -203,7 +203,7 @@
           "description": "Keep a large heap compact. Lay out each object and Map entry in as few bytes as the best engine.",
           "kind": "size",
           "unit": "B",
-          "value": 25714688,
+          "value": 25718784,
           "item": null,
           "score": 94,
           "target": 30000000,
@@ -220,7 +220,7 @@
           "description": "Write a small snapshot. Leave garbage out and encode the heap as compactly as the best engine.",
           "kind": "size",
           "unit": "B",
-          "value": 299620,
+          "value": 298375,
           "item": null,
           "score": 99,
           "target": 600000,
@@ -237,7 +237,7 @@
           "description": "Thaw a snapshot and continue the cell at once.",
           "kind": "time",
           "unit": "ns",
-          "value": 3507000,
+          "value": 3568000,
           "item": null,
           "score": 100,
           "target": 8000000,
@@ -254,7 +254,7 @@
           "description": "Keep the cell's wasm small. Link only the builtins a cell uses, and build with `wasm-opt -Oz`.",
           "kind": "size",
           "unit": "B",
-          "value": 461784,
+          "value": 461188,
           "item": null,
           "score": 62,
           "target": 275000,
@@ -272,7 +272,7 @@
       "title": "Benchmarks",
       "subject": null,
       "description": "Compare peak RSS, wall time and execution for each script, session and snapshot on native and Wasm hosts.",
-      "score": 92,
+      "score": 90,
       "rounds": 8,
       "metrics": [
         {
@@ -281,10 +281,10 @@
           "description": "Keep native elapsed time and session CPU within each workload's budget.",
           "kind": "time",
           "unit": "ns",
-          "value": 29043000,
-          "item": "session-objects",
-          "score": 92,
-          "target": 32000000,
+          "value": 638500,
+          "item": "session-numeric",
+          "score": 87,
+          "target": 600000,
           "default": null,
           "note": null,
           "better": "lower",
@@ -292,212 +292,212 @@
           "rollup": "p90",
           "items": [
             {
-              "name": "stream-search",
-              "value": 6394000,
-              "target": 6000000,
-              "note": null
-            },
-            {
-              "name": "micro-utf16",
-              "value": 1845000,
-              "target": 2000000,
-              "note": null
-            },
-            {
-              "name": "array-pipeline",
-              "value": 8218500,
-              "target": 9000000,
-              "note": null
-            },
-            {
-              "name": "session-objects",
-              "value": 29043000,
-              "target": 32000000,
-              "note": null
-            },
-            {
-              "name": "session-store-long",
-              "value": 27140000,
-              "target": 30000000,
-              "note": null
-            },
-            {
-              "name": "app-schema",
-              "value": 8125000,
-              "target": 9000000,
-              "note": null
-            },
-            {
-              "name": "session-store",
-              "value": 3135000,
-              "target": 3500000,
-              "note": null
-            },
-            {
-              "name": "memory-map-churn",
-              "value": 13250500,
-              "target": 15000000,
-              "note": null
-            },
-            {
-              "name": "stream-pages",
-              "value": 30318000,
-              "target": 35000000,
-              "note": null
-            },
-            {
-              "name": "stream-batches",
-              "value": 124450500,
-              "target": 145000000,
-              "note": null
-            },
-            {
-              "name": "session-warm",
-              "value": 2986500,
-              "target": 3500000,
-              "note": null
-            },
-            {
-              "name": "memory-live-100000",
-              "value": 8956000,
-              "target": 11000000,
-              "note": null
-            },
-            {
-              "name": "session-loops",
-              "value": 976000,
-              "target": 1200000,
-              "note": null
-            },
-            {
-              "name": "session-heap",
-              "value": 1995000,
-              "target": 2500000,
-              "note": null
-            },
-            {
-              "name": "memory-live-10000",
-              "value": 1936000,
-              "target": 2500000,
+              "name": "session-cold",
+              "value": 718000,
+              "target": 600000,
               "note": null
             },
             {
               "name": "memory-u8-1MiB",
-              "value": 1161000,
+              "value": 1751000,
               "target": 1500000,
               "note": null
             },
             {
-              "name": "snapshot-write",
-              "value": 13849000,
-              "target": 18000000,
-              "note": null
-            },
-            {
               "name": "memory-live-1000",
-              "value": 891000,
+              "value": 1333500,
               "target": 1200000,
               "note": null
             },
             {
-              "name": "session-cold",
-              "value": 443500,
+              "name": "session-numeric",
+              "value": 638500,
               "target": 600000,
               "note": null
             },
             {
               "name": "app-shapes-1",
-              "value": 1476500,
-              "target": 2000000,
-              "note": null
-            },
-            {
-              "name": "session-numeric",
-              "value": 420500,
-              "target": 600000,
-              "note": null
-            },
-            {
-              "name": "array-stack",
-              "value": 1400000,
+              "value": 2105000,
               "target": 2000000,
               "note": null
             },
             {
               "name": "session-yield",
-              "value": 413000,
+              "value": 615500,
               "target": 600000,
               "note": null
             },
             {
               "name": "app-shapes-2",
-              "value": 1352000,
+              "value": 2028500,
               "target": 2000000,
               "note": null
             },
             {
-              "name": "session-parallel",
-              "value": 1329500,
+              "name": "micro-utf16",
+              "value": 1990500,
               "target": 2000000,
               "note": null
             },
             {
               "name": "app-shapes-4",
-              "value": 1314000,
+              "value": 1954000,
+              "target": 2000000,
+              "note": null
+            },
+            {
+              "name": "memory-live-10000",
+              "value": 2295000,
+              "target": 2500000,
+              "note": null
+            },
+            {
+              "name": "memory-live-100000",
+              "value": 9995500,
+              "target": 11000000,
+              "note": null
+            },
+            {
+              "name": "session-heap",
+              "value": 2230500,
+              "target": 2500000,
+              "note": null
+            },
+            {
+              "name": "session-objects",
+              "value": 28015000,
+              "target": 32000000,
+              "note": null
+            },
+            {
+              "name": "array-pipeline",
+              "value": 7624500,
+              "target": 9000000,
+              "note": null
+            },
+            {
+              "name": "stream-search",
+              "value": 5077500,
+              "target": 6000000,
+              "note": null
+            },
+            {
+              "name": "micro-closures",
+              "value": 1265000,
+              "target": 1500000,
+              "note": null
+            },
+            {
+              "name": "app-schema",
+              "value": 7530500,
+              "target": 9000000,
+              "note": null
+            },
+            {
+              "name": "session-loops",
+              "value": 980000,
+              "target": 1200000,
+              "note": null
+            },
+            {
+              "name": "array-stack",
+              "value": 1625500,
+              "target": 2000000,
+              "note": null
+            },
+            {
+              "name": "app-generator",
+              "value": 1549500,
               "target": 2000000,
               "note": null
             },
             {
               "name": "memory-u8-4MiB",
-              "value": 1911000,
+              "value": 2323000,
               "target": 3000000,
               "note": null
             },
             {
-              "name": "micro-closures",
-              "value": 906500,
-              "target": 1500000,
+              "name": "memory-map-churn",
+              "value": 11445500,
+              "target": 15000000,
               "note": null
             },
             {
-              "name": "app-generator",
-              "value": 1199500,
+              "name": "session-parallel",
+              "value": 1417500,
               "target": 2000000,
               "note": null
             },
             {
+              "name": "snapshot-write",
+              "value": 12587500,
+              "target": 18000000,
+              "note": null
+            },
+            {
+              "name": "stream-batches",
+              "value": 97916500,
+              "target": 145000000,
+              "note": null
+            },
+            {
               "name": "micro-float",
-              "value": 2088500,
+              "value": 2249000,
               "target": 3500000,
               "note": null
             },
             {
+              "name": "session-store",
+              "value": 2091500,
+              "target": 3500000,
+              "note": null
+            },
+            {
+              "name": "stream-pages",
+              "value": 20643500,
+              "target": 35000000,
+              "note": null
+            },
+            {
+              "name": "session-warm",
+              "value": 2006000,
+              "target": 3500000,
+              "note": null
+            },
+            {
+              "name": "session-store-long",
+              "value": 15880000,
+              "target": 30000000,
+              "note": null
+            },
+            {
               "name": "micro-properties",
-              "value": 2636500,
+              "value": 2358000,
               "target": 4500000,
               "note": null
             },
             {
               "name": "session-sequential",
-              "value": 1567000,
+              "value": 1568000,
               "target": 3000000,
               "note": null
             },
             {
-              "name": "memory-u8-16MiB",
-              "value": 5071500,
-              "target": 10000000,
-              "note": null
-            },
-            {
               "name": "session-journal",
-              "value": 2220500,
+              "value": 2599500,
               "target": 5000000,
               "note": null
             },
             {
+              "name": "memory-u8-16MiB",
+              "value": 4279000,
+              "target": 10000000,
+              "note": null
+            },
+            {
               "name": "session-tools",
-              "value": 10753000,
+              "value": 19252000,
               "target": 45000000,
               "note": null
             }
@@ -509,10 +509,10 @@
           "description": "Run each workload in the shipped Wasm cell within its budget. Exclude Node startup and host waits.",
           "kind": "time",
           "unit": "ns",
-          "value": 1153795921,
-          "item": "session-loops",
-          "score": 91,
-          "target": 1200000000,
+          "value": 35644365,
+          "item": "cpu-calls",
+          "score": 93,
+          "target": 40000000,
           "default": null,
           "note": null,
           "better": "lower",
@@ -520,266 +520,266 @@
           "rollup": "p90",
           "items": [
             {
-              "name": "cpu-calls",
-              "value": 39616516,
-              "target": 40000000,
-              "note": null
-            },
-            {
-              "name": "snapshot-write",
-              "value": 63465248.5,
-              "target": 65000000,
-              "note": null
-            },
-            {
-              "name": "app-shapes-2",
-              "value": 97167970,
-              "target": 100000000,
-              "note": null
-            },
-            {
-              "name": "app-shapes-1",
-              "value": 86675230.5,
-              "target": 90000000,
-              "note": null
-            },
-            {
-              "name": "session-loops",
-              "value": 1153795921,
-              "target": 1200000000,
-              "note": null
-            },
-            {
-              "name": "array-stack",
-              "value": 60521184,
-              "target": 65000000,
-              "note": null
-            },
-            {
               "name": "session-objects",
-              "value": 138820187,
+              "value": 137591026,
               "target": 150000000,
               "note": null
             },
             {
-              "name": "app-shapes-4",
-              "value": 96744963,
-              "target": 105000000,
+              "name": "app-shapes-1",
+              "value": 82262231,
+              "target": 90000000,
               "note": null
             },
             {
-              "name": "array-pipeline",
-              "value": 195731236.5,
-              "target": 215000000,
+              "name": "app-shapes-2",
+              "value": 91383393,
+              "target": 100000000,
               "note": null
             },
             {
-              "name": "cpu-strings",
-              "value": 53929158.5,
-              "target": 60000000,
+              "name": "cpu-objects",
+              "value": 1353061148.5,
+              "target": 1500000000,
               "note": null
             },
             {
-              "name": "session-numeric",
-              "value": 58411504,
+              "name": "cpu-calls",
+              "value": 35644365,
+              "target": 40000000,
+              "note": null
+            },
+            {
+              "name": "array-stack",
+              "value": 57302025.5,
               "target": 65000000,
               "note": null
             },
             {
+              "name": "session-heap",
+              "value": 7045449,
+              "target": 8000000,
+              "note": null
+            },
+            {
+              "name": "memory-live-1000",
+              "value": 785473.5,
+              "target": 900000,
+              "note": null
+            },
+            {
+              "name": "cpu-loop",
+              "value": 734750986,
+              "target": 850000000,
+              "note": null
+            },
+            {
+              "name": "app-shapes-4",
+              "value": 90678352,
+              "target": 105000000,
+              "note": null
+            },
+            {
+              "name": "memory-live-100000",
+              "value": 55721651,
+              "target": 65000000,
+              "note": null
+            },
+            {
+              "name": "session-loops",
+              "value": 1027015367.5,
+              "target": 1200000000,
+              "note": null
+            },
+            {
+              "name": "cpu-strings",
+              "value": 51199874.5,
+              "target": 60000000,
+              "note": null
+            },
+            {
+              "name": "cpu-json",
+              "value": 63678765.5,
+              "target": 75000000,
+              "note": null
+            },
+            {
+              "name": "array-pipeline",
+              "value": 178456832.5,
+              "target": 215000000,
+              "note": null
+            },
+            {
+              "name": "cpu-promises",
+              "value": 18248423,
+              "target": 22000000,
+              "note": null
+            },
+            {
               "name": "app-schema",
-              "value": 161589815,
+              "value": 149101512,
               "target": 180000000,
               "note": null
             },
             {
               "name": "cpu-regexp",
-              "value": 26790364,
+              "value": 24819194.5,
               "target": 30000000,
               "note": null
             },
             {
-              "name": "cpu-json",
-              "value": 66587171.5,
-              "target": 75000000,
-              "note": null
-            },
-            {
-              "name": "cpu-objects",
-              "value": 1323521119.5,
-              "target": 1500000000,
-              "note": null
-            },
-            {
-              "name": "snapshot-thaw",
-              "value": 7048921.5,
-              "target": 8000000,
-              "note": null
-            },
-            {
-              "name": "session-heap",
-              "value": 7039935.5,
-              "target": 8000000,
-              "note": null
-            },
-            {
-              "name": "memory-live-100000",
-              "value": 56964159.5,
-              "target": 65000000,
-              "note": null
-            },
-            {
-              "name": "micro-utf16",
-              "value": 8727215.5,
-              "target": 10000000,
-              "note": null
-            },
-            {
-              "name": "cpu-loop",
-              "value": 737456491.5,
-              "target": 850000000,
-              "note": null
-            },
-            {
-              "name": "stream-pages",
-              "value": 116662351,
-              "target": 135000000,
-              "note": null
-            },
-            {
-              "name": "micro-closures",
-              "value": 20405057,
-              "target": 24000000,
-              "note": null
-            },
-            {
-              "name": "memory-live-1000",
-              "value": 756651,
-              "target": 900000,
-              "note": null
-            },
-            {
-              "name": "memory-live-10000",
-              "value": 5859810,
-              "target": 7000000,
-              "note": null
-            },
-            {
-              "name": "cpu-promises",
-              "value": 18390162,
-              "target": 22000000,
-              "note": null
-            },
-            {
               "name": "session-parallel",
-              "value": 1654402,
+              "value": 1647016.5,
               "target": 2000000,
               "note": null
             },
             {
+              "name": "memory-live-10000",
+              "value": 5727634,
+              "target": 7000000,
+              "note": null
+            },
+            {
+              "name": "micro-utf16",
+              "value": 8180146.5,
+              "target": 10000000,
+              "note": null
+            },
+            {
+              "name": "session-numeric",
+              "value": 52898260,
+              "target": 65000000,
+              "note": null
+            },
+            {
+              "name": "snapshot-write",
+              "value": 52618552.5,
+              "target": 65000000,
+              "note": null
+            },
+            {
               "name": "stream-batches",
-              "value": 661513995.5,
+              "value": 644550560,
               "target": 800000000,
               "note": null
             },
             {
+              "name": "memory-map-churn",
+              "value": 55913420,
+              "target": 70000000,
+              "note": null
+            },
+            {
+              "name": "micro-closures",
+              "value": 19162484,
+              "target": 24000000,
+              "note": null
+            },
+            {
+              "name": "micro-properties",
+              "value": 99743987.5,
+              "target": 125000000,
+              "note": null
+            },
+            {
+              "name": "micro-float",
+              "value": 58929576.5,
+              "target": 75000000,
+              "note": null
+            },
+            {
+              "name": "session-cold",
+              "value": 231159,
+              "target": 300000,
+              "note": null
+            },
+            {
+              "name": "app-generator",
+              "value": 36691765,
+              "target": 50000000,
+              "note": null
+            },
+            {
+              "name": "snapshot-thaw",
+              "value": 5806167.5,
+              "target": 8000000,
+              "note": null
+            },
+            {
               "name": "memory-u8-16MiB",
-              "value": 6581080.5,
+              "value": 5792469,
               "target": 8000000,
               "note": null
             },
             {
               "name": "stream-search",
-              "value": 200723655.5,
+              "value": 175583691.5,
               "target": 245000000,
               "note": null
             },
             {
-              "name": "micro-float",
-              "value": 61028983,
-              "target": 75000000,
-              "note": null
-            },
-            {
-              "name": "memory-map-churn",
-              "value": 56629523,
-              "target": 70000000,
-              "note": null
-            },
-            {
-              "name": "micro-properties",
-              "value": 99317968,
-              "target": 125000000,
-              "note": null
-            },
-            {
-              "name": "app-generator",
-              "value": 39641626,
-              "target": 50000000,
-              "note": null
-            },
-            {
-              "name": "session-store",
-              "value": 6526896.5,
-              "target": 8500000,
+              "name": "stream-pages",
+              "value": 96283619.5,
+              "target": 135000000,
               "note": null
             },
             {
               "name": "session-yield",
-              "value": 145406,
+              "value": 138333.5,
               "target": 200000,
               "note": null
             },
             {
               "name": "memory-u8-1MiB",
-              "value": 1076169.5,
+              "value": 1023204.5,
               "target": 1500000,
               "note": null
             },
             {
-              "name": "session-cold",
-              "value": 212336,
-              "target": 300000,
-              "note": null
-            },
-            {
-              "name": "memory-u8-4MiB",
-              "value": 1747629.5,
-              "target": 2500000,
+              "name": "session-store",
+              "value": 5697496.5,
+              "target": 8500000,
               "note": null
             },
             {
               "name": "session-sequential",
-              "value": 1655381.5,
+              "value": 1574749.5,
+              "target": 2500000,
+              "note": null
+            },
+            {
+              "name": "memory-u8-4MiB",
+              "value": 1526094,
               "target": 2500000,
               "note": null
             },
             {
               "name": "session-store-long",
-              "value": 48723743,
+              "value": 43263256,
               "target": 75000000,
               "note": null
             },
             {
               "name": "cell-start",
-              "value": 6133669.5,
+              "value": 5568036,
               "target": 10000000,
               "note": null
             },
             {
-              "name": "session-tools",
-              "value": 24183902,
-              "target": 40000000,
-              "note": null
-            },
-            {
               "name": "session-warm",
-              "value": 4532482,
+              "value": 3998877.5,
               "target": 8000000,
               "note": null
             },
             {
+              "name": "session-tools",
+              "value": 19701340,
+              "target": 40000000,
+              "note": null
+            },
+            {
               "name": "session-journal",
-              "value": 2862495,
+              "value": 2403756,
               "target": 9000000,
               "note": null
             }
@@ -791,10 +791,10 @@
           "description": "Bound native time from spawn to exit, including session waits and snapshot I/O.",
           "kind": "time",
           "unit": "ns",
-          "value": 5071500,
-          "item": "memory-u8-16MiB",
-          "score": 88,
-          "target": 4800000,
+          "value": 1333500,
+          "item": "memory-live-1000",
+          "score": 91,
+          "target": 1400000,
           "default": null,
           "note": null,
           "better": "lower",
@@ -802,267 +802,267 @@
           "rollup": "p90",
           "items": [
             {
-              "name": "session-store-long",
-              "value": 39675500,
-              "target": 31000000,
-              "note": null
-            },
-            {
-              "name": "stream-pages",
-              "value": 30318000,
-              "target": 24000000,
-              "note": null
-            },
-            {
-              "name": "session-warm",
-              "value": 4252000,
-              "target": 3500000,
-              "note": null
-            },
-            {
-              "name": "session-store",
-              "value": 4493000,
-              "target": 3700000,
-              "note": null
-            },
-            {
-              "name": "memory-u8-16MiB",
-              "value": 5071500,
-              "target": 4800000,
-              "note": null
-            },
-            {
-              "name": "session-loops",
-              "value": 1271500,
-              "target": 1400000,
-              "note": null
-            },
-            {
-              "name": "stream-batches",
-              "value": 124450500,
-              "target": 140000000,
-              "note": null
-            },
-            {
-              "name": "cpu-objects",
-              "value": 146971500,
-              "target": 170000000,
-              "note": null
-            },
-            {
-              "name": "stream-search",
-              "value": 6394000,
-              "target": 7400000,
-              "note": null
-            },
-            {
-              "name": "cpu-json",
-              "value": 19117000,
-              "target": 23000000,
-              "note": null
-            },
-            {
-              "name": "cpu-promises",
-              "value": 6311500,
-              "target": 7600000,
-              "note": null
-            },
-            {
-              "name": "array-pipeline",
-              "value": 8218500,
-              "target": 9900000,
-              "note": null
-            },
-            {
-              "name": "memory-map-churn",
-              "value": 13250500,
-              "target": 16000000,
-              "note": null
-            },
-            {
-              "name": "snapshot-thaw",
-              "value": 3548000,
-              "target": 4300000,
-              "note": null
-            },
-            {
-              "name": "snapshot-write",
-              "value": 13849000,
-              "target": 17000000,
-              "note": null
-            },
-            {
-              "name": "session-sequential",
-              "value": 2469500,
-              "target": 3100000,
-              "note": null
-            },
-            {
-              "name": "session-parallel",
-              "value": 1887000,
-              "target": 2400000,
-              "note": null
-            },
-            {
-              "name": "cpu-calls",
-              "value": 4963000,
-              "target": 6400000,
-              "note": null
-            },
-            {
-              "name": "micro-utf16",
-              "value": 1845000,
-              "target": 2400000,
-              "note": null
-            },
-            {
-              "name": "memory-u8-4MiB",
-              "value": 1911000,
-              "target": 2500000,
-              "note": null
-            },
-            {
-              "name": "cpu-strings",
-              "value": 12075500,
-              "target": 16000000,
-              "note": null
-            },
-            {
-              "name": "session-objects",
-              "value": 29394000,
-              "target": 39000000,
-              "note": null
-            },
-            {
-              "name": "cell-start",
-              "value": 965000,
-              "target": 1300000,
-              "note": null
-            },
-            {
-              "name": "app-schema",
-              "value": 8125000,
-              "target": 11000000,
-              "note": null
-            },
-            {
-              "name": "array-stack",
-              "value": 1400000,
-              "target": 1900000,
-              "note": null
-            },
-            {
-              "name": "micro-properties",
-              "value": 2636500,
-              "target": 3600000,
-              "note": null
-            },
-            {
-              "name": "cpu-regexp",
-              "value": 8021000,
-              "target": 11000000,
-              "note": null
-            },
-            {
-              "name": "session-heap",
-              "value": 2084000,
-              "target": 2900000,
-              "note": null
-            },
-            {
-              "name": "memory-live-10000",
-              "value": 1936000,
-              "target": 2700000,
-              "note": null
-            },
-            {
-              "name": "app-generator",
-              "value": 1199500,
-              "target": 1700000,
-              "note": null
-            },
-            {
-              "name": "memory-live-100000",
-              "value": 8956000,
-              "target": 13000000,
-              "note": null
-            },
-            {
-              "name": "session-numeric",
-              "value": 514500,
-              "target": 770000,
-              "note": null
-            },
-            {
-              "name": "cpu-loop",
-              "value": 796500,
-              "target": 1200000,
-              "note": null
-            },
-            {
               "name": "session-cold",
-              "value": 546500,
+              "value": 861500,
               "target": 830000,
               "note": null
             },
             {
-              "name": "session-journal",
-              "value": 3576500,
-              "target": 5500000,
-              "note": null
-            },
-            {
-              "name": "micro-closures",
-              "value": 906500,
-              "target": 1400000,
-              "note": null
-            },
-            {
               "name": "memory-u8-1MiB",
-              "value": 1161000,
+              "value": 1751000,
               "target": 1800000,
               "note": null
             },
             {
               "name": "app-shapes-2",
-              "value": 1352000,
+              "value": 2028500,
               "target": 2100000,
               "note": null
             },
             {
-              "name": "app-shapes-1",
-              "value": 1476500,
-              "target": 2300000,
+              "name": "session-numeric",
+              "value": 740500,
+              "target": 770000,
               "note": null
             },
             {
               "name": "memory-live-1000",
-              "value": 891000,
+              "value": 1333500,
               "target": 1400000,
               "note": null
             },
             {
               "name": "app-shapes-4",
-              "value": 1314000,
+              "value": 1954000,
               "target": 2100000,
               "note": null
             },
             {
+              "name": "memory-u8-4MiB",
+              "value": 2323000,
+              "target": 2500000,
+              "note": null
+            },
+            {
+              "name": "app-shapes-1",
+              "value": 2105000,
+              "target": 2300000,
+              "note": null
+            },
+            {
+              "name": "app-generator",
+              "value": 1549500,
+              "target": 1700000,
+              "note": null
+            },
+            {
+              "name": "micro-closures",
+              "value": 1265000,
+              "target": 1400000,
+              "note": null
+            },
+            {
+              "name": "session-loops",
+              "value": 1251000,
+              "target": 1400000,
+              "note": null
+            },
+            {
               "name": "session-yield",
-              "value": 499500,
+              "value": 714000,
               "target": 800000,
               "note": null
             },
             {
-              "name": "micro-float",
-              "value": 2088500,
-              "target": 4000000,
+              "name": "memory-u8-16MiB",
+              "value": 4279000,
+              "target": 4800000,
+              "note": null
+            },
+            {
+              "name": "session-sequential",
+              "value": 2703500,
+              "target": 3100000,
+              "note": null
+            },
+            {
+              "name": "cell-start",
+              "value": 1124500,
+              "target": 1300000,
+              "note": null
+            },
+            {
+              "name": "stream-pages",
+              "value": 20643500,
+              "target": 24000000,
+              "note": null
+            },
+            {
+              "name": "array-stack",
+              "value": 1625500,
+              "target": 1900000,
+              "note": null
+            },
+            {
+              "name": "session-journal",
+              "value": 4683500,
+              "target": 5500000,
+              "note": null
+            },
+            {
+              "name": "memory-live-10000",
+              "value": 2295000,
+              "target": 2700000,
+              "note": null
+            },
+            {
+              "name": "snapshot-thaw",
+              "value": 3643000,
+              "target": 4300000,
+              "note": null
+            },
+            {
+              "name": "cpu-loop",
+              "value": 1010500,
+              "target": 1200000,
+              "note": null
+            },
+            {
+              "name": "session-parallel",
+              "value": 2019500,
+              "target": 2400000,
+              "note": null
+            },
+            {
+              "name": "session-warm",
+              "value": 2907500,
+              "target": 3500000,
+              "note": null
+            },
+            {
+              "name": "micro-utf16",
+              "value": 1990500,
+              "target": 2400000,
               "note": null
             },
             {
               "name": "session-tools",
-              "value": 18017000,
+              "value": 40620000,
               "target": 50000000,
+              "note": null
+            },
+            {
+              "name": "session-store",
+              "value": 2982500,
+              "target": 3700000,
+              "note": null
+            },
+            {
+              "name": "session-heap",
+              "value": 2319000,
+              "target": 2900000,
+              "note": null
+            },
+            {
+              "name": "cpu-objects",
+              "value": 134046000,
+              "target": 170000000,
+              "note": null
+            },
+            {
+              "name": "session-store-long",
+              "value": 24051500,
+              "target": 31000000,
+              "note": null
+            },
+            {
+              "name": "array-pipeline",
+              "value": 7624500,
+              "target": 9900000,
+              "note": null
+            },
+            {
+              "name": "memory-live-100000",
+              "value": 9995500,
+              "target": 13000000,
+              "note": null
+            },
+            {
+              "name": "snapshot-write",
+              "value": 12587500,
+              "target": 17000000,
+              "note": null
+            },
+            {
+              "name": "cpu-promises",
+              "value": 5622000,
+              "target": 7600000,
+              "note": null
+            },
+            {
+              "name": "cpu-strings",
+              "value": 11628000,
+              "target": 16000000,
+              "note": null
+            },
+            {
+              "name": "session-objects",
+              "value": 28303000,
+              "target": 39000000,
+              "note": null
+            },
+            {
+              "name": "memory-map-churn",
+              "value": 11445500,
+              "target": 16000000,
+              "note": null
+            },
+            {
+              "name": "cpu-json",
+              "value": 16233500,
+              "target": 23000000,
+              "note": null
+            },
+            {
+              "name": "stream-batches",
+              "value": 97916500,
+              "target": 140000000,
+              "note": null
+            },
+            {
+              "name": "stream-search",
+              "value": 5077500,
+              "target": 7400000,
+              "note": null
+            },
+            {
+              "name": "cpu-regexp",
+              "value": 7546500,
+              "target": 11000000,
+              "note": null
+            },
+            {
+              "name": "app-schema",
+              "value": 7530500,
+              "target": 11000000,
+              "note": null
+            },
+            {
+              "name": "cpu-calls",
+              "value": 4312000,
+              "target": 6400000,
+              "note": null
+            },
+            {
+              "name": "micro-properties",
+              "value": 2358000,
+              "target": 3600000,
+              "note": null
+            },
+            {
+              "name": "micro-float",
+              "value": 2249000,
+              "target": 4000000,
               "note": null
             }
           ]
@@ -1073,7 +1073,7 @@
           "description": "Keep the peak resident memory of each native workload small.",
           "kind": "size",
           "unit": "B",
-          "value": 2109440,
+          "value": 2113536,
           "item": "micro-closures",
           "score": 88,
           "target": 2000000,
@@ -1085,145 +1085,145 @@
           "items": [
             {
               "name": "memory-live-1000",
-              "value": 2240512,
+              "value": 2244608,
               "target": 2100000,
               "note": null
             },
             {
               "name": "cell-start",
-              "value": 2109440,
+              "value": 2113536,
               "target": 2000000,
               "note": null
             },
             {
               "name": "cpu-loop",
-              "value": 2109440,
+              "value": 2113536,
               "target": 2000000,
               "note": null
             },
             {
               "name": "cpu-calls",
-              "value": 2109440,
+              "value": 2113536,
               "target": 2000000,
               "note": null
             },
             {
               "name": "app-shapes-1",
-              "value": 2109440,
+              "value": 2113536,
               "target": 2000000,
               "note": null
             },
             {
               "name": "app-shapes-2",
-              "value": 2109440,
+              "value": 2113536,
               "target": 2000000,
               "note": null
             },
             {
               "name": "app-shapes-4",
-              "value": 2109440,
+              "value": 2113536,
               "target": 2000000,
               "note": null
             },
             {
               "name": "app-generator",
-              "value": 2109440,
+              "value": 2113536,
               "target": 2000000,
               "note": null
             },
             {
               "name": "array-stack",
-              "value": 2109440,
+              "value": 2113536,
               "target": 2000000,
               "note": null
             },
             {
               "name": "micro-float",
-              "value": 2109440,
+              "value": 2113536,
               "target": 2000000,
               "note": null
             },
             {
               "name": "micro-properties",
-              "value": 2109440,
+              "value": 2113536,
               "target": 2000000,
               "note": null
             },
             {
               "name": "micro-closures",
-              "value": 2109440,
+              "value": 2113536,
               "target": 2000000,
               "note": null
             },
             {
               "name": "session-cold",
-              "value": 2109440,
+              "value": 2113536,
               "target": 2000000,
               "note": null
             },
             {
               "name": "session-numeric",
-              "value": 2109440,
+              "value": 2113536,
               "target": 2000000,
               "note": null
             },
             {
               "name": "session-yield",
-              "value": 2109440,
+              "value": 2113536,
               "target": 2000000,
               "note": null
             },
             {
               "name": "cpu-promises",
-              "value": 3158016,
+              "value": 3162112,
               "target": 3000000,
               "note": null
             },
             {
               "name": "session-warm",
-              "value": 2301952,
+              "value": 2306048,
               "target": 2200000,
               "note": null
             },
             {
               "name": "session-loops",
-              "value": 2301952,
+              "value": 2306048,
               "target": 2200000,
               "note": null
             },
             {
               "name": "session-journal",
-              "value": 2568192,
+              "value": 2572288,
               "target": 2500000,
               "note": null
             },
             {
               "name": "session-tools",
-              "value": 2568192,
+              "value": 2572288,
               "target": 2500000,
               "note": null
             },
             {
               "name": "app-schema",
-              "value": 2244608,
+              "value": 2248704,
               "target": 2200000,
               "note": null
             },
             {
               "name": "memory-live-10000",
-              "value": 3158016,
+              "value": 3162112,
               "target": 3100000,
               "note": null
             },
             {
               "name": "session-heap",
-              "value": 3551232,
+              "value": 3555328,
               "target": 3500000,
               "note": null
             },
             {
               "name": "stream-search",
-              "value": 2433024,
+              "value": 2437120,
               "target": 2400000,
               "note": null
             },
@@ -1235,85 +1235,85 @@
             },
             {
               "name": "micro-utf16",
-              "value": 2826240,
+              "value": 2830336,
               "target": 2800000,
               "note": null
             },
             {
               "name": "array-pipeline",
-              "value": 3813376,
+              "value": 3817472,
               "target": 3800000,
               "note": null
             },
             {
               "name": "session-store",
-              "value": 2301952,
+              "value": 2306048,
               "target": 2300000,
               "note": null
             },
             {
               "name": "session-store-long",
-              "value": 2301952,
+              "value": 2306048,
               "target": 2300000,
               "note": null
             },
             {
               "name": "memory-map-churn",
-              "value": 3690496,
+              "value": 3694592,
               "target": 3700000,
               "note": null
             },
             {
               "name": "memory-u8-1MiB",
-              "value": 3289088,
+              "value": 3293184,
               "target": 3300000,
               "note": null
             },
             {
               "name": "cpu-regexp",
-              "value": 4861952,
+              "value": 4866048,
               "target": 4900000,
               "note": null
             },
             {
               "name": "cpu-strings",
-              "value": 7233536,
+              "value": 7237632,
               "target": 7300000,
               "note": null
             },
             {
               "name": "cpu-objects",
-              "value": 25714688,
+              "value": 25718784,
               "target": 26000000,
               "note": null
             },
             {
-              "name": "memory-u8-4MiB",
-              "value": 6418432,
-              "target": 6500000,
-              "note": null
-            },
-            {
               "name": "session-objects",
-              "value": 3751936,
+              "value": 3756032,
               "target": 3800000,
               "note": null
             },
             {
+              "name": "memory-u8-4MiB",
+              "value": 6408192,
+              "target": 6500000,
+              "note": null
+            },
+            {
               "name": "snapshot-write",
-              "value": 9768960,
+              "value": 9801728,
               "target": 10000000,
               "note": null
             },
             {
               "name": "cpu-json",
-              "value": 5124096,
+              "value": 5128192,
               "target": 5300000,
               "note": null
             },
             {
               "name": "stream-pages",
-              "value": 20983808,
+              "value": 20987904,
               "target": 22000000,
               "note": null
             },
@@ -1325,25 +1325,25 @@
             },
             {
               "name": "session-sequential",
-              "value": 2244608,
+              "value": 2248704,
               "target": 2400000,
               "note": null
             },
             {
               "name": "session-parallel",
-              "value": 2244608,
+              "value": 2248704,
               "target": 2400000,
               "note": null
             },
             {
               "name": "stream-batches",
-              "value": 10104832,
+              "value": 10108928,
               "target": 11000000,
               "note": null
             },
             {
               "name": "memory-live-100000",
-              "value": 11939840,
+              "value": 11943936,
               "target": 13000000,
               "note": null
             }
@@ -1355,9 +1355,9 @@
           "description": "Bound Wasm time from spawn to exit, including Node startup, compilation and host waits.",
           "kind": "time",
           "unit": "ns",
-          "value": 253610000,
+          "value": 250442000,
           "item": "session-store-long",
-          "score": 66,
+          "score": 67,
           "target": 160000000,
           "default": null,
           "note": null,
@@ -1367,265 +1367,265 @@
           "items": [
             {
               "name": "stream-search",
-              "value": 439099500,
+              "value": 436755500,
               "target": 250000000,
               "note": null
             },
             {
-              "name": "session-loops",
-              "value": 1986475500,
-              "target": 1200000000,
-              "note": null
-            },
-            {
               "name": "session-tools",
-              "value": 260567000,
+              "value": 273677000,
               "target": 160000000,
               "note": null
             },
             {
+              "name": "session-loops",
+              "value": 1986778000,
+              "target": 1200000000,
+              "note": null
+            },
+            {
               "name": "stream-batches",
-              "value": 1571117500,
+              "value": 1560657000,
               "target": 990000000,
               "note": null
             },
             {
               "name": "session-store-long",
-              "value": 253610000,
+              "value": 250442000,
               "target": 160000000,
               "note": null
             },
             {
-              "name": "app-shapes-1",
-              "value": 267847000,
-              "target": 170000000,
-              "note": null
-            },
-            {
               "name": "array-pipeline",
-              "value": 532729000,
+              "value": 529205000,
               "target": 340000000,
               "note": null
             },
             {
-              "name": "app-schema",
-              "value": 448691000,
-              "target": 290000000,
-              "note": null
-            },
-            {
-              "name": "snapshot-thaw",
-              "value": 82586000,
-              "target": 54000000,
+              "name": "app-shapes-1",
+              "value": 262954000,
+              "target": 170000000,
               "note": null
             },
             {
               "name": "cpu-loop",
-              "value": 1314838000,
+              "value": 1328892500,
               "target": 860000000,
               "note": null
             },
             {
+              "name": "app-schema",
+              "value": 447867000,
+              "target": 290000000,
+              "note": null
+            },
+            {
               "name": "app-shapes-4",
-              "value": 274929500,
+              "value": 274731500,
               "target": 180000000,
               "note": null
             },
             {
-              "name": "micro-float",
-              "value": 211183500,
-              "target": 140000000,
-              "note": null
-            },
-            {
               "name": "session-objects",
-              "value": 331168500,
+              "value": 330717500,
               "target": 220000000,
               "note": null
             },
             {
-              "name": "app-shapes-2",
-              "value": 278577000,
-              "target": 190000000,
-              "note": null
-            },
-            {
-              "name": "session-numeric",
-              "value": 217076500,
-              "target": 150000000,
-              "note": null
-            },
-            {
-              "name": "memory-map-churn",
-              "value": 200915500,
+              "name": "micro-float",
+              "value": 209342500,
               "target": 140000000,
               "note": null
             },
             {
-              "name": "micro-properties",
-              "value": 300827000,
-              "target": 210000000,
+              "name": "snapshot-thaw",
+              "value": 80167000,
+              "target": 54000000,
+              "note": null
+            },
+            {
+              "name": "session-numeric",
+              "value": 220354000,
+              "target": 150000000,
+              "note": null
+            },
+            {
+              "name": "app-shapes-2",
+              "value": 274630500,
+              "target": 190000000,
+              "note": null
+            },
+            {
+              "name": "memory-map-churn",
+              "value": 202349000,
+              "target": 140000000,
               "note": null
             },
             {
               "name": "snapshot-write",
-              "value": 171649000,
+              "value": 172592500,
               "target": 120000000,
               "note": null
             },
             {
               "name": "cpu-objects",
-              "value": 3001602500,
+              "value": 2975418000,
               "target": 2100000000,
               "note": null
             },
             {
-              "name": "cpu-calls",
-              "value": 156880000,
-              "target": 110000000,
+              "name": "micro-properties",
+              "value": 296564500,
+              "target": 210000000,
               "note": null
             },
             {
               "name": "cpu-strings",
-              "value": 185385500,
+              "value": 183360500,
               "target": 130000000,
               "note": null
             },
             {
-              "name": "array-stack",
-              "value": 197471000,
-              "target": 140000000,
-              "note": null
-            },
-            {
-              "name": "cpu-regexp",
-              "value": 122742500,
-              "target": 89000000,
+              "name": "cpu-calls",
+              "value": 153865000,
+              "target": 110000000,
               "note": null
             },
             {
               "name": "session-journal",
-              "value": 92152500,
+              "value": 93490500,
               "target": 67000000,
               "note": null
             },
             {
+              "name": "array-stack",
+              "value": 194989500,
+              "target": 140000000,
+              "note": null
+            },
+            {
+              "name": "cpu-promises",
+              "value": 111366000,
+              "target": 81000000,
+              "note": null
+            },
+            {
+              "name": "cpu-regexp",
+              "value": 121370000,
+              "target": 89000000,
+              "note": null
+            },
+            {
               "name": "memory-live-100000",
-              "value": 219242000,
+              "value": 217982000,
               "target": 160000000,
               "note": null
             },
             {
               "name": "stream-pages",
-              "value": 286035000,
+              "value": 285561000,
               "target": 210000000,
               "note": null
             },
             {
-              "name": "cpu-promises",
-              "value": 110181000,
-              "target": 81000000,
-              "note": null
-            },
-            {
-              "name": "micro-utf16",
-              "value": 96428000,
-              "target": 71000000,
-              "note": null
-            },
-            {
-              "name": "app-generator",
-              "value": 161770000,
-              "target": 120000000,
-              "note": null
-            },
-            {
-              "name": "session-heap",
-              "value": 93015500,
-              "target": 69000000,
-              "note": null
-            },
-            {
               "name": "memory-live-1000",
-              "value": 71106000,
+              "value": 71247500,
               "target": 53000000,
               "note": null
             },
             {
-              "name": "session-warm",
-              "value": 84512500,
-              "target": 63000000,
-              "note": null
-            },
-            {
-              "name": "cpu-json",
-              "value": 174240000,
-              "target": 130000000,
-              "note": null
-            },
-            {
-              "name": "micro-closures",
-              "value": 116615500,
-              "target": 88000000,
-              "note": null
-            },
-            {
-              "name": "memory-live-10000",
-              "value": 87340500,
-              "target": 66000000,
-              "note": null
-            },
-            {
               "name": "session-store",
-              "value": 89885000,
+              "value": 91019500,
               "target": 68000000,
               "note": null
             },
             {
+              "name": "session-heap",
+              "value": 92336500,
+              "target": 69000000,
+              "note": null
+            },
+            {
+              "name": "memory-live-10000",
+              "value": 87916500,
+              "target": 66000000,
+              "note": null
+            },
+            {
+              "name": "micro-utf16",
+              "value": 94511500,
+              "target": 71000000,
+              "note": null
+            },
+            {
+              "name": "cpu-json",
+              "value": 172975500,
+              "target": 130000000,
+              "note": null
+            },
+            {
+              "name": "app-generator",
+              "value": 159648000,
+              "target": 120000000,
+              "note": null
+            },
+            {
+              "name": "micro-closures",
+              "value": 116846500,
+              "target": 88000000,
+              "note": null
+            },
+            {
               "name": "session-parallel",
-              "value": 78859500,
+              "value": 78862500,
               "target": 60000000,
               "note": null
             },
             {
+              "name": "session-warm",
+              "value": 82660000,
+              "target": 63000000,
+              "note": null
+            },
+            {
               "name": "session-yield",
-              "value": 69234000,
+              "value": 68494000,
               "target": 53000000,
               "note": null
             },
             {
               "name": "session-sequential",
-              "value": 78353000,
+              "value": 77341500,
               "target": 60000000,
               "note": null
             },
             {
-              "name": "memory-u8-4MiB",
-              "value": 73707500,
-              "target": 58000000,
-              "note": null
-            },
-            {
               "name": "memory-u8-16MiB",
-              "value": 91495000,
+              "value": 91397500,
               "target": 72000000,
               "note": null
             },
             {
+              "name": "memory-u8-4MiB",
+              "value": 72400500,
+              "target": 58000000,
+              "note": null
+            },
+            {
               "name": "memory-u8-1MiB",
-              "value": 71637000,
+              "value": 70690000,
               "target": 58000000,
               "note": null
             },
             {
               "name": "cell-start",
-              "value": 55393500,
+              "value": 56594500,
               "target": 47000000,
               "note": null
             },
             {
               "name": "session-cold",
-              "value": 55037500,
+              "value": 55473500,
               "target": 47000000,
               "note": null
             }
@@ -1637,10 +1637,10 @@
           "description": "Keep each Wasm workload's peak resident memory small, including its Node host.",
           "kind": "size",
           "unit": "B",
-          "value": 69548032,
-          "item": "cpu-calls",
+          "value": 70522880,
+          "item": "memory-live-10000",
           "score": 90,
-          "target": 70000000,
+          "target": 71000000,
           "default": null,
           "note": null,
           "better": "lower",
@@ -1649,265 +1649,265 @@
           "items": [
             {
               "name": "cpu-regexp",
-              "value": 72693760,
+              "value": 72392704,
               "target": 72000000,
               "note": null
             },
             {
-              "name": "array-stack",
-              "value": 69808128,
+              "name": "session-sequential",
+              "value": 69869568,
               "target": 70000000,
               "note": null
             },
             {
-              "name": "session-sequential",
-              "value": 69783552,
+              "name": "array-stack",
+              "value": 69728256,
               "target": 70000000,
               "note": null
             },
             {
               "name": "memory-u8-1MiB",
-              "value": 69625856,
-              "target": 70000000,
-              "note": null
-            },
-            {
-              "name": "cpu-calls",
-              "value": 69548032,
+              "value": 69550080,
               "target": 70000000,
               "note": null
             },
             {
               "name": "memory-live-10000",
-              "value": 70430720,
+              "value": 70522880,
               "target": 71000000,
               "note": null
             },
             {
-              "name": "session-warm",
-              "value": 71380992,
-              "target": 72000000,
-              "note": null
-            },
-            {
-              "name": "session-loops",
-              "value": 69382144,
-              "target": 70000000,
-              "note": null
-            },
-            {
-              "name": "session-store",
-              "value": 71311360,
-              "target": 72000000,
-              "note": null
-            },
-            {
-              "name": "stream-search",
-              "value": 69312512,
-              "target": 70000000,
-              "note": null
-            },
-            {
-              "name": "memory-live-1000",
-              "value": 69277696,
+              "name": "cpu-calls",
+              "value": 69507072,
               "target": 70000000,
               "note": null
             },
             {
               "name": "session-heap",
-              "value": 70262784,
+              "value": 70479872,
+              "target": 71000000,
+              "note": null
+            },
+            {
+              "name": "session-loops",
+              "value": 69316608,
+              "target": 70000000,
+              "note": null
+            },
+            {
+              "name": "session-store",
+              "value": 71288832,
+              "target": 72000000,
+              "note": null
+            },
+            {
+              "name": "memory-live-1000",
+              "value": 69302272,
+              "target": 70000000,
+              "note": null
+            },
+            {
+              "name": "stream-search",
+              "value": 69300224,
+              "target": 70000000,
+              "note": null
+            },
+            {
+              "name": "memory-map-churn",
+              "value": 81983488,
+              "target": 83000000,
+              "note": null
+            },
+            {
+              "name": "session-warm",
+              "value": 71030784,
+              "target": 72000000,
+              "note": null
+            },
+            {
+              "name": "micro-float",
+              "value": 69980160,
+              "target": 71000000,
+              "note": null
+            },
+            {
+              "name": "app-shapes-1",
+              "value": 69894144,
+              "target": 71000000,
+              "note": null
+            },
+            {
+              "name": "cpu-loop",
+              "value": 68898816,
+              "target": 70000000,
+              "note": null
+            },
+            {
+              "name": "app-shapes-4",
+              "value": 69871616,
+              "target": 71000000,
+              "note": null
+            },
+            {
+              "name": "micro-closures",
+              "value": 75763712,
+              "target": 77000000,
+              "note": null
+            },
+            {
+              "name": "session-numeric",
+              "value": 68794368,
+              "target": 70000000,
+              "note": null
+            },
+            {
+              "name": "micro-properties",
+              "value": 69754880,
               "target": 71000000,
               "note": null
             },
             {
               "name": "app-shapes-2",
-              "value": 70037504,
-              "target": 71000000,
-              "note": null
-            },
-            {
-              "name": "session-numeric",
-              "value": 68947968,
-              "target": 70000000,
-              "note": null
-            },
-            {
-              "name": "cpu-loop",
-              "value": 68937728,
-              "target": 70000000,
-              "note": null
-            },
-            {
-              "name": "app-shapes-1",
-              "value": 69918720,
-              "target": 71000000,
-              "note": null
-            },
-            {
-              "name": "app-shapes-4",
-              "value": 69836800,
-              "target": 71000000,
-              "note": null
-            },
-            {
-              "name": "micro-properties",
-              "value": 69748736,
-              "target": 71000000,
-              "note": null
-            },
-            {
-              "name": "memory-map-churn",
-              "value": 81508352,
-              "target": 83000000,
-              "note": null
-            },
-            {
-              "name": "snapshot-thaw",
               "value": 69707776,
               "target": 71000000,
               "note": null
             },
             {
-              "name": "micro-float",
-              "value": 69705728,
-              "target": 71000000,
-              "note": null
-            },
-            {
-              "name": "stream-pages",
-              "value": 85331968,
-              "target": 87000000,
-              "note": null
-            },
-            {
               "name": "memory-u8-4MiB",
-              "value": 73547776,
+              "value": 73619456,
               "target": 75000000,
               "note": null
             },
             {
               "name": "session-parallel",
-              "value": 69615616,
+              "value": 69685248,
+              "target": 71000000,
+              "note": null
+            },
+            {
+              "name": "snapshot-thaw",
+              "value": 69683200,
               "target": 71000000,
               "note": null
             },
             {
               "name": "app-generator",
-              "value": 79347712,
+              "value": 79466496,
               "target": 81000000,
               "note": null
             },
             {
-              "name": "micro-closures",
-              "value": 75345920,
-              "target": 77000000,
-              "note": null
-            },
-            {
-              "name": "micro-utf16",
-              "value": 72316928,
-              "target": 74000000,
+              "name": "cpu-json",
+              "value": 91105280,
+              "target": 93000000,
               "note": null
             },
             {
               "name": "session-cold",
-              "value": 63449088,
+              "value": 63469568,
               "target": 65000000,
+              "note": null
+            },
+            {
+              "name": "memory-u8-16MiB",
+              "value": 86888448,
+              "target": 89000000,
               "note": null
             },
             {
               "name": "cell-start",
-              "value": 63414272,
+              "value": 63455232,
               "target": 65000000,
               "note": null
             },
             {
+              "name": "micro-utf16",
+              "value": 72212480,
+              "target": 74000000,
+              "note": null
+            },
+            {
               "name": "session-yield",
-              "value": 67207168,
+              "value": 67287040,
               "target": 69000000,
               "note": null
             },
             {
               "name": "session-store-long",
-              "value": 73984000,
+              "value": 74070016,
               "target": 76000000,
               "note": null
             },
             {
-              "name": "cpu-strings",
-              "value": 75923456,
-              "target": 78000000,
-              "note": null
-            },
-            {
-              "name": "memory-u8-16MiB",
-              "value": 86630400,
-              "target": 89000000,
-              "note": null
-            },
-            {
-              "name": "array-pipeline",
-              "value": 78686208,
+              "name": "memory-live-100000",
+              "value": 78870528,
               "target": 81000000,
-              "note": null
-            },
-            {
-              "name": "session-tools",
-              "value": 72765440,
-              "target": 75000000,
-              "note": null
-            },
-            {
-              "name": "snapshot-write",
-              "value": 75626496,
-              "target": 78000000,
-              "note": null
-            },
-            {
-              "name": "cpu-json",
-              "value": 90132480,
-              "target": 93000000,
               "note": null
             },
             {
               "name": "session-journal",
-              "value": 69758976,
+              "value": 70031360,
               "target": 72000000,
               "note": null
             },
             {
-              "name": "memory-live-100000",
-              "value": 78196736,
+              "name": "snapshot-write",
+              "value": 75804672,
+              "target": 78000000,
+              "note": null
+            },
+            {
+              "name": "array-pipeline",
+              "value": 78624768,
               "target": 81000000,
               "note": null
             },
             {
+              "name": "stream-pages",
+              "value": 84283392,
+              "target": 87000000,
+              "note": null
+            },
+            {
               "name": "session-objects",
-              "value": 70453248,
+              "value": 70424576,
               "target": 73000000,
               "note": null
             },
             {
-              "name": "app-schema",
-              "value": 85291008,
-              "target": 89000000,
+              "name": "cpu-strings",
+              "value": 74928128,
+              "target": 78000000,
               "note": null
             },
             {
               "name": "cpu-promises",
-              "value": 71636992,
+              "value": 71878656,
+              "target": 75000000,
+              "note": null
+            },
+            {
+              "name": "app-schema",
+              "value": 84987904,
+              "target": 89000000,
+              "note": null
+            },
+            {
+              "name": "session-tools",
+              "value": 71585792,
               "target": 75000000,
               "note": null
             },
             {
               "name": "cpu-objects",
-              "value": 135229440,
+              "value": 135432192,
               "target": 150000000,
               "note": null
             },
             {
               "name": "stream-batches",
-              "value": 134815744,
+              "value": 134733824,
               "target": 150000000,
               "note": null
             }
@@ -1929,7 +1929,7 @@
           "description": "Keep the JavaScript module within its byte budget.",
           "kind": "size",
           "unit": "B",
-          "value": 864047,
+          "value": 863330,
           "item": null,
           "score": 86,
           "target": 780000,
@@ -1946,7 +1946,7 @@
           "description": "Keep the module with both parsers within its byte budget.",
           "kind": "size",
           "unit": "B",
-          "value": 881016,
+          "value": 880315,
           "item": null,
           "score": 86,
           "target": 796000,
@@ -1967,7 +1967,7 @@
       "metric": "js-bytes",
       "item": null,
       "items": 1,
-      "value": 864047,
+      "value": 863330,
       "target": 780000,
       "gain": 2
     },
@@ -1977,7 +1977,7 @@
       "metric": "ts-bytes",
       "item": null,
       "items": 1,
-      "value": 881016,
+      "value": 880315,
       "target": 796000,
       "gain": 2
     },
@@ -1987,30 +1987,52 @@
       "metric": "wasm-size",
       "item": null,
       "items": 1,
-      "value": 461784,
+      "value": 461188,
       "target": 275000,
+      "gain": 1
+    },
+    {
+      "category": "benchmarks",
+      "subject": null,
+      "metric": "native",
+      "item": "session-cold",
+      "items": 1,
+      "value": 718000,
+      "target": 600000,
+      "gain": 1
+    },
+    {
+      "category": "benchmarks",
+      "subject": null,
+      "metric": "native",
+      "item": "memory-u8-1MiB",
+      "items": 1,
+      "value": 1751000,
+      "target": 1500000,
+      "gain": 1
+    },
+    {
+      "category": "benchmarks",
+      "subject": null,
+      "metric": "native",
+      "item": "memory-live-1000",
+      "items": 1,
+      "value": 1333500,
+      "target": 1200000,
+      "gain": 1
+    },
+    {
+      "category": "benchmarks",
+      "subject": null,
+      "metric": "native",
+      "item": "session-numeric",
+      "items": 1,
+      "value": 638500,
+      "target": 600000,
       "gain": 1
     }
   ],
   "changes": [
-    {
-      "category": "wasm",
-      "subject": null,
-      "metric": "js-bytes",
-      "item": null,
-      "change": "worse",
-      "before": 863836,
-      "after": 864047
-    },
-    {
-      "category": "wasm",
-      "subject": null,
-      "metric": "ts-bytes",
-      "item": null,
-      "change": "worse",
-      "before": 880772,
-      "after": 881016
-    },
     {
       "category": "cells",
       "subject": null,
@@ -2018,7 +2040,7 @@
       "item": null,
       "change": "new",
       "before": null,
-      "after": 299620
+      "after": 298375
     },
     {
       "category": "cells",
@@ -2027,7 +2049,25 @@
       "item": null,
       "change": "new",
       "before": null,
-      "after": 461784
+      "after": 461188
+    },
+    {
+      "category": "wasm",
+      "subject": null,
+      "metric": "js-bytes",
+      "item": null,
+      "change": "better",
+      "before": 863836,
+      "after": 863330
+    },
+    {
+      "category": "wasm",
+      "subject": null,
+      "metric": "ts-bytes",
+      "item": null,
+      "change": "better",
+      "before": 880772,
+      "after": 880315
     }
   ],
   "comparison": {
@@ -2042,7 +2082,7 @@
       {
         "category": "benchmarks",
         "subject": null,
-        "score": 92,
+        "score": 90,
         "error": null
       },
       {
@@ -2054,31 +2094,13 @@
     ],
     "changes": [
       {
-        "category": "wasm",
-        "subject": null,
-        "metric": "js-bytes",
-        "item": null,
-        "change": "worse",
-        "before": 863836,
-        "after": 864047
-      },
-      {
-        "category": "wasm",
-        "subject": null,
-        "metric": "ts-bytes",
-        "item": null,
-        "change": "worse",
-        "before": 880772,
-        "after": 881016
-      },
-      {
         "category": "cells",
         "subject": null,
         "metric": "snapshot-size",
         "item": null,
         "change": "new",
         "before": null,
-        "after": 299620
+        "after": 298375
       },
       {
         "category": "cells",
@@ -2087,7 +2109,25 @@
         "item": null,
         "change": "new",
         "before": null,
-        "after": 461784
+        "after": 461188
+      },
+      {
+        "category": "wasm",
+        "subject": null,
+        "metric": "js-bytes",
+        "item": null,
+        "change": "better",
+        "before": 863836,
+        "after": 863330
+      },
+      {
+        "category": "wasm",
+        "subject": null,
+        "metric": "ts-bytes",
+        "item": null,
+        "change": "better",
+        "before": 880772,
+        "after": 880315
       }
     ],
     "timings": [
@@ -2097,10 +2137,10 @@
         "metric": "cell-start",
         "item": null,
         "change": "within noise",
-        "before": 906500,
-        "after": 910000,
+        "before": 1064000,
+        "after": 1109000,
         "pairs": 8,
-        "agree": 4
+        "agree": 7
       },
       {
         "category": "cells",
@@ -2109,9 +2149,9 @@
         "item": null,
         "change": "within noise",
         "before": 2109440,
-        "after": 2109440,
+        "after": 2113536,
         "pairs": 8,
-        "agree": 0
+        "agree": 7
       },
       {
         "category": "cells",
@@ -2119,10 +2159,10 @@
         "metric": "cpu-loop",
         "item": null,
         "change": "within noise",
-        "before": 785500,
-        "after": 805500,
+        "before": 982500,
+        "after": 986000,
         "pairs": 8,
-        "agree": 6
+        "agree": 5
       },
       {
         "category": "cells",
@@ -2130,10 +2170,10 @@
         "metric": "cpu-calls",
         "item": null,
         "change": "within noise",
-        "before": 4916000,
-        "after": 4952500,
+        "before": 4337500,
+        "after": 4299500,
         "pairs": 8,
-        "agree": 7
+        "agree": 5
       },
       {
         "category": "cells",
@@ -2141,10 +2181,10 @@
         "metric": "cpu-json",
         "item": null,
         "change": "within noise",
-        "before": 19199500,
-        "after": 19072500,
+        "before": 15529000,
+        "after": 16171000,
         "pairs": 8,
-        "agree": 6
+        "agree": 8
       },
       {
         "category": "cells",
@@ -2152,8 +2192,8 @@
         "metric": "cpu-regexp",
         "item": null,
         "change": "within noise",
-        "before": 8037000,
-        "after": 7999000,
+        "before": 7248500,
+        "after": 7354500,
         "pairs": 8,
         "agree": 6
       },
@@ -2163,10 +2203,10 @@
         "metric": "cpu-strings",
         "item": null,
         "change": "within noise",
-        "before": 12159500,
-        "after": 12064000,
+        "before": 11195500,
+        "after": 11250500,
         "pairs": 8,
-        "agree": 7
+        "agree": 4
       },
       {
         "category": "cells",
@@ -2174,10 +2214,10 @@
         "metric": "cpu-objects",
         "item": null,
         "change": "within noise",
-        "before": 145620500,
-        "after": 146207000,
+        "before": 122396000,
+        "after": 123764000,
         "pairs": 8,
-        "agree": 7
+        "agree": 4
       },
       {
         "category": "cells",
@@ -2186,9 +2226,9 @@
         "item": null,
         "change": "within noise",
         "before": 25587712,
-        "after": 25714688,
+        "after": 25718784,
         "pairs": 8,
-        "agree": 6
+        "agree": 5
       },
       {
         "category": "cells",
@@ -2196,10 +2236,10 @@
         "metric": "cpu-promises",
         "item": null,
         "change": "within noise",
-        "before": 6264500,
-        "after": 6244500,
+        "before": 5450000,
+        "after": 5455000,
         "pairs": 8,
-        "agree": 3
+        "agree": 4
       },
       {
         "category": "cells",
@@ -2207,10 +2247,10 @@
         "metric": "warm-cell",
         "item": null,
         "change": "within noise",
-        "before": 40000,
-        "after": 39000,
+        "before": 23500,
+        "after": 23000,
         "pairs": 8,
-        "agree": 5
+        "agree": 2
       },
       {
         "category": "cells",
@@ -2218,10 +2258,10 @@
         "metric": "tool-call",
         "item": null,
         "change": "within noise",
-        "before": 27850,
-        "after": 29800,
+        "before": 17650,
+        "after": 17550,
         "pairs": 8,
-        "agree": 4
+        "agree": 3
       },
       {
         "category": "cells",
@@ -2229,10 +2269,10 @@
         "metric": "thaw",
         "item": null,
         "change": "within noise",
-        "before": 3522500,
-        "after": 3507000,
+        "before": 3579000,
+        "after": 3568000,
         "pairs": 8,
-        "agree": 3
+        "agree": 5
       },
       {
         "category": "benchmarks",
@@ -2240,8 +2280,8 @@
         "metric": "wasm-wall",
         "item": "cell-start",
         "change": "within noise",
-        "before": 56514000,
-        "after": 55393500,
+        "before": 56369500,
+        "after": 56594500,
         "pairs": 8,
         "agree": 4
       },
@@ -2251,8 +2291,8 @@
         "metric": "wasm-rss",
         "item": "cell-start",
         "change": "within noise",
-        "before": 63148032,
-        "after": 63414272,
+        "before": 63442944,
+        "after": 63455232,
         "pairs": 8,
         "agree": 6
       },
@@ -2262,10 +2302,10 @@
         "metric": "wasm-wall",
         "item": "cpu-loop",
         "change": "within noise",
-        "before": 1313896000,
-        "after": 1314838000,
+        "before": 1314673000,
+        "after": 1328892500,
         "pairs": 8,
-        "agree": 5
+        "agree": 4
       },
       {
         "category": "benchmarks",
@@ -2273,8 +2313,8 @@
         "metric": "wasm-rss",
         "item": "cpu-loop",
         "change": "within noise",
-        "before": 68866048,
-        "after": 68937728,
+        "before": 68952064,
+        "after": 68898816,
         "pairs": 8,
         "agree": 5
       },
@@ -2284,10 +2324,10 @@
         "metric": "wasm-wall",
         "item": "cpu-calls",
         "change": "within noise",
-        "before": 151835500,
-        "after": 156880000,
+        "before": 154241500,
+        "after": 153865000,
         "pairs": 8,
-        "agree": 6
+        "agree": 5
       },
       {
         "category": "benchmarks",
@@ -2295,10 +2335,10 @@
         "metric": "wasm-rss",
         "item": "cpu-calls",
         "change": "within noise",
-        "before": 69464064,
-        "after": 69548032,
+        "before": 69378048,
+        "after": 69507072,
         "pairs": 8,
-        "agree": 5
+        "agree": 6
       },
       {
         "category": "benchmarks",
@@ -2306,10 +2346,10 @@
         "metric": "wasm-wall",
         "item": "cpu-json",
         "change": "within noise",
-        "before": 172326500,
-        "after": 174240000,
+        "before": 173157500,
+        "after": 172975500,
         "pairs": 8,
-        "agree": 6
+        "agree": 4
       },
       {
         "category": "benchmarks",
@@ -2317,10 +2357,10 @@
         "metric": "wasm-rss",
         "item": "cpu-json",
         "change": "within noise",
-        "before": 90488832,
-        "after": 90132480,
+        "before": 91111424,
+        "after": 91105280,
         "pairs": 8,
-        "agree": 5
+        "agree": 4
       },
       {
         "category": "benchmarks",
@@ -2328,8 +2368,8 @@
         "metric": "wasm-wall",
         "item": "cpu-regexp",
         "change": "within noise",
-        "before": 122511500,
-        "after": 122742500,
+        "before": 119554500,
+        "after": 121370000,
         "pairs": 8,
         "agree": 4
       },
@@ -2339,30 +2379,8 @@
         "metric": "wasm-rss",
         "item": "cpu-regexp",
         "change": "within noise",
-        "before": 72359936,
-        "after": 72693760,
-        "pairs": 8,
-        "agree": 6
-      },
-      {
-        "category": "benchmarks",
-        "subject": null,
-        "metric": "wasm-wall",
-        "item": "cpu-strings",
-        "change": "within noise",
-        "before": 182491500,
-        "after": 185385500,
-        "pairs": 8,
-        "agree": 6
-      },
-      {
-        "category": "benchmarks",
-        "subject": null,
-        "metric": "wasm-rss",
-        "item": "cpu-strings",
-        "change": "within noise",
-        "before": 75913216,
-        "after": 75923456,
+        "before": 72820736,
+        "after": 72392704,
         "pairs": 8,
         "agree": 4
       },
@@ -2370,32 +2388,10 @@
         "category": "benchmarks",
         "subject": null,
         "metric": "wasm-wall",
-        "item": "cpu-objects",
+        "item": "cpu-strings",
         "change": "within noise",
-        "before": 3008154500,
-        "after": 3001602500,
-        "pairs": 8,
-        "agree": 5
-      },
-      {
-        "category": "benchmarks",
-        "subject": null,
-        "metric": "wasm-rss",
-        "item": "cpu-objects",
-        "change": "within noise",
-        "before": 135331840,
-        "after": 135229440,
-        "pairs": 8,
-        "agree": 2
-      },
-      {
-        "category": "benchmarks",
-        "subject": null,
-        "metric": "wasm-wall",
-        "item": "cpu-promises",
-        "change": "within noise",
-        "before": 112904500,
-        "after": 110181000,
+        "before": 181426500,
+        "after": 183360500,
         "pairs": 8,
         "agree": 6
       },
@@ -2403,21 +2399,43 @@
         "category": "benchmarks",
         "subject": null,
         "metric": "wasm-rss",
-        "item": "cpu-promises",
+        "item": "cpu-strings",
         "change": "within noise",
-        "before": 71555072,
-        "after": 71636992,
+        "before": 75767808,
+        "after": 74928128,
         "pairs": 8,
-        "agree": 2
+        "agree": 5
       },
       {
         "category": "benchmarks",
         "subject": null,
         "metric": "wasm-wall",
-        "item": "app-shapes-1",
+        "item": "cpu-objects",
         "change": "within noise",
-        "before": 266170000,
-        "after": 267847000,
+        "before": 2958319500,
+        "after": 2975418000,
+        "pairs": 8,
+        "agree": 6
+      },
+      {
+        "category": "benchmarks",
+        "subject": null,
+        "metric": "wasm-rss",
+        "item": "cpu-objects",
+        "change": "within noise",
+        "before": 135393280,
+        "after": 135432192,
+        "pairs": 8,
+        "agree": 4
+      },
+      {
+        "category": "benchmarks",
+        "subject": null,
+        "metric": "wasm-wall",
+        "item": "cpu-promises",
+        "change": "within noise",
+        "before": 109847000,
+        "after": 111366000,
         "pairs": 8,
         "agree": 5
       },
@@ -2425,10 +2443,32 @@
         "category": "benchmarks",
         "subject": null,
         "metric": "wasm-rss",
+        "item": "cpu-promises",
+        "change": "within noise",
+        "before": 71714816,
+        "after": 71878656,
+        "pairs": 8,
+        "agree": 5
+      },
+      {
+        "category": "benchmarks",
+        "subject": null,
+        "metric": "wasm-wall",
         "item": "app-shapes-1",
         "change": "within noise",
-        "before": 69834752,
-        "after": 69918720,
+        "before": 264452500,
+        "after": 262954000,
+        "pairs": 8,
+        "agree": 3
+      },
+      {
+        "category": "benchmarks",
+        "subject": null,
+        "metric": "wasm-rss",
+        "item": "app-shapes-1",
+        "change": "within noise",
+        "before": 69890048,
+        "after": 69894144,
         "pairs": 8,
         "agree": 3
       },
@@ -2438,8 +2478,8 @@
         "metric": "wasm-wall",
         "item": "app-shapes-2",
         "change": "within noise",
-        "before": 277058500,
-        "after": 278577000,
+        "before": 273925500,
+        "after": 274630500,
         "pairs": 8,
         "agree": 5
       },
@@ -2449,755 +2489,7 @@
         "metric": "wasm-rss",
         "item": "app-shapes-2",
         "change": "within noise",
-        "before": 69767168,
-        "after": 70037504,
-        "pairs": 8,
-        "agree": 6
-      },
-      {
-        "category": "benchmarks",
-        "subject": null,
-        "metric": "wasm-wall",
-        "item": "app-shapes-4",
-        "change": "within noise",
-        "before": 277711500,
-        "after": 274929500,
-        "pairs": 8,
-        "agree": 7
-      },
-      {
-        "category": "benchmarks",
-        "subject": null,
-        "metric": "wasm-rss",
-        "item": "app-shapes-4",
-        "change": "within noise",
-        "before": 69711872,
-        "after": 69836800,
-        "pairs": 8,
-        "agree": 4
-      },
-      {
-        "category": "benchmarks",
-        "subject": null,
-        "metric": "wasm-wall",
-        "item": "app-schema",
-        "change": "within noise",
-        "before": 454709000,
-        "after": 448691000,
-        "pairs": 8,
-        "agree": 6
-      },
-      {
-        "category": "benchmarks",
-        "subject": null,
-        "metric": "wasm-rss",
-        "item": "app-schema",
-        "change": "within noise",
-        "before": 86118400,
-        "after": 85291008,
-        "pairs": 8,
-        "agree": 4
-      },
-      {
-        "category": "benchmarks",
-        "subject": null,
-        "metric": "wasm-wall",
-        "item": "app-generator",
-        "change": "within noise",
-        "before": 160236500,
-        "after": 161770000,
-        "pairs": 8,
-        "agree": 6
-      },
-      {
-        "category": "benchmarks",
-        "subject": null,
-        "metric": "wasm-rss",
-        "item": "app-generator",
-        "change": "within noise",
-        "before": 79542272,
-        "after": 79347712,
-        "pairs": 8,
-        "agree": 4
-      },
-      {
-        "category": "benchmarks",
-        "subject": null,
-        "metric": "wasm-wall",
-        "item": "array-pipeline",
-        "change": "within noise",
-        "before": 531771000,
-        "after": 532729000,
-        "pairs": 8,
-        "agree": 4
-      },
-      {
-        "category": "benchmarks",
-        "subject": null,
-        "metric": "wasm-rss",
-        "item": "array-pipeline",
-        "change": "within noise",
-        "before": 78602240,
-        "after": 78686208,
-        "pairs": 8,
-        "agree": 4
-      },
-      {
-        "category": "benchmarks",
-        "subject": null,
-        "metric": "wasm-wall",
-        "item": "array-stack",
-        "change": "within noise",
-        "before": 197387000,
-        "after": 197471000,
-        "pairs": 8,
-        "agree": 5
-      },
-      {
-        "category": "benchmarks",
-        "subject": null,
-        "metric": "wasm-rss",
-        "item": "array-stack",
-        "change": "within noise",
-        "before": 69924864,
-        "after": 69808128,
-        "pairs": 8,
-        "agree": 5
-      },
-      {
-        "category": "benchmarks",
-        "subject": null,
-        "metric": "wasm-wall",
-        "item": "micro-float",
-        "change": "within noise",
-        "before": 209262500,
-        "after": 211183500,
-        "pairs": 8,
-        "agree": 4
-      },
-      {
-        "category": "benchmarks",
-        "subject": null,
-        "metric": "wasm-rss",
-        "item": "micro-float",
-        "change": "within noise",
-        "before": 69869568,
-        "after": 69705728,
-        "pairs": 8,
-        "agree": 5
-      },
-      {
-        "category": "benchmarks",
-        "subject": null,
-        "metric": "wasm-wall",
-        "item": "micro-properties",
-        "change": "within noise",
-        "before": 302792000,
-        "after": 300827000,
-        "pairs": 8,
-        "agree": 4
-      },
-      {
-        "category": "benchmarks",
-        "subject": null,
-        "metric": "wasm-rss",
-        "item": "micro-properties",
-        "change": "within noise",
-        "before": 69744640,
-        "after": 69748736,
-        "pairs": 8,
-        "agree": 4
-      },
-      {
-        "category": "benchmarks",
-        "subject": null,
-        "metric": "wasm-wall",
-        "item": "micro-closures",
-        "change": "within noise",
-        "before": 121975000,
-        "after": 116615500,
-        "pairs": 8,
-        "agree": 7
-      },
-      {
-        "category": "benchmarks",
-        "subject": null,
-        "metric": "wasm-rss",
-        "item": "micro-closures",
-        "change": "within noise",
-        "before": 76036096,
-        "after": 75345920,
-        "pairs": 8,
-        "agree": 6
-      },
-      {
-        "category": "benchmarks",
-        "subject": null,
-        "metric": "wasm-wall",
-        "item": "micro-utf16",
-        "change": "within noise",
-        "before": 94663500,
-        "after": 96428000,
-        "pairs": 8,
-        "agree": 6
-      },
-      {
-        "category": "benchmarks",
-        "subject": null,
-        "metric": "wasm-rss",
-        "item": "micro-utf16",
-        "change": "within noise",
-        "before": 72161280,
-        "after": 72316928,
-        "pairs": 8,
-        "agree": 4
-      },
-      {
-        "category": "benchmarks",
-        "subject": null,
-        "metric": "wasm-wall",
-        "item": "memory-map-churn",
-        "change": "within noise",
-        "before": 205127500,
-        "after": 200915500,
-        "pairs": 8,
-        "agree": 6
-      },
-      {
-        "category": "benchmarks",
-        "subject": null,
-        "metric": "wasm-rss",
-        "item": "memory-map-churn",
-        "change": "within noise",
-        "before": 81209344,
-        "after": 81508352,
-        "pairs": 8,
-        "agree": 6
-      },
-      {
-        "category": "benchmarks",
-        "subject": null,
-        "metric": "wasm-wall",
-        "item": "memory-live-1000",
-        "change": "within noise",
-        "before": 71693500,
-        "after": 71106000,
-        "pairs": 8,
-        "agree": 5
-      },
-      {
-        "category": "benchmarks",
-        "subject": null,
-        "metric": "wasm-rss",
-        "item": "memory-live-1000",
-        "change": "within noise",
-        "before": 69175296,
-        "after": 69277696,
-        "pairs": 8,
-        "agree": 5
-      },
-      {
-        "category": "benchmarks",
-        "subject": null,
-        "metric": "wasm-wall",
-        "item": "memory-live-10000",
-        "change": "within noise",
-        "before": 88069500,
-        "after": 87340500,
-        "pairs": 8,
-        "agree": 3
-      },
-      {
-        "category": "benchmarks",
-        "subject": null,
-        "metric": "wasm-rss",
-        "item": "memory-live-10000",
-        "change": "within noise",
-        "before": 70619136,
-        "after": 70430720,
-        "pairs": 8,
-        "agree": 5
-      },
-      {
-        "category": "benchmarks",
-        "subject": null,
-        "metric": "wasm-wall",
-        "item": "memory-live-100000",
-        "change": "within noise",
-        "before": 217784000,
-        "after": 219242000,
-        "pairs": 8,
-        "agree": 5
-      },
-      {
-        "category": "benchmarks",
-        "subject": null,
-        "metric": "wasm-rss",
-        "item": "memory-live-100000",
-        "change": "within noise",
-        "before": 79857664,
-        "after": 78196736,
-        "pairs": 8,
-        "agree": 5
-      },
-      {
-        "category": "benchmarks",
-        "subject": null,
-        "metric": "wasm-wall",
-        "item": "memory-u8-1MiB",
-        "change": "within noise",
-        "before": 71775000,
-        "after": 71637000,
-        "pairs": 8,
-        "agree": 5
-      },
-      {
-        "category": "benchmarks",
-        "subject": null,
-        "metric": "wasm-rss",
-        "item": "memory-u8-1MiB",
-        "change": "within noise",
-        "before": 69595136,
-        "after": 69625856,
-        "pairs": 8,
-        "agree": 5
-      },
-      {
-        "category": "benchmarks",
-        "subject": null,
-        "metric": "wasm-wall",
-        "item": "memory-u8-4MiB",
-        "change": "within noise",
-        "before": 74370000,
-        "after": 73707500,
-        "pairs": 8,
-        "agree": 5
-      },
-      {
-        "category": "benchmarks",
-        "subject": null,
-        "metric": "wasm-rss",
-        "item": "memory-u8-4MiB",
-        "change": "within noise",
-        "before": 73375744,
-        "after": 73547776,
-        "pairs": 8,
-        "agree": 3
-      },
-      {
-        "category": "benchmarks",
-        "subject": null,
-        "metric": "wasm-wall",
-        "item": "memory-u8-16MiB",
-        "change": "within noise",
-        "before": 91626500,
-        "after": 91495000,
-        "pairs": 8,
-        "agree": 4
-      },
-      {
-        "category": "benchmarks",
-        "subject": null,
-        "metric": "wasm-rss",
-        "item": "memory-u8-16MiB",
-        "change": "within noise",
-        "before": 87046144,
-        "after": 86630400,
-        "pairs": 8,
-        "agree": 6
-      },
-      {
-        "category": "benchmarks",
-        "subject": null,
-        "metric": "wasm-wall",
-        "item": "stream-batches",
-        "change": "within noise",
-        "before": 1572261000,
-        "after": 1571117500,
-        "pairs": 8,
-        "agree": 4
-      },
-      {
-        "category": "benchmarks",
-        "subject": null,
-        "metric": "wasm-rss",
-        "item": "stream-batches",
-        "change": "within noise",
-        "before": 134621184,
-        "after": 134815744,
-        "pairs": 8,
-        "agree": 6
-      },
-      {
-        "category": "benchmarks",
-        "subject": null,
-        "metric": "wasm-wall",
-        "item": "stream-pages",
-        "change": "within noise",
-        "before": 285816000,
-        "after": 286035000,
-        "pairs": 8,
-        "agree": 4
-      },
-      {
-        "category": "benchmarks",
-        "subject": null,
-        "metric": "wasm-rss",
-        "item": "stream-pages",
-        "change": "within noise",
-        "before": 85340160,
-        "after": 85331968,
-        "pairs": 8,
-        "agree": 4
-      },
-      {
-        "category": "benchmarks",
-        "subject": null,
-        "metric": "wasm-wall",
-        "item": "stream-search",
-        "change": "within noise",
-        "before": 437852000,
-        "after": 439099500,
-        "pairs": 8,
-        "agree": 3
-      },
-      {
-        "category": "benchmarks",
-        "subject": null,
-        "metric": "wasm-rss",
-        "item": "stream-search",
-        "change": "within noise",
-        "before": 69306368,
-        "after": 69312512,
-        "pairs": 8,
-        "agree": 2
-      },
-      {
-        "category": "benchmarks",
-        "subject": null,
-        "metric": "wasm-wall",
-        "item": "session-cold",
-        "change": "within noise",
-        "before": 56269000,
-        "after": 55037500,
-        "pairs": 8,
-        "agree": 5
-      },
-      {
-        "category": "benchmarks",
-        "subject": null,
-        "metric": "wasm-rss",
-        "item": "session-cold",
-        "change": "within noise",
-        "before": 63461376,
-        "after": 63449088,
-        "pairs": 8,
-        "agree": 4
-      },
-      {
-        "category": "benchmarks",
-        "subject": null,
-        "metric": "wasm-wall",
-        "item": "session-warm",
-        "change": "within noise",
-        "before": 83955000,
-        "after": 84512500,
-        "pairs": 8,
-        "agree": 3
-      },
-      {
-        "category": "benchmarks",
-        "subject": null,
-        "metric": "wasm-rss",
-        "item": "session-warm",
-        "change": "within noise",
-        "before": 71061504,
-        "after": 71380992,
-        "pairs": 8,
-        "agree": 5
-      },
-      {
-        "category": "benchmarks",
-        "subject": null,
-        "metric": "wasm-wall",
-        "item": "session-numeric",
-        "change": "within noise",
-        "before": 220014500,
-        "after": 217076500,
-        "pairs": 8,
-        "agree": 6
-      },
-      {
-        "category": "benchmarks",
-        "subject": null,
-        "metric": "wasm-rss",
-        "item": "session-numeric",
-        "change": "within noise",
-        "before": 68812800,
-        "after": 68947968,
-        "pairs": 8,
-        "agree": 4
-      },
-      {
-        "category": "benchmarks",
-        "subject": null,
-        "metric": "wasm-wall",
-        "item": "session-heap",
-        "change": "within noise",
-        "before": 94103500,
-        "after": 93015500,
-        "pairs": 8,
-        "agree": 5
-      },
-      {
-        "category": "benchmarks",
-        "subject": null,
-        "metric": "wasm-rss",
-        "item": "session-heap",
-        "change": "within noise",
-        "before": 70631424,
-        "after": 70262784,
-        "pairs": 8,
-        "agree": 5
-      },
-      {
-        "category": "benchmarks",
-        "subject": null,
-        "metric": "wasm-wall",
-        "item": "session-sequential",
-        "change": "within noise",
-        "before": 76810500,
-        "after": 78353000,
-        "pairs": 8,
-        "agree": 5
-      },
-      {
-        "category": "benchmarks",
-        "subject": null,
-        "metric": "wasm-rss",
-        "item": "session-sequential",
-        "change": "within noise",
-        "before": 70289408,
-        "after": 69783552,
-        "pairs": 8,
-        "agree": 6
-      },
-      {
-        "category": "benchmarks",
-        "subject": null,
-        "metric": "wasm-wall",
-        "item": "session-parallel",
-        "change": "within noise",
-        "before": 78397000,
-        "after": 78859500,
-        "pairs": 8,
-        "agree": 6
-      },
-      {
-        "category": "benchmarks",
-        "subject": null,
-        "metric": "wasm-rss",
-        "item": "session-parallel",
-        "change": "within noise",
-        "before": 69957632,
-        "after": 69615616,
-        "pairs": 8,
-        "agree": 5
-      },
-      {
-        "category": "benchmarks",
-        "subject": null,
-        "metric": "wasm-wall",
-        "item": "session-yield",
-        "change": "within noise",
-        "before": 70601000,
-        "after": 69234000,
-        "pairs": 8,
-        "agree": 5
-      },
-      {
-        "category": "benchmarks",
-        "subject": null,
-        "metric": "wasm-rss",
-        "item": "session-yield",
-        "change": "within noise",
-        "before": 67334144,
-        "after": 67207168,
-        "pairs": 8,
-        "agree": 5
-      },
-      {
-        "category": "benchmarks",
-        "subject": null,
-        "metric": "wasm-wall",
-        "item": "session-store",
-        "change": "within noise",
-        "before": 92170000,
-        "after": 89885000,
-        "pairs": 8,
-        "agree": 6
-      },
-      {
-        "category": "benchmarks",
-        "subject": null,
-        "metric": "wasm-rss",
-        "item": "session-store",
-        "change": "within noise",
-        "before": 71684096,
-        "after": 71311360,
-        "pairs": 8,
-        "agree": 5
-      },
-      {
-        "category": "benchmarks",
-        "subject": null,
-        "metric": "wasm-wall",
-        "item": "session-journal",
-        "change": "within noise",
-        "before": 93985500,
-        "after": 92152500,
-        "pairs": 8,
-        "agree": 5
-      },
-      {
-        "category": "benchmarks",
-        "subject": null,
-        "metric": "wasm-rss",
-        "item": "session-journal",
-        "change": "within noise",
-        "before": 70275072,
-        "after": 69758976,
-        "pairs": 8,
-        "agree": 7
-      },
-      {
-        "category": "benchmarks",
-        "subject": null,
-        "metric": "wasm-wall",
-        "item": "session-loops",
-        "change": "within noise",
-        "before": 1991077500,
-        "after": 1986475500,
-        "pairs": 8,
-        "agree": 4
-      },
-      {
-        "category": "benchmarks",
-        "subject": null,
-        "metric": "wasm-rss",
-        "item": "session-loops",
-        "change": "within noise",
-        "before": 69517312,
-        "after": 69382144,
-        "pairs": 8,
-        "agree": 5
-      },
-      {
-        "category": "benchmarks",
-        "subject": null,
-        "metric": "wasm-wall",
-        "item": "session-objects",
-        "change": "within noise",
-        "before": 330346000,
-        "after": 331168500,
-        "pairs": 8,
-        "agree": 3
-      },
-      {
-        "category": "benchmarks",
-        "subject": null,
-        "metric": "wasm-rss",
-        "item": "session-objects",
-        "change": "within noise",
-        "before": 71348224,
-        "after": 70453248,
-        "pairs": 8,
-        "agree": 7
-      },
-      {
-        "category": "benchmarks",
-        "subject": null,
-        "metric": "wasm-wall",
-        "item": "session-tools",
-        "change": "within noise",
-        "before": 256706500,
-        "after": 260567000,
-        "pairs": 8,
-        "agree": 6
-      },
-      {
-        "category": "benchmarks",
-        "subject": null,
-        "metric": "wasm-rss",
-        "item": "session-tools",
-        "change": "within noise",
-        "before": 72660992,
-        "after": 72765440,
-        "pairs": 8,
-        "agree": 4
-      },
-      {
-        "category": "benchmarks",
-        "subject": null,
-        "metric": "wasm-wall",
-        "item": "session-store-long",
-        "change": "within noise",
-        "before": 256455000,
-        "after": 253610000,
-        "pairs": 8,
-        "agree": 7
-      },
-      {
-        "category": "benchmarks",
-        "subject": null,
-        "metric": "wasm-rss",
-        "item": "session-store-long",
-        "change": "within noise",
-        "before": 74899456,
-        "after": 73984000,
-        "pairs": 8,
-        "agree": 7
-      },
-      {
-        "category": "benchmarks",
-        "subject": null,
-        "metric": "wasm-wall",
-        "item": "snapshot-write",
-        "change": "within noise",
-        "before": 174142000,
-        "after": 171649000,
-        "pairs": 8,
-        "agree": 4
-      },
-      {
-        "category": "benchmarks",
-        "subject": null,
-        "metric": "wasm-rss",
-        "item": "snapshot-write",
-        "change": "within noise",
-        "before": 75796480,
-        "after": 75626496,
-        "pairs": 8,
-        "agree": 5
-      },
-      {
-        "category": "benchmarks",
-        "subject": null,
-        "metric": "wasm-wall",
-        "item": "snapshot-thaw",
-        "change": "within noise",
-        "before": 81879000,
-        "after": 82586000,
-        "pairs": 8,
-        "agree": 4
-      },
-      {
-        "category": "benchmarks",
-        "subject": null,
-        "metric": "wasm-rss",
-        "item": "snapshot-thaw",
-        "change": "within noise",
-        "before": 69900288,
+        "before": 69818368,
         "after": 69707776,
         "pairs": 8,
         "agree": 4
@@ -3205,24 +2497,772 @@
       {
         "category": "benchmarks",
         "subject": null,
-        "metric": "native-wall",
-        "item": "cell-start",
+        "metric": "wasm-wall",
+        "item": "app-shapes-4",
         "change": "within noise",
-        "before": 978500,
-        "after": 965000,
+        "before": 272869000,
+        "after": 274731500,
+        "pairs": 8,
+        "agree": 6
+      },
+      {
+        "category": "benchmarks",
+        "subject": null,
+        "metric": "wasm-rss",
+        "item": "app-shapes-4",
+        "change": "within noise",
+        "before": 69709824,
+        "after": 69871616,
+        "pairs": 8,
+        "agree": 5
+      },
+      {
+        "category": "benchmarks",
+        "subject": null,
+        "metric": "wasm-wall",
+        "item": "app-schema",
+        "change": "within noise",
+        "before": 446790500,
+        "after": 447867000,
+        "pairs": 8,
+        "agree": 4
+      },
+      {
+        "category": "benchmarks",
+        "subject": null,
+        "metric": "wasm-rss",
+        "item": "app-schema",
+        "change": "within noise",
+        "before": 84998144,
+        "after": 84987904,
+        "pairs": 8,
+        "agree": 3
+      },
+      {
+        "category": "benchmarks",
+        "subject": null,
+        "metric": "wasm-wall",
+        "item": "app-generator",
+        "change": "within noise",
+        "before": 161036500,
+        "after": 159648000,
+        "pairs": 8,
+        "agree": 3
+      },
+      {
+        "category": "benchmarks",
+        "subject": null,
+        "metric": "wasm-rss",
+        "item": "app-generator",
+        "change": "within noise",
+        "before": 79677440,
+        "after": 79466496,
+        "pairs": 8,
+        "agree": 3
+      },
+      {
+        "category": "benchmarks",
+        "subject": null,
+        "metric": "wasm-wall",
+        "item": "array-pipeline",
+        "change": "within noise",
+        "before": 527674000,
+        "after": 529205000,
+        "pairs": 8,
+        "agree": 5
+      },
+      {
+        "category": "benchmarks",
+        "subject": null,
+        "metric": "wasm-rss",
+        "item": "array-pipeline",
+        "change": "within noise",
+        "before": 78608384,
+        "after": 78624768,
+        "pairs": 8,
+        "agree": 4
+      },
+      {
+        "category": "benchmarks",
+        "subject": null,
+        "metric": "wasm-wall",
+        "item": "array-stack",
+        "change": "within noise",
+        "before": 194776500,
+        "after": 194989500,
+        "pairs": 8,
+        "agree": 4
+      },
+      {
+        "category": "benchmarks",
+        "subject": null,
+        "metric": "wasm-rss",
+        "item": "array-stack",
+        "change": "within noise",
+        "before": 69758976,
+        "after": 69728256,
+        "pairs": 8,
+        "agree": 4
+      },
+      {
+        "category": "benchmarks",
+        "subject": null,
+        "metric": "wasm-wall",
+        "item": "micro-float",
+        "change": "within noise",
+        "before": 211758500,
+        "after": 209342500,
+        "pairs": 8,
+        "agree": 6
+      },
+      {
+        "category": "benchmarks",
+        "subject": null,
+        "metric": "wasm-rss",
+        "item": "micro-float",
+        "change": "within noise",
+        "before": 69795840,
+        "after": 69980160,
+        "pairs": 8,
+        "agree": 5
+      },
+      {
+        "category": "benchmarks",
+        "subject": null,
+        "metric": "wasm-wall",
+        "item": "micro-properties",
+        "change": "within noise",
+        "before": 298787000,
+        "after": 296564500,
+        "pairs": 8,
+        "agree": 4
+      },
+      {
+        "category": "benchmarks",
+        "subject": null,
+        "metric": "wasm-rss",
+        "item": "micro-properties",
+        "change": "within noise",
+        "before": 69756928,
+        "after": 69754880,
+        "pairs": 8,
+        "agree": 3
+      },
+      {
+        "category": "benchmarks",
+        "subject": null,
+        "metric": "wasm-wall",
+        "item": "micro-closures",
+        "change": "within noise",
+        "before": 119981000,
+        "after": 116846500,
+        "pairs": 8,
+        "agree": 5
+      },
+      {
+        "category": "benchmarks",
+        "subject": null,
+        "metric": "wasm-rss",
+        "item": "micro-closures",
+        "change": "within noise",
+        "before": 75978752,
+        "after": 75763712,
+        "pairs": 8,
+        "agree": 4
+      },
+      {
+        "category": "benchmarks",
+        "subject": null,
+        "metric": "wasm-wall",
+        "item": "micro-utf16",
+        "change": "within noise",
+        "before": 94255500,
+        "after": 94511500,
+        "pairs": 8,
+        "agree": 5
+      },
+      {
+        "category": "benchmarks",
+        "subject": null,
+        "metric": "wasm-rss",
+        "item": "micro-utf16",
+        "change": "within noise",
+        "before": 72093696,
+        "after": 72212480,
+        "pairs": 8,
+        "agree": 5
+      },
+      {
+        "category": "benchmarks",
+        "subject": null,
+        "metric": "wasm-wall",
+        "item": "memory-map-churn",
+        "change": "within noise",
+        "before": 199104000,
+        "after": 202349000,
+        "pairs": 8,
+        "agree": 6
+      },
+      {
+        "category": "benchmarks",
+        "subject": null,
+        "metric": "wasm-rss",
+        "item": "memory-map-churn",
+        "change": "within noise",
+        "before": 81907712,
+        "after": 81983488,
+        "pairs": 8,
+        "agree": 4
+      },
+      {
+        "category": "benchmarks",
+        "subject": null,
+        "metric": "wasm-wall",
+        "item": "memory-live-1000",
+        "change": "within noise",
+        "before": 70641500,
+        "after": 71247500,
+        "pairs": 8,
+        "agree": 5
+      },
+      {
+        "category": "benchmarks",
+        "subject": null,
+        "metric": "wasm-rss",
+        "item": "memory-live-1000",
+        "change": "within noise",
+        "before": 69197824,
+        "after": 69302272,
+        "pairs": 8,
+        "agree": 6
+      },
+      {
+        "category": "benchmarks",
+        "subject": null,
+        "metric": "wasm-wall",
+        "item": "memory-live-10000",
+        "change": "within noise",
+        "before": 87046000,
+        "after": 87916500,
+        "pairs": 8,
+        "agree": 4
+      },
+      {
+        "category": "benchmarks",
+        "subject": null,
+        "metric": "wasm-rss",
+        "item": "memory-live-10000",
+        "change": "within noise",
+        "before": 70426624,
+        "after": 70522880,
+        "pairs": 8,
+        "agree": 4
+      },
+      {
+        "category": "benchmarks",
+        "subject": null,
+        "metric": "wasm-wall",
+        "item": "memory-live-100000",
+        "change": "within noise",
+        "before": 219363000,
+        "after": 217982000,
         "pairs": 8,
         "agree": 7
       },
       {
         "category": "benchmarks",
         "subject": null,
+        "metric": "wasm-rss",
+        "item": "memory-live-100000",
+        "change": "within noise",
+        "before": 78503936,
+        "after": 78870528,
+        "pairs": 8,
+        "agree": 6
+      },
+      {
+        "category": "benchmarks",
+        "subject": null,
+        "metric": "wasm-wall",
+        "item": "memory-u8-1MiB",
+        "change": "within noise",
+        "before": 69266000,
+        "after": 70690000,
+        "pairs": 8,
+        "agree": 5
+      },
+      {
+        "category": "benchmarks",
+        "subject": null,
+        "metric": "wasm-rss",
+        "item": "memory-u8-1MiB",
+        "change": "within noise",
+        "before": 69605376,
+        "after": 69550080,
+        "pairs": 8,
+        "agree": 4
+      },
+      {
+        "category": "benchmarks",
+        "subject": null,
+        "metric": "wasm-wall",
+        "item": "memory-u8-4MiB",
+        "change": "within noise",
+        "before": 73665500,
+        "after": 72400500,
+        "pairs": 8,
+        "agree": 5
+      },
+      {
+        "category": "benchmarks",
+        "subject": null,
+        "metric": "wasm-rss",
+        "item": "memory-u8-4MiB",
+        "change": "within noise",
+        "before": 73279488,
+        "after": 73619456,
+        "pairs": 8,
+        "agree": 6
+      },
+      {
+        "category": "benchmarks",
+        "subject": null,
+        "metric": "wasm-wall",
+        "item": "memory-u8-16MiB",
+        "change": "within noise",
+        "before": 90250500,
+        "after": 91397500,
+        "pairs": 8,
+        "agree": 4
+      },
+      {
+        "category": "benchmarks",
+        "subject": null,
+        "metric": "wasm-rss",
+        "item": "memory-u8-16MiB",
+        "change": "within noise",
+        "before": 86607872,
+        "after": 86888448,
+        "pairs": 8,
+        "agree": 6
+      },
+      {
+        "category": "benchmarks",
+        "subject": null,
+        "metric": "wasm-wall",
+        "item": "stream-batches",
+        "change": "within noise",
+        "before": 1562301000,
+        "after": 1560657000,
+        "pairs": 8,
+        "agree": 3
+      },
+      {
+        "category": "benchmarks",
+        "subject": null,
+        "metric": "wasm-rss",
+        "item": "stream-batches",
+        "change": "within noise",
+        "before": 135714816,
+        "after": 134733824,
+        "pairs": 8,
+        "agree": 5
+      },
+      {
+        "category": "benchmarks",
+        "subject": null,
+        "metric": "wasm-wall",
+        "item": "stream-pages",
+        "change": "within noise",
+        "before": 284160500,
+        "after": 285561000,
+        "pairs": 8,
+        "agree": 5
+      },
+      {
+        "category": "benchmarks",
+        "subject": null,
+        "metric": "wasm-rss",
+        "item": "stream-pages",
+        "change": "within noise",
+        "before": 85379072,
+        "after": 84283392,
+        "pairs": 8,
+        "agree": 4
+      },
+      {
+        "category": "benchmarks",
+        "subject": null,
+        "metric": "wasm-wall",
+        "item": "stream-search",
+        "change": "within noise",
+        "before": 434614500,
+        "after": 436755500,
+        "pairs": 8,
+        "agree": 5
+      },
+      {
+        "category": "benchmarks",
+        "subject": null,
+        "metric": "wasm-rss",
+        "item": "stream-search",
+        "change": "within noise",
+        "before": 69279744,
+        "after": 69300224,
+        "pairs": 8,
+        "agree": 2
+      },
+      {
+        "category": "benchmarks",
+        "subject": null,
+        "metric": "wasm-wall",
+        "item": "session-cold",
+        "change": "within noise",
+        "before": 54901500,
+        "after": 55473500,
+        "pairs": 8,
+        "agree": 6
+      },
+      {
+        "category": "benchmarks",
+        "subject": null,
+        "metric": "wasm-rss",
+        "item": "session-cold",
+        "change": "within noise",
+        "before": 63621120,
+        "after": 63469568,
+        "pairs": 8,
+        "agree": 5
+      },
+      {
+        "category": "benchmarks",
+        "subject": null,
+        "metric": "wasm-wall",
+        "item": "session-warm",
+        "change": "within noise",
+        "before": 83011500,
+        "after": 82660000,
+        "pairs": 8,
+        "agree": 3
+      },
+      {
+        "category": "benchmarks",
+        "subject": null,
+        "metric": "wasm-rss",
+        "item": "session-warm",
+        "change": "within noise",
+        "before": 71071744,
+        "after": 71030784,
+        "pairs": 8,
+        "agree": 4
+      },
+      {
+        "category": "benchmarks",
+        "subject": null,
+        "metric": "wasm-wall",
+        "item": "session-numeric",
+        "change": "within noise",
+        "before": 218335000,
+        "after": 220354000,
+        "pairs": 8,
+        "agree": 4
+      },
+      {
+        "category": "benchmarks",
+        "subject": null,
+        "metric": "wasm-rss",
+        "item": "session-numeric",
+        "change": "within noise",
+        "before": 68954112,
+        "after": 68794368,
+        "pairs": 8,
+        "agree": 5
+      },
+      {
+        "category": "benchmarks",
+        "subject": null,
+        "metric": "wasm-wall",
+        "item": "session-heap",
+        "change": "within noise",
+        "before": 92241000,
+        "after": 92336500,
+        "pairs": 8,
+        "agree": 4
+      },
+      {
+        "category": "benchmarks",
+        "subject": null,
+        "metric": "wasm-rss",
+        "item": "session-heap",
+        "change": "within noise",
+        "before": 70193152,
+        "after": 70479872,
+        "pairs": 8,
+        "agree": 7
+      },
+      {
+        "category": "benchmarks",
+        "subject": null,
+        "metric": "wasm-wall",
+        "item": "session-sequential",
+        "change": "within noise",
+        "before": 78532000,
+        "after": 77341500,
+        "pairs": 8,
+        "agree": 5
+      },
+      {
+        "category": "benchmarks",
+        "subject": null,
+        "metric": "wasm-rss",
+        "item": "session-sequential",
+        "change": "within noise",
+        "before": 69791744,
+        "after": 69869568,
+        "pairs": 8,
+        "agree": 5
+      },
+      {
+        "category": "benchmarks",
+        "subject": null,
+        "metric": "wasm-wall",
+        "item": "session-parallel",
+        "change": "within noise",
+        "before": 77630500,
+        "after": 78862500,
+        "pairs": 8,
+        "agree": 6
+      },
+      {
+        "category": "benchmarks",
+        "subject": null,
+        "metric": "wasm-rss",
+        "item": "session-parallel",
+        "change": "within noise",
+        "before": 69912576,
+        "after": 69685248,
+        "pairs": 8,
+        "agree": 6
+      },
+      {
+        "category": "benchmarks",
+        "subject": null,
+        "metric": "wasm-wall",
+        "item": "session-yield",
+        "change": "within noise",
+        "before": 68429500,
+        "after": 68494000,
+        "pairs": 8,
+        "agree": 6
+      },
+      {
+        "category": "benchmarks",
+        "subject": null,
+        "metric": "wasm-rss",
+        "item": "session-yield",
+        "change": "within noise",
+        "before": 67155968,
+        "after": 67287040,
+        "pairs": 8,
+        "agree": 5
+      },
+      {
+        "category": "benchmarks",
+        "subject": null,
+        "metric": "wasm-wall",
+        "item": "session-store",
+        "change": "within noise",
+        "before": 89036500,
+        "after": 91019500,
+        "pairs": 8,
+        "agree": 6
+      },
+      {
+        "category": "benchmarks",
+        "subject": null,
+        "metric": "wasm-rss",
+        "item": "session-store",
+        "change": "within noise",
+        "before": 70905856,
+        "after": 71288832,
+        "pairs": 8,
+        "agree": 6
+      },
+      {
+        "category": "benchmarks",
+        "subject": null,
+        "metric": "wasm-wall",
+        "item": "session-journal",
+        "change": "within noise",
+        "before": 91253500,
+        "after": 93490500,
+        "pairs": 8,
+        "agree": 6
+      },
+      {
+        "category": "benchmarks",
+        "subject": null,
+        "metric": "wasm-rss",
+        "item": "session-journal",
+        "change": "within noise",
+        "before": 69873664,
+        "after": 70031360,
+        "pairs": 8,
+        "agree": 3
+      },
+      {
+        "category": "benchmarks",
+        "subject": null,
+        "metric": "wasm-wall",
+        "item": "session-loops",
+        "change": "within noise",
+        "before": 1984884000,
+        "after": 1986778000,
+        "pairs": 8,
+        "agree": 5
+      },
+      {
+        "category": "benchmarks",
+        "subject": null,
+        "metric": "wasm-rss",
+        "item": "session-loops",
+        "change": "within noise",
+        "before": 69574656,
+        "after": 69316608,
+        "pairs": 8,
+        "agree": 6
+      },
+      {
+        "category": "benchmarks",
+        "subject": null,
+        "metric": "wasm-wall",
+        "item": "session-objects",
+        "change": "within noise",
+        "before": 327582000,
+        "after": 330717500,
+        "pairs": 8,
+        "agree": 5
+      },
+      {
+        "category": "benchmarks",
+        "subject": null,
+        "metric": "wasm-rss",
+        "item": "session-objects",
+        "change": "within noise",
+        "before": 70606848,
+        "after": 70424576,
+        "pairs": 8,
+        "agree": 5
+      },
+      {
+        "category": "benchmarks",
+        "subject": null,
+        "metric": "wasm-wall",
+        "item": "session-tools",
+        "change": "within noise",
+        "before": 262656500,
+        "after": 273677000,
+        "pairs": 8,
+        "agree": 5
+      },
+      {
+        "category": "benchmarks",
+        "subject": null,
+        "metric": "wasm-rss",
+        "item": "session-tools",
+        "change": "within noise",
+        "before": 72501248,
+        "after": 71585792,
+        "pairs": 8,
+        "agree": 4
+      },
+      {
+        "category": "benchmarks",
+        "subject": null,
+        "metric": "wasm-wall",
+        "item": "session-store-long",
+        "change": "within noise",
+        "before": 252953000,
+        "after": 250442000,
+        "pairs": 8,
+        "agree": 4
+      },
+      {
+        "category": "benchmarks",
+        "subject": null,
+        "metric": "wasm-rss",
+        "item": "session-store-long",
+        "change": "within noise",
+        "before": 74194944,
+        "after": 74070016,
+        "pairs": 8,
+        "agree": 5
+      },
+      {
+        "category": "benchmarks",
+        "subject": null,
+        "metric": "wasm-wall",
+        "item": "snapshot-write",
+        "change": "within noise",
+        "before": 172474000,
+        "after": 172592500,
+        "pairs": 8,
+        "agree": 3
+      },
+      {
+        "category": "benchmarks",
+        "subject": null,
+        "metric": "wasm-rss",
+        "item": "snapshot-write",
+        "change": "within noise",
+        "before": 75921408,
+        "after": 75804672,
+        "pairs": 8,
+        "agree": 4
+      },
+      {
+        "category": "benchmarks",
+        "subject": null,
+        "metric": "wasm-wall",
+        "item": "snapshot-thaw",
+        "change": "within noise",
+        "before": 81120500,
+        "after": 80167000,
+        "pairs": 8,
+        "agree": 6
+      },
+      {
+        "category": "benchmarks",
+        "subject": null,
+        "metric": "wasm-rss",
+        "item": "snapshot-thaw",
+        "change": "within noise",
+        "before": 70062080,
+        "after": 69683200,
+        "pairs": 8,
+        "agree": 4
+      },
+      {
+        "category": "benchmarks",
+        "subject": null,
+        "metric": "native-wall",
+        "item": "cell-start",
+        "change": "within noise",
+        "before": 1162500,
+        "after": 1124500,
+        "pairs": 8,
+        "agree": 3
+      },
+      {
+        "category": "benchmarks",
+        "subject": null,
         "metric": "native-rss",
         "item": "cell-start",
         "change": "within noise",
         "before": 2109440,
-        "after": 2109440,
+        "after": 2113536,
         "pairs": 8,
-        "agree": 1
+        "agree": 8
       },
       {
         "category": "benchmarks",
@@ -3230,10 +3270,10 @@
         "metric": "native-wall",
         "item": "cpu-loop",
         "change": "within noise",
-        "before": 810000,
-        "after": 796500,
+        "before": 1011000,
+        "after": 1010500,
         "pairs": 8,
-        "agree": 5
+        "agree": 3
       },
       {
         "category": "benchmarks",
@@ -3242,9 +3282,9 @@
         "item": "cpu-loop",
         "change": "within noise",
         "before": 2109440,
-        "after": 2109440,
+        "after": 2113536,
         "pairs": 8,
-        "agree": 0
+        "agree": 7
       },
       {
         "category": "benchmarks",
@@ -3252,8 +3292,8 @@
         "metric": "native-wall",
         "item": "cpu-calls",
         "change": "within noise",
-        "before": 4942500,
-        "after": 4963000,
+        "before": 4477500,
+        "after": 4312000,
         "pairs": 8,
         "agree": 5
       },
@@ -3264,9 +3304,9 @@
         "item": "cpu-calls",
         "change": "within noise",
         "before": 2109440,
-        "after": 2109440,
+        "after": 2113536,
         "pairs": 8,
-        "agree": 0
+        "agree": 8
       },
       {
         "category": "benchmarks",
@@ -3274,10 +3314,10 @@
         "metric": "native-wall",
         "item": "cpu-json",
         "change": "within noise",
-        "before": 19394000,
-        "after": 19117000,
+        "before": 16210500,
+        "after": 16233500,
         "pairs": 8,
-        "agree": 7
+        "agree": 6
       },
       {
         "category": "benchmarks",
@@ -3286,9 +3326,9 @@
         "item": "cpu-json",
         "change": "within noise",
         "before": 5124096,
-        "after": 5124096,
+        "after": 5128192,
         "pairs": 8,
-        "agree": 0
+        "agree": 8
       },
       {
         "category": "benchmarks",
@@ -3296,10 +3336,10 @@
         "metric": "native-wall",
         "item": "cpu-regexp",
         "change": "within noise",
-        "before": 8102500,
-        "after": 8021000,
+        "before": 7421000,
+        "after": 7546500,
         "pairs": 8,
-        "agree": 6
+        "agree": 5
       },
       {
         "category": "benchmarks",
@@ -3308,7 +3348,7 @@
         "item": "cpu-regexp",
         "change": "within noise",
         "before": 4722688,
-        "after": 4861952,
+        "after": 4866048,
         "pairs": 8,
         "agree": 8
       },
@@ -3318,10 +3358,10 @@
         "metric": "native-wall",
         "item": "cpu-strings",
         "change": "within noise",
-        "before": 12300500,
-        "after": 12075500,
+        "before": 11574000,
+        "after": 11628000,
         "pairs": 8,
-        "agree": 7
+        "agree": 5
       },
       {
         "category": "benchmarks",
@@ -3330,9 +3370,9 @@
         "item": "cpu-strings",
         "change": "within noise",
         "before": 7237632,
-        "after": 7233536,
+        "after": 7237632,
         "pairs": 8,
-        "agree": 7
+        "agree": 0
       },
       {
         "category": "benchmarks",
@@ -3340,8 +3380,8 @@
         "metric": "native-wall",
         "item": "cpu-objects",
         "change": "within noise",
-        "before": 146502500,
-        "after": 146971500,
+        "before": 132252500,
+        "after": 134046000,
         "pairs": 8,
         "agree": 6
       },
@@ -3352,9 +3392,9 @@
         "item": "cpu-objects",
         "change": "within noise",
         "before": 25587712,
-        "after": 25714688,
+        "after": 25718784,
         "pairs": 8,
-        "agree": 7
+        "agree": 4
       },
       {
         "category": "benchmarks",
@@ -3362,10 +3402,10 @@
         "metric": "native-wall",
         "item": "cpu-promises",
         "change": "within noise",
-        "before": 6366000,
-        "after": 6311500,
+        "before": 5432000,
+        "after": 5622000,
         "pairs": 8,
-        "agree": 5
+        "agree": 6
       },
       {
         "category": "benchmarks",
@@ -3374,7 +3414,106 @@
         "item": "cpu-promises",
         "change": "within noise",
         "before": 3149824,
-        "after": 3158016,
+        "after": 3162112,
+        "pairs": 8,
+        "agree": 8
+      },
+      {
+        "category": "benchmarks",
+        "subject": null,
+        "metric": "native",
+        "item": "app-shapes-1",
+        "change": "worse",
+        "before": 1986500,
+        "after": 2105000,
+        "pairs": 8,
+        "agree": 8
+      },
+      {
+        "category": "benchmarks",
+        "subject": null,
+        "metric": "native-wall",
+        "item": "app-shapes-1",
+        "change": "worse",
+        "before": 1986500,
+        "after": 2105000,
+        "pairs": 8,
+        "agree": 8
+      },
+      {
+        "category": "benchmarks",
+        "subject": null,
+        "metric": "native-rss",
+        "item": "app-shapes-1",
+        "change": "within noise",
+        "before": 2109440,
+        "after": 2113536,
+        "pairs": 8,
+        "agree": 8
+      },
+      {
+        "category": "benchmarks",
+        "subject": null,
+        "metric": "native",
+        "item": "app-shapes-2",
+        "change": "within noise",
+        "before": 1903500,
+        "after": 2028500,
+        "pairs": 8,
+        "agree": 6
+      },
+      {
+        "category": "benchmarks",
+        "subject": null,
+        "metric": "native-wall",
+        "item": "app-shapes-2",
+        "change": "within noise",
+        "before": 1903500,
+        "after": 2028500,
+        "pairs": 8,
+        "agree": 6
+      },
+      {
+        "category": "benchmarks",
+        "subject": null,
+        "metric": "native-rss",
+        "item": "app-shapes-2",
+        "change": "within noise",
+        "before": 2109440,
+        "after": 2113536,
+        "pairs": 8,
+        "agree": 6
+      },
+      {
+        "category": "benchmarks",
+        "subject": null,
+        "metric": "native",
+        "item": "app-shapes-4",
+        "change": "within noise",
+        "before": 1843500,
+        "after": 1954000,
+        "pairs": 8,
+        "agree": 6
+      },
+      {
+        "category": "benchmarks",
+        "subject": null,
+        "metric": "native-wall",
+        "item": "app-shapes-4",
+        "change": "within noise",
+        "before": 1843500,
+        "after": 1954000,
+        "pairs": 8,
+        "agree": 6
+      },
+      {
+        "category": "benchmarks",
+        "subject": null,
+        "metric": "native-rss",
+        "item": "app-shapes-4",
+        "change": "within noise",
+        "before": 2109440,
+        "after": 2113536,
         "pairs": 8,
         "agree": 7
       },
@@ -3382,109 +3521,10 @@
         "category": "benchmarks",
         "subject": null,
         "metric": "native",
-        "item": "app-shapes-1",
-        "change": "within noise",
-        "before": 1472500,
-        "after": 1476500,
-        "pairs": 8,
-        "agree": 4
-      },
-      {
-        "category": "benchmarks",
-        "subject": null,
-        "metric": "native-wall",
-        "item": "app-shapes-1",
-        "change": "within noise",
-        "before": 1472500,
-        "after": 1476500,
-        "pairs": 8,
-        "agree": 4
-      },
-      {
-        "category": "benchmarks",
-        "subject": null,
-        "metric": "native-rss",
-        "item": "app-shapes-1",
-        "change": "within noise",
-        "before": 2109440,
-        "after": 2109440,
-        "pairs": 8,
-        "agree": 0
-      },
-      {
-        "category": "benchmarks",
-        "subject": null,
-        "metric": "native",
-        "item": "app-shapes-2",
-        "change": "within noise",
-        "before": 1360500,
-        "after": 1352000,
-        "pairs": 8,
-        "agree": 6
-      },
-      {
-        "category": "benchmarks",
-        "subject": null,
-        "metric": "native-wall",
-        "item": "app-shapes-2",
-        "change": "within noise",
-        "before": 1360500,
-        "after": 1352000,
-        "pairs": 8,
-        "agree": 6
-      },
-      {
-        "category": "benchmarks",
-        "subject": null,
-        "metric": "native-rss",
-        "item": "app-shapes-2",
-        "change": "within noise",
-        "before": 2109440,
-        "after": 2109440,
-        "pairs": 8,
-        "agree": 2
-      },
-      {
-        "category": "benchmarks",
-        "subject": null,
-        "metric": "native",
-        "item": "app-shapes-4",
-        "change": "within noise",
-        "before": 1336500,
-        "after": 1314000,
-        "pairs": 8,
-        "agree": 8
-      },
-      {
-        "category": "benchmarks",
-        "subject": null,
-        "metric": "native-wall",
-        "item": "app-shapes-4",
-        "change": "within noise",
-        "before": 1336500,
-        "after": 1314000,
-        "pairs": 8,
-        "agree": 8
-      },
-      {
-        "category": "benchmarks",
-        "subject": null,
-        "metric": "native-rss",
-        "item": "app-shapes-4",
-        "change": "within noise",
-        "before": 2109440,
-        "after": 2109440,
-        "pairs": 8,
-        "agree": 0
-      },
-      {
-        "category": "benchmarks",
-        "subject": null,
-        "metric": "native",
         "item": "app-schema",
         "change": "within noise",
-        "before": 8170500,
-        "after": 8125000,
+        "before": 7310000,
+        "after": 7530500,
         "pairs": 8,
         "agree": 6
       },
@@ -3494,8 +3534,8 @@
         "metric": "native-wall",
         "item": "app-schema",
         "change": "within noise",
-        "before": 8170500,
-        "after": 8125000,
+        "before": 7310000,
+        "after": 7530500,
         "pairs": 8,
         "agree": 6
       },
@@ -3506,7 +3546,7 @@
         "item": "app-schema",
         "change": "better",
         "before": 2371584,
-        "after": 2244608,
+        "after": 2248704,
         "pairs": 8,
         "agree": 7
       },
@@ -3515,22 +3555,22 @@
         "subject": null,
         "metric": "native",
         "item": "app-generator",
-        "change": "better",
-        "before": 1282500,
-        "after": 1199500,
+        "change": "within noise",
+        "before": 1528000,
+        "after": 1549500,
         "pairs": 8,
-        "agree": 8
+        "agree": 5
       },
       {
         "category": "benchmarks",
         "subject": null,
         "metric": "native-wall",
         "item": "app-generator",
-        "change": "better",
-        "before": 1282500,
-        "after": 1199500,
+        "change": "within noise",
+        "before": 1528000,
+        "after": 1549500,
         "pairs": 8,
-        "agree": 8
+        "agree": 5
       },
       {
         "category": "benchmarks",
@@ -3539,9 +3579,9 @@
         "item": "app-generator",
         "change": "within noise",
         "before": 2109440,
-        "after": 2109440,
+        "after": 2113536,
         "pairs": 8,
-        "agree": 1
+        "agree": 8
       },
       {
         "category": "benchmarks",
@@ -3549,10 +3589,10 @@
         "metric": "native",
         "item": "array-pipeline",
         "change": "within noise",
-        "before": 8240000,
-        "after": 8218500,
+        "before": 7459500,
+        "after": 7624500,
         "pairs": 8,
-        "agree": 6
+        "agree": 7
       },
       {
         "category": "benchmarks",
@@ -3560,10 +3600,10 @@
         "metric": "native-wall",
         "item": "array-pipeline",
         "change": "within noise",
-        "before": 8240000,
-        "after": 8218500,
+        "before": 7459500,
+        "after": 7624500,
         "pairs": 8,
-        "agree": 6
+        "agree": 7
       },
       {
         "category": "benchmarks",
@@ -3572,7 +3612,106 @@
         "item": "array-pipeline",
         "change": "within noise",
         "before": 3805184,
-        "after": 3813376,
+        "after": 3817472,
+        "pairs": 8,
+        "agree": 8
+      },
+      {
+        "category": "benchmarks",
+        "subject": null,
+        "metric": "native",
+        "item": "array-stack",
+        "change": "within noise",
+        "before": 1641500,
+        "after": 1625500,
+        "pairs": 8,
+        "agree": 4
+      },
+      {
+        "category": "benchmarks",
+        "subject": null,
+        "metric": "native-wall",
+        "item": "array-stack",
+        "change": "within noise",
+        "before": 1641500,
+        "after": 1625500,
+        "pairs": 8,
+        "agree": 4
+      },
+      {
+        "category": "benchmarks",
+        "subject": null,
+        "metric": "native-rss",
+        "item": "array-stack",
+        "change": "within noise",
+        "before": 2109440,
+        "after": 2113536,
+        "pairs": 8,
+        "agree": 8
+      },
+      {
+        "category": "benchmarks",
+        "subject": null,
+        "metric": "native",
+        "item": "micro-float",
+        "change": "within noise",
+        "before": 2202500,
+        "after": 2249000,
+        "pairs": 8,
+        "agree": 7
+      },
+      {
+        "category": "benchmarks",
+        "subject": null,
+        "metric": "native-wall",
+        "item": "micro-float",
+        "change": "within noise",
+        "before": 2202500,
+        "after": 2249000,
+        "pairs": 8,
+        "agree": 7
+      },
+      {
+        "category": "benchmarks",
+        "subject": null,
+        "metric": "native-rss",
+        "item": "micro-float",
+        "change": "within noise",
+        "before": 2109440,
+        "after": 2113536,
+        "pairs": 8,
+        "agree": 8
+      },
+      {
+        "category": "benchmarks",
+        "subject": null,
+        "metric": "native",
+        "item": "micro-properties",
+        "change": "within noise",
+        "before": 2231000,
+        "after": 2358000,
+        "pairs": 8,
+        "agree": 5
+      },
+      {
+        "category": "benchmarks",
+        "subject": null,
+        "metric": "native-wall",
+        "item": "micro-properties",
+        "change": "within noise",
+        "before": 2231000,
+        "after": 2358000,
+        "pairs": 8,
+        "agree": 5
+      },
+      {
+        "category": "benchmarks",
+        "subject": null,
+        "metric": "native-rss",
+        "item": "micro-properties",
+        "change": "within noise",
+        "before": 2109440,
+        "after": 2113536,
         "pairs": 8,
         "agree": 7
       },
@@ -3580,122 +3719,23 @@
         "category": "benchmarks",
         "subject": null,
         "metric": "native",
-        "item": "array-stack",
-        "change": "better",
-        "before": 1486500,
-        "after": 1400000,
-        "pairs": 8,
-        "agree": 8
-      },
-      {
-        "category": "benchmarks",
-        "subject": null,
-        "metric": "native-wall",
-        "item": "array-stack",
-        "change": "better",
-        "before": 1486500,
-        "after": 1400000,
-        "pairs": 8,
-        "agree": 8
-      },
-      {
-        "category": "benchmarks",
-        "subject": null,
-        "metric": "native-rss",
-        "item": "array-stack",
-        "change": "within noise",
-        "before": 2109440,
-        "after": 2109440,
-        "pairs": 8,
-        "agree": 0
-      },
-      {
-        "category": "benchmarks",
-        "subject": null,
-        "metric": "native",
-        "item": "micro-float",
-        "change": "better",
-        "before": 2552500,
-        "after": 2088500,
-        "pairs": 8,
-        "agree": 8
-      },
-      {
-        "category": "benchmarks",
-        "subject": null,
-        "metric": "native-wall",
-        "item": "micro-float",
-        "change": "better",
-        "before": 2552500,
-        "after": 2088500,
-        "pairs": 8,
-        "agree": 8
-      },
-      {
-        "category": "benchmarks",
-        "subject": null,
-        "metric": "native-rss",
-        "item": "micro-float",
-        "change": "within noise",
-        "before": 2109440,
-        "after": 2109440,
-        "pairs": 8,
-        "agree": 1
-      },
-      {
-        "category": "benchmarks",
-        "subject": null,
-        "metric": "native",
-        "item": "micro-properties",
-        "change": "better",
-        "before": 3086000,
-        "after": 2636500,
-        "pairs": 8,
-        "agree": 8
-      },
-      {
-        "category": "benchmarks",
-        "subject": null,
-        "metric": "native-wall",
-        "item": "micro-properties",
-        "change": "better",
-        "before": 3086000,
-        "after": 2636500,
-        "pairs": 8,
-        "agree": 8
-      },
-      {
-        "category": "benchmarks",
-        "subject": null,
-        "metric": "native-rss",
-        "item": "micro-properties",
-        "change": "within noise",
-        "before": 2109440,
-        "after": 2109440,
-        "pairs": 8,
-        "agree": 1
-      },
-      {
-        "category": "benchmarks",
-        "subject": null,
-        "metric": "native",
         "item": "micro-closures",
-        "change": "better",
-        "before": 1029500,
-        "after": 906500,
+        "change": "within noise",
+        "before": 1219500,
+        "after": 1265000,
         "pairs": 8,
-        "agree": 8
+        "agree": 6
       },
       {
         "category": "benchmarks",
         "subject": null,
         "metric": "native-wall",
         "item": "micro-closures",
-        "change": "better",
-        "before": 1029500,
-        "after": 906500,
+        "change": "within noise",
+        "before": 1219500,
+        "after": 1265000,
         "pairs": 8,
-        "agree": 8
+        "agree": 6
       },
       {
         "category": "benchmarks",
@@ -3704,9 +3744,9 @@
         "item": "micro-closures",
         "change": "within noise",
         "before": 2109440,
-        "after": 2109440,
+        "after": 2113536,
         "pairs": 8,
-        "agree": 1
+        "agree": 8
       },
       {
         "category": "benchmarks",
@@ -3714,10 +3754,10 @@
         "metric": "native",
         "item": "micro-utf16",
         "change": "within noise",
-        "before": 1921500,
-        "after": 1845000,
+        "before": 1924500,
+        "after": 1990500,
         "pairs": 8,
-        "agree": 8
+        "agree": 6
       },
       {
         "category": "benchmarks",
@@ -3725,10 +3765,10 @@
         "metric": "native-wall",
         "item": "micro-utf16",
         "change": "within noise",
-        "before": 1921500,
-        "after": 1845000,
+        "before": 1924500,
+        "after": 1990500,
         "pairs": 8,
-        "agree": 8
+        "agree": 6
       },
       {
         "category": "benchmarks",
@@ -3737,9 +3777,9 @@
         "item": "micro-utf16",
         "change": "within noise",
         "before": 2945024,
-        "after": 2826240,
+        "after": 2830336,
         "pairs": 8,
-        "agree": 8
+        "agree": 7
       },
       {
         "category": "benchmarks",
@@ -3747,10 +3787,10 @@
         "metric": "native",
         "item": "memory-map-churn",
         "change": "within noise",
-        "before": 13174500,
-        "after": 13250500,
+        "before": 11237500,
+        "after": 11445500,
         "pairs": 8,
-        "agree": 7
+        "agree": 5
       },
       {
         "category": "benchmarks",
@@ -3758,10 +3798,10 @@
         "metric": "native-wall",
         "item": "memory-map-churn",
         "change": "within noise",
-        "before": 13174500,
-        "after": 13250500,
+        "before": 11237500,
+        "after": 11445500,
         "pairs": 8,
-        "agree": 7
+        "agree": 5
       },
       {
         "category": "benchmarks",
@@ -3770,7 +3810,7 @@
         "item": "memory-map-churn",
         "change": "within noise",
         "before": 3756032,
-        "after": 3690496,
+        "after": 3694592,
         "pairs": 8,
         "agree": 6
       },
@@ -3780,10 +3820,10 @@
         "metric": "native",
         "item": "memory-live-1000",
         "change": "within noise",
-        "before": 923000,
-        "after": 891000,
+        "before": 1318500,
+        "after": 1333500,
         "pairs": 8,
-        "agree": 6
+        "agree": 4
       },
       {
         "category": "benchmarks",
@@ -3791,10 +3831,10 @@
         "metric": "native-wall",
         "item": "memory-live-1000",
         "change": "within noise",
-        "before": 923000,
-        "after": 891000,
+        "before": 1318500,
+        "after": 1333500,
         "pairs": 8,
-        "agree": 6
+        "agree": 4
       },
       {
         "category": "benchmarks",
@@ -3803,9 +3843,9 @@
         "item": "memory-live-1000",
         "change": "within noise",
         "before": 2240512,
-        "after": 2240512,
+        "after": 2244608,
         "pairs": 8,
-        "agree": 2
+        "agree": 8
       },
       {
         "category": "benchmarks",
@@ -3813,10 +3853,10 @@
         "metric": "native",
         "item": "memory-live-10000",
         "change": "within noise",
-        "before": 1950500,
-        "after": 1936000,
+        "before": 2267500,
+        "after": 2295000,
         "pairs": 8,
-        "agree": 6
+        "agree": 4
       },
       {
         "category": "benchmarks",
@@ -3824,10 +3864,10 @@
         "metric": "native-wall",
         "item": "memory-live-10000",
         "change": "within noise",
-        "before": 1950500,
-        "after": 1936000,
+        "before": 2267500,
+        "after": 2295000,
         "pairs": 8,
-        "agree": 6
+        "agree": 4
       },
       {
         "category": "benchmarks",
@@ -3836,7 +3876,7 @@
         "item": "memory-live-10000",
         "change": "within noise",
         "before": 3149824,
-        "after": 3158016,
+        "after": 3162112,
         "pairs": 8,
         "agree": 8
       },
@@ -3846,8 +3886,8 @@
         "metric": "native",
         "item": "memory-live-100000",
         "change": "within noise",
-        "before": 8967500,
-        "after": 8956000,
+        "before": 9804500,
+        "after": 9995500,
         "pairs": 8,
         "agree": 4
       },
@@ -3857,8 +3897,8 @@
         "metric": "native-wall",
         "item": "memory-live-100000",
         "change": "within noise",
-        "before": 8967500,
-        "after": 8956000,
+        "before": 9804500,
+        "after": 9995500,
         "pairs": 8,
         "agree": 4
       },
@@ -3869,9 +3909,9 @@
         "item": "memory-live-100000",
         "change": "within noise",
         "before": 11931648,
-        "after": 11939840,
+        "after": 11943936,
         "pairs": 8,
-        "agree": 8
+        "agree": 6
       },
       {
         "category": "benchmarks",
@@ -3879,10 +3919,10 @@
         "metric": "native",
         "item": "memory-u8-1MiB",
         "change": "within noise",
-        "before": 1157500,
-        "after": 1161000,
+        "before": 1726000,
+        "after": 1751000,
         "pairs": 8,
-        "agree": 3
+        "agree": 5
       },
       {
         "category": "benchmarks",
@@ -3890,10 +3930,10 @@
         "metric": "native-wall",
         "item": "memory-u8-1MiB",
         "change": "within noise",
-        "before": 1157500,
-        "after": 1161000,
+        "before": 1726000,
+        "after": 1751000,
         "pairs": 8,
-        "agree": 3
+        "agree": 5
       },
       {
         "category": "benchmarks",
@@ -3902,9 +3942,9 @@
         "item": "memory-u8-1MiB",
         "change": "within noise",
         "before": 3289088,
-        "after": 3289088,
+        "after": 3293184,
         "pairs": 8,
-        "agree": 0
+        "agree": 6
       },
       {
         "category": "benchmarks",
@@ -3912,8 +3952,8 @@
         "metric": "native",
         "item": "memory-u8-4MiB",
         "change": "within noise",
-        "before": 1962000,
-        "after": 1911000,
+        "before": 2698000,
+        "after": 2323000,
         "pairs": 8,
         "agree": 6
       },
@@ -3923,8 +3963,8 @@
         "metric": "native-wall",
         "item": "memory-u8-4MiB",
         "change": "within noise",
-        "before": 1962000,
-        "after": 1911000,
+        "before": 2698000,
+        "after": 2323000,
         "pairs": 8,
         "agree": 6
       },
@@ -3935,7 +3975,7 @@
         "item": "memory-u8-4MiB",
         "change": "within noise",
         "before": 6434816,
-        "after": 6418432,
+        "after": 6408192,
         "pairs": 8,
         "agree": 4
       },
@@ -3944,22 +3984,22 @@
         "subject": null,
         "metric": "native",
         "item": "memory-u8-16MiB",
-        "change": "within noise",
-        "before": 5083000,
-        "after": 5071500,
+        "change": "worse",
+        "before": 3922000,
+        "after": 4279000,
         "pairs": 8,
-        "agree": 4
+        "agree": 7
       },
       {
         "category": "benchmarks",
         "subject": null,
         "metric": "native-wall",
         "item": "memory-u8-16MiB",
-        "change": "within noise",
-        "before": 5083000,
-        "after": 5071500,
+        "change": "worse",
+        "before": 3922000,
+        "after": 4279000,
         "pairs": 8,
-        "agree": 4
+        "agree": 7
       },
       {
         "category": "benchmarks",
@@ -3967,10 +4007,10 @@
         "metric": "native-rss",
         "item": "memory-u8-16MiB",
         "change": "within noise",
-        "before": 18984960,
+        "before": 18948096,
         "after": 18984960,
         "pairs": 8,
-        "agree": 3
+        "agree": 5
       },
       {
         "category": "benchmarks",
@@ -3978,10 +4018,10 @@
         "metric": "native",
         "item": "stream-batches",
         "change": "within noise",
-        "before": 127067500,
-        "after": 124450500,
+        "before": 98651500,
+        "after": 97916500,
         "pairs": 8,
-        "agree": 8
+        "agree": 6
       },
       {
         "category": "benchmarks",
@@ -3989,10 +4029,10 @@
         "metric": "native-wall",
         "item": "stream-batches",
         "change": "within noise",
-        "before": 127067500,
-        "after": 124450500,
+        "before": 98651500,
+        "after": 97916500,
         "pairs": 8,
-        "agree": 8
+        "agree": 6
       },
       {
         "category": "benchmarks",
@@ -4001,7 +4041,7 @@
         "item": "stream-batches",
         "change": "within noise",
         "before": 10096640,
-        "after": 10104832,
+        "after": 10108928,
         "pairs": 8,
         "agree": 8
       },
@@ -4011,10 +4051,10 @@
         "metric": "native",
         "item": "stream-pages",
         "change": "within noise",
-        "before": 30080000,
-        "after": 30318000,
+        "before": 19480500,
+        "after": 20643500,
         "pairs": 8,
-        "agree": 5
+        "agree": 6
       },
       {
         "category": "benchmarks",
@@ -4022,10 +4062,10 @@
         "metric": "native-wall",
         "item": "stream-pages",
         "change": "within noise",
-        "before": 30080000,
-        "after": 30318000,
+        "before": 19480500,
+        "after": 20643500,
         "pairs": 8,
-        "agree": 5
+        "agree": 6
       },
       {
         "category": "benchmarks",
@@ -4034,9 +4074,9 @@
         "item": "stream-pages",
         "change": "within noise",
         "before": 20981760,
-        "after": 20983808,
+        "after": 20987904,
         "pairs": 8,
-        "agree": 6
+        "agree": 5
       },
       {
         "category": "benchmarks",
@@ -4044,8 +4084,8 @@
         "metric": "native",
         "item": "stream-search",
         "change": "within noise",
-        "before": 6342500,
-        "after": 6394000,
+        "before": 5259500,
+        "after": 5077500,
         "pairs": 8,
         "agree": 6
       },
@@ -4055,8 +4095,8 @@
         "metric": "native-wall",
         "item": "stream-search",
         "change": "within noise",
-        "before": 6342500,
-        "after": 6394000,
+        "before": 5259500,
+        "after": 5077500,
         "pairs": 8,
         "agree": 6
       },
@@ -4067,7 +4107,7 @@
         "item": "stream-search",
         "change": "within noise",
         "before": 2371584,
-        "after": 2433024,
+        "after": 2437120,
         "pairs": 8,
         "agree": 8
       },
@@ -4077,8 +4117,8 @@
         "metric": "native",
         "item": "session-cold",
         "change": "better",
-        "before": 468500,
-        "after": 443500,
+        "before": 772000,
+        "after": 718000,
         "pairs": 8,
         "agree": 7
       },
@@ -4087,11 +4127,11 @@
         "subject": null,
         "metric": "native-wall",
         "item": "session-cold",
-        "change": "within noise",
-        "before": 575500,
-        "after": 546500,
+        "change": "better",
+        "before": 922000,
+        "after": 861500,
         "pairs": 8,
-        "agree": 6
+        "agree": 8
       },
       {
         "category": "benchmarks",
@@ -4100,9 +4140,9 @@
         "item": "session-cold",
         "change": "within noise",
         "before": 2109440,
-        "after": 2109440,
+        "after": 2113536,
         "pairs": 8,
-        "agree": 1
+        "agree": 7
       },
       {
         "category": "benchmarks",
@@ -4110,8 +4150,8 @@
         "metric": "native",
         "item": "session-warm",
         "change": "within noise",
-        "before": 3038000,
-        "after": 2986500,
+        "before": 2047000,
+        "after": 2006000,
         "pairs": 8,
         "agree": 6
       },
@@ -4121,10 +4161,10 @@
         "metric": "native-wall",
         "item": "session-warm",
         "change": "within noise",
-        "before": 4323500,
-        "after": 4252000,
+        "before": 2912000,
+        "after": 2907500,
         "pairs": 8,
-        "agree": 6
+        "agree": 5
       },
       {
         "category": "benchmarks",
@@ -4133,9 +4173,9 @@
         "item": "session-warm",
         "change": "within noise",
         "before": 2301952,
-        "after": 2301952,
+        "after": 2306048,
         "pairs": 8,
-        "agree": 0
+        "agree": 8
       },
       {
         "category": "benchmarks",
@@ -4143,10 +4183,10 @@
         "metric": "native",
         "item": "session-numeric",
         "change": "within noise",
-        "before": 427500,
-        "after": 420500,
+        "before": 690500,
+        "after": 638500,
         "pairs": 8,
-        "agree": 2
+        "agree": 6
       },
       {
         "category": "benchmarks",
@@ -4154,10 +4194,10 @@
         "metric": "native-wall",
         "item": "session-numeric",
         "change": "within noise",
-        "before": 521500,
-        "after": 514500,
+        "before": 783000,
+        "after": 740500,
         "pairs": 8,
-        "agree": 4
+        "agree": 6
       },
       {
         "category": "benchmarks",
@@ -4166,9 +4206,9 @@
         "item": "session-numeric",
         "change": "within noise",
         "before": 2109440,
-        "after": 2109440,
+        "after": 2113536,
         "pairs": 8,
-        "agree": 2
+        "agree": 7
       },
       {
         "category": "benchmarks",
@@ -4176,10 +4216,10 @@
         "metric": "native",
         "item": "session-heap",
         "change": "within noise",
-        "before": 1987500,
-        "after": 1995000,
+        "before": 2269500,
+        "after": 2230500,
         "pairs": 8,
-        "agree": 4
+        "agree": 6
       },
       {
         "category": "benchmarks",
@@ -4187,10 +4227,10 @@
         "metric": "native-wall",
         "item": "session-heap",
         "change": "within noise",
-        "before": 2077500,
-        "after": 2084000,
+        "before": 2363500,
+        "after": 2319000,
         "pairs": 8,
-        "agree": 5
+        "agree": 6
       },
       {
         "category": "benchmarks",
@@ -4199,7 +4239,7 @@
         "item": "session-heap",
         "change": "within noise",
         "before": 3543040,
-        "after": 3551232,
+        "after": 3555328,
         "pairs": 8,
         "agree": 8
       },
@@ -4209,10 +4249,10 @@
         "metric": "native",
         "item": "session-sequential",
         "change": "within noise",
-        "before": 1417500,
-        "after": 1567000,
+        "before": 1612500,
+        "after": 1568000,
         "pairs": 8,
-        "agree": 4
+        "agree": 5
       },
       {
         "category": "benchmarks",
@@ -4220,8 +4260,8 @@
         "metric": "native-wall",
         "item": "session-sequential",
         "change": "within noise",
-        "before": 2204000,
-        "after": 2469500,
+        "before": 2686500,
+        "after": 2703500,
         "pairs": 8,
         "agree": 4
       },
@@ -4230,11 +4270,11 @@
         "subject": null,
         "metric": "native-rss",
         "item": "session-sequential",
-        "change": "better",
+        "change": "within noise",
         "before": 2363392,
-        "after": 2244608,
+        "after": 2248704,
         "pairs": 8,
-        "agree": 7
+        "agree": 6
       },
       {
         "category": "benchmarks",
@@ -4242,10 +4282,10 @@
         "metric": "native",
         "item": "session-parallel",
         "change": "within noise",
-        "before": 1599500,
-        "after": 1329500,
+        "before": 1433000,
+        "after": 1417500,
         "pairs": 8,
-        "agree": 4
+        "agree": 6
       },
       {
         "category": "benchmarks",
@@ -4253,19 +4293,19 @@
         "metric": "native-wall",
         "item": "session-parallel",
         "change": "within noise",
-        "before": 2307000,
-        "after": 1887000,
+        "before": 2041000,
+        "after": 2019500,
         "pairs": 8,
-        "agree": 4
+        "agree": 5
       },
       {
         "category": "benchmarks",
         "subject": null,
         "metric": "native-rss",
         "item": "session-parallel",
-        "change": "better",
+        "change": "within noise",
         "before": 2363392,
-        "after": 2244608,
+        "after": 2248704,
         "pairs": 8,
         "agree": 8
       },
@@ -4275,8 +4315,8 @@
         "metric": "native",
         "item": "session-yield",
         "change": "within noise",
-        "before": 421500,
-        "after": 413000,
+        "before": 633500,
+        "after": 615500,
         "pairs": 8,
         "agree": 4
       },
@@ -4286,8 +4326,8 @@
         "metric": "native-wall",
         "item": "session-yield",
         "change": "within noise",
-        "before": 512500,
-        "after": 499500,
+        "before": 741000,
+        "after": 714000,
         "pairs": 8,
         "agree": 5
       },
@@ -4298,9 +4338,9 @@
         "item": "session-yield",
         "change": "within noise",
         "before": 2109440,
-        "after": 2109440,
+        "after": 2113536,
         "pairs": 8,
-        "agree": 1
+        "agree": 5
       },
       {
         "category": "benchmarks",
@@ -4308,10 +4348,10 @@
         "metric": "native",
         "item": "session-store",
         "change": "within noise",
-        "before": 3085500,
-        "after": 3135000,
+        "before": 2119500,
+        "after": 2091500,
         "pairs": 8,
-        "agree": 6
+        "agree": 5
       },
       {
         "category": "benchmarks",
@@ -4319,10 +4359,10 @@
         "metric": "native-wall",
         "item": "session-store",
         "change": "within noise",
-        "before": 4447000,
-        "after": 4493000,
+        "before": 3038000,
+        "after": 2982500,
         "pairs": 8,
-        "agree": 6
+        "agree": 5
       },
       {
         "category": "benchmarks",
@@ -4331,97 +4371,97 @@
         "item": "session-store",
         "change": "within noise",
         "before": 2301952,
-        "after": 2301952,
-        "pairs": 8,
-        "agree": 1
-      },
-      {
-        "category": "benchmarks",
-        "subject": null,
-        "metric": "native",
-        "item": "session-journal",
-        "change": "within noise",
-        "before": 2342000,
-        "after": 2220500,
-        "pairs": 8,
-        "agree": 4
-      },
-      {
-        "category": "benchmarks",
-        "subject": null,
-        "metric": "native-wall",
-        "item": "session-journal",
-        "change": "within noise",
-        "before": 3713500,
-        "after": 3576500,
-        "pairs": 8,
-        "agree": 4
-      },
-      {
-        "category": "benchmarks",
-        "subject": null,
-        "metric": "native-rss",
-        "item": "session-journal",
-        "change": "within noise",
-        "before": 2494464,
-        "after": 2568192,
-        "pairs": 8,
-        "agree": 7
-      },
-      {
-        "category": "benchmarks",
-        "subject": null,
-        "metric": "native",
-        "item": "session-loops",
-        "change": "within noise",
-        "before": 985000,
-        "after": 976000,
-        "pairs": 8,
-        "agree": 3
-      },
-      {
-        "category": "benchmarks",
-        "subject": null,
-        "metric": "native-wall",
-        "item": "session-loops",
-        "change": "within noise",
-        "before": 1296500,
-        "after": 1271500,
-        "pairs": 8,
-        "agree": 3
-      },
-      {
-        "category": "benchmarks",
-        "subject": null,
-        "metric": "native-rss",
-        "item": "session-loops",
-        "change": "within noise",
-        "before": 2301952,
-        "after": 2301952,
-        "pairs": 8,
-        "agree": 0
-      },
-      {
-        "category": "benchmarks",
-        "subject": null,
-        "metric": "native",
-        "item": "session-objects",
-        "change": "within noise",
-        "before": 28666000,
-        "after": 29043000,
+        "after": 2306048,
         "pairs": 8,
         "agree": 8
       },
       {
         "category": "benchmarks",
         "subject": null,
+        "metric": "native",
+        "item": "session-journal",
+        "change": "within noise",
+        "before": 2632500,
+        "after": 2599500,
+        "pairs": 8,
+        "agree": 5
+      },
+      {
+        "category": "benchmarks",
+        "subject": null,
+        "metric": "native-wall",
+        "item": "session-journal",
+        "change": "within noise",
+        "before": 4810500,
+        "after": 4683500,
+        "pairs": 8,
+        "agree": 4
+      },
+      {
+        "category": "benchmarks",
+        "subject": null,
+        "metric": "native-rss",
+        "item": "session-journal",
+        "change": "within noise",
+        "before": 2492416,
+        "after": 2572288,
+        "pairs": 8,
+        "agree": 8
+      },
+      {
+        "category": "benchmarks",
+        "subject": null,
+        "metric": "native",
+        "item": "session-loops",
+        "change": "within noise",
+        "before": 998000,
+        "after": 980000,
+        "pairs": 8,
+        "agree": 5
+      },
+      {
+        "category": "benchmarks",
+        "subject": null,
+        "metric": "native-wall",
+        "item": "session-loops",
+        "change": "within noise",
+        "before": 1269000,
+        "after": 1251000,
+        "pairs": 8,
+        "agree": 5
+      },
+      {
+        "category": "benchmarks",
+        "subject": null,
+        "metric": "native-rss",
+        "item": "session-loops",
+        "change": "within noise",
+        "before": 2301952,
+        "after": 2306048,
+        "pairs": 8,
+        "agree": 8
+      },
+      {
+        "category": "benchmarks",
+        "subject": null,
+        "metric": "native",
+        "item": "session-objects",
+        "change": "within noise",
+        "before": 28401500,
+        "after": 28015000,
+        "pairs": 8,
+        "agree": 5
+      },
+      {
+        "category": "benchmarks",
+        "subject": null,
         "metric": "native-wall",
         "item": "session-objects",
         "change": "within noise",
-        "before": 29222000,
-        "after": 29394000,
+        "before": 28704500,
+        "after": 28303000,
         "pairs": 8,
-        "agree": 7
+        "agree": 5
       },
       {
         "category": "benchmarks",
@@ -4430,9 +4470,9 @@
         "item": "session-objects",
         "change": "within noise",
         "before": 3747840,
-        "after": 3751936,
+        "after": 3756032,
         "pairs": 8,
-        "agree": 5
+        "agree": 7
       },
       {
         "category": "benchmarks",
@@ -4440,10 +4480,10 @@
         "metric": "native",
         "item": "session-tools",
         "change": "within noise",
-        "before": 11203500,
-        "after": 10753000,
+        "before": 18838000,
+        "after": 19252000,
         "pairs": 8,
-        "agree": 5
+        "agree": 4
       },
       {
         "category": "benchmarks",
@@ -4451,10 +4491,10 @@
         "metric": "native-wall",
         "item": "session-tools",
         "change": "within noise",
-        "before": 18865500,
-        "after": 18017000,
+        "before": 40018000,
+        "after": 40620000,
         "pairs": 8,
-        "agree": 6
+        "agree": 4
       },
       {
         "category": "benchmarks",
@@ -4463,7 +4503,7 @@
         "item": "session-tools",
         "change": "within noise",
         "before": 2494464,
-        "after": 2568192,
+        "after": 2572288,
         "pairs": 8,
         "agree": 8
       },
@@ -4473,8 +4513,8 @@
         "metric": "native",
         "item": "session-store-long",
         "change": "within noise",
-        "before": 27058500,
-        "after": 27140000,
+        "before": 15322000,
+        "after": 15880000,
         "pairs": 8,
         "agree": 4
       },
@@ -4484,10 +4524,10 @@
         "metric": "native-wall",
         "item": "session-store-long",
         "change": "within noise",
-        "before": 39669500,
-        "after": 39675500,
+        "before": 23630500,
+        "after": 24051500,
         "pairs": 8,
-        "agree": 3
+        "agree": 4
       },
       {
         "category": "benchmarks",
@@ -4496,9 +4536,9 @@
         "item": "session-store-long",
         "change": "within noise",
         "before": 2301952,
-        "after": 2301952,
+        "after": 2306048,
         "pairs": 8,
-        "agree": 2
+        "agree": 8
       },
       {
         "category": "benchmarks",
@@ -4506,10 +4546,10 @@
         "metric": "native",
         "item": "snapshot-write",
         "change": "within noise",
-        "before": 14244500,
-        "after": 13849000,
+        "before": 12580000,
+        "after": 12587500,
         "pairs": 8,
-        "agree": 8
+        "agree": 3
       },
       {
         "category": "benchmarks",
@@ -4517,10 +4557,10 @@
         "metric": "native-wall",
         "item": "snapshot-write",
         "change": "within noise",
-        "before": 14244500,
-        "after": 13849000,
+        "before": 12580000,
+        "after": 12587500,
         "pairs": 8,
-        "agree": 8
+        "agree": 3
       },
       {
         "category": "benchmarks",
@@ -4529,7 +4569,7 @@
         "item": "snapshot-write",
         "change": "within noise",
         "before": 9674752,
-        "after": 9768960,
+        "after": 9801728,
         "pairs": 8,
         "agree": 5
       },
@@ -4539,10 +4579,10 @@
         "metric": "native-wall",
         "item": "snapshot-thaw",
         "change": "within noise",
-        "before": 3611000,
-        "after": 3548000,
+        "before": 3554500,
+        "after": 3643000,
         "pairs": 8,
-        "agree": 7
+        "agree": 4
       },
       {
         "category": "benchmarks",
@@ -4550,7 +4590,7 @@
         "metric": "native-rss",
         "item": "snapshot-thaw",
         "change": "within noise",
-        "before": 6103040,
+        "before": 6115328,
         "after": 6180864,
         "pairs": 8,
         "agree": 8
@@ -4561,10 +4601,10 @@
         "metric": "wasm-exec",
         "item": "cell-start",
         "change": "within noise",
-        "before": 6167653.5,
-        "after": 6133669.5,
+        "before": 5664876,
+        "after": 5568036,
         "pairs": 8,
-        "agree": 5
+        "agree": 6
       },
       {
         "category": "benchmarks",
@@ -4572,10 +4612,10 @@
         "metric": "wasm-exec",
         "item": "cpu-loop",
         "change": "within noise",
-        "before": 742154212.5,
-        "after": 737456491.5,
+        "before": 731161486,
+        "after": 734750986,
         "pairs": 8,
-        "agree": 6
+        "agree": 4
       },
       {
         "category": "benchmarks",
@@ -4583,52 +4623,8 @@
         "metric": "wasm-exec",
         "item": "cpu-calls",
         "change": "within noise",
-        "before": 39451779,
-        "after": 39616516,
-        "pairs": 8,
-        "agree": 5
-      },
-      {
-        "category": "benchmarks",
-        "subject": null,
-        "metric": "wasm-exec",
-        "item": "cpu-json",
-        "change": "within noise",
-        "before": 66829813,
-        "after": 66587171.5,
-        "pairs": 8,
-        "agree": 5
-      },
-      {
-        "category": "benchmarks",
-        "subject": null,
-        "metric": "wasm-exec",
-        "item": "cpu-regexp",
-        "change": "within noise",
-        "before": 26328035.5,
-        "after": 26790364,
-        "pairs": 8,
-        "agree": 7
-      },
-      {
-        "category": "benchmarks",
-        "subject": null,
-        "metric": "wasm-exec",
-        "item": "cpu-strings",
-        "change": "within noise",
-        "before": 53998298.5,
-        "after": 53929158.5,
-        "pairs": 8,
-        "agree": 3
-      },
-      {
-        "category": "benchmarks",
-        "subject": null,
-        "metric": "wasm-exec",
-        "item": "cpu-objects",
-        "change": "within noise",
-        "before": 1334784364,
-        "after": 1323521119.5,
+        "before": 34843737,
+        "after": 35644365,
         "pairs": 8,
         "agree": 6
       },
@@ -4636,12 +4632,56 @@
         "category": "benchmarks",
         "subject": null,
         "metric": "wasm-exec",
+        "item": "cpu-json",
+        "change": "within noise",
+        "before": 64054863,
+        "after": 63678765.5,
+        "pairs": 8,
+        "agree": 6
+      },
+      {
+        "category": "benchmarks",
+        "subject": null,
+        "metric": "wasm-exec",
+        "item": "cpu-regexp",
+        "change": "within noise",
+        "before": 25193709.5,
+        "after": 24819194.5,
+        "pairs": 8,
+        "agree": 3
+      },
+      {
+        "category": "benchmarks",
+        "subject": null,
+        "metric": "wasm-exec",
+        "item": "cpu-strings",
+        "change": "within noise",
+        "before": 50778041.5,
+        "after": 51199874.5,
+        "pairs": 8,
+        "agree": 4
+      },
+      {
+        "category": "benchmarks",
+        "subject": null,
+        "metric": "wasm-exec",
+        "item": "cpu-objects",
+        "change": "within noise",
+        "before": 1324408380.5,
+        "after": 1353061148.5,
+        "pairs": 8,
+        "agree": 4
+      },
+      {
+        "category": "benchmarks",
+        "subject": null,
+        "metric": "wasm-exec",
         "item": "cpu-promises",
         "change": "within noise",
-        "before": 18489065.5,
-        "after": 18390162,
+        "before": 17536523.5,
+        "after": 18248423,
         "pairs": 8,
-        "agree": 7
+        "agree": 5
       },
       {
         "category": "benchmarks",
@@ -4649,8 +4689,8 @@
         "metric": "wasm-exec",
         "item": "app-shapes-1",
         "change": "within noise",
-        "before": 86535947.5,
-        "after": 86675230.5,
+        "before": 81339769.5,
+        "after": 82262231,
         "pairs": 8,
         "agree": 3
       },
@@ -4660,10 +4700,10 @@
         "metric": "wasm-exec",
         "item": "app-shapes-2",
         "change": "within noise",
-        "before": 96633815.5,
-        "after": 97167970,
+        "before": 91143838.5,
+        "after": 91383393,
         "pairs": 8,
-        "agree": 5
+        "agree": 2
       },
       {
         "category": "benchmarks",
@@ -4671,10 +4711,10 @@
         "metric": "wasm-exec",
         "item": "app-shapes-4",
         "change": "within noise",
-        "before": 96720734.5,
-        "after": 96744963,
+        "before": 90974966,
+        "after": 90678352,
         "pairs": 8,
-        "agree": 2
+        "agree": 6
       },
       {
         "category": "benchmarks",
@@ -4682,10 +4722,10 @@
         "metric": "wasm-exec",
         "item": "app-schema",
         "change": "within noise",
-        "before": 159983546.5,
-        "after": 161589815,
+        "before": 153859799,
+        "after": 149101512,
         "pairs": 8,
-        "agree": 5
+        "agree": 6
       },
       {
         "category": "benchmarks",
@@ -4693,10 +4733,10 @@
         "metric": "wasm-exec",
         "item": "app-generator",
         "change": "within noise",
-        "before": 39843993.5,
-        "after": 39641626,
+        "before": 37393173,
+        "after": 36691765,
         "pairs": 8,
-        "agree": 5
+        "agree": 6
       },
       {
         "category": "benchmarks",
@@ -4704,10 +4744,10 @@
         "metric": "wasm-exec",
         "item": "array-pipeline",
         "change": "within noise",
-        "before": 194691758.5,
-        "after": 195731236.5,
+        "before": 182238577.5,
+        "after": 178456832.5,
         "pairs": 8,
-        "agree": 6
+        "agree": 3
       },
       {
         "category": "benchmarks",
@@ -4715,10 +4755,10 @@
         "metric": "wasm-exec",
         "item": "array-stack",
         "change": "within noise",
-        "before": 60061846,
-        "after": 60521184,
+        "before": 58648676.5,
+        "after": 57302025.5,
         "pairs": 8,
-        "agree": 6
+        "agree": 3
       },
       {
         "category": "benchmarks",
@@ -4726,74 +4766,8 @@
         "metric": "wasm-exec",
         "item": "micro-float",
         "change": "within noise",
-        "before": 61215798.5,
-        "after": 61028983,
-        "pairs": 8,
-        "agree": 5
-      },
-      {
-        "category": "benchmarks",
-        "subject": null,
-        "metric": "wasm-exec",
-        "item": "micro-properties",
-        "change": "within noise",
-        "before": 100441225.5,
-        "after": 99317968,
-        "pairs": 8,
-        "agree": 7
-      },
-      {
-        "category": "benchmarks",
-        "subject": null,
-        "metric": "wasm-exec",
-        "item": "micro-closures",
-        "change": "within noise",
-        "before": 20141295.5,
-        "after": 20405057,
-        "pairs": 8,
-        "agree": 7
-      },
-      {
-        "category": "benchmarks",
-        "subject": null,
-        "metric": "wasm-exec",
-        "item": "micro-utf16",
-        "change": "within noise",
-        "before": 8711411.5,
-        "after": 8727215.5,
-        "pairs": 8,
-        "agree": 6
-      },
-      {
-        "category": "benchmarks",
-        "subject": null,
-        "metric": "wasm-exec",
-        "item": "memory-map-churn",
-        "change": "within noise",
-        "before": 57108320.5,
-        "after": 56629523,
-        "pairs": 8,
-        "agree": 6
-      },
-      {
-        "category": "benchmarks",
-        "subject": null,
-        "metric": "wasm-exec",
-        "item": "memory-live-1000",
-        "change": "within noise",
-        "before": 764013,
-        "after": 756651,
-        "pairs": 8,
-        "agree": 5
-      },
-      {
-        "category": "benchmarks",
-        "subject": null,
-        "metric": "wasm-exec",
-        "item": "memory-live-10000",
-        "change": "within noise",
-        "before": 5847577.5,
-        "after": 5859810,
+        "before": 59014386.5,
+        "after": 58929576.5,
         "pairs": 8,
         "agree": 2
       },
@@ -4801,12 +4775,78 @@
         "category": "benchmarks",
         "subject": null,
         "metric": "wasm-exec",
-        "item": "memory-live-100000",
+        "item": "micro-properties",
         "change": "within noise",
-        "before": 57355123.5,
-        "after": 56964159.5,
+        "before": 99309568,
+        "after": 99743987.5,
+        "pairs": 8,
+        "agree": 6
+      },
+      {
+        "category": "benchmarks",
+        "subject": null,
+        "metric": "wasm-exec",
+        "item": "micro-closures",
+        "change": "within noise",
+        "before": 19023022.5,
+        "after": 19162484,
+        "pairs": 8,
+        "agree": 3
+      },
+      {
+        "category": "benchmarks",
+        "subject": null,
+        "metric": "wasm-exec",
+        "item": "micro-utf16",
+        "change": "within noise",
+        "before": 8351170.5,
+        "after": 8180146.5,
+        "pairs": 8,
+        "agree": 5
+      },
+      {
+        "category": "benchmarks",
+        "subject": null,
+        "metric": "wasm-exec",
+        "item": "memory-map-churn",
+        "change": "within noise",
+        "before": 56241288,
+        "after": 55913420,
         "pairs": 8,
         "agree": 4
+      },
+      {
+        "category": "benchmarks",
+        "subject": null,
+        "metric": "wasm-exec",
+        "item": "memory-live-1000",
+        "change": "within noise",
+        "before": 762720.5,
+        "after": 785473.5,
+        "pairs": 8,
+        "agree": 6
+      },
+      {
+        "category": "benchmarks",
+        "subject": null,
+        "metric": "wasm-exec",
+        "item": "memory-live-10000",
+        "change": "within noise",
+        "before": 5683430,
+        "after": 5727634,
+        "pairs": 8,
+        "agree": 6
+      },
+      {
+        "category": "benchmarks",
+        "subject": null,
+        "metric": "wasm-exec",
+        "item": "memory-live-100000",
+        "change": "within noise",
+        "before": 55727627,
+        "after": 55721651,
+        "pairs": 8,
+        "agree": 3
       },
       {
         "category": "benchmarks",
@@ -4814,10 +4854,10 @@
         "metric": "wasm-exec",
         "item": "memory-u8-1MiB",
         "change": "within noise",
-        "before": 1060704,
-        "after": 1076169.5,
+        "before": 1026724.5,
+        "after": 1023204.5,
         "pairs": 8,
-        "agree": 4
+        "agree": 3
       },
       {
         "category": "benchmarks",
@@ -4825,10 +4865,10 @@
         "metric": "wasm-exec",
         "item": "memory-u8-4MiB",
         "change": "within noise",
-        "before": 1748470,
-        "after": 1747629.5,
+        "before": 1509404,
+        "after": 1526094,
         "pairs": 8,
-        "agree": 4
+        "agree": 5
       },
       {
         "category": "benchmarks",
@@ -4836,10 +4876,10 @@
         "metric": "wasm-exec",
         "item": "memory-u8-16MiB",
         "change": "within noise",
-        "before": 6677192,
-        "after": 6581080.5,
+        "before": 5526597.5,
+        "after": 5792469,
         "pairs": 8,
-        "agree": 6
+        "agree": 4
       },
       {
         "category": "benchmarks",
@@ -4847,10 +4887,10 @@
         "metric": "wasm-exec",
         "item": "stream-batches",
         "change": "within noise",
-        "before": 676410011,
-        "after": 661513995.5,
+        "before": 644550785,
+        "after": 644550560,
         "pairs": 8,
-        "agree": 6
+        "agree": 5
       },
       {
         "category": "benchmarks",
@@ -4858,10 +4898,10 @@
         "metric": "wasm-exec",
         "item": "stream-pages",
         "change": "within noise",
-        "before": 117492755.5,
-        "after": 116662351,
+        "before": 98791033.5,
+        "after": 96283619.5,
         "pairs": 8,
-        "agree": 7
+        "agree": 5
       },
       {
         "category": "benchmarks",
@@ -4869,10 +4909,10 @@
         "metric": "wasm-exec",
         "item": "stream-search",
         "change": "within noise",
-        "before": 200529395,
-        "after": 200723655.5,
+        "before": 180110609,
+        "after": 175583691.5,
         "pairs": 8,
-        "agree": 6
+        "agree": 5
       },
       {
         "category": "benchmarks",
@@ -4880,10 +4920,10 @@
         "metric": "wasm-exec",
         "item": "session-cold",
         "change": "within noise",
-        "before": 205452.5,
-        "after": 212336,
+        "before": 230668.5,
+        "after": 231159,
         "pairs": 8,
-        "agree": 5
+        "agree": 2
       },
       {
         "category": "benchmarks",
@@ -4891,19 +4931,8 @@
         "metric": "wasm-exec",
         "item": "session-warm",
         "change": "within noise",
-        "before": 4606183,
-        "after": 4532482,
-        "pairs": 8,
-        "agree": 6
-      },
-      {
-        "category": "benchmarks",
-        "subject": null,
-        "metric": "wasm-exec",
-        "item": "session-numeric",
-        "change": "within noise",
-        "before": 59018418.5,
-        "after": 58411504,
+        "before": 4116376,
+        "after": 3998877.5,
         "pairs": 8,
         "agree": 7
       },
@@ -4911,12 +4940,23 @@
         "category": "benchmarks",
         "subject": null,
         "metric": "wasm-exec",
+        "item": "session-numeric",
+        "change": "within noise",
+        "before": 52625473,
+        "after": 52898260,
+        "pairs": 8,
+        "agree": 4
+      },
+      {
+        "category": "benchmarks",
+        "subject": null,
+        "metric": "wasm-exec",
         "item": "session-heap",
         "change": "within noise",
-        "before": 7161791,
-        "after": 7039935.5,
+        "before": 6902458.5,
+        "after": 7045449,
         "pairs": 8,
-        "agree": 5
+        "agree": 4
       },
       {
         "category": "benchmarks",
@@ -4924,8 +4964,8 @@
         "metric": "wasm-exec",
         "item": "session-sequential",
         "change": "within noise",
-        "before": 1671532,
-        "after": 1655381.5,
+        "before": 1520424.5,
+        "after": 1574749.5,
         "pairs": 8,
         "agree": 6
       },
@@ -4935,10 +4975,10 @@
         "metric": "wasm-exec",
         "item": "session-parallel",
         "change": "within noise",
-        "before": 1665701.5,
-        "after": 1654402,
+        "before": 1561773,
+        "after": 1647016.5,
         "pairs": 8,
-        "agree": 5
+        "agree": 6
       },
       {
         "category": "benchmarks",
@@ -4946,10 +4986,10 @@
         "metric": "wasm-exec",
         "item": "session-yield",
         "change": "within noise",
-        "before": 141729.5,
-        "after": 145406,
+        "before": 135980,
+        "after": 138333.5,
         "pairs": 8,
-        "agree": 4
+        "agree": 6
       },
       {
         "category": "benchmarks",
@@ -4957,10 +4997,10 @@
         "metric": "wasm-exec",
         "item": "session-store",
         "change": "within noise",
-        "before": 6711345.5,
-        "after": 6526896.5,
+        "before": 6019707.5,
+        "after": 5697496.5,
         "pairs": 8,
-        "agree": 5
+        "agree": 6
       },
       {
         "category": "benchmarks",
@@ -4968,8 +5008,8 @@
         "metric": "wasm-exec",
         "item": "session-journal",
         "change": "within noise",
-        "before": 2860725,
-        "after": 2862495,
+        "before": 2434723,
+        "after": 2403756,
         "pairs": 8,
         "agree": 5
       },
@@ -4979,8 +5019,8 @@
         "metric": "wasm-exec",
         "item": "session-loops",
         "change": "within noise",
-        "before": 1167588667.5,
-        "after": 1153795921,
+        "before": 1019673619.5,
+        "after": 1027015367.5,
         "pairs": 8,
         "agree": 5
       },
@@ -4990,8 +5030,8 @@
         "metric": "wasm-exec",
         "item": "session-objects",
         "change": "within noise",
-        "before": 141487193,
-        "after": 138820187,
+        "before": 133171258.5,
+        "after": 137591026,
         "pairs": 8,
         "agree": 6
       },
@@ -5001,8 +5041,8 @@
         "metric": "wasm-exec",
         "item": "session-tools",
         "change": "within noise",
-        "before": 24108731.5,
-        "after": 24183902,
+        "before": 19714882,
+        "after": 19701340,
         "pairs": 8,
         "agree": 4
       },
@@ -5012,10 +5052,10 @@
         "metric": "wasm-exec",
         "item": "session-store-long",
         "change": "within noise",
-        "before": 48192759.5,
-        "after": 48723743,
+        "before": 42860532,
+        "after": 43263256,
         "pairs": 8,
-        "agree": 6
+        "agree": 5
       },
       {
         "category": "benchmarks",
@@ -5023,10 +5063,10 @@
         "metric": "wasm-exec",
         "item": "snapshot-write",
         "change": "within noise",
-        "before": 62652704,
-        "after": 63465248.5,
+        "before": 51552771,
+        "after": 52618552.5,
         "pairs": 8,
-        "agree": 6
+        "agree": 5
       },
       {
         "category": "benchmarks",
@@ -5034,10 +5074,10 @@
         "metric": "wasm-exec",
         "item": "snapshot-thaw",
         "change": "within noise",
-        "before": 6516519.5,
-        "after": 7048921.5,
+        "before": 5837179.5,
+        "after": 5806167.5,
         "pairs": 8,
-        "agree": 6
+        "agree": 4
       }
     ]
   }
