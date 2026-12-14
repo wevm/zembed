@@ -2,7 +2,9 @@
 
 Use a Rust toolchain with edition 2024 support and Zig 0.17.1 on `PATH`. The crate builds the native engine through Zig.
 
-Start with `Os::new()?` or register tools with `Os::with_program(program)?`. Pass source directly to `exec` and `spawn` on the JavaScript program or a session. For a custom ceiling, pass `os::Exec::from(source).fuel(100_000)` to `os.js.exec`.
+Start with `Os::new()?` or register a [tool](#tools) with `Os::with_tool(name, handler)?`. For several tools, chain `.tool(name, handler)` on `os::JavaScriptOptions::default()` and pass the result to `Os::with_program`.
+
+Pass source directly to `exec` and `spawn` on the JavaScript program or a session. For a custom ceiling, pass `os::Exec::from(source).fuel(100_000)` to `os.js.exec`.
 
 Await `os.js.exec` on the application executor and check `os::Outcome::Exited(0)` before using the output. Call `os.close()` to stop the machine.
 
@@ -21,7 +23,7 @@ On `wasm32-unknown-unknown`, call `WasmHost::install` before opening cells. Supp
 cargo run --example os
 ```
 
-The [Rust host](https://github.com/wevm/zembed/blob/main/bindings/rust/examples/os.rs) registers `price` with `os::javascript`. The handler returns a future for `json!(21)`. The program prints `[Text("42")]`.
+The [Rust host](https://github.com/wevm/zembed/blob/main/bindings/rust/examples/os.rs) registers `price` with `Os::with_tool`. The handler returns a future for `json!(21)`. The program prints `[Text("42")]`.
 
 The [session example](https://github.com/wevm/zembed/blob/main/bindings/rust/examples/session.rs) runs several turns in one realm. The [cell example](https://github.com/wevm/zembed/blob/main/bindings/rust/examples/cell.rs) resumes a pending call manually.
 

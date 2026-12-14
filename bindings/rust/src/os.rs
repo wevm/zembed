@@ -1,6 +1,8 @@
 //! Scoped JavaScript and private files. Dropping the owner closes its views.
 pub mod files;
-use crate::{Call, Cell, Error, Event, ExecOptions, Language, Output, Status, Tool, native};
+use crate::{
+    Call, Cell, Error, Event, ExecOptions, Language, Output, Status, Tool, ToolError, Value, native,
+};
 use std::{
     collections::{BTreeMap, BTreeSet},
     fmt,
@@ -37,6 +39,26 @@ pub struct JavaScriptOptions {
     /// Providers for manual cells and sessions only.
     #[cfg(feature = "web")]
     pub sandbox: crate::Sandbox,
+}
+
+impl JavaScriptOptions {
+    /// Register a handler for the call id and JSON input. A repeated name replaces its handler.
+    /// Each call owns its future, so calls can overlap. Cancellation drops the future.
+    #[must_use]
+    pub fn tool<F>(
+        mut self,
+        name: impl Into<String>,
+        mut handler: impl FnMut(u32, Value) -> F + Send + 'static,
+    ) -> Self
+    where
+        F: Future<Output = Result<Value, ToolError>> + Send + 'static,
+    {
+        self.tools.insert(
+            name.into(),
+            Box::new(move |id, input| Box::pin(handler(id, input))),
+        );
+        self
+    }
 }
 
 impl From<JavaScriptOptions> for Program {
@@ -402,6 +424,21 @@ impl Os {
     /// Returns the admission error from [`Self::create`].
     pub fn new() -> Result<Self, HostError> {
         Self::create(Create::default())
+    }
+
+    /// Grant one JavaScript tool with the default programs and ceilings.
+    /// For several tools, chain [`JavaScriptOptions::tool`] and call [`Self::with_program`].
+    ///
+    /// # Errors
+    /// Rejects an empty tool name.
+    pub fn with_tool<F>(
+        name: impl Into<String>,
+        handler: impl FnMut(u32, Value) -> F + Send + 'static,
+    ) -> Result<Self, HostError>
+    where
+        F: Future<Output = Result<Value, ToolError>> + Send + 'static,
+    {
+        Self::with_program(JavaScriptOptions::default().tool(name, handler))
     }
 
     /// Configure one program and keep the other defaults.

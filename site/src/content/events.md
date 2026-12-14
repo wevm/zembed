@@ -76,9 +76,8 @@ std.debug.print("{s}\n", .{pair.output[0].text});
 
 ```rust
 // Observe a turn through its event handler.
-use zembed::{ExecOptions, Tool};
-let echo: Tool<'static> = Box::new(|_, input| Box::pin(async move { Ok(input) }));
-let os = Os::with_program(os::javascript([("echo".into(), echo)].into()))?;
+use zembed::ExecOptions;
+let os = Os::with_tool("echo", |_, input| async move { Ok(input) })?;
 let mut session = os.js.new_session()?;
 let pair = session.exec(
     ExecOptions::from("text(await Promise.all([tools.echo(6), tools.echo(14)]))")

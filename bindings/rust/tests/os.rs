@@ -9,7 +9,7 @@ use std::{
 };
 use zembed::{
     Call, Error, Event, ExecOptions, ExecResult, Language, Limits, Os, Output, SessionOptions,
-    SpawnOptions, State, Status, Tool, TurnLimits, TurnOptions, json, os,
+    SpawnOptions, State, Status, TurnLimits, TurnOptions, json, os,
 };
 
 #[test]
@@ -376,8 +376,12 @@ fn wait<F: Future + Send>(future: F) -> F::Output {
 
 #[test]
 fn machine_scopes_and_stops() -> Result<(), os::HostError> {
-    let price: Tool<'static> = Box::new(|_, _| Box::pin(async { Ok(json!(21)) }));
-    let os = zembed::Os::with_program(os::javascript([("price".into(), price)].into()))?;
+    let os = Os::with_tool("price", |id, input| async move {
+        if input == "missing" {
+            return Err(format!("Unknown item in call {id}").into());
+        }
+        Ok(json!(21))
+    })?;
     let view = os.scope(os::Scope {
         programs: Some(vec!["js".into()]),
         ..Default::default()
@@ -414,6 +418,10 @@ fn machine_scopes_and_stops() -> Result<(), os::HostError> {
     );
     for (source, text) in [
         ("globalThis.x=1;text(2 * await tools.price())", "42"),
+        (
+            "text(await tools.price('missing').catch(e => e.message))",
+            "Unknown item in call 1",
+        ),
         (
             "text([typeof x,Date.now(),performance.now()])",
             "[\"undefined\",0,0]",
@@ -484,11 +492,10 @@ fn machine_limits_differ_from_guest_errors() -> Result<(), os::HostError> {
 #[test]
 fn machine_close_interrupts_a_wait() -> Result<(), os::HostError> {
     let (tx, rx) = std::sync::mpsc::sync_channel(1);
-    let hold: Tool<'static> = Box::new(move |_, _| {
+    let owner = Os::with_tool("hold", move |_, _| {
         assert!(tx.try_send(()).is_ok());
-        Box::pin(pending())
-    });
-    let owner = zembed::Os::with_program(os::javascript([("hold".into(), hold)].into()))?;
+        pending()
+    })?;
     let view = owner.scope(os::Scope::default())?;
     thread::scope(|scope| {
         scope.spawn(|| {
@@ -554,8 +561,7 @@ fn session_listeners_detach_and_release_captures() -> Result<(), Box<dyn std::er
 #[test]
 fn session_exec_preserves_bindings_and_reports_only_turn_writes()
 -> Result<(), Box<dyn std::error::Error>> {
-    let echo: Tool<'static> = Box::new(|_, input| Box::pin(async move { Ok(input) }));
-    let os = Os::with_program(os::javascript([("echo".into(), echo)].into()))?;
+    let os = Os::with_tool("echo", |_, input| async move { Ok(input) })?;
     let mut session = os
         .js
         .session()
@@ -697,8 +703,7 @@ fn session_exhaustion_requires_restore() -> Result<(), Box<dyn std::error::Error
 
 #[test]
 fn session_tools_only_narrow() -> Result<(), Box<dyn std::error::Error>> {
-    let echo: Tool<'static> = Box::new(|_, input| Box::pin(async move { Ok(input) }));
-    let os = Os::with_program(os::javascript([("echo".into(), echo)].into()))?;
+    let os = Os::with_tool("echo", |_, input| async move { Ok(input) })?;
     let script = "text(await tools.echo(7).catch(e=>e.message));
                   text(await tools.other().catch(e=>e.message))";
     let mut session = os.js.new_session()?;
@@ -895,21 +900,22 @@ fn workspace_roots_and_environment_only_narrow() -> Result<(), Box<dyn std::erro
 #[test]
 fn concurrent_tools_and_timers() -> Result<(), Box<dyn std::error::Error>> {
     // A session drains the loser of Promise.race before the next turn can start.
-    let slow: Tool<'static> = Box::new(|_, _| {
+    let slow = |_, _| {
         let mut first = true;
-        Box::pin(poll_fn(move |cx| {
+        poll_fn(move |cx| {
             if std::mem::take(&mut first) {
                 cx.waker().wake_by_ref();
                 Poll::Pending
             } else {
                 Poll::Ready(Ok(json!(0)))
             }
-        }))
-    });
-    let echo: Tool<'static> = Box::new(|_, input| Box::pin(async move { Ok(input) }));
-    let os = Os::with_program(os::javascript(
-        [("slow".into(), slow), ("echo".into(), echo)].into(),
-    ))?;
+        })
+    };
+    let os = Os::with_program(
+        os::JavaScriptOptions::default()
+            .tool("slow", slow)
+            .tool("echo", |_, input| async move { Ok(input) }),
+    )?;
     let mut session = os
         .js
         .session()
@@ -943,8 +949,7 @@ fn concurrent_tools_and_timers() -> Result<(), Box<dyn std::error::Error>> {
 
 #[test]
 fn output_budget_spans_reports() -> Result<(), Box<dyn std::error::Error>> {
-    let next: Tool<'static> = Box::new(|_, _| Box::pin(async { Ok(json!(null)) }));
-    let os = Os::with_program(os::javascript([("next".into(), next)].into()))?;
+    let os = Os::with_tool("next", |_, _| async { Ok(json!(null)) })?;
     let mut session = os.js.new_session()?;
     let result = wait(session.exec(
         "const s='x'.repeat(1048576);

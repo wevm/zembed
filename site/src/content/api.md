@@ -4,7 +4,7 @@ The tabs name the host language. JavaScript examples use the TypeScript SDK. Nat
 
 |Operation|JavaScript|Zig|Rust|
 |---|---|---|---|
-|[Register](#cells)|`javascript`|`sdk.javascript`|`os::javascript`|
+|[Register](#cells)|`javascript`|`sdk.javascript`|`Os::with_tool`, `os::JavaScriptOptions::tool`, `os::javascript`|
 |[Create](#os)|`Os.create`|`sdk.Os.create`|`Os::new`, `Os::with_program`, `Os::create`|
 |[Create with explicit programs only](#os)|`Os.create` from `zembed/lite`|`sdk.Os.createLite`|`Os::create_lite`|
 |[Inspect](#os)|`capabilities`|`capabilities`|`capabilities()`|

@@ -59,11 +59,10 @@ std.debug.print("{s}\n", .{result.output[0].text});
 
 ```rust
 // Register the closure once on the owner.
-let log: zembed::Tool<'static> = Box::new(|_, build| Box::pin(async move {
+let os = Os::with_tool("log", |_, build| async move {
     if build != "current" { return Err("Unknown build".into()); }
     Ok(zembed::json!(["a.ts: error", "b.ts: ok", "a.ts: error"]))
-}));
-let os = Os::with_program(os::javascript([("log".into(), log)].into()))?;
+})?;
 let result = os.js.exec("const log = await tools.log('current')
         const errors = log.filter(line => line.endsWith(': error'))
         text([...new Set(errors.map(line => line.split(':')[0]))])").await?;
