@@ -43,7 +43,7 @@ fn transcript(init: std.process.Init) !void {
     };
     const file = try reader.fs.open(.{ .path = hit.path });
     try os.fs.rm(.{ .path = hit.path });
-    const bytes = try file.read(.{ .buffer = &buf });
+    const bytes = buf[0..try file.readInto(.{ .buffer = &buf })];
     try file.close();
     try expect(bytes.len > 0);
     var line: [160]u8 = undefined;
@@ -265,7 +265,10 @@ fn simulate(init: std.process.Init, seed: u64) !void {
         const source = if (i == 3) replacement else bytes;
         const start: u32 = @intCast(@min(source.len, at orelse offset.*));
         const expected = source[start..@min(start + len, source.len)];
-        try equal(expected, try handles[i].read(.{ .buffer = buf[0..len], .offset = at }));
+        @memset(&buf, 0xaa);
+        const count = try handles[i].readInto(.{ .buffer = buf[0..len], .offset = at });
+        try equal(expected, buf[0..count]);
+        for (buf[count..]) |byte| try expect(byte == 0xaa);
         if (at == null) offset.* += @intCast(expected.len);
     }
     try first.close();

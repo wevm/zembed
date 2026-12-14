@@ -303,6 +303,8 @@ console.log(result.status)
 
 The [patch example](bindings/ts/examples/patch.ts) finds a price with `grep` and guards `applyPatch` with the file version. A failed hunk leaves all files unchanged. An open handle keeps its bytes across rename and unlink.
 
+Reuse a buffer with `await handle.readInto({ buffer, offset: 0n })`. The count excludes the untouched tail. Omit `offset` to advance the shared cursor. The [Zig](examples/files.zig) and [Rust](bindings/rust/examples/files.rs) examples use the same contract.
+
 ### Live mounts
 
 `os.mount()` claims a live `/w` workspace through a worker with its own grants and journal. A new claim fences the previous session. The [TypeScript](bindings/ts/examples/mount.ts), [Zig](examples/mounts.zig) and [Rust](bindings/rust/examples/mounts.rs) examples recover an append receipt after a peer writes.

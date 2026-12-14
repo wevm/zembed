@@ -66,6 +66,13 @@ const handle = await disk.fs.open({ path: 'log' })
 expectTypeOf(handle).not.toHaveProperty('id')
 expectTypeOf(await handle.dup()).toEqualTypeOf(handle)
 expectTypeOf(await handle.read({ length: 1, offset: 0n })).toEqualTypeOf<Uint8Array>()
+expectTypeOf(handle.readInto({ buffer: new Uint8Array(3), offset: 0n })).toEqualTypeOf<
+  Promise<number>
+>()
+// @ts-expect-error The destination sets the read length.
+await handle.readInto({ length: 3 })
+// @ts-expect-error Offsets count bytes as bigint.
+await handle.readInto({ buffer: new Uint8Array(1), offset: 1 })
 // @ts-expect-error The issuing view binds the handle, not an application id.
 await handle.read({ id: 1, length: 1 })
 await handle.close()

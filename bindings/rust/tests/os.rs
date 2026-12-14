@@ -673,6 +673,13 @@ fn fork_publishes_only_the_reviewed_bytes() -> Result<(), os::HostError> {
     let view = branch.scope(os::Scope::default())?;
     assert_eq!(view.fs.read_file(b"log", None)?, b"A");
     view.fs.write_file(b"log", b"X", Mode::Replace)?;
+    let mut byte = [0];
+    assert_eq!(view.fs.open(b"log")?.read_into(&mut byte, None)?, 1);
+    assert_eq!(&byte, b"X");
+    byte.fill(b'!');
+    assert_eq!(view.fs.read_file(b"log", None)?, b"X");
+    assert_eq!(os.fs.open(b"log")?.read_into(&mut byte, None)?, 1);
+    assert_eq!(&byte, b"A");
     view.fs.write_file(b"empty", b"", Mode::Create)?;
     let mut changes = branch.diff()?;
     view.fs.write_file(b"log", b"Y", Mode::Replace)?;
@@ -1050,6 +1057,11 @@ fn private_handles_share_cursor_not_names() -> Result<(), os::HostError> {
     assert_eq!(handle.read(2, None)?, b"al");
     assert_eq!(other.read(1, Some(0))?, b"a");
     assert_eq!(handle.read(2, Some(u64::MAX))?, b"");
+    let mut buffer = *b"?????";
+    assert_eq!(other.read_into(&mut buffer, Some(4))?, 1);
+    assert_eq!(handle.read_into(&mut buffer, Some(u64::MAX))?, 0);
+    assert_eq!(&buffer, b"a????");
+    assert_eq!(other.read_into(&mut [], None)?, 0);
     assert_eq!(
         view.fs.rename(b"a", b"/work/out"),
         Err(os::HostError::Denied)
@@ -1064,12 +1076,17 @@ fn private_handles_share_cursor_not_names() -> Result<(), os::HostError> {
     );
     handle.close()?;
     view.fs.append_file(b"a", b"bravo")?;
-    assert_eq!(other.read(u32::MAX, None)?, b"pha!");
+    assert_eq!(other.read_into(&mut buffer, None)?, 4);
+    assert_eq!(&buffer, b"pha!?");
+    assert_eq!(other.read_into(&mut buffer, None)?, 0);
+    assert_eq!(&buffer, b"pha!?");
+    assert_eq!(other.read(u32::MAX, Some(2))?, b"pha!");
     other.close()?;
     let fresh = view.fs.open(b"a")?;
     assert_eq!(fresh.read(5, None)?, b"bravo");
     os.close();
     assert_eq!(fresh.read(1, None), Err(os::HostError::Closed));
+    assert_eq!(fresh.read_into(&mut [], None), Err(os::HostError::Closed));
     assert_eq!(fresh.close(), Err(os::HostError::Closed));
     Ok(())
 }
@@ -1086,11 +1103,16 @@ fn private_reads_own_split_ranges_through_eof() -> Result<(), os::HostError> {
         ..Default::default()
     })?;
     let text = os.fs.read_text("data", Some((1, 1)))?;
+    let mut buffer = [b'?'; 10];
+    let handle = os.fs.open(b"data")?;
+    assert_eq!(handle.read_into(&mut buffer, Some(prefix.len() as u64))?, 9);
+    assert_eq!(handle.read(1, None)?, b"x");
     let bytes = os
         .fs
         .read_file(b"data", Some((prefix.len() as u64, u32::MAX)))?;
     os.fs.write_file(b"data", b"short", Mode::Replace)?;
     os.close();
+    assert_eq!(&buffer, "🦀\nlast?".as_bytes());
     assert_eq!(bytes, "🦀\nlast".as_bytes());
     assert_eq!(text.text, format!("{prefix}🦀\n"));
     assert_eq!(text.file.end_byte, (192 << 10) + 3);

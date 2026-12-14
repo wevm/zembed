@@ -137,6 +137,17 @@ describe('apply', () => {
     expect(await branch.diff()).toStrictEqual({ entries: [] })
     await branch.fs.writeFile({ path: 'a', data: 'X', mode: 'replace' })
     await branch.fs.writeText({ path: 'b', text: '' })
+    const buffer = new Uint8Array(2)
+    for (const [owner, byte] of [
+      [branch, 88],
+      [os, 65],
+    ] as const) {
+      const file = await owner.fs.open({ path: 'a' })
+      expect(await file.readInto({ buffer })).toBe(1)
+      expect([...buffer]).toStrictEqual([byte, 0])
+      buffer[0] = 0
+      await file.close()
+    }
     const changes = await branch.diff()
     expect(changes.entries).toStrictEqual([
       { path: encoder.encode('/work/a'), before: encoder.encode('A'), after: encoder.encode('X') },

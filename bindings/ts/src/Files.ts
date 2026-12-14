@@ -98,6 +98,11 @@ export type Handle = {
   dup(): Promise<Handle>
   /** Copy up to length bytes. An explicit offset leaves the shared cursor unchanged. */
   read(options: { length: number; offset?: bigint }): Promise<Uint8Array>
+  /**
+   * Fill the supplied byte view and return the count, or zero at EOF. Leave its tail intact.
+   * Omit offset to advance the shared cursor. The handle never retains the buffer.
+   */
+  readInto(options: { buffer: Uint8Array; offset?: bigint }): Promise<number>
 }
 
 /** One literal match in a private file. */

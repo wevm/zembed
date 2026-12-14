@@ -29,9 +29,30 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     os.fs.rename(b"price.txt", b"old.txt")?;
     os.fs.rm(b"old.txt")?;
     assert_eq!(file.read(1, None)?, b"2");
+    let mut buffer = *b"???";
+    assert_eq!(copy.read_into(&mut buffer, Some(0))?, 3);
+    assert_eq!(&buffer, b"23\n");
+    assert_eq!(file.read_into(&mut [], None)?, 0);
     file.close()?;
-    assert_eq!(copy.read(2, None)?, b"3\n");
+    buffer.fill(b'?');
+    assert_eq!(copy.read_into(&mut buffer, None)?, 2);
+    assert_eq!(copy.read_into(&mut buffer, None)?, 0);
+    assert_eq!(&buffer, b"3\n?");
     copy.close()?;
+
+    // Another file separates the pages of the log. Only the fork appends the last byte.
+    os.fs.append_file(b"log", &[b'A'; 4096])?;
+    os.fs.append_file(b"other", b"B")?;
+    os.fs.append_file(b"log", b"C")?;
+    let branch = os.fork()?;
+    branch.fs.append_file(b"log", b"D")?;
+    let log = branch.fs.open(b"log")?;
+    assert_eq!(log.read_into(&mut buffer, Some(4095))?, 3);
+    assert_eq!(&buffer, b"ACD");
+    buffer.fill(b'?');
+    assert_eq!(log.read(3, Some(4095))?, b"ACD");
+    assert_eq!(os.fs.open(b"log")?.read_into(&mut buffer, Some(4095))?, 2);
+    assert_eq!(&buffer, b"AC?");
     transcript()
 }
 
@@ -62,7 +83,9 @@ fn transcript() -> Result<(), Box<dyn std::error::Error>> {
     let denied = reader.fs.rm(path) == Err(os::HostError::Denied);
     let file = reader.fs.open(path)?;
     os.fs.rm(path)?;
-    let bytes = file.read(32, None)?;
+    let mut buffer = [0; 32];
+    let count = file.read_into(&mut buffer, None)?;
+    let bytes = buffer.get(..count as usize).ok_or("Invalid read count.")?;
     file.close()?;
     // Wasm has no stdout. Check the same transcript before printing it on native hosts.
     assert_eq!(
@@ -80,7 +103,7 @@ fn transcript() -> Result<(), Box<dyn std::error::Error>> {
         hit.start_byte,
         hit.end_byte,
         result == PatchCommit::NoMatch,
-        std::str::from_utf8(&bytes)?
+        std::str::from_utf8(bytes)?
     )?;
     Ok(())
 }

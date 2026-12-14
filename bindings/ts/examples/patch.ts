@@ -26,7 +26,9 @@ try {
   await os.fs.rm({ path: 'src/old.txt' })
   const copy = await handle.dup()
   try {
-    console.log(new TextDecoder().decode(await copy.read({ length: 2 })))
+    const buffer = new Uint8Array(2)
+    const count = await copy.readInto({ buffer })
+    console.log(new TextDecoder().decode(buffer.subarray(0, count)))
   } finally {
     await copy.close()
   }
@@ -58,7 +60,8 @@ async function transcript() {
   const opened = await reader.fs.open({ path })
   try {
     await owner.fs.rm({ path })
-    const bytes = await opened.read({ length: 32 })
+    const buffer = new Uint8Array(32)
+    const bytes = buffer.subarray(0, await opened.readInto({ buffer }))
     if (!bytes.length) throw Error('Expected private text.')
     const text = new TextDecoder('utf-8', { fatal: true }).decode(bytes)
     console.log(

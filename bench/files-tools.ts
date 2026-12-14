@@ -178,23 +178,37 @@ async function temporary(session: Session) {
   return result
 }
 
-async function reads(session: Session, options: { count: number; handle: boolean; warm: boolean }) {
+async function reads(session: Session, options: Batch & { handle: boolean; reuse?: boolean }) {
   const { count, handle, warm } = options
   const sdk = session.os?.fs
   const name = `${session.dir}/run.zig`
   const local = handle && !sdk && !session.memory ? await fs.open(name) : undefined
   const remote = handle && sdk ? await sdk.open({ path: source }) : undefined
   try {
+    const dest = options.reuse ? Buffer.allocUnsafe(length) : undefined
     for (let i = 0; i < count; i++) {
       const offset = handle ? (7919 * i) % (input.length - length + 1) : 0
       const size = handle ? length : input.length
       const bytes = await (async () => {
+        if (dest && session.memory) {
+          dest.set(session.memory.subarray(offset, offset + size))
+          return dest
+        }
+        if (dest && remote) {
+          const n = await remote.readInto({ buffer: dest, offset: BigInt(offset) })
+          assert.equal(n, size)
+          return dest
+        }
         if (session.memory) return session.memory.slice(offset, offset + size)
         if (remote) return remote.read({ length, offset: BigInt(offset) })
         if (sdk) return sdk.readFile({ path: source })
         if (!local) return fs.readFile(name)
-        const data = Buffer.allocUnsafe(length)
+        const data = dest ?? Buffer.allocUnsafe(length)
         const result = await local.read(data, 0, length, offset)
+        if (dest) {
+          assert.equal(result.bytesRead, size)
+          return dest
+        }
         return data.subarray(0, result.bytesRead)
       })()
       assert.equal(bytes.length, size)
@@ -255,6 +269,22 @@ async function workloads(fleet: readonly Session[], sample: Sample) {
       rss_bytes: process.memoryUsage.rss(),
       peak_bytes: process.resourceUsage().maxRSS * 1024,
     })
+  }
+  // Isolate peak RSS from the full-file workload in a fresh sample process.
+  const mode = process.argv[6]
+  if (mode === 'reuse' || mode === 'owned' || mode === 'warm-reuse' || mode === 'warm-owned') {
+    if (mode.startsWith('warm-'))
+      await measure('read', {
+        bytes: input.length,
+        count: 500,
+        run: (session, batch) => reads(session, { ...batch, handle: false }),
+      })
+    await measure(mode, {
+      bytes: length,
+      count: 500,
+      run: (session, batch) => reads(session, { ...batch, handle: true, reuse: mode.endsWith('reuse') }),
+    })
+    return rows
   }
   for (const handle of [false, true]) {
     await measure(handle ? 'handle' : 'read', {
