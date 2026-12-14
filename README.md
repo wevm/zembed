@@ -135,14 +135,14 @@ const result = await os.js.exec({ source: `text(await tools.greet('Ada'))` })
 console.log(result.output) // [{ type: 'text', text: 'Hello, Ada!' }]
 ```
 
-Within [one cell](tests/sdk/examples/os.zig), views of a `SharedArrayBuffer` share bytes.
+Within [one cell](examples/os.zig), views of a `SharedArrayBuffer` share bytes.
 `Atomics.waitAsync` can wake on a later job. Cells do not share memory with each other.
 The Web and Node images also run [WebAssembly modules](src/lib/README.md) as guest JavaScript.
 The optional [Intl and Temporal image](src/lib/intl/README.md) adds locale data, calendars and time zones.
 
 #### Session events
 
-Register listeners once for all `session.exec` turns. The [TypeScript](bindings/ts/examples/basic.ts), [Zig](tests/sdk/examples/sdk.zig) and [Rust](bindings/rust/examples/events.rs) drivers notify listeners in registration order before tools run. Only tool handlers supply answers.
+Register listeners once for all `session.exec` turns. The [TypeScript](bindings/ts/examples/basic.ts), [Zig](examples/sdk.zig) and [Rust](bindings/rust/examples/events.rs) drivers notify listeners in registration order before tools run. Only tool handlers supply answers.
 
 In TypeScript, `on` and `addEventListener` return an unsubscribe function. Alternatively, pass the same event name and function to `off` or `removeEventListener`.
 
@@ -214,7 +214,7 @@ Without `python()`, the shell reports both names as unsupported. If the scope ex
 neither pipelines nor redirection and cannot resume after interruption.
 
 With `fs` and a mount, shell Python shares the list's `/w` claim. Direct Python calls
-retain private files only. The [Zig](tests/sdk/examples/mounts.zig), [Rust](bindings/rust/examples/mounts.rs)
+retain private files only. The [Zig](examples/mounts.zig), [Rust](bindings/rust/examples/mounts.rs)
 and [TypeScript](bindings/ts/examples/mount.ts) drivers run `python -c "open('/w/log','w').write('ab')"`
 and check a concurrent create.
 
