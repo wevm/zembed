@@ -1,19 +1,18 @@
-# JavaScript must stay portable at every pause
+# Portable JavaScript continuations at fuel stops and tool calls
 
-**Keep the next operation in the engine's own data.** A host can then pause a loop, move a
-cell to a different architecture or answer a tool call without replaying the script. The cost
-is explicit bookkeeping for work a native stack would remember for free.
+A host stops a JavaScript cell halfway through a loop or while it awaits a tool. What must
+travel with the cell so another host can continue without repeating a getter or a tool call?
 
-## Preserve behavior before choosing a representation
+## The next instruction is only part of the continuation
 
-The program can observe more than its final output. A getter can run twice, two imports can
-lose their shared identity or an optimized loop can spend one extra unit of fuel. All three
-can leave a short example's answer unchanged.
+The engine stores call frames, pending jobs and fuel counters in its own buffers. A native
+stack would track calls implicitly, but a Wasm host cannot resume another machine's stack.
+At a supported stop, the buffers describe the work that remains.
 
-Start with the [source grammar](../../003-compiler/research/). Once execution starts, a
-[retry after allocation](../../020-instruction-retry/research/) must remember observable work.
-An [optimized loop](../../021-loop-specialization/research/) must leave ordinary frame state
-where the host can pause. Reject an optimization that needs a private resume protocol.
+The [source grammar](../../003-compiler/research/) determines which operations the script
+requests. A [retry after allocation failure](../../020-instruction-retry/research/) must skip
+effects that already ran. An [optimized loop](../../021-loop-specialization/research/) must
+charge the same fuel as ordinary execution. Final output alone can miss violations of both rules.
 
 ## Match each representation to its lifetime
 

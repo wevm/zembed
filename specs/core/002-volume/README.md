@@ -264,6 +264,6 @@ node "$consumer/files.ts"
 
 ### Research
 
-[A revision belongs to the bytes at lookup](research/README.md)
+[Lost updates from revision checks at read completion](research/README.md)
 
 [Specs](../../README.md)

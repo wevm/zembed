@@ -1,8 +1,8 @@
-# One small decision can publish a large machine
+# Atomic publication of machine checkpoints with immutable blocks
 
-**Write immutable data first, then atomically choose which version counts.** The machine
-needs to recover a coherent workspace, execution state and receipts after the driver dies.
-It should not rewrite a large workspace on every checkpoint.
+How much state must a store replace atomically after a one-byte edit? A checkpoint must pair
+the new workspace with the execution state and receipts that produced it. Most file data
+remains unchanged.
 
 ## Separate the data from the decision
 
@@ -10,18 +10,18 @@ A single serialized machine makes replacement easy but charges every small edit 
 unchanged bytes. Independent mutable rows permit cheap changes but can leave a new file length
 beside old data. A transaction over every object also ties every driver to one database.
 
-Instead, stage immutable blocks under their digests. A small record, the head, identifies
-the selected roots and the job state. Compare its previous token and install the new head
-in one transaction. A crash before that decision can strand blocks without publishing them.
+The proposed store stages immutable blocks under their digests. A small record, the head,
+identifies the selected roots and the job state. One transaction checks the previous token
+and installs the new head. A crash before that decision can strand blocks without publishing them.
 
 This design moves work to reclamation. Keep old blocks while a checkpoint, branch or open
 file can still reach them. Revisit the split for tiny machines if hashing and retaining
 references costs more than replacing the whole record.
 
-## Remember a winner even after the head moves
+## The current head cannot identify an earlier winner
 
-Two writers propose different heads at the same token. One wins but loses its reply. A
-third write advances the machine. Both histories can now have identical current bytes.
+Two writers propose different heads at the same token. The winner loses its reply. A third
+writer then replaces the disputed file. The current bytes can be identical whichever proposal won.
 
 Record the winning digest at the old token in the same transaction as the new head.
 This witness answers which proposal won. A job receipt answers what the program returned.

@@ -182,6 +182,6 @@ zig build migration
 
 ### Research
 
-[Batch the work without changing the snapshot](research/README.md)
+[Ordered hash updates in a batched LZ snapshot encoder](research/README.md)
 
 [Specs](../../README.md)

@@ -1,18 +1,18 @@
-# A revision belongs to the bytes at lookup
+# Lost updates from revision checks at read completion
 
-**A file operation needs a stable view from lookup to commit.** The agent may review one
-version while another program writes the next. The review describes the bytes the agent
-read, even if the storage driver learns about a newer revision before returning them.
+A writer reads `A` to append `C`. Before the bytes arrive, a peer commits `AB`. If the
+driver labels `A` with the revision of `AB`, the writer can commit `AC` and lose `B`.
+The revision check succeeds.
 
 ## Separate intent from observation
 
-Serializing every request behind a remote read avoids interference but blocks unrelated
-work. Checking the latest revision only when bytes arrive keeps the worker busy at the
-cost of certifying stale data. Neither approach distinguishes a review from an append.
+Serializing every request behind a remote read avoids the race but blocks unrelated work.
+The proposed volume instead selects a blob and its revision together at lookup. The driver
+can fetch that blob later without changing the revision it reports.
 
-Select bytes and revision together. A content-addressed backend can fetch the selected blob
-later. A guarded edit keeps the caller's original revision. An append can move its suffix
-to the current end after a definite refusal, since its intent does not name the old bytes.
+A conflict has different consequences for two writers. An edit conditional on `A` must keep
+the caller's original guard. After a definite refusal, an append can apply `C` to the new
+end of `AB` because the caller specified only the suffix.
 
 An atomic append at the provider can remove the read entirely. It still needs a receipt
 to distinguish a lost acknowledgment from a failed append. The [store](../../005-store/research/)
@@ -20,7 +20,7 @@ cannot make that decision on the provider's behalf.
 
 ## Evidence
 
-### Moving one pause changes the result
+### The worker lost `B` only when the pause followed blob selection
 
 Seed `A` and reopen with an empty cache. Start an append of `C`. Pause the first blob read,
 append `B` through the same worker, observe `AB`, then release the paused read. Open the

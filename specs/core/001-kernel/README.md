@@ -354,6 +354,6 @@ including library data. Check the imports as well as the file size.
 
 ### Research
 
-[A portable kernel schedules work it can describe](research/README.md)
+[Late replies after cancellation and slot reuse](research/README.md)
 
 [Specs](../../README.md)

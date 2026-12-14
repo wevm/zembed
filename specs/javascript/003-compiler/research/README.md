@@ -1,14 +1,17 @@
-# The same tokens can mean a comparison or a call
+# Grammar selection for ambiguous JavaScript and TypeScript expressions
 
-**Let the caller select the grammar before parsing.** TypeScript can erase syntax without
-changing the runtime. It cannot decide whether a valid JavaScript comparison was meant as
-a typed call. Falling back to another grammar only on failure misses that ambiguity.
+Both grammars accept `f<T>(42)`. JavaScript compares `f` with `T`, then compares the boolean
+result with `42`. TypeScript can interpret `T` as a type argument and call `f` with `42`.
+Neither parser needs to report an error.
+
+A parser that tries TypeScript only after JavaScript fails will silently choose the comparisons.
+Zembed takes the grammar from the caller before it parses the expression.
 
 Keep original source offsets for diagnostics. Reject syntax that needs runtime code generation
 rather than silently deleting a side effect. A full compiler makes sense when those runtime
 features justify a separate transformation and source map.
 
-## Bound unsuccessful speculation
+## Repeated comparisons can exhaust the parser's work budget
 
 A chain of comparisons can force the parser to revisit the same suffix for every `<`.
 Remember impossible openers with two offsets. Scan at most 1,024 bytes in each direction.

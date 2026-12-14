@@ -196,6 +196,6 @@ zig build sim
 
 ### Research
 
-[Index distance alone cannot bound array growth](research/README.md)
+[Occupancy limits on dense storage for sparse JavaScript arrays](research/README.md)
 
 [Specs](../../README.md)

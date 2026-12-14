@@ -1,8 +1,11 @@
-# Recovery must preserve the next action
+# Reply order can change the next file edit after recovery
 
-**A replacement driver should make the same next decision as an uninterrupted one.** A
-filesystem backup can restore every file and still lose a job. A snapshot can restore every
-instruction and still repeat an external write.
+Two drivers restore the same script with the same three replies. One delivers the remaining
+replies in their recorded order. The other sorts them by call ID. A script that edits the
+file named by the first reply can now choose a different file.
+
+The proposed handoff records two kinds of progress: which effects committed and which results
+the script has consumed. A replacement driver needs both to reproduce the next action.
 
 ## Keep the private result and its receipt together
 
@@ -15,17 +18,17 @@ in one [store decision](../../005-store/research/). A replacement driver can the
 job ID even if the original reply never arrived. This keeps the previous root live until
 publication and requires space for both versions.
 
-## Save what the program has observed
+## A delivery cursor separates pending replies from consumed replies
 
-Two calls can complete in either order. A script might edit the file named by the first reply.
-Saving the replies by ID preserves their contents but loses the winner. Save the order and
-how far delivery progressed alongside the continuation.
+Call IDs identify the recipients. A sequence records the order of delivery. A cursor marks
+the next reply in that sequence. Saving the cursor with the continuation prevents a replacement
+driver from delivering a result that the script already consumed.
 
 The same issue appears inside a pipeline. A reader may consume a byte before the writer
 learns that its write succeeded. The [kernel](../../001-kernel/research/) needs to preserve
 the pending acknowledgment even when the pipe is empty.
 
-## Stop where the machine has no answer
+## A missing external receipt can block recovery
 
 An outside service may commit an append and lose the reply. A private rollback cannot undo
 that append. A replacement owner needs a matching receipt or a way to reconcile the original
@@ -38,5 +41,6 @@ survives driver loss and does not cover rollback of the store itself.
 ## Evidence
 
 - [Process cuts](evidence/crash-cuts.md) exposed a zero-filled replacement in agentOS 0.4.9 despite a healthy SQLite database. A single publication avoided mixed results in the Zembed probe.
-- [Delivery order](evidence/delivery-order.md) changed the next edit in 16 of 36 transfer histories when the replacement driver sorted replies.
+- Preserving [delivery order](evidence/delivery-order.md) reproduced the next proposed edit in
+  all 36 histories. Sorting pending replies changed 16 proposed edits and eight race winners.
 - [Destination checks](../../005-store/research/evidence/provider-fencing.md) distinguish ownership of the machine from authority to finish a write elsewhere.

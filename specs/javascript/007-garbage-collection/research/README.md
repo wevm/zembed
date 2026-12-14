@@ -1,12 +1,12 @@
-# Collect before two large stores overlap
+# Heap growth for transient buffers and long-lived objects
 
-**Survival matters more than allocation rate.** A stream can replace a large typed array
-on each iteration. Delaying collection until after the next allocation can force the collector
-to move two large live stores together. A retained collection needs room to grow instead.
+A loop that replaces a large typed array and a loop that retains every array can allocate
+at the same rate. In the first loop, a collection can reclaim old buffers. In the second,
+each collection moves survivors without freeing much space.
 
-Collect before a large allocation can overlap the previous buffer. Let the heap grow faster
-when more objects survive. A fixed small growth step saves space on streams but repeatedly
-moves long-lived data. A fixed large step charges even the shortest streams for spare space.
+For a stream, collecting before the next large allocation can prevent two buffers from
+overlapping in memory. For retained data, a larger growth allowance delays the next costly
+collection. The collector uses the bytes it reclaimed to choose between these policies.
 
 Reuse a gap only when the collector can still walk the heap and a new array reads as zero.
 Consider a larger free list if mixed-size buffers frequently miss that gap and movement
@@ -14,7 +14,7 @@ costs more than tracking the extra entries.
 
 ## Evidence
 
-### Replacing objects and retaining them put different pressure on the heap
+### A fixed growth step cost 49% more CPU on the retention control
 
 The [growth experiment][growth] used 48 alternating ReleaseSafe pairs against `6d47cdd`,
 one CPU and a 64 MiB heap limit. Read child resource usage and check the output each time.

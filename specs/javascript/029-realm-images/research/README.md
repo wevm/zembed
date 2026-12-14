@@ -1,12 +1,12 @@
-# Three encodings serve different lifetimes
+# Compression of realm images, linked Wasm modules and cell snapshots
 
-**Measure the shipped module separately from the saved computation.** A build can inspect
-every byte of a trusted initial heap. A snapshot writer must stop promptly and a reader
-must reject malformed input. A smaller image need not make a checkpoint smaller.
+A realm image, a Wasm module and a snapshot can all contain bytes from the same JavaScript
+heap. Each decoder must reconstruct something different: the initial objects, their linked
+addresses or a computation that has changed those objects.
 
-Use the build step to exploit regular structure in the initial realm. Pack the linked module
-separately, after the linker has fixed data addresses. Save a running cell against its base
-image so a checkpoint need only describe what changed.
+The build groups similar fields in the initial heap. After linking, a separate packer
+compresses data segments whose addresses must stay fixed. At a stop, the snapshot writer
+can refer to the base image instead of storing another copy of unchanged data.
 
 A common codec would remove decoder code. Prefer it only if the smaller decoder offsets
 the extra payload and keeps resume work bounded. A different tool contract must still
@@ -20,15 +20,19 @@ invalidate a checkpoint even if its bytes fit the new heap.
 | Linked Wasm | [Packer](../../../../tools/pack.zig) compresses active data segments. | Restore every original address before the first export runs. |
 | Stopped cell | [Snapshot writer](../../../../src/snapshot.zig) records live state against a base. | Validate the base and resume on a different host. |
 
-### The largest closure can break a small image design
+### Large closures exposed two decoder limits
 
 The [bundle experiment][large] crossed 255 line records and then exceeded the decoder's group
 limit. Keep oversized blocks verbatim and split groups at the scratch bound. `zig build test-image`
 exercises a 300-line closure and a bundled import across native and WASI hosts.
 
+### Equal heap layouts can hide a change in tool contracts
+
 In the [custom image experiment][image], a ledger resumed to `10042` in both directions.
 Removing the contract stamp accepted `ledger-2` against the wrong tool contract. Equal heap
 shapes do not imply that a saved call still has the same meaning.
+
+### Smaller library modules left the base image unchanged
 
 The [library experiment][web] reduced Web Wasm from 896,213 to 889,837 bytes and Node Wasm
 from 1,040,351 to 1,011,839 bytes. The base image stayed byte-identical. Keep optional

@@ -1,13 +1,13 @@
-# Python needs a portable record of unfinished calls
+# Python checkpoints between a file read and its return
 
-**A Python program can pause inside a builtin as well as between instructions.** A file
-operation may finish while the program waits. Saving only the Python frame loses the result.
-Calling the builtin again can read different bytes or repeat a write.
+A file read can finish before the Python caller receives its bytes. If the host stops in
+that interval, the caller's frame identifies where to return but cannot supply the result.
+Repeating the read after a peer edits the file changes what the caller observes.
 
-For the proposed interpreter, represent the suspension reason, the operation's progress and
-the next Python instruction as data. Link a filesystem wait to the machine's effect ID and
-its [recorded result](../../../core/004-handoff/research/). Refuse handoff inside an opaque
-extension that cannot export this state.
+The proposed interpreter would save the reason for suspension, progress within the builtin
+and the next Python instruction. The machine's effect ID would connect the suspended call
+to its [recorded result](../../../core/004-handoff/research/). An extension that hides this
+state would prevent handoff until it returns.
 
 A host Python process offers access to installed libraries but ties those calls to the host.
 Keep language, library and native extension coverage separate. Support for portable waits
@@ -27,7 +27,7 @@ pattern lets a host distinguish a pending operation from a suspended Python call
 The [combined Wasm experiment](../../../core/000-overview/research/#evidence) tested shared
 bytes and load size only. It did not checkpoint Python.
 
-### A transfer test for the proposed interpreter
+### Proposed transfer test: an old result and a fresh read must differ
 
 Suspend after a file operation returns `AB` but before Python consumes it. Append `C` from
 a peer. Resume on the other target. The saved result must remain `AB` and a fresh read must

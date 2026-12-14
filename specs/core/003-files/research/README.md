@@ -1,12 +1,11 @@
-# A private filesystem should move only the bytes an operation needs
+# Copy-on-write pages and range reads in a versioned filesystem
 
-**Keep file identity stable, share unchanged pages and choose the read path by what the caller
-needs back.** That lets a small edit stay small even when a job holds an old version open.
-It also lets a search skip the cost of exporting the file.
+An agent searches a log, reads three matching lines and edits one byte on a branch. The
+search may visit every byte. Neither the read nor the edit needs a copy of the whole log.
 
-Consider an agent that searches a large log, reads a few matching lines and edits one of them
-on a branch. A map from paths to byte arrays makes the first read simple. It makes a rename,
-a fork and a one-byte edit surprisingly expensive to implement correctly together.
+The proposed filesystem separates three choices. An inode identifies the file across renames.
+Pages determine how much data a branch copies on a write. The requested result determines
+how much data crosses the host boundary.
 
 ## Keep a name, an open file and a version distinct
 
@@ -18,7 +17,7 @@ A branch makes a different promise. It pins a tree, so later edits on either sid
 change the other's bytes. A page may have only one pointer to it and still belong to both
 trees. Check the entire path from the root before writing in place.
 
-## Let ownership and placement solve different problems
+## Small pages can still support long contiguous reads
 
 Start with 4 KiB pages. A smaller page can save bytes on an edit but takes more references
 to cover the same file. A larger page can turn a one-byte change into a large copy after
@@ -58,9 +57,9 @@ An edit builds a private path to the changed page. The [store](../../005-store/r
 persists the changed data and index nodes before it selects a new root. A durable reference
 must survive a different address space. It need not resemble the in-memory pointer.
 
-The biggest open question is how these choices interact. Compare a fragmented workspace with
-many pinned roots against an exclusive one. Include allocation, permissions, interrupted reads
-and recovery. The prototypes below measure parts of this design independently.
+The prototypes isolate individual costs. A test of the combined design would compare a
+fragmented workspace with many pinned roots against one with a single owner. It would include
+allocation, permission checks, interrupted reads and recovery.
 
 ## Evidence
 
@@ -82,5 +81,5 @@ and recovery. The prototypes below measure parts of this design independently.
 - [Grouped reads](evidence/vector-reads.md) compare separate calls, direct copies and a single gather across three hosts.
 - [Page scans](evidence/page-scans.md) reached about 95% of a contiguous Wasm count on a 96 MiB input set.
 
-The controls measure comparable memory operations on the same host. Neither establishes a
-hardware limit or predicts the speed of a durable SDK operation.
+The controls measure memory operations on the same host. They establish neither a hardware
+limit nor the speed of a durable SDK operation.

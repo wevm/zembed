@@ -1,15 +1,15 @@
-# Index distance alone cannot bound array growth
+# Occupancy limits on dense storage for sparse JavaScript arrays
 
-**Choose storage by occupancy as well as index distance.** Dense arrays make sequential
-access cheap. A sparse array can have the same logical length with only a few values.
-Reserving a slot for every hole can exhaust the cell before the next instruction.
+Write one value at each index `1, 2, 4, 8, 16, …`. With a buffer that doubles on demand,
+each new index can fall just beyond the last slot. A single additional write can double
+the capacity even when most slots remain empty.
 
-Consider a write at each power of two. Each reaches the next capacity boundary without a
-large jump relative to the current buffer. The element count grows slowly while capacity
-doubles. A distance check alone misses this pattern.
+A distance check catches a single large jump but misses this sequence. The engine also
+checks how many existing slots hold values. Sequential fills can retain dense storage while
+sparse writes use individual indexed properties.
 
-Store an indexed property instead when a buffer would hold mostly holes. This adds lookup
-work. Publish the length only after the property fits, since allocation can force a retry.
+Individual properties cost more to look up. They also require care on retry: a failed
+allocation must leave the old length intact until the new property fits.
 
 ## Evidence
 

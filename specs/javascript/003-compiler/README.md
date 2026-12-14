@@ -163,6 +163,6 @@ zig build jsmod
 
 ### Research
 
-[The same tokens can mean a comparison or a call](research/README.md)
+[Grammar selection for ambiguous JavaScript and TypeScript expressions](research/README.md)
 
 [Specs](../../README.md)

@@ -89,6 +89,6 @@ establish package compatibility.
 
 ### Research
 
-[Python needs a portable record of unfinished calls](research/README.md)
+[Python checkpoints between a file read and its return](research/README.md)
 
 [Specs](../../README.md)

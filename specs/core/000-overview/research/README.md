@@ -1,16 +1,16 @@
-# Share the workspace, load interpreters separately
+# A shared workspace for independently loaded interpreters
 
-**Programs should share a machine without sharing an interpreter.** An agent can start a
-script, change a file from another program, then resume the script on a different host.
-The file must reflect the change. The suspended computation must still belong to the script.
+Suppose a JavaScript cell pauses while a shell appends to a file. Restoring the cell should
+resume its computation at the pause. A fresh open should find the shell's edit, even if the
+cell resumes on another host.
 
 ## Draw the boundary at shared decisions
 
-Giving each interpreter a private workspace looks simple until two programs hold it open.
-Copying files on entry and exit cannot preserve the order of concurrent edits. A single
-monolithic runtime solves that problem at the cost of loading every language together.
+Copying a private workspace into each interpreter makes the cell snapshot self-contained.
+It also lets an old snapshot undo a peer's edit. Linking every interpreter into one module
+allows direct access to a common workspace but makes each host load every language.
 
-Instead, the [kernel](../../001-kernel/research/) decides who may run and which wait a reply
+The proposed [kernel](../../001-kernel/research/) decides who may run and which wait a reply
 settles. The [volume](../../002-volume/research/) decides which file version an operation
 observes. Each interpreter owns its frames and its language semantics. The host supplies I/O.
 
@@ -18,7 +18,7 @@ That division also sets the [recovery boundary](../../004-handoff/research/). Re
 JavaScript frame must not roll back a live workspace. Persisting a workspace cannot resume
 the script. The machine needs both records and a decision about which ones belong together.
 
-## Pay for the programs a host installs
+## Separate images trade download size for calls across modules
 
 Separate images reduce the default download and make interpreter versions explicit. They
 also introduce a boundary on every shared operation. Keep large buffers near the data and
@@ -43,7 +43,7 @@ JavaScript cell return `A`. The volume must also bind each read to its source re
 This experiment used existing interpreters for comparison. Only JavaScript crossed the
 snapshot boundary. It did not demonstrate shell or Python recovery, or a complete Zembed OS.
 
-### The image dominates the cost of adding Python
+### The combined module grew from 6.3 MB to 58.9 MB with RustPython
 
 These are whole Wasm modules after `wasm-opt -Oz`, before transport compression. Build the
 same memory volume with the indicated drivers and compare file lengths and import tables.

@@ -157,6 +157,6 @@ maps names to drivers. Zembed rejects collisions so registration order cannot ch
 
 ### Research
 
-[Share the workspace, load interpreters separately](research/README.md)
+[A shared workspace for independently loaded interpreters](research/README.md)
 
 [Specs](../../README.md)

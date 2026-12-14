@@ -1,27 +1,24 @@
-# A portable kernel schedules work it can describe
+# Late replies after cancellation and slot reuse
 
-**An agent should be able to leave a machine while a program waits and return on another
-host.** The hard part is deciding what a wait means once the thread that issued it no
-longer exists.
+Suppose a job stops waiting for an append and another job reuses its slot. A late reply
+can confirm the append. Delivering it to the new occupant would wake the wrong job.
+Discarding it could leave a replacement host unable to determine what happened.
 
-## Keep the decision in the kernel
+## A continuation records where to resume
 
 A native thread preserves a call stack cheaply while its process lives. A browser cannot
 offer that thread to a replacement process. Replaying a script instead risks repeating the
 last tool call. Both approaches leave progress implicit in the original host.
 
-Represent each runnable program by its continuation. A kernel step consumes an event and
+The proposed kernel represents each runnable program by a continuation. A step consumes an event and
 selects work. The driver runs that work and returns a completion. The interpreter can keep
 its internal representation as long as it can export a stopped state at a supported boundary.
 
-## Separate a wait from the effect it caused
+## Cancellation, takeover and completion retire different identities
 
-Suppose a job cancels an append and another job reuses its slot. The old reply must not
-wake the new job. Yet it may still prove that the append reached the destination.
-
-Use a short-lived ticket for the waiter, a durable identity for the external effect and
-an ownership epoch for publication. Their lifetimes differ. Cancellation ends the wait,
-takeover ends the old owner's authority and reconciliation settles the effect.
+A ticket identifies the waiter until cancellation. An ownership epoch authorizes publication
+until takeover. The effect ID survives both events, so the new owner can match a late receipt
+to the append without resuming either job.
 
 This costs more bookkeeping than a stack of callbacks. Keep purely local computation inside
 the interpreter. Cross the kernel boundary for scheduling, shared resources or effects that

@@ -213,6 +213,6 @@ zig build budget
 
 ### Research
 
-[Three encodings serve different lifetimes](research/README.md)
+[Compression of realm images, linked Wasm modules and cell snapshots](research/README.md)
 
 [Specs](../../README.md)

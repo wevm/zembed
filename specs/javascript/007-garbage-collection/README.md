@@ -289,6 +289,6 @@ zig build fuzz-snapshot --fuzz=10K
 
 ### Research
 
-[Collect before two large stores overlap](research/README.md)
+[Heap growth for transient buffers and long-lived objects](research/README.md)
 
 [Specs](../../README.md)

@@ -323,6 +323,6 @@ These checks cover process loss with a surviving database. They do not cover a p
 
 ### Research
 
-[One small decision can publish a large machine](research/README.md)
+[Atomic publication of machine checkpoints with immutable blocks](research/README.md)
 
 [Specs](../../README.md)

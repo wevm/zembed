@@ -161,6 +161,6 @@ define the state that the engine must preserve when a call suspends.
 
 ### Research
 
-[JavaScript must stay portable at every pause](research/README.md)
+[Portable JavaScript continuations at fuel stops and tool calls](research/README.md)
 
 [Specs](../../README.md)

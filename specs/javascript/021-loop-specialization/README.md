@@ -217,6 +217,6 @@ zig build bench -- --filter session-numeric --rounds 12
 
 ### Research
 
-[A fast loop must stop at the same instruction](research/README.md)
+[Fuel and rounding constraints on closed-form loop sums](research/README.md)
 
 [Specs](../../README.md)

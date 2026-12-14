@@ -125,6 +125,6 @@ define expansion and redirection order. Section 2.9.2 assigns pipe endpoints bef
 
 ### Research
 
-[One host thread can drive a shell pipeline](research/README.md)
+[Partial writes across shell pipeline checkpoints](research/README.md)
 
 [Specs](../../README.md)

@@ -136,6 +136,6 @@ jxom approved laws C1 to C7 on 2026-12-08. A change to a law reopens its model, 
 
 ### Research
 
-[A new turn and a resumed turn preserve different state](research/README.md)
+[Session bindings and suspended calls in JavaScript checkpoints](research/README.md)
 
 [Specs](../../README.md)

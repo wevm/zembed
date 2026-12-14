@@ -329,6 +329,6 @@ Run the [cell transfer suite](../../../tests/sdk/parity.ts) separately from mach
 
 ### Research
 
-[Recovery must preserve the next action](research/README.md)
+[Reply order can change the next file edit after recovery](research/README.md)
 
 [Specs](../../README.md)

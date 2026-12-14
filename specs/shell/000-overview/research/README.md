@@ -1,16 +1,16 @@
-# One host thread can drive a shell pipeline
+# Partial writes across shell pipeline checkpoints
 
-**Separate shell syntax, utility behavior and scheduling.** A parser can recognize a pipeline
-without supplying either endpoint. Executing the host's Bash would also import its filesystem,
-utilities and process lifecycle unless the host provides another isolation boundary.
+A pipe can be empty for two reasons. The writer may still be waiting to send its first byte,
+or the reader may have consumed that byte before the writer received an acknowledgment.
+Restoring the same writer position in both cases loses or duplicates a byte.
 
-For the proposed shell, run each stage until it needs input, output space or another host
-result. Give the next ready stage a turn. A bounded pipe keeps a large producer from consuming
-the entire workspace and lets a reader exit before the producer finishes.
+The proposed shell would run each stage until it needs input, output space or a host result.
+When the pipe fills, the same thread can run the reader. This keeps memory bounded even
+when the producer can generate more data than the reader will consume.
 
-The cost is explicit progress for every command that can wait. Preserve the stage, descriptor
-identity, pending operation and accepted byte count across handoff. A native process can
-instead keep its own stack when the host accepts that it cannot move the job.
+Each checkpoint would pair the pipe contents with the stage, descriptor identity, pending
+operation and accepted byte count. A native shell can keep progress on its own stack if
+the job never needs to move to another host.
 
 ## Evidence
 
@@ -26,8 +26,8 @@ They do not supply a portable record of progress.
 ### A one-byte pipe exposes lost progress
 
 Offer `AB`, let the consumer drain `A`, then transfer before the producer receives its count.
-Require exactly `AB`. Running the producer to completion first can deadlock. Buffering all
-output hides the deadlock and makes memory grow with the stream.
+Resending both bytes produces `AAB`. Assuming a full write leaves only `A`. Delivering the
+saved count of one makes the producer send just `B`, so the reader receives `AB`.
 
 Repeat with an early reader exit and with a redirection that replaces the pipe endpoint.
 Compare supported syntax with the [POSIX order][order] and utility output with each named

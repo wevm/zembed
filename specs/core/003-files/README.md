@@ -158,6 +158,6 @@ in the deterministic simulation. Check reclaimable space against live references
 
 ### Research
 
-[A private filesystem should move only the bytes an operation needs](research/README.md)
+[Copy-on-write pages and range reads in a versioned filesystem](research/README.md)
 
 [Specs](../../README.md)

@@ -213,6 +213,6 @@ zig build spec lab -Dpackets=cellrun -Dtla2tools="$JAR" -Djava="$(command -v jav
 
 ### Research
 
-[An await can repeat observable work on retry](research/README.md)
+[A retry of `await` can call `then` twice](research/README.md)
 
 [Specs](../../README.md)

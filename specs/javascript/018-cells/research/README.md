@@ -1,14 +1,14 @@
-# A new turn and a resumed turn preserve different state
+# Session bindings and suspended calls in JavaScript checkpoints
 
-**A new script shares bindings. A resumed script also owns its pending calls and remaining
-fuel.** A new module per turn would isolate declarations. Rerunning the old script to rebuild
-its bindings could call a tool twice.
+A closure captures an object in one script. A second script changes the object through an
+alias. Copying the two bindings independently can leave the closure reading the old value.
+Replaying the first script to rebuild the alias can repeat a tool call.
 
-Keep one realm for related turns. Preserve references, closures and lexical bindings rather
-than exporting a dictionary of values. Use a fresh cell when the host wants isolation instead.
+A session keeps one realm, so both scripts refer to the same object. Each script starts
+a new run with its own fuel budget. A fresh cell isolates unrelated scripts.
 
-For a suspended turn, keep the program's next instruction and outstanding calls together.
-The host still owns the durable journal. A snapshot alone cannot establish which external
+Resuming a suspended run also restores its next instruction, remaining fuel and outstanding
+calls. The host still owns the journal. A snapshot alone cannot establish which external
 effects ran or their [delivery order](../../../core/004-handoff/research/).
 
 ## Evidence
