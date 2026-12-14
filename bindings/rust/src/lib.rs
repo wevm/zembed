@@ -1,17 +1,19 @@
-//! Drive JavaScript and TypeScript cells with [`Runtime::start`] or [`Runtime::run`].
-//! On bare Wasm, install `WasmHost` before starting cells and drive timers through `start`.
+//! Drive JavaScript and TypeScript cells with [`Runtime::spawn`] or [`Runtime::exec`].
+//! On bare Wasm, install `WasmHost` before starting cells and drive timers through `spawn`.
 mod native;
 mod report;
 mod run;
 #[cfg(feature = "web")]
 mod sandbox;
+mod session;
 
 #[cfg(all(target_arch = "wasm32", target_os = "unknown"))]
 pub use native::WasmHost;
-pub use run::{EventHandler, RunOptions, RunResult, Tool, ToolFuture};
+pub use run::{EventHandler, ExecOptions, ExecResult, Tool, ToolFuture};
 #[cfg(feature = "web")]
 pub use sandbox::{ByteSource, Clock, Grants, Sandbox, Workspace};
 pub use serde_json::{Value, json};
+pub use session::{Session, SessionOptions, Sessions, Turn, TurnLimits, TurnOptions};
 use std::{collections::BTreeMap, fmt, sync::Mutex};
 
 /// Limits apply to one cell. The engine reserves at least 1 MiB of heap.
@@ -44,11 +46,6 @@ impl Limits {
         }
         let Some(cap) = ceiling else { return Ok(self) };
         let default = Self::default();
-        let budget = |value: u64, limit: u64| match (value, limit) {
-            (0, _) => limit,
-            (_, 0) => value,
-            _ => value.min(limit),
-        };
         Ok(Self {
             memory_bytes: if self.memory_bytes == default.memory_bytes {
                 cap.memory_bytes
@@ -62,6 +59,14 @@ impl Limits {
             },
             slice: budget(self.slice, cap.slice),
         })
+    }
+}
+
+fn budget(value: u64, limit: u64) -> u64 {
+    match (value, limit) {
+        (0, _) => limit,
+        (_, 0) => value,
+        _ => value.min(limit),
     }
 }
 
@@ -80,7 +85,7 @@ pub type Stored = BTreeMap<String, Value>;
 
 /// Inputs for one module with optional top-level await.
 #[derive(Debug, Clone)]
-pub struct StartOptions<'a> {
+pub struct SpawnOptions<'a> {
     /// UTF-8 source code.
     pub source: &'a str,
     /// JavaScript by default.
@@ -98,7 +103,7 @@ pub struct StartOptions<'a> {
     pub storage_bytes: u32,
 }
 
-impl Default for StartOptions<'_> {
+impl Default for SpawnOptions<'_> {
     fn default() -> Self {
         Self {
             source: "",
@@ -238,6 +243,8 @@ pub enum Error {
     Restore,
     /// The cell cannot write a snapshot.
     Snapshot,
+    /// Finish a restored turn or restore a checkpoint after failure or abandonment.
+    SessionUnavailable,
     /// No call awaits this answer.
     UnknownCall,
     /// Only a paused cell accepts `proceed`.
@@ -260,6 +267,7 @@ impl fmt::Display for Error {
             Self::Open => "cannot allocate cell",
             Self::Restore => "cannot restore snapshot",
             Self::Snapshot => "cannot snapshot cell",
+            Self::SessionUnavailable => "session unavailable",
             Self::UnknownCall => "cell does not wait on this call",
             Self::NotPaused => "cell is not paused",
             Self::InvalidReport => "invalid cell report",
@@ -331,19 +339,39 @@ impl Runtime {
     ///
     /// # Errors
     /// Returns an error on allocation or report decoding failure.
-    pub fn start(&self, options: StartOptions<'_>) -> Result<Cell, Error> {
-        self.start_reusing(options, None)
+    pub fn spawn(&self, options: SpawnOptions<'_>) -> Result<Cell, Error> {
+        self.spawn_reusing(options, None)
     }
 
     /// Discard a previous cell and reuse its allocation when the limits match.
     ///
     /// # Errors
     /// Returns an error on allocation or report decoding failure.
-    pub fn start_reusing(
+    pub fn spawn_reusing(
         &self,
-        options: StartOptions<'_>,
+        options: SpawnOptions<'_>,
         previous: Option<Cell>,
     ) -> Result<Cell, Error> {
+        let options_for_cell = SessionOptions {
+            limits: options.limits,
+            stored: options.stored,
+            all_tools: options.all_tools,
+            storage_bytes: options.storage_bytes,
+            #[cfg(feature = "web")]
+            sandbox: options.sandbox,
+        };
+        let (mut handle, context) = self.allocate(options_for_cell, previous)?;
+        let status = handle.spawn(options.source, options.language, &context)?;
+        let mut cell = Cell::new(handle);
+        cell.update(status)?;
+        Ok(cell)
+    }
+
+    fn allocate(
+        &self,
+        options: SessionOptions<'_>,
+        previous: Option<Cell>,
+    ) -> Result<(native::Handle, String), Error> {
         #[derive(serde::Serialize)]
         struct Entry {
             key: String,
@@ -375,16 +403,13 @@ impl Runtime {
             all_tools: options.all_tools,
         })
         .map_err(|_| Error::InvalidReport)?;
-        let (handle, status) = native::Handle::start(
+        let handle = native::Handle::open(
             previous.map(|cell| cell.handle),
-            options.source,
-            options.language,
             options.limits.restricted(self.limits)?,
-            &context,
             #[cfg(feature = "web")]
             self.sandbox.restrict(options.sandbox),
         )?;
-        Cell::new(handle, status, false)
+        Ok((handle, context))
     }
 
     /// Restore a snapshot under the runtime's limits and grants. No outstanding call runs again.
@@ -433,14 +458,35 @@ impl Runtime {
         limits: Limits,
         #[cfg(feature = "web")] grants: Grants,
     ) -> Result<Cell, Error> {
+        self.thaw(
+            snapshot,
+            limits,
+            false,
+            #[cfg(feature = "web")]
+            grants,
+        )
+    }
+
+    fn thaw(
+        &self,
+        snapshot: &[u8],
+        limits: Limits,
+        session: bool,
+        #[cfg(feature = "web")] grants: Grants,
+    ) -> Result<Cell, Error> {
         let (handle, status) = native::Handle::restore(
             snapshot,
             limits.restricted(self.limits).map_err(|_| Error::Restore)?,
+            session,
             #[cfg(feature = "web")]
             self.sandbox.restrict(grants),
         )?;
-        let mut cell = Cell::new(handle, status, status == Status::Paused)?;
-        cell.state.events.clear();
+        let mut cell = Cell::new(handle);
+        if status != Status::Done {
+            cell.recover_pending = status == Status::Paused;
+            cell.update(status)?;
+            cell.state.events.clear();
+        }
         Ok(cell)
     }
 }
@@ -453,19 +499,17 @@ pub struct Cell {
 }
 
 impl Cell {
-    fn new(handle: native::Handle, status: Status, recover_pending: bool) -> Result<Self, Error> {
-        let mut cell = Self {
+    fn new(handle: native::Handle) -> Self {
+        Self {
             handle,
             state: State {
-                status,
+                status: Status::Done,
                 events: vec![],
                 pending: vec![],
                 error: None,
             },
-            recover_pending,
-        };
-        cell.update(status)?;
-        Ok(cell)
+            recover_pending: false,
+        }
     }
 
     /// Borrow the last stop until the next step.
@@ -547,6 +591,7 @@ impl Cell {
 
     fn update(&mut self, status: Status) -> Result<&State, Error> {
         self.state.events.clear();
+        self.state.error = None;
         self.state.status = status;
         if status == Status::Paused {
             return Ok(&self.state);

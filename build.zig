@@ -78,7 +78,7 @@ const Library = enum { esnext, web, node };
 // Keep library internals in one lexical scope, separate from custom setup scripts.
 fn imageScripts(b: *std.Build, lib: Library, custom: []const std.Build.LazyPath) []const std.Build.LazyPath {
     if (lib == .esnext) return custom;
-    const web = .{ "bind", "utf8", "console", "random", "noble/crypto", "web", "bytes" };
+    const web = .{ "bind", "utf8", "console", "random", "noble/crypto", "idna/data", "web", "bytes" };
     const node = .{
         "buffer",  "host",   "events", "process",     "path",           "fs",     "util",            "assert", "child-process",
         "crypto",  "module", "os",     "querystring", "string-decoder", "timers", "timers-promises", "url",    "zlib",
@@ -310,10 +310,23 @@ pub fn build(b: *std.Build) void {
     examples.dependOn(&image_test.step);
     b.step("test-image", "Exchange custom image snapshots across hosts").dependOn(&image_test.step);
     const library_test = parallel(b.addSystemCommand(&.{ "node", "--no-warnings" }));
-    library_test.addFileArg(b.path("tests/migration/library.mjs"));
+    library_test.addFileArg(b.path("tests/lib/run.mjs"));
     library_test.addArg(@tagName(lib));
     library_test.addArtifactArg(zembed_cell);
     library_test.addFileArg(cell_wasm);
+    if (lib != .esnext) {
+        const entropy = b.addExecutable(.{
+            .name = "library-entropy",
+            .root_module = b.createModule(.{
+                .root_source_file = b.path("tests/lib/harness/entropy.zig"),
+                .target = target,
+                .optimize = optimize,
+                .imports = &.{.{ .name = "sdk", .module = sdk }},
+            }),
+        });
+        library_test.addArtifactArg(entropy);
+    }
+    hosts.dependOn(&library_test.step);
     b.step("test-lib", "Check the selected library on native and Wasm").dependOn(&library_test.step);
     const wasm_fleet = parallel(b.addSystemCommand(&.{ "node", "--no-warnings" }));
     wasm_fleet.addFileArg(b.path("tests/migration/fleet.mjs"));

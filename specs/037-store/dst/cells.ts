@@ -32,7 +32,7 @@ async function capture(start: string) {
     assert.deepEqual(wait.report.calls, wire)
     return Buffer.from(wait.snapshot, 'base64')
   }
-  const cell = (await Runtime.create()).start({ source })
+  const cell = (await Runtime.create()).spawn({ source })
   try {
     assert.deepEqual(cell.state.pending, pending)
     return cell.snapshot()

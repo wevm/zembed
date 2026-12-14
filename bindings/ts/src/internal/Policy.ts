@@ -1,6 +1,6 @@
 /** Resolve host permissions before a guest can emit its first event. @module */
 import * as Errors from '../Errors.js'
-import type { create, Json, run, Sandbox, Tool } from '../Runtime.js'
+import type { create, exec, Json, Sandbox, Tool } from '../Runtime.js'
 
 function deny(): never {
   throw new Errors.HostError('invalid-policy', 'Invalid or expanded runtime policy.')
@@ -70,7 +70,7 @@ function grants(input: Sandbox, base?: Sandbox): Sandbox {
   return result
 }
 
-function registry(input: NonNullable<run.Options['tools']>, base?: run.Options['tools']) {
+function registry(input: NonNullable<exec.Options['tools']>, base?: exec.Options['tools']) {
   const tools = { ...input }
   for (const [name, handler] of Object.entries(tools)) {
     if (name === '__zembedFetch' || typeof handler !== 'function') deny()
@@ -97,12 +97,13 @@ export function defaults(options: create.Options): create.Options {
 }
 
 /** An explicit map replaces inherited grants. Resource caps inherit field by field. */
-export function resolve(base: create.Options, input: run.Options): run.Options {
+export function resolve(base: create.Options, input: exec.Options): exec.Options {
   const options = { ...input }
   const limits = { ...base.limits, ...input.limits }
   if (limits.memoryBytes !== undefined && limits.memoryBytes < 1 << 20) deny()
   if (base.limits?.maxChecks && (!limits.maxChecks || limits.maxChecks > base.limits.maxChecks))
     deny()
+  if (base.limits?.slice && (!limits.slice || limits.slice > base.limits.slice)) deny()
   if (
     base.limits?.memoryBytes !== undefined &&
     (limits.memoryBytes ?? Infinity) > base.limits.memoryBytes

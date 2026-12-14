@@ -109,7 +109,7 @@ export type State = Stop<'done' | 'paused' | 'waiting'> & {
 
 /** A manually driven cell. Close it even after a failure. */
 export type Cell = {
-  /** Release the wasm allocation. Repeated calls have no effect. */
+  /** Release the cell. Closing a pending turn discards its session. Idempotent. */
   close(): void
   /** Continue a paused cell for another slice. */
   proceed(): State
@@ -129,7 +129,7 @@ export type Limits = {
   maxChecks?: number
   /** Heap size in bytes. The engine reserves at least one MiB. @default 67108864 */
   memoryBytes?: number
-  /** Fuel per slice. Zero disables pauses for start and selects 10,000 for run. @default 0 */
+  /** Fuel per slice. Zero disables pauses for spawn and selects 10,000 for exec. @default 0 */
   slice?: number
 }
 
@@ -170,7 +170,7 @@ export type Tool = (
 export type Result = Stop<'done'> & {
   /** Text and images in emission order. */
   output: readonly Output[]
-  /** Initial entries plus the cell's writes. */
+  /** Only this turn's writes, with the last value for each key. */
   stored: Readonly<Record<string, Json>>
 }
 
@@ -180,16 +180,51 @@ export type Result = Stop<'done'> & {
  * The result counts UTF-8 payloads, at least one byte per chunk, not native object sizes.
  */
 export type Runtime = {
-  /** Resume without dispatch. Rebind only grants from the host's authenticated journal. */
-  restore(options: { snapshot: Uint8Array; sandbox?: Sandbox; limits?: Limits }): Cell
   /** Drive a cell to completion. Aborting rejects with the signal's reason. */
-  run(options: run.Options): Promise<Result>
+  exec(options: exec.Options): Promise<Result>
+  /** Resume without dispatch. Rebind only grants from the host's authenticated journal. */
+  restore(options: Restore): Cell
+  /** Create or resume a realm for sequential turns. */
+  sessions: {
+    /** Allocate a fixed heap and initialize the realm. */
+    open(options?: Omit<spawn.Options, 'language' | 'source'>): Session
+    /** Resume a checkpoint without dispatch. Rebind grants from a trusted journal only. */
+    restore(options: Restore): Session
+  }
   /** Execute the module until it pauses, waits, or ends. */
-  start(options: start.Options): Cell
+  spawn(options: spawn.Options): Cell
+}
+
+type Restore = {
+  /** Restrict the saved budget and choose the heap size. */
+  limits?: Limits
+  /** External grants to bind to the restored realm. @default {} */
+  sandbox?: Sandbox
+  /** Bytes from a compatible snapshot. */
+  snapshot: Uint8Array
+}
+
+type Turn = Pick<spawn.Options, 'language' | 'source'> & {
+  /** Restrict fuel within the session caps. Heap size stays fixed. */
+  limits?: Omit<Limits, 'memoryBytes'>
+}
+
+/** A persistent realm. Restore an earlier checkpoint after abandonment or a hard failure. */
+export type Session = {
+  /** Discard the realm and invalidate its turn. Idempotent. */
+  close(): void
+  /** Active manual or restored turn, or undefined when idle. */
+  readonly current: Cell | undefined
+  /** Drive one turn exclusively, with the runtime's tools unless narrowed. */
+  exec(options: Turn & Pick<exec.Options, 'onEvent' | 'signal' | 'tools'>): Promise<Result>
+  /** Copy the realm while idle, paused or waiting. */
+  snapshot(): Uint8Array
+  /** Begin a manual turn. Another turn must wait until this one ends. */
+  spawn(options: Turn): Cell
 }
 
 /** Options for manual execution. */
-export declare namespace start {
+export declare namespace spawn {
   /** Initial cell inputs. */
   type Options = {
     /** JSON metadata for ALL_TOOLS, independent of the compiled source. @default [] */
@@ -210,9 +245,9 @@ export declare namespace start {
 }
 
 /** Options for automatic execution. */
-export declare namespace run {
+export declare namespace exec {
   /** Run with host capabilities. */
-  type Options = start.Options & {
+  type Options = spawn.Options & {
     /** Receive each event in emission order before the driver dispatches calls. */
     onEvent?: (event: CellEvent) => void
     /** Interrupt waits and check cancellation between slices. */
@@ -229,16 +264,17 @@ export declare namespace run {
  * // Run a JavaScript module.
  * import { Runtime } from 'zembed'
  * const runtime = await Runtime.create()
- * const result = await runtime.run({ source: 'text(42)' })
+ * const result = await runtime.exec({ source: 'text(42)' })
  * ```
  */
 export async function create(options: create.Options = {}): Promise<Runtime> {
   const defaults = Policy.defaults(options)
   const engine = await Engine.create(defaults)
   return {
+    exec: async (options) => Driver.run(engine.spawn, Policy.resolve(defaults, options)),
     restore: engine.restore,
-    run: async (options) => Driver.run(engine.start, Policy.resolve(defaults, options)),
-    start: (options) => engine.start(Policy.resolve(defaults, options)),
+    sessions: engine.sessions,
+    spawn: (options) => engine.spawn(Policy.resolve(defaults, options)),
   }
 }
 

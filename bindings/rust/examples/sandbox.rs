@@ -4,7 +4,7 @@ use std::{
     sync::Arc,
 };
 use zembed::{
-    Clock, Event, Grants, Output, Runtime, RuntimeOptions, Sandbox, StartOptions, Status,
+    Clock, Event, Grants, Output, Runtime, RuntimeOptions, Sandbox, SpawnOptions, Status,
 };
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
@@ -24,7 +24,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         ..Default::default()
     });
     for bytes in [None, Some(false)] {
-        let cell = runtime.start(StartOptions {
+        let cell = runtime.spawn(SpawnOptions {
             sandbox: Grants {
                 bytes,
                 ..Default::default()

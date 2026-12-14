@@ -455,20 +455,25 @@ function installWeb(host) {
   const isSingleDot = (text) => text === "." || text.toLowerCase() === "%2e";
   const isDoubleDot = (text) => ["..", ".%2e", "%2e.", "%2e%2e"].includes(text.toLowerCase());
 
+  const adapt = (delta, points, first) => {
+    let k = 0;
+    delta = Math.floor(delta / (first ? 700 : 2));
+    delta += Math.floor(delta / points);
+    while (delta > 455) {
+      delta = Math.floor(delta / 35);
+      k += 36;
+    }
+    return k + Math.floor((36 * delta) / (delta + 38));
+  };
   const punycode = (label) => {
-    const input = Array.from(label, (char) => char.codePointAt(0));
-    const adapt = (delta, points, first) => {
-      let k = 0;
-      delta = first ? Math.floor(delta / 700) : delta >> 1;
-      delta += Math.floor(delta / points);
-      while (delta > 455) {
-        delta = Math.floor(delta / 35);
-        k += 36;
-      }
-      return k + Math.floor((36 * delta) / (delta + 38));
-    };
+    const input = [];
+    let out = "";
+    for (const char of label) {
+      const code = char.codePointAt(0);
+      if (code < 128) out += char;
+      input.push(code);
+    }
     const digit = (value) => String.fromCharCode(value + 22 + (value < 26 ? 75 : 0));
-    let out = input.filter((code) => code < 0x80).map((code) => String.fromCharCode(code)).join("");
     const basic = out.length;
     let handled = basic;
     if (basic > 0) out += "-";
@@ -476,10 +481,15 @@ function installWeb(host) {
     let delta = 0;
     let bias = 72;
     while (handled < input.length) {
-      const next = Math.min(...input.filter((code) => code >= n));
+      let next = 0x110000;
+      for (let j = 0; j < input.length; j++) {
+        const code = input[j];
+        if (code >= n && code < next) next = code;
+      }
       delta += (next - n) * (handled + 1);
       n = next;
-      for (const code of input) {
+      for (let j = 0; j < input.length; j++) {
+        const code = input[j];
         if (code < n) delta += 1;
         if (code !== n) continue;
         let q = delta;
@@ -499,11 +509,113 @@ function installWeb(host) {
     }
     return out;
   };
+  // RFC 3492. Mixed domains must validate even their already encoded labels.
+  const decodeLabel = (input) => {
+    const end = input.lastIndexOf("-");
+    const output = end > 0 ? input.slice(0, end).split("") : [];
+    let at = end + 1, n = 128, i = 0, bias = 72;
+    if (end === 0 || at === input.length) return FAILURE;
+    while (at < input.length) {
+      const old = i;
+      let weight = 1;
+      for (let k = 36; ; k += 36) {
+        if (at === input.length || weight > 0x7fffffff) return FAILURE;
+        const digit = "abcdefghijklmnopqrstuvwxyz0123456789".indexOf(input[at++]);
+        if (digit < 0) return FAILURE;
+        i += digit * weight;
+        const t = Math.max(1, Math.min(26, k - bias));
+        if (digit < t) break;
+        weight *= 36 - t;
+      }
+      const size = output.length + 1;
+      bias = adapt(i - old, size, old === 0);
+      n += Math.floor(i / size);
+      if (n > 0x10ffff) return FAILURE;
+      i %= size;
+      output.splice(i++, 0, String.fromCodePoint(n));
+    }
+    return output.join("");
+  };
+  const mapCharacter = (char) => {
+    const at = idnaExceptions.indexOf("|" + char);
+    if (at < 0) return char.normalize("NFKC").toLowerCase();
+    return idnaExceptions.slice(at + 1 + char.length, idnaExceptions.indexOf("|", at + 1));
+  };
+  const idnaFlags = (cp) => {
+    const page = idnaRoot.charCodeAt(cp >> 10);
+    const block = idnaMiddle.charCodeAt(page * 32 + ((cp >> 5) & 31));
+    return idnaLeaves.charCodeAt(block * 32 + (cp & 31));
+  };
+  const mapDomain = (input) => {
+    let mapped = "";
+    for (const char of input) {
+      const cp = char.codePointAt(0);
+      if (cp < 128) mapped += cp >= 65 && cp <= 90 ? char.toLowerCase() : char;
+      else {
+        const flags = idnaFlags(cp);
+        if (flags === 7) return FAILURE;
+        if (flags !== 15) mapped += flags === 23 ? mapCharacter(char) : char;
+      }
+    }
+    return mapped.normalize();
+  };
+  // RFC 5892 ContextJ and RFC 5893 share a single scan. The bidi rule applies
+  // to every label only if some label contains a right-to-left class.
+  const validateLabel = (label) => {
+    let first, last, previous = 0, left = false, needRight = false, seen = 0;
+    for (const char of label) {
+      const cp = char.codePointAt(0);
+      const flags = idnaFlags(cp);
+      const dir = flags & 7;
+      if (first === undefined) {
+        if (flags & 128) return -1;
+        first = dir;
+      }
+      if (dir !== 5) last = dir;
+      seen |= 1 << dir;
+      if (!(flags & 32)) {
+        if (needRight && !(flags & 16)) return -1;
+        needRight = false;
+        if ((cp === 0x200c || cp === 0x200d) && !(previous & 64)) {
+          if (cp === 0x200d || !left) return -1;
+          needRight = true;
+        }
+        left = flags & 8;
+      }
+      previous = flags;
+    }
+    if (needRight) return -1;
+    if (seen & 12) {
+      if (first !== 2 || (seen & 66) || (seen & 24) === 24) return -1;
+      return last === 2 || last === 3 || last === 4 ? 2 : -1;
+    }
+    return first === 1 && (last === 1 || last === 4) && !(seen & 64) ? 0 : 1;
+  };
   const domainToASCII = (domain) => {
     if (!/[^\x00-\x7f]/.test(domain)) return domain === "" ? FAILURE : domain.toLowerCase();
-    const mapped = domain.normalize("NFKC").toLowerCase().replace(/[\u3002\uff0e\uff61]/g, ".").replace(/\u00ad/g, "");
-    const ascii = mapped.split(".").map((label) => (/[^\x00-\x7f]/.test(label) ? `xn--${punycode(label)}` : label)).join(".");
-    return ascii === "" ? FAILURE : ascii;
+    // Latin-1 letters and unified Han need only lowercase. No marks, joiners or RTL
+    // classes occur here, but an encoded label can still introduce any of them.
+    const simple = !/[^\x00-\x7f\xc0-\xd6\xd8-\xf6\xf8-\xff\u4e00-\u9fff]/.test(domain) &&
+      !/xn--/i.test(domain);
+    const mapped = simple ? domain.toLowerCase() : mapDomain(domain);
+    if (mapped === FAILURE || mapped === "") return FAILURE;
+    const labels = mapped.split(".");
+    let bidi = 0;
+    for (let i = 0; i < labels.length; i++) {
+      let label = labels[i];
+      if (!label) continue;
+      if (label.startsWith("xn--")) {
+        if (/[^\x00-\x7f]/.test(label)) return FAILURE;
+        label = decodeLabel(label.slice(4));
+        if (label === FAILURE || label.startsWith("xn--") || mapDomain(label) !== label) return FAILURE;
+      }
+      if (!simple) {
+        bidi |= validateLabel(label);
+        if (bidi < 0 || bidi === 3) return FAILURE;
+      }
+      if (/[^\x00-\x7f]/.test(label)) labels[i] = `xn--${punycode(label)}`;
+    }
+    return labels.join(".");
   };
   const forbiddenHost = /[\x00\t\n\r #/:<>?@[\\\]^|]/;
   const forbiddenDomain = /[\x00-\x20#%/:<>?@[\\\]^|\x7f]/;
@@ -987,6 +1099,8 @@ function installWeb(host) {
           } else if (c === "#") {
             url.fragment = "";
             state = S.FRAGMENT;
+          } else if (c === " " && (chars[at + 1] === "?" || chars[at + 1] === "#")) {
+            url.path += "%20";
           } else if (c !== undefined) {
             const code = c.charCodeAt(0);
             url.path += code >= 0x20 && code <= 0x7e ? c : percentEncode(c, c0);
@@ -1075,7 +1189,7 @@ function installWeb(host) {
 
   const iteratorPrototype = Object.getPrototypeOf(Object.getPrototypeOf([][Symbol.iterator]()));
   const iteratorPrototypes = new Map();
-  const iteratorFor = (name, entries, pick) => {
+  const iteratorFor = (name, entries, field) => {
     let prototype = iteratorPrototypes.get(name);
     if (!prototype) {
       prototype = Object.create(iteratorPrototype, {
@@ -1084,8 +1198,14 @@ function installWeb(host) {
       });
       iteratorPrototypes.set(name, prototype);
     }
-    const iterator = entries.map(pick)[Symbol.iterator]();
-    return Object.create(prototype, { __zembedNext: { value: () => iterator.next() } });
+    // Mutations can replace the entire list. Only a yielded pair advances the cursor.
+    let index = 0;
+    return Object.create(prototype, { __zembedNext: { value() {
+      const pair = entries()[index];
+      if (!pair) return { value: undefined, done: true };
+      index++;
+      return { value: field === undefined ? [pair[0], pair[1]] : pair[field], done: false };
+    } } });
   };
 
   const paramsState = new WeakMap();
@@ -1182,9 +1302,9 @@ function installWeb(host) {
         callback.call(thisArg, value, name, this);
       }
     }
-    keys() { return iteratorFor("URLSearchParams", paramsState.get(this).list, ([n]) => n); }
-    values() { return iteratorFor("URLSearchParams", paramsState.get(this).list, ([, v]) => v); }
-    entries() { return iteratorFor("URLSearchParams", paramsState.get(this).list, ([n, v]) => [n, v]); }
+    keys() { return iteratorFor("URLSearchParams", () => paramsState.get(this).list, 0); }
+    values() { return iteratorFor("URLSearchParams", () => paramsState.get(this).list, 1); }
+    entries() { return iteratorFor("URLSearchParams", () => paramsState.get(this).list); }
     [Symbol.iterator]() { return this.entries(); }
     toString() { return serializeForm(paramsState.get(this).list); }
   }
@@ -1205,8 +1325,11 @@ function installWeb(host) {
       requireArgs(arguments.length, 1, "URL constructor");
       const parsed = parseURL(url, base);
       if (parsed === FAILURE) throw invalidURL(usvString(url), base === undefined ? undefined : usvString(base));
-      const params = new URLSearchParams(parsed.query ?? "");
-      paramsState.get(params).url = parsed;
+      // The parser already consumed the delimiter. A second question mark is data.
+      const params = new URLSearchParams();
+      const state = paramsState.get(params);
+      state.url = parsed;
+      if (parsed.query) state.list = parseForm(parsed.query);
       urlState.set(this, { record: parsed, params });
     }
     static canParse(url, base = undefined) {
@@ -1567,11 +1690,14 @@ function installWeb(host) {
       return formState.get(this).some(([n]) => n === key);
     }
     forEach(callback, thisArg = undefined) {
-      for (const [name, value] of formState.get(this)) callback.call(thisArg, value, name, this);
+      for (let i = 0; i < formState.get(this).length; i++) {
+        const [name, value] = formState.get(this)[i];
+        callback.call(thisArg, value, name, this);
+      }
     }
-    keys() { return iteratorFor("FormData", formState.get(this), ([n]) => n); }
-    values() { return iteratorFor("FormData", formState.get(this), ([, v]) => v); }
-    entries() { return iteratorFor("FormData", formState.get(this), ([n, v]) => [n, v]); }
+    keys() { return iteratorFor("FormData", () => formState.get(this), 0); }
+    values() { return iteratorFor("FormData", () => formState.get(this), 1); }
+    entries() { return iteratorFor("FormData", () => formState.get(this)); }
     [Symbol.iterator]() { return this.entries(); }
   }
   tag(FormData, "FormData");
@@ -2119,7 +2245,9 @@ function installWeb(host) {
     append(name, value) {
       requireArgs(arguments.length, 2, "Headers.append");
       checkMutable(this);
-      headerState.get(this).list.push([headerName(name, "append"), headerValue(value, "append")]);
+      const state = headerState.get(this);
+      state.list.push([headerName(name, "append"), headerValue(value, "append")]);
+      state.sorted = null;
     }
     delete(name) {
       requireArgs(arguments.length, 1, "Headers.delete");
@@ -2127,6 +2255,7 @@ function installWeb(host) {
       const key = headerName(name, "delete");
       const state = headerState.get(this);
       state.list = state.list.filter(([n]) => n !== key);
+      state.sorted = null;
     }
     get(name) {
       requireArgs(arguments.length, 1, "Headers.get");
@@ -2148,6 +2277,7 @@ function installWeb(host) {
       const key = headerName(name, "set");
       const text = headerValue(value, "set");
       const state = headerState.get(this);
+      state.sorted = null;
       const at = state.list.findIndex(([n]) => n === key);
       if (at < 0) state.list.push([key, text]);
       else {
@@ -2156,20 +2286,28 @@ function installWeb(host) {
       }
     }
     #sorted() {
-      const names = [...new Set(headerState.get(this).list.map(([n]) => n))].sort();
+      const state = headerState.get(this);
+      if (state.sorted) return state.sorted;
+      // Stable order preserves duplicate values and each individual Set-Cookie field.
+      const sorted = state.list.slice().sort((a, b) => a[0] < b[0] ? -1 : a[0] > b[0] ? 1 : 0);
       const out = [];
-      for (const name of names) {
-        if (name === "set-cookie") for (const value of this.getSetCookie()) out.push([name, value]);
-        else out.push([name, this.get(name)]);
+      for (const [name, value] of sorted) {
+        const last = out[out.length - 1];
+        if (last && last[0] === name && name !== "set-cookie") last[1] += ", " + value;
+        else out.push([name, value]);
       }
+      state.sorted = out;
       return out;
     }
     forEach(callback, thisArg = undefined) {
-      for (const [name, value] of this.#sorted()) callback.call(thisArg, value, name, this);
+      for (let i = 0; i < this.#sorted().length; i++) {
+        const [name, value] = this.#sorted()[i];
+        callback.call(thisArg, value, name, this);
+      }
     }
-    keys() { return iteratorFor("Headers", this.#sorted(), ([n]) => n); }
-    values() { return iteratorFor("Headers", this.#sorted(), ([, v]) => v); }
-    entries() { return iteratorFor("Headers", this.#sorted(), ([n, v]) => [n, v]); }
+    keys() { return iteratorFor("Headers", () => this.#sorted(), 0); }
+    values() { return iteratorFor("Headers", () => this.#sorted(), 1); }
+    entries() { return iteratorFor("Headers", () => this.#sorted()); }
     [Symbol.iterator]() { return this.entries(); }
   }
   tag(Headers, "Headers");

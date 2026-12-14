@@ -121,6 +121,9 @@ const clearTimeout = clear;
 const clearInterval = clear;
 const clearImmediate = clear;
 
-const timers = { setTimeout, setInterval, setImmediate, clearTimeout, clearInterval, clearImmediate };
+const timers = {
+  setTimeout, setInterval, setImmediate, clearTimeout, clearInterval, clearImmediate,
+  get promises() { return timersPromises; },
+};
 return { timers, Timeout, Immediate };
 })();

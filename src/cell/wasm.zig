@@ -109,6 +109,18 @@ export fn zcc_close(cell: *Cell) void {
     gpa.destroy(cell);
 }
 
+export fn zcc_session_init(cell: *Cell, context: ?[*]const u8, len: u32) i32 {
+    if (cell.run.phase != .idle) return -1;
+    return @backingInt(cell.initSession(bytesOf(context, len)));
+}
+
+export fn zcc_turn(cell: *Cell, source: ?[*]const u8, len: u32, typed: u32, checks: u64, slice: u64) i32 {
+    if (typed > @intFromBool(zembed_typescript)) return -1;
+    const language: @import("backend").Language = if (typed == 0) .js else .ts;
+    const state = cell.turn(bytesOf(source, len), language, checks, slice) orelse return -1;
+    return @backingInt(state);
+}
+
 export fn zcc_start(
     cell: *Cell,
     context: ?[*]const u8,
@@ -176,19 +188,27 @@ export fn zcc_snapshot(cell: *Cell) u64 {
 }
 
 export fn zcc_thaw(memory_bytes: u32, max_checks: u64, bytes: ?[*]const u8, len: u32) ?*Cell {
+    return thaw(memory_bytes, max_checks, bytesOf(bytes, len), false);
+}
+
+export fn zcc_session_thaw(memory_bytes: u32, max_checks: u64, bytes: ?[*]const u8, len: u32) ?*Cell {
+    return thaw(memory_bytes, max_checks, bytesOf(bytes, len), true);
+}
+
+fn thaw(memory_bytes: u32, max_checks: u64, bytes: []const u8, session: bool) ?*Cell {
     if (comptime @hasDecl(Cell, "thaw")) {
         const cell = gpa.create(Cell) catch return null;
         const limits: @import("backend").Limits = .{
             .memory_bytes = memory_bytes,
             .max_checks = max_checks,
         };
-        cell.* = Cell.thaw(limits, bytesOf(bytes, len)) catch {
+        cell.* = (if (session) Cell.thawSession(limits, bytes) else Cell.thaw(limits, bytes)) catch {
             gpa.destroy(cell);
             return null;
         };
         cell.vm.fuel = @min(cell.vm.fuel, cell.fuel);
         cell.vm.fuel_overdraft = @min(cell.vm.fuel_overdraft, cell.fuel - cell.vm.fuel);
-        if (cell.run.phase == .paused) return cell;
+        if (cell.run.phase == .paused or (session and cell.run.phase == .done)) return cell;
         if (!cell.writeWaiting()) {
             cell.close();
             gpa.destroy(cell);

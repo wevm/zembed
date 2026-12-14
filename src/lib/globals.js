@@ -45,9 +45,7 @@ require.cache = Object.create(null);
 
 const namespaces = new Map();
 globalThis.__zembedImport = async id => {
-  const name = bare(String(id));
-  if (name === "path/posix") throw new Error(`No such built-in module: ${id}`);
-  const value = modules[name];
+  const value = modules[bare(String(id))];
   if (!namespaces.has(value)) {
     const named = { ...value };
     if (value === timers) Object.assign(named, { Timeout, Immediate });

@@ -367,7 +367,7 @@ Apply its writing rules, not its dictionary.
 ### Documents
 
 - Headings use sentence case. Numbered specs follow `specs/template.md`. Define the engine contract independently of test cases. Headings in `AGENTS.md` are short labels. No questions or gerunds.
-- `README.md` opens with Overview, Quick Prompt, Usage, Installation and Concepts. Keep Usage to one `runtime.run` example. Put one install command per SDK in Installation. Copy each `zig` block verbatim from a program in `examples/`.
+- `README.md` opens with Overview, Quick Prompt, Usage, Installation and Concepts. Keep Usage to one `runtime.exec` example. Put one install command per SDK in Installation. Copy each `zig` block verbatim from a program in `examples/`.
 - Keep a paragraph to one topic. In a record, at most six sentences. In a guide or README, two or three sentences and at most 50 words.
 - Use bullets for enumerable content, tables for comparisons and mappings, and a numbered list for steps. Start each item of a list of topics with a bold label.
 - Check facts against the code. Update docs and doc comments in the same change as the behavior, and run each example.
@@ -393,6 +393,7 @@ Apply its writing rules, not its dictionary.
 
 ## Learned facts
 
+- **A closure can outlive its source slot.** Reusing `sources[2]` across turns leaves `Function.prototype.toString` with offsets into unrelated text. Keep the source on the heap with the script's code.
 - **`jsdiff` hashes comments too.** After a comment edit, recompute the first 16 SHA-256 digits over the source that `caseOf` joins. Keep the recorded replies intact.
 - **An array in the test262 host inherits the test's setters.** Two Promise cases install a throwing setter on `Array.prototype[0]`. The host keeps output in a string so `$DONE` can report success without a call to that setter.
 

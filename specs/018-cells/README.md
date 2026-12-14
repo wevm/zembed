@@ -10,6 +10,12 @@ A stop also transfers control to the host. The protocol must distinguish a suspe
 
 ## Design
 
+### Session turns
+
+A session starts a new run protocol for each script. The script shares the realm's global lexical environment and permits top-level `await`. Each live closure retains its script text on the heap. A checkpoint preserves both bindings and source text.
+
+Resume continues the same run with its remaining fuel. Only a drained turn permits fresh source, including after a syntax error or ordinary rejection. Outstanding calls delay completion even if the script drops their promises. Exhaustion requires an earlier checkpoint.
+
 ### Phase and stage
 
 The **phase** determines which events the cell accepts. The **stage** identifies the engine operation in progress: module evaluation, settlement of a host call, or a job drain. Only a running or paused cell retains a stage.

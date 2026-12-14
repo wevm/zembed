@@ -64,7 +64,7 @@ async function prepare(view: Observation, useNative: boolean) {
   }
 
   const runtime = await Runtime.create()
-  const cell = runtime.start({ source })
+  const cell = runtime.spawn({ source })
   try {
     assert.deepEqual(cell.state.pending, [
       { id: 1, input: '/w/log', name: 'readVersioned', type: 'tool' },

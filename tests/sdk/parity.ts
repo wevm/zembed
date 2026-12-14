@@ -11,6 +11,17 @@ const runtime = await Runtime.create({ typescript: true })
 const cases = [
   {
     source: `
+      const box = await Promise.resolve({ n: 3 })
+      let alias = box
+      const bump = (() => { let step: number = 0; return () => box.n += ++step })()
+      text(bump())`,
+    next: `await 0; text([alias.n, bump(), alias === box, globalThis.box === undefined])`,
+    slice: 0,
+    start: 'done[]text:4|',
+    resume: 'done[]text:[4,6,true,true]|',
+  },
+  {
+    source: `
       const first = tools.a(7)
       text('between')
       const second = tools.b(11).catch(error => error.message)
@@ -50,7 +61,9 @@ type Worker = (scenario: Scenario, snapshot?: Uint8Array) => {
 
 function native(path: string): Worker {
   return (scenario, snapshot) => {
-    const bytes = child.execFileSync(path, [scenario.source, String(scenario.slice)], {
+    const args = [scenario.source, String(scenario.slice)]
+    if ('next' in scenario) args.push(scenario.next)
+    const bytes = child.execFileSync(path, args, {
       input: snapshot ?? new Uint8Array(),
       maxBuffer: 9 << 20,
       timeout: 10000,
@@ -78,7 +91,18 @@ function describe(state: State) {
 }
 
 const wasm: Worker = (scenario, snapshot) => {
-  const cell = snapshot ? runtime.restore({ snapshot }) : runtime.start({
+  if ('next' in scenario) {
+    const session = snapshot ? runtime.sessions.restore({ snapshot }) : runtime.sessions.open()
+    try {
+      const turn = session.spawn(snapshot ? { source: scenario.next } : {
+        language: 'ts', source: scenario.source,
+      })
+      return { bytes: snapshot ? new Uint8Array() : session.snapshot(), line: describe(turn.state) }
+    } finally {
+      session.close()
+    }
+  }
+  const cell = snapshot ? runtime.restore({ snapshot }) : runtime.spawn({
     language: 'ts', limits: { slice: scenario.slice }, source: scenario.source,
   })
   try {

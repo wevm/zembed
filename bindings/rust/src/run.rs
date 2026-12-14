@@ -1,5 +1,7 @@
 //! Executor-independent host loop. Poll concurrent tools and deliver one reply at each wait.
-use crate::{Call, Error, Event, Failure, Output, Runtime, StartOptions, Status, Stored, Value};
+use crate::{
+    Call, Cell, Error, Event, Failure, Output, Runtime, SpawnOptions, Status, Stored, Value,
+};
 use std::{
     collections::{BTreeMap, VecDeque},
     future::{Future, poll_fn},
@@ -19,9 +21,10 @@ pub type EventHandler<'a> = Box<dyn FnMut(&Event) + Send + 'a>;
 
 /// Inputs and callbacks for an automatic run.
 #[derive(Default)]
-pub struct RunOptions<'a> {
+pub struct ExecOptions<'a, Input = SpawnOptions<'a>> {
+    /// Supply `SpawnOptions` for a runtime, or `TurnOptions` for a session.
     /// The automatic driver uses 10,000 fuel per slice when `slice` is zero.
-    pub start: StartOptions<'a>,
+    pub spawn: Input,
     /// Without runtime tools, dispatch these callbacks. With them, a nonempty map selects names
     /// but never replaces a runtime handler. A missing tool rejects its promise inside the guest.
     pub tools: BTreeMap<String, Tool<'a>>,
@@ -35,23 +38,39 @@ pub struct RunOptions<'a> {
 
 /// Terminal result across all steps.
 #[derive(Debug, PartialEq)]
-pub struct RunResult {
+pub struct ExecResult {
     /// Either `Done` or `Failed`.
     pub status: Status,
     /// Text and images in emission order.
     pub output: Vec<Output>,
-    /// Initial entries plus guest writes.
+    /// Only this turn's writes, with the last value for each key.
     pub stored: Stored,
     /// Guest exception or budget diagnostic.
     pub error: Option<Failure>,
 }
 
-impl RunResult {
+impl ExecResult {
     fn fail(mut self, message: &str) -> Self {
         self.status = Status::Failed;
         self.error = Some(Failure::from(message.to_owned()));
         self
     }
+}
+
+pub(crate) async fn interrupt(
+    mut cancel: Option<Pin<Box<dyn Future<Output = ()> + Send + '_>>>,
+    future: impl Future<Output = Result<ExecResult, Error>>,
+) -> Result<ExecResult, Error> {
+    let mut run = pin!(future);
+    poll_fn(|cx| {
+        if let Some(signal) = &mut cancel {
+            if signal.as_mut().poll(cx).is_ready() {
+                return Poll::Ready(Err(Error::Canceled));
+            }
+        }
+        run.as_mut().poll(cx)
+    })
+    .await
 }
 
 impl Runtime {
@@ -60,31 +79,29 @@ impl Runtime {
     ///
     /// # Errors
     /// Returns an error on cancellation, allocation, invalid reports or timer failure.
-    pub async fn run(&self, mut options: RunOptions<'_>) -> Result<RunResult, Error> {
-        let mut cancel = options.cancel.take();
-        let mut run = pin!(self.drive(options));
-        poll_fn(|cx| {
-            if let Some(signal) = &mut cancel {
-                if signal.as_mut().poll(cx).is_ready() {
-                    return Poll::Ready(Err(Error::Canceled));
-                }
+    pub async fn exec(&self, mut options: ExecOptions<'_>) -> Result<ExecResult, Error> {
+        interrupt(options.cancel.take(), async {
+            let mut spawn = std::mem::take(&mut options.spawn);
+            if spawn.limits.slice == 0 && self.limits.is_none_or(|limits| limits.slice == 0) {
+                spawn.limits.slice = 10_000;
             }
-            run.as_mut().poll(cx)
+            let mut cell = self.spawn(spawn)?;
+            self.drive(&mut cell, options).await
         })
         .await
     }
 
-    async fn drive(&self, mut options: RunOptions<'_>) -> Result<RunResult, Error> {
-        if options.start.limits.slice == 0 && self.limits.is_none_or(|limits| limits.slice == 0) {
-            options.start.limits.slice = 10_000;
-        }
-        let mut result = RunResult {
+    pub(crate) async fn drive<Input>(
+        &self,
+        cell: &mut Cell,
+        mut options: ExecOptions<'_, Input>,
+    ) -> Result<ExecResult, Error> {
+        let mut result = ExecResult {
             status: Status::Done,
             output: vec![],
-            stored: options.start.stored.clone(),
+            stored: Stored::new(),
             error: None,
         };
-        let mut cell = self.start(options.start)?;
         let mut work = Work::default();
         let mut room: u64 = 16 << 20;
         loop {
@@ -112,9 +129,9 @@ impl Runtime {
             }
             let status = cell.state.status;
             if matches!(status, Status::Done | Status::Failed) {
-                return Ok(RunResult {
+                return Ok(ExecResult {
                     status,
-                    error: cell.state.error,
+                    error: cell.state.error.take(),
                     ..result
                 });
             }

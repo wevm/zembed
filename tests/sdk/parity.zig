@@ -9,7 +9,21 @@ pub fn main(init: std.process.Init) !void {
     defer runtime.deinit();
     var stdin = std.Io.File.stdin().readerStreaming(init.io, &.{});
     const input = try stdin.interface.allocRemaining(arena, .limited(8 << 20));
-    var cell = if (input.len == 0) try runtime.start(.{
+    if (args.len == 4) {
+        var session = if (input.len == 0) try runtime.sessions().open(.{}) else try runtime.sessions().restore(input);
+        defer session.deinit();
+        const turn = try session.spawn(.{
+            .source = if (input.len == 0) args[1] else args[3],
+            .language = if (input.len == 0) .ts else .js,
+        });
+        var buffer: [4096]u8 = undefined;
+        var stdout = std.Io.File.stdout().writerStreaming(init.io, &buffer);
+        try describe(turn.state(), &stdout.interface);
+        try stdout.interface.writeByte('\n');
+        if (input.len == 0) try session.snapshot(&stdout.interface);
+        return stdout.interface.flush();
+    }
+    var cell = if (input.len == 0) try runtime.spawn(.{
         .source = args[1],
         .language = .ts,
         .limits = .{ .slice = try std.fmt.parseInt(u64, args[2], 10) },

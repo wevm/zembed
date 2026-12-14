@@ -1,0 +1,303 @@
+//! Keep one realm across turns. A manual turn borrows the session exclusively.
+#[cfg(feature = "web")]
+use crate::Grants;
+use crate::{
+    Cell, Error, Event, ExecOptions, ExecResult, Language, Limits, Runtime, State, Status, Stored,
+    Value, budget, run,
+};
+
+/// Initial realm contents and fixed ceilings for all turns.
+#[derive(Debug, Clone)]
+pub struct SessionOptions<'a> {
+    /// Heap size and per-turn budget ceilings under the runtime limits.
+    pub limits: Limits,
+    /// Library restrictions for the lifetime of the session.
+    #[cfg(feature = "web")]
+    pub sandbox: Grants,
+    /// Initial entries for `load`.
+    pub stored: Stored,
+    /// Metadata for `ALL_TOOLS`.
+    pub all_tools: Option<&'a serde_json::value::RawValue>,
+    /// Room for writes across all turns.
+    pub storage_bytes: u32,
+}
+
+impl Default for SessionOptions<'_> {
+    fn default() -> Self {
+        Self {
+            limits: Limits::default(),
+            #[cfg(feature = "web")]
+            sandbox: Grants::default(),
+            stored: Stored::new(),
+            all_tools: None,
+            storage_bytes: 1 << 20,
+        }
+    }
+}
+
+/// Only fuel and slice size can change between turns. Zero inherits a nonzero ceiling.
+#[derive(Debug, Default, Clone, Copy)]
+pub struct TurnLimits {
+    /// Total fuel for the module.
+    pub max_checks: u64,
+    /// Fuel per slice.
+    pub slice: u64,
+}
+
+/// A new module in an existing realm.
+#[derive(Debug, Default, Clone, Copy)]
+pub struct TurnOptions<'a> {
+    /// UTF-8 source code.
+    pub source: &'a str,
+    /// JavaScript by default.
+    pub language: Language,
+    /// Optional reductions to the session's per-turn budgets.
+    pub limits: TurnLimits,
+}
+
+/// Session operations under a runtime's grants.
+pub struct Sessions<'r>(&'r Runtime);
+
+impl Runtime {
+    /// Open or restore persistent realms under this runtime.
+    pub fn sessions(&self) -> Sessions<'_> {
+        Sessions(self)
+    }
+}
+
+impl<'r> Sessions<'r> {
+    /// Allocate a fresh realm without running a module.
+    ///
+    /// # Errors
+    /// Returns an error if allocation or realm initialization fails.
+    pub fn open(&self, options: SessionOptions<'_>) -> Result<Session<'r>, Error> {
+        let limits = options.limits.restricted(self.0.limits)?;
+        let (mut handle, context) = self.0.allocate(options, None)?;
+        handle.init_session(&context)?;
+        Ok(Session {
+            runtime: self.0,
+            limits,
+            cell: Cell::new(handle),
+            phase: Phase::Idle,
+        })
+    }
+
+    /// Restore an idle or active realm. Claim any unfinished turn with [`Session::current`].
+    /// Snapshots omit host policy. Restore under the same or narrower grants and limits.
+    ///
+    /// # Errors
+    /// Returns an error if the snapshot, heap size or pending calls fail validation.
+    pub fn restore(&self, snapshot: &[u8]) -> Result<Session<'r>, Error> {
+        self.restore_scoped(
+            snapshot,
+            Limits::default(),
+            #[cfg(feature = "web")]
+            Grants {
+                env: Some(vec![]),
+                read: Some(vec![]),
+                write: Some(vec![]),
+                bytes: Some(false),
+                ..Grants::default()
+            },
+        )
+    }
+
+    /// Rebind limits and grants from the host journal under the runtime ceilings.
+    ///
+    /// # Errors
+    /// Returns an error for invalid snapshots, reports or insufficient memory.
+    pub fn restore_scoped(
+        &self,
+        snapshot: &[u8],
+        limits: Limits,
+        #[cfg(feature = "web")] grants: Grants,
+    ) -> Result<Session<'r>, Error> {
+        let cell = self.0.thaw(
+            snapshot,
+            limits,
+            true,
+            #[cfg(feature = "web")]
+            grants,
+        )?;
+        let phase = match cell.state.status {
+            Status::Done => Phase::Idle,
+            Status::Waiting | Status::Paused => Phase::Restored,
+            Status::Failed => return Err(Error::Restore),
+        };
+        Ok(Session {
+            runtime: self.0,
+            limits: limits.restricted(self.0.limits)?,
+            cell,
+            phase,
+        })
+    }
+}
+
+enum Phase {
+    Idle,
+    Restored,
+    Unavailable,
+}
+
+/// One realm. After a hard failure or abandonment, restore an earlier snapshot explicitly.
+pub struct Session<'r> {
+    runtime: &'r Runtime,
+    limits: Limits,
+    cell: Cell,
+    phase: Phase,
+}
+
+impl Session<'_> {
+    /// Drive one turn with the runtime's tools. `stored` contains only this turn's writes.
+    ///
+    /// # Errors
+    /// Returns an error on an unavailable session, cancellation, report or timer failure.
+    pub async fn exec(
+        &mut self,
+        mut options: ExecOptions<'_, TurnOptions<'_>>,
+    ) -> Result<ExecResult, Error> {
+        run::interrupt(options.cancel.take(), async {
+            if options.spawn.limits.slice == 0 && self.limits.slice == 0 {
+                options.spawn.limits.slice = 10_000;
+            }
+            self.begin(options.spawn)?;
+            let result = self.runtime.drive(&mut self.cell, options).await?;
+            if result.status == self.cell.state.status && self.cell.handle.idle() {
+                self.phase = Phase::Idle;
+            }
+            Ok(result)
+        })
+        .await
+    }
+
+    fn begin(&mut self, options: TurnOptions<'_>) -> Result<(), Error> {
+        if !matches!(self.phase, Phase::Idle) {
+            return Err(Error::SessionUnavailable);
+        }
+        let limits = Limits {
+            max_checks: budget(options.limits.max_checks, self.limits.max_checks),
+            slice: budget(options.limits.slice, self.limits.slice),
+            ..self.limits
+        };
+        // Only a terminal engine stop can release the session, even if a future never returns.
+        self.phase = Phase::Unavailable;
+        self.cell.recover_pending = false;
+        let status = self
+            .cell
+            .handle
+            .turn(options.source, options.language, limits)?;
+        self.cell.update(status)?;
+        Ok(())
+    }
+
+    /// Borrow the session until the manual turn ends. Drop a finished turn before the next.
+    ///
+    /// # Errors
+    /// Returns an error on an unavailable session or invalid report.
+    pub fn spawn(&mut self, options: TurnOptions<'_>) -> Result<Turn<'_>, Error> {
+        self.begin(options)?;
+        Ok(Turn {
+            cell: &mut self.cell,
+            phase: &mut self.phase,
+        })
+    }
+
+    /// Claim an active turn once after restore. Its pending calls emit no new events.
+    pub fn current(&mut self) -> Option<Turn<'_>> {
+        if !matches!(self.phase, Phase::Restored) {
+            return None;
+        }
+        self.phase = Phase::Unavailable;
+        Some(Turn {
+            cell: &mut self.cell,
+            phase: &mut self.phase,
+        })
+    }
+
+    /// Copy a portable snapshot between turns or before claiming a restored turn.
+    ///
+    /// # Errors
+    /// Returns an error if the session cannot resume or exceeds the snapshot limit.
+    pub fn snapshot(&mut self) -> Result<Vec<u8>, Error> {
+        if matches!(self.phase, Phase::Unavailable) {
+            return Err(Error::SessionUnavailable);
+        }
+        self.cell.handle.snapshot()
+    }
+}
+
+/// Exclusive access to one turn. Dropping a paused or waiting turn abandons the session.
+/// Never expose a mutable `Cell` reference: a caller could swap it into the recycle pool.
+pub struct Turn<'s> {
+    cell: &'s mut Cell,
+    phase: &'s mut Phase,
+}
+
+impl Drop for Turn<'_> {
+    fn drop(&mut self) {
+        let state = self.cell.state();
+        if (state.status == Status::Done
+            || (state.status == Status::Failed && state.error.is_some()))
+            && self.cell.handle.idle()
+        {
+            *self.phase = Phase::Idle;
+        }
+    }
+}
+
+impl Turn<'_> {
+    /// Borrow the last stop.
+    pub fn state(&self) -> &State {
+        self.cell.state()
+    }
+
+    /// Move the current effects to the host without losing pending calls.
+    pub fn drain_events(&mut self) -> std::vec::Drain<'_, Event> {
+        self.cell.drain_events()
+    }
+
+    /// Fulfill a tool promise or fire a timer.
+    ///
+    /// # Errors
+    /// Returns an error for an unknown call or invalid report.
+    pub fn resolve(&mut self, id: u32, value: impl Into<Value>) -> Result<&State, Error> {
+        self.cell.resolve(id, value)
+    }
+
+    /// Reject a tool promise.
+    ///
+    /// # Errors
+    /// Returns an error for an unknown call or invalid report.
+    pub fn reject(&mut self, id: u32, value: impl Into<Value>) -> Result<&State, Error> {
+        self.cell.reject(id, value)
+    }
+
+    /// Settle a call with validated JSON.
+    ///
+    /// # Errors
+    /// Returns an error for an unknown call or invalid report.
+    pub fn settle_json(
+        &mut self,
+        id: u32,
+        value: &serde_json::value::RawValue,
+        failed: bool,
+    ) -> Result<&State, Error> {
+        self.cell.settle_json(id, value, failed)
+    }
+
+    /// Resume a paused turn for one slice.
+    ///
+    /// # Errors
+    /// Returns an error outside a pause or on an invalid report.
+    pub fn proceed(&mut self) -> Result<&State, Error> {
+        self.cell.proceed()
+    }
+
+    /// Copy a paused or waiting turn and its realm.
+    ///
+    /// # Errors
+    /// Returns an error after termination or if the snapshot exceeds 8 MiB.
+    pub fn snapshot(&mut self) -> Result<Vec<u8>, Error> {
+        self.cell.snapshot()
+    }
+}
