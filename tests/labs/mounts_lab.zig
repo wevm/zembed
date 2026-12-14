@@ -15,13 +15,16 @@ fn walk(g: graph.Graph, edge: graph.Edge) !void {
 
     const record = std.meta.stringToEnum(mounts.Record, node.get("record")) orelse
         return error.InvalidRecord;
+    const op = std.meta.stringToEnum(mounts.Op, node.get("op")) orelse
+        return error.InvalidOp;
     const action = mounts.decide(
         node.boolean("binding"),
         node.boolean("epoch"),
         node.boolean("exact"),
         record,
         node.boolean("revision"),
-        node.boolean("append"),
+        op,
+        node.boolean("present"),
     );
     if (!std.mem.eql(u8, @tagName(action), node.get("result"))) {
         for (node.vars) |v| std.debug.print("{s}={s} ", .{ v.name, v.value });
@@ -37,8 +40,8 @@ pub fn main(init: std.process.Init) !void {
     const text = try std.Io.Dir.cwd().readFileAlloc(init.io, args[1], arena, .limited(1 << 20));
     const g = try graph.Graph.parse(arena, text);
 
-    // Five independent flags and three journal states, each with a return to idle.
-    const requests = (1 << 5) * 3;
+    // Five flags, three journal states and three operations, each with a return to idle.
+    const requests = (1 << 5) * 3 * 3;
     if (g.initials.len != 1 or g.nodes.len != requests + 1) return error.IncompleteGraph;
     if (g.edges.len != requests * 2) return error.IncompleteGraph;
     for (g.edges) |edge| try walk(g, edge);

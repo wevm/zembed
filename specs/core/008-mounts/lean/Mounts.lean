@@ -8,7 +8,7 @@ Run from the repository root with Lean 4.36.0 on PATH:
     check=specs/javascript/018-cells/lean/proofs_check.sh
     lean "$dir/Mounts.lean"
     zig run tools/mutate.zig -- "$dir/proofs.mutations.json" --clean "$check" lean
-    for i in 0 1 2; do
+    for i in 0 1 2 3; do
       zig run tools/mutate.zig -- "$dir/proofs.mutations.json" --index "$i" "$check" lean || exit 1
     done
 -/
@@ -29,6 +29,21 @@ theorem retry_preserves_peers (body base : Bytes) (peers : List Bytes) :
   induction peers generalizing base with
   | nil => simp [retry]
   | cons peer rest ih => simp [retry, ih, List.append_assoc]
+
+/-- M9. A fresh create returns the bytes to publish or none on conflict. -/
+def create (body : Bytes) (live : Option Bytes) (observed current : Nat) : Option Bytes :=
+  if observed = current then
+    match live with
+    | none => some body
+    | some _ => none
+  else none
+
+/-- Even an empty file prevents publication at any revision. -/
+theorem create_exclusive (body : Bytes) (live : Option Bytes) (observed current : Nat) :
+    create body live observed current = some body ↔ live = none ∧ observed = current := by
+  by_cases h : observed = current
+  · cases live <;> simp [create, h]
+  · simp [create, h]
 
 /-- One exact saved reply per confirmed effect, in dispatch order. No fresh effects enter
 this list. Each replay returns the saved bytes and revision, not the live file. -/

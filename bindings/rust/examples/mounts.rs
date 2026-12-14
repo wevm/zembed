@@ -1,4 +1,4 @@
-//! Reclaim a live workspace and recover the first append after another edit.
+//! Reclaim a live workspace and recover the create receipt after another edit.
 #[path = "mounts/worker.rs"]
 mod worker;
 
@@ -28,23 +28,31 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     };
     let owner = open()?;
     let first = owner.mount()?;
-    let append = Request {
+    let create = Request {
         id: "b".into(),
         path: "/w/log".into(),
-        op: Op::Append,
+        op: Op::Create,
         bytes: b"AB".to_vec(),
         expected_revision: None,
     };
-    let original = first.execute(&append)?;
+    let original = first.execute(&create)?;
     let os = open()?;
     let next = os.mount()?;
-    assert_eq!(first.execute(&append), Err(Error::Fenced));
+    assert_eq!(first.execute(&create), Err(Error::Fenced));
+    assert_eq!(
+        next.execute(&Request {
+            id: "other".into(),
+            ..create.clone()
+        }),
+        Err(Error::Conflict)
+    );
     next.execute(&Request {
         id: "c".into(),
+        op: Op::Append,
         bytes: b"C".to_vec(),
-        ..append.clone()
+        ..create.clone()
     })?;
-    let saved = next.execute(&append)?;
+    let saved = next.execute(&create)?;
     assert_eq!(saved, original);
     let prefix = std::str::from_utf8(&saved.bytes)?;
     assert_eq!((prefix, saved.revision), ("AB", 1));
@@ -52,7 +60,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         id: "read".into(),
         op: Op::Read,
         bytes: vec![],
-        ..append.clone()
+        ..create.clone()
     })?;
     let latest = std::str::from_utf8(&current.bytes)?;
     assert_eq!((latest, current.revision), ("ABC", 2));
@@ -63,7 +71,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         }),
         ..Default::default()
     })?;
-    assert_eq!(reader.mount()?.execute(&append), Err(Error::Denied));
+    assert_eq!(reader.mount()?.execute(&create), Err(Error::Denied));
     writeln!(
         std::io::stdout(),
         "saved {prefix}, current {latest}, fenced, denied"

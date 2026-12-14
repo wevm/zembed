@@ -19,6 +19,12 @@
       "breaks": "no_widening",
       "find": "child.cap ≤ parent.cap then some child",
       "replace": "child.cap ≤ parent.cap + 1 then some child"
+    },
+    {
+      "id": "create_overwrites_peer",
+      "breaks": "create_exclusive",
+      "find": "| some _ => none",
+      "replace": "| some _ => some body"
     }
   ]
 }

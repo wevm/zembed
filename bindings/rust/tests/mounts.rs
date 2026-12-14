@@ -64,7 +64,7 @@ impl Worker for Link {
     }
 }
 
-fn options(worker: Arc<Link>) -> os::Create {
+fn options(worker: Arc<dyn Worker>) -> os::Create {
     os::Create {
         programs: vec![os::fs()],
         files: vec![("/work/log".into(), b"private".to_vec())],
@@ -187,6 +187,13 @@ fn authority_only_narrows() -> ResultTest {
         [grants]
     );
     assert_eq!(session.execute(&append("a")), Err(Error::Denied));
+    assert_eq!(
+        session.execute(&Request {
+            op: Op::Create,
+            ..append("create")
+        }),
+        Err(Error::Denied)
+    );
     assert!(
         link.delivered
             .lock()
@@ -416,12 +423,24 @@ fn guard_before_dispatch() -> ResultTest {
             ..append("a")
         },
         Request {
+            op: Op::Create,
+            expected_revision: Some(1),
+            ..append("a")
+        },
+        Request {
             expected_revision: Some(1),
             ..append("a")
         },
     ] {
         assert_eq!(session.execute(&invalid), Err(Error::Invalid));
     }
+    assert_eq!(
+        session.execute(&Request {
+            op: Op::Create,
+            ..append("create")
+        }),
+        Err(Error::Unsupported)
+    );
     assert_eq!(
         session.execute(&Request {
             bytes: vec![0; 5],
@@ -436,6 +455,57 @@ fn guard_before_dispatch() -> ResultTest {
             .lock()
             .map_err(|_| Error::Unavailable)?
             .is_empty()
+    );
+    Ok(())
+}
+
+#[test]
+fn create_replays_the_original_file_without_overwriting_edits() -> ResultTest {
+    let os = Os::create_lite(options(Arc::new(worker::Workspace::default())))?;
+    let first = os.mount()?;
+    let create = Request {
+        op: Op::Create,
+        bytes: vec![],
+        ..append("create")
+    };
+    let original = Reply {
+        bytes: vec![],
+        revision: 1,
+    };
+    assert_eq!(first.execute(&create)?, original);
+    let other = Request {
+        id: "other".into(),
+        ..create.clone()
+    };
+    assert_eq!(first.execute(&other), Err(Error::Conflict));
+    let next = os.mount()?;
+    assert_eq!(next.execute(&other), Err(Error::Conflict));
+    assert_eq!(next.execute(&append("other")), Err(Error::Conflict));
+    let current = Reply {
+        bytes: b"A".to_vec(),
+        revision: 2,
+    };
+    assert_eq!(next.execute(&append("edit"))?, current);
+    assert_eq!(next.execute(&create)?, original);
+    assert_eq!(
+        next.execute(&Request {
+            op: Op::Read,
+            id: "read".into(),
+            ..create
+        })?,
+        current
+    );
+    assert_eq!(
+        next.execute(&Request {
+            op: Op::Create,
+            path: "/w/binary".into(),
+            bytes: vec![0, 255],
+            ..append("binary")
+        })?,
+        Reply {
+            bytes: vec![0, 255],
+            revision: 1,
+        }
     );
     Ok(())
 }
@@ -521,7 +591,7 @@ fn resume_in_order_from_worker_receipts() -> ResultTest {
         .lock()
         .map_err(|_| Error::Unavailable)?
         .journal
-        .insert(cut.id.clone(), (cut.clone(), None));
+        .insert(cut.id.clone(), (cut.clone(), Err(Error::Uncertain)));
     assert_eq!(next.execute(&cut), Err(Error::Uncertain));
     assert_eq!(next.execute(&append("fresh")), Err(Error::Uncertain));
     assert_eq!(

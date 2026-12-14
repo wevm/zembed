@@ -12,11 +12,11 @@ const original: M.Binding = .{
     .incarnation = "one",
 };
 const writer: M.Grants = .{ .read = true, .write = true, .max_bytes = 16 };
-const append: M.Request = .{ .id = "b", .path = "/w/log", .op = .append, .bytes = "AB" };
+const initial: M.Request = .{ .id = "b", .path = "/w/log", .op = .create, .bytes = "AB" };
 const read: M.Request = .{ .id = "read", .path = "/w/log", .op = .read };
 
 pub fn main(init: std.process.Init) !void {
-    var worker = Worker{ .file = .{ .len = 0 } };
+    var worker = Worker{ .file = .{ .len = 0, .revision = 0 } };
     var os = try sdk.Os.create(init.gpa, init.io, .{
         .programs = &.{ sdk.fs(), sdk.command(.{ .name = "probe", .run = probe }) },
         .limits = .{ .output_bytes = 42 },
@@ -34,13 +34,13 @@ pub fn main(init: std.process.Init) !void {
     try expect(worker.epoch == 0);
     const old = try os.mount();
     var out: [16]u8 = undefined;
-    try equal("AB", (try old.execute(append, &out)).bytes);
+    try equal("AB", (try old.execute(initial, &out)).bytes);
     try fails(error.Conflict, old.execute(.{
         .id = "stale",
         .op = .replace,
         .path = "/w/log",
         .bytes = "X",
-        .expected_revision = 1,
+        .expected_revision = 2,
     }, &out));
     try equal("AB", worker.file.slice());
     worker.actual.workspace = "other";
@@ -48,20 +48,21 @@ pub fn main(init: std.process.Init) !void {
     try expect(worker.epoch == 1);
     worker.actual = original;
     const current = try os.mount();
-    try fails(error.Fenced, old.execute(append, &out));
+    try fails(error.Fenced, old.execute(initial, &out));
     _ = try current.execute(.{ .id = "c", .path = "/w/log", .op = .append, .bytes = "C" }, &out);
     var prior: [16]u8 = undefined;
-    const saved = try current.execute(append, &prior);
+    const saved = try current.execute(initial, &prior);
     var live: [16]u8 = undefined;
     const fresh = try current.execute(read, &live);
     try equal("AB", saved.bytes);
     try equal("ABC", fresh.bytes);
-    var changed = append;
+    var changed = initial;
     changed.bytes = "D";
     try fails(error.Conflict, current.execute(changed, &out));
     worker.journal[0].saved = false;
-    try fails(error.Uncertain, current.execute(append, &out));
+    try fails(error.Uncertain, current.execute(initial, &out));
     changed.id = "fresh";
+    changed.op = .append;
     try fails(error.Uncertain, current.execute(changed, &out));
     worker.rebind_on_return = true;
     try fails(error.Denied, current.execute(read, &out));
@@ -72,6 +73,7 @@ pub fn main(init: std.process.Init) !void {
     try fails(error.Denied, current.execute(read, &out));
     worker.transaction_binding = true;
     try restrictions(os);
+    try creations(init);
     try schedules(init);
     try liveShell(init);
     try storedShell(init);
@@ -168,7 +170,7 @@ fn restrictions(os: sdk.Os) !void {
     try fails(error.Limit, reader.scope(.{ .mount = .{ .max_bytes = 4 } }));
     const session = try (try reader.scope(.{})).mount();
     var buf: [16]u8 = undefined;
-    try fails(error.Denied, session.execute(append, &buf));
+    try fails(error.Denied, session.execute(initial, &buf));
     try equal("ABC", (try session.execute(read, &buf)).bytes);
     var invalid = read;
     invalid.path = "/w/../work/log";
@@ -177,6 +179,55 @@ fn restrictions(os: sdk.Os) !void {
     try fails(error.Denied, session.execute(invalid, &buf));
     const small = try reader.scope(.{ .mount = .{ .read = true, .max_bytes = 2 } });
     try fails(error.Limit, (try small.mount()).execute(read, &buf));
+}
+
+fn creations(init: std.process.Init) !void {
+    var worker = Worker{ .file = .{ .revision = 0, .len = 0 } };
+    var adapter = worker.adapter();
+    adapter.supports_create = false;
+    var legacy = try sdk.Os.createLite(init.gpa, init.io, .{
+        .programs = &.{sdk.fs()},
+        .mount = .{ .binding = original, .worker = adapter, .grants = writer },
+    });
+    defer legacy.deinit();
+    var out: [16]u8 = undefined;
+    const create: M.Request = .{ .id = "new", .path = "/w/log", .op = .create };
+    try fails(error.Unsupported, (try legacy.mount()).execute(create, &out));
+    try expect(worker.used == 0);
+    var os = try sdk.Os.createLite(init.gpa, init.io, .{
+        .programs = &.{sdk.fs()},
+        .mount = .{ .binding = original, .worker = worker.adapter(), .grants = writer },
+    });
+    defer os.deinit();
+    const first = try os.mount();
+    var invalid = create;
+    invalid.expected_revision = 1;
+    try fails(error.Invalid, first.execute(invalid, &out));
+    worker.lose = true;
+    try fails(error.Unavailable, first.execute(create, &out));
+    worker.lose = false;
+    const next = try os.mount();
+    var other = create;
+    other.id = "other";
+    other.bytes = "A";
+    try fails(error.Conflict, next.execute(other, &out));
+    try worker.peer('B');
+    const receipt = try next.execute(create, &out);
+    try equal("", receipt.bytes);
+    try expect(receipt.revision == 1);
+    try equal("B", worker.file.slice());
+    try expect(worker.file.revision == 2);
+
+    var raced = Worker{ .file = .{ .revision = 0, .len = 0 }, .delayed = true };
+    var peer_os = try sdk.Os.createLite(init.gpa, init.io, .{
+        .programs = &.{sdk.fs()},
+        .mount = .{ .binding = original, .worker = raced.adapter(), .grants = writer },
+    });
+    defer peer_os.deinit();
+    try fails(error.Conflict, (try peer_os.mount()).execute(other, &out));
+    try fails(error.Conflict, (try peer_os.mount()).execute(other, &out));
+    try equal("B", raced.file.slice());
+    try expect(raced.file.revision == 1);
 }
 
 // Place a peer before lookup, during the blob wait or after commit. Lose each delivery prefix.
@@ -229,7 +280,7 @@ const Entry = struct {
     request: M.Request,
     id: [64]u8 = undefined,
     bytes: [16]u8 = undefined,
-    result: File,
+    result: M.Error!File,
     saved: bool = true,
 };
 const Worker = struct {
@@ -246,7 +297,13 @@ const Worker = struct {
     delayed: bool = false,
 
     fn adapter(self: *Worker) M.Worker {
-        return .{ .context = self, .binding = binding, .claim = claim, .execute = execute };
+        return .{
+            .context = self,
+            .binding = binding,
+            .claim = claim,
+            .execute = execute,
+            .supports_create = true,
+        };
     }
 
     fn binding(ctx: *anyopaque) M.Binding {
@@ -302,15 +359,23 @@ const Worker = struct {
                 exact,
                 record,
                 (r.expected_revision orelse observed.revision) == self.file.revision,
-                r.op == .append,
+                switch (r.op) {
+                    .read, .replace => .replace,
+                    .append => .append,
+                    .create => .create,
+                },
+                self.file.revision != 0,
             )) {
                 .reject_binding => return error.Denied,
                 .fenced => return error.Fenced,
-                .conflict => return error.Conflict,
+                .conflict => {
+                    if (prior == null and r.op == .create) try self.save(r, error.Conflict);
+                    return error.Conflict;
+                },
                 .uncertain => return error.Uncertain,
                 .replay => {
                     if (self.rebind_on_return) self.actual.workspace = "other";
-                    return prior.?.result.deliver(out);
+                    return (try prior.?.result).deliver(out);
                 },
                 .retry => continue,
                 .commit => {},
@@ -320,26 +385,31 @@ const Worker = struct {
                     if (!entry.saved and entry.request.op != .read) return error.Uncertain;
                 }
             }
-            if (self.used == self.journal.len) return error.Limit;
+            if (r.op == .read and observed.revision == 0) return error.NotFound;
             var next = observed;
             if (r.op == .replace) next.len = 0;
             if (next.len + r.bytes.len > out.len) return error.Limit;
             @memcpy(next.data[next.len..][0..r.bytes.len], r.bytes);
             next.len += @intCast(r.bytes.len);
             if (r.op != .read) next.revision += 1;
-            const entry = &self.journal[self.used];
-            if (r.id.len > entry.id.len) return error.Limit;
-            entry.* = .{ .request = r, .result = next };
-            @memcpy(entry.id[0..r.id.len], r.id);
-            @memcpy(entry.bytes[0..r.bytes.len], r.bytes);
-            entry.request.id = entry.id[0..r.id.len];
-            entry.request.bytes = entry.bytes[0..r.bytes.len];
-            entry.request.path = "/w/log";
+            try self.save(r, next);
             self.file = next;
-            self.used += 1;
             if (self.lose) return error.Unavailable;
             return next.deliver(out);
         }
         return error.Conflict;
+    }
+
+    fn save(self: *Worker, r: M.Request, result: M.Error!File) M.Error!void {
+        if (self.used == self.journal.len) return error.Limit;
+        const entry = &self.journal[self.used];
+        if (r.id.len > entry.id.len) return error.Limit;
+        entry.* = .{ .request = r, .result = result };
+        @memcpy(entry.id[0..r.id.len], r.id);
+        @memcpy(entry.bytes[0..r.bytes.len], r.bytes);
+        entry.request.id = entry.id[0..r.id.len];
+        entry.request.bytes = entry.bytes[0..r.bytes.len];
+        entry.request.path = "/w/log";
+        self.used += 1;
     }
 };

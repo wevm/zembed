@@ -40,15 +40,15 @@
     {
       "id": "drop_append",
       "breaks": "M6",
-      "find": "if (append) .retry else .conflict",
-      "replace": "if (append) .conflict else .conflict",
+      "find": "if (op == .append) .retry else .conflict",
+      "replace": ".conflict",
       "check": ["examples"]
     },
     {
       "id": "overwrite",
       "breaks": "M7",
-      "find": "if (append) .retry else .conflict",
-      "replace": "if (append) .retry else .commit",
+      "find": "if (op == .append) .retry else .conflict",
+      "replace": "if (op == .append) .retry else .commit",
       "check": ["examples"]
     },
     {
@@ -56,6 +56,13 @@
       "breaks": "M8",
       "find": "return .commit;",
       "replace": "return .retry;",
+      "check": ["examples"]
+    },
+    {
+      "id": "clobber",
+      "breaks": "M9",
+      "find": "if (op == .create and present) return .conflict;",
+      "replace": "_ = present;",
       "check": ["examples"]
     }
   ]

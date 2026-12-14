@@ -10,7 +10,7 @@ pub(crate) struct State {
     epoch: u32,
     grants: Option<Grants>,
     files: BTreeMap<String, Reply>,
-    pub journal: BTreeMap<String, (Request, Option<Reply>)>,
+    pub journal: BTreeMap<String, (Request, Result<Reply, Error>)>,
 }
 
 impl Worker for Workspace {
@@ -36,6 +36,10 @@ impl Worker for Workspace {
         Ok(state.epoch)
     }
 
+    fn supports_create(&self) -> bool {
+        true
+    }
+
     fn execute(&self, epoch: u32, request: &Request) -> Result<Reply, Error> {
         let mut state = self.0.lock().map_err(|_| Error::Unavailable)?;
         if epoch != state.epoch {
@@ -48,7 +52,7 @@ impl Worker for Workspace {
             if original != request {
                 return Err(Error::Conflict);
             }
-            let reply = receipt.as_ref().ok_or(Error::Uncertain)?;
+            let reply = receipt.as_ref().map_err(|error| *error)?;
             if reply.bytes.len() > limit {
                 return Err(Error::Limit);
             }
@@ -56,7 +60,9 @@ impl Worker for Workspace {
         }
         if request.op != Op::Read
             && state.journal.values().any(|(pending, reply)| {
-                reply.is_none() && pending.op != Op::Read && pending.path == request.path
+                matches!(reply, Err(Error::Uncertain))
+                    && pending.op != Op::Read
+                    && pending.path == request.path
             })
         {
             return Err(Error::Uncertain);
@@ -64,7 +70,13 @@ impl Worker for Workspace {
         let current = state.files.get(&request.path);
         let reply = match request.op {
             Op::Read => current.ok_or(Error::NotFound)?.clone(),
-            Op::Append | Op::Replace => {
+            Op::Create if current.is_some() => {
+                state
+                    .journal
+                    .insert(request.id.clone(), (request.clone(), Err(Error::Conflict)));
+                return Err(Error::Conflict);
+            }
+            Op::Append | Op::Create | Op::Replace => {
                 let revision = current.map_or(0, |file| file.revision);
                 if request.op == Op::Replace && request.expected_revision != Some(revision) {
                     return Err(Error::Conflict);
@@ -92,7 +104,7 @@ impl Worker for Workspace {
         }
         state
             .journal
-            .insert(request.id.clone(), (request.clone(), Some(reply.clone())));
+            .insert(request.id.clone(), (request.clone(), Ok(reply.clone())));
         Ok(reply)
     }
 }

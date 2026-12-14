@@ -18,13 +18,17 @@ Os + fs + grant -> claim(binding, grants) -> epoch
 
 Installation claims nothing. A claim compares tenant, provider, workspace and incarnation against the authenticated provider before it advances the epoch. A revision change alone does not change identity. A worker must reject exhausted epochs without wrapping.
 
-Every scope inherits or reduces read, write and byte grants. Removing `fs` removes the mount. Read requires read access. Append and replace require both rights because their replies contain file bytes. Neither private permissions nor a tool name grants a mount.
+Every scope inherits or reduces read, write and byte grants. Removing `fs` removes the mount. Read requires read access. Append, replace and create require both rights because their replies contain file bytes. Neither private permissions nor a tool name grants a mount.
+
+The wire assigns read `0`, append `1`, replace `2` and create `3`. It reserves `4` for remove and `5` for list. Neither operation exists yet. A `Worker` must explicitly opt in with `supports_create`. Otherwise the host rejects create as unsupported before dispatch.
 
 The [guard](../../../src/mount/root.zig) accepts canonical UTF-8 paths below `/w/` up to 4096 bytes. It rejects empty, dot and parent components, NUL and backslash. A positive cap up to 16 MiB bounds each request body and reply. Only replace takes a positive expected revision.
 
 The worker checks its own authority and the epoch at publication and receipt lookup. Key each effect by binding and nonempty ID. Match path, operation, bytes and expected revision exactly. Never equate two requests by file contents alone.
 
 Carry the lookup revision through the blob wait. Publish conditionally at that revision. Only a definite stale refusal permits a new append lookup. Never infer refusal from a lost response. A worker that cannot fence publication must refuse writes.
+
+Create takes the whole file, even an empty one. After journal lookup, check absence and the lookup revision in the same transaction as publication. An empty file counts as present. An exact saved create replays even when the path now exists.
 
 Bulk executes in order with stable per-file IDs. On recovery, reconcile the same ordered list. Confirm the saved prefix before dispatch of the next fresh file. Stop at a conflict or bare intent. Bulk promises no multi-file atomicity or handle pinning.
 
@@ -39,7 +43,11 @@ M denotes one worker decision on an authorized request. Progress requires a resp
 - **M5. Replay an exact saved result even after the revision changes.** Inv `SavedWins`. Mutation `spec:forget`, `code:forget`. Test `example:mounts`.
 - **M6. Retry a fresh append on a stale revision.** Inv `AppendRetries`. Mutation `spec:drop_append`, `code:drop_append`. Test `example:mounts`.
 - **M7. Reject a fresh replacement on a stale revision.** Inv `ReplacementConflicts`. Mutation `spec:overwrite`, `code:overwrite`. Test `example:mounts`.
-- **M8. Commit a fresh request at the current revision.** Inv `FreshCommits`. Mutation `spec:stall`, `code:stall`. Test `example:mounts`.
+- **M8. Commit a fresh append or replacement at the current revision.** Inv `FreshCommits`. Mutation `spec:stall`, `code:stall`. Test `example:mounts`.
+
+Status: pending jxom approval.
+
+- **M9. A fresh create conflicts on a present path or stale revision and commits otherwise.** Inv `CreateExclusive`. Mutation `spec:clobber`, `code:clobber`. Test `example:mounts`.
 
 ## Alternatives
 
@@ -47,9 +55,9 @@ A private receipt cannot fence an external commit. An unconditional append after
 
 ## Verification
 
-The [Lean model](lean/Mounts.lean) proves that a successful retry preserves every peer append. Replay preserves live bytes for every confirmed prefix. No accepted chain of scopes widens either right or the byte cap. These claims assume authenticated observations and exact journal matches.
+The [Lean model](lean/Mounts.lean) proves that a successful retry preserves every peer append. A fresh create commits exactly on absence at the lookup revision. Replay preserves live bytes for every confirmed prefix. No accepted chain of scopes widens either right or the byte cap.
 
-The [model](tla/Mounts.tla) covers all 96 observations, not the host's transaction implementation. The [lab](../../../tests/labs/mounts_lab.zig) walks 192 edges. The [Zig example](../../../examples/mounts.zig) crosses three peer positions with three delivery cuts and checks the resulting bytes and revision.
+These claims assume authenticated observations and exact journal matches. The [model](tla/Mounts.tla) covers all 288 observations, not the host's transaction implementation. The [lab](../../../tests/labs/mounts_lab.zig) walks 576 edges. The [Zig example](../../../examples/mounts.zig) crosses three peer positions with three delivery cuts and checks the resulting bytes and revision.
 
 ```sh
 # Run the decision lab and the integration mutations separately.
