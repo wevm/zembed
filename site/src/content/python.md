@@ -33,6 +33,9 @@ The script prints `42`. Remove `fs()` to deny file requests. Keep the owner aliv
 Use `exec` for inline calculations. Use `command` for `python` or `python3` with `-c`, `-m`, a private script path or stdin.
 Supply finite text input. Inspect the exit code and both streams before accepting the result.
 
+Register `sh()` and `python()` together for [shell lists](#shell). Keep `sh` and `py`
+in the scope to run either name as a standalone command without pipes or redirection.
+
 The language subset supports functions, loops, exceptions and text files. Integers fit signed 64 bits.
 List and dictionary comprehensions accept single names as targets and strings as dictionary keys.
 Classes, generators and native extensions fall outside the subset. Select optional embedded packages per call.

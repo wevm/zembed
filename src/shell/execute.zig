@@ -10,6 +10,7 @@ const Bytes = []const u8;
 const Word = grammar.Word;
 const Command = grammar.Command;
 const Allocator = std.mem.Allocator;
+const assert = std.debug.assert;
 const capacity = 65536;
 
 pub const Options = struct {
@@ -17,6 +18,7 @@ pub const Options = struct {
     tree: ?*files.Volume = null,
     // SDKs pass the file grant separately from utility names, even during inspection.
     file_grant: ?bool = null,
+    python: enum { absent, denied, granted } = .absent,
     rights: u8 = 0,
     access: files.Access = .{},
     programs: ?[]const Bytes = null,
@@ -27,6 +29,10 @@ pub const Options = struct {
 pub fn contains(names: []const Bytes, name: Bytes) bool {
     for (names) |entry| if (equal(entry, name)) return true;
     return false;
+}
+
+pub fn python(name: Bytes) bool {
+    return equal(name, "python") or equal(name, "python3");
 }
 
 pub fn assignment(word: Word) ?Bytes {
@@ -43,14 +49,22 @@ fn equal(a: Bytes, b: Bytes) bool {
 // Nano 3bd6e6f9, bin/nanocode-sim/src/workspacestack.rs:621-680. These commands
 // use the volume namespace, which a stream or a delayed read cannot represent.
 pub fn workspace(name: Bytes) bool {
-    return equal(name, "ls") or equal(name, "rm");
+    return contains(&.{ "cp", "ls", "mv", "rm", "touch", "truncate" }, name);
+}
+
+fn operand(path: Bytes) bool {
+    return path.len != 0 and path[0] != '-';
 }
 
 pub fn accepts(name: Bytes, args: []const Bytes) bool {
     if (equal(name, "ls")) return args.len == 0 or (args.len == 1 and
         (equal(args[0], ".") or std.mem.startsWith(u8, args[0], "/")));
-    if (equal(name, "rm")) return args.len == 2 and equal(args[0], "-f") and
-        args[1].len != 0 and args[1][0] != '-';
+    if (equal(name, "rm")) return args.len == 2 and equal(args[0], "-f") and operand(args[1]);
+    if (equal(name, "touch")) return args.len == 1 and operand(args[0]);
+    if (equal(name, "truncate")) return args.len == 3 and equal(args[0], "-s") and
+        equal(args[1], "0") and operand(args[2]);
+    if (equal(name, "cp") or equal(name, "mv")) return args.len == 2 and
+        operand(args[0]) and operand(args[1]) and !equal(args[0], args[1]);
     return utils.supportsStream(name, args);
 }
 
@@ -77,7 +91,7 @@ pub const State = struct {
     stderr: []u8,
     scratch: []u8,
 
-    fn charge(self: *State, n: u64) Error!void {
+    pub fn charge(self: *State, n: u64) Error!void {
         if (n > self.fuel) return error.Limit;
         self.fuel -= n;
     }
@@ -165,11 +179,14 @@ pub const State = struct {
         return .{ .name = name, .args = args, .redirects = redirects };
     }
 
-    fn file(self: *State, req: files.Request) Error!Bytes {
+    fn file(self: *State, op: files.Operation, path: Bytes, data: Bytes) Error!Bytes {
         const tree = self.options.tree orelse return error.Denied;
+        var req: files.Request = .{ .op = op, .path = path, .a = data };
+        if (op == .read) req.end = capacity + 1;
         const reply = try tree.apply(self.options.access, req);
-        if (reply.status == .conflict and req.op == .put) {
-            _ = try tree.apply(self.options.access, .{ .op = .overwrite, .path = req.path });
+        if (reply.status == .conflict and op == .put) {
+            req.op = .overwrite;
+            _ = try tree.apply(self.options.access, req);
         }
         if (reply.data.len > capacity) return error.Limit;
         try self.charge(reply.data.len);
@@ -182,7 +199,7 @@ pub const State = struct {
         switch (target) {
             .stdout => self.out.writeAll(bytes) catch return error.Limit,
             .stderr => self.err.writeAll(bytes) catch return error.Limit,
-            .file => |path| _ = try self.file(.{ .op = .append, .path = path, .a = bytes }),
+            .file => |path| _ = try self.file(.append, path, bytes),
         }
     }
 
@@ -212,16 +229,35 @@ pub const State = struct {
         try self.send(out, w.buffered());
     }
 
+    // Nano 3bd6e6f9, psh-utils/src/{cp,mv,touch,small}.rs. Only literal private files
+    // participate. A copy reads one byte past the limit before it opens the destination.
+    fn change(self: *State, name: Bytes, args: []const Bytes) Error!void {
+        assert(args.len > 0);
+        assert(args.len <= 3);
+        const dest = args[args.len - 1];
+        if (equal(name, "rm")) {
+            _ = self.file(.rm, dest, "") catch |failure| switch (failure) {
+                error.NotFound => return,
+                else => return failure,
+            };
+        } else if (equal(name, "mv")) {
+            _ = try self.file(.rename, args[0], dest);
+        } else {
+            const data = if (equal(name, "cp")) try self.file(.read, args[0], "") else "";
+            _ = try self.file(if (equal(name, "touch")) .append else .put, dest, data);
+        }
+    }
+
     pub fn single(self: *State, call: pipeline.Stage) Error!void {
         var input: Bytes = "";
         var out: Destination = .stdout;
         var err: Destination = .stderr;
         for (call.redirects) |r| switch (r.op) {
             .merge => err = out,
-            .read => input = try self.file(.{ .op = .read, .path = r.path, .end = capacity + 1 }),
+            .read => input = try self.file(.read, r.path, ""),
             .write, .append, .err, .err_append => {
                 const append = r.op == .append or r.op == .err_append;
-                _ = try self.file(.{ .op = if (append) .append else .put, .path = r.path });
+                _ = try self.file(if (append) .append else .put, r.path, "");
                 const dest = if (r.op == .err or r.op == .err_append) &err else &out;
                 dest.* = .{ .file = r.path };
             },
@@ -235,17 +271,11 @@ pub const State = struct {
         self.status = 0;
         if (equal(call.name, ":")) return;
         if (equal(call.name, "ls")) return self.list(call.args, out);
-        if (equal(call.name, "rm")) {
-            _ = self.file(.{ .op = .rm, .path = call.args[1] }) catch |failure| switch (failure) {
-                error.NotFound => return,
-                else => return failure,
-            };
-            return;
-        }
+        if (workspace(call.name)) return self.change(call.name, call.args);
         var entries: std.ArrayList(utils.Entry) = .empty;
         if (equal(call.name, "cat")) for (call.args) |path| {
             if (equal(path, "-")) continue;
-            const data = try self.file(.{ .op = .read, .path = path, .end = capacity + 1 });
+            const data = try self.file(.read, path, "");
             try entries.append(self.gpa, .{ .name = path, .value = data });
         };
         const result = try utils.runStream(call.name, .{

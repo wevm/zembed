@@ -31,6 +31,61 @@ pub fn main(init: std.process.Init) !void {
     try workspace(os);
     try streams(os);
     try simulation(os);
+    try python(init);
+}
+
+fn python(init: std.process.Init) !void {
+    var os = try sdk.Os.createLite(init.gpa, init.io, .{
+        .programs = &.{ sdk.fs(), sdk.sh(), sdk.python() },
+    });
+    defer os.deinit();
+    const denied = try os.scope(.{ .programs = &.{ "sh", "printf", "fs" } });
+    const prefix = "printf X >> log; ";
+    try expectError(error.Denied, denied.sh.exec(.{
+        .source = prefix ++ "cargo; python -c 'pass'",
+    }));
+    try expectError(error.Unsupported, os.sh.exec(.{ .source = prefix ++ "cat | python" }));
+    try expectError(error.Unsupported, os.sh.exec(.{ .source = prefix ++ "python > log" }));
+    const small = try os.scope(.{ .limits = .{ .memory_bytes = 5 << 20 } });
+    try expectError(error.Limit, small.sh.exec(.{ .source = prefix ++ "python -c 'pass'" }));
+    const script: sdk.Os.Shell.Script = .{
+        .source = "printf A >> log; python3 -c 'import sys\n" ++
+            "with open(\"log\", \"a\") as f:\n    f.write(sys.argv[1])\n" ++
+            "print(open(\"log\").read())' 'b c' && cat log",
+    };
+    var report = try os.sh.inspect(script);
+    defer report.deinit();
+    try expect(report.supported);
+    var result = try os.sh.exec(script);
+    defer result.deinit();
+    try equal("Ab c\nAb c", result.stdout);
+    try equal("", result.stderr);
+    const isolated = try os.scope(.{ .programs = &.{ "sh", "py", "printf" } });
+    var failed = try isolated.sh.exec(.{
+        .source = "python -c 'print(1/0)' && printf bad || printf '%s' \"$?\"",
+    });
+    defer failed.deinit();
+    try equal("1", failed.stdout);
+    try expect(std.mem.find(u8, failed.stderr, "ZeroDivisionError") != null);
+    const command = "python -c 'print(42)'";
+    const limited = try os.scope(.{ .limits = .{ .fuel = command.len + 1 } });
+    try expectError(error.Limit, limited.sh.exec(.{ .source = command }));
+    const large = try init.gpa.alloc(u8, (256 << 10) + 1);
+    defer init.gpa.free(large);
+    @memset(large, 'a');
+    // The first reply wraps the bytes in 32 bytes of compact JSON.
+    const read: sdk.Os.Shell.Script = .{
+        .source = "python -c 'open(\"large\").read()' || printf guest",
+    };
+    const exact = (256 << 10) - 32;
+    _ = try os.fs.writeFile(.{ .mode = .create, .path = "large", .data = large[0..exact] });
+    var guest = try os.sh.exec(read);
+    defer guest.deinit();
+    try equal("guest", guest.stdout);
+    for ([_]u32{ exact + 1, 256 << 10, (256 << 10) + 1 }) |n| {
+        _ = try os.fs.writeFile(.{ .mode = .replace, .path = "large", .data = large[0..n] });
+        try expectError(error.Limit, os.sh.exec(read));
+    }
 }
 
 fn admission(os: sdk.Os) !void {
@@ -49,9 +104,10 @@ fn admission(os: sdk.Os) !void {
     try expectError(error.Syntax, os.sh.exec(.{ .source = "printf X >> log; echo |" }));
     try expectError(error.Unsupported, os.sh.exec(.{ .source = "printf X >> log; echo *" }));
     for ([_][]const u8{
-        "x=y | cat",      "cat | > log", "x=-q; cat \"$x\"", "touch other", "ls log",
-        "sort log other", "date",        "shuf",             "git status",  "sleep 1",
-        "rm -rf log",     "ls | cat",
+        "x=y | cat",      "cat | > log",    "x=-q; cat \"$x\"",  "touch a b",               "ls log",
+        "sort log other", "date",           "shuf",              "git status",              "sleep 1",
+        "rm -rf log",     "ls | cat",       "truncate -s 1 log", "cp -r log a",             "mv a -b",
+        "cp log a | cat", "cat | mv log a", "touch a | cat",     "cat | truncate -s 0 log",
     }) |suffix| {
         var source: [64]u8 = undefined;
         const text = try std.fmt.bufPrint(&source, "printf X >> log; {s}", .{suffix});
@@ -119,6 +175,39 @@ fn workspace(os: sdk.Os) !void {
     });
     defer result.deinit();
     try equal("data\nlog\n2\n31\nABC", result.stdout);
+
+    const copier = try os.scope(.{ .permissions = .{
+        .read = &.{"/work/log"},
+        .write = &.{"/work/copy"},
+    } });
+    for ([_][]const u8{
+        "mv log copy",  "cp missing copy",   "cp log denied",  "mv missing copy",
+        "touch denied", "truncate -s 0 log", "cp /w/log copy", "mv log /w/copy",
+    }) |suffix| {
+        var source: [64]u8 = undefined;
+        const text = try std.fmt.bufPrint(&source, "touch copy; {s}", .{suffix});
+        try expectError(error.Denied, copier.sh.exec(.{ .source = text }));
+    }
+    var buf: [8]u8 = undefined;
+    try expectError(error.NotFound, os.fs.readFile(.{ .path = "copy", .buffer = &buf }));
+    try expectError(error.Denied, writer.sh.exec(.{ .source = "mv log copy" }));
+    var copy = try copier.sh.exec(.{ .source = "cp log copy" });
+    defer copy.deinit();
+    try equal("ABC", try os.fs.readFile(.{ .path = "copy", .buffer = &buf }));
+    var changes = try os.sh.exec(.{
+        .source = "touch log; printf Z > a; cp a copy; touch b; cat b; mv copy b; " ++
+            "cat b; truncate -s 0 b; cat b; ls; cat log",
+    });
+    defer changes.deinit();
+    try equal("Za\nb\nlog\nABC", changes.stdout);
+    const data: [65536]u8 = @splat('x');
+    _ = try os.fs.appendFile(.{ .path = "large", .data = &data });
+    var exact = try os.sh.exec(.{ .source = "cp large b; cat b" });
+    defer exact.deinit();
+    try equal(&data, exact.stdout);
+    _ = try os.fs.appendFile(.{ .path = "large", .data = "y" });
+    try expectError(error.Limit, os.sh.exec(.{ .source = "cp large log" }));
+    try equal("ABC", try os.fs.readFile(.{ .path = "log", .buffer = &buf }));
 }
 
 fn streams(os: sdk.Os) !void {

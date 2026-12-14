@@ -481,6 +481,97 @@ except PermissionError:
 }
 
 #[test]
+fn shell_python_admission() -> Result<(), os::HostError> {
+    use os::HostError::{Denied, Unsupported};
+    let script = "printf A >> log; python -c 'print(42)'";
+    let bare = Os::with_program(os::sh())?;
+    assert_eq!(bare.sh.inspect(script)?.missing, ["python"]);
+    assert_eq!(bare.sh.exec(script), Err(Unsupported));
+    let os = Os::create(os::Create::default().programs(vec![os::python(), os::sh()]))?;
+    let view = os.scope(os::Scope {
+        programs: Some(["fs", "sh", "printf"].map(String::from).into()),
+        ..Default::default()
+    })?;
+    assert_eq!(view.sh.exec("printf B >> log")?.exit_code, 0);
+    assert_eq!(
+        view.sh.inspect(script)?,
+        os::shell::Inspection {
+            commands: vec!["printf".into(), "python".into()],
+            missing: vec![],
+            reasons: vec![os::shell::Reason {
+                code: "denied".into(),
+                offset: 17,
+            }],
+            supported: false,
+        }
+    );
+    assert_eq!(view.sh.exec(script), Err(Denied));
+    for source in [
+        "printf A >> log; python3 -c 'print(42)' | cat",
+        "printf A >> log; python -c 'print(42)' > log",
+    ] {
+        assert_eq!(os.sh.exec(source), Err(Unsupported));
+    }
+    assert_eq!(os.fs.read_file(b"log", None)?, b"B");
+    let read = "python -c 'open(\"large\").read()' || printf guest";
+    os.fs.append_file(b"large", &vec![b'x'; (256 << 10) - 32])?;
+    assert_eq!(os.sh.exec(read)?.stdout, b"guest");
+    os.fs.append_file(b"large", b"x")?;
+    assert_eq!(os.sh.exec(read), Err(os::HostError::Limit));
+    os.fs.append_file(b"large", &[b'x'; 32])?;
+    // A failed file reply must release its wait, even after all eight slots would fill.
+    for _ in 0..8 {
+        assert_eq!(os.sh.exec(read), Err(os::HostError::Limit));
+    }
+    assert_eq!(os.sh.exec(script)?.stdout, b"42\n");
+    let changes = "touch log; cp log b; mv b c; truncate -s 0 log; cat c log";
+    assert_eq!(os.sh.exec(changes)?.stdout, b"BA");
+    Ok(())
+}
+
+#[test]
+fn shell_python_status_and_limits() -> Result<(), os::HostError> {
+    use os::shell::Output;
+    let os = Os::create_lite(os::Create::default().programs(vec![os::sh(), os::python()]))?;
+    let view = os.scope(os::Scope {
+        programs: Some(vec!["sh".into(), "py".into()]),
+        ..Default::default()
+    })?;
+    let script = "python3 -c 'import sys
+print(sys.argv[1])
+print(42, file=sys.stderr)
+sys.exit(7)' 'two words'";
+    let small = view.scope(os::Scope {
+        limits: os::Limits {
+            memory_bytes: Some((5 << 20) - 1),
+            ..Default::default()
+        },
+        ..Default::default()
+    })?;
+    assert_eq!(small.sh.exec(script), Err(os::HostError::Limit));
+    let limited = view.scope(os::Scope::default().fuel(1000))?;
+    assert_eq!(
+        limited
+            .sh
+            .exec("python -c 'for i in range(10000):\n    x = i'")?,
+        Output {
+            stdout: vec![],
+            stderr: b"LimitExceeded\n".to_vec(),
+            exit_code: 1,
+        }
+    );
+    assert_eq!(
+        view.sh.exec(script)?,
+        Output {
+            stdout: b"two words\n".to_vec(),
+            stderr: b"42\n".to_vec(),
+            exit_code: 7,
+        }
+    );
+    Ok(())
+}
+
+#[test]
 fn python_and_shell_share_scoped_files() -> Result<(), os::HostError> {
     use os::{HostError::Denied, files::Permissions, python::Command};
     let os = Os::create(
@@ -525,6 +616,16 @@ fn python_and_shell_share_scoped_files() -> Result<(), os::HostError> {
             stdout: "AB\n".into(),
             stderr: String::new(),
             code: 0,
+        }
+    );
+    let script = "printf C >> log; python -c 'open(\"log\", \"a\").write(\"D\")'; \
+                  python3 -c 'print(open(\"log\").read())'; cat log";
+    assert_eq!(
+        view.sh.exec(script)?,
+        os::shell::Output {
+            stdout: b"ABCD\nABCD".to_vec(),
+            stderr: vec![],
+            exit_code: 0,
         }
     );
     assert_eq!(view.sh.exec("cat other"), Err(Denied));

@@ -1510,6 +1510,7 @@ pub const Os = struct {
             .network_requests = options.limits.network_requests orelse 1024,
             .clock = if (options.permissions) |p| p.clock else false,
             .files = files,
+            .python_installed = has_py,
             .live = if (options.mount) |m| try m.owned(shared.arena.allocator()) else null,
             .grants = .{
                 .commands = try freeze(shared, options.programs, has_shell),
@@ -1742,23 +1743,39 @@ pub const Os = struct {
         }
 
         /// The caller owns both byte streams until deinit.
-        pub fn exec(self: *const Shell, script: Script) ShellError!shell.Execution {
+        pub fn exec(self: *const Shell, script: Script) (ShellError || Python.RunError)!shell.Execution {
             var result = try self.call(script, true);
             errdefer result.deinit();
             if (result.pending() == null) return result;
             const policy: *const Policy = @ptrCast(@alignCast(self));
             const shared = policy.shared;
-            var claim: Mount.Claim = .{
-                .options = policy.live orelse return error.Denied,
-                .closed = &shared.closed,
-                .io = shared.io,
-                .epoch = 0,
-            };
-            const size = @min(claim.options.grants.max_bytes, policy.limits.memory_bytes);
-            const buffer = try shared.allocator.alloc(u8, size);
+            var claim: Mount.Claim = undefined;
+            var mounted: ?*const Mount.Session = null;
+            var buffer: []u8 = &.{};
             defer shared.allocator.free(buffer);
-            const session = try claim.open();
             while (result.pending()) |file| {
+                if (file.op == .python) {
+                    const python_view: *const Python = @ptrCast(policy);
+                    var child = try python_view.command(.{ .argv = file.argv, .fuel = file.fuel });
+                    defer child.deinit();
+                    shared.mutex.lockUncancelable(shared.io);
+                    defer shared.mutex.unlock(shared.io);
+                    if (shared.closed.isSet()) return error.Closed;
+                    try result.returned(child.code, child.stdout, child.stderr);
+                    continue;
+                }
+                if (mounted == null) {
+                    claim = .{
+                        .options = policy.live orelse return error.Denied,
+                        .closed = &shared.closed,
+                        .io = shared.io,
+                        .epoch = 0,
+                    };
+                    const size = @min(claim.options.grants.max_bytes, policy.limits.memory_bytes);
+                    buffer = try shared.allocator.alloc(u8, size);
+                    mounted = try claim.open();
+                }
+                const session = mounted.?;
                 var request: Mount.Request = .{ .id = "", .op = .read, .path = file.path };
                 var key: [16]u8 = undefined;
                 if (file.op == .replace) {
@@ -1772,6 +1789,7 @@ pub const Os = struct {
                 const id = std.fmt.bytesToHex(key, .lower);
                 request.id = &id;
                 request.op = switch (file.op) {
+                    .python => unreachable,
                     inline else => |op| @field(@FieldType(Mount.Request, "op"), @tagName(op)),
                 };
                 request.bytes = file.bytes;
@@ -1802,6 +1820,9 @@ pub const Os = struct {
                 .rights = if (policy.live) |m| @as(u8, @intFromBool(m.grants.read)) |
                     (@as(u8, @intFromBool(m.grants.write)) << 1) else 0,
                 .file_grant = policy.files,
+                .python = if (contains(policy.grants.languages, "py"))
+                    .granted
+                else if (policy.python_installed) .denied else .absent,
                 .programs = policy.programs,
                 .fuel = policy.limits.fuel,
                 .memory = policy.limits.memory_bytes,
@@ -1818,6 +1839,7 @@ pub const Os = struct {
         timer_ms: u32 = 86_400_000,
         grants: Capabilities,
         files: bool,
+        python_installed: bool = false,
         programs: ?Names = null,
         live: ?Mount.Options = null,
         access: volume.Access = .{},
@@ -2778,18 +2800,32 @@ pub const Os = struct {
 
         fn fileRequest(files: *const Files, request: python_vm.Request) Admission!python_vm.Reply {
             assert(request.id != 0);
+            const capacity = 256 << 10;
             var input: volume.Request = .{
                 .op = switch (request.kind) {
-                    .read => .text,
+                    .read => .read,
                     .write => .put,
                     .append => .append,
                 },
                 .path = request.path,
                 .a = request.data,
-                .start = 1,
-                .end = std.math.maxInt(u32),
+                .end = capacity + 1,
             };
             const reply = try files.locked(input, null);
+            if (request.kind == .read) {
+                if (reply.data.len > capacity) return error.Limit;
+                if (!std.unicode.utf8ValidateSlice(reply.data)) return .uncertain;
+                // Rust and Wasm fit the entire escaped reply in one Python input frame.
+                if (reply.data.len > (capacity - 64) / 6) {
+                    var count = Io.Writer.Discarding.init(&.{});
+                    std.json.Stringify.value(.{
+                        .id = request.id,
+                        .status = "ok",
+                        .data = reply.data,
+                    }, .{}, &count.writer) catch unreachable;
+                    if (count.fullCount() > capacity) return error.Limit;
+                }
+            }
             if (reply.status == .conflict) {
                 assert(input.op == .put);
                 input.op = .overwrite;

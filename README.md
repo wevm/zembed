@@ -168,6 +168,25 @@ if (inspection.supported) {
 } else console.log(inspection.reasons)
 ```
 
+Register `sh()` and `python()` together to run standalone `python` or `python3` commands
+in a shell list. Keep `sh` and `py` in the scope. The shell passes arguments to
+[`py.command`](#python) without a host fallback.
+
+```ts
+// Run the second command only if the first succeeds.
+import { Os } from 'zembed/lite'
+import { python, sh } from 'zembed/programs'
+
+await using os = await Os.create({ programs: [sh(), python()] })
+const view = os.scope({ programs: ['sh', 'py'] })
+const result = await view.sh.exec({ source: `python -c 'print(6)' && python3 -c 'print(7)'` })
+console.log(new TextDecoder().decode(result.stdout).trim())
+```
+
+Without `python()`, the shell reports both names as unsupported. If the scope excludes
+`py`, the shell denies the script before any command runs. Python commands support
+neither pipelines nor redirection and cannot resume after interruption.
+
 ### Python
 
 `py.exec` runs source and `py.command` accepts `python` or `python3` arguments without a host interpreter. Each call starts with fresh globals. Private files persist across calls, but the host cannot restore an interrupted Python call after process loss.

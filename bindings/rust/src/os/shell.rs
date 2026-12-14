@@ -1,6 +1,6 @@
 //! Inspect and run shell scripts with private files and an optional live workspace.
-use super::{Grants, HostError, Scoped, Shared, files, mount};
-use serde::{Deserialize, Serialize, de::DeserializeOwned};
+use super::{Grants, HostError, Scoped, Shared, View, files, mount, python};
+use serde::{Deserialize, de::DeserializeOwned};
 use std::sync::Arc;
 
 /// Input to either shell operation. A string slice also converts to this type.
@@ -49,18 +49,23 @@ pub struct Output {
     pub exit_code: u8,
 }
 
-#[derive(Serialize)]
-struct Request<'a> {
-    source: &'a str,
-    execute: bool,
-    cwd: &'a str,
-    read: &'a str,
-    write: &'a str,
-    files: bool,
-    rights: u8,
-    programs: Option<&'a [String]>,
+fn span(frame: &mut Vec<u8>, value: &str) -> Result<(), HostError> {
+    let len = u32::try_from(value.len()).map_err(|_| HostError::Limit)?;
+    frame.extend_from_slice(&len.to_le_bytes());
+    frame.extend_from_slice(value.as_bytes());
+    Ok(())
+}
+
+#[derive(Deserialize)]
+struct Wait<'a> {
+    token: u32,
+    op: &'a str,
+}
+
+#[derive(Deserialize)]
+struct PythonCall {
+    argv: Vec<String>,
     fuel: u64,
-    memory: u32,
 }
 
 #[derive(Deserialize)]
@@ -157,7 +162,8 @@ impl Shell {
         self.call(options.into().source, false)
     }
 
-    /// Execute without host commands. The first live file request claims `/w` for this script.
+    /// Execute without host commands. With `py`, standalone `python` and `python3` commands
+    /// run under this view's grants. The first live file request claims `/w` for this script.
     /// Each claim fences earlier sessions. The shell never retries a failed effect.
     /// # Errors
     /// Also rejects unsupported scripts and denied operations. Worker failures return
@@ -173,27 +179,65 @@ impl Shell {
         if !self.grants.allows("sh") {
             return Err(HostError::Denied);
         }
-        // Apply the shell parser's byte bound before JSON escaping allocates a buffer.
         if source.len() > 64 << 10 {
             return Err(HostError::Limit);
         }
         let access = self.access.as_deref();
-        let mut request = serde_json::to_vec(&Request {
+        let fields = [
             source,
-            execute,
-            cwd: access.map_or("/work", |a| &a.cwd),
-            read: access.map_or("", |a| &a.read),
-            write: access.map_or("", |a| &a.write),
-            files: access.is_some(),
-            rights: self
-                .mount
-                .as_ref()
-                .map_or(0, |m| 1 | (u8::from(m.grants.write) << 1)),
-            programs: self.grants.shell_programs.as_deref(),
-            fuel: self.grants.fuel,
-            memory: self.grants.memory,
-        })
-        .map_err(|_encoding| HostError::InvalidText)?;
+            access.map_or("/work", |a| &a.cwd),
+            access.map_or("", |a| &a.read),
+            access.map_or("", |a| &a.write),
+        ];
+        let programs = self.grants.shell_programs.as_deref().unwrap_or_default();
+        let count = u32::try_from(programs.len()).map_err(|_| HostError::Limit)?;
+        // Reserve the fixed header, program count and each length-prefixed UTF-8 span.
+        let mut size = 17 + 4;
+        for value in fields
+            .into_iter()
+            .chain(programs.iter().map(String::as_str))
+        {
+            size += 4 + value.len();
+            if size > 512 << 10 {
+                return Err(HostError::Limit);
+            }
+        }
+        let rights = self
+            .mount
+            .as_ref()
+            .map_or(0, |m| 1 | (u8::from(m.grants.write) << 1));
+        let python = if self.grants.allows("py") {
+            2
+        } else {
+            u8::from(self.shared.python_installed)
+        };
+        let mut request = Vec::with_capacity(size);
+        request.extend_from_slice(&[
+            2,
+            u8::from(execute),
+            u8::from(access.is_some()),
+            rights,
+            python,
+        ]);
+        request.extend_from_slice(&self.grants.memory.to_le_bytes());
+        request.extend_from_slice(&self.grants.fuel.to_le_bytes());
+        debug_assert_eq!(request.len(), 17);
+        for field in fields {
+            span(&mut request, field)?;
+        }
+        request.extend_from_slice(&count.to_le_bytes());
+        for program in programs {
+            span(&mut request, program)?;
+        }
+        debug_assert_eq!(request.len(), size);
+        self.drive(request, execute)
+    }
+
+    fn drive<T: DeserializeOwned>(
+        &self,
+        mut request: Vec<u8>,
+        execute: bool,
+    ) -> Result<T, HostError> {
         let mut session = None;
         let mut sequence = 0;
         let mut pending = Pending {
@@ -211,13 +255,22 @@ impl Shell {
             if let Ok(result) = serde_json::from_slice(reply) {
                 return Ok(result);
             }
-            let effect: Effect = serde_json::from_slice(reply)
-                .map_err(|_| HostError::Driver(crate::Error::InvalidReport))?;
-            pending.token = Some(effect.token);
-            drop(active);
+            let invalid = |_| HostError::Driver(crate::Error::InvalidReport);
+            let wait: Wait<'_> = serde_json::from_slice(reply).map_err(invalid)?;
+            pending.token = Some(wait.token);
             if !execute {
                 return Err(HostError::Driver(crate::Error::InvalidReport));
             }
+            if wait.op == "python" {
+                let token = wait.token;
+                let call = serde_json::from_slice(reply).map_err(invalid)?;
+                // Python can suspend on the same private volume. Never hold its lock here.
+                drop(active);
+                request = self.python(token, &call)?;
+                continue;
+            }
+            let effect: Effect = serde_json::from_slice(reply).map_err(invalid)?;
+            drop(active);
             let claim = match &session {
                 Some(claim) => claim,
                 None => session.insert(
@@ -229,5 +282,28 @@ impl Shell {
                 .dispatch(claim, &mut sequence)
                 .map_err(HostError::Mount)?;
         }
+    }
+
+    fn python(&self, token: u32, call: &PythonCall) -> Result<Vec<u8>, HostError> {
+        // Bind only the shell's private roots, never a live mount or a sibling's grants.
+        let mut fs = files::Files::disabled(Arc::clone(&self.shared));
+        fs.access.clone_from(&self.access);
+        fs.enabled = self.access.is_some();
+        let view = View::new(fs, self.grants.clone(), None);
+        let argv: Vec<_> = call.argv.iter().map(String::as_str).collect();
+        let output = view.py().command(python::Command {
+            argv: &argv,
+            fuel: Some(call.fuel),
+            ..Default::default()
+        })?;
+        let len = u32::try_from(output.stdout.len()).map_err(|_| HostError::Limit)?;
+        let mut frame = Vec::with_capacity(10 + output.stdout.len() + output.stderr.len());
+        frame.push(0);
+        frame.extend_from_slice(&token.to_le_bytes());
+        frame.push(output.code);
+        frame.extend_from_slice(&len.to_le_bytes());
+        frame.extend_from_slice(output.stdout.as_bytes());
+        frame.extend_from_slice(output.stderr.as_bytes());
+        Ok(frame)
     }
 }

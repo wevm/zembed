@@ -37,21 +37,51 @@ Standalone assignments set local variables. `$name`, `${name}` and `$?` expand i
 double-quoted `printf` values. Use literal command names and redirect paths. Globs,
 command substitution and background jobs lack support.
 
+Inspection follows literal scripts inside wrappers such as `bash -lc 'cargo build'`.
+The shell never runs these wrappers. Choose another executor only before dispatch
+and never on denial.
+
+### Embedded Python
+
+Register `python()` alongside `sh()` and retain both `sh` and `py` in the scope.
+The shell passes standalone `python` and `python3` commands to [Python](#python)
+through `py.command`. Use either name in a list with `;`, newlines, `&&` or `||`.
+
+**Example: run two calculations.**
+
+```ts
+// Run the second command only if the first succeeds.
+import { Os } from 'zembed/lite'
+import { python, sh } from 'zembed/programs'
+
+await using os = await Os.create({ programs: [sh(), python()] })
+const view = os.scope({ programs: ['sh', 'py'] })
+const result = await view.sh.exec({ source: `python -c 'print(6)' && python3 -c 'print(7)'` })
+console.log(new TextDecoder().decode(result.stdout).trim())
+```
+
+This prints `6` and `7` on separate lines. Each command starts with fresh globals.
+Python commands cannot join a pipeline, use redirection or resume after interruption.
+
+Without `python()`, the shell reports an unsupported command. If the owner registers
+Python but the scope excludes `py`, the shell reports a denial instead. In either case,
+`exec` stops before the first command and never falls back to host Python.
+
 ### Private files
 
 `ls .` lists immediate names in byte order and skips dot names. `rm -f note` removes
-one file and ignores a missing file. Both require `fs` and run outside pipelines.
+one file and ignores a missing file. Private file commands require `fs` and run outside pipelines.
+
+`cp a b` copies up to 65,536 bytes and `mv a b` renames a file. `touch a` creates
+a missing file without clearing an existing one. `truncate -s 0 a` empties or creates it.
+These commands reject live paths and check both operands before the list runs.
 
 Use `sort -n scores | cat` to read one literal file through a filter. A file operand
 replaces pipeline input after the shell opens explicit redirects.
 
-Inspection follows literal scripts inside wrappers such as `bash -lc 'cargo build'`.
-The shell never runs these wrappers or Python. Choose another executor only before
-dispatch and never on denial.
-
 ### Scope and results
 
-For this script, `os.scope({ programs: ['sh', 'fs', 'printf', 'cat'] })` retains the
+For the append example, `os.scope({ programs: ['sh', 'fs', 'printf', 'cat'] })` retains the
 interpreter, file access and both commands. The view's directory and path grants still
 apply. `supported` does not guarantee a successful file operation.
 

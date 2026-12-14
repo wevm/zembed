@@ -13,7 +13,7 @@ import type {
 } from '../Files.js'
 import type { Changes, Entry, Owner } from '../Forks.js'
 import * as Mount from '../Mount.js'
-import { HostError, type Limits, type Store } from '../Os.js'
+import { HostError, type Limits, type Store, type View as OsView } from '../Os.js'
 import type { Inspection, Reason, Shell } from '../Shell.js'
 import type * as Stored from './Stored.js'
 import * as Wasm from './Wasm.js'
@@ -115,6 +115,8 @@ type ShellGrants = {
   limits: Required<Limits>
   live?: { claim(): Promise<Mount.Session>; grants: Mount.Grants }
   programs: readonly string[] | null
+  // Absent means unregistered. Null keeps discovery but grants no execution.
+  python?: OsView<'py'>['py']['command'] | null
 }
 
 /** One restricted view of the machine's shared volume. */
@@ -613,7 +615,7 @@ function shellInput(machine: Machine, input: Uint8Array) {
 
 function shellCall(machine: Machine, request: shellCall.Request) {
   const { access, execute, grants, options } = request
-  const { files, limits, live, programs } = grants
+  const { files, limits, live, programs, python } = grants
   if (!machine.wasm) throw new HostError('closed')
   if (programs && !programs.includes('sh')) throw new HostError('denied')
   if (
@@ -624,22 +626,35 @@ function shellCall(machine: Machine, request: shellCall.Request) {
   )
     throw new HostError('unsupported')
   const source = text(options.source)
-  // Bound JSON escaping before allocation. The parser checks the exact UTF-8 byte count.
   if (source.length > 64 << 10) throw new HostError('limit')
-  const input = encoder.encode(
-    JSON.stringify({
-      source,
-      execute,
-      cwd: decoder.decode(access.cwd),
-      read: decoder.decode(access.read),
-      write: decoder.decode(access.write),
-      files,
-      rights: live?.grants.read ? 1 | (Number(!!live.grants.write) << 1) : undefined,
-      programs,
-      fuel: limits.fuel,
-      memory: limits.memoryBytes,
-    }),
-  )
+
+  // The script header precedes four spans, then a count and the granted names.
+  const spans = [encoder.encode(source), access.cwd, access.read, access.write]
+  const names = programs?.map((name) => encoder.encode(name)) ?? []
+  let length = 17 + 4
+  for (const span of spans) length += 4 + span.length
+  for (const name of names) length += 4 + name.length
+  if (length > 512 << 10) throw new HostError('limit')
+  const input = new Uint8Array(length)
+  const view = new DataView(input.buffer)
+  input[0] = 2
+  input[1] = Number(execute)
+  input[2] = Number(files)
+  input[3] = live?.grants.read ? 1 | (Number(!!live.grants.write) << 1) : 0
+  if (python !== undefined) input[4] = python ? 2 : 1
+  view.setUint32(5, limits.memoryBytes, true)
+  view.setBigUint64(9, BigInt(limits.fuel), true)
+
+  let offset = 17
+  function write(span: Uint8Array) {
+    view.setUint32(offset, span.length, true)
+    input.set(span, offset + 4)
+    offset += 4 + span.length
+  }
+  for (const span of spans) write(span)
+  view.setUint32(offset, names.length, true)
+  offset += 4
+  for (const name of names) write(name)
   return shellStep(machine, input)
 }
 
@@ -710,6 +725,29 @@ async function deliver(session: Mount.Session, request: object) {
   return empty
 }
 
+function names(input: unknown): input is readonly string[] {
+  return Array.isArray(input) && input.every((name) => typeof name === 'string')
+}
+
+async function runPython(command: ShellGrants['python'], request: object) {
+  if (!command) throw new HostError('denied')
+  if (!('argv' in request && 'fuel' in request)) throw new HostError('unsupported')
+  const { argv, fuel } = request
+  if (!names(argv) || typeof fuel !== 'number' || !Number.isSafeInteger(fuel))
+    throw new HostError('unsupported')
+
+  const result = await command({ argv, fuel })
+  if (result.code < 0 || result.code > 255) throw new HostError('unsupported')
+  const stdout = encoder.encode(result.stdout)
+  const stderr = encoder.encode(result.stderr)
+  const data = new Uint8Array(5 + stdout.length + stderr.length)
+  data[0] = result.code
+  new DataView(data.buffer).setUint32(1, stdout.length, true)
+  data.set(stdout, 5)
+  data.set(stderr, 5 + stdout.length)
+  return data
+}
+
 async function runShell(machine: Machine, request: shellCall.Request) {
   const { live } = request.grants
   let session: Mount.Session | undefined
@@ -720,6 +758,11 @@ async function runShell(machine: Machine, request: shellCall.Request) {
     if (typeof token !== 'number' || !Number.isInteger(token) || token < 0 || token > max)
       throw new HostError('unsupported')
     try {
+      if ('op' in reply && reply.op === 'python') {
+        const data = await runPython(request.grants.python, reply)
+        reply = shellStep(machine, frame(token, data))
+        continue
+      }
       if (!live) throw new HostError('denied')
       session ??= await live.claim()
       const data = await deliver(session, reply)
@@ -737,9 +780,6 @@ async function runShell(machine: Machine, request: shellCall.Request) {
 }
 
 function inspection(value: unknown): Inspection {
-  function names(input: unknown): input is readonly string[] {
-    return Array.isArray(input) && input.every((name) => typeof name === 'string')
-  }
   function reason(item: unknown): item is Reason {
     return (
       !!item &&

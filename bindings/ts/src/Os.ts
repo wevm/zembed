@@ -413,6 +413,14 @@ function transport(machine: Machine, grants: Grants): Net.Net {
 
 function view(machine: Machine, grants: Grants): Installed {
   const net = transport(machine, grants)
+  const allowed = grants.capabilities.languages.includes('py')
+  const py = machine.python?.({
+    allowed,
+    files: grants.fs && grants.files ? { ...grants.files.fs } : undefined,
+    fuel: grants.limits.fuel,
+    memoryBytes: grants.limits.memoryBytes,
+    signal: machine.controller.signal,
+  })
 
   async function mount() {
     if (machine.controller.signal.aborted) throw new Mount.MountError('closed')
@@ -463,15 +471,7 @@ function view(machine: Machine, grants: Grants): Installed {
         },
       },
     }),
-    ...(machine.python && {
-      py: machine.python({
-        allowed: grants.capabilities.languages.includes('py'),
-        files: grants.fs && grants.files ? { ...grants.files.fs } : undefined,
-        fuel: grants.limits.fuel,
-        memoryBytes: grants.limits.memoryBytes,
-        signal: machine.controller.signal,
-      }),
-    }),
+    ...(py && { py }),
     ...(grants.files &&
       grants.shell !== undefined && {
         sh: grants.files.shell({
@@ -479,6 +479,7 @@ function view(machine: Machine, grants: Grants): Installed {
           limits: grants.limits,
           ...(grants.fs && grants.mount && { live: { claim: mount, grants: grants.mount.grants } }),
           programs: grants.shell,
+          ...(py && { python: allowed ? py.command : null }),
         }),
       }),
     scope(options) {

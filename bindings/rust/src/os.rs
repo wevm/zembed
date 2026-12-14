@@ -605,6 +605,7 @@ struct Active {
 
 pub(crate) struct Shared {
     commands: BTreeMap<String, jobs::Dispatch>,
+    python_installed: bool,
     network_requests: AtomicU32,
     net: Option<Arc<dyn net::Host>>,
     pub(crate) tools: BTreeMap<String, Mutex<Tool<'static>>>,
@@ -857,6 +858,7 @@ impl Os {
         let limits = grants.cell_limits(program.limits);
         let shared = Arc::new(Shared {
             commands,
+            python_installed: py,
             network_requests: AtomicU32::new(0),
             net: options.net.take(),
             tools: tools

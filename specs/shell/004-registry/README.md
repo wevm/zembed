@@ -18,6 +18,17 @@ The registry combines `:` and `exit` with the [utility table](../../../src/utils
 The [basic group](../../../src/utils/basic.zig) supplies `cat`, `echo`, `env`, `false`,
 `printenv`, `printf` and `true`.
 
+With `sh()` and `python()`, the literal names `python` and `python3` both select
+`py.command`. Each must stand alone in its group. A list can sequence these commands
+or branch on their exit status. Reject a pipeline stage or redirection on either name.
+
+Without `python()`, both names lack support. With registration, a view that retains
+`sh` but omits `py` denies both names. [Admission](../002-admission/README.md) rejects
+either case before any prefix runs, even if a branch would skip the command.
+
+Pass the argument vector to the embedded interpreter, never a host executable.
+Each invocation starts with fresh globals and has no recovery path.
+
 `:` succeeds. Standalone `exit` stops the script with the current status or one explicit
 decimal byte. An invalid status yields 2.
 
@@ -30,8 +41,9 @@ The walk follows combined flags such as `-lc`, option arguments and literal oper
 Dynamic scripts and `env -S` remain unresolved.
 
 Synchronous `ls` accepts no argument, `.` or one absolute directory. It sorts immediate
-nonhidden names by byte. `rm -f` accepts one literal file. Neither runs in a pipeline
-or through the delayed file protocol. `sleep 0` consumes no clock time.
+nonhidden names by byte. Like the
+[private file changes](../017-change/README.md#private-shell-commands), it runs outside
+pipelines and the delayed file protocol. `sleep 0` consumes no clock time.
 
 The shell opens a filter's single [file operand](../../../src/utils/root.zig) after its
 explicit redirects. A view without `fs` cannot use a file operand or a file redirect.

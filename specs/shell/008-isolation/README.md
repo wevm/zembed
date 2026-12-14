@@ -17,12 +17,14 @@ owner -> scoped view -> sh -> inspect -> names and reasons
 ```
 
 `sh()` installs the interpreter and its commands. A program allowlist must retain `sh`
-and each explicit command it permits. Retain `fs` separately for file operations.
+and each utility it permits. With `python()`, retain `py` for both `python` and `python3`
+in [shell lists](../004-registry/README.md). Retain `fs` separately for file operations.
 The view supplies the private working directory and read and write grants.
 
 For literal `/w` paths, admission also checks the [mount](../../core/008-mounts/)
 guard and the view's mount rights. Read needs one right. Append and replace need
-both since the worker returns file bytes. Neither `ls` nor `rm` can use this mount.
+both since the worker returns file bytes. Neither `ls` nor the
+[private file changes](../017-change/README.md#private-shell-commands) can use this mount.
 
 Inspection requires shell access but receives no volume. Execution uses the same volume
 as direct file calls. The pipeline driver denies `/tmp/` prefixes rather than use the

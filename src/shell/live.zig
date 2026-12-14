@@ -1,5 +1,5 @@
-//! SH-009. Retain the kernel job, its pending slot and the original script across
-//! a mount wait. The host owns the claim and must abandon the job on delivery loss.
+//! SH-009. Keep the list cursor across a mount wait or an embedded Python command.
+//! Only mounts need a worker claim. Neither kind of wait permits a source restart.
 const std = @import("std");
 const kernel = @import("kernel");
 const grammar = @import("parse.zig");
@@ -16,9 +16,11 @@ pub fn mounted(path: Bytes) bool {
 }
 
 pub const Request = struct {
-    op: enum { read, append, replace },
-    path: Bytes,
-    bytes: Bytes,
+    op: enum { read, append, replace, python },
+    path: Bytes = "",
+    bytes: Bytes = "",
+    argv: []const Bytes = &.{},
+    fuel: u64 = 0,
 };
 
 pub const Run = struct {
@@ -32,13 +34,13 @@ pub const Run = struct {
     job: ?*kernel.Job = null,
     request: Request = undefined,
 
-    // The bridge drops its JSON arena before the first worker call. Keep no borrowed
-    // strings except parsed words, which already live in this reservation.
+    // The next file operation overwrites the input frame. A suspended list owns
+    // both its parsed words and its grants until the last command returns.
     pub fn start(fixed: *Fixed, commands: []const grammar.Command, options: runtime.Options) Error!*Run {
         const self = try fixed.allocator().create(Run);
         self.* = .{ .fixed = fixed.*, .state = undefined, .commands = commands };
         const gpa = self.fixed.allocator();
-        if (options.rights == 0) {
+        if (options.rights == 0 and options.python != .granted) {
             self.state = try runtime.init(gpa, options);
             return self;
         }
@@ -139,7 +141,19 @@ pub const Run = struct {
                 while (self.commands[self.end - 1].next == .pipe) self.end += 1;
                 var cmd = self.commands[0];
                 if (self.enabled) {
-                    if (self.end == 1 and self.state.options.rights == 0) {
+                    if (cmd.words.len != 0 and runtime.python(cmd.words[0].text)) {
+                        if (self.state.options.python != .granted) return error.Denied;
+                        assert(self.end == 1);
+                        assert(cmd.redirects.len == 0);
+                        // The command API returns no unused fuel. Reserve half for the list.
+                        const fuel = @min(self.state.fuel / 2, 10_000_000);
+                        if (fuel == 0) return error.Limit;
+                        try self.state.charge(fuel + 1);
+                        const argv = try self.state.gpa.alloc(Bytes, cmd.words.len);
+                        for (argv, cmd.words) |*arg, word| arg.* = word.text;
+                        self.request = .{ .op = .python, .argv = argv, .fuel = fuel };
+                        return true;
+                    } else if (self.end == 1 and self.state.options.rights == 0) {
                         try self.state.single(try self.state.stage(cmd, false));
                     } else if (cmd.words.len != 0 and runtime.assignment(cmd.words[0]) != null) {
                         // Keep variables below the job mark, even for a redirected assignment.
@@ -156,14 +170,18 @@ pub const Run = struct {
             }
             if (self.job != null and try self.poll()) return true;
             if (self.state.stop) break;
-            self.enabled = switch (self.commands[self.end - 1].next) {
-                .and_if => self.state.status == 0,
-                .or_if => self.state.status != 0,
-                .seq, .end => true,
-                .pipe => unreachable,
-            };
-            self.commands = self.commands[self.end..];
+            self.finish();
         }
         return false;
+    }
+
+    pub fn finish(self: *Run) void {
+        self.enabled = switch (self.commands[self.end - 1].next) {
+            .and_if => self.state.status == 0,
+            .or_if => self.state.status != 0,
+            .seq, .end => true,
+            .pipe => unreachable,
+        };
+        self.commands = self.commands[self.end..];
     }
 };

@@ -1,6 +1,7 @@
 //! Whole-script discovery and admission. The inspector never receives a volume or host.
 //! Unsupported compound forms still contribute names, but cannot dispatch a prefix.
 const std = @import("std");
+const volume = @import("files");
 const utils = @import("utils");
 const grammar = @import("parse.zig");
 const admission = @import("admission.zig");
@@ -87,8 +88,20 @@ pub const Execution = struct {
     /// Consume this reply once. On any error the host must discard the call.
     pub fn proceed(self: *Execution, bytes: Bytes) Error!void {
         const job = self.suspended orelse return error.Unsupported;
+        if (job.request.op == .python) return error.Unsupported;
         self.suspended = null;
         try job.complete(bytes);
+        try self.drive(job);
+    }
+
+    pub fn returned(self: *Execution, code: u8, stdout: Bytes, stderr: Bytes) Error!void {
+        const job = self.suspended orelse return error.Unsupported;
+        if (job.request.op != .python) return error.Unsupported;
+        self.suspended = null;
+        try job.state.send(.stdout, stdout);
+        try job.state.send(.stderr, stderr);
+        job.state.status = code;
+        job.finish();
         try self.drive(job);
     }
 
@@ -114,7 +127,7 @@ pub fn Result(comptime execute: bool) type {
 
 pub fn registered(name: Bytes) bool {
     // Utility registration alone does not supply targets, snapshots, facts or entropy.
-    return contains(&.{ ":", "exit", "ls", "rm" }, name) or utils.stream(name);
+    return contains(&.{ ":", "exit" }, name) or runtime.workspace(name) or utils.stream(name);
 }
 
 fn equal(a: Bytes, b: Bytes) bool {
@@ -132,11 +145,14 @@ pub fn run(allocator: Allocator, options: Options, comptime execute: bool) Error
     errdefer storage.release();
     var fixed = std.heap.FixedBufferAllocator.init(storage.bytes);
     const gpa = fixed.allocator();
-    const source = if (execute and options.rights != 0) try gpa.dupe(u8, options.source) else options.source;
+    const waits = options.rights != 0 or options.python == .granted;
+    const source = if (execute and waits) try gpa.dupe(u8, options.source) else options.source;
     const commands = try grammar.parse(gpa, source);
     var scan: Scan = .{
         .gpa = gpa,
+        .access = options.access,
         .rights = options.rights,
+        .python = options.python,
         .programs = options.programs,
         .files = options.file_grant orelse if (options.programs) |p| contains(p, "fs") else options.tree != null,
     };
@@ -159,6 +175,12 @@ pub fn run(allocator: Allocator, options: Options, comptime execute: bool) Error
             var owned = options;
             owned.source = source;
             if (!scan.mounted) owned.rights = 0;
+            if (!scan.python_command) owned.python = .absent else {
+                // Leave the Python machine its full reservation while the list waits.
+                const room = options.memory -| (5 << 20);
+                if (fixed.end_index > room) return error.Limit;
+                fixed.buffer = fixed.buffer[0..@min(size, room)];
+            }
             try result.drive(try live.Run.start(&fixed, commands, owned));
             return result;
         },
@@ -169,8 +191,11 @@ const Scan = struct {
     gpa: Allocator,
     programs: ?Names,
     files: bool,
+    access: volume.Access = .{},
     rights: u8 = 0,
     mounted: bool = false,
+    python: @FieldType(Options, "python") = .absent,
+    python_command: bool = false,
     names: std.ArrayList(Bytes) = .empty,
     missing: std.ArrayList(Bytes) = .empty,
     reasons: std.ArrayList(Reason) = .empty,
@@ -246,6 +271,37 @@ const Scan = struct {
             try self.reason("denied", pos);
     }
 
+    // Check both operands without a volume lookup, even on a branch that might not run.
+    fn private(self: *Scan, word: Word, base: u32, grants: volume.Access) Error!void {
+        const pos = base + word.offset;
+        if (!self.files) return self.reason("denied", pos);
+        if (word.dynamic) return;
+        const cwd = self.access.cwd;
+        const absolute = std.mem.startsWith(u8, word.text, "/");
+        const name = if (absolute) word.text else try std.mem.concat(self.gpa, u8, &.{
+            cwd, "/", word.text,
+        });
+        defer if (!absolute) self.gpa.free(name);
+        volume.Volume.authorizeEdit(grants, name) catch |err| switch (err) {
+            error.Denied => try self.reason("denied", pos),
+            error.InvalidPath => try self.reason("unsupported-option", pos),
+            else => return err,
+        };
+    }
+
+    fn workspace(self: *Scan, words: []const Word, base: u32) Error!void {
+        assert(words.len != 0);
+        const name = words[0].text;
+        assert(runtime.workspace(name));
+        const last = words[words.len - 1];
+        if (equal(name, "ls")) return self.path(last, base, false, true);
+        if (words.len == 1) return;
+        // The default root leaves the unused right unrestricted during this check.
+        if (equal(name, "cp")) try self.private(words[1], base, .{ .read = self.access.read });
+        if (equal(name, "mv")) try self.private(words[1], base, self.access);
+        try self.private(last, base, .{ .write = self.access.write });
+    }
+
     fn walk(self: *Scan, commands: []const Command) Error!void {
         var frames: [34]Frame = undefined;
         frames[0] = .{ .rest = commands, .base = 0, .functions = 0 };
@@ -283,7 +339,8 @@ const Scan = struct {
             const base = frame.base;
             if (cmd.new_scope) self.functions.shrinkRetainingCapacity(frame.functions);
             if ((frame.piped or cmd.next == .pipe) and
-                (cmd.words.len == 0 or assignment(cmd.words[0]) != null or runtime.workspace(cmd.words[0].text)))
+                (cmd.words.len == 0 or assignment(cmd.words[0]) != null or
+                    runtime.workspace(cmd.words[0].text) or runtime.python(cmd.words[0].text)))
                 try self.reason("unsupported-syntax", base + cmd.offset);
             frame.piped = cmd.next == .pipe;
             if (cmd.unsupported) |offset| try self.reason("unsupported-syntax", base + offset);
@@ -371,6 +428,22 @@ const Scan = struct {
         return rest;
     }
 
+    fn interpreter(self: *Scan, words: []const Word, base: u32) Error!void {
+        assert(words.len > 0);
+        assert(self.python != .absent);
+        self.python_command = true;
+        const pos = base + words[0].offset;
+        if (self.python != .granted) return self.reason("denied", pos);
+        for (words[1..]) |arg| if (arg.dynamic) try self.reason("unknown", base + arg.offset);
+        if (words.len == 1) return;
+        const arg = words[1];
+        if (equal(arg.text, "-m")) {
+            if (!self.files or self.access.read.len == 0) try self.reason("denied", pos);
+        } else if (arg.text.len != 0 and arg.text[0] != '-') {
+            try self.private(arg, base, .{ .read = self.access.read });
+        }
+    }
+
     fn command(self: *Scan, cmd: Command, base: u32, visible: u32) Error!?Word {
         var words = cmd.words;
         while (words.len != 0 and assignment(words[0]) != null) words = words[1..];
@@ -408,7 +481,10 @@ const Scan = struct {
                 if (words.len == 0) try self.reason("unknown", pos);
                 continue;
             }
-            if (!registered(name)) {
+            if (runtime.python(name) and self.python != .absent) {
+                try self.interpreter(words, base);
+                if (cmd.redirects.len != 0) try self.reason("unsupported-syntax", pos);
+            } else if (!registered(name)) {
                 if (!contains(self.missing.items, name)) try self.missing.append(self.gpa, name);
                 try self.reason("missing", pos);
             } else if (self.programs != null and !contains(self.programs.?, name)) {
@@ -423,8 +499,7 @@ const Scan = struct {
                     if (w.dynamic and !w.unsupported and !(equal(name, "printf") and i > 0))
                         try self.reason("unknown", base + w.offset);
                 }
-                if (runtime.workspace(name))
-                    try self.path(words[words.len - 1], base, equal(name, "rm"), true);
+                if (runtime.workspace(name)) try self.workspace(words, base);
                 if (utils.inputFile(name, args) != null)
                     try self.path(words[words.len - 1], base, false, false);
                 if (equal(name, "cat")) for (words[1..]) |arg| {

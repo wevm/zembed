@@ -38,6 +38,24 @@ Counts take separate decimal `u32` arguments. Only `truncate` accepts zero. Reje
 options, empty names, NUL, leading hyphens except stdin, and duplicate operands except a
 `split` prefix equal to its input. Names undergo no path resolution.
 
+### Private shell commands
+
+The [shell](../../../examples/shell.zig) uses the private volume instead of target buffers.
+It requires `fs` and literal paths. Admission checks both endpoints before any command runs.
+Workspace commands cannot use pipelines or mounted files, including through redirects.
+
+| Syntax | Volume operation |
+| --- | --- |
+| `cp SRC DEST` | Read at most 65,536 bytes, then create or overwrite DEST. |
+| `mv SRC DEST` | Rename SRC over DEST without a copy. Require both read and write access to SRC. |
+| `rm -f FILE` | Remove one file. Ignore a missing file. |
+| `touch FILE` | Append zero bytes. Create the file if absent. |
+| `truncate -s 0 FILE` | Create or overwrite with zero bytes. |
+
+Each change requires write access to its destination. A copy also requires read access to
+its source. It rejects larger sources before the copy writes. Admission checks grants,
+not existence. A missing source fails at execution and does not roll back earlier commands.
+
 ## Laws and invariants
 
 - **Authority.** Missing grants return `Denied`, even with `rm -f`. No target supplies input bytes.

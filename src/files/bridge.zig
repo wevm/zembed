@@ -105,21 +105,16 @@ fn zsh_registered(ptr: [*]const u8, len: u32) callconv(.c) u32 {
     return @intFromBool(shell.registered(ptr[0..len]));
 }
 
-const Script = struct {
-    source: []const u8,
-    execute: bool,
-    cwd: []const u8,
-    read: []const u8,
-    write: []const u8,
-    files: bool,
-    rights: u8 = 0,
-    programs: ?[]const []const u8,
-    fuel: u64,
-    memory: u32,
-};
+// Each span borrows the input frame until the shell copies a suspended command.
+fn span(reader: *std.Io.Reader) shell.Error![]const u8 {
+    const len = reader.takeInt(u32, .little) catch return error.InvalidText;
+    const bytes = reader.take(len) catch return error.InvalidText;
+    if (!std.unicode.utf8ValidateSlice(bytes)) return error.InvalidText;
+    return bytes;
+}
 
-// Each outstanding mount request owns one reservation. Never reuse a token, even
-// if a worker reports an old reply after another script occupies the same slot.
+// Each suspended list owns one reservation. Never reuse a token, even if a late
+// reply arrives after another script occupies the same slot.
 const Waits = struct {
     const Slot = struct { token: u32 = 0, call: shell.Execution = undefined };
     slots: [8]Slot = @splat(.{}),
@@ -142,10 +137,16 @@ const Waits = struct {
                 slot.call.deinit();
                 return gpa.dupe(u8, "{}");
             }
-            slot.call.proceed(input[5..]) catch |err| {
-                slot.call.deinit();
-                return err;
-            };
+            {
+                errdefer slot.call.deinit();
+                if (slot.call.pending().?.op == .python) {
+                    if (input.len < 10) return error.InvalidText;
+                    const n = std.mem.readInt(u32, input[6..10], .little);
+                    const streams = input[10..];
+                    if (n > streams.len) return error.InvalidText;
+                    try slot.call.returned(input[5], streams[0..n], streams[n..]);
+                } else try slot.call.proceed(input[5..]);
+            }
             return self.answer(slot.call);
         }
         return error.Denied;
@@ -157,7 +158,10 @@ const Waits = struct {
             errdefer call.deinit();
             const slot = try self.vacant();
             self.last += 1;
-            const json = try gpa.print(
+            const json = if (request.op == .python) try gpa.print(
+                "{{\"token\":{d},\"op\":\"python\",\"argv\":{f},\"fuel\":{d}}}",
+                .{ self.last, std.json.fmt(request.argv, .{}), request.fuel },
+            ) else try gpa.print(
                 "{{\"token\":{d},\"path\":{f},\"op\":\"{s}\",\"bytes\":{f}}}",
                 .{ self.last, std.json.fmt(request.path, .{}), @tagName(request.op), std.json.fmt(request.bytes, .{ .emit_strings_as_arrays = true }) },
             );
@@ -176,26 +180,41 @@ const Waits = struct {
 fn script(handle: *Handle, input: []const u8) shell.Error![]const u8 {
     if (input.len > 512 << 10) return error.Limit;
     if (input.len != 0 and input[0] <= 1) return handle.waits.deliver(input);
-    const parsed = std.json.parseFromSlice(Script, gpa, input, .{}) catch |err| switch (err) {
-        error.OutOfMemory => return error.OutOfMemory,
-        else => return error.InvalidText,
-    };
-    defer parsed.deinit();
-    const s = parsed.value;
+    if (input.len < 17 or input[0] != 2 or input[1] > 1 or input[2] > 1 or input[3] > 3)
+        return error.InvalidText;
+    const execute = input[1] != 0;
+    const granted = input[2] != 0;
     // The shell writes directly to the tree, outside the store's publication protocol.
-    if (!standalone and handle.owner != null and s.files and s.execute) return error.Unsupported;
+    if (!standalone and handle.owner != null and granted and execute) return error.Unsupported;
+    var reader = std.Io.Reader.fixed(input[17..]);
+    const source = try span(&reader);
+    const cwd = try span(&reader);
+    const read = try span(&reader);
+    const write = try span(&reader);
+    const count = reader.takeInt(u32, .little) catch return error.InvalidText;
+    if (count > reader.bufferedLen() / 4) return error.InvalidText;
+    const names = try gpa.alloc([]const u8, count);
+    defer gpa.free(names);
+    for (names) |*name| name.* = try span(&reader);
+    if (reader.bufferedLen() != 0) return error.InvalidText;
     const options: shell.Options = .{
-        .source = s.source,
-        .rights = s.rights,
-        .file_grant = s.files,
-        .tree = if (s.files and s.execute) &handle.volume else null,
-        .access = .{ .cwd = s.cwd, .read = s.read, .write = s.write },
-        .fuel = s.fuel,
-        .memory = s.memory,
-        .programs = s.programs,
+        .source = source,
+        .python = switch (input[4]) {
+            0 => .absent,
+            1 => .denied,
+            2 => .granted,
+            else => return error.InvalidText,
+        },
+        .rights = input[3],
+        .file_grant = granted,
+        .tree = if (granted and execute) &handle.volume else null,
+        .access = .{ .cwd = cwd, .read = read, .write = write },
+        .fuel = std.mem.readInt(u64, input[9..17], .little),
+        .memory = std.mem.readInt(u32, input[5..9], .little),
+        .programs = if (count == 0) null else names,
     };
-    if (s.execute) {
-        if (s.rights != 0) _ = try handle.waits.vacant();
+    if (execute) {
+        if (options.rights != 0 or options.python == .granted) _ = try handle.waits.vacant();
         return handle.waits.answer(try shell.run(gpa, options, true));
     }
     var report = try shell.run(gpa, options, false);

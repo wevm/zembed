@@ -1,7 +1,7 @@
 /** Exercise the embedded shell through owners and views of the private machine. @module */
 import { DatabaseSync } from 'node:sqlite'
 import { Mount, Os } from 'zembed/lite'
-import { fs, sh } from 'zembed/programs'
+import { fs, python, sh } from 'zembed/programs'
 import { binding, worker } from '../examples/worker.js'
 
 const denied = new Os.HostError('denied')
@@ -27,6 +27,32 @@ describe('create', () => {
 })
 
 describe('inspect', () => {
+  test('distinguishes missing Python from a denial before any prefix runs', async () => {
+    const files = { '/work/log': 'B' }
+    await using bare = await Os.create({ files, programs: [fs(), sh()] })
+    await using os = await Os.create({ files, programs: [fs(), sh(), python()] })
+    const view = os.scope({ programs: ['fs', 'sh', 'printf'] })
+    for (const name of ['python', 'python3']) {
+      const source = `printf A >> log; ${name} -c 'print(42)'`
+      expect(await bare.sh.inspect({ source })).toStrictEqual({
+        commands: ['printf', name],
+        missing: [name],
+        reasons: [{ code: 'missing', offset: 17 }],
+        supported: false,
+      })
+      expect(await view.sh.inspect({ source })).toStrictEqual({
+        commands: ['printf', name],
+        missing: [],
+        reasons: [{ code: 'denied', offset: 17 }],
+        supported: false,
+      })
+      await expect(bare.sh.exec({ source })).rejects.toThrow(unsupported)
+      await expect(view.sh.exec({ source })).rejects.toThrow(denied)
+    }
+    expect((await bare.fs.readText({ path: 'log' })).text).toBe('B')
+    expect((await os.fs.readText({ path: 'log' })).text).toBe('B')
+  })
+
   test('reports a late missing command without opening the earlier redirection', async () => {
     await using os = await Os.create({ files: { '/work/log': 'B' }, programs: [fs(), sh()] })
     const source = 'printf A >> log; cargo build'
@@ -99,6 +125,109 @@ describe('scope', () => {
 })
 
 describe('exec', () => {
+  test('passes quoted argv and both UTF-8 streams through Python list branches', async () => {
+    await using os = await Os.create({ programs: [sh(), python()] })
+    const view = os.scope({ programs: ['sh', 'py'] })
+    const source = `python -c 'import sys
+sys.exit(1)' && python -c 'print(0)' || python3 -c 'import sys
+print(sys.argv[1])
+print("é", file=sys.stderr)
+sys.exit(7)' 'two café words'`
+    expect(await view.sh.exec({ source })).toStrictEqual({
+      exitCode: 7,
+      stderr: new TextEncoder().encode('é\n'),
+      stdout: new TextEncoder().encode('two café words\n'),
+    })
+  })
+
+  test('debits the interpreter grant and both streams before the next stage', async () => {
+    await using os = await Os.create({ programs: [sh(), python()] })
+    // After source, 400 units cover Python (200), two stages (2) and 198 output bytes.
+    const tail = 'a'.repeat(194)
+    const source = `python -c 'import sys
+print(1)
+print(2, file=sys.stderr)'; printf ${tail}`
+    const exact = os.scope({ limits: { fuel: source.length + 400 } })
+    expect(await exact.sh.exec({ source })).toStrictEqual({
+      exitCode: 0,
+      stderr: new TextEncoder().encode('2\n'),
+      stdout: new TextEncoder().encode(`1\n${tail}`),
+    })
+    const short = os.scope({ limits: { fuel: source.length + 398 } })
+    await expect(short.sh.exec({ source })).rejects.toThrow(new Os.HostError('limit'))
+  })
+
+  test('resumes once after private Python I/O while another call uses the volume', async () => {
+    await using os = await Os.create({
+      files: { '/work/sub/log': '' },
+      programs: [fs(), sh(), python()],
+    })
+    const view = os.scope({
+      cwd: '/work/sub',
+      permissions: { read: ['/work/sub'], write: ['/work/sub'] },
+    })
+    const source = `printf A >> log
+python -c 'open("log", "a").write(open("log").read())'
+cat log`
+    const pending = view.sh.exec({ source })
+    await view.fs.appendFile({ data: 'B', path: 'log' })
+    expect(await pending).toStrictEqual({
+      exitCode: 0,
+      stderr: new Uint8Array(),
+      stdout: new TextEncoder().encode('ABAB'),
+    })
+    expect((await view.fs.readText({ path: 'log' })).text).toBe('ABAB')
+    const changes = 'touch log; cp log b; mv b c; truncate -s 0 log; cat c log'
+    expect((await view.sh.exec({ source: changes })).stdout).toStrictEqual(
+      new TextEncoder().encode('ABAB'),
+    )
+  })
+
+  test('rejects Python redirects and pipelines before the first write', async () => {
+    await using os = await Os.create({
+      files: { '/work/log': 'A' },
+      programs: [fs(), sh(), python()],
+    })
+    for (const command of ['python | cat', 'printf C | python3', 'python > log', 'python3 < log']) {
+      const source = `printf B >> log; ${command}`
+      await expect(os.sh.exec({ source })).rejects.toThrow(unsupported)
+    }
+    expect((await os.fs.readText({ path: 'log' })).text).toBe('A')
+  })
+
+  test('bounds Python fuel and memory and releases waits after oversized reads', async () => {
+    await using os = await Os.create({
+      files: { '/work/large': 'A'.repeat((256 << 10) - 32) },
+      programs: [fs(), sh(), python()],
+    })
+    const source = `python -c 'print(sum(range(1000)))'`
+    const small = os.scope({ limits: { memoryBytes: (5 << 20) - 1 } })
+    const limit = new Os.HostError('limit')
+    await expect(small.sh.exec({ source })).rejects.toThrow(limit)
+
+    // A single-digit id leaves 32 bytes for framing in the 256 KiB reply.
+    const read = `python -c 'open("large").read()' || printf guest`
+    expect((await os.sh.exec({ source: read })).stdout).toStrictEqual(
+      new TextEncoder().encode('guest'),
+    )
+    await os.fs.appendFile({ data: 'A', path: 'large' })
+    await expect(os.sh.exec({ source: read })).rejects.toThrow(limit)
+    await os.fs.appendFile({ data: 'A'.repeat(32), path: 'large' })
+    // A leaked wait would exhaust the eight shell slots before the next call.
+    for (let i = 0; i < 8; i++) await expect(os.sh.exec({ source: read })).rejects.toThrow(limit)
+    const view = os.scope({ limits: { fuel: 512 } })
+    expect(await view.sh.exec({ source })).toStrictEqual({
+      exitCode: 1,
+      stderr: new TextEncoder().encode('LimitExceeded\n'),
+      stdout: new Uint8Array(),
+    })
+    expect(await os.sh.exec({ source })).toStrictEqual({
+      exitCode: 0,
+      stderr: new Uint8Array(),
+      stdout: new TextEncoder().encode('499500\n'),
+    })
+  })
+
   test('resumes the original script on one claim after a deferred worker reply', async () => {
     using db = new DatabaseSync(':memory:')
     const journal = worker(db)
@@ -117,11 +246,13 @@ describe('exec', () => {
     }
     await using os = await Os.create({
       mounts: { '/w': { binding, grants, worker: adapter } },
-      programs: [fs(), sh()],
+      programs: [fs(), sh(), python()],
     })
-    const options = { source: 'printf A >> /w/a; cat /w/a; printf B > /w/a; cat /w/a' }
+    const options = {
+      source: `printf A >> /w/a; cat /w/a; python -c 'print(42)'; printf B > /w/a; cat /w/a`,
+    }
     await os.sh.inspect(options)
-    await os.sh.exec({ source: 'printf private' })
+    await os.sh.exec({ source: `python -c 'print(1)'` })
     expect(db.prepare('SELECT epoch FROM owner').get()?.epoch).toBe(0)
 
     const pending = os.sh.exec(options)
@@ -135,7 +266,7 @@ describe('exec', () => {
     expect(await pending).toStrictEqual({
       exitCode: 0,
       stderr: new Uint8Array(),
-      stdout: Uint8Array.of(65, 66),
+      stdout: new TextEncoder().encode('A42\nB'),
     })
     expect(db.prepare('SELECT epoch FROM owner').get()?.epoch).toBe(1)
     expect(db.prepare('SELECT count(*) AS n FROM journal').get()?.n).toBe(5)

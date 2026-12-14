@@ -21,6 +21,10 @@ Use `os.scope` to narrow file permissions or lower the fuel ceiling. A program l
 `Some(vec!["py".into()])` keeps Python but denies all files. Rust serializes Python runs across
 owners because the interpreter shares its buffers.
 
+The [shell example](examples/shell.rs) registers `os::sh()` and `os::python()` together.
+Keep both `sh` and `py` in a scope to run `python` or `python3` as standalone commands.
+The shell rejects pipelines and redirections on Python commands before it runs the script.
+
 ## Live shell files
 
 The [live shell example](examples/live.rs) registers `os::fs()`, `os::sh()` and a mount.

@@ -26,6 +26,10 @@ const Driver = struct {
         var req = request;
         req.options.source = "printf bad >> log; cargo";
         try rejects(error.Unsupported, shell.advance(self.gpa, req, a));
+        req.options.source = "printf bad >> log; python3 -c 'pass'";
+        req.options.python = .granted;
+        try rejects(error.Unsupported, shell.advance(self.gpa, req, a));
+        req.options.python = .absent;
         req.options.programs = &.{"sh"};
         try rejects(error.Denied, shell.advance(self.gpa, req, a));
         req.options.source = "cat file";
