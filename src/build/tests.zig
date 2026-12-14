@@ -168,6 +168,26 @@ fn hosts(b: *Build, wasm_opt: []const u8, toolchain: *Step) void {
     isolation.step.dependOn(&build.step);
     crashes.dependOn(&isolation.step);
 
+    const transfer = command(b, &.{ "node", "tests/sdk/transfer.ts" });
+    transfer.step.dependOn(&build.step);
+    for ([_][]const u8{ "transfer", "transfer-worker" }) |name| {
+        const host = b.addExecutable(.{ .name = name, .root_module = b.createModule(.{
+            .root_source_file = b.path(b.fmt("tests/sdk/{s}.zig", .{name})),
+            .target = sdk.resolved_target,
+            .optimize = sdk.optimize,
+            .imports = &.{.{ .name = "sdk", .module = sdk }},
+        }) });
+        transfer.step.dependOn(&b.addInstallArtifact(host, .{}).step);
+    }
+    const rust_transfer = command(b, &.{
+        "cargo",                              "build",        "--locked", "--release", "--manifest-path",
+        "tests/sdk/transfer-rust/Cargo.toml", "--target-dir", "target",
+    });
+    rust_transfer.step.dependOn(toolchain);
+    transfer.step.dependOn(&rust_transfer.step);
+    b.step("test:sdk:transfer", "Recover pending calls across SDKs").dependOn(&transfer.step);
+    crashes.dependOn(&transfer.step);
+
     const sim = b.step("test:sdk:simulation", "Simulate volumes, handoff and storage");
     const types = b.addSystemCommand(&.{ ts ++ "/node_modules/.bin/tsc", "-p", store });
     types.step.dependOn(&build.step);

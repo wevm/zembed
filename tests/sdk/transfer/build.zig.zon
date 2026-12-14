@@ -1,0 +1,7 @@
+.{
+    .name = .transfer,
+    .fingerprint = 0x4034a3c0b9d0bdbd,
+    .version = "0.0.0",
+    .dependencies = .{ .zembed = .{ .path = "../../.." } },
+    .paths = .{""},
+}
