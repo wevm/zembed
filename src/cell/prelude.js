@@ -20,7 +20,21 @@ globalThis.__zc_boot = function (g, exit, slot, callHost, settle) {
   // Initialization replaces itself with the first call id before user code runs.
   slot[11] = (context) => {
     const data = JSON.parse(context)
-    if (data.ordered) order = []
+    if (data.ordered) {
+      order = []
+      // Only SDK cells have programs. Resolve grants at the host on every call.
+      g.sandbox = new Proxy({}, {
+        get(_, program) {
+          if (typeof program !== 'string' || program === 'then' || program.includes('.')) return
+          return new Proxy({}, {
+            get(_, action) {
+              if (typeof action !== 'string' || action === 'then' || action.includes('.')) return
+              return slot[8][program + '.' + action]
+            },
+          })
+        },
+      })
+    }
     if (data.all_tools !== undefined) g.ALL_TOOLS = data.all_tools
     left = data.room
     for (const entry of data.stored) values.set(entry.key, entry.value)

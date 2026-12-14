@@ -1,7 +1,7 @@
 /** Drive the portable volume codec. Never retain a Wasm byte view across a store call. @module */
 import type { Files } from '../Files.js'
-import { HostError } from '../Os.js'
-import type { Block, Store } from '../Os.js'
+import { HostError } from '../Sandbox.js'
+import type { Block, Store } from '../Sandbox.js'
 
 type Exports = {
   memory: WebAssembly.Memory

@@ -1,47 +1,31 @@
-//! Supply deterministic clock and entropy providers for a reproducible web cell.
+//! Run JavaScript with one granted price lookup.
 use std::{
+    future::Future,
     io::{self, Write},
-    sync::Arc,
+    pin::pin,
+    task::{Context, Poll, Waker},
 };
-use zembed::{Clock, Event, Os, Output, SpawnOptions, Status, os};
+use zembed::{Output, Sandbox, json, sandbox};
 
-fn main() -> Result<(), Box<dyn std::error::Error>> {
-    // These fixed values suit replay, not cryptographic use.
-    let mut program = os::JavaScriptOptions::default();
-    program.sandbox.clock = Some(Clock {
-        wall: Arc::new(|| 1_700_000_000_000.0),
-        monotonic: Arc::new(|| 42.0),
-    });
-    program.sandbox.bytes = Some(Arc::new(|bytes| {
-        bytes.fill(7);
-        true
-    }));
-    program.sandbox.exchange = Some(Arc::new(|request| (request == "read").then(|| "ok".into())));
-    let os = Os::with_program(program)?;
-    for bytes in [None, Some(false)] {
-        let mut options = SpawnOptions::from(
-            "text(performance.now());
-            try { text(__zembedHost('exchange', 'read')) } catch { text('denied') }
-            try { text(crypto.getRandomValues(new Uint8Array(1))[0]) }
-            catch { text('denied') }",
-        );
-        options.sandbox.bytes = bytes;
-        options.sandbox.exchange = bytes;
-        let cell = os.js.spawn(options)?;
-        let state = cell.state();
-        let draw = if bytes.is_none() { "7" } else { "denied" };
-        assert_eq!(state.status, Status::Done);
-        assert_eq!(
-            state.events,
-            [
-                Event::Output(Output::Text("42".into())),
-                Event::Output(Output::Text(
-                    if bytes.is_none() { "ok" } else { "denied" }.into()
-                )),
-                Event::Output(Output::Text(draw.into())),
-            ]
-        );
-        writeln!(io::stdout(), "{:?}", state.events)?;
+fn main() -> io::Result<()> {
+    let sandbox = Sandbox::with_program(
+        sandbox::program("market").action("price", |_, _| async { Ok(json!(21)) }),
+    )
+    .map_err(io::Error::other)?;
+    let mut run = pin!(
+        sandbox
+            .js
+            .exec("const n: number = await sandbox.market.price(); text(2 * n)")
+    );
+    // This action resolves immediately. Applications await the run on their executor.
+    for _ in 0..16 {
+        if let Poll::Ready(result) = run.as_mut().poll(&mut Context::from_waker(Waker::noop())) {
+            let result = result.map_err(io::Error::other)?;
+            assert_eq!(result.status, sandbox::Outcome::Exited(0));
+            assert_eq!(result.output, [Output::Text("42".into())]);
+            sandbox.close();
+            return writeln!(io::stdout(), "{:?}", result.output);
+        }
     }
-    Ok(())
+    Err(io::Error::other("price did not finish"))
 }

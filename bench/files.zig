@@ -12,21 +12,21 @@ const Operation = enum {
 };
 
 const Store = struct {
-    os: sdk.Os,
+    box: sdk.Sandbox,
 
     pub fn init(process: std.process.Init) !Store {
-        return .{ .os = try sdk.Os.createLite(process.gpa, process.io, .{
+        return .{ .box = try sdk.Sandbox.createLite(process.gpa, process.io, .{
             .programs = &.{sdk.fs()},
             .files = &.{.{ .path = workload.path, .data = "" }},
         }) };
     }
 
     pub fn deinit(self: *Store) void {
-        self.os.deinit();
+        self.box.deinit();
     }
 
     pub fn read(self: *Store, at: u32, buf: []u8) !u32 {
-        const bytes = try self.os.fs.readFile(.{
+        const bytes = try self.box.fs.readFile(.{
             .path = workload.path,
             .offset = at,
             .buffer = buf,
@@ -35,7 +35,7 @@ const Store = struct {
     }
 
     pub fn replace(self: *Store, data: []const u8) !void {
-        const r = try self.os.fs.writeFile(.{
+        const r = try self.box.fs.writeFile(.{
             .mode = .replace,
             .path = workload.path,
             .data = data,
@@ -44,7 +44,7 @@ const Store = struct {
     }
 
     pub fn append(self: *Store, data: []const u8) !void {
-        const r = try self.os.fs.appendFile(.{ .path = workload.path, .data = data });
+        const r = try self.box.fs.appendFile(.{ .path = workload.path, .data = data });
         if (r != .committed) return error.BadAppend;
     }
 };
@@ -57,13 +57,13 @@ pub fn main(init: std.process.Init) !void {
         try workload.fill(data);
         const line = data[0..64];
         const expected = data[size - 128 ..][0..64];
-        var os = try sdk.Os.createLite(init.gpa, init.io, .{
+        var box = try sdk.Sandbox.createLite(init.gpa, init.io, .{
             .programs = &.{sdk.fs()},
             .files = &.{.{ .path = "/work/log", .data = data }},
         });
-        defer os.deinit();
+        defer box.deinit();
         var buf: [65]u8 = undefined;
-        const window: sdk.Os.Files.Lines = .{
+        const window: sdk.Sandbox.Files.Lines = .{
             .path = "log",
             .buffer = buf[0..64],
             .start_line = size / 64 - 1,
@@ -75,18 +75,18 @@ pub fn main(init: std.process.Init) !void {
                 const start = std.Io.Timestamp.now(init.io, .awake);
                 for (0..rounds) |n| switch (op) {
                     .@"read-line" => {
-                        const text = try os.fs.readText(window);
+                        const text = try box.fs.readText(window);
                         if (!std.mem.eql(u8, text.text, expected)) return error.BadLine;
                     },
                     .@"read-edit", .@"resize-first" => {
-                        const text = try os.fs.readText(if (op == .@"read-edit") window else .{
+                        const text = try box.fs.readText(if (op == .@"read-edit") window else .{
                             .path = "log",
                             .buffer = buf[0..65],
                             .line_count = 1,
                         });
                         const other: []const u8 = if (op == .@"read-edit") "B" else "BB";
                         const even = n % 2 == 0;
-                        const result = try os.fs.edit(.{
+                        const result = try box.fs.edit(.{
                             .file = text.file,
                             .old_text = if (even) "A" else other,
                             .new_text = if (even) other else "A",
@@ -94,7 +94,7 @@ pub fn main(init: std.process.Init) !void {
                         if (result != .committed) return error.BadEdit;
                     },
                     .@"append-stream" => {
-                        const r = try os.fs.appendFile(.{ .path = "log", .data = line });
+                        const r = try box.fs.appendFile(.{ .path = "log", .data = line });
                         if (r != .committed) return error.BadAppend;
                     },
                 };
@@ -103,14 +103,19 @@ pub fn main(init: std.process.Init) !void {
             workload.report("zembed", size, @tagName(op), &times);
         }
         const end = size + (samples + 1) * rounds * 64;
-        const tail = try os.fs.readFile(.{ .path = "log", .offset = end - 64, .buffer = &buf });
+        const tail = try box.fs.readFile(.{ .path = "log", .offset = end - 64, .buffer = &buf });
         if (!std.mem.eql(u8, tail, line)) return error.BadTail;
-        try replaceAndRead(init.io, &os, data, window);
+        try replaceAndRead(init.io, &box, data, window);
     }
 }
 
 // Include the first text lookup. Deferring indexing must not hide work from the benchmark.
-fn replaceAndRead(io: std.Io, os: *sdk.Os, data: []u8, window: sdk.Os.Files.Lines) !void {
+fn replaceAndRead(
+    io: std.Io,
+    box: *sdk.Sandbox,
+    data: []u8,
+    window: sdk.Sandbox.Files.Lines,
+) !void {
     const count = (8 << 20) / @as(u32, @intCast(data.len)) + 1;
     const expected = data[data.len - 128 ..][0..64];
     for ([_][]const u8{ "replace-line", "replace-utf8", "replace-invalid" }, 0..) |name, j| {
@@ -123,9 +128,9 @@ fn replaceAndRead(io: std.Io, os: *sdk.Os, data: []u8, window: sdk.Os.Files.Line
             const start = std.Io.Timestamp.now(io, .awake);
             for (0..count) |_| {
                 expected[0] ^= 1;
-                const r = try os.fs.writeFile(.{ .mode = .replace, .path = "log", .data = data });
+                const r = try box.fs.writeFile(.{ .mode = .replace, .path = "log", .data = data });
                 if (r != .committed) return error.BadWrite;
-                const text = os.fs.readText(window) catch |err| {
+                const text = box.fs.readText(window) catch |err| {
                     if (j == 2 and err == error.InvalidText) continue;
                     return err;
                 };

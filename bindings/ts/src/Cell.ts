@@ -219,14 +219,14 @@ export type Session = {
   close(): void
   /** Active manual or restored turn, or undefined when idle. */
   readonly current: Cell | undefined
-  /** Drive one turn exclusively, with the registered tools unless narrowed. */
-  exec(options: Turn & Pick<exec.Options, 'onEvent' | 'signal' | 'tools'>): Promise<Result>
+  /** Drive one turn exclusively. Its program grants also restrict nested actions. */
+  exec(options: Turn & Pick<exec.Options, 'onEvent' | 'programs' | 'signal'>): Promise<Result>
   /** Remove the matching name and function, if present. */
   off: ListenerAction<void>
   /**
    * Observe an exec effect by type or use `event` for all effects.
    * Return an idempotent unsubscribe function for this registration only.
-   * Each name and function pair runs once in registration order before `onEvent` and tools.
+   * Each name and function pair runs once in registration order before `onEvent` and dispatch.
    * Additions start with the next event. Closing clears listeners. Snapshots omit them.
    */
   on: ListenerAction<() => void>
@@ -265,10 +265,10 @@ export declare namespace exec {
   type Options = spawn.Options & {
     /** Receive each event in emission order before the driver dispatches calls. */
     onEvent?: (event: CellEvent) => void
+    /** Keep only these programs for this turn. Omit to inherit, or pass `[]` to disable all. */
+    programs?: readonly string[]
     /** Interrupt waits and check cancellation between slices. */
     signal?: AbortSignal
-    /** Own properties only. A missing name rejects its call in the cell. */
-    tools?: Readonly<Record<string, Tool>>
   }
 }
 
@@ -284,6 +284,6 @@ export type CellOptions = {
   module?: WebAssembly.Module
   /** Maximum built-in grants for manual cells and sessions. */
   sandbox?: Sandbox
-  /** Load the bundle with TypeScript support. @default false */
+  /** Enable type erasure for fresh runs. Defaults to true for bundled images. */
   typescript?: boolean
 }

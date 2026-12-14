@@ -5,15 +5,15 @@ const sdk = @import("sdk");
 pub fn main(init: std.process.Init) !void {
     const arena = init.arena.allocator();
     const args = try init.minimal.args.toSlice(arena);
-    var os = try sdk.Os.create(init.gpa, init.io, .{ .programs = &.{sdk.javascript(.{})} });
-    defer os.deinit();
+    var box = try sdk.Sandbox.create(init.gpa, init.io, .{ .programs = &.{sdk.javascript(.{})} });
+    defer box.deinit();
     var stdin = std.Io.File.stdin().readerStreaming(init.io, &.{});
     const input = try stdin.interface.allocRemaining(arena, .limited(8 << 20));
     if (args.len == 4) {
         var session = if (input.len == 0)
-            try os.js.session.create(.{})
+            try box.js.session.create(.{})
         else
-            try os.js.session.restore(input);
+            try box.js.session.restore(input);
         defer session.deinit();
         const turn = try session.spawn(.{
             .source = if (input.len == 0) args[1] else args[3],
@@ -26,11 +26,11 @@ pub fn main(init: std.process.Init) !void {
         if (input.len == 0) try session.snapshot(&stdout.interface);
         return stdout.interface.flush();
     }
-    var cell = if (input.len == 0) try os.js.spawn(.{
+    var cell = if (input.len == 0) try box.js.spawn(.{
         .source = args[1],
         .language = .ts,
         .limits = .{ .slice = try std.fmt.parseInt(u64, args[2], 10) },
-    }) else try os.js.restore(input);
+    }) else try box.js.restore(input);
     defer cell.deinit();
 
     var buffer: [4096]u8 = undefined;

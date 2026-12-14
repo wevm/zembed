@@ -1,6 +1,6 @@
 /** Measure owned Wasm range reads and versioned edits through the public SDK. @module */
 import * as assert from 'node:assert/strict'
-import { Os } from 'zembed/lite'
+import { Sandbox } from 'zembed/lite'
 import { fs } from 'zembed/programs'
 
 const encoder = new TextEncoder()
@@ -19,7 +19,7 @@ function report(times: number[], options: { op: string; size: number }) {
 for (const size of [64 << 10, 8 << 20]) {
   const source = new Uint8Array(size)
   for (let i = 0; i < size / 64; i++) encoder.encodeInto(line(i), source.subarray(i * 64))
-  await using os = await Os.create({
+  await using os = await Sandbox.create({
     files: { '/work/log': source },
     programs: [fs()],
   })
@@ -96,7 +96,7 @@ for (const size of [64 << 10, 8 << 20]) {
         } catch (error) {
           if (
             op !== 'replace-invalid' ||
-            !(error instanceof Os.HostError) ||
+            !(error instanceof Sandbox.HostError) ||
             error.code !== 'invalid-text'
           )
             throw error

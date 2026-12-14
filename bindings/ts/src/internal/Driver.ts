@@ -5,6 +5,10 @@
 import type { Call, Cells, exec as automatic, Json, Output, Result, State, Tool } from '../Cell.js'
 
 type Reply = { id: number; value: Json } | { id: number; message: string }
+type Run = automatic.Options & {
+  onLimit?: (limit: 'operations' | 'outputBytes') => void
+  tools: Readonly<Record<string, Tool>>
+}
 
 const encoder = new TextEncoder()
 const maxOutput = 16 << 20
@@ -43,8 +47,8 @@ function timer(delay: number, fire: () => void) {
 }
 
 // One consumer waits on the queue, not on each promise again after every reply.
-function queue(options: automatic.Options) {
-  const { signal, tools = {} } = options
+function queue(options: Run) {
+  const { signal, tools } = options
   const controller = new AbortController()
   const timers = new Map<number, () => void>()
   const replies: Reply[] = []
@@ -110,12 +114,7 @@ function queue(options: automatic.Options) {
 }
 
 /** Keep the event loop responsive between slices and cancel unfinished work on exit. */
-export async function run(
-  spawn: Cells['spawn'],
-  options: automatic.Options & {
-    onLimit?: (limit: 'operations' | 'outputBytes') => void
-  },
-): Promise<Result> {
+export async function run(spawn: Cells['spawn'], options: Run): Promise<Result> {
   const { limits, signal } = options
   signal?.throwIfAborted()
   const stored = new Map<string, Json>()

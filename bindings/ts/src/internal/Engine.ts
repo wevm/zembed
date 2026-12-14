@@ -324,7 +324,10 @@ function session(handle: Owner, options: { defaults: Policy.Defaults; phase?: nu
       return current
     },
     async exec(input) {
-      const turn = exclusive(() => prepare(input))
+      const turn = exclusive(() => {
+        const options = prepare(input)
+        return { ...options, tools: Policy.routes(defaults, options.programs) }
+      })
       turn.signal = turn.signal ? AbortSignal.any([defaults.signal, turn.signal]) : defaults.signal
       const notify = turn.onEvent
       turn.onEvent = (event) => {
@@ -500,7 +503,7 @@ function isolated(host: Reactor) {
       start(bind(wasm.zcc_isolated(options.memoryBytes, BigInt(options.fuel))), {
         context: '{"ordered":true,"room":0,"stored":[]}',
         onLimit: options.onLimit,
-        run: wasm.zcc_start,
+        run: host.defaults.typescript ? wasm.zcc_start_ts! : wasm.zcc_start,
         source: options.source,
       }),
     )

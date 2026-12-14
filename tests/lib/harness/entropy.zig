@@ -6,11 +6,11 @@ pub fn main(init: std.process.Init) !void {
     const args = try init.minimal.args.toSlice(init.arena.allocator());
     std.debug.assert(args.len == 2);
     var io = init.io;
-    var os = try sdk.Os.create(init.gpa, io, .{
+    var sandbox = try sdk.Sandbox.create(init.gpa, io, .{
         .programs = &.{sdk.javascript(.{ .sandbox = .{ .context = &io, .bytes = fill } })},
     });
-    defer os.deinit();
-    var session = try os.js.session.create(.{});
+    defer sandbox.deinit();
+    var session = try sandbox.js.session.create(.{});
     defer session.deinit();
     var result = try session.exec(.{ .source = args[1] });
     defer result.deinit();

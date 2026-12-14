@@ -7,25 +7,25 @@ const expectError = std.testing.expectError;
 pub fn main(init: std.process.Init) !void {
     var store = try sdk.stores.memory(init.gpa, init.io);
     defer store.deinit();
-    try expectError(error.NotFound, sdk.Os.restore(init.gpa, init.io, .{ .store = &store }));
-    var os = try sdk.Os.create(init.gpa, init.io, .{
+    try expectError(error.NotFound, sdk.Sandbox.restore(init.gpa, init.io, .{ .store = &store }));
+    var sandbox = try sdk.Sandbox.create(init.gpa, init.io, .{
         .store = &store,
         .files = &.{.{ .path = "/work/log", .data = "A" }},
     });
-    defer os.deinit();
+    defer sandbox.deinit();
     var buf: [16]u8 = undefined;
-    const log: sdk.Os.Files.Lines = .{ .path = "log", .buffer = &buf };
-    const edit: sdk.Os.Files.Edit = .{
-        .file = (try os.fs.readText(log)).file,
+    const log: sdk.Sandbox.Files.Lines = .{ .path = "log", .buffer = &buf };
+    const edit: sdk.Sandbox.Files.Edit = .{
+        .file = (try sandbox.fs.readText(log)).file,
         .old_text = "A",
         .new_text = "B",
         .request = .{ .stream = "review", .sequence = 1 },
     };
-    const first = try os.fs.edit(edit);
+    const first = try sandbox.fs.edit(edit);
     try expect(first == .committed);
-    var next = try sdk.Os.restore(init.gpa, init.io, .{ .store = &store });
+    var next = try sdk.Sandbox.restore(init.gpa, init.io, .{ .store = &store });
     defer next.deinit();
-    try expectError(error.OwnershipLost, os.fs.readText(log));
+    try expectError(error.OwnershipLost, sandbox.fs.readText(log));
     try expect(try next.fs.appendFile(.{ .path = "log", .data = "C" }) == .committed);
     const retry = try next.fs.edit(edit);
     try expect(std.meta.eql(first.committed.version, retry.committed.version));

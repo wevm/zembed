@@ -4,7 +4,7 @@
  */
 export * as Errors from './Errors.js'
 export type * as Files from './Files.js'
-export * as Os from './Os.js'
+export * as Sandbox from './Sandbox.js'
 export type {
   Call,
   Cell,
@@ -14,9 +14,8 @@ export type {
   Json,
   Limits,
   Output,
+  Sandbox as JavaScriptPolicy,
   Result,
-  Sandbox,
   Session,
   State,
-  Tool,
 } from './Cell.js'

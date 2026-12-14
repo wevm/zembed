@@ -1,18 +1,18 @@
 /// <reference lib="esnext.disposable" preserve="true" />
 /** Scope private files, JavaScript runs, manual cells and sessions to one owner. @module */
-import type { Cells, Output, Tool } from './Cell.js'
+import type { Cells, Json, Output, Tool } from './Cell.js'
 import * as Errors from './Errors.js'
 import type { Bytes, Files, Permissions } from './Files.js'
 import * as Driver from './internal/Driver.js'
 import * as Engine from './internal/Engine.js'
 import type * as Volume from './internal/Files.js'
 import * as Policy from './internal/Policy.js'
-import type { Filesystem, JavaScript } from './programs/index.js'
+import type { Filesystem, Invocation, JavaScript, Program } from './programs/index.js'
 
 /** Effective grants for this view. */
 export type Capabilities = {
-  /** Names of the host calls available to this view. */
-  readonly hostTools: readonly string[]
+  /** Custom namespaces available to this view. */
+  readonly programs: readonly string[]
   /** Interpreters this view can run. */
   readonly languages: readonly 'js'[]
 }
@@ -38,7 +38,10 @@ export type Limits = {
 }
 
 /** Only the owner can close the machine. */
-export type Os<name extends Name = Name> = View<name> & {
+export type Sandbox<name extends Name = Name, custom extends Program = never> = View<
+  name,
+  custom
+> & {
   /** Close the machine when an `await using` declaration leaves scope. */
   [Symbol.asyncDispose](): Promise<void>
   /** Stop active runs and invalidate all views. Safe to call again. */
@@ -67,18 +70,26 @@ export type Scope = {
   /** Replace file grants. An empty object denies all file access. */
   permissions?: Permissions
   /** Keep only these installed programs. Omit to inherit, or pass `[]` to disable all. */
-  programs?: readonly Name[]
-  /** Keep only these host tools. Omit to inherit, or pass `[]` to disable all. */
-  tools?: readonly string[]
+  programs?: readonly string[]
 }
 
-type Programs =
+type Bound<P extends Program> = {
+  readonly [T in P as T['name']]: {
+    readonly [K in keyof T['actions']]: T['actions'][K] extends (...args: infer A) => infer R
+      ? (...args: A extends [] ? [] : [input: A[0]]) => Promise<Awaited<R>>
+      : never
+  }
+}
+type Builtins =
   | readonly []
   | readonly [JavaScript]
   | readonly [Filesystem]
   | readonly [Filesystem, JavaScript]
   | readonly [JavaScript, Filesystem]
-type Name = Programs[number]['name']
+type Name = Builtins[number]['name']
+type Programs = readonly (Filesystem | JavaScript | Program)[]
+type Valid<P extends Programs> = Extract<P[number], Program> extends never ? Builtins : Programs
+type Selected<P extends Programs> = Extract<P[number], Filesystem | JavaScript>['name']
 type Namespaces = {
   /** Private files without a JavaScript interpreter. */
   readonly fs: Files
@@ -90,12 +101,13 @@ type Namespaces = {
 }
 
 /** A view holds no owner operations. */
-export type View<name extends Name = Name> = Pick<Namespaces, name> & {
-  /** Effective authority, independent of mutable caller input. */
-  readonly capabilities: Capabilities
-  /** Return a narrower view or throw `HostError` on expansion. */
-  scope(options: Scope): View<name>
-}
+export type View<name extends Name = Name, custom extends Program = never> = Bound<custom> &
+  Pick<Namespaces, name> & {
+    /** Effective authority, independent of mutable caller input. */
+    readonly capabilities: Capabilities
+    /** Return a narrower view or throw `HostError` on expansion. */
+    scope(options: Scope): View<name, custom>
+  }
 
 type Grants = {
   capabilities: Capabilities
@@ -106,7 +118,7 @@ type Grants = {
 type Machine = {
   controller: AbortController
   engine: Awaited<ReturnType<typeof Engine.create>> | undefined
-  tools: Readonly<Record<string, Tool>>
+  programs: readonly Program[]
 }
 
 function keys(input: object, allowed: readonly string[]) {
@@ -132,15 +144,16 @@ function names<T extends string>(input: readonly T[], allowed: readonly T[]): re
 }
 
 function restrict(base: Grants, options: Scope): Grants {
-  const { limits, programs, tools } = options
+  const { limits, programs } = options
   const next = { ...base }
-  if (programs !== undefined || tools !== undefined) {
-    const { hostTools, languages } = base.capabilities
-    const allowed: readonly Name[] = base.fs ? [...languages, 'fs'] : languages
-    const selected = programs === undefined ? allowed : names(programs, allowed)
+  if (programs !== undefined) {
+    const { programs: custom, languages } = base.capabilities
+    const allowed = [...languages, ...custom]
+    if (base.fs) allowed.push('fs')
+    const selected = names(programs, allowed)
     next.fs = selected.includes('fs')
     next.capabilities = Object.freeze({
-      hostTools: tools === undefined ? hostTools : names(tools, hostTools),
+      programs: Object.freeze(custom.filter((name) => selected.includes(name))),
       languages: selected.includes('js') ? languages : Object.freeze([]),
     })
   }
@@ -165,15 +178,171 @@ type Installed = Partial<Namespaces> & {
   scope(options: Scope): Installed
 }
 
+function capture(programs: Programs) {
+  const result: Program[] = []
+  const reserved = new Set(['capabilities', 'close', 'id', 'scope'])
+  for (const item of programs) {
+    if (!item || typeof item !== 'object') throw new HostError('unsupported')
+    if (item.name === 'js' || item.name === 'fs') continue
+    if (
+      !('actions' in item) ||
+      !item.actions ||
+      typeof item.actions !== 'object' ||
+      Array.isArray(item.actions)
+    )
+      throw new HostError('unsupported')
+    const { name } = item
+    const actions = { ...item.actions }
+    const entries = Object.entries(actions)
+    if (reserved.has(name) || !entries.length || entries.some(([, fn]) => typeof fn !== 'function'))
+      throw new HostError('unsupported')
+    for (const key of [name, ...Object.keys(actions)]) {
+      if (
+        typeof key !== 'string' ||
+        !/^[a-zA-Z_][a-zA-Z_0-9]*$/.test(key) ||
+        key === 'then' ||
+        Object.hasOwn(Object.prototype, key)
+      )
+        throw new HostError('unsupported')
+    }
+    reserved.add(name)
+    result.push({ actions, name })
+  }
+  return result
+}
+
+type Caller = {
+  budget: { bytes: number; calls: number }
+  depth: number
+  signal: AbortSignal
+}
+
+const encoder = new TextEncoder()
+function budget() {
+  return { bytes: 64 << 20, calls: 0 }
+}
+
+function charge(caller: Caller, value: Json) {
+  caller.signal.throwIfAborted()
+  const bytes = encoder.encode(JSON.stringify(value)).length
+  if (bytes > caller.budget.bytes) throw new HostError('limit')
+  caller.budget.bytes -= bytes
+}
+
+function fileActions(grants: Grants): Program['actions'] {
+  const fs = grants.files?.fs
+  return {
+    async readText(input) {
+      if (!fs || !grants.fs) throw new HostError('denied')
+      if (
+        !input ||
+        typeof input !== 'object' ||
+        !('path' in input) ||
+        typeof input.path !== 'string'
+      )
+        throw new HostError('unsupported')
+      const { text, truncated } = await fs.readText({ path: input.path })
+      return { text, truncated }
+    },
+    async writeText(input) {
+      if (!fs || !grants.fs) throw new HostError('denied')
+      if (
+        !input ||
+        typeof input !== 'object' ||
+        !('path' in input) ||
+        typeof input.path !== 'string' ||
+        !('text' in input) ||
+        typeof input.text !== 'string'
+      )
+        throw new HostError('unsupported')
+      const { status } = await fs.writeText({ path: input.path, text: input.text })
+      return { status }
+    },
+  }
+}
+
+type Methods = Record<string, Record<string, (input?: Json) => Promise<Json>>>
+
+// Only a top-level invocation owns a new budget. A retained handle expires with its action.
+function bindAction(
+  machine: Machine,
+  grants: Grants,
+  name: string,
+  handler: Program['actions'][string],
+) {
+  return async (input: Json = null, parent?: Caller) => {
+    if (machine.controller.signal.aborted) throw new HostError('closed')
+    if (name !== 'fs' && !grants.capabilities.programs.includes(name)) throw new HostError('denied')
+    const shared = parent?.budget ?? budget()
+    const depth = (parent?.depth ?? 0) + 1
+    if (depth > 16 || shared.calls >= 256) throw new HostError('limit')
+    const lifetime = new AbortController()
+    const signal = AbortSignal.any([parent?.signal ?? machine.controller.signal, lifetime.signal])
+    const child = { budget: shared, depth, signal }
+    charge(child, input)
+    const id = ++shared.calls
+    let scoped: Invocation['sandbox'] | undefined
+    try {
+      const value = await handler(input, {
+        id,
+        signal,
+        get sandbox() {
+          return (scoped ??= actions(machine, grants, child) as Invocation['sandbox'])
+        },
+      })
+      charge(child, value)
+      return value
+    } finally {
+      lifetime.abort()
+    }
+  }
+}
+
+function actions(machine: Machine, grants: Grants, parent?: Caller) {
+  const result: Methods = {}
+  const programs = parent
+    ? [...machine.programs, { name: 'fs', actions: fileActions(grants) }]
+    : machine.programs
+  for (const { name, actions: handlers } of programs) {
+    const methods: Methods[string] = {}
+    result[name] = methods
+    for (const [key, handler] of Object.entries(handlers)) {
+      const invoke = bindAction(machine, grants, name, handler)
+      methods[key] = (input) => invoke(input, parent)
+    }
+  }
+  return result
+}
+
+function routes(machine: Machine, grants: Grants) {
+  const tools: Record<string, Tool> = {}
+  const shared = budget()
+  for (const { name, actions: handlers } of [
+    ...machine.programs,
+    { name: 'fs', actions: fileActions(grants) },
+  ]) {
+    if (name === 'fs' ? !grants.fs : !grants.capabilities.programs.includes(name)) continue
+    for (const [key, handler] of Object.entries(handlers)) {
+      const invoke = bindAction(machine, grants, name, handler)
+      tools[`${name}.${key}`] = (input, context) => {
+        const root = { budget: shared, depth: 0, signal: context.signal }
+        return invoke(input, root)
+      }
+    }
+  }
+  return tools
+}
+
 function view(machine: Machine, grants: Grants): Installed {
   return {
+    ...actions(machine, grants),
     capabilities: grants.capabilities,
     ...(grants.files && { fs: grants.files.fs }),
     ...(machine.engine && {
       js: {
         exec: async (options: Exec) => {
           if (!machine.engine) throw new HostError('closed')
-          keys(options, ['limits', 'programs', 'signal', 'source', 'tools'])
+          keys(options, ['limits', 'programs', 'signal', 'source'])
           if (typeof options.source !== 'string') throw new HostError('unsupported')
           return exec(machine, {
             ...restrict(grants, options),
@@ -187,9 +356,7 @@ function view(machine: Machine, grants: Grants): Installed {
       if (machine.controller.signal.aborted) throw new HostError('closed')
       keys(
         options,
-        grants.files
-          ? ['cwd', 'limits', 'permissions', 'programs', 'tools']
-          : ['limits', 'programs', 'tools'],
+        grants.files ? ['cwd', 'limits', 'permissions', 'programs'] : ['limits', 'programs'],
       )
       const next = restrict(grants, options)
       if (grants.files) {
@@ -205,7 +372,7 @@ async function exec(
   machine: Machine,
   options: Grants & { source: string; signal: AbortSignal | undefined },
 ): Promise<Result> {
-  const { controller, engine, tools } = machine
+  const { controller, engine } = machine
   const { capabilities, limits, source } = options
   if (!engine) throw new HostError('closed')
   if (!capabilities.languages.includes('js')) throw new HostError('denied')
@@ -217,6 +384,7 @@ async function exec(
     limit = value
   }
   try {
+    const tools = routes(machine, options)
     const { output, status } = await Driver.run(
       () => engine.isolated({ ...limits, onLimit, source }),
       {
@@ -224,7 +392,7 @@ async function exec(
           // Check the whole batch before the driver dispatches even its first call.
           if (
             event.type === 'timer' ||
-            (event.type === 'tool' && !capabilities.hostTools.includes(event.name))
+            (event.type === 'tool' && !Object.hasOwn(tools, event.name))
           )
             throw new HostError('denied')
         },
@@ -253,33 +421,36 @@ async function exec(
  * @example
  * ```ts
  * // Give JavaScript one price lookup.
- * import { Os } from 'zembed'
- * import { javascript } from 'zembed/programs'
+ * import { Sandbox } from 'zembed'
+ * import { program } from 'zembed/programs'
  *
- * await using os = await Os.create({
- *   programs: [javascript({ tools: { price: () => 21 } })],
+ * await using sandbox = await Sandbox.create({
+ *   programs: [program({ name: 'market', actions: { price: () => 21 } })],
  * })
- * await os.js.exec({ source: 'text(2 * await tools.price())' })
+ * await sandbox.js.exec({ source: 'text(2 * await sandbox.market.price())' })
  * ```
  */
-export async function create(options: create.Options = {}): Promise<Os> {
-  return (await install(options, true)) as Os
+export function create<const P extends Programs = readonly []>(
+  options?: create.Options<P>,
+): Promise<Sandbox<Name, Extract<P[number], Program>>>
+export function create(options: create.Options = {}) {
+  return install(options, true)
 }
 
 /**
- * Install only explicit programs. The `zembed/lite` entry exports this as `Os.create`.
+ * Install only explicit programs. The `zembed/lite` entry exports this as `Sandbox.create`.
  * @example
  * ```ts
  * // Open a private volume without loading JavaScript.
- * import { Os } from 'zembed/lite'
+ * import { Sandbox } from 'zembed/lite'
  * import { fs } from 'zembed/programs'
- * await using os = await Os.create({ programs: [fs()] })
+ * await using sandbox = await Sandbox.create({ programs: [fs()] })
  * ```
  */
-export function createLite(options?: createLite.Options<readonly []>): Promise<Os<never>>
+export function createLite(options?: createLite.Options<readonly []>): Promise<Sandbox<never>>
 export function createLite<const P extends Programs>(
   options: createLite.Options<P>,
-): Promise<Os<P[number]['name']>>
+): Promise<Sandbox<Selected<P>, Extract<P[number], Program>>>
 export function createLite(options: create.Options = {}) {
   return install(options, false)
 }
@@ -288,48 +459,52 @@ export function createLite(options: create.Options = {}) {
 export declare namespace createLite {
   /** File options require a filesystem registration. */
   type Options<P extends Programs = Programs> = Pick<create.Options, 'limits'> &
-    (P extends readonly [] ? { programs?: P } : { programs: P }) &
-    ('fs' extends P[number]['name'] ? FileOptions : {})
+    (P extends readonly [] ? { programs?: P } : { programs: P & Valid<P> }) &
+    ('fs' extends Selected<P> ? FileOptions : {})
 }
 
 /**
  * Verify and claim private files and edit receipts. JavaScript starts fresh.
  * @example
  * ```ts
- * import { Os } from 'zembed'
+ * import { Sandbox } from 'zembed'
  * import { memory } from 'zembed/stores'
  * const store = memory()
- * await using os = await Os.create({ files: { '/work/log': 'A' }, store })
- * await using next = await Os.restore({ store })
+ * await using sandbox = await Sandbox.create({ files: { '/work/log': 'A' }, store })
+ * await using next = await Sandbox.restore({ store })
  * await next.fs.readText({ path: 'log' })
  * ```
  */
-export async function restore(options: restore.Options): Promise<Os> {
-  return (await install(options, true, true)) as Os
+export function restore<const P extends Programs = readonly []>(
+  options: restore.Options<P>,
+): Promise<Sandbox<Name, Extract<P[number], Program>>>
+export function restore(options: restore.Options) {
+  return install(options, true, true)
 }
 
 /** Restore never seeds files or creates a missing machine. */
 export declare namespace restore {
   /** Use the same grants and initial directory as at creation. */
-  type Options = Omit<create.Options, 'files'> & { store: Store }
+  type Options<P extends Programs = Programs> = Omit<create.Options<P>, 'files'> & { store: Store }
 }
 
 /**
  * Claim an existing machine with an explicit filesystem registration.
  * @example
  * ```ts
- * import { Os } from 'zembed/lite'
+ * import { Sandbox } from 'zembed/lite'
  * import { fs } from 'zembed/programs'
  * import { memory } from 'zembed/stores'
  * const store = memory()
- * await using os = await Os.create({ programs: [fs()], store })
- * await using next = await Os.restore({ programs: [fs()], store })
+ * await using sandbox = await Sandbox.create({ programs: [fs()], store })
+ * await using next = await Sandbox.restore({ programs: [fs()], store })
  * ```
  */
-export async function restoreLite<
-  const P extends Exclude<Programs, readonly [] | readonly [JavaScript]>,
->(options: restore.Options & { programs: P }): Promise<Os<P[number]['name']>> {
-  return (await install(options, false, true)) as Os<P[number]['name']>
+export function restoreLite<const P extends Programs>(
+  options: restore.Options<P> & { programs: 'fs' extends Selected<P> ? P : never },
+): Promise<Sandbox<Selected<P>, Extract<P[number], Program>>>
+export function restoreLite(options: restore.Options) {
+  return install(options, false, true)
 }
 
 async function install(options: create.Options, includeDefaults: boolean, claim = false) {
@@ -341,25 +516,23 @@ async function install(options: create.Options, includeDefaults: boolean, claim 
   )
     throw new HostError('unsupported')
   const { programs = [] } = options
-  if (!Array.isArray(programs) || programs.length > 2) throw new HostError('unsupported')
+  if (!Array.isArray(programs)) throw new HostError('unsupported')
   let js = programs.find((p): p is JavaScript => p?.name === 'js')
   let fs = programs.find((p): p is Filesystem => p?.name === 'fs')
-  if (Number(!!fs) + Number(!!js) !== programs.length) throw new HostError('unsupported')
+  const custom = capture(programs)
+  if (Number(!!fs) + Number(!!js) + custom.length !== programs.length)
+    throw new HostError('unsupported')
   if (includeDefaults) {
-    js ??= { cells: {}, name: 'js', tools: {} }
+    js ??= { cells: {}, name: 'js' }
     fs ??= { name: 'fs' }
   }
-  if (js) keys(js, ['cells', 'name', 'tools'])
+  if (js) keys(js, ['cells', 'name'])
   if (fs) keys(fs, ['module', 'name'])
   else keys(options, ['limits', 'programs'])
-  const tools = { ...js?.tools }
-  for (const [name, handler] of Object.entries(tools)) {
-    if (!name || typeof handler !== 'function') throw new HostError('unsupported')
-  }
   const grants = restrict(
     {
       capabilities: Object.freeze({
-        hostTools: Object.freeze(Object.keys(tools)),
+        programs: Object.freeze(custom.map((p) => p.name)),
         languages: Object.freeze(js ? (['js'] as const) : []),
       }),
       fs: !!fs,
@@ -367,9 +540,19 @@ async function install(options: create.Options, includeDefaults: boolean, claim 
     },
     options.limits === undefined ? {} : { limits: options.limits },
   )
-  const machine: Machine = { controller: new AbortController(), engine: undefined, tools }
+  const machine: Machine = {
+    controller: new AbortController(),
+    engine: undefined,
+    programs: custom,
+  }
   // Snapshot grants and seed bytes before either program can suspend creation.
-  const input = fs && structuredClone({ ...options, programs: undefined, store: undefined })
+  const input =
+    fs &&
+    structuredClone({
+      ...options,
+      programs: undefined,
+      store: undefined,
+    })
   if (js) machine.engine = await openEngine(machine, js, grants)
   const volume =
     fs &&
@@ -395,7 +578,7 @@ async function openEngine(machine: Machine, js: JavaScript, grants: Grants) {
   const defaults = Policy.defaults({
     ...js.cells,
     signal: machine.controller.signal,
-    tools: machine.tools,
+    routes: (programs) => routes(machine, programs ? restrict(grants, { programs }) : grants),
   })
   // Cell.budget includes one extra interval. Never round a machine ceiling up.
   const checks = Math.max(0, Math.floor(grants.limits.fuel / 10_000) - 1)
@@ -473,7 +656,7 @@ export declare namespace create {
     /** Set ceilings for every run on this machine. */
     limits?: Limits
     /** Replace matching defaults and grant registered host calls. @default [] */
-    programs?: P
+    programs?: P & Valid<P>
   }
 }
 
@@ -498,7 +681,7 @@ export class HostError extends Error {
     | 'uncertain'
     | 'unsupported'
   /** Error class identifier. */
-  override readonly name = 'Os.HostError'
+  override readonly name = 'Sandbox.HostError'
 
   constructor(code: HostError['code']) {
     super(code)

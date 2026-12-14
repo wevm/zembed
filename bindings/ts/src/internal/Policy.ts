@@ -6,8 +6,8 @@ import type { CellOptions, exec, Json, Sandbox, Tool } from '../Cell.js'
 export type Defaults = CellOptions & {
   /** Owner cancellation also interrupts a running session. */
   signal: AbortSignal
-  /** Only the owner installs callbacks. */
-  tools: Readonly<Record<string, Tool>>
+  /** Bind program calls to one turn's grants and budget. */
+  routes(programs?: readonly string[]): Readonly<Record<string, Tool>>
 }
 
 function deny(): never {
@@ -82,21 +82,12 @@ function grants(input: Sandbox, base?: Sandbox): Sandbox {
   return result
 }
 
-function registry(input: NonNullable<exec.Options['tools']>, base?: exec.Options['tools']) {
-  const tools = { ...input }
-  for (const [name, handler] of Object.entries(tools)) {
-    if (name === '__zembedFetch' || typeof handler !== 'function') deny()
-    if (base && (!Object.hasOwn(base, name) || base[name] !== handler)) deny()
-  }
-  return tools
-}
-
 /** Capture configuration before the first await. */
 export function defaults(options: Defaults): Defaults {
   if (options.image && options.module) deny()
   const config = { ...options }
   if (options.lib) config.lib = [...options.lib]
-  config.tools = registry(options.tools)
+  config.typescript ??= !options.image && !options.module
   config.sandbox = grants(options.sandbox ?? {})
   if (options.limits) {
     config.limits = { ...options.limits }
@@ -110,6 +101,7 @@ export function defaults(options: Defaults): Defaults {
 
 /** An explicit map replaces inherited grants. Resource caps inherit field by field. */
 export function resolve(base: Defaults, input: exec.Options): exec.Options {
+  if ('tools' in input) deny()
   const options = { ...input }
   const limits = { ...base.limits, ...input.limits }
   if (limits.memoryBytes !== undefined && limits.memoryBytes > 0xffffffff)
@@ -126,10 +118,14 @@ export function resolve(base: Defaults, input: exec.Options): exec.Options {
   options.limits = limits
   const sandbox = input.sandbox ? grants(input.sandbox, base.sandbox) : base.sandbox
   if (sandbox) options.sandbox = sandbox
-  const tools = input.tools ? registry(input.tools, base.tools) : base.tools
-  if (tools) options.tools = tools
-  if (sandbox?.net) options.tools = { ...tools, __zembedFetch: network(sandbox.net.allow) }
   return options
+}
+
+/** Keep HTTPS tied to the session's narrowed policy. */
+export function routes(base: Defaults, programs?: readonly string[]) {
+  const tools = base.routes(programs)
+  const net = base.sandbox?.net
+  return net ? { ...tools, __zembedFetch: network(net.allow) } : tools
 }
 
 function network(allow: readonly string[]): Tool {

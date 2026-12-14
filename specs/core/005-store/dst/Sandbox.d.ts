@@ -1,6 +1,6 @@
 /** Single-block contract for the SQLite experiments only. @module */
 
-/** Storage fields of Os.create and Os.restore, with or without live mounts. */
+/** Storage fields of Sandbox.create and Sandbox.restore, with or without live mounts. */
 export type StoredOptions = {
   /** Select one machine within this tenant. @default 'default' */
   id?: string

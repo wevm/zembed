@@ -8,45 +8,164 @@ use std::{
     time::{Duration, Instant},
 };
 use zembed::{
-    Call, Error, Event, ExecOptions, ExecResult, Language, Limits, Os, Output, SessionOptions,
-    SpawnOptions, State, Status, TurnLimits, TurnOptions, json, os,
+    Call, Error, Event, ExecOptions, ExecResult, Language, Limits, Output, Sandbox, SessionOptions,
+    SpawnOptions, State, Status, TurnLimits, TurnOptions, json, sandbox,
 };
 
 #[test]
-fn machine_program_defaults() -> Result<(), os::HostError> {
+fn machine_program_defaults() -> Result<(), sandbox::HostError> {
     for owner in [
-        Os::new()?,
-        Os::with_program(os::fs())?,
-        Os::with_program(os::javascript([].into()))?,
+        Sandbox::new()?,
+        Sandbox::with_program(sandbox::fs())?,
+        Sandbox::with_program(sandbox::javascript())?,
     ] {
         assert_eq!(owner.capabilities().languages, ["js"]);
-        assert_eq!(owner.capabilities().host_tools, Vec::<String>::new());
+        assert_eq!(owner.capabilities().programs, Vec::<String>::new());
         assert_eq!(
-            wait(owner.js.exec("text(42)"))?.output,
+            wait(owner.js.exec("const n: number = 42; text(n)"))?.output,
             [Output::Text("42".into())]
         );
         owner
             .fs
-            .write_file(b"log", b"private", os::files::Mode::Create)?;
+            .write_file(b"log", b"private", sandbox::files::Mode::Create)?;
         assert_eq!(owner.fs.read_file(b"log", None)?, b"private");
     }
-    let empty = Os::create_lite(os::Create::default())?;
+    let plain = Sandbox::with_program(sandbox::JavaScriptOptions {
+        typescript: false,
+        ..Default::default()
+    })?;
+    assert_eq!(
+        wait(plain.js.exec("const n: number = 42; text(n)"))?,
+        sandbox::Receipt {
+            status: sandbox::Outcome::Failed(sandbox::Reason::Guest),
+            output: vec![],
+        }
+    );
+    let empty = Sandbox::create_lite(sandbox::Create::default())?;
     assert_eq!(empty.capabilities().languages, Vec::<String>::new());
-    assert_eq!(empty.fs.read_file(b"log", None), Err(os::HostError::Denied));
+    assert_eq!(
+        empty.fs.read_file(b"log", None),
+        Err(sandbox::HostError::Denied)
+    );
     Ok(())
 }
 
 #[test]
-fn private_volume_transcript() -> Result<(), os::HostError> {
-    use os::files::{Commit, Permissions, Target};
-    let os = Os::create_lite(os::Create {
-        files: vec![("/work/log".into(), b"A".to_vec())],
-        programs: vec![os::fs()],
+fn program_registration_rejects_ambiguous_routes() {
+    let echo = |_, input| async move { Ok(input) };
+    for program in [
+        sandbox::program("market"),
+        sandbox::program("fs").action("echo", echo),
+        sandbox::program("then").action("echo", echo),
+        sandbox::program("market").action("a.b", echo),
+        sandbox::program("market").action("constructor", echo),
+        sandbox::program("market")
+            .action("echo", echo)
+            .action("echo", echo),
+        sandbox::javascript().action("echo", echo),
+    ] {
+        assert!(matches!(
+            Sandbox::with_program(program),
+            Err(sandbox::HostError::Unsupported)
+        ));
+    }
+}
+
+#[test]
+fn nested_programs_keep_the_callers_roots_and_grants() -> Result<(), sandbox::HostError> {
+    let owner = Sandbox::with_program(sandbox::program("market").action(
+        "read",
+        |call, input| async move {
+            let result = call.sandbox.invoke("fs.readText", input).await;
+            match result {
+                Ok(value) => Ok(value),
+                Err(sandbox::HostError::Denied) => Ok(json!("denied")),
+                Err(error) => Err(error.to_string().into()),
+            }
+        },
+    ))?;
+    let path = json!({"path":"price"});
+    assert_eq!(
+        wait(owner.invoke("fs.writeText", json!({"path":"price","text":"21"})))?,
+        json!({"status":"committed"})
+    );
+    assert_eq!(
+        wait(owner.invoke("market.read", path.clone()))?,
+        json!({"text":"21","truncated":false})
+    );
+    let restricted = owner.scope(sandbox::Scope {
+        permissions: Some(sandbox::files::Permissions::default()),
         ..Default::default()
     })?;
-    assert_eq!(os.capabilities().languages, Vec::<String>::new());
-    assert!(matches!(os.js.spawn("text(1)"), Err(Error::Denied)));
-    let reader = os.scope(os::Scope {
+    assert_eq!(
+        wait(restricted.invoke("market.read", path))?,
+        json!("denied")
+    );
+    let input = sandbox::Exec::from("text(await sandbox.market.read({path:'price'}))")
+        .programs(vec!["market".into(), "js".into()]);
+    assert_eq!(
+        wait(owner.js.exec(input))?,
+        sandbox::Receipt {
+            status: sandbox::Outcome::Exited(0),
+            output: vec![Output::Text("denied".into())],
+        }
+    );
+    Ok(())
+}
+
+#[test]
+fn nested_actions_share_one_budget() -> Result<(), sandbox::HostError> {
+    let program = sandbox::program("market")
+        .action("echo", |_, value| async move { Ok(value) })
+        .action("batch", |call, _| async move {
+            for _ in 1..256 {
+                assert_eq!(
+                    call.sandbox.invoke("market.echo", json!(1)).await,
+                    Ok(json!(1))
+                );
+            }
+            assert_eq!(
+                call.sandbox.invoke("market.echo", json!(1)).await,
+                Err(sandbox::HostError::Limit)
+            );
+            Ok(json!(256))
+        })
+        .action("depth", |call, _| async move {
+            if call.id == 16 {
+                assert_eq!(
+                    call.sandbox.invoke("market.echo", json!(1)).await,
+                    Err(sandbox::HostError::Limit)
+                );
+                return Ok(json!(call.id));
+            }
+            call.sandbox
+                .invoke("market.depth", json!(null))
+                .await
+                .map_err(|e| e.to_string().into())
+        });
+    let owner = Sandbox::create_lite(sandbox::Create::default().programs(vec![program]))?;
+    assert_eq!(wait(owner.invoke("market.batch", json!(null)))?, json!(256));
+    assert_eq!(wait(owner.invoke("market.depth", json!(null)))?, json!(16));
+    // The JSON quotes put the input and its echo four bytes over 64 MiB.
+    let large = zembed::Value::String("x".repeat(32 << 20));
+    assert_eq!(
+        wait(owner.invoke("market.echo", large)),
+        Err(sandbox::HostError::Limit)
+    );
+    Ok(())
+}
+
+#[test]
+fn private_volume_transcript() -> Result<(), sandbox::HostError> {
+    use sandbox::files::{Commit, Permissions, Target};
+    let sandbox = Sandbox::create_lite(sandbox::Create {
+        files: vec![("/work/log".into(), b"A".to_vec())],
+        programs: vec![sandbox::fs()],
+        ..Default::default()
+    })?;
+    assert_eq!(sandbox.capabilities().languages, Vec::<String>::new());
+    assert!(matches!(sandbox.js.spawn("text(1)"), Err(Error::Denied)));
+    let reader = sandbox.scope(sandbox::Scope {
         permissions: Some(Permissions {
             read: vec!["/work".into()],
             ..Default::default()
@@ -54,44 +173,50 @@ fn private_volume_transcript() -> Result<(), os::HostError> {
         ..Default::default()
     })?;
     let first = reader
-        .scope(os::Scope::default())?
+        .scope(sandbox::Scope::default())?
         .fs
         .read_text("log", None)?;
     assert_eq!(first.text, "A");
     assert_eq!(
         reader.fs.edit(&first.file, "A", "X", false),
-        Err(os::HostError::Denied)
+        Err(sandbox::HostError::Denied)
     );
     assert_eq!(
         reader.fs.append_file(b"log", b"B"),
-        Err(os::HostError::Denied)
+        Err(sandbox::HostError::Denied)
     );
-    let bare = reader.scope(os::Scope {
+    let bare = reader.scope(sandbox::Scope {
         permissions: Some(Permissions::default()),
         ..Default::default()
     })?;
-    assert_eq!(bare.fs.read_text("log", None), Err(os::HostError::Denied));
+    assert_eq!(
+        bare.fs.read_text("log", None),
+        Err(sandbox::HostError::Denied)
+    );
     assert!(matches!(
-        reader.scope(os::Scope {
+        reader.scope(sandbox::Scope {
             permissions: Some(Permissions {
                 write: vec!["/work".into()],
                 ..Default::default()
             }),
             ..Default::default()
         }),
-        Err(os::HostError::Denied)
+        Err(sandbox::HostError::Denied)
     ));
     assert_eq!(reader.fs.read_text("log", None)?, first);
-    let peer = os.scope(os::Scope::default())?;
+    let peer = sandbox.scope(sandbox::Scope::default())?;
     assert!(matches!(
         peer.fs.append_file(b"/work/log", b"B")?,
         Commit::Committed { .. }
     ));
-    assert_eq!(os.fs.edit(&first.file, "A", "X", false)?, Commit::Conflict);
+    assert_eq!(
+        sandbox.fs.edit(&first.file, "A", "X", false)?,
+        Commit::Conflict
+    );
     let second = reader.fs.read_text("log", None)?;
     assert_eq!(second.text, "AB");
     assert_ne!(first.file.version, second.file.version);
-    let fresh = os.fs.edit(&second.file, "A", "X", false)?;
+    let fresh = sandbox.fs.edit(&second.file, "A", "X", false)?;
     assert_eq!(reader.fs.read_file(b"log", None)?, b"XB");
     let current = reader.fs.read_text("log", None)?;
     assert!(current.file.whole);
@@ -102,8 +227,11 @@ fn private_volume_transcript() -> Result<(), os::HostError> {
             version: current.file.version.clone()
         }
     );
-    let reset = os.fs.write_text(Target::File(&current.file), "A")?;
-    assert_eq!(os.fs.edit(&first.file, "A", "X", false)?, Commit::Conflict);
+    let reset = sandbox.fs.write_text(Target::File(&current.file), "A")?;
+    assert_eq!(
+        sandbox.fs.edit(&first.file, "A", "X", false)?,
+        Commit::Conflict
+    );
     let reverted = reader.fs.read_text("log", None)?;
     assert_eq!(reverted.text, "A");
     assert_eq!(
@@ -114,43 +242,46 @@ fn private_volume_transcript() -> Result<(), os::HostError> {
         }
     );
     assert!(matches!(
-        os.fs.write_text(Target::Path("lines"), "A\nA")?,
+        sandbox.fs.write_text(Target::Path("lines"), "A\nA")?,
         Commit::Committed { .. }
     ));
     assert_eq!(
-        os.fs.write_text(Target::Path("lines"), "B")?,
+        sandbox.fs.write_text(Target::Path("lines"), "B")?,
         Commit::Conflict
     );
     let line = reader.fs.read_text("lines", Some((2, 1)))?;
     assert!(!line.file.whole);
     assert!(!line.truncated);
     assert!(matches!(
-        os.fs.edit(&line.file, "A", "X", false)?,
+        sandbox.fs.edit(&line.file, "A", "X", false)?,
         Commit::Committed { .. }
     ));
     assert_eq!(reader.fs.read_text("lines", None)?.text, "A\nX");
-    os.close();
-    assert_eq!(reader.fs.read_text("log", None), Err(os::HostError::Closed));
+    sandbox.close();
+    assert_eq!(
+        reader.fs.read_text("log", None),
+        Err(sandbox::HostError::Closed)
+    );
     Ok(())
 }
 
 #[test]
-fn private_reads_own_split_ranges_through_eof() -> Result<(), os::HostError> {
-    use os::files::Mode;
+fn private_reads_own_split_ranges_through_eof() -> Result<(), sandbox::HostError> {
+    use sandbox::files::Mode;
     // Split one scalar across two 192 KiB slabs. The last read requests more than remains.
     let prefix = "x".repeat((192 << 10) - 2);
     let contents = format!("{prefix}🦀\nlast");
-    let os = Os::create_lite(os::Create {
+    let sandbox = Sandbox::create_lite(sandbox::Create {
         files: vec![("/work/data".into(), contents.as_bytes().to_vec())],
-        programs: vec![os::fs()],
+        programs: vec![sandbox::fs()],
         ..Default::default()
     })?;
-    let text = os.fs.read_text("data", Some((1, 1)))?;
-    let bytes = os
+    let text = sandbox.fs.read_text("data", Some((1, 1)))?;
+    let bytes = sandbox
         .fs
         .read_file(b"data", Some((prefix.len() as u64, u32::MAX)))?;
-    os.fs.write_file(b"data", b"short", Mode::Replace)?;
-    os.close();
+    sandbox.fs.write_file(b"data", b"short", Mode::Replace)?;
+    sandbox.close();
     assert_eq!(bytes, "🦀\nlast".as_bytes());
     assert_eq!(text.text, format!("{prefix}🦀\n"));
     assert_eq!(text.file.end_byte, (192 << 10) + 3);
@@ -158,40 +289,40 @@ fn private_reads_own_split_ranges_through_eof() -> Result<(), os::HostError> {
 }
 
 #[test]
-fn private_writers_share_one_version() -> Result<(), os::HostError> {
-    use os::files::{Commit, Mode};
-    let os = Os::create(os::Create {
-        programs: vec![os::fs(), os::javascript([].into())],
+fn private_writers_share_one_version() -> Result<(), sandbox::HostError> {
+    use sandbox::files::{Commit, Mode};
+    let sandbox = Sandbox::create(sandbox::Create {
+        programs: vec![sandbox::fs(), sandbox::javascript()],
         ..Default::default()
     })?;
-    os.fs.write_file(b"log", b"start", Mode::Create)?;
-    let before = os.fs.read_text("log", None)?;
-    let a = os.scope(os::Scope::default())?;
-    let b = os.scope(os::Scope::default())?;
+    sandbox.fs.write_file(b"log", b"start", Mode::Create)?;
+    let before = sandbox.fs.read_text("log", None)?;
+    let a = sandbox.scope(sandbox::Scope::default())?;
+    let b = sandbox.scope(sandbox::Scope::default())?;
     let (one, two) = thread::scope(|s| {
         let first = s.spawn(|| a.fs.edit(&before.file, "start", "left", false));
         let other = b.fs.edit(&before.file, "start", "right", false);
         (first.join(), other)
     });
-    let one = one.map_err(|_| os::HostError::Unsupported)??;
+    let one = one.map_err(|_| sandbox::HostError::Unsupported)??;
     let two = two?;
     let text = match (one, two) {
         (Commit::Committed { .. }, Commit::Conflict) => "left",
         (Commit::Conflict, Commit::Committed { .. }) => "right",
-        _ => return Err(os::HostError::Unsupported),
+        _ => return Err(sandbox::HostError::Unsupported),
     };
-    assert_eq!(os.fs.read_text("log", None)?.text, text);
+    assert_eq!(sandbox.fs.read_text("log", None)?.text, text);
     Ok(())
 }
 
 #[test]
 fn reuse_discards_guest_state_and_preserves_order() -> Result<(), Box<dyn std::error::Error>> {
-    let os = Os::new()?;
-    let prior = os
+    let sandbox = Sandbox::new()?;
+    let prior = sandbox
         .js
         .spawn("globalThis.x=7; store('n',9); await tools.left(3)")?;
     assert_eq!(prior.state().status, Status::Waiting);
-    let mut next = os.js.spawn_reusing(
+    let mut next = sandbox.js.spawn_reusing(
         SpawnOptions::from("store('n',typeof x+typeof load('n')); text(await tools.right(4))"),
         Some(prior),
     )?;
@@ -216,7 +347,7 @@ fn reuse_discards_guest_state_and_preserves_order() -> Result<(), Box<dyn std::e
         next.resolve(1, 42)?.events,
         [Event::Output(Output::Text("42".into()))]
     );
-    let limited = os.js.spawn_reusing(
+    let limited = sandbox.js.spawn_reusing(
         SpawnOptions::from("for (let i=0;i<100;i++) text(i)").slice(1),
         Some(next),
     )?;
@@ -226,11 +357,11 @@ fn reuse_discards_guest_state_and_preserves_order() -> Result<(), Box<dyn std::e
 
 #[test]
 fn drain_single_effects_across_reuse() -> Result<(), Box<dyn std::error::Error>> {
-    let os = Os::new()?;
+    let sandbox = Sandbox::new()?;
     let mut previous = None;
     for label in ["é", "😃"] {
         let tools = serde_json::value::to_raw_value(&json!([label]))?;
-        let mut cell = os.js.spawn_reusing(
+        let mut cell = sandbox.js.spawn_reusing(
             SpawnOptions::from(r#"store('k', await tools['a"b']({label: ALL_TOOLS[0]}))"#)
                 .all_tools(&tools),
             previous,
@@ -262,8 +393,8 @@ fn drain_single_effects_across_reuse() -> Result<(), Box<dyn std::error::Error>>
 
 #[test]
 fn wait_restore_and_reject() -> Result<(), Box<dyn std::error::Error>> {
-    let os = Os::new()?;
-    let mut cell = os.js.spawn(SpawnOptions {
+    let sandbox = Sandbox::new()?;
+    let mut cell = sandbox.js.spawn(SpawnOptions {
         language: Language::Ts,
         stored: [("n".into(), json!(3))].into(),
         ..SpawnOptions::from(
@@ -309,9 +440,9 @@ fn wait_restore_and_reject() -> Result<(), Box<dyn std::error::Error>> {
     assert_eq!(cell.resolve(2, json!(null)), Err(Error::UnknownCall));
     let mut snapshot = cell.snapshot()?;
     drop(cell);
-    let mut cell = os.js.restore(&snapshot)?;
+    let mut cell = sandbox.js.restore(&snapshot)?;
     snapshot.pop();
-    assert!(matches!(os.js.restore(&snapshot), Err(Error::Restore)));
+    assert!(matches!(sandbox.js.restore(&snapshot), Err(Error::Restore)));
     assert_eq!(cell.state().pending, [a.clone(), b]);
     assert_eq!(cell.state().events, Vec::<Event>::new());
     assert_eq!(cell.reject(3, "denied")?.pending, [a]);
@@ -326,8 +457,8 @@ fn wait_restore_and_reject() -> Result<(), Box<dyn std::error::Error>> {
 
 #[test]
 fn paused_restore_recovers_outstanding_sibling() -> Result<(), Box<dyn std::error::Error>> {
-    let os = Os::new()?;
-    let mut cell = os.js.spawn(
+    let sandbox = Sandbox::new()?;
+    let mut cell = sandbox.js.spawn(
         SpawnOptions::from(
             "text('once'); const b=tools.b(); await tools.a();
              for(let i=0;i<5000;i++){} text(await b)",
@@ -337,7 +468,7 @@ fn paused_restore_recovers_outstanding_sibling() -> Result<(), Box<dyn std::erro
     assert_eq!(cell.state().status, Status::Waiting);
     assert_eq!(cell.resolve(2, json!(null))?.status, Status::Paused);
     assert_eq!(cell.state().events, Vec::<Event>::new());
-    let mut restored = os.js.restore(&cell.snapshot()?)?;
+    let mut restored = sandbox.js.restore(&cell.snapshot()?)?;
     assert_eq!(restored.state().status, Status::Paused);
     for _ in 0..256 {
         if restored.proceed()?.status != Status::Paused {
@@ -375,51 +506,56 @@ fn wait<F: Future + Send>(future: F) -> F::Output {
 }
 
 #[test]
-fn machine_scopes_and_stops() -> Result<(), os::HostError> {
-    let os = Os::with_tool("price", |id, input| async move {
-        if input == "missing" {
-            return Err(format!("Unknown item in call {id}").into());
-        }
-        Ok(json!(21))
-    })?;
-    let view = os.scope(os::Scope {
-        programs: Some(vec!["js".into()]),
+fn machine_scopes_and_stops() -> Result<(), sandbox::HostError> {
+    let sandbox = Sandbox::with_program(sandbox::program("market").action(
+        "price",
+        |call, input| async move {
+            if input == "missing" {
+                return Err(format!("Unknown item in call {}", call.id).into());
+            }
+            Ok(json!(21))
+        },
+    ))?;
+    let view = sandbox.scope(sandbox::Scope {
+        programs: Some(vec!["js".into(), "market".into()]),
         ..Default::default()
     })?;
-    let bare = view.scope(os::Scope::default().tools(vec![]))?;
+    let bare = view.scope(sandbox::Scope::default().programs(vec!["js".into()]))?;
     assert_eq!(
         bare.capabilities(),
-        &os::Capabilities {
+        &sandbox::Capabilities {
             languages: vec!["js".into()],
-            host_tools: vec![],
+            programs: vec![],
         }
     );
     assert!(matches!(
-        bare.scope(os::Scope::default().tools(vec!["price".into()])),
-        Err(os::HostError::Denied)
+        bare.scope(sandbox::Scope::default().programs(vec!["market".into()])),
+        Err(sandbox::HostError::Denied)
     ));
     assert_eq!(
-        wait(view.js.exec(os::Exec {
+        wait(view.js.exec(sandbox::Exec {
             programs: Some(vec![]),
             source: "text(42)",
             ..Default::default()
         })),
-        Err(os::HostError::Denied)
+        Err(sandbox::HostError::Denied)
     );
     assert_eq!(
-        wait(
-            view.js
-                .exec(os::Exec::from("await tools.price()").tools(vec![]))
-        )?,
-        os::Receipt {
-            status: os::Outcome::Failed(os::Reason::PermissionDenied),
+        wait(view.js.exec(
+            sandbox::Exec::from("await sandbox.market.price()").programs(vec!["js".into()])
+        ))?,
+        sandbox::Receipt {
+            status: sandbox::Outcome::Failed(sandbox::Reason::PermissionDenied),
             output: vec![],
         }
     );
     for (source, text) in [
-        ("globalThis.x=1;text(2 * await tools.price())", "42"),
         (
-            "text(await tools.price('missing').catch(e => e.message))",
+            "globalThis.x=1;text(2 * await sandbox.market.price())",
+            "42",
+        ),
+        (
+            "text(await sandbox.market.price('missing').catch(e => e.message))",
             "Unknown item in call 1",
         ),
         (
@@ -429,16 +565,16 @@ fn machine_scopes_and_stops() -> Result<(), os::HostError> {
     ] {
         assert_eq!(
             wait(view.js.exec(source))?,
-            os::Receipt {
-                status: os::Outcome::Exited(0),
+            sandbox::Receipt {
+                status: sandbox::Outcome::Exited(0),
                 output: vec![Output::Text(text.into())],
             }
         );
     }
     assert_eq!(
-        wait(bare.js.exec("await tools.price()"))?,
-        os::Receipt {
-            status: os::Outcome::Failed(os::Reason::PermissionDenied),
+        wait(bare.js.exec("await sandbox.market.price()"))?,
+        sandbox::Receipt {
+            status: sandbox::Outcome::Failed(sandbox::Reason::PermissionDenied),
             output: vec![],
         }
     );
@@ -446,10 +582,10 @@ fn machine_scopes_and_stops() -> Result<(), os::HostError> {
 }
 
 #[test]
-fn machine_limits_differ_from_guest_errors() -> Result<(), os::HostError> {
-    let os = Os::new()?;
-    let bare = os.scope(os::Scope {
-        limits: os::Limits {
+fn machine_limits_differ_from_guest_errors() -> Result<(), sandbox::HostError> {
+    let sandbox = Sandbox::new()?;
+    let bare = sandbox.scope(sandbox::Scope {
+        limits: sandbox::Limits {
             fuel: Some(100_000),
             memory_bytes: Some(2 << 20),
         },
@@ -457,30 +593,30 @@ fn machine_limits_differ_from_guest_errors() -> Result<(), os::HostError> {
     })?;
     for memory in [(2 << 20) - 1, (2 << 20) + 1] {
         assert_eq!(
-            wait(bare.js.exec(os::Exec {
-                limits: os::Limits {
+            wait(bare.js.exec(sandbox::Exec {
+                limits: sandbox::Limits {
                     memory_bytes: Some(memory),
                     ..Default::default()
                 },
                 ..Default::default()
             })),
-            Err(os::HostError::Limit)
+            Err(sandbox::HostError::Limit)
         );
     }
     for (source, status) in [
         (
             "throw 'the cell ran past its step budget'",
-            os::Outcome::Failed(os::Reason::Guest),
+            sandbox::Outcome::Failed(sandbox::Reason::Guest),
         ),
-        ("for(;;){}", os::Outcome::Limited(os::Limit::Fuel)),
+        ("for(;;){}", sandbox::Outcome::Limited(sandbox::Limit::Fuel)),
         (
             "let a=[];for(;;)a.push(new Array(1000).fill(100))",
-            os::Outcome::Limited(os::Limit::MemoryBytes),
+            sandbox::Outcome::Limited(sandbox::Limit::MemoryBytes),
         ),
     ] {
         assert_eq!(
             wait(bare.js.exec(source))?,
-            os::Receipt {
+            sandbox::Receipt {
                 status,
                 output: vec![]
             }
@@ -490,19 +626,19 @@ fn machine_limits_differ_from_guest_errors() -> Result<(), os::HostError> {
 }
 
 #[test]
-fn machine_close_interrupts_a_wait() -> Result<(), os::HostError> {
+fn machine_close_interrupts_a_wait() -> Result<(), sandbox::HostError> {
     let (tx, rx) = std::sync::mpsc::sync_channel(1);
-    let owner = Os::with_tool("hold", move |_, _| {
+    let owner = Sandbox::with_program(sandbox::program("market").action("hold", move |_, _| {
         assert!(tx.try_send(()).is_ok());
         pending()
-    })?;
-    let view = owner.scope(os::Scope::default())?;
+    }))?;
+    let view = owner.scope(sandbox::Scope::default())?;
     thread::scope(|scope| {
         scope.spawn(|| {
             assert_eq!(
-                wait(view.js.exec("await tools.hold()")),
-                Ok(os::Receipt {
-                    status: os::Outcome::Cancelled,
+                wait(view.js.exec("await sandbox.market.hold()")),
+                Ok(sandbox::Receipt {
+                    status: sandbox::Outcome::Cancelled,
                     output: vec![]
                 })
             );
@@ -512,16 +648,16 @@ fn machine_close_interrupts_a_wait() -> Result<(), os::HostError> {
         owner.close();
     });
     assert_eq!(
-        wait(view.js.exec(os::Exec::default())),
-        Err(os::HostError::Closed)
+        wait(view.js.exec(sandbox::Exec::default())),
+        Err(sandbox::HostError::Closed)
     );
     Ok(())
 }
 
 #[test]
 fn session_listeners_detach_and_release_captures() -> Result<(), Box<dyn std::error::Error>> {
-    let os = Os::new()?;
-    let mut session = os.js.new_session()?;
+    let sandbox = Sandbox::new()?;
+    let mut session = sandbox.js.new_session()?;
     let (send, recv) = std::sync::mpsc::sync_channel(6);
     let observe = |tag| {
         let send = send.clone();
@@ -561,8 +697,10 @@ fn session_listeners_detach_and_release_captures() -> Result<(), Box<dyn std::er
 #[test]
 fn session_exec_preserves_bindings_and_reports_only_turn_writes()
 -> Result<(), Box<dyn std::error::Error>> {
-    let os = Os::with_tool("echo", |_, input| async move { Ok(input) })?;
-    let mut session = os
+    let sandbox = Sandbox::with_program(
+        sandbox::program("market").action("echo", |_, input| async move { Ok(input) }),
+    )?;
+    let mut session = sandbox
         .js
         .session()
         .create(SessionOptions::default().stored([("seed".into(), json!(3))].into()))?;
@@ -570,7 +708,7 @@ fn session_exec_preserves_bindings_and_reports_only_turn_writes()
     let first = wait(
         session.exec(
             ExecOptions::from(
-                "let n: number = await tools.echo(load('seed'));
+                "let n: number = await sandbox.market.echo(load('seed'));
                  const bump = () => ++n; store('a', bump())",
             )
             .language(Language::Ts)
@@ -601,7 +739,7 @@ fn session_exec_preserves_bindings_and_reports_only_turn_writes()
             .is_some_and(|e| e.message.contains("oops"))
     );
     drop(failed);
-    let mut restored = os.js.session().restore(&session.snapshot()?)?;
+    let mut restored = sandbox.js.session().restore(&session.snapshot()?)?;
     assert!(restored.current().is_none());
     let next = wait(restored.exec("text(load('a')); store('b', bump())"))?;
     assert_eq!(
@@ -618,8 +756,8 @@ fn session_exec_preserves_bindings_and_reports_only_turn_writes()
 
 #[test]
 fn session_restores_active_turn_without_replay() -> Result<(), Box<dyn std::error::Error>> {
-    let os = Os::new()?;
-    let mut session = os.js.new_session()?;
+    let sandbox = Sandbox::new()?;
+    let mut session = sandbox.js.new_session()?;
     let mut active = session.spawn(TurnOptions {
         limits: TurnLimits {
             slice: 500,
@@ -632,8 +770,8 @@ fn session_restores_active_turn_without_replay() -> Result<(), Box<dyn std::erro
     drop(active);
     assert_eq!(session.snapshot(), Err(Error::SessionUnavailable));
     assert!(matches!(session.spawn(""), Err(Error::SessionUnavailable)));
-    assert!(matches!(os.js.restore(&paused), Err(Error::Restore)));
-    let mut restored = os.js.session().restore(&paused)?;
+    assert!(matches!(sandbox.js.restore(&paused), Err(Error::Restore)));
+    let mut restored = sandbox.js.session().restore(&paused)?;
     let mut active = restored.current().ok_or(Error::SessionUnavailable)?;
     for _ in 0..256 {
         if active.proceed()?.status != Status::Paused {
@@ -641,7 +779,7 @@ fn session_restores_active_turn_without_replay() -> Result<(), Box<dyn std::erro
         }
     }
     assert_eq!(active.state().status, Status::Waiting);
-    let mut waiting = os.js.session().restore(&active.snapshot()?)?;
+    let mut waiting = sandbox.js.session().restore(&active.snapshot()?)?;
     assert!(matches!(waiting.spawn(""), Err(Error::SessionUnavailable)));
     let mut current = waiting.current().ok_or(Error::SessionUnavailable)?;
     assert_eq!(
@@ -671,8 +809,8 @@ fn session_restores_active_turn_without_replay() -> Result<(), Box<dyn std::erro
 
 #[test]
 fn session_exhaustion_requires_restore() -> Result<(), Box<dyn std::error::Error>> {
-    let os = Os::new()?;
-    let mut session = os.js.session().create(SessionOptions {
+    let sandbox = Sandbox::new()?;
+    let mut session = sandbox.js.session().create(SessionOptions {
         limits: Limits {
             max_checks: 1,
             ..Default::default()
@@ -693,7 +831,7 @@ fn session_exhaustion_requires_restore() -> Result<(), Box<dyn std::error::Error
     assert_eq!(result.status, Status::Failed);
     assert_eq!(session.snapshot(), Err(Error::SessionUnavailable));
     assert!(matches!(session.spawn(""), Err(Error::SessionUnavailable)));
-    let mut restored = os.js.session().restore(&before)?;
+    let mut restored = sandbox.js.session().restore(&before)?;
     assert_eq!(
         restored.spawn("text(42)")?.state().events,
         [Event::Output(Output::Text("42".into()))]
@@ -702,18 +840,20 @@ fn session_exhaustion_requires_restore() -> Result<(), Box<dyn std::error::Error
 }
 
 #[test]
-fn session_tools_only_narrow() -> Result<(), Box<dyn std::error::Error>> {
-    let os = Os::with_tool("echo", |_, input| async move { Ok(input) })?;
-    let script = "text(await tools.echo(7).catch(e=>e.message));
+fn session_programs_only_narrow() -> Result<(), Box<dyn std::error::Error>> {
+    let sandbox = Sandbox::with_program(
+        sandbox::program("market").action("echo", |_, input| async move { Ok(input) }),
+    )?;
+    let script = "text(await sandbox.market.echo(7).catch(e=>e.message));
                   text(await tools.other().catch(e=>e.message))";
-    let mut session = os.js.new_session()?;
+    let mut session = sandbox.js.new_session()?;
     for (allow, first) in [
         (None, "7"),
-        (Some(vec![]), "Unknown tool: echo"),
-        (Some(vec!["echo".into(), "other".into()]), "7"),
+        (Some(vec!["js".into()]), "Unknown tool: market.echo"),
+        (Some(vec!["js".into(), "market".into()]), "7"),
     ] {
         let result = wait(session.exec(ExecOptions {
-            allowed_tools: allow,
+            programs: allow,
             ..ExecOptions::from(script)
         }))?;
         assert_eq!(result.status, Status::Done);
@@ -732,9 +872,9 @@ fn session_tools_only_narrow() -> Result<(), Box<dyn std::error::Error>> {
 
 #[test]
 fn machine_budgets_survive_zero_and_restore() -> Result<(), Box<dyn std::error::Error>> {
-    let os = Os::create(os::Create {
+    let sandbox = Sandbox::create(sandbox::Create {
         programs: vec![
-            os::JavaScriptOptions {
+            sandbox::JavaScriptOptions {
                 limits: Limits {
                     max_checks: 1,
                     ..Default::default()
@@ -748,7 +888,7 @@ fn machine_budgets_survive_zero_and_restore() -> Result<(), Box<dyn std::error::
     })?;
     let script = "for(let i=0;i<100000;i++){} text(1)";
     for max_checks in [0, 10, Limits::default().max_checks] {
-        let mut session = os.js.new_session()?;
+        let mut session = sandbox.js.new_session()?;
         let result = wait(session.exec(ExecOptions {
             spawn: TurnOptions {
                 limits: TurnLimits {
@@ -766,20 +906,20 @@ fn machine_budgets_survive_zero_and_restore() -> Result<(), Box<dyn std::error::
         );
         assert_eq!(result.output, []);
     }
-    let other = Os::new()?;
+    let other = Sandbox::new()?;
     let mut prior = other
         .js
         .spawn(format!("await tools.a(); {script}").as_str())?;
-    let mut restored = os.js.restore(&prior.snapshot()?)?;
+    let mut restored = sandbox.js.restore(&prior.snapshot()?)?;
     assert_eq!(restored.state().events, []);
     assert_eq!(restored.resolve(1, json!(null))?.status, Status::Failed);
-    let full = os.js.spawn(SpawnOptions {
+    let full = sandbox.js.spawn(SpawnOptions {
         storage_bytes: 200,
         ..SpawnOptions::from("store('x', 1)")
     })?;
     assert_eq!(full.state().status, Status::Failed);
     assert!(matches!(
-        os.js.spawn(SpawnOptions {
+        sandbox.js.spawn(SpawnOptions {
             limits: Limits {
                 memory_bytes: (1 << 20) - 1,
                 ..Default::default()
@@ -794,11 +934,11 @@ fn machine_budgets_survive_zero_and_restore() -> Result<(), Box<dyn std::error::
 #[cfg(feature = "web")]
 #[test]
 fn synchronous_sources_follow_the_cell() -> Result<(), Box<dyn std::error::Error>> {
-    use zembed::{Clock, Grants, Sandbox};
-    let os = Os::create(os::Create {
+    use zembed::{Clock, Grants, JavaScriptSandbox};
+    let sandbox = Sandbox::create(sandbox::Create {
         programs: vec![
-            os::JavaScriptOptions {
-                sandbox: Sandbox {
+            sandbox::JavaScriptOptions {
+                sandbox: JavaScriptSandbox {
                     clock: Some(Clock {
                         wall: Arc::new(|| 1234.0),
                         monotonic: Arc::new(|| 17.0),
@@ -816,12 +956,13 @@ fn synchronous_sources_follow_the_cell() -> Result<(), Box<dyn std::error::Error
         ],
         ..Default::default()
     })?;
-    let mut cell = os.js.spawn(SpawnOptions::from(
+    let mut cell = sandbox.js.spawn(SpawnOptions::from(
         "await tools.resume(); text([Date.now(), performance.now(),
         Math.random(), crypto.getRandomValues(new Uint8Array(1))[0]])",
     ))?;
     let mut restored =
-        os.js
+        sandbox
+            .js
             .restore_scoped(&cell.snapshot()?, Limits::default(), Grants::default())?;
     assert_eq!(restored.state().events, []);
     let state = restored.resolve(1, json!(null))?;
@@ -830,7 +971,7 @@ fn synchronous_sources_follow_the_cell() -> Result<(), Box<dyn std::error::Error
         state.events,
         [Event::Output(Output::Text("[1234,17,0.25,9]".into()))]
     );
-    let restricted = os.js.spawn_reusing(
+    let restricted = sandbox.js.spawn_reusing(
         SpawnOptions {
             sandbox: Grants {
                 bytes: Some(false),
@@ -852,11 +993,11 @@ fn synchronous_sources_follow_the_cell() -> Result<(), Box<dyn std::error::Error
 #[cfg(feature = "node")]
 #[test]
 fn workspace_roots_and_environment_only_narrow() -> Result<(), Box<dyn std::error::Error>> {
-    use zembed::{Grants, Sandbox};
-    let os = Os::create(os::Create {
+    use zembed::{Grants, JavaScriptSandbox};
+    let sandbox = Sandbox::create(sandbox::Create {
         programs: vec![
-            os::JavaScriptOptions {
-                sandbox: Sandbox {
+            sandbox::JavaScriptOptions {
+                sandbox: JavaScriptSandbox {
                     env: [("KEEP".into(), "yes".into()), ("DROP".into(), "no".into())].into(),
                     read: vec!["/work".into()],
                     write: vec!["/work".into()],
@@ -872,7 +1013,7 @@ fn workspace_roots_and_environment_only_narrow() -> Result<(), Box<dyn std::erro
         ],
         ..Default::default()
     })?;
-    let cell = os.js.spawn(SpawnOptions {
+    let cell = sandbox.js.spawn(SpawnOptions {
         sandbox: Grants {
             env: Some(vec!["KEEP".into(), "MISSING".into()]),
             read: Some(vec!["/".into()]),
@@ -911,19 +1052,19 @@ fn concurrent_tools_and_timers() -> Result<(), Box<dyn std::error::Error>> {
             }
         })
     };
-    let os = Os::with_program(
-        os::JavaScriptOptions::default()
-            .tool("slow", slow)
-            .tool("echo", |_, input| async move { Ok(input) }),
+    let sandbox = Sandbox::with_program(
+        sandbox::program("market")
+            .action("slow", slow)
+            .action("echo", |_, input| async move { Ok(input) }),
     )?;
-    let mut session = os
+    let mut session = sandbox
         .js
         .session()
         .create(SessionOptions::default().stored([("seed".into(), json!(9))].into()))?;
     let result = wait(session.exec(
         r"
             const timer = setTimeout(() => text('bad'), 1000);
-            const winner = await Promise.race([tools.slow(), tools.echo(load('seed'))]);
+            const winner = await Promise.race([sandbox.market.slow(), sandbox.market.echo(load('seed'))]);
             clearTimeout(timer); store('answer', winner);
             await new Promise(resolve => setTimeout(resolve, 2));
             text(load('answer')); image('data:image/png;base64,AA==');
@@ -949,11 +1090,13 @@ fn concurrent_tools_and_timers() -> Result<(), Box<dyn std::error::Error>> {
 
 #[test]
 fn output_budget_spans_reports() -> Result<(), Box<dyn std::error::Error>> {
-    let os = Os::with_tool("next", |_, _| async { Ok(json!(null)) })?;
-    let mut session = os.js.new_session()?;
+    let sandbox = Sandbox::with_program(
+        sandbox::program("market").action("next", |_, _| async { Ok(json!(null)) }),
+    )?;
+    let mut session = sandbox.js.new_session()?;
     let result = wait(session.exec(
         "const s='x'.repeat(1048576);
-         for(let i=0;i<16;i++){text(s); await tools.next()} text('!')",
+         for(let i=0;i<16;i++){text(s); await sandbox.market.next()} text('!')",
     ))?;
     assert_eq!(result.status, Status::Failed);
     assert_eq!(result.output.len(), 16);
@@ -966,9 +1109,9 @@ fn output_budget_spans_reports() -> Result<(), Box<dyn std::error::Error>> {
 
 #[test]
 fn cancellation_and_limits() -> Result<(), Box<dyn std::error::Error>> {
-    let os = Os::new()?;
+    let sandbox = Sandbox::new()?;
     let mut first = true;
-    let mut session = os.js.new_session()?;
+    let mut session = sandbox.js.new_session()?;
     let result = wait(session.exec(ExecOptions {
         cancel: Some(Box::pin(poll_fn(move |_| {
             if std::mem::take(&mut first) {
@@ -980,7 +1123,7 @@ fn cancellation_and_limits() -> Result<(), Box<dyn std::error::Error>> {
         ..ExecOptions::from("for (;;) {}")
     }));
     assert_eq!(result, Err(Error::Canceled));
-    let mut session = os.js.new_session()?;
+    let mut session = sandbox.js.new_session()?;
     let result =
         wait(session.exec("for(let i=0;i<257;i++) tools.f(i); await new Promise(()=>{});"));
     let result = result?;
@@ -989,14 +1132,14 @@ fn cancellation_and_limits() -> Result<(), Box<dyn std::error::Error>> {
         result.error.map(|e| e.message),
         Some("More than 256 pending calls.".into())
     );
-    let stalled = os.js.spawn("await new Promise(()=>{})")?;
+    let stalled = sandbox.js.spawn("await new Promise(()=>{})")?;
     assert_eq!(stalled.state().status, Status::Failed);
     assert!(stalled.state().error.is_some());
     assert!(matches!(
-        os.js.spawn("setTimeout(() => {}, 4294967296)"),
+        sandbox.js.spawn("setTimeout(() => {}, 4294967296)"),
         Err(Error::TimerLimit)
     ));
-    let full = os.js.spawn(SpawnOptions {
+    let full = sandbox.js.spawn(SpawnOptions {
         storage_bytes: 1,
         ..SpawnOptions::from("store('x', 1)")
     })?;

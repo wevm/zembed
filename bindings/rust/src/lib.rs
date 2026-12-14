@@ -1,21 +1,21 @@
-//! Drive JavaScript and TypeScript cells through the JavaScript program on [`Os`].
+//! Drive JavaScript and TypeScript cells through the JavaScript program on [`Sandbox`].
 //! On bare Wasm, install `WasmHost` before starting cells and drive timers through `spawn`.
 mod listeners;
 mod native;
-pub mod os;
+#[cfg(feature = "web")]
+mod providers;
 mod report;
 mod run;
-#[cfg(feature = "web")]
-mod sandbox;
+pub mod sandbox;
 mod session;
 
 pub use listeners::{EventKind, Subscription};
 #[cfg(all(target_arch = "wasm32", target_os = "unknown"))]
 pub use native::WasmHost;
-pub use os::Os;
-pub use run::{EventHandler, ExecOptions, ExecResult, Tool, ToolError, ToolFuture};
 #[cfg(feature = "web")]
-pub use sandbox::{ByteSource, Clock, Exchange, Grants, Sandbox, Workspace};
+pub use providers::{ByteSource, Clock, Exchange, Grants, JavaScriptSandbox, Workspace};
+pub use run::{ActionError, EventHandler, ExecOptions, ExecResult};
+pub use sandbox::Sandbox;
 pub use serde_json::{Value, json};
 pub use session::{Session, SessionOptions, Sessions, Turn, TurnLimits, TurnOptions};
 use std::{collections::BTreeMap, fmt, sync::Arc};
@@ -332,7 +332,7 @@ impl fmt::Display for Error {
 
 impl std::error::Error for Error {}
 
-impl os::JavaScript {
+impl sandbox::JavaScript {
     /// Run a module to the first pause, wait or end. The cell owns a copy of its source.
     ///
     /// # Errors
@@ -494,13 +494,13 @@ impl os::JavaScript {
 /// An independent cell. Dropping the cell releases all native memory, even at a pause.
 pub struct Cell {
     handle: native::Handle,
-    owner: Option<Arc<os::Shared>>,
+    owner: Option<Arc<sandbox::Shared>>,
     state: State,
     recover_pending: bool,
 }
 
 impl Cell {
-    fn new(handle: native::Handle, owner: Option<Arc<os::Shared>>) -> Self {
+    fn new(handle: native::Handle, owner: Option<Arc<sandbox::Shared>>) -> Self {
         Self {
             handle,
             owner,

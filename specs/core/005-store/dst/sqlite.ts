@@ -1,6 +1,6 @@
-/** A local storage experiment. No Os engine or network service. @module */
+/** A local storage experiment. No Sandbox engine or network service. @module */
 import * as crypto from 'node:crypto'
-import type * as Os from './Os.js'
+import type * as Sandbox from './Sandbox.js'
 import type * as Stores from './stores.js'
 
 /** SHA-256 of exactly the bytes supplied, encoded as lowercase hex. */
@@ -20,7 +20,7 @@ const schema = `PRAGMA busy_timeout=5000; PRAGMA journal_mode=WAL; PRAGMA synchr
 export function sqlite(
   db: Stores.sqlite.Database,
   options: Stores.sqlite.Options = {},
-): Os.Store {
+): Sandbox.Store {
   const tenant = 'tenant' in options ? options.tenant : ''
   if (typeof tenant !== 'string' || !tenant.isWellFormed()) throw new Error('invalid-tenant')
   if ('tenant' in options && !tenant) throw new Error('invalid-tenant')

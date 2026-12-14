@@ -1,4 +1,4 @@
-//! Drive Os.restore past authentication with a damaged head, catalog or leaf.
+//! Drive Sandbox.restore past authentication with a damaged head, catalog or leaf.
 //! Recompute the hashes up to the head. A refusal must not take ownership.
 const std = @import("std");
 const sdk = @import("sdk");
@@ -18,14 +18,14 @@ fn exercise(_: void, smith: *testing.Smith) anyerror!void { // tidy: vtable
     const gpa = testing.allocator;
     var store = try sdk.stores.memory(gpa, testing.io);
     defer store.deinit();
-    var os = try sdk.Os.create(gpa, testing.io, .{
+    var box = try sdk.Sandbox.create(gpa, testing.io, .{
         .files = &.{.{ .path = "/work/log", .data = "A" }},
         .store = &store,
     });
-    defer os.deinit();
+    defer box.deinit();
     var buf: [8]u8 = undefined;
-    const observed = try os.fs.readText(.{ .path = "log", .buffer = &buf });
-    _ = try os.fs.edit(.{
+    const observed = try box.fs.readText(.{ .path = "log", .buffer = &buf });
+    _ = try box.fs.edit(.{
         .file = observed.file,
         .old_text = "A",
         .new_text = "B",
@@ -59,7 +59,7 @@ fn exercise(_: void, smith: *testing.Smith) anyerror!void { // tidy: vtable
         .{ .data = index, .digest = index_key },
         .{ .data = catalog, .digest = catalog_key },
     });
-    var next = sdk.Os.restore(gpa, testing.io, .{ .store = &store }) catch |err| {
+    var next = sdk.Sandbox.restore(gpa, testing.io, .{ .store = &store }) catch |err| {
         if (err == error.OutOfMemory) return err;
         const after = (try v.load(ctx, gpa, "default")).?;
         defer gpa.free(after.bytes);
@@ -69,7 +69,10 @@ fn exercise(_: void, smith: *testing.Smith) anyerror!void { // tidy: vtable
     };
     defer next.deinit();
     try testing.expect(level != 3);
-    try testing.expectError(error.OwnershipLost, os.fs.readFile(.{ .path = "log", .buffer = &buf }));
+    try testing.expectError(error.OwnershipLost, box.fs.readFile(.{
+        .path = "log",
+        .buffer = &buf,
+    }));
 }
 
 test "fuzz: claim only after verification of stored private files" {

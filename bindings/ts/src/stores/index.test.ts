@@ -3,19 +3,21 @@ import * as Fs from 'node:fs'
 import * as Host from 'node:os'
 import * as Path from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
-import { Os } from 'zembed'
-import { Os as Lite } from 'zembed/lite'
+import { Sandbox } from 'zembed'
+import { Sandbox as Lite } from 'zembed/lite'
 import { fs } from 'zembed/programs'
 import { memory, sqlite } from 'zembed/stores'
 
 describe('memory', () => {
   test('claims only the selected machine and drains pending writes on close', async () => {
     const store = memory()
-    await expect(Os.create({ id: 'work' })).rejects.toMatchObject({ code: 'unsupported' })
-    await expect(Os.create({ id: '', store })).rejects.toMatchObject({ code: 'unsupported' })
+    await expect(Sandbox.create({ id: 'work' })).rejects.toMatchObject({ code: 'unsupported' })
+    await expect(Sandbox.create({ id: '', store })).rejects.toMatchObject({ code: 'unsupported' })
     await using os = await Lite.create({ id: 'work', programs: [fs()], store })
-    await expect(Os.restore({ store })).rejects.toMatchObject({ code: 'not-found' })
-    await expect(Os.create({ id: 'work', store })).rejects.toMatchObject({ code: 'already-exists' })
+    await expect(Sandbox.restore({ store })).rejects.toMatchObject({ code: 'not-found' })
+    await expect(Sandbox.create({ id: 'work', store })).rejects.toMatchObject({
+      code: 'already-exists',
+    })
     const data = new Uint8Array([255])
     const writes = Promise.all([
       os.fs.writeFile({ data, mode: 'create', path: 'log' }),
@@ -29,21 +31,23 @@ describe('memory', () => {
     await using next = await Lite.restore({ id: 'work', programs: [fs()], store })
     expect(next.id).toBe('work')
     expect(await next.fs.readFile({ path: 'log' })).toStrictEqual(new Uint8Array([255, 65]))
-    await using other = await Os.create({ store })
+    await using other = await Sandbox.create({ store })
     expect(other.id).toBe('default')
     await expect(other.fs.readFile({ path: 'log' })).rejects.toMatchObject({ code: 'not-found' })
   })
 
   test('replays only the exact last edit with current permission', async () => {
     const store = memory()
-    await using os = await Os.create({ files: { '/work/log': 'A' }, store })
+    await using os = await Sandbox.create({ files: { '/work/log': 'A' }, store })
     const { file } = await os.fs.readText({ path: 'log' })
     const edit = { file, newText: 'B', oldText: 'A', request: { sequence: 1, stream: 'a' } }
     const result = await os.fs.edit(edit)
     expect(result.status).toBe('committed')
-    await expect(Os.restore({ permissions: {}, store })).rejects.toMatchObject({ code: 'denied' })
+    await expect(Sandbox.restore({ permissions: {}, store })).rejects.toMatchObject({
+      code: 'denied',
+    })
     await os.fs.appendFile({ data: 'C', path: 'log' })
-    await using next = await Os.restore({ store })
+    await using next = await Sandbox.restore({ store })
     await expect(os.fs.readText({ path: 'log' })).rejects.toMatchObject({ code: 'ownership-lost' })
     await expect(os.fs.edit(edit)).rejects.toMatchObject({ code: 'ownership-lost' })
     const denied = next.scope({ permissions: { read: ['/work'] } })
@@ -57,7 +61,7 @@ describe('memory', () => {
     ).rejects.toMatchObject({ code: 'gap' })
     const second = { ...edit, request: { sequence: 2, stream: 'a' } }
     expect(await next.fs.edit(second)).toStrictEqual({ status: 'conflict' })
-    await using last = await Os.restore({ store })
+    await using last = await Sandbox.restore({ store })
     await expect(last.fs.edit(edit)).rejects.toMatchObject({ code: 'retired' })
     expect(await last.fs.edit(second)).toStrictEqual({ status: 'conflict' })
     expect((await last.fs.readText({ path: 'log' })).text).toBe('BC')
@@ -66,14 +70,14 @@ describe('memory', () => {
   test('preserves the suffix across leaf splits, tail extension and a staged upload', async () => {
     const store = memory()
     const tail = '雪\n'.repeat(270_000)
-    await using os = await Os.create({ files: { '/work/log': `A\n${tail}` }, store })
+    await using os = await Sandbox.create({ files: { '/work/log': `A\n${tail}` }, store })
     for (let i = 0; i < 10; i++) {
       const { file } = await os.fs.readText({ lineCount: 1, path: 'log' })
       const result = await os.fs.edit({ file, newText: 'AX', oldText: 'A' })
       expect(result.status).toBe('committed')
       await os.fs.appendFile({ data: '!', path: 'log' })
     }
-    await using next = await Os.restore({ store })
+    await using next = await Sandbox.restore({ store })
     const bytes = await next.fs.readFile({ path: 'log' })
     expect(new TextDecoder().decode(bytes)).toBe(`A${'X'.repeat(10)}\n${tail}${'!'.repeat(10)}`)
     expect((await next.fs.readText({ path: 'log', startLine: 270_002 })).text).toBe('!!!!!!!!!!')
@@ -87,7 +91,7 @@ describe('sqlite', () => {
     using db = new DatabaseSync(path)
     const key = crypto.getRandomValues(new Uint8Array(32))
     const store = sqlite(db, { key })
-    await using os = await Os.create({ store })
+    await using os = await Sandbox.create({ store })
     await os.fs.writeText({ path: 'log', text: 'A' })
     db.exec(`CREATE TEMP TRIGGER stop AFTER UPDATE ON zembed_heads
              BEGIN SELECT RAISE(ABORT, 'refuse commit'); END`)
@@ -96,7 +100,7 @@ describe('sqlite', () => {
     })
     await expect(os.fs.readFile({ path: 'log' })).rejects.toMatchObject({ code: 'ownership-lost' })
     using peer = new DatabaseSync(path)
-    await using next = await Os.restore({ store: sqlite(peer, { key }) })
+    await using next = await Sandbox.restore({ store: sqlite(peer, { key }) })
     expect((await next.fs.readText({ path: 'log' })).text).toBe('A')
   })
 
@@ -104,15 +108,15 @@ describe('sqlite', () => {
     using dir = Fs.mkdtempDisposableSync(Path.join(Host.tmpdir(), 'zembed-store-'))
     using db = new DatabaseSync(Path.join(dir.path, 'files.db'))
     const store = sqlite(db, { key: crypto.getRandomValues(new Uint8Array(32)) })
-    await using os = await Os.create({ files: { '/work/a': 'A', '/work/b': 'B' }, store })
+    await using os = await Sandbox.create({ files: { '/work/a': 'A', '/work/b': 'B' }, store })
     expect((await os.fs.readText({ path: 'a' })).text).toBe('A')
     const before = await store.load('default')
     const wrong = sqlite(db, { key: crypto.getRandomValues(new Uint8Array(32)) })
-    await expect(Os.restore({ store: wrong })).rejects.toMatchObject({ code: 'corrupt' })
+    await expect(Sandbox.restore({ store: wrong })).rejects.toMatchObject({ code: 'corrupt' })
     db.exec("UPDATE zembed_blocks SET data=x'43' WHERE data=x'42'")
-    await expect(Os.restore({ store })).rejects.toMatchObject({ code: 'corrupt' })
+    await expect(Sandbox.restore({ store })).rejects.toMatchObject({ code: 'corrupt' })
     db.exec("DELETE FROM zembed_blocks WHERE data=x'43'")
-    await expect(Os.restore({ store })).rejects.toMatchObject({ code: 'corrupt' })
+    await expect(Sandbox.restore({ store })).rejects.toMatchObject({ code: 'corrupt' })
     expect(await store.load('default')).toStrictEqual(before)
   })
 })

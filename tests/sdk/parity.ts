@@ -5,10 +5,10 @@
  */
 import * as assert from 'node:assert/strict'
 import * as child from 'node:child_process'
-import { Os, type State } from '../../bindings/ts/dist/index.js'
+import { Sandbox, type State } from '../../bindings/ts/dist/index.js'
 import { javascript } from '../../bindings/ts/dist/programs/index.js'
 
-await using os = await Os.create({ programs: [javascript({ typescript: true })] })
+await using os = await Sandbox.create({ programs: [javascript({ typescript: true })] })
 const cases = [
   {
     source: `

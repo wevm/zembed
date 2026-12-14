@@ -5,11 +5,11 @@ use std::{
     pin::pin,
     task::{Context, Poll, Waker},
 };
-use zembed::{EventKind, Os};
+use zembed::{EventKind, Sandbox};
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
-    let os = Os::new()?;
-    let mut session = os.js.new_session()?;
+    let sandbox = Sandbox::new()?;
+    let mut session = sandbox.js.new_session()?;
     let subscription = session.on(EventKind::Text, |event| {
         let _ = writeln!(std::io::stdout(), "{event:?}");
     });

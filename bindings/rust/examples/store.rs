@@ -1,7 +1,7 @@
 //! Recover a guarded edit after another owner appends to the same file.
 use zembed::{
-    Os,
-    os::{Create, HostError, Store, files::EditRequest},
+    Sandbox,
+    sandbox::{Create, HostError, Store, files::EditRequest},
 };
 
 fn main() -> Result<(), HostError> {
@@ -18,22 +18,27 @@ fn main() -> Result<(), HostError> {
     }
     .install();
     let store = Store::memory()?;
-    let os = Os::create(Create {
+    let sandbox = Sandbox::create(Create {
         files: vec![("/work/log".into(), b"A".to_vec())],
         store: Some(store.clone()),
         ..Create::default()
     })?;
-    let file = os.fs.read_text("log", None)?.file;
+    let file = sandbox.fs.read_text("log", None)?.file;
     let request = Some(EditRequest {
         stream: "review",
         sequence: 1,
     });
-    let first = os.fs.edit_with_request(&file, "A", "B", false, request)?;
-    let next = Os::restore(Create {
+    let first = sandbox
+        .fs
+        .edit_with_request(&file, "A", "B", false, request)?;
+    let next = Sandbox::restore(Create {
         store: Some(store),
         ..Create::default()
     })?;
-    assert_eq!(os.fs.read_text("log", None), Err(HostError::OwnershipLost));
+    assert_eq!(
+        sandbox.fs.read_text("log", None),
+        Err(HostError::OwnershipLost)
+    );
     next.fs.append_file(b"log", b"C")?;
     assert_eq!(
         next.fs.edit_with_request(&file, "A", "B", false, request)?,

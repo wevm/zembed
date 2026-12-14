@@ -43,7 +43,7 @@ pub const Limits = struct {
 
 /// Trusted providers for one workspace. Their context and slices must outlive every cell.
 /// Web and Node images use these providers. No process environment or filesystem leaks in.
-pub const Sandbox = struct {
+pub const JavaScriptSandbox = struct {
     context: ?*anyopaque = null,
     cwd: ?[]const u8 = null,
     env: []const Variable = &.{},
@@ -79,7 +79,7 @@ pub const Grants = struct {
 // The VM keeps this address across moves of the SDK cell. Only JSON crosses the bridge.
 const Adapter = struct {
     allocator: Allocator,
-    sandbox: Sandbox,
+    sandbox: JavaScriptSandbox,
     grants: Grants,
 
     fn call(
@@ -335,18 +335,20 @@ pub const TurnOptions = struct {
     source: []const u8,
     language: Language = .js,
     limits: struct { max_checks: ?u64 = null, slice: ?u64 = null } = .{},
-    /// Only `exec` dispatches tools and events. A turn can narrow the session host.
+    /// Automatic turns may narrow the available programs. Include js to run the turn.
+    programs: ?Sandbox.Names = null,
+    /// Only `exec` dispatches actions and events. A turn can narrow the session host.
     host: ?Host = null,
 };
 
 const CellContext = struct {
     allocator: Allocator,
-    shared: *Os.Shared,
+    shared: *Sandbox.Shared,
     config: Config = .{},
 
     const Config = struct {
         host: Host = .{},
-        sandbox: ?Sandbox = null,
+        sandbox: ?JavaScriptSandbox = null,
         limits: Limits = .{},
         storage_bytes: ?u32 = null,
         max_report_bytes: u32 = 16 << 20,
@@ -362,10 +364,10 @@ const CellContext = struct {
     fn scope(runtime: CellContext, request: ?Host) Error!Host {
         const allowed = runtime.config.host;
         const host = request orelse return allowed;
-        if (host.tool != null and host.tool != allowed.tool) return error.CapabilityDenied;
+        if (host.actions and !allowed.actions) return error.CapabilityDenied;
         if (host.on_event != null and host.on_event != allowed.on_event)
             return error.CapabilityDenied;
-        if (host.tool != null or host.on_event != null) {
+        if (host.on_event != null) {
             if (host.context != allowed.context) return error.CapabilityDenied;
         }
         return host;
@@ -440,10 +442,10 @@ const CellContext = struct {
         return cell;
     }
 
-    fn drive(cell: *Cell, host: Host, run: *Os.Run) (Error || Io.Cancelable)!Result {
+    fn drive(cell: *Cell, host: Host, run: *Sandbox.Run) (Error || Io.Cancelable)!Result {
         const runtime = cell.runtime;
         const io = run.shared.io;
-        var driver = try Driver.init(runtime, io, host);
+        var driver = try Driver.init(runtime, io);
         defer driver.deinit();
         run.attach(&driver.wake);
         defer run.detach();
@@ -453,9 +455,12 @@ const CellContext = struct {
         steps: while (true) {
             try io.checkCancel();
             const current = cell.state();
-            if (cell.raw.session) {
-                if (run.shared.closed.isSet()) return error.Canceled;
-            } else if (!run.admit(current.events)) break;
+            if (!run.admit(current.events)) {
+                if (cell.raw.session and run.status.? == .cancelled) return error.Canceled;
+                result.status = .failed;
+                result.@"error" = .{ .message = "Program call refused." };
+                break;
+            }
             for (current.events) |event| {
                 if (run.session) |session| session.emit(event);
                 if (host.on_event) |notify| try notify(host.context, event);
@@ -592,18 +597,25 @@ pub const Session = struct {
     }
 
     /// Drive one turn. The caller owns the result, including only this turn's writes.
-    pub fn exec(self: *Session, options: TurnOptions) (Error || Io.Cancelable)!Result {
+    pub fn exec(self: *Session, options: TurnOptions) (Sandbox.Admission || Io.Cancelable)!Result {
         const shared = self.cell.runtime.shared;
         try shared.io.checkCancel();
         const host = try self.cell.runtime.scope(options.host);
+        var scratch = Arena.init(shared.allocator);
+        defer scratch.deinit();
+        const policy = try shared.js.scoped.policy().narrow(scratch.allocator(), .{
+            .programs = options.programs,
+        });
+        if (policy.grants.languages.len == 0) return error.Denied;
         try self.begin(options, true);
         // The automatic driver owns the session even across host callbacks. On cancellation
         // or a driver failure, only an explicit restore can recover the previous checkpoint.
         self.unavailable = true;
-        var run: Os.Run = .{
+        var run: Sandbox.Run = .{
             .shared = shared,
             .session = self,
-            .tools = shared.js.scoped.policy().grants.host_tools,
+            .policy = &policy,
+            .actions = host.actions,
         };
         const result = try CellContext.drive(&self.cell, host, &run);
         if (result.status == self.cell.current.status and self.cell.raw.run.phase == .done)
@@ -966,10 +978,19 @@ const Report = struct {
 /// `run` returns, or borrows the call's input, which stays valid through settlement.
 pub const Answer = union(enum) { value: []const u8, message: []const u8 };
 
+/// An action borrows the caller's view, its descendants and JSON input until it returns.
+pub const Invocation = struct {
+    sandbox: Sandbox.View,
+    id: u32,
+    name: []const u8,
+    input: []const u8,
+    omitted: bool,
+};
+
 pub const Host = struct {
     context: ?*anyopaque = null,
-    /// Tools may run concurrently. They must honor cancellation through the supplied I/O.
-    tool: ?*const fn (?*anyopaque, Io, Call) Io.Cancelable!Answer = null,
+    /// An explicit empty host disables automatic program dispatch.
+    actions: bool = false,
     /// The control thread delivers each event once. Event slices last through this call.
     on_event: ?*const fn (?*anyopaque, Event) Io.Cancelable!void = null,
 };
@@ -1029,7 +1050,6 @@ pub const Result = struct {
 const Driver = struct {
     gpa: Allocator,
     io: Io,
-    host: Host,
     workers: Io.Group = .init,
     wake: Io.Event = .unset,
     answers: Io.Queue(Completion),
@@ -1037,14 +1057,13 @@ const Driver = struct {
     timers: std.ArrayList(Timer) = .empty,
 
     const Timer = struct { id: u32, deadline: Io.Clock.Timestamp };
-    const Completion = struct { id: u32, answer: Io.Cancelable!Answer };
+    const Completion = struct { id: u32, answer: Io.Cancelable!Answer, owned: ?[]const u8 };
 
-    fn init(runtime: CellContext, io: Io, host: Host) Error!Driver {
+    fn init(runtime: CellContext, io: Io) Error!Driver {
         const buffer = try runtime.allocator.alloc(Completion, max_pending);
         return .{
             .gpa = runtime.allocator,
             .io = io,
-            .host = host,
             .answers = .init(buffer),
             .buffer = buffer,
         };
@@ -1052,22 +1071,27 @@ const Driver = struct {
 
     fn deinit(driver: *Driver) void {
         driver.workers.cancel(driver.io);
+        var pending: [1]Completion = undefined;
+        while ((driver.answers.getUncancelable(driver.io, &pending, 0) catch unreachable) != 0) {
+            if (pending[0].owned) |bytes| driver.gpa.free(bytes);
+        }
         driver.gpa.free(driver.buffer);
         driver.timers.deinit(driver.gpa);
     }
 
-    fn invoke(driver: *Driver, call: Call) Io.Cancelable!void {
+    fn invoke(driver: *Driver, run: *Sandbox.Run, call: Call) Io.Cancelable!void {
         assert(call.timer_ms == null);
-        const tool = driver.host.tool.?;
-        const answer = tool(driver.host.context, driver.io, call);
+        var owned: ?[]const u8 = null;
+        const answer = run.dispatch(call, &owned);
         driver.answers.putOneUncancelable(driver.io, .{
             .id = call.id,
             .answer = answer,
+            .owned = owned,
         }) catch unreachable;
         driver.wake.set(driver.io);
     }
 
-    fn step(driver: *Driver, cell: *Cell, run: *Os.Run) (Error || Io.Cancelable)!void {
+    fn step(driver: *Driver, cell: *Cell, run: *Sandbox.Run) (Error || Io.Cancelable)!void {
         assert(cell.current.status == .waiting);
         assert(cell.calls.items.len != 0);
         var i: u32 = 0;
@@ -1088,16 +1112,14 @@ const Driver = struct {
                         .raw = .fromMilliseconds(delay),
                     }),
                 });
-            } else if (driver.host.tool != null and
-                (!cell.raw.session or Os.contains(run.tools, call.tool)))
-            {
-                driver.workers.async(driver.io, invoke, .{ driver, call });
+            } else if (run.action(call) != null) {
+                driver.workers.async(driver.io, invoke, .{ driver, run, call });
             }
         }
         if (cell.raw.session) {
             for (cell.current.pending) |call| {
                 if (call.timer_ms != null) continue;
-                if (driver.host.tool != null and Os.contains(run.tools, call.tool)) continue;
+                if (run.action(call) != null) continue;
                 const message = try driver.gpa.print("Unknown tool: {s}", .{call.tool});
                 defer driver.gpa.free(message);
                 return cell.reject(.{ .id = call.id, .message = message });
@@ -1119,6 +1141,7 @@ const Driver = struct {
             };
             if (n != 0) {
                 const id = ready[0].id;
+                defer if (ready[0].owned) |bytes| driver.gpa.free(bytes);
                 return switch (try ready[0].answer) {
                     .value => |value| cell.resolve(.{ .id = id, .value = value }),
                     .message => |message| cell.reject(.{ .id = id, .message = message }),
@@ -1132,19 +1155,24 @@ const Driver = struct {
     }
 };
 
-/// Install a named tool registry. The machine copies the names and borrows the callback context.
-pub fn javascript(program: Os.JavaScriptOptions) Os.Program {
-    return .{ .js = program };
+/// Configure JavaScript cells and sessions.
+pub fn javascript(options: Sandbox.JavaScriptOptions) Sandbox.Program {
+    return .{ .js = options };
+}
+
+/// Register named actions. The machine copies names and borrows callback contexts.
+pub fn program(options: Sandbox.Custom) Sandbox.Program {
+    return .{ .custom = options };
 }
 
 /// Install a private tree at /work without a host filesystem or interpreter.
-pub fn fs() Os.Program {
+pub fn fs() Sandbox.Program {
     return .fs;
 }
 
 /// A machine owns its programs. Only the owner can create sessions and restore snapshots.
 /// Close requests cancellation. Await active calls before deinit, which invalidates all borrows.
-pub const Os = struct {
+pub const Sandbox = struct {
     owner: *Shared,
     id: ?[]const u8,
     js: *const JavaScript,
@@ -1158,7 +1186,8 @@ pub const Os = struct {
         allocator: Allocator,
         arena: Arena,
         io: Io,
-        host: Host,
+        custom: []const Custom = &.{},
+        typescript: bool,
         js: JavaScript,
         has_js: bool,
         tree: ?volume.Volume = null,
@@ -1169,30 +1198,45 @@ pub const Os = struct {
         active: std.DoublyLinkedList = .{},
     };
 
-    pub const Program = union(enum) { js: JavaScriptOptions, fs };
+    pub const Program = union(enum) { js: JavaScriptOptions, fs, custom: Custom };
+    pub const Custom = struct { name: []const u8, actions: []const Action };
+    pub const Action = struct {
+        name: []const u8,
+        context: ?*anyopaque = null,
+        /// Actions can run concurrently and must honor cancellation through the supplied I/O.
+        run: *const fn (?*anyopaque, Io, Invocation) Io.Cancelable!Answer,
+    };
+    pub const Invoke = struct {
+        /// The qualified program.action name.
+        name: []const u8,
+        input: ?[]const u8 = null,
+        id: u32 = 1,
+    };
     pub const Permissions = struct { read: Names = &.{}, write: Names = &.{} };
     pub const Seed = struct { path: []const u8, data: []const u8 };
 
-    /// One Zig dispatch function serves the named tools. The machine borrows provider data.
     pub const JavaScriptOptions = struct {
-        tools: Names = &.{},
+        /// Fresh runs accept erasable types. Manual cells and turns select their language.
+        typescript: bool = true,
         context: ?*anyopaque = null,
-        tool: ?*const fn (?*anyopaque, Io, Call) Io.Cancelable!Answer = null,
         /// Only manual cells and sessions use these options. Fresh runs stay isolated.
-        sandbox: ?Sandbox = null,
+        sandbox: ?JavaScriptSandbox = null,
         limits: Limits = .{},
         storage_bytes: ?u32 = null,
         max_report_bytes: u32 = 16 << 20,
         restore_memory_bytes: ?u64 = null,
         on_event: ?*const fn (?*anyopaque, Event) Io.Cancelable!void = null,
     };
-    pub const Capabilities = struct { languages: Names, host_tools: Names };
+    pub const Capabilities = struct {
+        languages: Names,
+        /// Custom program names in registration order.
+        programs: Names,
+    };
     /// Each omitted list inherits its parent. An empty list disables that category.
     pub const Scope = struct {
         cwd: ?[]const u8 = null,
         permissions: ?Permissions = null,
         programs: ?Names = null,
-        tools: ?Names = null,
         limits: struct { fuel: ?u64 = null, memory_bytes: ?u32 = null } = .{},
     };
     pub const Create = struct {
@@ -1208,7 +1252,6 @@ pub const Os = struct {
     pub const Exec = struct {
         source: []const u8,
         programs: ?Names = null,
-        tools: ?Names = null,
         limits: @FieldType(Scope, "limits") = .{},
     };
     pub const Outcome = union(enum) {
@@ -1239,32 +1282,71 @@ pub const Os = struct {
         }
     }
 
-    fn copy(gpa: Allocator, names: Names) Admission!Names {
-        const owned = try gpa.alloc([]const u8, names.len);
-        for (names, 0..) |name, i| owned[i] = try gpa.dupe(u8, name);
-        return owned;
-    }
-
     /// The allocator and I/O implementation must outlive this owner and all active runs.
-    pub fn create(gpa: Allocator, io: Io, options: Create) Admission!Os {
+    pub fn create(gpa: Allocator, io: Io, options: Create) Admission!Sandbox {
         return install(gpa, io, options, true, false);
     }
 
     /// Claim a stored private volume. JavaScript starts fresh, without replaying any work.
-    pub fn restore(gpa: Allocator, io: Io, options: Create) Admission!Os {
+    pub fn restore(gpa: Allocator, io: Io, options: Create) Admission!Sandbox {
         return install(gpa, io, options, true, true);
     }
 
     /// Install only explicit programs. An empty list grants neither files nor JavaScript.
-    pub fn createLite(gpa: Allocator, io: Io, options: Create) Admission!Os {
+    pub fn createLite(gpa: Allocator, io: Io, options: Create) Admission!Sandbox {
         return install(gpa, io, options, false, false);
     }
 
-    pub fn restoreLite(gpa: Allocator, io: Io, options: Create) Admission!Os {
+    pub fn restoreLite(gpa: Allocator, io: Io, options: Create) Admission!Sandbox {
         return install(gpa, io, options, false, true);
     }
 
-    fn install(gpa: Allocator, io: Io, options: Create, defaults: bool, claim: bool) Admission!Os {
+    fn validName(name: []const u8) bool {
+        if (name.len == 0 or std.ascii.isDigit(name[0])) return false;
+        for (name) |c| if (!std.ascii.isAlphanumeric(c) and c != '_') return false;
+        // The proxy reserves Object.prototype and promise hooks.
+        return !contains(&.{
+            "then",                 "__proto__",        "constructor",
+            "toString",             "valueOf",          "hasOwnProperty",
+            "propertyIsEnumerable", "isPrototypeOf",    "toLocaleString",
+            "__defineGetter__",     "__defineSetter__", "__lookupGetter__",
+            "__lookupSetter__",
+        }, name);
+    }
+
+    fn register(shared: *Shared, programs: []const Program) Admission!Names {
+        const gpa = shared.arena.allocator();
+        var names: std.ArrayList([]const u8) = .empty;
+        var custom: std.ArrayList(Custom) = .empty;
+        for (programs) |entry| {
+            if (entry != .custom) continue;
+            const spec = entry.custom;
+            if (!validName(spec.name) or spec.actions.len == 0 or contains(&.{
+                "js", "fs", "scope", "close", "capabilities", "id", "invoke",
+            }, spec.name) or contains(names.items, spec.name)) return error.Unsupported;
+            const name = try gpa.dupe(u8, spec.name);
+            const actions = try gpa.dupe(Action, spec.actions);
+            for (actions, 0..) |*item, i| {
+                if (!validName(item.name)) return error.Unsupported;
+                for (actions[0..i]) |prior| {
+                    if (std.mem.eql(u8, item.name, prior.name)) return error.Unsupported;
+                }
+                item.name = try gpa.dupe(u8, item.name);
+            }
+            try names.append(gpa, name);
+            try custom.append(gpa, .{ .name = name, .actions = actions });
+        }
+        shared.custom = custom.items;
+        return names.items;
+    }
+
+    fn install(
+        gpa: Allocator,
+        io: Io,
+        options: Create,
+        defaults: bool,
+        claim: bool,
+    ) Admission!Sandbox {
         if (claim and options.files.len != 0) return error.Unsupported;
         if ((claim or options.id != null) and options.store == null) return error.Unsupported;
         var js: ?JavaScriptOptions = null;
@@ -1276,26 +1358,26 @@ pub const Os = struct {
             .fs => if (files) return error.Unsupported else {
                 files = true;
             },
+            .custom => {},
         };
         if (defaults) {
             if (js == null) js = .{};
             files = true;
         }
         if (!files and (options.files.len != 0 or options.store != null)) return error.Unsupported;
-        const program = js orelse JavaScriptOptions{};
-        try validate(program.tools);
-        if (program.tools.len != 0 and program.tool == null) return error.Unsupported;
+        const javascript_options = js orelse JavaScriptOptions{};
         const shared = try gpa.create(Shared);
         errdefer gpa.destroy(shared);
         shared.* = .{
             .allocator = gpa,
             .arena = .init(gpa),
             .io = io,
-            .host = .{ .tool = program.tool, .context = program.context },
+            .typescript = javascript_options.typescript,
             .js = undefined,
             .has_js = js != null,
         };
         errdefer shared.arena.deinit();
+        const names = try register(shared, options.programs);
         errdefer if (shared.tree) |*tree| tree.deinit();
         errdefer if (shared.stored) |store| store.deinit();
         if (files) {
@@ -1322,7 +1404,7 @@ pub const Os = struct {
             .files = files,
             .grants = .{
                 .languages = if (js != null) &.{"js"} else &.{},
-                .host_tools = try copy(shared.arena.allocator(), program.tools),
+                .programs = names,
             },
         };
         const root = try ceiling.view(.{
@@ -1330,7 +1412,7 @@ pub const Os = struct {
             .cwd = options.cwd,
             .permissions = options.permissions,
         });
-        shared.js = configure(root.js, program);
+        shared.js = configure(root.js, javascript_options);
         if (shared.stored) |store| try store.publish();
         return .{
             .id = if (shared.stored) |store| store.id else null,
@@ -1341,39 +1423,46 @@ pub const Os = struct {
         };
     }
 
-    fn configure(scoped: *const Scoped, program: JavaScriptOptions) JavaScript {
+    fn configure(scoped: *const Scoped, javascript_options: JavaScriptOptions) JavaScript {
         const policy = scoped.policy();
         const shared = policy.shared;
         // Cell.budget adds an interval. Zero means unbounded, so reject it on cell entry.
         const checks = (policy.fuel / 10_000) -| 1;
-        var limits = program.limits;
+        var limits = javascript_options.limits;
         limits.max_checks = @min(checks, Limits.cap(limits.max_checks orelse 0, checks));
         limits.memory_bytes = @min(policy.memory, limits.memory_bytes orelse policy.memory);
-        var host = shared.host;
-        host.on_event = program.on_event;
         return .{
             .scoped = scoped,
             .session = .{ .runtime = .{
                 .allocator = shared.allocator,
                 .shared = shared,
                 .config = .{
-                    .host = host,
-                    .sandbox = program.sandbox,
+                    .host = .{
+                        .actions = true,
+                        .context = javascript_options.context,
+                        .on_event = javascript_options.on_event,
+                    },
+                    .sandbox = javascript_options.sandbox,
                     .limits = limits,
-                    .storage_bytes = program.storage_bytes,
-                    .max_report_bytes = program.max_report_bytes,
-                    .restore_memory_bytes = program.restore_memory_bytes,
+                    .storage_bytes = javascript_options.storage_bytes,
+                    .max_report_bytes = javascript_options.max_report_bytes,
+                    .restore_memory_bytes = javascript_options.restore_memory_bytes,
                 },
             } },
         };
     }
 
     /// The owner retains each view's grants until deinit. Views have no close operation.
-    pub fn scope(self: Os, options: Scope) Admission!View {
+    pub fn scope(self: Sandbox, options: Scope) Admission!View {
         return self.js.scoped.policy().view(options);
     }
 
-    pub fn close(self: Os) void {
+    /// Invoke a custom action. Its reply borrows the input or the provider's bytes.
+    pub fn invoke(self: Sandbox, options: Invoke) (Admission || Io.Cancelable)!Answer {
+        return self.js.scoped.policy().borrow().invoke(options);
+    }
+
+    pub fn close(self: Sandbox) void {
         const shared = self.owner;
         shared.mutex.lockUncancelable(shared.io);
         defer shared.mutex.unlock(shared.io);
@@ -1387,7 +1476,7 @@ pub const Os = struct {
         }
     }
 
-    pub fn deinit(self: *Os) void {
+    pub fn deinit(self: *Sandbox) void {
         const shared = self.owner;
         self.close();
         assert(shared.active.first == null);
@@ -1407,38 +1496,56 @@ pub const Os = struct {
         pub fn scope(self: View, options: Scope) Admission!View {
             return self.js.policy().view(options);
         }
+
+        /// Invoke a custom action under this view's grants and any enclosing call's budget.
+        pub fn invoke(self: View, options: Invoke) (Admission || Io.Cancelable)!Answer {
+            const policy = self.js.policy();
+            if (policy.shared.closed.isSet()) return error.Closed;
+            try policy.shared.io.checkCancel();
+            const call: Call = .{
+                .id = options.id,
+                .tool = options.name,
+                .input = options.input orelse "null",
+                .omitted = options.input == null,
+            };
+            var run: Run = .{ .shared = policy.shared, .policy = policy };
+            const route = run.action(call) orelse return error.Denied;
+            if (route != .custom) return error.Denied;
+            if (!run.charge(call.input.len, true)) return error.Limit;
+            if (!try std.json.validate(policy.shared.allocator, call.input))
+                return error.InvalidJson;
+            return run.custom(route.custom, call);
+        }
     };
 
     const Policy = struct {
         shared: *Shared,
+        meter: ?*Meter = null,
+        depth: u8 = 0,
         grants: Capabilities,
         files: bool,
         access: volume.Access = .{},
         fuel: u64 = 10_000_000_000,
         memory: u32 = 64 << 20,
 
-        fn subset(allowed: Names, requested: ?Names) Admission!Names {
-            const names = requested orelse return allowed;
-            try validate(names);
-            for (names) |name| if (!contains(allowed, name)) return error.Denied;
-            return names;
-        }
-
-        fn narrow(self: Policy, options: Scope) Admission!Policy {
+        fn narrow(self: Policy, gpa: Allocator, options: Scope) Admission!Policy {
             if (self.shared.closed.isSet()) return error.Closed;
             var child = self;
             if (options.programs) |names| {
-                const allowed: Names = if (!self.files)
-                    self.grants.languages
-                else if (self.grants.languages.len > 0)
-                    &.{ "js", "fs" }
-                else
-                    &.{"fs"};
-                _ = try subset(allowed, names);
+                try validate(names);
+                for (names) |name| {
+                    if (self.files and std.mem.eql(u8, name, "fs")) continue;
+                    if (contains(self.grants.languages, name)) continue;
+                    if (!contains(self.grants.programs, name)) return error.Denied;
+                }
+                var kept: std.ArrayList([]const u8) = .empty;
+                for (self.grants.programs) |name| {
+                    if (contains(names, name)) try kept.append(gpa, name);
+                }
+                child.grants.programs = kept.items;
                 child.files = contains(names, "fs");
                 if (!contains(names, "js")) child.grants.languages = &.{};
             }
-            child.grants.host_tools = try subset(self.grants.host_tools, options.tools);
             child.fuel = options.limits.fuel orelse self.fuel;
             child.memory = options.limits.memory_bytes orelse self.memory;
             if (child.fuel == 0 or child.fuel > self.fuel) return error.Limit;
@@ -1451,7 +1558,7 @@ pub const Os = struct {
             self.shared.mutex.lockUncancelable(self.shared.io);
             defer self.shared.mutex.unlock(self.shared.io);
             const gpa = self.shared.arena.allocator();
-            var narrowed = try self.narrow(options);
+            var narrowed = try self.narrow(gpa, options);
             if (options.cwd != null or options.permissions != null) {
                 const tree = if (self.shared.tree) |*t| t else return error.Unsupported;
                 if (!self.files) return error.Denied;
@@ -1475,7 +1582,10 @@ pub const Os = struct {
             }
             const child = try gpa.create(Policy);
             child.* = narrowed;
-            if (options.tools) |names| child.grants.host_tools = try copy(gpa, names);
+            return child.borrow();
+        }
+
+        fn borrow(child: *const Policy) View {
             return .{ .js = @ptrCast(child), .fs = @ptrCast(child), .capabilities = child.grants };
         }
 
@@ -1700,27 +1810,22 @@ pub const Os = struct {
 
         /// The caller owns the receipt. Caller cancellation propagates through std.Io.
         pub fn exec(self: *const Scoped, options: Exec) (Admission || Io.Cancelable)!Receipt {
-            const child = try self.policy().narrow(.{
+            const shared = self.policy().shared;
+            var scratch = Arena.init(shared.allocator);
+            defer scratch.deinit();
+            const child = try self.policy().narrow(scratch.allocator(), .{
                 .programs = options.programs,
-                .tools = options.tools,
                 .limits = options.limits,
             });
             if (child.grants.languages.len == 0) return error.Denied;
-            const shared = child.shared;
             try shared.io.checkCancel();
-            var scratch = Arena.init(shared.allocator);
-            defer scratch.deinit();
-            const tools = if (options.tools) |names|
-                try copy(scratch.allocator(), names)
-            else
-                child.grants.host_tools;
             const raw = try backend.Cell.openIsolated(child.memory, child.fuel);
             var cell = try Cell.init(.{
                 .allocator = shared.allocator,
                 .shared = shared,
             }, raw, .{});
             defer cell.deinit();
-            var run: Run = .{ .shared = shared, .tools = tools };
+            var run: Run = .{ .shared = shared, .policy = &child };
             const result = run.execute(&cell, options.source) catch |err| switch (err) {
                 error.Closed => return .{ .status = .cancelled, .arena = .init(shared.allocator) },
                 error.ReportLimit => return .{
@@ -1743,18 +1848,29 @@ pub const Os = struct {
         }
     };
 
+    const Meter = struct {
+        mutex: Io.Mutex = .init,
+        calls: u32 = 0,
+        bytes: u64 = 0,
+    };
+
     // Link a wait only while its driver's wake address remains stable. Close takes the same lock.
     const Run = struct {
         shared: *Shared,
         session: ?*Session = null,
-        tools: Names,
+        policy: *const Policy,
+        actions: bool = true,
+        meter: Meter = .{},
+        nested: Io.Mutex = .init,
         status: ?Outcome = null,
         node: std.DoublyLinkedList.Node = .{},
         wake: *Io.Event = undefined,
 
         fn execute(self: *Run, cell: *Cell, source: []const u8) (Error || Io.Cancelable)!Result {
-            try cell.update(cell.raw.start("{\"ordered\":true,\"room\":0,\"stored\":[]}", source));
-            return CellContext.drive(cell, self.shared.host, self);
+            const language: Language = if (self.shared.typescript) .ts else .js;
+            const context = "{\"ordered\":true,\"room\":0,\"stored\":[]}";
+            try cell.update(cell.raw.startWithLanguage(context, source, language));
+            return CellContext.drive(cell, .{}, self);
         }
 
         fn attach(self: *Run, wake: *Io.Event) void {
@@ -1776,6 +1892,107 @@ pub const Os = struct {
             assert(shared.active.first != &self.node);
         }
 
+        const Route = union(enum) { read, write, custom: Action };
+
+        fn charge(self: *Run, bytes: u64, request: bool) bool {
+            const meter = self.policy.meter orelse &self.meter;
+            meter.mutex.lockUncancelable(self.shared.io);
+            defer meter.mutex.unlock(self.shared.io);
+            if (request and (self.policy.depth >= 16 or meter.calls == max_pending)) return false;
+            if (bytes > (64 << 20) - meter.bytes) return false;
+            meter.calls += @intFromBool(request);
+            meter.bytes += bytes;
+            assert(meter.calls <= max_pending);
+            assert(meter.bytes <= 64 << 20);
+            return true;
+        }
+
+        fn action(self: *Run, call: Call) ?Route {
+            if (!self.actions) return null;
+            const dot = std.mem.indexOfScalar(u8, call.tool, '.') orelse return null;
+            const name = call.tool[0..dot];
+            if (self.policy.files and std.mem.eql(u8, call.tool, "fs.readText")) return .read;
+            if (self.policy.files and std.mem.eql(u8, call.tool, "fs.writeText")) return .write;
+            if (!contains(self.policy.grants.programs, name)) return null;
+            for (self.shared.custom) |spec| {
+                if (!std.mem.eql(u8, name, spec.name)) continue;
+                for (spec.actions) |item| {
+                    if (std.mem.eql(u8, call.tool[dot + 1 ..], item.name))
+                        return .{ .custom = item };
+                }
+            }
+            return null;
+        }
+
+        fn custom(self: *Run, handler: Action, call: Call) Io.Cancelable!Answer {
+            assert(self.policy.depth < 16);
+            var child = self.policy.*;
+            child.meter = self.policy.meter orelse &self.meter;
+            child.depth += 1;
+            const answer = try handler.run(handler.context, self.shared.io, .{
+                .sandbox = child.borrow(),
+                .id = call.id,
+                .name = call.tool,
+                .input = call.input,
+                .omitted = call.omitted,
+            });
+            const size = switch (answer) {
+                inline else => |data| data.len,
+            };
+            if (!self.charge(size, false)) return .{ .message = "Limit" };
+            return answer;
+        }
+
+        fn dispatch(self: *Run, call: Call, owned: *?[]const u8) Io.Cancelable!Answer {
+            const route = self.action(call).?;
+            if (route == .custom) return self.custom(route.custom, call);
+            // Bound the read buffer even when the guest queues a full batch.
+            try self.nested.lock(self.shared.io);
+            defer self.nested.unlock(self.shared.io);
+            owned.* = self.builtin(route, call.input) catch |err|
+                return .{ .message = @errorName(err) };
+            if (!self.charge(owned.*.?.len, false)) {
+                self.shared.allocator.free(owned.*.?);
+                owned.* = null;
+                return .{ .message = "Limit" };
+            }
+            return .{ .value = owned.*.? };
+        }
+
+        fn builtin(self: *Run, route: Route, input: []const u8) ![]const u8 {
+            const gpa = self.shared.allocator;
+            var arena = Arena.init(gpa);
+            defer arena.deinit();
+            const scratch = arena.allocator();
+            const files: *const Files = @ptrCast(self.policy);
+            const parse = std.json.parseFromSliceLeaky;
+            switch (route) {
+                .read => {
+                    const Path = struct { path: []const u8 };
+                    const request = try parse(Path, scratch, input, .{});
+                    const size = @min(volume.max_file, self.policy.memory);
+                    const result = try files.readText(.{
+                        .path = request.path,
+                        .buffer = try scratch.alloc(u8, size),
+                    });
+                    return std.json.Stringify.valueAlloc(gpa, .{
+                        .text = result.text,
+                        .truncated = result.truncated,
+                    }, .{});
+                },
+                .write => {
+                    const Write = struct { path: []const u8, text: []const u8 };
+                    const request = try parse(Write, scratch, input, .{});
+                    const commit = try files.writeText(.{
+                        .target = .{ .path = request.path },
+                        .text = request.text,
+                    });
+                    return gpa.print("{{\"status\":\"{s}\"}}", .{@tagName(commit)});
+                },
+                .custom => unreachable,
+            }
+        }
+
         fn admit(self: *Run, events: []const Event) bool {
             if (self.shared.closed.isSet()) {
                 self.status = .cancelled;
@@ -1783,8 +2000,13 @@ pub const Os = struct {
             }
             for (events) |event| {
                 if (event != .call) continue;
-                if (event.call.timer_ms != null or !contains(self.tools, event.call.tool)) {
+                const allowed = self.action(event.call) != null;
+                if (self.session == null and (event.call.timer_ms != null or !allowed)) {
                     self.status = .{ .failed = .permission_denied };
+                    return false;
+                }
+                if (allowed and !self.charge(event.call.input.len, true)) {
+                    self.status = .{ .limited = .operations };
                     return false;
                 }
             }

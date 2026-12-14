@@ -1,11 +1,12 @@
 //! Exchange checkpoints with the other SDKs through tests/sdk/parity.ts.
 use std::io::{self, Read, Write};
 use zembed::{
-    Call, Event, Language, Os, Output, SpawnOptions, State, Status, TurnLimits, TurnOptions, json,
+    Call, Event, Language, Output, Sandbox, SpawnOptions, State, Status, TurnLimits, TurnOptions,
+    json,
 };
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
-    let os = Os::new()?;
+    let sandbox = Sandbox::new()?;
     let mut out = io::stdout().lock();
     let mut input = Vec::new();
     io::stdin().take(8 << 20).read_to_end(&mut input)?;
@@ -14,9 +15,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let slice = args.next();
     if let Some(next) = args.next() {
         let mut session = if input.is_empty() {
-            os.js.new_session()?
+            sandbox.js.new_session()?
         } else {
-            os.js.session().restore(&input)?
+            sandbox.js.session().restore(&input)?
         };
         let turn = session.spawn(TurnOptions {
             source: if input.is_empty() {
@@ -43,7 +44,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         return Ok(());
     }
     if input.is_empty() {
-        let mut cell = os.js.spawn(
+        let mut cell = sandbox.js.spawn(
             SpawnOptions::from(source.as_deref().ok_or("missing source")?)
                 .language(Language::Ts)
                 .slice(slice.ok_or("missing slice")?.parse()?),
@@ -53,7 +54,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         out.write_all(&cell.snapshot()?)?;
         return Ok(());
     }
-    let mut cell = os.js.restore(&input)?;
+    let mut cell = sandbox.js.restore(&input)?;
     describe(cell.state(), &mut out)?;
     for _ in 0..1024 {
         let state = match cell.state().status {

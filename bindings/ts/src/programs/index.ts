@@ -1,6 +1,52 @@
 /** Register embedded programs without starting a cell. @module */
-import { HostError } from '../Os.js'
-import type { CellOptions, Tool } from '../Cell.js'
+import { HostError } from '../Sandbox.js'
+import type { CellOptions, Json } from '../Cell.js'
+
+/** One action can call other actions only while its caller remains active. */
+export type Invocation = {
+  /** Sequence within this invocation tree. */
+  readonly id: number
+  /** Scoped actions without owner or session methods. */
+  readonly sandbox: {
+    /** Text operations on the caller's private volume. */
+    readonly fs: {
+      /** Read a UTF-8 file. */
+      readText(input: { path: string }): Promise<{ text: string; truncated: boolean }>
+      /** Create a file without replacing existing data. */
+      writeText(input: {
+        path: string
+        text: string
+      }): Promise<{ status: 'committed' | 'conflict' }>
+    }
+  } & Readonly<Record<string, Readonly<Record<string, (input?: Json) => Promise<Json>>>>>
+  /** Aborts when the caller stops or the action returns. */
+  readonly signal: AbortSignal
+}
+
+type Handler = { run(input: Json, context: Invocation): Json | Promise<Json> }['run']
+
+/** A named set of actions. Handlers must validate guest arguments before use. */
+export type Program = {
+  /** Actions share the program's grant. */
+  readonly actions: Readonly<Record<string, Handler>>
+  /** Unique namespace on the sandbox. */
+  readonly name: string
+}
+
+/**
+ * Capture a program without granting host resources to its callers.
+ * @example
+ * ```ts
+ * import { Sandbox } from 'zembed'
+ * import { program } from 'zembed/programs'
+ * const market = program({ name: 'market', actions: { price: () => 21 } })
+ * await using sandbox = await Sandbox.create({ programs: [market] })
+ * await sandbox.market.price()
+ * ```
+ */
+export function program<const P extends Program>(options: P): P {
+  return Object.freeze({ ...options, actions: Object.freeze({ ...options.actions }) })
+}
 
 /** The private filesystem requires no interpreter. */
 export type Filesystem = {
@@ -11,13 +57,13 @@ export type Filesystem = {
 }
 
 /**
- * Expose private files to the harness. Guest code receives no new callbacks.
+ * Expose private files to the harness. Guests can read and write text within their grants.
  * @example
  * ```ts
- * import { Os } from 'zembed/lite'
+ * import { Sandbox } from 'zembed/lite'
  * import { fs } from 'zembed/programs'
- * await using os = await Os.create({ programs: [fs()] })
- * await os.fs.writeText({ path: 'log', text: 'ready' })
+ * await using sandbox = await Sandbox.create({ programs: [fs()] })
+ * await sandbox.fs.writeText({ path: 'log', text: 'ready' })
  * ```
  */
 export function fs(options: fs.Options = {}): Filesystem {
@@ -37,26 +83,24 @@ export declare namespace fs {
   type Options = Pick<Filesystem, 'module'>
 }
 
-/** A JavaScript image and the host tools its guests may call. */
+/** A JavaScript image and its cell policy. */
 export type JavaScript = {
   /** Image and policy for the owner's manual cells and sessions. */
   readonly cells: CellOptions
   /** Interpreter namespace. */
   readonly name: 'js'
-  /** Host handlers captured before any asynchronous work. */
-  readonly tools: Readonly<Record<string, Tool>>
 }
 
 /**
- * Install the built-in JavaScript interpreter. Unsupported image options throw `Os.HostError`.
+ * Install the built-in JavaScript interpreter. Unsupported image options throw `Sandbox.HostError`.
  * @example
  * ```ts
  * // Run without host tools.
- * import { Os } from 'zembed'
+ * import { Sandbox } from 'zembed'
  * import { javascript } from 'zembed/programs'
  *
- * await using os = await Os.create({ programs: [javascript()] })
- * await os.js.exec({ source: 'text(6 * 7)' })
+ * await using sandbox = await Sandbox.create({ programs: [javascript()] })
+ * await sandbox.js.exec({ source: 'text(6 * 7)' })
  * ```
  */
 export function javascript(options: javascript.Options = {}): JavaScript {
@@ -65,22 +109,16 @@ export function javascript(options: javascript.Options = {}): JavaScript {
     typeof options !== 'object' ||
     Array.isArray(options) ||
     Object.keys(options).some(
-      (key) =>
-        !['image', 'lib', 'limits', 'module', 'sandbox', 'tools', 'typescript'].includes(key),
+      (key) => !['image', 'lib', 'limits', 'module', 'sandbox', 'typescript'].includes(key),
     ) ||
-    (options.tools !== undefined &&
-      (!options.tools || typeof options.tools !== 'object' || Array.isArray(options.tools)))
+    (options.typescript !== undefined && typeof options.typescript !== 'boolean')
   )
     throw new HostError('unsupported')
-  const { tools, ...cells } = options
-  return Object.freeze({ cells, name: 'js', tools: Object.freeze({ ...tools }) })
+  return Object.freeze({ cells: { ...options }, name: 'js' })
 }
 
 /** Registration options. */
 export declare namespace javascript {
-  /** Named host calls. */
-  type Options = CellOptions & {
-    /** Expose these handlers to guest code. Each handler enforces its own policy. @default {} */
-    tools?: Readonly<Record<string, Tool>>
-  }
+  /** Select the guest image and syntax. */
+  type Options = CellOptions
 }

@@ -4,8 +4,8 @@
     reason = "The private native bridge calls the Zig cell's C ABI."
 )]
 #[cfg(feature = "web")]
-use crate::Sandbox;
-use crate::os::{
+use crate::JavaScriptSandbox;
+use crate::sandbox::{
     HostError,
     files::{Access, Request},
 };
@@ -401,10 +401,10 @@ unsafe extern "C" fn answer(
 ) -> u32 {
     // Never unwind from a host provider into the native engine.
     std::panic::catch_unwind(|| {
-        // SAFETY: The handle owns the shared sandbox for the entire synchronous call.
+        // SAFETY: The handle owns the shared providers for the entire synchronous call.
         // Zig supplies exactly len initialized bytes. The borrow ends before writing output.
         let bytes = unsafe {
-            let host = &*ctx.cast::<Sandbox>();
+            let host = &*ctx.cast::<JavaScriptSandbox>();
             host.answer(slice::from_raw_parts(request, len as usize), capacity)?
         };
         let count = u32::try_from(bytes.len()).ok()?;
@@ -420,7 +420,7 @@ unsafe extern "C" fn answer(
     .unwrap_or(0)
 }
 
-pub(crate) struct Handle(*mut c_void, #[cfg(feature = "web")] Arc<Sandbox>);
+pub(crate) struct Handle(*mut c_void, #[cfg(feature = "web")] Arc<JavaScriptSandbox>);
 
 // SAFETY: The engine owns its buffers and retains no thread-local references. Access stays exclusive.
 unsafe impl Send for Handle {}
@@ -433,7 +433,11 @@ impl Drop for Handle {
 }
 
 impl Handle {
-    fn bind(ptr: *mut c_void, spare: Option<Self>, #[cfg(feature = "web")] host: Sandbox) -> Self {
+    fn bind(
+        ptr: *mut c_void,
+        spare: Option<Self>,
+        #[cfg(feature = "web")] host: JavaScriptSandbox,
+    ) -> Self {
         #[cfg(feature = "web")]
         let host = Arc::new(host);
         #[cfg(feature = "web")]
@@ -463,7 +467,7 @@ impl Handle {
     pub(crate) fn open(
         spare: Option<Self>,
         limits: Limits,
-        #[cfg(feature = "web")] host: Sandbox,
+        #[cfg(feature = "web")] host: JavaScriptSandbox,
     ) -> Result<Self, Error> {
         #[cfg(all(target_arch = "wasm32", target_os = "unknown"))]
         HOST.get().ok_or(Error::Open)?;
@@ -490,16 +494,16 @@ impl Handle {
             ptr,
             None,
             #[cfg(feature = "web")]
-            Sandbox::default(),
+            JavaScriptSandbox::default(),
         ))
     }
 
-    pub(crate) fn limit(&self) -> Result<Option<crate::os::Limit>, Error> {
+    pub(crate) fn limit(&self) -> Result<Option<crate::sandbox::Limit>, Error> {
         // SAFETY: The live handle remains borrowed throughout this read-only call.
         match unsafe { zembed_limit(self.0) } {
             0 => Ok(None),
-            1 => Ok(Some(crate::os::Limit::Fuel)),
-            2 => Ok(Some(crate::os::Limit::MemoryBytes)),
+            1 => Ok(Some(crate::sandbox::Limit::Fuel)),
+            2 => Ok(Some(crate::sandbox::Limit::MemoryBytes)),
             _ => Err(Error::InvalidReport),
         }
     }
@@ -568,7 +572,7 @@ impl Handle {
         snapshot: &[u8],
         limits: Limits,
         session: bool,
-        #[cfg(feature = "web")] host: Sandbox,
+        #[cfg(feature = "web")] host: JavaScriptSandbox,
     ) -> Result<(Self, Status), Error> {
         #[cfg(all(target_arch = "wasm32", target_os = "unknown"))]
         HOST.get().ok_or(Error::Restore)?;

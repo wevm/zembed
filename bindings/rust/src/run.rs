@@ -1,6 +1,6 @@
-//! Executor-independent host loop. Poll concurrent tools and deliver one reply at each wait.
+//! Executor-independent host loop. Poll concurrent actions and deliver one reply at each wait.
 use crate::{
-    Call, Cell, Error, Event, Failure, Output, Status, Stored, TurnOptions, Value, os::Shared,
+    Call, Cell, Error, Event, Failure, Output, Status, Stored, TurnOptions, Value, sandbox::Run,
 };
 use std::{
     collections::{BTreeMap, VecDeque},
@@ -12,34 +12,32 @@ use std::{
     time::{Duration, Instant},
 };
 
-/// A tool rejection. The guest receives the message verbatim, so omit private host details.
+/// An action rejection. The guest receives the message verbatim, so omit private host details.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct ToolError(String);
+pub struct ActionError(pub(crate) String);
 
-impl From<String> for ToolError {
+impl From<String> for ActionError {
     fn from(message: String) -> Self {
         Self(message)
     }
 }
 
-impl From<&str> for ToolError {
+impl From<&str> for ActionError {
     fn from(message: &str) -> Self {
         Self(message.into())
     }
 }
 
-impl std::fmt::Display for ToolError {
+impl std::fmt::Display for ActionError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.write_str(&self.0)
     }
 }
 
-impl std::error::Error for ToolError {}
+impl std::error::Error for ActionError {}
 
-/// A tool resolves with JSON or rejects with a message. Cancellation drops the future.
-pub type ToolFuture<'a> = Pin<Box<dyn Future<Output = Result<Value, ToolError>> + Send + 'a>>;
-/// Each callback receives its call id and JSON input. Keep blocking work off the executor.
-pub type Tool<'a> = Box<dyn FnMut(u32, Value) -> ToolFuture<'a> + Send + 'a>;
+/// An action resolves with JSON or rejects with a message. Cancellation drops the future.
+pub(crate) type ActionFuture = Pin<Box<dyn Future<Output = Result<Value, ActionError>> + Send>>;
 /// A synchronous callback for one effect.
 pub type EventHandler<'a> = Box<dyn FnMut(&Event) + Send + 'a>;
 
@@ -49,8 +47,8 @@ pub struct ExecOptions<'a, Input = TurnOptions<'a>> {
     /// Inputs for the session turn.
     /// The automatic driver uses 10,000 fuel per slice when `slice` is zero.
     pub spawn: Input,
-    /// An optional allowlist. An empty list denies every tool, including inherited handlers.
-    pub allowed_tools: Option<Vec<String>>,
+    /// Keep only these programs for the session turn. The list must include `js`.
+    pub programs: Option<Vec<String>>,
     /// Observe each effect once in emission order.
     pub on_event: Option<EventHandler<'a>>,
     /// Completing this future interrupts a wait or the next slice with `Error::Canceled`.
@@ -119,12 +117,11 @@ pub(crate) async fn interrupt(
     .await
 }
 
-impl Shared {
+impl Run {
     pub(crate) async fn drive<Input>(
-        &self,
+        &mut self,
         cell: &mut Cell,
         mut options: ExecOptions<'_, Input>,
-        mut machine: Option<&mut crate::os::Run<'_>>,
         mut listeners: Option<&mut crate::listeners::Listeners>,
     ) -> Result<ExecResult, Error> {
         let mut result = ExecResult {
@@ -136,10 +133,8 @@ impl Shared {
         let mut work = Work::default();
         let mut room: u64 = 16 << 20;
         loop {
-            if let Some(run) = machine.as_deref_mut() {
-                if !run.admit(&cell.state.events) {
-                    return Ok(result);
-                }
+            if !self.admit(&cell.state.events) {
+                return Ok(result.fail("Program denied or operation limit exceeded."));
             }
             for event in cell.state.events.drain(..) {
                 if let Some(listeners) = listeners.as_deref_mut() {
@@ -155,11 +150,9 @@ impl Shared {
                             Output::Image { data_url, .. } => data_url.len(),
                         };
                         let Some(left) = room.checked_sub(size.max(1) as u64) else {
-                            if let Some(run) = machine {
-                                run.stop = Some(crate::os::Outcome::Limited(
-                                    crate::os::Limit::OutputBytes,
-                                ));
-                            }
+                            self.stop = Some(crate::sandbox::Outcome::Limited(
+                                crate::sandbox::Limit::OutputBytes,
+                            ));
                             return Ok(result.fail("Output exceeds 16 MiB."));
                         };
                         room = left;
@@ -179,7 +172,7 @@ impl Shared {
                     ..result
                 });
             }
-            // Return control between steps even when every tool resolves immediately.
+            // Return control between steps even when every action resolves immediately.
             let mut yielded = false;
             poll_fn(|cx| {
                 if yielded {
@@ -195,9 +188,9 @@ impl Shared {
                 continue;
             }
             if cell.state.pending.len() > 256 {
-                if let Some(run) = machine {
-                    run.stop = Some(crate::os::Outcome::Limited(crate::os::Limit::Operations));
-                }
+                self.stop = Some(crate::sandbox::Outcome::Limited(
+                    crate::sandbox::Limit::Operations,
+                ));
                 return Ok(result.fail("More than 256 pending calls."));
             }
             // Bare Wasm has no timer thread. The caller can settle timers through Cell.
@@ -210,7 +203,7 @@ impl Shared {
             {
                 return Err(Error::Timer);
             }
-            work.dispatch(&cell.state.pending, self, options.allowed_tools.as_deref());
+            work.dispatch(&cell.state.pending, self);
             let (id, reply) = poll_fn(|cx| work.poll(cx)).await?;
             match reply {
                 Ok(value) => cell.resolve(id, value)?,
@@ -220,18 +213,18 @@ impl Shared {
     }
 }
 
-type Reply = (u32, Result<Value, ToolError>);
+type Reply = (u32, Result<Value, ActionError>);
 
 #[derive(Default)]
-struct Work<'a> {
-    tools: BTreeMap<u32, ToolFuture<'a>>,
+struct Work {
+    actions: BTreeMap<u32, ActionFuture>,
     ready: VecDeque<Reply>,
     timers: BTreeMap<u32, Instant>,
     alarm: Option<SyncSender<(Instant, Waker)>>,
 }
 
-impl<'a> Work<'a> {
-    fn dispatch(&mut self, pending: &[Call], shared: &Shared, allowed: Option<&[String]>) {
+impl Work {
+    fn dispatch(&mut self, pending: &[Call], run: &Run) {
         self.timers
             .retain(|id, _| pending.iter().any(|call| call.id() == *id));
         let now = std::cell::LazyCell::new(Instant::now);
@@ -246,22 +239,9 @@ impl<'a> Work<'a> {
                     if self.ready.iter().any(|(completed, _)| completed == id) {
                         continue;
                     }
-                    self.tools.entry(*id).or_insert_with(|| {
-                        let missing = || -> ToolFuture<'a> {
-                            Box::pin(std::future::ready(Err(
-                                format!("Unknown tool: {name}").into()
-                            )))
-                        };
-                        if allowed.is_some_and(|names| !names.contains(name)) {
-                            return missing();
-                        }
-                        // Hold the lock only to construct the future, never while polling it.
-                        let Some(mut tool) = shared.tools.get(name).and_then(|t| t.lock().ok())
-                        else {
-                            return missing();
-                        };
-                        tool(*id, input.clone())
-                    });
+                    self.actions
+                        .entry(*id)
+                        .or_insert_with(|| run.dispatch(name, *id, input));
                 }
                 Call::Timer { id, delay_ms } => {
                     let delay = Duration::from_millis(u64::from(*delay_ms));
@@ -273,13 +253,14 @@ impl<'a> Work<'a> {
 
     fn poll(&mut self, cx: &mut Context<'_>) -> Poll<Result<Reply, Error>> {
         // Start the entire batch even if the first future immediately returns a value.
-        self.tools.retain(|&id, tool| match tool.as_mut().poll(cx) {
-            Poll::Pending => true,
-            Poll::Ready(reply) => {
-                self.ready.push_back((id, reply));
-                false
-            }
-        });
+        self.actions
+            .retain(|&id, action| match action.as_mut().poll(cx) {
+                Poll::Pending => true,
+                Poll::Ready(reply) => {
+                    self.ready.push_back((id, reply));
+                    false
+                }
+            });
         if let Some(reply) = self.ready.pop_front() {
             return Poll::Ready(Ok(reply));
         }

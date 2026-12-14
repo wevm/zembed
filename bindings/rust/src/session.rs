@@ -3,7 +3,7 @@
 use crate::Grants;
 use crate::{
     Cell, Error, Event, ExecOptions, ExecResult, Language, Limits, State, Status, Stored, Value,
-    budget, os::JavaScript, run,
+    budget, run, sandbox::JavaScript,
 };
 
 /// Initial realm contents and fixed ceilings for all turns.
@@ -191,7 +191,7 @@ impl Session<'_> {
         self.listeners.add(kind, Box::new(listener))
     }
 
-    /// Drive one turn with the runtime's tools. `stored` contains only this turn's writes.
+    /// Drive one turn with the runtime's programs. `stored` contains only this turn's writes.
     ///
     /// # Errors
     /// Returns an error on an unavailable session, cancellation, report or timer failure.
@@ -204,15 +204,11 @@ impl Session<'_> {
             if options.spawn.limits.slice == 0 && self.limits.slice == 0 {
                 options.spawn.limits.slice = 10_000;
             }
+            let mut run = self.runtime.session_run(options.programs.take())?;
             self.begin(options.spawn)?;
             let shared = &self.runtime.shared;
             let result = shared
-                .drive_session(shared.drive(
-                    &mut self.cell,
-                    options,
-                    None,
-                    Some(&mut self.listeners),
-                ))
+                .drive_session(run.drive(&mut self.cell, options, Some(&mut self.listeners)))
                 .await?;
             if result.status == self.cell.state.status && self.cell.handle.idle() {
                 self.phase = Phase::Idle;

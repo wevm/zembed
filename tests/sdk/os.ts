@@ -5,12 +5,12 @@
  */
 import * as assert from 'node:assert/strict'
 import * as v8 from 'node:v8'
-import { Os } from 'zembed/lite'
+import { Sandbox } from 'zembed/lite'
 import { fs } from 'zembed/programs'
 
 // Count live memories in this isolated consumer. The host can retain a closed machine.
 const initial = v8.queryObjects(WebAssembly.Memory, { format: 'count' })
-const os = await Os.create({ files: { '/work/log': 'A' }, programs: [fs()] })
+const os = await Sandbox.create({ files: { '/work/log': 'A' }, programs: [fs()] })
 const path = 'log'
 const reader = os.scope({ permissions: { read: ['/work'] } })
 try {
@@ -22,7 +22,7 @@ try {
   const edit = { file: structuredClone(first.file), oldText: 'A', newText: 'X' }
 
   // The version proves freshness, never permission. Both routes must deny the same write.
-  const denied = { name: 'Os.HostError', code: 'denied' }
+  const denied = { name: 'Sandbox.HostError', code: 'denied' }
   await assert.rejects(reader.fs.edit(edit), denied)
   await assert.rejects(reader.fs.appendFile({ path, data: 'B' }), denied)
   await assert.rejects(reader.scope({ permissions: {} }).fs.readText({ path }), denied)
@@ -64,5 +64,5 @@ try {
   await os.close()
 }
 assert.equal(v8.queryObjects(WebAssembly.Memory, { format: 'count' }), initial)
-await assert.rejects(os.fs.readFile({ path }), { name: 'Os.HostError', code: 'closed' })
-await assert.rejects(reader.fs.readText({ path }), { name: 'Os.HostError', code: 'closed' })
+await assert.rejects(os.fs.readFile({ path }), { name: 'Sandbox.HostError', code: 'closed' })
+await assert.rejects(reader.fs.readText({ path }), { name: 'Sandbox.HostError', code: 'closed' })

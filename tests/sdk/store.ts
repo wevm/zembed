@@ -5,7 +5,7 @@ import * as fs from 'node:fs'
 import * as os from 'node:os'
 import * as path from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
-import { Os } from '../../bindings/ts/dist/index.js'
+import { Sandbox } from '../../bindings/ts/dist/index.js'
 import { sqlite } from '../../bindings/ts/dist/stores/index.js'
 
 const request = { sequence: 1, stream: 'review' }
@@ -13,7 +13,7 @@ const request = { sequence: 1, stream: 'review' }
 async function writer(file: string, cut: string) {
   using db = new DatabaseSync(file)
   const store = sqlite(db, { key: fs.readFileSync(0) })
-  await using owner = await Os.create({ files: { '/work/log': 'A' }, store })
+  await using owner = await Sandbox.create({ files: { '/work/log': 'A' }, store })
   const first = await owner.fs.readText({ path: 'log' })
   fs.writeFileSync(file + '.ref', JSON.stringify(first.file), { flush: true })
   const die = () => process.kill(process.pid, 'SIGKILL')
@@ -43,7 +43,7 @@ async function recover(cut: string) {
   child.execFileSync('target/debug/examples/store_parity', [file], options)
   using db = new DatabaseSync(file)
   const store = sqlite(db, { key: input })
-  await using next = await Os.restore({ store })
+  await using next = await Sandbox.restore({ store })
   const before = await store.load('default')
   const retry = await next.fs.edit({ file: original, newText: 'B', oldText: 'A', request })
   assert.deepEqual(retry, { paths: ['/work/log'], status: 'committed', version: original.version.slice(0, -1) + '3' })

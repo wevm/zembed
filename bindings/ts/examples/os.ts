@@ -1,14 +1,13 @@
-/** Compare the default interpreter with explicit registration. @module */
-import { Os } from 'zembed'
-import { Os as Lite } from 'zembed/lite'
-import { javascript } from 'zembed/programs'
+/** Call one program from the host and a fresh guest. @module */
+import { Sandbox } from 'zembed'
+import { program } from 'zembed/programs'
 
-await using os = await Os.create()
-const result = await os.js.exec({ source: 'text(6 * 7)' })
-console.log(result.output)
-
-await using selected = await Lite.create({
-  programs: [javascript({ tools: { price: () => 21 } })],
+await using sandbox = await Sandbox.create({
+  programs: [program({ name: 'market', actions: { price: () => 21 } })],
 })
 
-console.log((await selected.js.exec({ source: 'text(2 * await tools.price())' })).output)
+console.log(await sandbox.market.price()) // 21
+const result = await sandbox.js.exec({
+  source: 'const n: number = await sandbox.market.price(); text(2 * n)',
+})
+console.log(result.output)

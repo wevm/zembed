@@ -1,7 +1,7 @@
 /** Translate SDK calls to the private volume ABI. One synchronous call owns the slab. @module */
 import type { Bytes, Commit, Committed, File, Files, Permissions } from '../Files.js'
-import { HostError } from '../Os.js'
-import type { Store } from '../Os.js'
+import { HostError } from '../Sandbox.js'
+import type { Store } from '../Sandbox.js'
 import type * as Stored from './Stored.js'
 import * as Wasm from './Wasm.js'
 
