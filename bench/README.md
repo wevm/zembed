@@ -5,6 +5,10 @@
 
 ## OS programs
 
+The [per-program tables](programs.md) compare private files, shell, Python and its libraries
+with alternatives on each workload. They count unique wins and ties for CPU, elapsed time and peak RSS.
+The tables use the recorded samples. The quick CI check below measures the candidate alone.
+
 The [mixed workload](os/README.md) compares Zig, Rust and Wasm with Nanocode and Linux.
 It measures cold and warm passes, resume and concurrent bursts separately.
 
