@@ -5,7 +5,7 @@ It never searches the host’s `PATH`, starts a shell or imports environment var
 
 **Example: report a diagnostic alongside binary output.**
 
-```ts
+```js
 // Send three binary bytes and a separate diagnostic.
 import { Os } from 'zembed/lite'
 import { command } from 'zembed/programs'
@@ -90,7 +90,7 @@ for the names in a view. A scope can retain `cat` and `sort` without granting `s
 
 **Example: sort a private file.**
 
-```ts
+```js
 // Sort a private file without exposing the filesystem namespace.
 import { Os } from 'zembed/lite'
 import { sh } from 'zembed/programs'
@@ -184,7 +184,7 @@ must fit. Without expiry, the wrapper returns the child’s exit code.
 
 **Example: stop a one-second sleep after one millisecond.**
 
-```ts
+```js
 // The timeout argument uses seconds.
 import { Os } from 'zembed/lite'
 import { sh } from 'zembed/programs'
