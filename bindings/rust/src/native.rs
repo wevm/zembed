@@ -71,6 +71,8 @@ impl From<&[u8]> for Bytes {
 // SAFETY: The fixed-width layouts and signatures match bridge.zig.
 unsafe extern "C" {
     fn zembed_open(out: *mut *mut c_void, limits: Limits) -> i32;
+    fn zembed_isolated(memory: u32, fuel: u64) -> *mut c_void;
+    fn zembed_limit(cell: *const c_void) -> u32;
     #[cfg(feature = "web")]
     fn zcc_set_host(
         cell: *mut c_void,
@@ -206,6 +208,30 @@ impl Handle {
             #[cfg(feature = "web")]
             host,
         ))
+    }
+
+    pub(crate) fn isolated(memory: u32, fuel: u64) -> Result<Self, Error> {
+        // SAFETY: A non-null return transfers one fresh cell to this handle until Drop.
+        let ptr = unsafe { zembed_isolated(memory, fuel) };
+        if ptr.is_null() {
+            return Err(Error::Open);
+        }
+        Ok(Self::bind(
+            ptr,
+            None,
+            #[cfg(feature = "web")]
+            Sandbox::default(),
+        ))
+    }
+
+    pub(crate) fn limit(&self) -> Result<Option<crate::os::Limit>, Error> {
+        // SAFETY: The live handle remains borrowed throughout this read-only call.
+        match unsafe { zembed_limit(self.0) } {
+            0 => Ok(None),
+            1 => Ok(Some(crate::os::Limit::Fuel)),
+            2 => Ok(Some(crate::os::Limit::MemoryBytes)),
+            _ => Err(Error::InvalidReport),
+        }
     }
 
     pub(crate) fn init_session(&mut self, context: &str) -> Result<(), Error> {

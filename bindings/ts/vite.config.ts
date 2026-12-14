@@ -21,7 +21,10 @@ export default defineConfig({
     rules: { 'no-unused-vars': 'error', 'typescript/no-explicit-any': 'error' },
   },
   test: {
-    alias: { zembed: Path.resolve(import.meta.dirname, 'src/index.ts') },
+    alias: {
+      'zembed/programs': Path.resolve(import.meta.dirname, 'src/programs/index.ts'),
+      zembed: Path.resolve(import.meta.dirname, 'src/index.ts'),
+    },
     coverage: {
       exclude: ['src/**/*.test*.ts'],
       include: ['src/**/*.ts'],

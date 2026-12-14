@@ -1,0 +1,9 @@
+{
+  "about": "Each bug breaks a grant or fuel theorem in Sandbox.lean.",
+  "file": "specs/javascript/032-sandbox/lean/Sandbox.lean",
+  "code": [
+    {"id":"replace","breaks":"run grants respect runtime grants","find":"fun r => p r ∧ q r","replace":"fun r => q r"},
+    {"id":"revive","breaks":"a later restore cannot revive revoked access","find":"prior r ∧ current r","replace":"prior r ∨ current r"},
+    {"id":"overdraft","breaks":"thaw caps the sum of both balances","find":"min over (cap - first)","replace":"min over cap"}
+  ]
+}

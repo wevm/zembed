@@ -94,6 +94,6 @@ Opaque paths encode only the last space before a query or fragment.
 Both `path/posix` spellings resolve through `require` and `import()`.
 The `timers.promises` getter and named export share the `timers/promises` module.
 
-The [sandbox](../../specs/032-sandbox/) deliberately restricts network requests, files, the environment and process creation.
+The [sandbox](../../specs/javascript/032-sandbox/) deliberately restricts network requests, files, the environment and process creation.
 The checks require those restrictions independently of upstream compatibility.
 Browser contexts, non-UTF-8 codecs, Windows paths and real OS operations fall outside this corpus.

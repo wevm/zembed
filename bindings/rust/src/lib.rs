@@ -1,6 +1,7 @@
 //! Drive JavaScript and TypeScript cells with [`Runtime::spawn`] or [`Runtime::exec`].
 //! On bare Wasm, install `WasmHost` before starting cells and drive timers through `spawn`.
 mod native;
+pub mod os;
 mod report;
 mod run;
 #[cfg(feature = "web")]
@@ -9,6 +10,7 @@ mod session;
 
 #[cfg(all(target_arch = "wasm32", target_os = "unknown"))]
 pub use native::WasmHost;
+pub use os::Os;
 pub use run::{EventHandler, ExecOptions, ExecResult, Tool, ToolFuture};
 #[cfg(feature = "web")]
 pub use sandbox::{ByteSource, Clock, Grants, Sandbox, Workspace};

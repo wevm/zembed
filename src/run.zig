@@ -86,13 +86,7 @@ pub fn run(vm: *Vm, floor: u32) Status {
             },
             error.NeedGc => {
                 if (vm.gc_retry) {
-                    vm.gc_retry = false;
-                    // The engine throws a fresh InternalError with a stack. When even that does
-                    // not fit, the realm's preallocated one stands in.
-                    vm.heap.limit = @intCast(vm.heap.bytes.len);
-                    vm.exception = vm.newError(vm.realm.internal_error, "out of memory") catch
-                        Value.object(vm.realm.oom);
-                    vm.heap.limit = @intCast(vm.heap.bytes.len - heap_mod.reserve);
+                    failAllocation(vm);
                     if (unwind(vm, floor)) |status| return status;
                     continue;
                 }
@@ -114,6 +108,22 @@ pub fn run(vm: *Vm, floor: u32) Status {
     }
     assert(vm.fp == floor);
     return .done;
+}
+
+// Keep exception construction out of dispatch. Only allocator failures carry the tag,
+// even if a guest throws an InternalError with exactly the same message.
+noinline fn failAllocation(vm: *Vm) void {
+    assert(vm.gc_retry);
+    vm.gc_retry = false;
+    const limit = vm.heap.limit;
+    assert(limit <= vm.heap.bytes.len);
+    vm.heap.limit = @intCast(vm.heap.bytes.len);
+    defer vm.heap.limit = limit;
+    vm.exception = vm.newError(vm.realm.internal_error, "out of memory") catch {
+        vm.exception = Value.object(vm.realm.oom);
+        return;
+    };
+    vm.obj(vm.exception).a = 1;
 }
 
 /// Calls `builtins.js`'s `convertForRetry` on `Vm.need_value`, which converts it to a primitive

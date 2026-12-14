@@ -115,6 +115,7 @@ function open(
   options: {
     finish?: () => void
     first: () => number
+    onLimit?: (limit: 'fuel' | 'memoryBytes') => void
     restored?: 'waiting' | 'paused'
   },
 ): Cell {
@@ -136,7 +137,12 @@ function open(
 
   function step(operation: () => number): State {
     try {
-      const stop = report(owner, { code: operation(), pending, recover })
+      const code = operation()
+      if (code === 2 && options.onLimit) {
+        const limit = wasm.zcc_limit(handle)
+        if (limit) options.onLimit(limit === 1 ? 'fuel' : 'memoryBytes')
+      }
+      const stop = report(owner, { code, pending, recover })
       if (stop.status === 'waiting') recover = false
       // A terminal session turn no longer owns the handle, even before its caller closes it.
       if (options.finish && (stop.status === 'done' || stop.status === 'failed')) {
@@ -379,6 +385,49 @@ function allocate(host: Reactor, options: spawn.Options) {
   return { context, owner: bind(handle, sandbox), defaults: { ...defaults, limits, sandbox } }
 }
 
+function start(
+  owner: Owner,
+  options: {
+    context: string
+    source: string
+    run: Wasm.Exports['zcc_start']
+    onLimit?: (limit: 'fuel' | 'memoryBytes') => void
+  },
+) {
+  const { wasm } = owner
+  return open(owner, {
+    first: () =>
+      argument(wasm, {
+        bytes: encoder.encode(options.context),
+        use: (ptr, len) =>
+          argument(wasm, {
+            bytes: encoder.encode(options.source),
+            use: (src, size) => options.run(owner.live(), ptr, len, src, size),
+          }),
+      }),
+    ...(options.onLimit && { onLimit: options.onLimit }),
+  })
+}
+
+/** A machine owns one reactor. Only the fresh, metered entrypoint can open its cells. */
+export async function isolated() {
+  const { bind, exclusive, wasm } = await reactor({})
+  return (options: {
+    fuel: number
+    memoryBytes: number
+    onLimit: (limit: 'fuel' | 'memoryBytes') => void
+    source: string
+  }) =>
+    exclusive(() =>
+      start(bind(wasm.zcc_isolated(options.memoryBytes, BigInt(options.fuel)), {}), {
+        context: '{"ordered":true,"room":0,"stored":[]}',
+        onLimit: options.onLimit,
+        run: wasm.zcc_start,
+        source: options.source,
+      }),
+    )
+}
+
 /** Bind the reactor to the cell methods. No view survives a wasm allocation. */
 export async function create(defaults: runtime.Options): Promise<Omit<Runtime, 'exec'>> {
   const host = await reactor(defaults)
@@ -415,19 +464,9 @@ export async function create(defaults: runtime.Options): Promise<Omit<Runtime, '
     },
     spawn: (options) =>
       exclusive(() => {
-        const start = syntax(wasm, options)
+        const run = syntax(wasm, options)
         const { context, owner } = allocate(host, options)
-        return open(owner, {
-          first: () =>
-            argument(wasm, {
-              bytes: encoder.encode(context),
-              use: (ptr, len) =>
-                argument(wasm, {
-                  bytes: encoder.encode(options.source),
-                  use: (src, size) => start(owner.live(), ptr, len, src, size),
-                }),
-            }),
-        })
+        return start(owner, { context, run, source: options.source })
       }),
   }
 }

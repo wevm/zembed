@@ -1,6 +1,6 @@
 #!/bin/sh
 # The check a planted bug in src/modules.js must fail: the lab. The integration check each
-# bug must also fail is its `check` in specs/012-modules/tla/mutations.json.
+# bug must also fail is its `check` in specs/javascript/012-modules/tla/mutations.json.
 # tools/mutate.zig sets ZEMBED_MUTANT to the patched copy, which replaces modules.js in a copy of
 # src. Without it the real file is checked.
 # Thin wrapper (AGENTS.md): no logic of its own. Args: <zig>, then <graph.dot> <N> for each

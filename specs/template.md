@@ -1,10 +1,11 @@
 # 000. Title
 
+<!-- Number each series from 000. Only interpreter titles take a prefix: JS-, SH- or PY-. -->
 <!-- Define the abstraction and its scope in one bold sentence. Keep the headings in order. -->
 
 ## Motivation
 
-<!-- State the constraints the engine must satisfy together. Omit scenarios and sample programs. -->
+<!-- State the constraints the machine or program must satisfy. Omit scenarios and sample programs. -->
 
 ## Design
 

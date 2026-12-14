@@ -13,6 +13,8 @@
 //!   `Cell.Limits` of these values.
 //! - `zcc_open_sliced` takes a third argument, the fuel per slice. A pause returns 3.
 //!   `zcc_proceed(cell)` continues it or returns -1 at any other stop.
+//! - `zcc_isolated(memory_bytes, fuel)` opens a fresh cell with a fixed clock and seed.
+//!   `zcc_limit(cell)` distinguishes fuel (1) and heap (2) from guest failure (0).
 //! - `zcc_waiting(cell)` replaces the report with all outstanding calls at a wait. After
 //!   restore from a pause, earlier calls become visible only once the cell waits again.
 //! - `zcc_recycle(cell) -> 0 or -1`: `Cell.recycle`, which makes a cell that ended a fresh one
@@ -92,6 +94,20 @@ export fn zcc_open_sliced(memory_bytes: u32, max_checks: u64, slice: u64) ?*Cell
         return null;
     };
     return cell;
+}
+
+export fn zcc_isolated(memory_bytes: u32, fuel: u64) ?*Cell {
+    if (memory_bytes < 1 << 20 or fuel == 0) return null;
+    const cell = gpa.create(Cell) catch return null;
+    cell.* = Cell.openIsolated(memory_bytes, fuel) catch {
+        gpa.destroy(cell);
+        return null;
+    };
+    return cell;
+}
+
+export fn zcc_limit(cell: *const Cell) u32 {
+    return @backingInt(cell.limit);
 }
 
 export fn zcc_proceed(cell: *Cell) i32 {

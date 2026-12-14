@@ -161,7 +161,7 @@ impl Session<'_> {
                 options.spawn.limits.slice = 10_000;
             }
             self.begin(options.spawn)?;
-            let result = self.runtime.drive(&mut self.cell, options).await?;
+            let result = self.runtime.drive(&mut self.cell, options, None).await?;
             if result.status == self.cell.state.status && self.cell.handle.idle() {
                 self.phase = Phase::Idle;
             }
