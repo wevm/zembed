@@ -214,6 +214,48 @@ jobs:
           path: samples/
           retention-days: 1
 
+  # Run the Linux SDK workloads apart from the paired JavaScript and file measurements.
+  os-metrics:
+    name: OS program metrics
+    needs: changes
+    if: needs.changes.outputs.changed == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/tools
+        with:
+          cache: os-metrics
+      - uses: wevm/actions/vendor/pnpm/action-setup/viem-wagmi@6b4fb98f9c9354b9cad7356d3b096dd3065093a2
+        with:
+          package_json_file: bindings/ts/package.json
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '26.13.1'
+      - name: Build the five benchmark drivers
+        run: |
+          sudo apt-get install -y libsqlite3-dev
+          pnpm --dir bindings/ts install --frozen-lockfile
+          sh bench/os-build.sh
+      - name: Measure the current revision
+        run: |
+          yq -i 'pick(["timeout", "os"])' .agents/uphill/uphill.yaml
+          OS_METRICS_BUILT=1 npx --yes uphill@0.0.14 --compact
+          cat .uphill/report.md >> "$GITHUB_STEP_SUMMARY"
+          jq -e -f bench/os-coverage.jq .uphill/report.json
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: os-metrics
+          include-hidden-files: true
+          path: |
+            .uphill/report.*
+            zig-out/os/samples-*/
+
   # PRs time eight pairs. Run the source packs on another runner while the tools build.
   source-metrics:
     name: Source metrics
@@ -251,7 +293,7 @@ jobs:
           BASE: ${{ github.event.pull_request.base.sha }}
         run: |
           export PATH="$(dirname "$ZIG"):$PATH"
-          yq -i 'del(.cells, .benchmarks, .files, .wasm)' .agents/uphill/uphill.yaml
+          yq -i 'del(.cells, .benchmarks, .files, .os, .wasm)' .agents/uphill/uphill.yaml
           npx --yes uphill@0.0.14 --compare "$BASE"
           cat .uphill/comment.md >> "$GITHUB_STEP_SUMMARY"
 
@@ -325,7 +367,8 @@ jobs:
           if [[ $GITHUB_EVENT_NAME == pull_request ]]; then
             yq -i 'pick(["timeout", "cells", "benchmarks", "files", "wasm"])' .agents/uphill/uphill.yaml
           else
-            # Main records every category in one note. Cargo invokes zig by name.
+            # The OS job publishes its own report. Cargo invokes zig by name.
+            yq -i 'del(.os)' .agents/uphill/uphill.yaml
             echo "$(dirname "$ZIG")" >> "$GITHUB_PATH"
           fi
           git fetch origin 'refs/notes/uphill*:refs/notes/uphill*' || true

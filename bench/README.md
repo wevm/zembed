@@ -1,7 +1,52 @@
 # Zembed benchmarks
 
-[Code Mode](#code-mode-benchmarks) · [Private filesystem](#private-filesystem) ·
+[OS programs](#os-programs) · [Code Mode](#code-mode-benchmarks) · [Private filesystem](#private-filesystem) ·
 [CI checks](#uphill-compares-each-workload-separately)
+
+## OS programs
+
+These results use `ff7c136` on a shared four-vCPU Linux x86-64 orb with a 2.60 GHz Xeon.
+Each section pins its subjects to one CPU. Other cores ran builds and measurements.
+The links include commands, controls, losses and raw data. Each row compares medians within one workload.
+
+| Program | Workload | Zembed | Control | Loss or limit |
+| --- | --- | ---: | ---: | --- |
+| [File tools](files-tools.md) | One owner, literal grep | 256 µs | Node 1,052 µs | Setup took 13.02 vs 1.50 ms. Node used less peak RSS at every width. |
+| [Forks](forks/README.md) | Warm 4 KiB publication, 50 sessions | 6.995 µs | SQLite 10.946 µs | Two individual wall losses. Neither subject commits to disk. |
+| [Jobs](jobs/README.md) | Warm 50-session batch, 64 KiB each | 2.349 ms | Pipe 0.700 ms, copy 0.241 ms | Both controls used less CPU and live RSS in all 246 comparisons. |
+| [Shell](shell/README.md) | One numeric pipeline, spawn to exit | 0.490 ms | psh 2.223 ms | Dash was smaller and cheaper per extra command list. |
+| [Python libraries](pylib/README.md) | Cold JSON CPU | Native 1.582 ms, Node/Wasm 90.804 ms | CPython 25.226 ms, Nanocode CLI 74.071 ms | Node/Wasm also lost on JSON and dot RSS. |
+
+[Python CLI and SDK files](python/README.md) have separate historical runs. The shell and Python
+references use the pinned Nanocode CLIs, not embedded adapters. The plot comparison omits labels
+and storage on the candidate. No row establishes durable recovery, concurrent throughput or full compatibility.
+
+### Run the combined checks
+
+Use Linux x86-64, Zig 0.17.1, Binaryen 133, Node 26.13.1, pnpm 12.18.0, Python 3.13,
+GCC with static libc, Debian's `libsqlite3-dev` and `jq`. The quick run needs no reference
+checkout, Python wheels or Cargo. It uses the lowest CPU in the allowed affinity mask.
+
+```sh
+# Rebuild after each change. Keep the prebuilt setting local to this invocation.
+set -eu
+pnpm --dir bindings/ts install --frozen-lockfile
+sh bench/os-build.sh
+OS_METRICS_BUILT=1 npx --yes uphill@0.0.14 --compact os
+jq -e -f bench/os-coverage.jq .uphill/report.json
+```
+
+For one sample, run `OS_METRICS_BUILT=1 python3 -I bench/os.py` after the build.
+Each pass writes new raw files and metrics under `zig-out/os/samples-*/`. The driver selects
+candidate rows by subject, operation and width. It never reads committed measurements.
+
+Uphill tracks 82 wall, 82 CPU, 58 RSS and five size items. Each pass runs one round for
+files, shell and Python, 21 fork pairs and 41 job rounds. The job reports live RSS.
+The shell fleet reports its largest child peak. The other rows report process peaks.
+
+CI checks coverage on the current revision separately from the eight-pair JavaScript and file gates.
+The OS series has no timing targets yet. On old main the OS programs have no samples.
+Do not use `OS_METRICS_BUILT` for comparisons that need a fresh worktree build.
 
 ## Code Mode benchmarks
 
@@ -209,8 +254,8 @@ Private filesystem tracks 25 medians from [the Zig SDK driver](files.zig) at 64 
 Each median covers seven warm batches. The copy controls use the same offsets and destination
 as aligned 64 KiB reads. Run `npx --yes uphill@0.0.14 --compare HEAD files` for this category alone.
 
-The PR comment covers Cells, Benchmarks, Private filesystem and Wasm. The Source metrics job
-compares the other categories and uploads its report separately. Main records all categories in one note.
+The PR comment covers Cells, Benchmarks, Private filesystem and Wasm. Source metrics compares
+the source packs. OS program metrics uploads its own report and samples outside the main note.
 
 CI runs isolated Wasm processes on a separate runner. It alternates revisions in Uphill's order and appends one sample per revision per round. Both revisions use the same benchmark driver and their own engines.
 

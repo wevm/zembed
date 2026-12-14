@@ -8,12 +8,13 @@ from pathlib import Path
 import platform
 import statistics
 import subprocess
+import sys
 import tempfile
 import time
 
 here = Path(__file__).resolve().parent
-nano = here.parents[2] / 'nano'
-results = here.parents[2] / 'shell-results'
+nano = here.parents[2] / 'nano-ref'
+pin = '3bd6e6f9e1b4343e962145e738f57ea18c12ac04'
 # Each tuple specifies source, stdout, status and diagnostic presence.
 cases = {
     'printf': (r"printf '%s\n' 'one two'", 'one two\n', 0, False),
@@ -39,21 +40,26 @@ def metadata(shells):
     scope = Path('/sys/fs/cgroup' + read('/proc/self/cgroup').split('::')[-1])
     limits = {str(p): read(p) for d in (scope, *scope.parents) if 'cgroup' in d.parts
               for p in (d / 'cpu.max', d / 'memory.max') if p.exists()}
-    return dict(time=time.time(), kernel=platform.release(), machine=platform.machine(),
+    meta = dict(time=time.time(), kernel=platform.release(), machine=platform.machine(),
                 cpu=next(x for x in read('/proc/cpuinfo').splitlines() if 'model name' in x),
                 memory=read('/proc/meminfo').splitlines()[0], limits=limits,
                 affinity=sorted(os.sched_getaffinity(0)), load=os.getloadavg(),
-                nano=subprocess.check_output(['git', '-C', nano, 'rev-parse', 'HEAD'],
-                                             text=True).strip(),
-                packages=subprocess.check_output(['dpkg-query', '-W', 'dash', 'bash'], text=True),
                 binaries={k: info(v) for k, v in shells.items()}, cases=cases)
+    if 'psh' in shells:
+        meta['nano'] = subprocess.check_output(['git', '-C', nano, 'rev-parse', 'HEAD'],
+                                               text=True).strip()
+        if meta['nano'] != pin:
+            raise SystemExit(f'Expected nano-ref at {pin}')
+        meta['packages'] = subprocess.check_output(['dpkg-query', '-W', 'dash', 'bash'], text=True)
+    return meta
 
 
-def sample(path, case, count):
+def sample(path, case, count, tools):
+    results = tools.parent
     if case == 'fleet':
         source, stdout, _, _ = cases['pipeline']
         with tempfile.TemporaryDirectory(dir=results) as folder:
-            child = subprocess.run([results / 'fleet', str(count), path, source, stdout],
+            child = subprocess.run([tools / 'fleet', str(count), path, source, stdout],
                                    stdin=subprocess.DEVNULL, cwd=folder, capture_output=True,
                                    check=True, timeout=8)
         wall, user, system, rss, errors = map(int, child.stdout.split())
@@ -64,7 +70,7 @@ def sample(path, case, count):
     script = '\n'.join([source] * count)
     with (tempfile.TemporaryDirectory(dir=results) as folder,
           tempfile.TemporaryFile(dir=results) as out):
-        child = subprocess.run([results / 'measure', str(out.fileno()), path, script],
+        child = subprocess.run([tools / 'measure', str(out.fileno()), path, script],
                                stdin=subprocess.DEVNULL, cwd=folder, pass_fds=(out.fileno(),),
                                capture_output=True, check=True, timeout=5)
         wall, user, system, rss, code = map(int, child.stdout.split())
@@ -112,12 +118,15 @@ def summary(rows):
 
 
 def metrics(rows, meta):
+    def subject(name):
+        return f'{name}: ' if len(meta['binaries']) > 1 else ''
+
     for name, binary in meta['binaries'].items():
-        yield f"{name}: shell-size {binary['bytes']}B"
+        yield f"{subject(name)}shell-size {binary['bytes']}B"
     for (case, n, name), group in sorted(rows.items()):
         if any(r['errors'] for r in group):
             continue
-        prefix = f'{name}: shell-{case}-{n}'
+        prefix = f'{subject(name)}shell-{case}-{n}'
         wall = statistics.median(r['wall_ns'] for r in group)
         cpu = statistics.median(r['user_us'] + r['system_us'] for r in group)
         rss = statistics.median(r['rss_kib'] for r in group)
@@ -130,34 +139,53 @@ def metrics(rows, meta):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('--candidate', type=Path)
+    parser.add_argument('--candidate', type=Path,
+                        default=here.parents[1] / 'zig-out/bin/shell-probe')
+    parser.add_argument('--candidate-only', action='store_true', help='Skip reference shells.')
+    parser.add_argument('--results', type=Path,
+                        help='Directory for raw samples and the optional psh executable.')
     parser.add_argument('--metrics', action='store_true', help='Print Uphill metric lines.')
     parser.add_argument('--rounds', type=int, default=31)
     parser.add_argument('--name', default=f'run-{time.time_ns()}')
     args = parser.parse_args()
     if not args.name.replace('-', '').isalnum() or args.rounds < 1:
         parser.error('Use a simple run name and positive round count.')
-    shells = dict(dash=Path('/bin/dash'), bash=Path('/bin/bash'), psh=results / 'psh')
-    if args.candidate:
-        shells['candidate'] = args.candidate.resolve(strict=True)
+    base = here.parents[1] / 'zig-out' if args.candidate_only else here.parents[2]
+    results = (args.results or base / 'shell-results').resolve()
+    shells = {}
+    if not args.candidate_only:
+        shells.update(dash=Path('/bin/dash'), bash=Path('/bin/bash'), psh=results / 'psh')
+    shells['zembed'] = args.candidate.resolve(strict=True)
     meta = metadata(shells)
     core = max(meta['affinity'])
     meta.update(core=core, rounds=args.rounds)
     os.sched_setaffinity(0, {core})
     rows = {}
     names = list(shells)
-    with (results / (args.name + '.jsonl')).open('x') as raw:
+    results.mkdir(parents=True, exist_ok=True)
+    failed = False
+    evidence = results / (args.name + '.jsonl')
+    with tempfile.TemporaryDirectory(dir=results) as folder, evidence.open('x') as raw:
+        tools = Path(folder)
+        for tool in ('measure', 'fleet'):
+            subprocess.run(['cc', '-Wall', '-Wextra', '-static', '-O2', here / (tool + '.c'),
+                            '-o', tools / tool], check=True)
         print(json.dumps(meta), file=raw)
         for i in range(args.rounds + 1):
             for index, case in enumerate([*cases, 'fleet']):
                 for n in ([1] if case == 'syntax' else [1, 10, 50]):
                     start = (i + index + n) % len(names)
                     for name in names[start:] + names[:start]:
-                        row = sample(shells[name], case, n)
+                        row = sample(shells[name], case, n, tools)
                         row.update(case=case, n=n, shell=name, round=i)
                         print(json.dumps(row), file=raw)
+                        if row['errors'] and not failed:
+                            print(f'Mismatch: {row}. Samples: {evidence}', file=sys.stderr)
+                            failed = True
                         if i:
                             rows.setdefault((case, n, name), []).append(row)
+    if failed:
+        raise SystemExit(1)
     if target := os.getenv('UPHILL_METRICS'):
         with Path(target).open('a') as stream:
             print(*metrics(rows, meta), sep='\n', file=stream)
@@ -165,8 +193,6 @@ def main():
         print(*metrics(rows, meta), sep='\n')
     else:
         summary(rows)
-    if any(r['errors'] for group in rows.values() for r in group):
-        raise SystemExit(1)
 
 
 if __name__ == '__main__':

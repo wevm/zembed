@@ -28,6 +28,15 @@ Measure warm file operations through the Zig SDK against a memory copy.
 
 - Keep the median cost of each file operation within its budget.
 
+## OS programs
+
+Measure private file tools, forks, pipelines, shell commands and Python libraries at 1, 10 and 50 sessions.
+
+- Measure elapsed time only for workloads that return the expected output.
+- Measure process CPU for each workload and session count.
+- Measure resident bytes with the same host and workload on each revision.
+- Report the size of each measured executable or module separately.
+
 ## Benchmarks
 
 Compare peak RSS, wall time and execution for each script, session and snapshot on native and Wasm hosts.
