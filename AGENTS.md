@@ -377,12 +377,13 @@ Apply its writing rules, not its dictionary.
 
 - Headings use sentence case. Headings in `AGENTS.md` are short labels. No questions or gerunds.
 - **Specs.** Follow `specs/template.md`. Define observable behavior independently of test cases. Turn downstream requirements into machine or program contracts without naming or linking the consuming harness.
-- `README.md` opens with Overview, Quick Prompt, Usage, Installation, Programs and Comparison. Copy Usage from `bindings/ts/examples/os.ts` starting at the imports. Put one install command per SDK in Installation. In the Programs table, mark implemented APIs with ✅ and proposed APIs with 🔜. Group comparisons by program.
+- `README.md` opens with Overview, Quick Prompt, Usage, Installation, Programs and Comparison. Copy Usage from `bindings/ts/examples/os.ts` starting at the imports. Put one install command per SDK in Installation. Group comparisons by program.
+- **Programs.** Define each program in the README table. Mention Code Mode for JavaScript. List bare export names under Register. Reserve calls and use cases for examples. Mark implemented APIs with ✅ and proposed APIs with 🔜.
 - **Usage examples.** Each TypeScript example must stand alone. Include imports, `await using os = await Os.create({ ... })` with inline options and the program or tool call. Copy each `zig` block verbatim from a program in `examples/`.
 - Keep a paragraph to one topic. In a record, at most six sentences. In a guide or README, two or three sentences and at most 50 words.
 - Use bullets for enumerable content, tables for comparisons and mappings, and a numbered list for steps. Start each item of a list of topics with a bold label.
 - Check facts against the code. Update docs and doc comments in the same change as the behavior, and run each example.
-- Give each code block a comment above the code it describes. Exempt JSON and the README Usage example.
+- Omit comments from the README Usage and Programs examples. Start other code blocks with a comment, except JSON.
 
 ## Commits
 

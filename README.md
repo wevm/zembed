@@ -62,18 +62,17 @@ Register [programs](specs/core/001-kernel/README.md#program-admission) in `Os.cr
 
 | Program | Register | Description | Status |
 | :--- | :--- | :--- | :---: |
-| [JavaScript](#javascript) | `javascript()` | Run isolated scripts that call host tools. | ✅ |
-| [Shell](#shell) | `sh()` | Chain utilities with pipes and redirect output to files. | 🔜 |
-| [Python](#python) | `python()` | Run Python scripts without a host Python installation. | 🔜 |
-| [Commands](#commands) | `command({ name, run })` | Expose a host function as a command with streams and an exit code. | 🔜 |
-| [Filesystem](#filesystem) | `fs()` | Search, read and edit workspace files without an interpreter. | 🔜 |
+| [JavaScript](#javascript) | `javascript` | An embedded JavaScript interpreter with [Code Mode](#usage) and resumable sessions. | ✅ |
+| [Shell](#shell) | `sh` | An embedded shell with pipes, redirection and Unix utilities. | 🔜 |
+| [Python](#python) | `python` | An embedded Python interpreter with a subset of the standard library. | 🔜 |
+| [Commands](#commands) | `command` | Host functions with command names, arguments, standard streams and exit codes. | 🔜 |
+| [Filesystem](#filesystem) | `fs` | A file API for the machine’s shared workspace, with byte and text operations. | 🔜 |
 
 ### JavaScript
 
-Each `os.js.exec` starts a fresh [cell](specs/javascript/018-cells/). Use [`os.js.session.create()`](bindings/ts/examples/basic.ts) to keep variables across turns, or `os.js.spawn` and `os.js.restore` to drive a cell manually.
+In [Code Mode](#usage), JavaScript calls the tools the harness registers. Each `os.js.exec` starts a fresh [cell](specs/javascript/018-cells/). [`os.js.session.create()`](bindings/ts/examples/basic.ts) keeps variables across turns, while `os.js.spawn` and `os.js.restore` let the harness drive a cell manually.
 
 ```ts
-// Return 42 as text.
 import { Os } from 'zembed'
 import { javascript } from 'zembed/programs'
 
@@ -85,10 +84,9 @@ console.log(result.output)
 
 ### Shell
 
-Use pipes and redirection to combine commands in [Zembed’s shell](specs/shell/000-overview/). Utilities such as `cat`, `grep` and `sort` will run without host executables.
+[Zembed’s shell](specs/shell/000-overview/) will include its own parser, builtins and utilities such as `cat`, `grep` and `sort`. It will run without host executables.
 
 ```ts
-// Coming soon. Write a greeting and read it back.
 import { Os } from 'zembed'
 import { sh } from 'zembed/programs'
 
@@ -100,10 +98,9 @@ console.log(result.stdout)
 
 ### Python
 
-Run scripts in [Zembed’s Python interpreter](specs/python/000-overview/). Python will share the shell’s workspace without a host Python installation.
+[Zembed’s Python interpreter](specs/python/000-overview/) will run natively and in WebAssembly without a host Python installation. It will share the machine’s workspace with other programs.
 
 ```ts
-// Coming soon. Print the sum of two numbers.
 import { Os } from 'zembed'
 import { python } from 'zembed/programs'
 
@@ -115,10 +112,9 @@ console.log(result.stdout)
 
 ### Commands
 
-`command()` will let a harness add its own CLI to Zembed. Call it [directly](specs/core/001-kernel/README.md#direct-commands) with literal arguments or use it in a shell pipeline like `greet | sort`. Zembed never searches the host’s `PATH`.
+`command()` will register a host function as a named command. [Direct calls](specs/core/001-kernel/README.md#direct-commands) and shell pipelines will share the same command registry. Zembed never searches the host’s `PATH`.
 
 ```ts
-// Coming soon. Register a host command without a shell.
 import { Os } from 'zembed'
 import { command } from 'zembed/programs'
 
@@ -140,10 +136,9 @@ console.log(result.stdout)
 
 ### Filesystem
 
-The proposed [filesystem program](specs/core/002-volume/README.md#file-surfaces) shares the machine’s workspace. If another job changes the workspace after `readText`, `edit` returns `conflict` and leaves the file untouched.
+The proposed [filesystem program](specs/core/002-volume/README.md#file-surfaces) exposes the machine’s shared workspace directly to the harness. `readText` returns a file reference that identifies the path, volume version and byte range. If the volume changes before `edit` commits, the edit returns `conflict` without writing.
 
 ```ts
-// Coming soon. Edit one file in the private workspace.
 import { Os } from 'zembed'
 import { fs } from 'zembed/programs'
 
@@ -152,9 +147,8 @@ await using os = await Os.create({
   programs: [fs()],
 })
 
-const path = 'price.txt'
-const { version } = await os.fs.readText({ path })
-const result = await os.fs.edit({ path, oldText: '19', newText: '21', ifVersion: version })
+const { file } = await os.fs.readText({ path: 'price.txt' })
+const result = await os.fs.edit({ file, oldText: '19', newText: '21' })
 console.log(result.status)
 ```
 
@@ -213,6 +207,17 @@ The [snapshot benchmark](bench/cell_snap.zig) keeps 20,000 objects live while a 
 | Restore and finish | 4.50 ms | 34.92 ms | 7.75× |
 
 These results use `0a8d8d0` plus the strided byte reduction. The [29-script comparison](bench/README.md) uses `780eaa2` and includes buffer rotation, object rotation and log search.
+
+### Filesystem API
+
+| Operation | [Zembed proposal](specs/core/002-volume/README.md#file-surfaces) · `os.fs` | [Embedded agentOS](https://github.com/rivet-dev/agentos/blob/181205c73e9a8bd6bc6a5fc0657579861578d3b4/packages/core/src/agent-os.ts#L2551-L2569) · `vm.filesystem` |
+| :--- | :--- | :--- |
+| Paths | [Absolute or relative to the view’s directory](specs/core/003-files/README.md#addressing-and-rights) | [Normalized absolute paths](https://github.com/rivet-dev/agentos/blob/181205c73e9a8bd6bc6a5fc0657579861578d3b4/packages/core/src/agent-os.ts#L4528-L4542) |
+| Reads | `readFile` for bytes and `readText` for a range of lines | [`readFile` and `readFileRange`](https://github.com/rivet-dev/agentos/blob/181205c73e9a8bd6bc6a5fc0657579861578d3b4/packages/core/src/agent-os.ts#L4548-L4571) for bytes |
+| Discovery | `readdir`, `glob` and `grep` | [`readdirRecursive` with depth and exclusion filters](https://github.com/rivet-dev/agentos/blob/181205c73e9a8bd6bc6a5fc0657579861578d3b4/packages/core/src/agent-os.ts#L4691-L4730) |
+| Text edits | `edit` checks the original volume version at commit. | The caller edits the content. [`writeFile`](https://github.com/rivet-dev/agentos/blob/181205c73e9a8bd6bc6a5fc0657579861578d3b4/packages/core/src/agent-os.ts#L4573-L4579) takes a path and content without a version check. |
+| Multiple files | `applyPatch` commits all changes on one volume or none. | [`writeFiles`](https://github.com/rivet-dev/agentos/blob/181205c73e9a8bd6bc6a5fc0657579861578d3b4/crates/vm/src/filesystem.rs#L255-L284) reports each result and continues after a file fails. |
+| Mounts | [`Os.create` fixes the mount table](specs/core/002-volume/README.md#one-authoritative-view). | [`mount`, `unmount` and `listMounts`](https://github.com/rivet-dev/agentos/blob/181205c73e9a8bd6bc6a5fc0657579861578d3b4/packages/core/src/agent-os.ts#L4763-L4799) operate on a running VM. |
 
 ---
 
