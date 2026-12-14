@@ -8,7 +8,7 @@
       "subject": null,
       "description": "Cells on each JavaScript engine: startup, CPU on fixed workloads, memory, nested calls, snapshots, and the wasm a page loads.",
       "score": 98,
-      "rounds": 8,
+      "rounds": 5,
       "metrics": [
         {
           "name": "cell-start",
@@ -16,7 +16,7 @@
           "description": "Start a cell process at once. Restore the realm from its image and touch no memory a cell does not use.",
           "kind": "time",
           "unit": "ns",
-          "value": 914500,
+          "value": 959000,
           "item": null,
           "score": 100,
           "target": 2000000,
@@ -50,7 +50,7 @@
           "description": "Hand a nested call to the host and resume on its answer without delay.",
           "kind": "time",
           "unit": "ns",
-          "value": 29400,
+          "value": 28900,
           "item": null,
           "score": 99,
           "target": 50000,
@@ -67,7 +67,7 @@
           "description": "Run a numeric loop at the speed of the best engine. Keep dispatch and number arithmetic off the slow path.",
           "kind": "time",
           "unit": "ns",
-          "value": 781500,
+          "value": 793000,
           "item": null,
           "score": 100,
           "target": 250000000,
@@ -84,7 +84,7 @@
           "description": "Call a function at the speed of the best engine. Keep frames in the host's buffers and allocate none per call.",
           "kind": "time",
           "unit": "ns",
-          "value": 4972000,
+          "value": 5035000,
           "item": null,
           "score": 100,
           "target": 11000000,
@@ -101,7 +101,7 @@
           "description": "Parse and stringify JSON at the speed of the best engine.",
           "kind": "time",
           "unit": "ns",
-          "value": 18376500,
+          "value": 18402000,
           "item": null,
           "score": 100,
           "target": 45000000,
@@ -118,7 +118,7 @@
           "description": "Match and replace at the speed of the best engine. Build each result string once, never by repeated concatenation.",
           "kind": "time",
           "unit": "ns",
-          "value": 7725500,
+          "value": 7858000,
           "item": null,
           "score": 98,
           "target": 12000000,
@@ -135,7 +135,7 @@
           "description": "Join, split, and search strings at the speed of the best engine. Build each result string once.",
           "kind": "time",
           "unit": "ns",
-          "value": 11920000,
+          "value": 11924000,
           "item": null,
           "score": 99,
           "target": 21000000,
@@ -152,7 +152,7 @@
           "description": "Fill a Map and sort its objects at the speed of the best engine. Find a key by its hash, never by a scan.",
           "kind": "time",
           "unit": "ns",
-          "value": 135209500,
+          "value": 135463000,
           "item": null,
           "score": 100,
           "target": 370000000,
@@ -169,7 +169,7 @@
           "description": "Settle and await promises at the speed of the best engine.",
           "kind": "time",
           "unit": "ns",
-          "value": 6213500,
+          "value": 6334000,
           "item": null,
           "score": 100,
           "target": 15000000,
@@ -186,7 +186,7 @@
           "description": "Keep an empty cell's memory small. Reserve the heap and buffers without touching them.",
           "kind": "size",
           "unit": "B",
-          "value": 1892352,
+          "value": 1810432,
           "item": null,
           "score": 99,
           "target": 3500000,
@@ -203,7 +203,7 @@
           "description": "Keep a large heap compact. Lay out each object and Map entry in as few bytes as the best engine.",
           "kind": "size",
           "unit": "B",
-          "value": 23912448,
+          "value": 23830528,
           "item": null,
           "score": 95,
           "target": 30000000,
@@ -237,7 +237,7 @@
           "description": "Thaw a snapshot and continue the cell at once.",
           "kind": "time",
           "unit": "ns",
-          "value": 3356500,
+          "value": 3435000,
           "item": null,
           "score": 100,
           "target": 8000000,
@@ -262,6 +262,570 @@
           "note": null,
           "better": "lower",
           "weight": 5,
+          "rollup": "p90",
+          "items": []
+        }
+      ]
+    },
+    {
+      "name": "benchmarks",
+      "title": "Benchmarks",
+      "subject": null,
+      "description": "Time each checked script, session and snapshot against its own target. Cells owns native startup, CPU scripts and thaw.",
+      "score": 93,
+      "rounds": 5,
+      "metrics": [
+        {
+          "name": "native",
+          "title": "Native execution",
+          "description": "Keep native elapsed time and session CPU within each workload's budget.",
+          "kind": "time",
+          "unit": "ns",
+          "value": 1730000,
+          "item": "array-stack",
+          "score": 94,
+          "target": 2000000,
+          "default": null,
+          "note": null,
+          "better": "lower",
+          "weight": 1,
+          "rollup": "p90",
+          "items": [
+            {
+              "name": "micro-utf16",
+              "value": 1846000,
+              "target": 2000000,
+              "note": null
+            },
+            {
+              "name": "memory-map-churn",
+              "value": 13125000,
+              "target": 15000000,
+              "note": null
+            },
+            {
+              "name": "app-schema",
+              "value": 7808000,
+              "target": 9000000,
+              "note": null
+            },
+            {
+              "name": "array-stack",
+              "value": 1730000,
+              "target": 2000000,
+              "note": null
+            },
+            {
+              "name": "session-objects",
+              "value": 27658000,
+              "target": 32000000,
+              "note": null
+            },
+            {
+              "name": "stream-pages",
+              "value": 30165000,
+              "target": 35000000,
+              "note": null
+            },
+            {
+              "name": "array-pipeline",
+              "value": 7700000,
+              "target": 9000000,
+              "note": null
+            },
+            {
+              "name": "stream-batches",
+              "value": 121277000,
+              "target": 145000000,
+              "note": null
+            },
+            {
+              "name": "micro-float",
+              "value": 2925000,
+              "target": 3500000,
+              "note": null
+            },
+            {
+              "name": "memory-live-100000",
+              "value": 9132000,
+              "target": 11000000,
+              "note": null
+            },
+            {
+              "name": "session-store",
+              "value": 2883000,
+              "target": 3500000,
+              "note": null
+            },
+            {
+              "name": "session-heap",
+              "value": 2029000,
+              "target": 2500000,
+              "note": null
+            },
+            {
+              "name": "memory-live-1000",
+              "value": 972000,
+              "target": 1200000,
+              "note": null
+            },
+            {
+              "name": "session-warm",
+              "value": 2824000,
+              "target": 3500000,
+              "note": null
+            },
+            {
+              "name": "app-shapes-1",
+              "value": 1612000,
+              "target": 2000000,
+              "note": null
+            },
+            {
+              "name": "session-cold",
+              "value": 476000,
+              "target": 600000,
+              "note": null
+            },
+            {
+              "name": "memory-u8-1MiB",
+              "value": 1187000,
+              "target": 1500000,
+              "note": null
+            },
+            {
+              "name": "memory-live-10000",
+              "value": 1978000,
+              "target": 2500000,
+              "note": null
+            },
+            {
+              "name": "snapshot-write",
+              "value": 14189000,
+              "target": 18000000,
+              "note": null
+            },
+            {
+              "name": "session-loops",
+              "value": 944000,
+              "target": 1200000,
+              "note": null
+            },
+            {
+              "name": "micro-properties",
+              "value": 3528000,
+              "target": 4500000,
+              "note": null
+            },
+            {
+              "name": "stream-search",
+              "value": 4674000,
+              "target": 6000000,
+              "note": null
+            },
+            {
+              "name": "session-numeric",
+              "value": 431000,
+              "target": 600000,
+              "note": null
+            },
+            {
+              "name": "micro-closures",
+              "value": 1066000,
+              "target": 1500000,
+              "note": null
+            },
+            {
+              "name": "app-generator",
+              "value": 1395000,
+              "target": 2000000,
+              "note": null
+            },
+            {
+              "name": "app-shapes-2",
+              "value": 1383000,
+              "target": 2000000,
+              "note": null
+            },
+            {
+              "name": "session-yield",
+              "value": 413000,
+              "target": 600000,
+              "note": null
+            },
+            {
+              "name": "memory-u8-4MiB",
+              "value": 2028000,
+              "target": 3000000,
+              "note": null
+            },
+            {
+              "name": "app-shapes-4",
+              "value": 1346000,
+              "target": 2000000,
+              "note": null
+            },
+            {
+              "name": "session-sequential",
+              "value": 1893000,
+              "target": 3000000,
+              "note": null
+            },
+            {
+              "name": "session-parallel",
+              "value": 1028000,
+              "target": 2000000,
+              "note": null
+            },
+            {
+              "name": "session-store-long",
+              "value": 15323000,
+              "target": 30000000,
+              "note": null
+            },
+            {
+              "name": "memory-u8-16MiB",
+              "value": 4978000,
+              "target": 10000000,
+              "note": null
+            },
+            {
+              "name": "session-journal",
+              "value": 1806000,
+              "target": 5000000,
+              "note": null
+            },
+            {
+              "name": "session-tools",
+              "value": 10851000,
+              "target": 45000000,
+              "note": null
+            }
+          ]
+        },
+        {
+          "name": "wasm-exec",
+          "title": "Wasm execution",
+          "description": "Run each workload in the shipped Wasm cell within its budget. Exclude Node startup and host waits.",
+          "kind": "time",
+          "unit": "ns",
+          "value": 82070332,
+          "item": "app-shapes-1",
+          "score": 92,
+          "target": 90000000,
+          "default": null,
+          "note": null,
+          "better": "lower",
+          "weight": 1,
+          "rollup": "p90",
+          "items": [
+            {
+              "name": "session-loops",
+              "value": 1173096518,
+              "target": 1200000000,
+              "note": null
+            },
+            {
+              "name": "snapshot-write",
+              "value": 63229774,
+              "target": 65000000,
+              "note": null
+            },
+            {
+              "name": "cpu-calls",
+              "value": 37252898,
+              "target": 40000000,
+              "note": null
+            },
+            {
+              "name": "app-shapes-2",
+              "value": 91609335,
+              "target": 100000000,
+              "note": null
+            },
+            {
+              "name": "app-shapes-1",
+              "value": 82070332,
+              "target": 90000000,
+              "note": null
+            },
+            {
+              "name": "cpu-json",
+              "value": 68179219,
+              "target": 75000000,
+              "note": null
+            },
+            {
+              "name": "session-objects",
+              "value": 135973559,
+              "target": 150000000,
+              "note": null
+            },
+            {
+              "name": "session-numeric",
+              "value": 58799891,
+              "target": 65000000,
+              "note": null
+            },
+            {
+              "name": "array-pipeline",
+              "value": 192706949,
+              "target": 215000000,
+              "note": null
+            },
+            {
+              "name": "cpu-strings",
+              "value": 53521512,
+              "target": 60000000,
+              "note": null
+            },
+            {
+              "name": "cpu-regexp",
+              "value": 26735845,
+              "target": 30000000,
+              "note": null
+            },
+            {
+              "name": "cpu-promises",
+              "value": 19392914,
+              "target": 22000000,
+              "note": null
+            },
+            {
+              "name": "memory-live-1000",
+              "value": 788589,
+              "target": 900000,
+              "note": null
+            },
+            {
+              "name": "app-shapes-4",
+              "value": 91712803,
+              "target": 105000000,
+              "note": null
+            },
+            {
+              "name": "memory-live-100000",
+              "value": 56574551,
+              "target": 65000000,
+              "note": null
+            },
+            {
+              "name": "cpu-objects",
+              "value": 1304165692,
+              "target": 1500000000,
+              "note": null
+            },
+            {
+              "name": "session-heap",
+              "value": 6919278,
+              "target": 8000000,
+              "note": null
+            },
+            {
+              "name": "memory-u8-16MiB",
+              "value": 6913087,
+              "target": 8000000,
+              "note": null
+            },
+            {
+              "name": "app-schema",
+              "value": 155165314,
+              "target": 180000000,
+              "note": null
+            },
+            {
+              "name": "stream-pages",
+              "value": 115849813,
+              "target": 135000000,
+              "note": null
+            },
+            {
+              "name": "cpu-loop",
+              "value": 727601344,
+              "target": 850000000,
+              "note": null
+            },
+            {
+              "name": "micro-utf16",
+              "value": 8525997,
+              "target": 10000000,
+              "note": null
+            },
+            {
+              "name": "array-stack",
+              "value": 55030273,
+              "target": 65000000,
+              "note": null
+            },
+            {
+              "name": "snapshot-thaw",
+              "value": 6705639,
+              "target": 8000000,
+              "note": null
+            },
+            {
+              "name": "memory-live-10000",
+              "value": 5819086,
+              "target": 7000000,
+              "note": null
+            },
+            {
+              "name": "stream-search",
+              "value": 202700034,
+              "target": 245000000,
+              "note": null
+            },
+            {
+              "name": "stream-batches",
+              "value": 645409211,
+              "target": 800000000,
+              "note": null
+            },
+            {
+              "name": "memory-map-churn",
+              "value": 55769519,
+              "target": 70000000,
+              "note": null
+            },
+            {
+              "name": "app-generator",
+              "value": 39739714,
+              "target": 50000000,
+              "note": null
+            },
+            {
+              "name": "micro-float",
+              "value": 59553872,
+              "target": 75000000,
+              "note": null
+            },
+            {
+              "name": "micro-closures",
+              "value": 19051281,
+              "target": 24000000,
+              "note": null
+            },
+            {
+              "name": "micro-properties",
+              "value": 97763850,
+              "target": 125000000,
+              "note": null
+            },
+            {
+              "name": "session-store",
+              "value": 6546109,
+              "target": 8500000,
+              "note": null
+            },
+            {
+              "name": "memory-u8-1MiB",
+              "value": 1144045,
+              "target": 1500000,
+              "note": null
+            },
+            {
+              "name": "session-yield",
+              "value": 149938,
+              "target": 200000,
+              "note": null
+            },
+            {
+              "name": "session-parallel",
+              "value": 1473164,
+              "target": 2000000,
+              "note": null
+            },
+            {
+              "name": "memory-u8-4MiB",
+              "value": 1839067,
+              "target": 2500000,
+              "note": null
+            },
+            {
+              "name": "session-store-long",
+              "value": 53925117,
+              "target": 75000000,
+              "note": null
+            },
+            {
+              "name": "session-sequential",
+              "value": 1689327,
+              "target": 2500000,
+              "note": null
+            },
+            {
+              "name": "session-cold",
+              "value": 202196,
+              "target": 300000,
+              "note": null
+            },
+            {
+              "name": "session-warm",
+              "value": 4915329,
+              "target": 8000000,
+              "note": null
+            },
+            {
+              "name": "session-tools",
+              "value": 23815939,
+              "target": 40000000,
+              "note": null
+            },
+            {
+              "name": "cell-start",
+              "value": 5887560,
+              "target": 10000000,
+              "note": null
+            },
+            {
+              "name": "session-journal",
+              "value": 2705151,
+              "target": 9000000,
+              "note": null
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "wasm",
+      "title": "Wasm",
+      "subject": null,
+      "description": "Count the bytes in each optimized module before compression. Cells tracks the gzip download.",
+      "score": 90,
+      "rounds": 1,
+      "metrics": [
+        {
+          "name": "js-bytes",
+          "title": "JavaScript bundle",
+          "description": "Keep the JavaScript module within its byte budget.",
+          "kind": "size",
+          "unit": "B",
+          "value": 779216,
+          "item": null,
+          "score": 90,
+          "target": 780000,
+          "default": 780000,
+          "note": null,
+          "better": "lower",
+          "weight": 1,
+          "rollup": "p90",
+          "items": []
+        },
+        {
+          "name": "ts-bytes",
+          "title": "TypeScript bundle",
+          "description": "Keep the module with both parsers within its byte budget.",
+          "kind": "size",
+          "unit": "B",
+          "value": 795959,
+          "item": null,
+          "score": 90,
+          "target": 796000,
+          "default": 796000,
+          "note": null,
+          "better": "lower",
+          "weight": 1,
           "rollup": "p90",
           "items": []
         }
@@ -2861,9 +3425,9 @@
             },
             {
               "name": "bench/cells.zig",
-              "value": 0.5882352941176471,
+              "value": 0.5945945945945946,
               "target": null,
-              "note": "20 assertions in 34 functions: main (0, line 151), validateEngines (0, line 267), lifecycle (0, line 274)"
+              "note": "22 assertions in 37 functions: main (0, line 152), validateEngines (0, line 275), lifecycle (0, line 282)"
             },
             {
               "name": "src/cell/cell.zig",
@@ -3016,6 +3580,12 @@
               "note": "19 assertions in 14 functions: isStore (0, line 114), nextKept (0, line 122), thread (1, line 78)"
             },
             {
+              "name": "bench/sessions.zig",
+              "value": 1.4285714285714286,
+              "target": null,
+              "note": "10 assertions in 7 functions: drive (0, line 90), cpuMs (0, line 95), run (2, line 61)"
+            },
+            {
               "name": "src/lz.zig",
               "value": 1.5,
               "target": null,
@@ -3032,12 +3602,6 @@
               "value": 1.6,
               "target": null,
               "note": "40 assertions in 25 functions: roots (0, line 131), value (0, line 153), ref (0, line 187)"
-            },
-            {
-              "name": "bench/sessions.zig",
-              "value": 1.6666666666666667,
-              "target": null,
-              "note": "10 assertions in 6 functions: cpuMs (0, line 91), run (2, line 61), cell (2, line 103)"
             },
             {
               "name": "src/regexp.zig",
@@ -5330,7 +5894,7 @@
               "name": "bench/cells.zig",
               "value": false,
               "target": null,
-              "note": "line 151: main has 94 lines"
+              "note": "line 152: main has 101 lines"
             },
             {
               "name": "bindings/rust/examples/parity.rs",
@@ -5360,7 +5924,7 @@
               "name": "build.zig",
               "value": false,
               "target": null,
-              "note": "line 125: build has 589 lines"
+              "note": "line 125: build has 599 lines"
             },
             {
               "name": "specs/037-store/dst/sqlite.ts",
@@ -6128,7 +6692,7 @@
               "name": "bench/cells.zig",
               "value": false,
               "target": null,
-              "note": "line 290: 102 columns; line 431: 105 columns; line 432: 101 columns"
+              "note": "line 298: 102 columns; line 501: 105 columns; line 502: 101 columns"
             },
             {
               "name": "bindings/rust/bridge.zig",
@@ -16782,6 +17346,18 @@
               "note": "type must be one of [build, chore, ci, docs, feat, fix, perf, refactor, revert, style, test]: bench: print each engine ratio beside its measurement"
             },
             {
+              "name": "8aca07a",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "31978f0",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
               "name": "7680909",
               "value": true,
               "target": null,
@@ -17059,18 +17635,6 @@
             },
             {
               "name": "53ed361",
-              "value": true,
-              "target": null,
-              "note": null
-            },
-            {
-              "name": "0fc5937",
-              "value": true,
-              "target": null,
-              "note": null
-            },
-            {
-              "name": "6d47cdd",
               "value": true,
               "target": null,
               "note": null
@@ -17094,6 +17658,18 @@
           "rollup": null,
           "items": [
             {
+              "name": "8aca07a",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "31978f0",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
               "name": "7680909",
               "value": true,
               "target": null,
@@ -17377,18 +17953,6 @@
             },
             {
               "name": "53ed361",
-              "value": true,
-              "target": null,
-              "note": null
-            },
-            {
-              "name": "0fc5937",
-              "value": true,
-              "target": null,
-              "note": null
-            },
-            {
-              "name": "6d47cdd",
               "value": true,
               "target": null,
               "note": null
@@ -17412,6 +17976,18 @@
           "rollup": null,
           "items": [
             {
+              "name": "8aca07a",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "31978f0",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
               "name": "7680909",
               "value": true,
               "target": null,
@@ -17695,18 +18271,6 @@
             },
             {
               "name": "53ed361",
-              "value": true,
-              "target": null,
-              "note": null
-            },
-            {
-              "name": "0fc5937",
-              "value": true,
-              "target": null,
-              "note": null
-            },
-            {
-              "name": "6d47cdd",
               "value": true,
               "target": null,
               "note": null
@@ -17730,6 +18294,18 @@
           "rollup": null,
           "items": [
             {
+              "name": "8aca07a",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "31978f0",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
               "name": "7680909",
               "value": true,
               "target": null,
@@ -18016,18 +18592,6 @@
               "value": true,
               "target": null,
               "note": null
-            },
-            {
-              "name": "0fc5937",
-              "value": true,
-              "target": null,
-              "note": null
-            },
-            {
-              "name": "6d47cdd",
-              "value": true,
-              "target": null,
-              "note": null
             }
           ]
         },
@@ -18047,6 +18611,18 @@
           "weight": 1,
           "rollup": null,
           "items": [
+            {
+              "name": "8aca07a",
+              "value": false,
+              "target": null,
+              "note": "footer must have leading blank line: docs(spec): keep the specs index to chapter links"
+            },
+            {
+              "name": "31978f0",
+              "value": false,
+              "target": null,
+              "note": "footer must have leading blank line: feat(bench): track native and Wasm workloads and bundle sizes in Uphill (#7)"
+            },
             {
               "name": "7680909",
               "value": false,
@@ -18324,18 +18900,6 @@
               "note": "footer must have leading blank line: perf(engine): collect before large buffers and limit growth for rotating objects"
             },
             {
-              "name": "0fc5937",
-              "value": false,
-              "target": null,
-              "note": "footer must have leading blank line: perf(engine): skip repeated type probes in comparison chains"
-            },
-            {
-              "name": "6d47cdd",
-              "value": false,
-              "target": null,
-              "note": "footer must have leading blank line: docs(bench): refresh Code Mode and snapshot measurements"
-            },
-            {
               "name": "e86e503",
               "value": true,
               "target": null,
@@ -18365,6 +18929,18 @@
           "weight": 1,
           "rollup": null,
           "items": [
+            {
+              "name": "8aca07a",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "31978f0",
+              "value": true,
+              "target": null,
+              "note": null
+            },
             {
               "name": "7680909",
               "value": true,
@@ -18652,18 +19228,6 @@
               "value": true,
               "target": null,
               "note": null
-            },
-            {
-              "name": "0fc5937",
-              "value": true,
-              "target": null,
-              "note": null
-            },
-            {
-              "name": "6d47cdd",
-              "value": true,
-              "target": null,
-              "note": null
             }
           ]
         },
@@ -18683,6 +19247,18 @@
           "weight": 1,
           "rollup": null,
           "items": [
+            {
+              "name": "8aca07a",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "31978f0",
+              "value": true,
+              "target": null,
+              "note": null
+            },
             {
               "name": "7680909",
               "value": true,
@@ -18955,18 +19531,6 @@
             },
             {
               "name": "53ed361",
-              "value": true,
-              "target": null,
-              "note": null
-            },
-            {
-              "name": "0fc5937",
-              "value": true,
-              "target": null,
-              "note": null
-            },
-            {
-              "name": "6d47cdd",
               "value": true,
               "target": null,
               "note": null
@@ -25197,4386 +25761,5 @@
       "after": null
     }
   ],
-  "comparison": {
-    "reference": "origin/main (7886009)",
-    "scores": [
-      {
-        "category": "cells",
-        "subject": null,
-        "score": 98,
-        "error": null
-      },
-      {
-        "category": "correctness",
-        "subject": null,
-        "score": 86,
-        "error": null
-      },
-      {
-        "category": "style",
-        "subject": null,
-        "score": 97,
-        "error": null
-      },
-      {
-        "category": "documentation",
-        "subject": null,
-        "score": 89,
-        "error": null
-      },
-      {
-        "category": "zig-testing",
-        "subject": null,
-        "score": 100,
-        "error": null
-      },
-      {
-        "category": "testing",
-        "subject": null,
-        "score": 100,
-        "error": null
-      },
-      {
-        "category": "configuration",
-        "subject": null,
-        "score": 88,
-        "error": null
-      },
-      {
-        "category": "commits",
-        "subject": null,
-        "score": 89,
-        "error": null
-      },
-      {
-        "category": "architecture",
-        "subject": null,
-        "score": 96,
-        "error": null
-      }
-    ],
-    "changes": [
-      {
-        "category": "correctness",
-        "subject": null,
-        "metric": "source-coverage",
-        "item": "specs/034-volume/dst/worker.ts",
-        "change": "new",
-        "before": null,
-        "after": true
-      },
-      {
-        "category": "correctness",
-        "subject": null,
-        "metric": "source-coverage",
-        "item": "specs/036-handoff/dst/head.ts",
-        "change": "new",
-        "before": null,
-        "after": true
-      },
-      {
-        "category": "correctness",
-        "subject": null,
-        "metric": "source-coverage",
-        "item": "specs/037-store/dst/cells.ts",
-        "change": "new",
-        "before": null,
-        "after": true
-      },
-      {
-        "category": "correctness",
-        "subject": null,
-        "metric": "source-coverage",
-        "item": "specs/037-store/dst/edit.ts",
-        "change": "new",
-        "before": null,
-        "after": true
-      },
-      {
-        "category": "correctness",
-        "subject": null,
-        "metric": "source-coverage",
-        "item": "specs/037-store/dst/order.ts",
-        "change": "new",
-        "before": null,
-        "after": true
-      },
-      {
-        "category": "correctness",
-        "subject": null,
-        "metric": "source-coverage",
-        "item": "specs/037-store/dst/run.ts",
-        "change": "new",
-        "before": null,
-        "after": true
-      },
-      {
-        "category": "correctness",
-        "subject": null,
-        "metric": "source-coverage",
-        "item": "specs/037-store/dst/sqlite.ts",
-        "change": "new",
-        "before": null,
-        "after": true
-      },
-      {
-        "category": "correctness",
-        "subject": null,
-        "metric": "source-coverage",
-        "item": "tests/sdk/os.ts",
-        "change": "new",
-        "before": null,
-        "after": true
-      },
-      {
-        "category": "correctness",
-        "subject": null,
-        "metric": "recursion",
-        "item": "specs/034-volume/dst/worker.ts",
-        "change": "new",
-        "before": null,
-        "after": true
-      },
-      {
-        "category": "correctness",
-        "subject": null,
-        "metric": "recursion",
-        "item": "specs/036-handoff/dst/head.ts",
-        "change": "new",
-        "before": null,
-        "after": true
-      },
-      {
-        "category": "correctness",
-        "subject": null,
-        "metric": "recursion",
-        "item": "specs/037-store/dst/cells.ts",
-        "change": "new",
-        "before": null,
-        "after": true
-      },
-      {
-        "category": "correctness",
-        "subject": null,
-        "metric": "recursion",
-        "item": "specs/037-store/dst/edit.ts",
-        "change": "new",
-        "before": null,
-        "after": true
-      },
-      {
-        "category": "correctness",
-        "subject": null,
-        "metric": "recursion",
-        "item": "specs/037-store/dst/order.ts",
-        "change": "new",
-        "before": null,
-        "after": true
-      },
-      {
-        "category": "correctness",
-        "subject": null,
-        "metric": "recursion",
-        "item": "specs/037-store/dst/run.ts",
-        "change": "new",
-        "before": null,
-        "after": true
-      },
-      {
-        "category": "correctness",
-        "subject": null,
-        "metric": "recursion",
-        "item": "specs/037-store/dst/sqlite.ts",
-        "change": "new",
-        "before": null,
-        "after": true
-      },
-      {
-        "category": "correctness",
-        "subject": null,
-        "metric": "recursion",
-        "item": "tests/sdk/os.ts",
-        "change": "new",
-        "before": null,
-        "after": true
-      },
-      {
-        "category": "correctness",
-        "subject": null,
-        "metric": "assertion-density",
-        "item": "specs/034-volume/dst/worker.ts",
-        "change": "new",
-        "before": null,
-        "after": 4.166666666666667
-      },
-      {
-        "category": "correctness",
-        "subject": null,
-        "metric": "assertion-density",
-        "item": "specs/036-handoff/dst/head.ts",
-        "change": "new",
-        "before": null,
-        "after": 5
-      },
-      {
-        "category": "correctness",
-        "subject": null,
-        "metric": "assertion-density",
-        "item": "specs/037-store/dst/cells.ts",
-        "change": "new",
-        "before": null,
-        "after": 5.571428571428571
-      },
-      {
-        "category": "correctness",
-        "subject": null,
-        "metric": "assertion-density",
-        "item": "specs/037-store/dst/edit.ts",
-        "change": "new",
-        "before": null,
-        "after": 5.75
-      },
-      {
-        "category": "correctness",
-        "subject": null,
-        "metric": "assertion-density",
-        "item": "specs/037-store/dst/order.ts",
-        "change": "new",
-        "before": null,
-        "after": 5
-      },
-      {
-        "category": "correctness",
-        "subject": null,
-        "metric": "assertion-density",
-        "item": "specs/037-store/dst/run.ts",
-        "change": "new",
-        "before": null,
-        "after": 6.571428571428571
-      },
-      {
-        "category": "correctness",
-        "subject": null,
-        "metric": "assertion-density",
-        "item": "specs/037-store/dst/sqlite.ts",
-        "change": "new",
-        "before": null,
-        "after": 0
-      },
-      {
-        "category": "correctness",
-        "subject": null,
-        "metric": "compound-assertions",
-        "item": "specs/034-volume/dst/worker.ts",
-        "change": "new",
-        "before": null,
-        "after": false
-      },
-      {
-        "category": "correctness",
-        "subject": null,
-        "metric": "compound-assertions",
-        "item": "specs/036-handoff/dst/head.ts",
-        "change": "new",
-        "before": null,
-        "after": true
-      },
-      {
-        "category": "correctness",
-        "subject": null,
-        "metric": "compound-assertions",
-        "item": "specs/037-store/dst/cells.ts",
-        "change": "new",
-        "before": null,
-        "after": true
-      },
-      {
-        "category": "correctness",
-        "subject": null,
-        "metric": "compound-assertions",
-        "item": "specs/037-store/dst/edit.ts",
-        "change": "new",
-        "before": null,
-        "after": true
-      },
-      {
-        "category": "correctness",
-        "subject": null,
-        "metric": "compound-assertions",
-        "item": "specs/037-store/dst/order.ts",
-        "change": "new",
-        "before": null,
-        "after": true
-      },
-      {
-        "category": "correctness",
-        "subject": null,
-        "metric": "compound-assertions",
-        "item": "specs/037-store/dst/run.ts",
-        "change": "new",
-        "before": null,
-        "after": true
-      },
-      {
-        "category": "correctness",
-        "subject": null,
-        "metric": "compound-assertions",
-        "item": "specs/037-store/dst/sqlite.ts",
-        "change": "new",
-        "before": null,
-        "after": true
-      },
-      {
-        "category": "correctness",
-        "subject": null,
-        "metric": "explicit-any",
-        "item": "specs/034-volume/dst/worker.ts",
-        "change": "new",
-        "before": null,
-        "after": true
-      },
-      {
-        "category": "correctness",
-        "subject": null,
-        "metric": "explicit-any",
-        "item": "specs/036-handoff/dst/head.ts",
-        "change": "new",
-        "before": null,
-        "after": true
-      },
-      {
-        "category": "correctness",
-        "subject": null,
-        "metric": "explicit-any",
-        "item": "specs/037-store/Os.d.ts",
-        "change": "new",
-        "before": null,
-        "after": true
-      },
-      {
-        "category": "correctness",
-        "subject": null,
-        "metric": "explicit-any",
-        "item": "specs/037-store/dst/cells.ts",
-        "change": "new",
-        "before": null,
-        "after": true
-      },
-      {
-        "category": "correctness",
-        "subject": null,
-        "metric": "explicit-any",
-        "item": "specs/037-store/dst/edit.ts",
-        "change": "new",
-        "before": null,
-        "after": true
-      },
-      {
-        "category": "correctness",
-        "subject": null,
-        "metric": "explicit-any",
-        "item": "specs/037-store/dst/order.ts",
-        "change": "new",
-        "before": null,
-        "after": true
-      },
-      {
-        "category": "correctness",
-        "subject": null,
-        "metric": "explicit-any",
-        "item": "specs/037-store/dst/run.ts",
-        "change": "new",
-        "before": null,
-        "after": true
-      },
-      {
-        "category": "correctness",
-        "subject": null,
-        "metric": "explicit-any",
-        "item": "specs/037-store/dst/sqlite.ts",
-        "change": "new",
-        "before": null,
-        "after": true
-      },
-      {
-        "category": "correctness",
-        "subject": null,
-        "metric": "explicit-any",
-        "item": "specs/037-store/stores.d.ts",
-        "change": "new",
-        "before": null,
-        "after": true
-      },
-      {
-        "category": "correctness",
-        "subject": null,
-        "metric": "explicit-any",
-        "item": "tests/sdk/os.ts",
-        "change": "new",
-        "before": null,
-        "after": true
-      },
-      {
-        "category": "correctness",
-        "subject": null,
-        "metric": "lint",
-        "item": "specs/034-volume/dst/worker.ts",
-        "change": "new",
-        "before": null,
-        "after": true
-      },
-      {
-        "category": "correctness",
-        "subject": null,
-        "metric": "lint",
-        "item": "specs/036-handoff/dst/head.ts",
-        "change": "new",
-        "before": null,
-        "after": true
-      },
-      {
-        "category": "correctness",
-        "subject": null,
-        "metric": "lint",
-        "item": "specs/037-store/Os.d.ts",
-        "change": "new",
-        "before": null,
-        "after": true
-      },
-      {
-        "category": "correctness",
-        "subject": null,
-        "metric": "lint",
-        "item": "specs/037-store/dst/cells.ts",
-        "change": "new",
-        "before": null,
-        "after": true
-      },
-      {
-        "category": "correctness",
-        "subject": null,
-        "metric": "lint",
-        "item": "specs/037-store/dst/edit.ts",
-        "change": "new",
-        "before": null,
-        "after": true
-      },
-      {
-        "category": "correctness",
-        "subject": null,
-        "metric": "lint",
-        "item": "specs/037-store/dst/order.ts",
-        "change": "new",
-        "before": null,
-        "after": false
-      },
-      {
-        "category": "correctness",
-        "subject": null,
-        "metric": "lint",
-        "item": "specs/037-store/dst/run.ts",
-        "change": "new",
-        "before": null,
-        "after": true
-      },
-      {
-        "category": "correctness",
-        "subject": null,
-        "metric": "lint",
-        "item": "specs/037-store/dst/sqlite.ts",
-        "change": "new",
-        "before": null,
-        "after": true
-      },
-      {
-        "category": "correctness",
-        "subject": null,
-        "metric": "lint",
-        "item": "specs/037-store/stores.d.ts",
-        "change": "new",
-        "before": null,
-        "after": true
-      },
-      {
-        "category": "correctness",
-        "subject": null,
-        "metric": "lint",
-        "item": "tests/sdk/os.ts",
-        "change": "new",
-        "before": null,
-        "after": true
-      },
-      {
-        "category": "correctness",
-        "subject": null,
-        "metric": "math-random",
-        "item": "specs/034-volume/dst/worker.ts",
-        "change": "new",
-        "before": null,
-        "after": true
-      },
-      {
-        "category": "correctness",
-        "subject": null,
-        "metric": "math-random",
-        "item": "specs/036-handoff/dst/head.ts",
-        "change": "new",
-        "before": null,
-        "after": true
-      },
-      {
-        "category": "correctness",
-        "subject": null,
-        "metric": "math-random",
-        "item": "specs/037-store/Os.d.ts",
-        "change": "new",
-        "before": null,
-        "after": true
-      },
-      {
-        "category": "correctness",
-        "subject": null,
-        "metric": "math-random",
-        "item": "specs/037-store/dst/cells.ts",
-        "change": "new",
-        "before": null,
-        "after": true
-      },
-      {
-        "category": "correctness",
-        "subject": null,
-        "metric": "math-random",
-        "item": "specs/037-store/dst/edit.ts",
-        "change": "new",
-        "before": null,
-        "after": true
-      },
-      {
-        "category": "correctness",
-        "subject": null,
-        "metric": "math-random",
-        "item": "specs/037-store/dst/order.ts",
-        "change": "new",
-        "before": null,
-        "after": true
-      },
-      {
-        "category": "correctness",
-        "subject": null,
-        "metric": "math-random",
-        "item": "specs/037-store/dst/run.ts",
-        "change": "new",
-        "before": null,
-        "after": true
-      },
-      {
-        "category": "correctness",
-        "subject": null,
-        "metric": "math-random",
-        "item": "specs/037-store/dst/sqlite.ts",
-        "change": "new",
-        "before": null,
-        "after": true
-      },
-      {
-        "category": "correctness",
-        "subject": null,
-        "metric": "math-random",
-        "item": "specs/037-store/stores.d.ts",
-        "change": "new",
-        "before": null,
-        "after": true
-      },
-      {
-        "category": "correctness",
-        "subject": null,
-        "metric": "math-random",
-        "item": "tests/sdk/os.ts",
-        "change": "new",
-        "before": null,
-        "after": true
-      },
-      {
-        "category": "style",
-        "subject": null,
-        "metric": "function-length",
-        "item": "specs/034-volume/dst/worker.ts",
-        "change": "new",
-        "before": null,
-        "after": true
-      },
-      {
-        "category": "style",
-        "subject": null,
-        "metric": "function-length",
-        "item": "specs/036-handoff/dst/head.ts",
-        "change": "new",
-        "before": null,
-        "after": true
-      },
-      {
-        "category": "style",
-        "subject": null,
-        "metric": "function-length",
-        "item": "specs/037-store/dst/cells.ts",
-        "change": "new",
-        "before": null,
-        "after": true
-      },
-      {
-        "category": "style",
-        "subject": null,
-        "metric": "function-length",
-        "item": "specs/037-store/dst/edit.ts",
-        "change": "new",
-        "before": null,
-        "after": true
-      },
-      {
-        "category": "style",
-        "subject": null,
-        "metric": "function-length",
-        "item": "specs/037-store/dst/order.ts",
-        "change": "new",
-        "before": null,
-        "after": true
-      },
-      {
-        "category": "style",
-        "subject": null,
-        "metric": "function-length",
-        "item": "specs/037-store/dst/run.ts",
-        "change": "new",
-        "before": null,
-        "after": true
-      },
-      {
-        "category": "style",
-        "subject": null,
-        "metric": "function-length",
-        "item": "specs/037-store/dst/sqlite.ts",
-        "change": "new",
-        "before": null,
-        "after": false
-      },
-      {
-        "category": "style",
-        "subject": null,
-        "metric": "function-length",
-        "item": "tests/sdk/os.ts",
-        "change": "new",
-        "before": null,
-        "after": true
-      },
-      {
-        "category": "style",
-        "subject": null,
-        "metric": "line-length",
-        "item": "specs/034-volume/dst/worker.ts",
-        "change": "new",
-        "before": null,
-        "after": true
-      },
-      {
-        "category": "style",
-        "subject": null,
-        "metric": "line-length",
-        "item": "specs/036-handoff/dst/head.ts",
-        "change": "new",
-        "before": null,
-        "after": false
-      },
-      {
-        "category": "style",
-        "subject": null,
-        "metric": "line-length",
-        "item": "specs/037-store/dst/cells.ts",
-        "change": "new",
-        "before": null,
-        "after": true
-      },
-      {
-        "category": "style",
-        "subject": null,
-        "metric": "line-length",
-        "item": "specs/037-store/dst/edit.ts",
-        "change": "new",
-        "before": null,
-        "after": true
-      },
-      {
-        "category": "style",
-        "subject": null,
-        "metric": "line-length",
-        "item": "specs/037-store/dst/order.ts",
-        "change": "new",
-        "before": null,
-        "after": true
-      },
-      {
-        "category": "style",
-        "subject": null,
-        "metric": "line-length",
-        "item": "specs/037-store/dst/run.ts",
-        "change": "new",
-        "before": null,
-        "after": true
-      },
-      {
-        "category": "style",
-        "subject": null,
-        "metric": "line-length",
-        "item": "specs/037-store/dst/sqlite.ts",
-        "change": "new",
-        "before": null,
-        "after": true
-      },
-      {
-        "category": "style",
-        "subject": null,
-        "metric": "line-length",
-        "item": "tests/sdk/os.ts",
-        "change": "new",
-        "before": null,
-        "after": true
-      },
-      {
-        "category": "style",
-        "subject": null,
-        "metric": "comment-sentences",
-        "item": "specs/034-volume/dst/worker.ts",
-        "change": "new",
-        "before": null,
-        "after": true
-      },
-      {
-        "category": "style",
-        "subject": null,
-        "metric": "comment-sentences",
-        "item": "specs/036-handoff/dst/head.ts",
-        "change": "new",
-        "before": null,
-        "after": true
-      },
-      {
-        "category": "style",
-        "subject": null,
-        "metric": "comment-sentences",
-        "item": "specs/037-store/dst/cells.ts",
-        "change": "new",
-        "before": null,
-        "after": true
-      },
-      {
-        "category": "style",
-        "subject": null,
-        "metric": "comment-sentences",
-        "item": "specs/037-store/dst/edit.ts",
-        "change": "new",
-        "before": null,
-        "after": true
-      },
-      {
-        "category": "style",
-        "subject": null,
-        "metric": "comment-sentences",
-        "item": "specs/037-store/dst/order.ts",
-        "change": "new",
-        "before": null,
-        "after": true
-      },
-      {
-        "category": "style",
-        "subject": null,
-        "metric": "comment-sentences",
-        "item": "specs/037-store/dst/run.ts",
-        "change": "new",
-        "before": null,
-        "after": true
-      },
-      {
-        "category": "style",
-        "subject": null,
-        "metric": "comment-sentences",
-        "item": "specs/037-store/dst/sqlite.ts",
-        "change": "new",
-        "before": null,
-        "after": true
-      },
-      {
-        "category": "style",
-        "subject": null,
-        "metric": "comment-sentences",
-        "item": "tests/sdk/os.ts",
-        "change": "new",
-        "before": null,
-        "after": true
-      },
-      {
-        "category": "style",
-        "subject": null,
-        "metric": "enums",
-        "item": "specs/034-volume/dst/worker.ts",
-        "change": "new",
-        "before": null,
-        "after": true
-      },
-      {
-        "category": "style",
-        "subject": null,
-        "metric": "enums",
-        "item": "specs/036-handoff/dst/head.ts",
-        "change": "new",
-        "before": null,
-        "after": true
-      },
-      {
-        "category": "style",
-        "subject": null,
-        "metric": "enums",
-        "item": "specs/037-store/Os.d.ts",
-        "change": "new",
-        "before": null,
-        "after": true
-      },
-      {
-        "category": "style",
-        "subject": null,
-        "metric": "enums",
-        "item": "specs/037-store/dst/cells.ts",
-        "change": "new",
-        "before": null,
-        "after": true
-      },
-      {
-        "category": "style",
-        "subject": null,
-        "metric": "enums",
-        "item": "specs/037-store/dst/edit.ts",
-        "change": "new",
-        "before": null,
-        "after": true
-      },
-      {
-        "category": "style",
-        "subject": null,
-        "metric": "enums",
-        "item": "specs/037-store/dst/order.ts",
-        "change": "new",
-        "before": null,
-        "after": true
-      },
-      {
-        "category": "style",
-        "subject": null,
-        "metric": "enums",
-        "item": "specs/037-store/dst/run.ts",
-        "change": "new",
-        "before": null,
-        "after": true
-      },
-      {
-        "category": "style",
-        "subject": null,
-        "metric": "enums",
-        "item": "specs/037-store/dst/sqlite.ts",
-        "change": "new",
-        "before": null,
-        "after": true
-      },
-      {
-        "category": "style",
-        "subject": null,
-        "metric": "enums",
-        "item": "specs/037-store/stores.d.ts",
-        "change": "new",
-        "before": null,
-        "after": true
-      },
-      {
-        "category": "style",
-        "subject": null,
-        "metric": "enums",
-        "item": "tests/sdk/os.ts",
-        "change": "new",
-        "before": null,
-        "after": true
-      },
-      {
-        "category": "style",
-        "subject": null,
-        "metric": "interfaces",
-        "item": "specs/034-volume/dst/worker.ts",
-        "change": "new",
-        "before": null,
-        "after": true
-      },
-      {
-        "category": "style",
-        "subject": null,
-        "metric": "interfaces",
-        "item": "specs/036-handoff/dst/head.ts",
-        "change": "new",
-        "before": null,
-        "after": true
-      },
-      {
-        "category": "style",
-        "subject": null,
-        "metric": "interfaces",
-        "item": "specs/037-store/Os.d.ts",
-        "change": "new",
-        "before": null,
-        "after": true
-      },
-      {
-        "category": "style",
-        "subject": null,
-        "metric": "interfaces",
-        "item": "specs/037-store/dst/cells.ts",
-        "change": "new",
-        "before": null,
-        "after": true
-      },
-      {
-        "category": "style",
-        "subject": null,
-        "metric": "interfaces",
-        "item": "specs/037-store/dst/edit.ts",
-        "change": "new",
-        "before": null,
-        "after": true
-      },
-      {
-        "category": "style",
-        "subject": null,
-        "metric": "interfaces",
-        "item": "specs/037-store/dst/order.ts",
-        "change": "new",
-        "before": null,
-        "after": true
-      },
-      {
-        "category": "style",
-        "subject": null,
-        "metric": "interfaces",
-        "item": "specs/037-store/dst/run.ts",
-        "change": "new",
-        "before": null,
-        "after": true
-      },
-      {
-        "category": "style",
-        "subject": null,
-        "metric": "interfaces",
-        "item": "specs/037-store/dst/sqlite.ts",
-        "change": "new",
-        "before": null,
-        "after": true
-      },
-      {
-        "category": "style",
-        "subject": null,
-        "metric": "interfaces",
-        "item": "specs/037-store/stores.d.ts",
-        "change": "new",
-        "before": null,
-        "after": true
-      },
-      {
-        "category": "style",
-        "subject": null,
-        "metric": "interfaces",
-        "item": "tests/sdk/os.ts",
-        "change": "new",
-        "before": null,
-        "after": true
-      },
-      {
-        "category": "style",
-        "subject": null,
-        "metric": "mutable-arrays",
-        "item": "specs/034-volume/dst/worker.ts",
-        "change": "new",
-        "before": null,
-        "after": true
-      },
-      {
-        "category": "style",
-        "subject": null,
-        "metric": "mutable-arrays",
-        "item": "specs/036-handoff/dst/head.ts",
-        "change": "new",
-        "before": null,
-        "after": true
-      },
-      {
-        "category": "style",
-        "subject": null,
-        "metric": "mutable-arrays",
-        "item": "specs/037-store/Os.d.ts",
-        "change": "new",
-        "before": null,
-        "after": true
-      },
-      {
-        "category": "style",
-        "subject": null,
-        "metric": "mutable-arrays",
-        "item": "specs/037-store/dst/cells.ts",
-        "change": "new",
-        "before": null,
-        "after": true
-      },
-      {
-        "category": "style",
-        "subject": null,
-        "metric": "mutable-arrays",
-        "item": "specs/037-store/dst/edit.ts",
-        "change": "new",
-        "before": null,
-        "after": true
-      },
-      {
-        "category": "style",
-        "subject": null,
-        "metric": "mutable-arrays",
-        "item": "specs/037-store/dst/order.ts",
-        "change": "new",
-        "before": null,
-        "after": true
-      },
-      {
-        "category": "style",
-        "subject": null,
-        "metric": "mutable-arrays",
-        "item": "specs/037-store/dst/run.ts",
-        "change": "new",
-        "before": null,
-        "after": true
-      },
-      {
-        "category": "style",
-        "subject": null,
-        "metric": "mutable-arrays",
-        "item": "specs/037-store/dst/sqlite.ts",
-        "change": "new",
-        "before": null,
-        "after": true
-      },
-      {
-        "category": "style",
-        "subject": null,
-        "metric": "mutable-arrays",
-        "item": "specs/037-store/stores.d.ts",
-        "change": "new",
-        "before": null,
-        "after": true
-      },
-      {
-        "category": "style",
-        "subject": null,
-        "metric": "mutable-arrays",
-        "item": "tests/sdk/os.ts",
-        "change": "new",
-        "before": null,
-        "after": true
-      },
-      {
-        "category": "style",
-        "subject": null,
-        "metric": "import-extensions",
-        "item": "specs/034-volume/dst/worker.ts",
-        "change": "new",
-        "before": null,
-        "after": true
-      },
-      {
-        "category": "style",
-        "subject": null,
-        "metric": "import-extensions",
-        "item": "specs/036-handoff/dst/head.ts",
-        "change": "new",
-        "before": null,
-        "after": true
-      },
-      {
-        "category": "style",
-        "subject": null,
-        "metric": "import-extensions",
-        "item": "specs/037-store/Os.d.ts",
-        "change": "new",
-        "before": null,
-        "after": true
-      },
-      {
-        "category": "style",
-        "subject": null,
-        "metric": "import-extensions",
-        "item": "specs/037-store/dst/cells.ts",
-        "change": "new",
-        "before": null,
-        "after": true
-      },
-      {
-        "category": "style",
-        "subject": null,
-        "metric": "import-extensions",
-        "item": "specs/037-store/dst/edit.ts",
-        "change": "new",
-        "before": null,
-        "after": true
-      },
-      {
-        "category": "style",
-        "subject": null,
-        "metric": "import-extensions",
-        "item": "specs/037-store/dst/order.ts",
-        "change": "new",
-        "before": null,
-        "after": true
-      },
-      {
-        "category": "style",
-        "subject": null,
-        "metric": "import-extensions",
-        "item": "specs/037-store/dst/run.ts",
-        "change": "new",
-        "before": null,
-        "after": true
-      },
-      {
-        "category": "style",
-        "subject": null,
-        "metric": "import-extensions",
-        "item": "specs/037-store/dst/sqlite.ts",
-        "change": "new",
-        "before": null,
-        "after": true
-      },
-      {
-        "category": "style",
-        "subject": null,
-        "metric": "import-extensions",
-        "item": "specs/037-store/stores.d.ts",
-        "change": "new",
-        "before": null,
-        "after": true
-      },
-      {
-        "category": "style",
-        "subject": null,
-        "metric": "import-extensions",
-        "item": "tests/sdk/os.ts",
-        "change": "new",
-        "before": null,
-        "after": true
-      },
-      {
-        "category": "style",
-        "subject": null,
-        "metric": "type-imports",
-        "item": "specs/034-volume/dst/worker.ts",
-        "change": "new",
-        "before": null,
-        "after": true
-      },
-      {
-        "category": "style",
-        "subject": null,
-        "metric": "type-imports",
-        "item": "specs/036-handoff/dst/head.ts",
-        "change": "new",
-        "before": null,
-        "after": true
-      },
-      {
-        "category": "style",
-        "subject": null,
-        "metric": "type-imports",
-        "item": "specs/037-store/Os.d.ts",
-        "change": "new",
-        "before": null,
-        "after": true
-      },
-      {
-        "category": "style",
-        "subject": null,
-        "metric": "type-imports",
-        "item": "specs/037-store/dst/cells.ts",
-        "change": "new",
-        "before": null,
-        "after": true
-      },
-      {
-        "category": "style",
-        "subject": null,
-        "metric": "type-imports",
-        "item": "specs/037-store/dst/edit.ts",
-        "change": "new",
-        "before": null,
-        "after": true
-      },
-      {
-        "category": "style",
-        "subject": null,
-        "metric": "type-imports",
-        "item": "specs/037-store/dst/order.ts",
-        "change": "new",
-        "before": null,
-        "after": true
-      },
-      {
-        "category": "style",
-        "subject": null,
-        "metric": "type-imports",
-        "item": "specs/037-store/dst/run.ts",
-        "change": "new",
-        "before": null,
-        "after": true
-      },
-      {
-        "category": "style",
-        "subject": null,
-        "metric": "type-imports",
-        "item": "specs/037-store/dst/sqlite.ts",
-        "change": "new",
-        "before": null,
-        "after": true
-      },
-      {
-        "category": "style",
-        "subject": null,
-        "metric": "type-imports",
-        "item": "specs/037-store/stores.d.ts",
-        "change": "new",
-        "before": null,
-        "after": true
-      },
-      {
-        "category": "style",
-        "subject": null,
-        "metric": "type-imports",
-        "item": "tests/sdk/os.ts",
-        "change": "new",
-        "before": null,
-        "after": true
-      },
-      {
-        "category": "style",
-        "subject": null,
-        "metric": "uppercase-constants",
-        "item": "specs/034-volume/dst/worker.ts",
-        "change": "new",
-        "before": null,
-        "after": true
-      },
-      {
-        "category": "style",
-        "subject": null,
-        "metric": "uppercase-constants",
-        "item": "specs/036-handoff/dst/head.ts",
-        "change": "new",
-        "before": null,
-        "after": true
-      },
-      {
-        "category": "style",
-        "subject": null,
-        "metric": "uppercase-constants",
-        "item": "specs/037-store/Os.d.ts",
-        "change": "new",
-        "before": null,
-        "after": true
-      },
-      {
-        "category": "style",
-        "subject": null,
-        "metric": "uppercase-constants",
-        "item": "specs/037-store/dst/cells.ts",
-        "change": "new",
-        "before": null,
-        "after": true
-      },
-      {
-        "category": "style",
-        "subject": null,
-        "metric": "uppercase-constants",
-        "item": "specs/037-store/dst/edit.ts",
-        "change": "new",
-        "before": null,
-        "after": true
-      },
-      {
-        "category": "style",
-        "subject": null,
-        "metric": "uppercase-constants",
-        "item": "specs/037-store/dst/order.ts",
-        "change": "new",
-        "before": null,
-        "after": true
-      },
-      {
-        "category": "style",
-        "subject": null,
-        "metric": "uppercase-constants",
-        "item": "specs/037-store/dst/run.ts",
-        "change": "new",
-        "before": null,
-        "after": true
-      },
-      {
-        "category": "style",
-        "subject": null,
-        "metric": "uppercase-constants",
-        "item": "specs/037-store/dst/sqlite.ts",
-        "change": "new",
-        "before": null,
-        "after": true
-      },
-      {
-        "category": "style",
-        "subject": null,
-        "metric": "uppercase-constants",
-        "item": "specs/037-store/stores.d.ts",
-        "change": "new",
-        "before": null,
-        "after": true
-      },
-      {
-        "category": "style",
-        "subject": null,
-        "metric": "uppercase-constants",
-        "item": "tests/sdk/os.ts",
-        "change": "new",
-        "before": null,
-        "after": true
-      },
-      {
-        "category": "style",
-        "subject": null,
-        "metric": "optional-options",
-        "item": "specs/034-volume/dst/worker.ts",
-        "change": "new",
-        "before": null,
-        "after": true
-      },
-      {
-        "category": "style",
-        "subject": null,
-        "metric": "optional-options",
-        "item": "specs/036-handoff/dst/head.ts",
-        "change": "new",
-        "before": null,
-        "after": true
-      },
-      {
-        "category": "style",
-        "subject": null,
-        "metric": "optional-options",
-        "item": "specs/037-store/Os.d.ts",
-        "change": "new",
-        "before": null,
-        "after": true
-      },
-      {
-        "category": "style",
-        "subject": null,
-        "metric": "optional-options",
-        "item": "specs/037-store/dst/cells.ts",
-        "change": "new",
-        "before": null,
-        "after": true
-      },
-      {
-        "category": "style",
-        "subject": null,
-        "metric": "optional-options",
-        "item": "specs/037-store/dst/edit.ts",
-        "change": "new",
-        "before": null,
-        "after": true
-      },
-      {
-        "category": "style",
-        "subject": null,
-        "metric": "optional-options",
-        "item": "specs/037-store/dst/order.ts",
-        "change": "new",
-        "before": null,
-        "after": true
-      },
-      {
-        "category": "style",
-        "subject": null,
-        "metric": "optional-options",
-        "item": "specs/037-store/dst/run.ts",
-        "change": "new",
-        "before": null,
-        "after": true
-      },
-      {
-        "category": "style",
-        "subject": null,
-        "metric": "optional-options",
-        "item": "specs/037-store/dst/sqlite.ts",
-        "change": "new",
-        "before": null,
-        "after": true
-      },
-      {
-        "category": "style",
-        "subject": null,
-        "metric": "optional-options",
-        "item": "specs/037-store/stores.d.ts",
-        "change": "new",
-        "before": null,
-        "after": false
-      },
-      {
-        "category": "style",
-        "subject": null,
-        "metric": "optional-options",
-        "item": "tests/sdk/os.ts",
-        "change": "new",
-        "before": null,
-        "after": true
-      },
-      {
-        "category": "style",
-        "subject": null,
-        "metric": "option-names",
-        "item": "specs/034-volume/dst/worker.ts",
-        "change": "new",
-        "before": null,
-        "after": true
-      },
-      {
-        "category": "style",
-        "subject": null,
-        "metric": "option-names",
-        "item": "specs/036-handoff/dst/head.ts",
-        "change": "new",
-        "before": null,
-        "after": true
-      },
-      {
-        "category": "style",
-        "subject": null,
-        "metric": "option-names",
-        "item": "specs/037-store/Os.d.ts",
-        "change": "new",
-        "before": null,
-        "after": true
-      },
-      {
-        "category": "style",
-        "subject": null,
-        "metric": "option-names",
-        "item": "specs/037-store/dst/cells.ts",
-        "change": "new",
-        "before": null,
-        "after": true
-      },
-      {
-        "category": "style",
-        "subject": null,
-        "metric": "option-names",
-        "item": "specs/037-store/dst/edit.ts",
-        "change": "new",
-        "before": null,
-        "after": true
-      },
-      {
-        "category": "style",
-        "subject": null,
-        "metric": "option-names",
-        "item": "specs/037-store/dst/order.ts",
-        "change": "new",
-        "before": null,
-        "after": true
-      },
-      {
-        "category": "style",
-        "subject": null,
-        "metric": "option-names",
-        "item": "specs/037-store/dst/run.ts",
-        "change": "new",
-        "before": null,
-        "after": true
-      },
-      {
-        "category": "style",
-        "subject": null,
-        "metric": "option-names",
-        "item": "specs/037-store/dst/sqlite.ts",
-        "change": "new",
-        "before": null,
-        "after": true
-      },
-      {
-        "category": "style",
-        "subject": null,
-        "metric": "option-names",
-        "item": "specs/037-store/stores.d.ts",
-        "change": "new",
-        "before": null,
-        "after": true
-      },
-      {
-        "category": "style",
-        "subject": null,
-        "metric": "option-names",
-        "item": "tests/sdk/os.ts",
-        "change": "new",
-        "before": null,
-        "after": true
-      },
-      {
-        "category": "style",
-        "subject": null,
-        "metric": "positional-parameters",
-        "item": "specs/034-volume/dst/worker.ts",
-        "change": "new",
-        "before": null,
-        "after": true
-      },
-      {
-        "category": "style",
-        "subject": null,
-        "metric": "positional-parameters",
-        "item": "specs/036-handoff/dst/head.ts",
-        "change": "new",
-        "before": null,
-        "after": true
-      },
-      {
-        "category": "style",
-        "subject": null,
-        "metric": "positional-parameters",
-        "item": "specs/037-store/Os.d.ts",
-        "change": "new",
-        "before": null,
-        "after": true
-      },
-      {
-        "category": "style",
-        "subject": null,
-        "metric": "positional-parameters",
-        "item": "specs/037-store/dst/cells.ts",
-        "change": "new",
-        "before": null,
-        "after": true
-      },
-      {
-        "category": "style",
-        "subject": null,
-        "metric": "positional-parameters",
-        "item": "specs/037-store/dst/edit.ts",
-        "change": "new",
-        "before": null,
-        "after": true
-      },
-      {
-        "category": "style",
-        "subject": null,
-        "metric": "positional-parameters",
-        "item": "specs/037-store/dst/order.ts",
-        "change": "new",
-        "before": null,
-        "after": true
-      },
-      {
-        "category": "style",
-        "subject": null,
-        "metric": "positional-parameters",
-        "item": "specs/037-store/dst/run.ts",
-        "change": "new",
-        "before": null,
-        "after": true
-      },
-      {
-        "category": "style",
-        "subject": null,
-        "metric": "positional-parameters",
-        "item": "specs/037-store/dst/sqlite.ts",
-        "change": "new",
-        "before": null,
-        "after": true
-      },
-      {
-        "category": "style",
-        "subject": null,
-        "metric": "positional-parameters",
-        "item": "specs/037-store/stores.d.ts",
-        "change": "new",
-        "before": null,
-        "after": true
-      },
-      {
-        "category": "style",
-        "subject": null,
-        "metric": "positional-parameters",
-        "item": "tests/sdk/os.ts",
-        "change": "new",
-        "before": null,
-        "after": true
-      },
-      {
-        "category": "style",
-        "subject": null,
-        "metric": "destructured-parameters",
-        "item": "specs/034-volume/dst/worker.ts",
-        "change": "new",
-        "before": null,
-        "after": true
-      },
-      {
-        "category": "style",
-        "subject": null,
-        "metric": "destructured-parameters",
-        "item": "specs/036-handoff/dst/head.ts",
-        "change": "new",
-        "before": null,
-        "after": true
-      },
-      {
-        "category": "style",
-        "subject": null,
-        "metric": "destructured-parameters",
-        "item": "specs/037-store/Os.d.ts",
-        "change": "new",
-        "before": null,
-        "after": true
-      },
-      {
-        "category": "style",
-        "subject": null,
-        "metric": "destructured-parameters",
-        "item": "specs/037-store/dst/cells.ts",
-        "change": "new",
-        "before": null,
-        "after": true
-      },
-      {
-        "category": "style",
-        "subject": null,
-        "metric": "destructured-parameters",
-        "item": "specs/037-store/dst/edit.ts",
-        "change": "new",
-        "before": null,
-        "after": true
-      },
-      {
-        "category": "style",
-        "subject": null,
-        "metric": "destructured-parameters",
-        "item": "specs/037-store/dst/order.ts",
-        "change": "new",
-        "before": null,
-        "after": true
-      },
-      {
-        "category": "style",
-        "subject": null,
-        "metric": "destructured-parameters",
-        "item": "specs/037-store/dst/run.ts",
-        "change": "new",
-        "before": null,
-        "after": true
-      },
-      {
-        "category": "style",
-        "subject": null,
-        "metric": "destructured-parameters",
-        "item": "specs/037-store/dst/sqlite.ts",
-        "change": "new",
-        "before": null,
-        "after": true
-      },
-      {
-        "category": "style",
-        "subject": null,
-        "metric": "destructured-parameters",
-        "item": "specs/037-store/stores.d.ts",
-        "change": "new",
-        "before": null,
-        "after": true
-      },
-      {
-        "category": "style",
-        "subject": null,
-        "metric": "destructured-parameters",
-        "item": "tests/sdk/os.ts",
-        "change": "new",
-        "before": null,
-        "after": true
-      },
-      {
-        "category": "style",
-        "subject": null,
-        "metric": "nested-ternaries",
-        "item": "specs/034-volume/dst/worker.ts",
-        "change": "new",
-        "before": null,
-        "after": true
-      },
-      {
-        "category": "style",
-        "subject": null,
-        "metric": "nested-ternaries",
-        "item": "specs/036-handoff/dst/head.ts",
-        "change": "new",
-        "before": null,
-        "after": true
-      },
-      {
-        "category": "style",
-        "subject": null,
-        "metric": "nested-ternaries",
-        "item": "specs/037-store/Os.d.ts",
-        "change": "new",
-        "before": null,
-        "after": true
-      },
-      {
-        "category": "style",
-        "subject": null,
-        "metric": "nested-ternaries",
-        "item": "specs/037-store/dst/cells.ts",
-        "change": "new",
-        "before": null,
-        "after": true
-      },
-      {
-        "category": "style",
-        "subject": null,
-        "metric": "nested-ternaries",
-        "item": "specs/037-store/dst/edit.ts",
-        "change": "new",
-        "before": null,
-        "after": true
-      },
-      {
-        "category": "style",
-        "subject": null,
-        "metric": "nested-ternaries",
-        "item": "specs/037-store/dst/order.ts",
-        "change": "new",
-        "before": null,
-        "after": true
-      },
-      {
-        "category": "style",
-        "subject": null,
-        "metric": "nested-ternaries",
-        "item": "specs/037-store/dst/run.ts",
-        "change": "new",
-        "before": null,
-        "after": true
-      },
-      {
-        "category": "style",
-        "subject": null,
-        "metric": "nested-ternaries",
-        "item": "specs/037-store/dst/sqlite.ts",
-        "change": "new",
-        "before": null,
-        "after": true
-      },
-      {
-        "category": "style",
-        "subject": null,
-        "metric": "nested-ternaries",
-        "item": "specs/037-store/stores.d.ts",
-        "change": "new",
-        "before": null,
-        "after": true
-      },
-      {
-        "category": "style",
-        "subject": null,
-        "metric": "nested-ternaries",
-        "item": "tests/sdk/os.ts",
-        "change": "new",
-        "before": null,
-        "after": true
-      },
-      {
-        "category": "style",
-        "subject": null,
-        "metric": "inline-object-types",
-        "item": "specs/034-volume/dst/worker.ts",
-        "change": "new",
-        "before": null,
-        "after": true
-      },
-      {
-        "category": "style",
-        "subject": null,
-        "metric": "inline-object-types",
-        "item": "specs/036-handoff/dst/head.ts",
-        "change": "new",
-        "before": null,
-        "after": true
-      },
-      {
-        "category": "style",
-        "subject": null,
-        "metric": "inline-object-types",
-        "item": "specs/037-store/Os.d.ts",
-        "change": "new",
-        "before": null,
-        "after": true
-      },
-      {
-        "category": "style",
-        "subject": null,
-        "metric": "inline-object-types",
-        "item": "specs/037-store/dst/cells.ts",
-        "change": "new",
-        "before": null,
-        "after": true
-      },
-      {
-        "category": "style",
-        "subject": null,
-        "metric": "inline-object-types",
-        "item": "specs/037-store/dst/edit.ts",
-        "change": "new",
-        "before": null,
-        "after": true
-      },
-      {
-        "category": "style",
-        "subject": null,
-        "metric": "inline-object-types",
-        "item": "specs/037-store/dst/order.ts",
-        "change": "new",
-        "before": null,
-        "after": true
-      },
-      {
-        "category": "style",
-        "subject": null,
-        "metric": "inline-object-types",
-        "item": "specs/037-store/dst/run.ts",
-        "change": "new",
-        "before": null,
-        "after": true
-      },
-      {
-        "category": "style",
-        "subject": null,
-        "metric": "inline-object-types",
-        "item": "specs/037-store/dst/sqlite.ts",
-        "change": "new",
-        "before": null,
-        "after": true
-      },
-      {
-        "category": "style",
-        "subject": null,
-        "metric": "inline-object-types",
-        "item": "specs/037-store/stores.d.ts",
-        "change": "new",
-        "before": null,
-        "after": true
-      },
-      {
-        "category": "style",
-        "subject": null,
-        "metric": "inline-object-types",
-        "item": "tests/sdk/os.ts",
-        "change": "new",
-        "before": null,
-        "after": true
-      },
-      {
-        "category": "style",
-        "subject": null,
-        "metric": "function-namespaces",
-        "item": "specs/034-volume/dst/worker.ts",
-        "change": "new",
-        "before": null,
-        "after": true
-      },
-      {
-        "category": "style",
-        "subject": null,
-        "metric": "function-namespaces",
-        "item": "specs/036-handoff/dst/head.ts",
-        "change": "new",
-        "before": null,
-        "after": true
-      },
-      {
-        "category": "style",
-        "subject": null,
-        "metric": "function-namespaces",
-        "item": "specs/037-store/Os.d.ts",
-        "change": "new",
-        "before": null,
-        "after": true
-      },
-      {
-        "category": "style",
-        "subject": null,
-        "metric": "function-namespaces",
-        "item": "specs/037-store/dst/cells.ts",
-        "change": "new",
-        "before": null,
-        "after": true
-      },
-      {
-        "category": "style",
-        "subject": null,
-        "metric": "function-namespaces",
-        "item": "specs/037-store/dst/edit.ts",
-        "change": "new",
-        "before": null,
-        "after": true
-      },
-      {
-        "category": "style",
-        "subject": null,
-        "metric": "function-namespaces",
-        "item": "specs/037-store/dst/order.ts",
-        "change": "new",
-        "before": null,
-        "after": true
-      },
-      {
-        "category": "style",
-        "subject": null,
-        "metric": "function-namespaces",
-        "item": "specs/037-store/dst/run.ts",
-        "change": "new",
-        "before": null,
-        "after": true
-      },
-      {
-        "category": "style",
-        "subject": null,
-        "metric": "function-namespaces",
-        "item": "specs/037-store/dst/sqlite.ts",
-        "change": "new",
-        "before": null,
-        "after": true
-      },
-      {
-        "category": "style",
-        "subject": null,
-        "metric": "function-namespaces",
-        "item": "specs/037-store/stores.d.ts",
-        "change": "new",
-        "before": null,
-        "after": true
-      },
-      {
-        "category": "style",
-        "subject": null,
-        "metric": "function-namespaces",
-        "item": "tests/sdk/os.ts",
-        "change": "new",
-        "before": null,
-        "after": true
-      },
-      {
-        "category": "style",
-        "subject": null,
-        "metric": "immediate-returns",
-        "item": "specs/034-volume/dst/worker.ts",
-        "change": "new",
-        "before": null,
-        "after": true
-      },
-      {
-        "category": "style",
-        "subject": null,
-        "metric": "immediate-returns",
-        "item": "specs/036-handoff/dst/head.ts",
-        "change": "new",
-        "before": null,
-        "after": true
-      },
-      {
-        "category": "style",
-        "subject": null,
-        "metric": "immediate-returns",
-        "item": "specs/037-store/Os.d.ts",
-        "change": "new",
-        "before": null,
-        "after": true
-      },
-      {
-        "category": "style",
-        "subject": null,
-        "metric": "immediate-returns",
-        "item": "specs/037-store/dst/cells.ts",
-        "change": "new",
-        "before": null,
-        "after": true
-      },
-      {
-        "category": "style",
-        "subject": null,
-        "metric": "immediate-returns",
-        "item": "specs/037-store/dst/edit.ts",
-        "change": "new",
-        "before": null,
-        "after": true
-      },
-      {
-        "category": "style",
-        "subject": null,
-        "metric": "immediate-returns",
-        "item": "specs/037-store/dst/order.ts",
-        "change": "new",
-        "before": null,
-        "after": true
-      },
-      {
-        "category": "style",
-        "subject": null,
-        "metric": "immediate-returns",
-        "item": "specs/037-store/dst/run.ts",
-        "change": "new",
-        "before": null,
-        "after": true
-      },
-      {
-        "category": "style",
-        "subject": null,
-        "metric": "immediate-returns",
-        "item": "specs/037-store/dst/sqlite.ts",
-        "change": "new",
-        "before": null,
-        "after": true
-      },
-      {
-        "category": "style",
-        "subject": null,
-        "metric": "immediate-returns",
-        "item": "specs/037-store/stores.d.ts",
-        "change": "new",
-        "before": null,
-        "after": true
-      },
-      {
-        "category": "style",
-        "subject": null,
-        "metric": "immediate-returns",
-        "item": "tests/sdk/os.ts",
-        "change": "new",
-        "before": null,
-        "after": true
-      },
-      {
-        "category": "style",
-        "subject": null,
-        "metric": "let-across-try",
-        "item": "specs/034-volume/dst/worker.ts",
-        "change": "new",
-        "before": null,
-        "after": true
-      },
-      {
-        "category": "style",
-        "subject": null,
-        "metric": "let-across-try",
-        "item": "specs/036-handoff/dst/head.ts",
-        "change": "new",
-        "before": null,
-        "after": true
-      },
-      {
-        "category": "style",
-        "subject": null,
-        "metric": "let-across-try",
-        "item": "specs/037-store/Os.d.ts",
-        "change": "new",
-        "before": null,
-        "after": true
-      },
-      {
-        "category": "style",
-        "subject": null,
-        "metric": "let-across-try",
-        "item": "specs/037-store/dst/cells.ts",
-        "change": "new",
-        "before": null,
-        "after": true
-      },
-      {
-        "category": "style",
-        "subject": null,
-        "metric": "let-across-try",
-        "item": "specs/037-store/dst/edit.ts",
-        "change": "new",
-        "before": null,
-        "after": true
-      },
-      {
-        "category": "style",
-        "subject": null,
-        "metric": "let-across-try",
-        "item": "specs/037-store/dst/order.ts",
-        "change": "new",
-        "before": null,
-        "after": true
-      },
-      {
-        "category": "style",
-        "subject": null,
-        "metric": "let-across-try",
-        "item": "specs/037-store/dst/run.ts",
-        "change": "new",
-        "before": null,
-        "after": true
-      },
-      {
-        "category": "style",
-        "subject": null,
-        "metric": "let-across-try",
-        "item": "specs/037-store/dst/sqlite.ts",
-        "change": "new",
-        "before": null,
-        "after": true
-      },
-      {
-        "category": "style",
-        "subject": null,
-        "metric": "let-across-try",
-        "item": "specs/037-store/stores.d.ts",
-        "change": "new",
-        "before": null,
-        "after": true
-      },
-      {
-        "category": "style",
-        "subject": null,
-        "metric": "let-across-try",
-        "item": "tests/sdk/os.ts",
-        "change": "new",
-        "before": null,
-        "after": true
-      },
-      {
-        "category": "style",
-        "subject": null,
-        "metric": "section-dividers",
-        "item": "specs/034-volume/dst/worker.ts",
-        "change": "new",
-        "before": null,
-        "after": true
-      },
-      {
-        "category": "style",
-        "subject": null,
-        "metric": "section-dividers",
-        "item": "specs/036-handoff/dst/head.ts",
-        "change": "new",
-        "before": null,
-        "after": true
-      },
-      {
-        "category": "style",
-        "subject": null,
-        "metric": "section-dividers",
-        "item": "specs/037-store/Os.d.ts",
-        "change": "new",
-        "before": null,
-        "after": true
-      },
-      {
-        "category": "style",
-        "subject": null,
-        "metric": "section-dividers",
-        "item": "specs/037-store/dst/cells.ts",
-        "change": "new",
-        "before": null,
-        "after": true
-      },
-      {
-        "category": "style",
-        "subject": null,
-        "metric": "section-dividers",
-        "item": "specs/037-store/dst/edit.ts",
-        "change": "new",
-        "before": null,
-        "after": true
-      },
-      {
-        "category": "style",
-        "subject": null,
-        "metric": "section-dividers",
-        "item": "specs/037-store/dst/order.ts",
-        "change": "new",
-        "before": null,
-        "after": true
-      },
-      {
-        "category": "style",
-        "subject": null,
-        "metric": "section-dividers",
-        "item": "specs/037-store/dst/run.ts",
-        "change": "new",
-        "before": null,
-        "after": true
-      },
-      {
-        "category": "style",
-        "subject": null,
-        "metric": "section-dividers",
-        "item": "specs/037-store/dst/sqlite.ts",
-        "change": "new",
-        "before": null,
-        "after": true
-      },
-      {
-        "category": "style",
-        "subject": null,
-        "metric": "section-dividers",
-        "item": "specs/037-store/stores.d.ts",
-        "change": "new",
-        "before": null,
-        "after": true
-      },
-      {
-        "category": "style",
-        "subject": null,
-        "metric": "section-dividers",
-        "item": "tests/sdk/os.ts",
-        "change": "new",
-        "before": null,
-        "after": true
-      },
-      {
-        "category": "documentation",
-        "subject": null,
-        "metric": "sentence-words",
-        "item": "specs/033-kernel/README.md",
-        "change": "new",
-        "before": null,
-        "after": true
-      },
-      {
-        "category": "documentation",
-        "subject": null,
-        "metric": "sentence-words",
-        "item": "specs/034-volume/README.md",
-        "change": "new",
-        "before": null,
-        "after": true
-      },
-      {
-        "category": "documentation",
-        "subject": null,
-        "metric": "sentence-words",
-        "item": "specs/035-files/README.md",
-        "change": "new",
-        "before": null,
-        "after": true
-      },
-      {
-        "category": "documentation",
-        "subject": null,
-        "metric": "sentence-words",
-        "item": "specs/036-handoff/README.md",
-        "change": "new",
-        "before": null,
-        "after": true
-      },
-      {
-        "category": "documentation",
-        "subject": null,
-        "metric": "sentence-words",
-        "item": "specs/037-store/README.md",
-        "change": "new",
-        "before": null,
-        "after": true
-      },
-      {
-        "category": "documentation",
-        "subject": null,
-        "metric": "paragraph-words",
-        "item": "specs/033-kernel/README.md",
-        "change": "new",
-        "before": null,
-        "after": false
-      },
-      {
-        "category": "documentation",
-        "subject": null,
-        "metric": "paragraph-words",
-        "item": "specs/034-volume/README.md",
-        "change": "new",
-        "before": null,
-        "after": true
-      },
-      {
-        "category": "documentation",
-        "subject": null,
-        "metric": "paragraph-words",
-        "item": "specs/035-files/README.md",
-        "change": "new",
-        "before": null,
-        "after": true
-      },
-      {
-        "category": "documentation",
-        "subject": null,
-        "metric": "paragraph-words",
-        "item": "specs/036-handoff/README.md",
-        "change": "new",
-        "before": null,
-        "after": false
-      },
-      {
-        "category": "documentation",
-        "subject": null,
-        "metric": "paragraph-words",
-        "item": "specs/037-store/README.md",
-        "change": "new",
-        "before": null,
-        "after": true
-      },
-      {
-        "category": "documentation",
-        "subject": null,
-        "metric": "paragraph-sentences",
-        "item": "specs/033-kernel/README.md",
-        "change": "new",
-        "before": null,
-        "after": false
-      },
-      {
-        "category": "documentation",
-        "subject": null,
-        "metric": "paragraph-sentences",
-        "item": "specs/034-volume/README.md",
-        "change": "new",
-        "before": null,
-        "after": true
-      },
-      {
-        "category": "documentation",
-        "subject": null,
-        "metric": "paragraph-sentences",
-        "item": "specs/035-files/README.md",
-        "change": "new",
-        "before": null,
-        "after": false
-      },
-      {
-        "category": "documentation",
-        "subject": null,
-        "metric": "paragraph-sentences",
-        "item": "specs/036-handoff/README.md",
-        "change": "new",
-        "before": null,
-        "after": false
-      },
-      {
-        "category": "documentation",
-        "subject": null,
-        "metric": "paragraph-sentences",
-        "item": "specs/037-store/README.md",
-        "change": "new",
-        "before": null,
-        "after": true
-      },
-      {
-        "category": "documentation",
-        "subject": null,
-        "metric": "passive-voice",
-        "item": "specs/033-kernel/README.md",
-        "change": "new",
-        "before": null,
-        "after": true
-      },
-      {
-        "category": "documentation",
-        "subject": null,
-        "metric": "passive-voice",
-        "item": "specs/034-volume/README.md",
-        "change": "new",
-        "before": null,
-        "after": true
-      },
-      {
-        "category": "documentation",
-        "subject": null,
-        "metric": "passive-voice",
-        "item": "specs/035-files/README.md",
-        "change": "new",
-        "before": null,
-        "after": true
-      },
-      {
-        "category": "documentation",
-        "subject": null,
-        "metric": "passive-voice",
-        "item": "specs/036-handoff/README.md",
-        "change": "new",
-        "before": null,
-        "after": true
-      },
-      {
-        "category": "documentation",
-        "subject": null,
-        "metric": "passive-voice",
-        "item": "specs/037-store/README.md",
-        "change": "new",
-        "before": null,
-        "after": true
-      },
-      {
-        "category": "documentation",
-        "subject": null,
-        "metric": "wordy-words",
-        "item": "specs/033-kernel/README.md",
-        "change": "new",
-        "before": null,
-        "after": false
-      },
-      {
-        "category": "documentation",
-        "subject": null,
-        "metric": "wordy-words",
-        "item": "specs/034-volume/README.md",
-        "change": "new",
-        "before": null,
-        "after": false
-      },
-      {
-        "category": "documentation",
-        "subject": null,
-        "metric": "wordy-words",
-        "item": "specs/035-files/README.md",
-        "change": "new",
-        "before": null,
-        "after": false
-      },
-      {
-        "category": "documentation",
-        "subject": null,
-        "metric": "wordy-words",
-        "item": "specs/036-handoff/README.md",
-        "change": "new",
-        "before": null,
-        "after": false
-      },
-      {
-        "category": "documentation",
-        "subject": null,
-        "metric": "wordy-words",
-        "item": "specs/037-store/README.md",
-        "change": "new",
-        "before": null,
-        "after": false
-      },
-      {
-        "category": "documentation",
-        "subject": null,
-        "metric": "weasel-words",
-        "item": "specs/033-kernel/README.md",
-        "change": "new",
-        "before": null,
-        "after": true
-      },
-      {
-        "category": "documentation",
-        "subject": null,
-        "metric": "weasel-words",
-        "item": "specs/034-volume/README.md",
-        "change": "new",
-        "before": null,
-        "after": true
-      },
-      {
-        "category": "documentation",
-        "subject": null,
-        "metric": "weasel-words",
-        "item": "specs/035-files/README.md",
-        "change": "new",
-        "before": null,
-        "after": true
-      },
-      {
-        "category": "documentation",
-        "subject": null,
-        "metric": "weasel-words",
-        "item": "specs/036-handoff/README.md",
-        "change": "new",
-        "before": null,
-        "after": false
-      },
-      {
-        "category": "documentation",
-        "subject": null,
-        "metric": "weasel-words",
-        "item": "specs/037-store/README.md",
-        "change": "new",
-        "before": null,
-        "after": true
-      },
-      {
-        "category": "documentation",
-        "subject": null,
-        "metric": "second-person",
-        "item": "specs/033-kernel/README.md",
-        "change": "new",
-        "before": null,
-        "after": true
-      },
-      {
-        "category": "documentation",
-        "subject": null,
-        "metric": "second-person",
-        "item": "specs/034-volume/README.md",
-        "change": "new",
-        "before": null,
-        "after": true
-      },
-      {
-        "category": "documentation",
-        "subject": null,
-        "metric": "second-person",
-        "item": "specs/035-files/README.md",
-        "change": "new",
-        "before": null,
-        "after": true
-      },
-      {
-        "category": "documentation",
-        "subject": null,
-        "metric": "second-person",
-        "item": "specs/036-handoff/README.md",
-        "change": "new",
-        "before": null,
-        "after": true
-      },
-      {
-        "category": "documentation",
-        "subject": null,
-        "metric": "second-person",
-        "item": "specs/037-store/README.md",
-        "change": "new",
-        "before": null,
-        "after": true
-      },
-      {
-        "category": "documentation",
-        "subject": null,
-        "metric": "conversational-verbs",
-        "item": "specs/033-kernel/README.md",
-        "change": "new",
-        "before": null,
-        "after": false
-      },
-      {
-        "category": "documentation",
-        "subject": null,
-        "metric": "conversational-verbs",
-        "item": "specs/034-volume/README.md",
-        "change": "new",
-        "before": null,
-        "after": true
-      },
-      {
-        "category": "documentation",
-        "subject": null,
-        "metric": "conversational-verbs",
-        "item": "specs/035-files/README.md",
-        "change": "new",
-        "before": null,
-        "after": true
-      },
-      {
-        "category": "documentation",
-        "subject": null,
-        "metric": "conversational-verbs",
-        "item": "specs/036-handoff/README.md",
-        "change": "new",
-        "before": null,
-        "after": true
-      },
-      {
-        "category": "documentation",
-        "subject": null,
-        "metric": "conversational-verbs",
-        "item": "specs/037-store/README.md",
-        "change": "new",
-        "before": null,
-        "after": false
-      },
-      {
-        "category": "documentation",
-        "subject": null,
-        "metric": "verb-tenses",
-        "item": "specs/033-kernel/README.md",
-        "change": "new",
-        "before": null,
-        "after": true
-      },
-      {
-        "category": "documentation",
-        "subject": null,
-        "metric": "verb-tenses",
-        "item": "specs/034-volume/README.md",
-        "change": "new",
-        "before": null,
-        "after": true
-      },
-      {
-        "category": "documentation",
-        "subject": null,
-        "metric": "verb-tenses",
-        "item": "specs/035-files/README.md",
-        "change": "new",
-        "before": null,
-        "after": true
-      },
-      {
-        "category": "documentation",
-        "subject": null,
-        "metric": "verb-tenses",
-        "item": "specs/036-handoff/README.md",
-        "change": "new",
-        "before": null,
-        "after": false
-      },
-      {
-        "category": "documentation",
-        "subject": null,
-        "metric": "verb-tenses",
-        "item": "specs/037-store/README.md",
-        "change": "new",
-        "before": null,
-        "after": false
-      },
-      {
-        "category": "documentation",
-        "subject": null,
-        "metric": "latin-abbreviations",
-        "item": "specs/033-kernel/README.md",
-        "change": "new",
-        "before": null,
-        "after": true
-      },
-      {
-        "category": "documentation",
-        "subject": null,
-        "metric": "latin-abbreviations",
-        "item": "specs/034-volume/README.md",
-        "change": "new",
-        "before": null,
-        "after": true
-      },
-      {
-        "category": "documentation",
-        "subject": null,
-        "metric": "latin-abbreviations",
-        "item": "specs/035-files/README.md",
-        "change": "new",
-        "before": null,
-        "after": true
-      },
-      {
-        "category": "documentation",
-        "subject": null,
-        "metric": "latin-abbreviations",
-        "item": "specs/036-handoff/README.md",
-        "change": "new",
-        "before": null,
-        "after": true
-      },
-      {
-        "category": "documentation",
-        "subject": null,
-        "metric": "latin-abbreviations",
-        "item": "specs/037-store/README.md",
-        "change": "new",
-        "before": null,
-        "after": true
-      },
-      {
-        "category": "documentation",
-        "subject": null,
-        "metric": "semicolons",
-        "item": "specs/033-kernel/README.md",
-        "change": "new",
-        "before": null,
-        "after": true
-      },
-      {
-        "category": "documentation",
-        "subject": null,
-        "metric": "semicolons",
-        "item": "specs/034-volume/README.md",
-        "change": "new",
-        "before": null,
-        "after": true
-      },
-      {
-        "category": "documentation",
-        "subject": null,
-        "metric": "semicolons",
-        "item": "specs/035-files/README.md",
-        "change": "new",
-        "before": null,
-        "after": true
-      },
-      {
-        "category": "documentation",
-        "subject": null,
-        "metric": "semicolons",
-        "item": "specs/036-handoff/README.md",
-        "change": "new",
-        "before": null,
-        "after": true
-      },
-      {
-        "category": "documentation",
-        "subject": null,
-        "metric": "semicolons",
-        "item": "specs/037-store/README.md",
-        "change": "new",
-        "before": null,
-        "after": true
-      },
-      {
-        "category": "documentation",
-        "subject": null,
-        "metric": "em-dashes",
-        "item": "specs/033-kernel/README.md",
-        "change": "new",
-        "before": null,
-        "after": true
-      },
-      {
-        "category": "documentation",
-        "subject": null,
-        "metric": "em-dashes",
-        "item": "specs/034-volume/README.md",
-        "change": "new",
-        "before": null,
-        "after": true
-      },
-      {
-        "category": "documentation",
-        "subject": null,
-        "metric": "em-dashes",
-        "item": "specs/035-files/README.md",
-        "change": "new",
-        "before": null,
-        "after": true
-      },
-      {
-        "category": "documentation",
-        "subject": null,
-        "metric": "em-dashes",
-        "item": "specs/036-handoff/README.md",
-        "change": "new",
-        "before": null,
-        "after": true
-      },
-      {
-        "category": "documentation",
-        "subject": null,
-        "metric": "em-dashes",
-        "item": "specs/037-store/README.md",
-        "change": "new",
-        "before": null,
-        "after": true
-      },
-      {
-        "category": "documentation",
-        "subject": null,
-        "metric": "module-docs",
-        "item": "specs/034-volume/dst/worker.ts",
-        "change": "new",
-        "before": null,
-        "after": true
-      },
-      {
-        "category": "documentation",
-        "subject": null,
-        "metric": "module-docs",
-        "item": "specs/036-handoff/dst/head.ts",
-        "change": "new",
-        "before": null,
-        "after": true
-      },
-      {
-        "category": "documentation",
-        "subject": null,
-        "metric": "module-docs",
-        "item": "specs/037-store/Os.d.ts",
-        "change": "new",
-        "before": null,
-        "after": false
-      },
-      {
-        "category": "documentation",
-        "subject": null,
-        "metric": "module-docs",
-        "item": "specs/037-store/dst/cells.ts",
-        "change": "new",
-        "before": null,
-        "after": false
-      },
-      {
-        "category": "documentation",
-        "subject": null,
-        "metric": "module-docs",
-        "item": "specs/037-store/dst/edit.ts",
-        "change": "new",
-        "before": null,
-        "after": false
-      },
-      {
-        "category": "documentation",
-        "subject": null,
-        "metric": "module-docs",
-        "item": "specs/037-store/dst/order.ts",
-        "change": "new",
-        "before": null,
-        "after": false
-      },
-      {
-        "category": "documentation",
-        "subject": null,
-        "metric": "module-docs",
-        "item": "specs/037-store/dst/run.ts",
-        "change": "new",
-        "before": null,
-        "after": false
-      },
-      {
-        "category": "documentation",
-        "subject": null,
-        "metric": "module-docs",
-        "item": "specs/037-store/dst/sqlite.ts",
-        "change": "new",
-        "before": null,
-        "after": false
-      },
-      {
-        "category": "documentation",
-        "subject": null,
-        "metric": "module-docs",
-        "item": "specs/037-store/stores.d.ts",
-        "change": "new",
-        "before": null,
-        "after": false
-      },
-      {
-        "category": "documentation",
-        "subject": null,
-        "metric": "module-docs",
-        "item": "tests/sdk/os.ts",
-        "change": "new",
-        "before": null,
-        "after": true
-      },
-      {
-        "category": "documentation",
-        "subject": null,
-        "metric": "export-docs",
-        "item": "specs/034-volume/dst/worker.ts",
-        "change": "new",
-        "before": null,
-        "after": true
-      },
-      {
-        "category": "documentation",
-        "subject": null,
-        "metric": "export-docs",
-        "item": "specs/036-handoff/dst/head.ts",
-        "change": "new",
-        "before": null,
-        "after": true
-      },
-      {
-        "category": "documentation",
-        "subject": null,
-        "metric": "export-docs",
-        "item": "specs/037-store/Os.d.ts",
-        "change": "new",
-        "before": null,
-        "after": true
-      },
-      {
-        "category": "documentation",
-        "subject": null,
-        "metric": "export-docs",
-        "item": "specs/037-store/dst/cells.ts",
-        "change": "new",
-        "before": null,
-        "after": true
-      },
-      {
-        "category": "documentation",
-        "subject": null,
-        "metric": "export-docs",
-        "item": "specs/037-store/dst/edit.ts",
-        "change": "new",
-        "before": null,
-        "after": true
-      },
-      {
-        "category": "documentation",
-        "subject": null,
-        "metric": "export-docs",
-        "item": "specs/037-store/dst/order.ts",
-        "change": "new",
-        "before": null,
-        "after": true
-      },
-      {
-        "category": "documentation",
-        "subject": null,
-        "metric": "export-docs",
-        "item": "specs/037-store/dst/run.ts",
-        "change": "new",
-        "before": null,
-        "after": true
-      },
-      {
-        "category": "documentation",
-        "subject": null,
-        "metric": "export-docs",
-        "item": "specs/037-store/dst/sqlite.ts",
-        "change": "new",
-        "before": null,
-        "after": true
-      },
-      {
-        "category": "documentation",
-        "subject": null,
-        "metric": "export-docs",
-        "item": "specs/037-store/stores.d.ts",
-        "change": "new",
-        "before": null,
-        "after": true
-      },
-      {
-        "category": "documentation",
-        "subject": null,
-        "metric": "export-docs",
-        "item": "tests/sdk/os.ts",
-        "change": "new",
-        "before": null,
-        "after": true
-      },
-      {
-        "category": "documentation",
-        "subject": null,
-        "metric": "property-docs",
-        "item": "specs/034-volume/dst/worker.ts",
-        "change": "new",
-        "before": null,
-        "after": true
-      },
-      {
-        "category": "documentation",
-        "subject": null,
-        "metric": "property-docs",
-        "item": "specs/036-handoff/dst/head.ts",
-        "change": "new",
-        "before": null,
-        "after": true
-      },
-      {
-        "category": "documentation",
-        "subject": null,
-        "metric": "property-docs",
-        "item": "specs/037-store/Os.d.ts",
-        "change": "new",
-        "before": null,
-        "after": true
-      },
-      {
-        "category": "documentation",
-        "subject": null,
-        "metric": "property-docs",
-        "item": "specs/037-store/dst/cells.ts",
-        "change": "new",
-        "before": null,
-        "after": true
-      },
-      {
-        "category": "documentation",
-        "subject": null,
-        "metric": "property-docs",
-        "item": "specs/037-store/dst/edit.ts",
-        "change": "new",
-        "before": null,
-        "after": true
-      },
-      {
-        "category": "documentation",
-        "subject": null,
-        "metric": "property-docs",
-        "item": "specs/037-store/dst/order.ts",
-        "change": "new",
-        "before": null,
-        "after": true
-      },
-      {
-        "category": "documentation",
-        "subject": null,
-        "metric": "property-docs",
-        "item": "specs/037-store/dst/run.ts",
-        "change": "new",
-        "before": null,
-        "after": true
-      },
-      {
-        "category": "documentation",
-        "subject": null,
-        "metric": "property-docs",
-        "item": "specs/037-store/dst/sqlite.ts",
-        "change": "new",
-        "before": null,
-        "after": true
-      },
-      {
-        "category": "documentation",
-        "subject": null,
-        "metric": "property-docs",
-        "item": "specs/037-store/stores.d.ts",
-        "change": "new",
-        "before": null,
-        "after": true
-      },
-      {
-        "category": "documentation",
-        "subject": null,
-        "metric": "property-docs",
-        "item": "tests/sdk/os.ts",
-        "change": "new",
-        "before": null,
-        "after": true
-      },
-      {
-        "category": "architecture",
-        "subject": null,
-        "metric": "module-cycle",
-        "item": "specs/034-volume/dst/worker.ts",
-        "change": "new",
-        "before": null,
-        "after": null
-      },
-      {
-        "category": "architecture",
-        "subject": null,
-        "metric": "module-cycle",
-        "item": "specs/036-handoff/dst/head.ts",
-        "change": "new",
-        "before": null,
-        "after": true
-      },
-      {
-        "category": "architecture",
-        "subject": null,
-        "metric": "module-cycle",
-        "item": "specs/037-store/dst/cells.ts",
-        "change": "new",
-        "before": null,
-        "after": null
-      },
-      {
-        "category": "architecture",
-        "subject": null,
-        "metric": "module-cycle",
-        "item": "specs/037-store/dst/edit.ts",
-        "change": "new",
-        "before": null,
-        "after": true
-      },
-      {
-        "category": "architecture",
-        "subject": null,
-        "metric": "module-cycle",
-        "item": "specs/037-store/dst/order.ts",
-        "change": "new",
-        "before": null,
-        "after": null
-      },
-      {
-        "category": "architecture",
-        "subject": null,
-        "metric": "module-cycle",
-        "item": "specs/037-store/dst/run.ts",
-        "change": "new",
-        "before": null,
-        "after": true
-      },
-      {
-        "category": "architecture",
-        "subject": null,
-        "metric": "module-cycle",
-        "item": "specs/037-store/dst/sqlite.ts",
-        "change": "new",
-        "before": null,
-        "after": true
-      },
-      {
-        "category": "architecture",
-        "subject": null,
-        "metric": "tangle",
-        "item": "specs/034-volume/dst/worker.ts",
-        "change": "new",
-        "before": null,
-        "after": null
-      },
-      {
-        "category": "architecture",
-        "subject": null,
-        "metric": "tangle",
-        "item": "specs/036-handoff/dst/head.ts",
-        "change": "new",
-        "before": null,
-        "after": true
-      },
-      {
-        "category": "architecture",
-        "subject": null,
-        "metric": "tangle",
-        "item": "specs/037-store/dst/cells.ts",
-        "change": "new",
-        "before": null,
-        "after": null
-      },
-      {
-        "category": "architecture",
-        "subject": null,
-        "metric": "tangle",
-        "item": "specs/037-store/dst/edit.ts",
-        "change": "new",
-        "before": null,
-        "after": null
-      },
-      {
-        "category": "architecture",
-        "subject": null,
-        "metric": "tangle",
-        "item": "specs/037-store/dst/order.ts",
-        "change": "new",
-        "before": null,
-        "after": null
-      },
-      {
-        "category": "architecture",
-        "subject": null,
-        "metric": "tangle",
-        "item": "specs/037-store/dst/run.ts",
-        "change": "new",
-        "before": null,
-        "after": true
-      },
-      {
-        "category": "architecture",
-        "subject": null,
-        "metric": "tangle",
-        "item": "specs/037-store/dst/sqlite.ts",
-        "change": "new",
-        "before": null,
-        "after": true
-      },
-      {
-        "category": "architecture",
-        "subject": null,
-        "metric": "field-leak",
-        "item": "specs/034-volume/dst/worker.ts",
-        "change": "new",
-        "before": null,
-        "after": null
-      },
-      {
-        "category": "architecture",
-        "subject": null,
-        "metric": "field-leak",
-        "item": "specs/036-handoff/dst/head.ts",
-        "change": "new",
-        "before": null,
-        "after": true
-      },
-      {
-        "category": "architecture",
-        "subject": null,
-        "metric": "field-leak",
-        "item": "specs/037-store/dst/cells.ts",
-        "change": "new",
-        "before": null,
-        "after": null
-      },
-      {
-        "category": "architecture",
-        "subject": null,
-        "metric": "field-leak",
-        "item": "specs/037-store/dst/edit.ts",
-        "change": "new",
-        "before": null,
-        "after": null
-      },
-      {
-        "category": "architecture",
-        "subject": null,
-        "metric": "field-leak",
-        "item": "specs/037-store/dst/order.ts",
-        "change": "new",
-        "before": null,
-        "after": null
-      },
-      {
-        "category": "architecture",
-        "subject": null,
-        "metric": "field-leak",
-        "item": "specs/037-store/dst/run.ts",
-        "change": "new",
-        "before": null,
-        "after": true
-      },
-      {
-        "category": "architecture",
-        "subject": null,
-        "metric": "field-leak",
-        "item": "specs/037-store/dst/sqlite.ts",
-        "change": "new",
-        "before": null,
-        "after": true
-      },
-      {
-        "category": "architecture",
-        "subject": null,
-        "metric": "shallow-module",
-        "item": "specs/034-volume/dst/worker.ts",
-        "change": "new",
-        "before": null,
-        "after": null
-      },
-      {
-        "category": "architecture",
-        "subject": null,
-        "metric": "shallow-module",
-        "item": "specs/036-handoff/dst/head.ts",
-        "change": "new",
-        "before": null,
-        "after": true
-      },
-      {
-        "category": "architecture",
-        "subject": null,
-        "metric": "shallow-module",
-        "item": "specs/037-store/dst/cells.ts",
-        "change": "new",
-        "before": null,
-        "after": null
-      },
-      {
-        "category": "architecture",
-        "subject": null,
-        "metric": "shallow-module",
-        "item": "specs/037-store/dst/edit.ts",
-        "change": "new",
-        "before": null,
-        "after": true
-      },
-      {
-        "category": "architecture",
-        "subject": null,
-        "metric": "shallow-module",
-        "item": "specs/037-store/dst/order.ts",
-        "change": "new",
-        "before": null,
-        "after": null
-      },
-      {
-        "category": "architecture",
-        "subject": null,
-        "metric": "shallow-module",
-        "item": "specs/037-store/dst/run.ts",
-        "change": "new",
-        "before": null,
-        "after": true
-      },
-      {
-        "category": "architecture",
-        "subject": null,
-        "metric": "shallow-module",
-        "item": "specs/037-store/dst/sqlite.ts",
-        "change": "new",
-        "before": null,
-        "after": true
-      },
-      {
-        "category": "architecture",
-        "subject": null,
-        "metric": "import-cycles",
-        "item": "specs/034-volume/dst/worker.ts",
-        "change": "new",
-        "before": null,
-        "after": true
-      },
-      {
-        "category": "architecture",
-        "subject": null,
-        "metric": "import-cycles",
-        "item": "specs/036-handoff/dst/head.ts",
-        "change": "new",
-        "before": null,
-        "after": true
-      },
-      {
-        "category": "architecture",
-        "subject": null,
-        "metric": "import-cycles",
-        "item": "specs/037-store/Os.d.ts",
-        "change": "new",
-        "before": null,
-        "after": true
-      },
-      {
-        "category": "architecture",
-        "subject": null,
-        "metric": "import-cycles",
-        "item": "specs/037-store/dst/cells.ts",
-        "change": "new",
-        "before": null,
-        "after": true
-      },
-      {
-        "category": "architecture",
-        "subject": null,
-        "metric": "import-cycles",
-        "item": "specs/037-store/dst/edit.ts",
-        "change": "new",
-        "before": null,
-        "after": true
-      },
-      {
-        "category": "architecture",
-        "subject": null,
-        "metric": "import-cycles",
-        "item": "specs/037-store/dst/order.ts",
-        "change": "new",
-        "before": null,
-        "after": true
-      },
-      {
-        "category": "architecture",
-        "subject": null,
-        "metric": "import-cycles",
-        "item": "specs/037-store/dst/run.ts",
-        "change": "new",
-        "before": null,
-        "after": true
-      },
-      {
-        "category": "architecture",
-        "subject": null,
-        "metric": "import-cycles",
-        "item": "specs/037-store/dst/sqlite.ts",
-        "change": "new",
-        "before": null,
-        "after": true
-      },
-      {
-        "category": "architecture",
-        "subject": null,
-        "metric": "import-cycles",
-        "item": "specs/037-store/stores.d.ts",
-        "change": "new",
-        "before": null,
-        "after": true
-      },
-      {
-        "category": "architecture",
-        "subject": null,
-        "metric": "import-cycles",
-        "item": "tests/sdk/os.ts",
-        "change": "new",
-        "before": null,
-        "after": true
-      },
-      {
-        "category": "architecture",
-        "subject": null,
-        "metric": "namespace-imports",
-        "item": "specs/034-volume/dst/worker.ts",
-        "change": "new",
-        "before": null,
-        "after": true
-      },
-      {
-        "category": "architecture",
-        "subject": null,
-        "metric": "namespace-imports",
-        "item": "specs/036-handoff/dst/head.ts",
-        "change": "new",
-        "before": null,
-        "after": true
-      },
-      {
-        "category": "architecture",
-        "subject": null,
-        "metric": "namespace-imports",
-        "item": "specs/037-store/Os.d.ts",
-        "change": "new",
-        "before": null,
-        "after": true
-      },
-      {
-        "category": "architecture",
-        "subject": null,
-        "metric": "namespace-imports",
-        "item": "specs/037-store/dst/cells.ts",
-        "change": "new",
-        "before": null,
-        "after": true
-      },
-      {
-        "category": "architecture",
-        "subject": null,
-        "metric": "namespace-imports",
-        "item": "specs/037-store/dst/edit.ts",
-        "change": "new",
-        "before": null,
-        "after": true
-      },
-      {
-        "category": "architecture",
-        "subject": null,
-        "metric": "namespace-imports",
-        "item": "specs/037-store/dst/order.ts",
-        "change": "new",
-        "before": null,
-        "after": true
-      },
-      {
-        "category": "architecture",
-        "subject": null,
-        "metric": "namespace-imports",
-        "item": "specs/037-store/dst/run.ts",
-        "change": "new",
-        "before": null,
-        "after": true
-      },
-      {
-        "category": "architecture",
-        "subject": null,
-        "metric": "namespace-imports",
-        "item": "specs/037-store/dst/sqlite.ts",
-        "change": "new",
-        "before": null,
-        "after": true
-      },
-      {
-        "category": "architecture",
-        "subject": null,
-        "metric": "namespace-imports",
-        "item": "specs/037-store/stores.d.ts",
-        "change": "new",
-        "before": null,
-        "after": true
-      },
-      {
-        "category": "architecture",
-        "subject": null,
-        "metric": "namespace-imports",
-        "item": "tests/sdk/os.ts",
-        "change": "new",
-        "before": null,
-        "after": true
-      },
-      {
-        "category": "architecture",
-        "subject": null,
-        "metric": "node-imports",
-        "item": "specs/034-volume/dst/worker.ts",
-        "change": "new",
-        "before": null,
-        "after": false
-      },
-      {
-        "category": "architecture",
-        "subject": null,
-        "metric": "node-imports",
-        "item": "specs/036-handoff/dst/head.ts",
-        "change": "new",
-        "before": null,
-        "after": false
-      },
-      {
-        "category": "architecture",
-        "subject": null,
-        "metric": "node-imports",
-        "item": "specs/037-store/Os.d.ts",
-        "change": "new",
-        "before": null,
-        "after": true
-      },
-      {
-        "category": "architecture",
-        "subject": null,
-        "metric": "node-imports",
-        "item": "specs/037-store/dst/cells.ts",
-        "change": "new",
-        "before": null,
-        "after": false
-      },
-      {
-        "category": "architecture",
-        "subject": null,
-        "metric": "node-imports",
-        "item": "specs/037-store/dst/edit.ts",
-        "change": "new",
-        "before": null,
-        "after": false
-      },
-      {
-        "category": "architecture",
-        "subject": null,
-        "metric": "node-imports",
-        "item": "specs/037-store/dst/order.ts",
-        "change": "new",
-        "before": null,
-        "after": true
-      },
-      {
-        "category": "architecture",
-        "subject": null,
-        "metric": "node-imports",
-        "item": "specs/037-store/dst/run.ts",
-        "change": "new",
-        "before": null,
-        "after": false
-      },
-      {
-        "category": "architecture",
-        "subject": null,
-        "metric": "node-imports",
-        "item": "specs/037-store/dst/sqlite.ts",
-        "change": "new",
-        "before": null,
-        "after": true
-      },
-      {
-        "category": "architecture",
-        "subject": null,
-        "metric": "node-imports",
-        "item": "specs/037-store/stores.d.ts",
-        "change": "new",
-        "before": null,
-        "after": true
-      },
-      {
-        "category": "architecture",
-        "subject": null,
-        "metric": "node-imports",
-        "item": "tests/sdk/os.ts",
-        "change": "new",
-        "before": null,
-        "after": true
-      },
-      {
-        "category": "architecture",
-        "subject": null,
-        "metric": "flat-reexports",
-        "item": "specs/034-volume/dst/worker.ts",
-        "change": "new",
-        "before": null,
-        "after": true
-      },
-      {
-        "category": "architecture",
-        "subject": null,
-        "metric": "flat-reexports",
-        "item": "specs/036-handoff/dst/head.ts",
-        "change": "new",
-        "before": null,
-        "after": true
-      },
-      {
-        "category": "architecture",
-        "subject": null,
-        "metric": "flat-reexports",
-        "item": "specs/037-store/Os.d.ts",
-        "change": "new",
-        "before": null,
-        "after": true
-      },
-      {
-        "category": "architecture",
-        "subject": null,
-        "metric": "flat-reexports",
-        "item": "specs/037-store/dst/cells.ts",
-        "change": "new",
-        "before": null,
-        "after": true
-      },
-      {
-        "category": "architecture",
-        "subject": null,
-        "metric": "flat-reexports",
-        "item": "specs/037-store/dst/edit.ts",
-        "change": "new",
-        "before": null,
-        "after": true
-      },
-      {
-        "category": "architecture",
-        "subject": null,
-        "metric": "flat-reexports",
-        "item": "specs/037-store/dst/order.ts",
-        "change": "new",
-        "before": null,
-        "after": true
-      },
-      {
-        "category": "architecture",
-        "subject": null,
-        "metric": "flat-reexports",
-        "item": "specs/037-store/dst/run.ts",
-        "change": "new",
-        "before": null,
-        "after": true
-      },
-      {
-        "category": "architecture",
-        "subject": null,
-        "metric": "flat-reexports",
-        "item": "specs/037-store/dst/sqlite.ts",
-        "change": "new",
-        "before": null,
-        "after": true
-      },
-      {
-        "category": "architecture",
-        "subject": null,
-        "metric": "flat-reexports",
-        "item": "specs/037-store/stores.d.ts",
-        "change": "new",
-        "before": null,
-        "after": true
-      },
-      {
-        "category": "architecture",
-        "subject": null,
-        "metric": "flat-reexports",
-        "item": "tests/sdk/os.ts",
-        "change": "new",
-        "before": null,
-        "after": true
-      },
-      {
-        "category": "architecture",
-        "subject": null,
-        "metric": "dynamic-imports",
-        "item": "specs/034-volume/dst/worker.ts",
-        "change": "new",
-        "before": null,
-        "after": true
-      },
-      {
-        "category": "architecture",
-        "subject": null,
-        "metric": "dynamic-imports",
-        "item": "specs/036-handoff/dst/head.ts",
-        "change": "new",
-        "before": null,
-        "after": true
-      },
-      {
-        "category": "architecture",
-        "subject": null,
-        "metric": "dynamic-imports",
-        "item": "specs/037-store/Os.d.ts",
-        "change": "new",
-        "before": null,
-        "after": true
-      },
-      {
-        "category": "architecture",
-        "subject": null,
-        "metric": "dynamic-imports",
-        "item": "specs/037-store/dst/cells.ts",
-        "change": "new",
-        "before": null,
-        "after": true
-      },
-      {
-        "category": "architecture",
-        "subject": null,
-        "metric": "dynamic-imports",
-        "item": "specs/037-store/dst/edit.ts",
-        "change": "new",
-        "before": null,
-        "after": true
-      },
-      {
-        "category": "architecture",
-        "subject": null,
-        "metric": "dynamic-imports",
-        "item": "specs/037-store/dst/order.ts",
-        "change": "new",
-        "before": null,
-        "after": true
-      },
-      {
-        "category": "architecture",
-        "subject": null,
-        "metric": "dynamic-imports",
-        "item": "specs/037-store/dst/run.ts",
-        "change": "new",
-        "before": null,
-        "after": true
-      },
-      {
-        "category": "architecture",
-        "subject": null,
-        "metric": "dynamic-imports",
-        "item": "specs/037-store/dst/sqlite.ts",
-        "change": "new",
-        "before": null,
-        "after": true
-      },
-      {
-        "category": "architecture",
-        "subject": null,
-        "metric": "dynamic-imports",
-        "item": "specs/037-store/stores.d.ts",
-        "change": "new",
-        "before": null,
-        "after": true
-      },
-      {
-        "category": "architecture",
-        "subject": null,
-        "metric": "dynamic-imports",
-        "item": "tests/sdk/os.ts",
-        "change": "new",
-        "before": null,
-        "after": true
-      },
-      {
-        "category": "architecture",
-        "subject": null,
-        "metric": "side-effect-imports",
-        "item": "specs/034-volume/dst/worker.ts",
-        "change": "new",
-        "before": null,
-        "after": true
-      },
-      {
-        "category": "architecture",
-        "subject": null,
-        "metric": "side-effect-imports",
-        "item": "specs/036-handoff/dst/head.ts",
-        "change": "new",
-        "before": null,
-        "after": true
-      },
-      {
-        "category": "architecture",
-        "subject": null,
-        "metric": "side-effect-imports",
-        "item": "specs/037-store/Os.d.ts",
-        "change": "new",
-        "before": null,
-        "after": true
-      },
-      {
-        "category": "architecture",
-        "subject": null,
-        "metric": "side-effect-imports",
-        "item": "specs/037-store/dst/cells.ts",
-        "change": "new",
-        "before": null,
-        "after": true
-      },
-      {
-        "category": "architecture",
-        "subject": null,
-        "metric": "side-effect-imports",
-        "item": "specs/037-store/dst/edit.ts",
-        "change": "new",
-        "before": null,
-        "after": true
-      },
-      {
-        "category": "architecture",
-        "subject": null,
-        "metric": "side-effect-imports",
-        "item": "specs/037-store/dst/order.ts",
-        "change": "new",
-        "before": null,
-        "after": true
-      },
-      {
-        "category": "architecture",
-        "subject": null,
-        "metric": "side-effect-imports",
-        "item": "specs/037-store/dst/run.ts",
-        "change": "new",
-        "before": null,
-        "after": true
-      },
-      {
-        "category": "architecture",
-        "subject": null,
-        "metric": "side-effect-imports",
-        "item": "specs/037-store/dst/sqlite.ts",
-        "change": "new",
-        "before": null,
-        "after": true
-      },
-      {
-        "category": "architecture",
-        "subject": null,
-        "metric": "side-effect-imports",
-        "item": "specs/037-store/stores.d.ts",
-        "change": "new",
-        "before": null,
-        "after": true
-      },
-      {
-        "category": "architecture",
-        "subject": null,
-        "metric": "side-effect-imports",
-        "item": "tests/sdk/os.ts",
-        "change": "new",
-        "before": null,
-        "after": true
-      },
-      {
-        "category": "architecture",
-        "subject": null,
-        "metric": "classes",
-        "item": "specs/034-volume/dst/worker.ts",
-        "change": "new",
-        "before": null,
-        "after": true
-      },
-      {
-        "category": "architecture",
-        "subject": null,
-        "metric": "classes",
-        "item": "specs/036-handoff/dst/head.ts",
-        "change": "new",
-        "before": null,
-        "after": true
-      },
-      {
-        "category": "architecture",
-        "subject": null,
-        "metric": "classes",
-        "item": "specs/037-store/Os.d.ts",
-        "change": "new",
-        "before": null,
-        "after": true
-      },
-      {
-        "category": "architecture",
-        "subject": null,
-        "metric": "classes",
-        "item": "specs/037-store/dst/cells.ts",
-        "change": "new",
-        "before": null,
-        "after": true
-      },
-      {
-        "category": "architecture",
-        "subject": null,
-        "metric": "classes",
-        "item": "specs/037-store/dst/edit.ts",
-        "change": "new",
-        "before": null,
-        "after": true
-      },
-      {
-        "category": "architecture",
-        "subject": null,
-        "metric": "classes",
-        "item": "specs/037-store/dst/order.ts",
-        "change": "new",
-        "before": null,
-        "after": true
-      },
-      {
-        "category": "architecture",
-        "subject": null,
-        "metric": "classes",
-        "item": "specs/037-store/dst/run.ts",
-        "change": "new",
-        "before": null,
-        "after": true
-      },
-      {
-        "category": "architecture",
-        "subject": null,
-        "metric": "classes",
-        "item": "specs/037-store/dst/sqlite.ts",
-        "change": "new",
-        "before": null,
-        "after": true
-      },
-      {
-        "category": "architecture",
-        "subject": null,
-        "metric": "classes",
-        "item": "specs/037-store/stores.d.ts",
-        "change": "new",
-        "before": null,
-        "after": true
-      },
-      {
-        "category": "architecture",
-        "subject": null,
-        "metric": "classes",
-        "item": "tests/sdk/os.ts",
-        "change": "new",
-        "before": null,
-        "after": true
-      },
-      {
-        "category": "architecture",
-        "subject": null,
-        "metric": "error-names",
-        "item": "specs/034-volume/dst/worker.ts",
-        "change": "new",
-        "before": null,
-        "after": true
-      },
-      {
-        "category": "architecture",
-        "subject": null,
-        "metric": "error-names",
-        "item": "specs/036-handoff/dst/head.ts",
-        "change": "new",
-        "before": null,
-        "after": true
-      },
-      {
-        "category": "architecture",
-        "subject": null,
-        "metric": "error-names",
-        "item": "specs/037-store/Os.d.ts",
-        "change": "new",
-        "before": null,
-        "after": true
-      },
-      {
-        "category": "architecture",
-        "subject": null,
-        "metric": "error-names",
-        "item": "specs/037-store/dst/cells.ts",
-        "change": "new",
-        "before": null,
-        "after": true
-      },
-      {
-        "category": "architecture",
-        "subject": null,
-        "metric": "error-names",
-        "item": "specs/037-store/dst/edit.ts",
-        "change": "new",
-        "before": null,
-        "after": true
-      },
-      {
-        "category": "architecture",
-        "subject": null,
-        "metric": "error-names",
-        "item": "specs/037-store/dst/order.ts",
-        "change": "new",
-        "before": null,
-        "after": true
-      },
-      {
-        "category": "architecture",
-        "subject": null,
-        "metric": "error-names",
-        "item": "specs/037-store/dst/run.ts",
-        "change": "new",
-        "before": null,
-        "after": true
-      },
-      {
-        "category": "architecture",
-        "subject": null,
-        "metric": "error-names",
-        "item": "specs/037-store/dst/sqlite.ts",
-        "change": "new",
-        "before": null,
-        "after": true
-      },
-      {
-        "category": "architecture",
-        "subject": null,
-        "metric": "error-names",
-        "item": "specs/037-store/stores.d.ts",
-        "change": "new",
-        "before": null,
-        "after": true
-      },
-      {
-        "category": "architecture",
-        "subject": null,
-        "metric": "error-names",
-        "item": "tests/sdk/os.ts",
-        "change": "new",
-        "before": null,
-        "after": true
-      },
-      {
-        "category": "architecture",
-        "subject": null,
-        "metric": "this-outside-classes",
-        "item": "specs/034-volume/dst/worker.ts",
-        "change": "new",
-        "before": null,
-        "after": true
-      },
-      {
-        "category": "architecture",
-        "subject": null,
-        "metric": "this-outside-classes",
-        "item": "specs/036-handoff/dst/head.ts",
-        "change": "new",
-        "before": null,
-        "after": true
-      },
-      {
-        "category": "architecture",
-        "subject": null,
-        "metric": "this-outside-classes",
-        "item": "specs/037-store/Os.d.ts",
-        "change": "new",
-        "before": null,
-        "after": true
-      },
-      {
-        "category": "architecture",
-        "subject": null,
-        "metric": "this-outside-classes",
-        "item": "specs/037-store/dst/cells.ts",
-        "change": "new",
-        "before": null,
-        "after": true
-      },
-      {
-        "category": "architecture",
-        "subject": null,
-        "metric": "this-outside-classes",
-        "item": "specs/037-store/dst/edit.ts",
-        "change": "new",
-        "before": null,
-        "after": true
-      },
-      {
-        "category": "architecture",
-        "subject": null,
-        "metric": "this-outside-classes",
-        "item": "specs/037-store/dst/order.ts",
-        "change": "new",
-        "before": null,
-        "after": true
-      },
-      {
-        "category": "architecture",
-        "subject": null,
-        "metric": "this-outside-classes",
-        "item": "specs/037-store/dst/run.ts",
-        "change": "new",
-        "before": null,
-        "after": true
-      },
-      {
-        "category": "architecture",
-        "subject": null,
-        "metric": "this-outside-classes",
-        "item": "specs/037-store/dst/sqlite.ts",
-        "change": "new",
-        "before": null,
-        "after": true
-      },
-      {
-        "category": "architecture",
-        "subject": null,
-        "metric": "this-outside-classes",
-        "item": "specs/037-store/stores.d.ts",
-        "change": "new",
-        "before": null,
-        "after": true
-      },
-      {
-        "category": "architecture",
-        "subject": null,
-        "metric": "this-outside-classes",
-        "item": "tests/sdk/os.ts",
-        "change": "new",
-        "before": null,
-        "after": true
-      },
-      {
-        "category": "architecture",
-        "subject": null,
-        "metric": "module-state",
-        "item": "specs/034-volume/dst/worker.ts",
-        "change": "new",
-        "before": null,
-        "after": true
-      },
-      {
-        "category": "architecture",
-        "subject": null,
-        "metric": "module-state",
-        "item": "specs/036-handoff/dst/head.ts",
-        "change": "new",
-        "before": null,
-        "after": true
-      },
-      {
-        "category": "architecture",
-        "subject": null,
-        "metric": "module-state",
-        "item": "specs/037-store/Os.d.ts",
-        "change": "new",
-        "before": null,
-        "after": true
-      },
-      {
-        "category": "architecture",
-        "subject": null,
-        "metric": "module-state",
-        "item": "specs/037-store/dst/cells.ts",
-        "change": "new",
-        "before": null,
-        "after": true
-      },
-      {
-        "category": "architecture",
-        "subject": null,
-        "metric": "module-state",
-        "item": "specs/037-store/dst/edit.ts",
-        "change": "new",
-        "before": null,
-        "after": true
-      },
-      {
-        "category": "architecture",
-        "subject": null,
-        "metric": "module-state",
-        "item": "specs/037-store/dst/order.ts",
-        "change": "new",
-        "before": null,
-        "after": true
-      },
-      {
-        "category": "architecture",
-        "subject": null,
-        "metric": "module-state",
-        "item": "specs/037-store/dst/run.ts",
-        "change": "new",
-        "before": null,
-        "after": true
-      },
-      {
-        "category": "architecture",
-        "subject": null,
-        "metric": "module-state",
-        "item": "specs/037-store/dst/sqlite.ts",
-        "change": "new",
-        "before": null,
-        "after": true
-      },
-      {
-        "category": "architecture",
-        "subject": null,
-        "metric": "module-state",
-        "item": "specs/037-store/stores.d.ts",
-        "change": "new",
-        "before": null,
-        "after": true
-      },
-      {
-        "category": "architecture",
-        "subject": null,
-        "metric": "module-state",
-        "item": "tests/sdk/os.ts",
-        "change": "new",
-        "before": null,
-        "after": true
-      },
-      {
-        "category": "architecture",
-        "subject": null,
-        "metric": "tangle",
-        "item": "bindings/ts/src/internal/Driver.ts",
-        "change": "gone",
-        "before": true,
-        "after": null
-      },
-      {
-        "category": "architecture",
-        "subject": null,
-        "metric": "field-leak",
-        "item": "bindings/ts/src/internal/Driver.ts",
-        "change": "gone",
-        "before": true,
-        "after": null
-      }
-    ],
-    "timings": [
-      {
-        "category": "cells",
-        "subject": null,
-        "metric": "cell-start",
-        "item": null,
-        "change": "within noise",
-        "before": 896500,
-        "after": 914500,
-        "pairs": 8,
-        "agree": 6
-      },
-      {
-        "category": "cells",
-        "subject": null,
-        "metric": "idle-rss",
-        "item": null,
-        "change": "within noise",
-        "before": 1990656,
-        "after": 1892352,
-        "pairs": 8,
-        "agree": 7
-      },
-      {
-        "category": "cells",
-        "subject": null,
-        "metric": "cpu-loop",
-        "item": null,
-        "change": "within noise",
-        "before": 747500,
-        "after": 781500,
-        "pairs": 8,
-        "agree": 5
-      },
-      {
-        "category": "cells",
-        "subject": null,
-        "metric": "cpu-calls",
-        "item": null,
-        "change": "within noise",
-        "before": 4986000,
-        "after": 4972000,
-        "pairs": 8,
-        "agree": 3
-      },
-      {
-        "category": "cells",
-        "subject": null,
-        "metric": "cpu-json",
-        "item": null,
-        "change": "within noise",
-        "before": 18418000,
-        "after": 18376500,
-        "pairs": 8,
-        "agree": 6
-      },
-      {
-        "category": "cells",
-        "subject": null,
-        "metric": "cpu-regexp",
-        "item": null,
-        "change": "within noise",
-        "before": 7805500,
-        "after": 7725500,
-        "pairs": 8,
-        "agree": 5
-      },
-      {
-        "category": "cells",
-        "subject": null,
-        "metric": "cpu-strings",
-        "item": null,
-        "change": "within noise",
-        "before": 12015500,
-        "after": 11920000,
-        "pairs": 8,
-        "agree": 6
-      },
-      {
-        "category": "cells",
-        "subject": null,
-        "metric": "cpu-objects",
-        "item": null,
-        "change": "within noise",
-        "before": 134771000,
-        "after": 135209500,
-        "pairs": 8,
-        "agree": 7
-      },
-      {
-        "category": "cells",
-        "subject": null,
-        "metric": "work-rss",
-        "item": null,
-        "change": "within noise",
-        "before": 23867392,
-        "after": 23912448,
-        "pairs": 8,
-        "agree": 8
-      },
-      {
-        "category": "cells",
-        "subject": null,
-        "metric": "cpu-promises",
-        "item": null,
-        "change": "within noise",
-        "before": 6227000,
-        "after": 6213500,
-        "pairs": 8,
-        "agree": 3
-      },
-      {
-        "category": "cells",
-        "subject": null,
-        "metric": "warm-cell",
-        "item": null,
-        "change": "within noise",
-        "before": 38000,
-        "after": 38000,
-        "pairs": 8,
-        "agree": 0
-      },
-      {
-        "category": "cells",
-        "subject": null,
-        "metric": "tool-call",
-        "item": null,
-        "change": "within noise",
-        "before": 30450,
-        "after": 29400,
-        "pairs": 8,
-        "agree": 5
-      },
-      {
-        "category": "cells",
-        "subject": null,
-        "metric": "thaw",
-        "item": null,
-        "change": "within noise",
-        "before": 3316500,
-        "after": 3356500,
-        "pairs": 8,
-        "agree": 5
-      }
-    ]
-  }
+  "comparison": null
 }
