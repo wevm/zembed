@@ -48,14 +48,14 @@ console.log(result.output) // [{ type: 'text', text: 'Hello, Ada!' }]
 The [TypeScript](bindings/ts/examples/basic.ts), [Zig](examples/sdk.zig) and [Rust](bindings/rust/examples/cell.rs) SDKs share one [release](https://github.com/wevm/zembed/releases). Zig and Rust require Zig 0.17.1 on `PATH`.
 
 ```sh
-# TypeScript (npm, from the first release).
-npm install zembed
+# TypeScript.
+npm install zembed@0.6.5
 
 # Zig. Import the dependency's `sdk` module in build.zig.
-zig fetch --save git+https://github.com/wevm/zembed.git
+zig fetch --save git+https://github.com/wevm/zembed.git#v0.6.5
 
 # Rust.
-cargo add --git https://github.com/wevm/zembed zembed
+cargo add --git https://github.com/wevm/zembed --tag v0.6.5 zembed
 ```
 
 On `wasm32-unknown-unknown`, install [`WasmHost`](bindings/rust/examples/cell.rs) with two clocks and a seed source before a cell starts.
