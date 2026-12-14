@@ -64,20 +64,27 @@ jobs:
     if: >-
       github.event_name == 'push' && github.ref == 'refs/heads/main' &&
       needs.changes.outputs.changed == 'true'
-    needs: [changes, sdk, test262, typescript, verify]
+    needs: [changes, sdk, test262, verify]
     permissions:
       contents: write
       id-token: write
     uses: ./.github/workflows/release.yml
 
   sdk:
-    name: SDKs
+    name: ${{ matrix.name }}
     needs: changes
     if: needs.changes.outputs.changed == 'true'
     concurrency:
       cancel-in-progress: true
-      group: verify-sdk-${{ github.ref }}
+      group: verify-${{ matrix.name }}-${{ github.ref }}
     runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { name: SDKs, groups: typescript/e2e typescript/package sdk }
+          - { name: Rust, groups: rust }
+          - { name: TypeScript compiler, groups: typescript/conformance }
     timeout-minutes: 10
 
     steps:
@@ -87,9 +94,10 @@ jobs:
       - name: Install tools
         uses: ./.github/actions/tools
         with:
-          cache: sdk
+          cache: ${{ matrix.name }}
 
       - name: Install pnpm
+        if: matrix.name == 'SDKs'
         uses: wevm/actions/vendor/pnpm/action-setup/viem-wagmi@6b4fb98f9c9354b9cad7356d3b096dd3065093a2 # v1.0.5
         with:
           package_json_file: bindings/ts/package.json
@@ -99,115 +107,8 @@ jobs:
         with:
           node-version: '24'
 
-      - name: Build hosts
-        run: |
-          echo "$(dirname "$ZIG")" >> "$GITHUB_PATH"
-          "$ZIG" build install wasm wasm-ts sdk-parity -Dwasm-opt="$WASM_OPT"
-          for lib in web node; do
-            "$ZIG" build wasm wasm-ts test-lib -Dlib="$lib" -p "zig-out/$lib" -Dwasm-opt="$WASM_OPT"
-          done
-
-      - name: Check Rust
-        run: |
-          cargo fmt --check
-          cargo clippy --locked --all-targets -- -D warnings
-          cargo test --locked --all-targets
-          cargo test --locked --all-targets --features node
-          cargo build --locked --example parity
-          cargo run --locked --example cell
-
-      - name: Rust Wasm
-        run: |
-          rustup target add wasm32-unknown-unknown
-          cargo build --locked --release --target wasm32-unknown-unknown --example cell
-          node --input-type=module <<'JS'
-          import { readFileSync } from 'node:fs'
-          const bytes = readFileSync('target/wasm32-unknown-unknown/release/examples/cell.wasm')
-          const { instance } = await WebAssembly.instantiate(bytes)
-          process.exitCode = instance.exports.main(0, 0)
-          JS
-
-      - name: Check TypeScript
-        working-directory: bindings/ts
-        run: |
-          pnpm install --frozen-lockfile
-          node scripts/version.ts
-          pnpm build
-          pnpm check
-          pnpm check:types
-          pnpm test:coverage
-          pnpm example
-
-      - name: Crash recovery
-        run: node tests/sdk/crash.ts
-
-      - name: Exchange snapshots
-        run: |
-          node tests/sdk/parity.ts
-          node specs/core/002-volume/dst/worker.ts
-          node specs/core/004-handoff/dst/head.ts
-
-      - name: Check the proposed storage adapter
-        run: |
-          bindings/ts/node_modules/.bin/tsc --noEmit --allowImportingTsExtensions \
-            --target esnext --module esnext --moduleResolution bundler --strict \
-            --noUncheckedIndexedAccess --types node --typeRoots ./bindings/ts/node_modules/@types \
-            specs/core/005-store/dst/*.ts
-          node specs/core/005-store/dst/run.ts
-          node specs/core/005-store/dst/cells.ts
-          node specs/core/005-store/dst/edit.ts
-          node specs/core/005-store/dst/order.ts
-
-      - name: Test package
-        working-directory: bindings/ts
-        run: |
-          node_modules/.bin/zile publish:prepare
-          trap 'node_modules/.bin/zile publish:post' EXIT
-          consumer=$(mktemp -d)
-          npm pack --pack-destination "$consumer" --silent
-          npm install --prefix "$consumer" --ignore-scripts "$consumer"/*.tgz
-          cp examples/basic.ts examples/os.ts "$consumer/"
-          node "$consumer/basic.ts"
-          node "$consumer/os.ts"
-
-  typescript:
-    name: TypeScript compiler
-    needs: changes
-    if: needs.changes.outputs.changed == 'true'
-    concurrency:
-      cancel-in-progress: true
-      group: verify-typescript-${{ github.ref }}
-    runs-on: ubuntu-24.04
-    timeout-minutes: 10
-
-    steps:
-      - name: Clone repository
-        uses: actions/checkout@v4
-
-      - name: Install tools
-        uses: ./.github/actions/tools
-        with:
-          cache: typescript
-
-      - name: Install Node
-        uses: actions/setup-node@v4
-        with:
-          node-version: '24'
-
-      - name: Fetch compiler tests
-        run: |
-          for repo in djs ibex; do
-            read -r url rev < <(awk -v name="$repo" '$1 == name { print $2, $3 }' oracle.lock)
-            git init -q "$RUNNER_TEMP/$repo"
-            git -C "$RUNNER_TEMP/$repo" fetch -q --depth=1 "$url" "$rev"
-          done
-          npm install --prefix "$RUNNER_TEMP" --ignore-scripts typescript@6.0.3
-
-      - name: Compare compilers
-        run: |
-          NODE_PATH="$RUNNER_TEMP/node_modules" "$ZIG" build typescript type-parity \
-            -Dtype-oracles="$RUNNER_TEMP" -Dtype-count=16384 -Dwasm-opt="$WASM_OPT"
-          "$ZIG" build type-latency -Dwasm-opt="$WASM_OPT"
+      - name: Run tests
+        run: ./test.ts ${{ matrix.groups }}
 
   # Build both revisions for baseline x86-64. The timing runner can have a different CPU.
   metric-tools:
@@ -488,17 +389,17 @@ jobs:
         with:
           cache: test262
 
-      - name: Fetch Test262
+      - name: Install Node
         if: needs.changes.outputs.changed == 'true'
-        run: |
-          rev=$(awk '$1 == "test262" { print $3 }' oracle.lock)
-          git init -q vendor/test262
-          git -C vendor/test262 fetch -q --depth 1 https://github.com/tc39/test262 "$rev"
-          git -C vendor/test262 checkout -q FETCH_HEAD
+        uses: actions/setup-node@v4
+        with:
+          node-version: '24'
 
-      - name: Run Test262
+      - name: Run tests
         if: needs.changes.outputs.changed == 'true'
-        run: '"$ZIG" build test262 -Dtest262-shard=${{ matrix.shard }} --summary failures'
+        env:
+          TEST262_SHARD: ${{ matrix.shard }}
+        run: ./test.ts javascript
 
   verify:
     name: ${{ matrix.os.name }} ${{ matrix.part.name }}
@@ -514,10 +415,10 @@ jobs:
           - { name: Linux, runner: ubuntu-24.04 }
           - { name: macOS, runner: macos-15 }
         part:
-          - { name: Checks, args: check-tools examples tidy trace }
-          - { name: Tests, args: test-native jsdiff }
-          - { name: WebAssembly, args: test-hosts wasm budget }
-          - { name: Simulation, args: sim }
+          - { name: Checks, group: zig/checks }
+          - { name: Tests, group: zig/e2e }
+          - { name: WebAssembly, group: zig/wasm }
+          - { name: Simulation, group: zig/simulation }
     runs-on: ${{ needs.changes.outputs.changed == 'true' && matrix.os.runner || 'ubuntu-24.04' }}
     timeout-minutes: 15
 
@@ -530,21 +431,15 @@ jobs:
         if: needs.changes.outputs.changed == 'true'
         uses: ./.github/actions/tools
         with:
-          cache: verify-${{ matrix.part.args }}
+          cache: verify-${{ matrix.part.name }}
 
       # Node 22 crashes in WASI fd_write on macOS arm64 during snapshot migration.
       - name: Install Node
         uses: actions/setup-node@v4
-        if: >-
-          needs.changes.outputs.changed == 'true' &&
-          (startsWith(matrix.part.args, 'test-hosts') || contains(matrix.part.args, 'examples'))
+        if: needs.changes.outputs.changed == 'true'
         with:
           node-version: '24'
 
-      - name: Run checks
+      - name: Run tests
         if: needs.changes.outputs.changed == 'true'
-        run: '"$ZIG" build ${{ matrix.part.args }} -j4 -Dwasm-opt="$WASM_OPT" --summary failures'
-
-      - name: Test commit seeds
-        if: needs.changes.outputs.changed == 'true' && matrix.part.args == 'sim'
-        run: '"$ZIG" build sim -Dseed=$((16#${GITHUB_SHA:0:8})) -Dseeds=200 --summary failures'
+        run: ./test.ts ${{ matrix.part.group }}

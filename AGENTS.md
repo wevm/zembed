@@ -9,6 +9,8 @@ Zembed is an embeddable OS for agent harnesses. `Os` runs JavaScript in a fresh 
 ## Commands
 
 ```sh
+./test.ts                          # all Verify test groups on this host
+./test.ts --help                   # list language and concern filters
 zig build                          # zig-out/bin/zembed-cell
 zig build check                    # compile everything, run nothing
 zig build test                     # snapshot corpus, jsmod and native/WASI migration with Node 24
@@ -310,13 +312,7 @@ Citation keys:
 
 ```sh
 # Build all three hosts from the root and check all nine snapshot paths.
-zig build sdk-parity wasm wasm-ts
-zig build wasm wasm-ts test-lib -Dlib=web -p zig-out/web
-zig build wasm wasm-ts test-lib -Dlib=node -p zig-out/node
-cargo build --example parity
-pnpm --dir bindings/ts install --frozen-lockfile
-pnpm --dir bindings/ts build
-node tests/sdk/parity.ts
+./test.ts sdk/conformance
 ```
 
 ## Testing
