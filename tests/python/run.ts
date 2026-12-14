@@ -19,7 +19,7 @@ assert.equal(
 
 type Target = 'native' | 'wasm'
 type Frame =
-  | { argv: readonly string[]; stdin?: string }
+  | { argv: readonly string[]; fuel?: number; stdin?: string }
   | {
       data?: string
       id: number
@@ -179,6 +179,17 @@ f.close()`,
     stdin: 'import sys\nprint(sys.argv[0], sys.argv[1], sys.stdin.readline())',
   },
   { name: 'command lines', args: ['-c', lines], stdin: text, code: 0, rustpython: true },
+  {
+    name: 'mixed projections replace str collisions but quote repr keys',
+    args: [
+      '-c',
+      `items = [2, '2', 3, '3']
+for key in [str, repr]:
+    print({key(x): x for x in items})`,
+    ],
+    code: 0,
+    rustpython: true,
+  },
   {
     name: 'list comprehension reads the outer iterable and hides new names',
     args: [
@@ -570,6 +581,8 @@ print('after')`
 async function pending(host: ReturnType<typeof worker>) {
   const start = await host.send({ argv: ['python', '-c', effect] })
   assert.deepEqual(start, { data: '', id: 1, kind: 'append', path: 'log' })
+  // Truncation to u32 would acknowledge request one.
+  assert.equal(await host.send({ id: 2 ** 32 + 1, status: 'ok' }), null)
   assert.equal(await host.send({ id: 2, status: 'ok' }), null)
   const write = await host.send({ id: 1, status: 'ok' })
   assert.ok(write && typeof write === 'object' && 'data' in write)
@@ -585,6 +598,36 @@ for (const target of ['native', 'wasm'] as const) {
       await compare(host, item)
     })
   }
+
+  test.test(`${target}: mixed projection and string fold stop at the last fuel unit`, async (t) => {
+    const host = worker(target)
+    t.after(() => host.stop())
+    const programs = [
+      // Two digits leave enough fuel to batch the second item even one unit short.
+      // Setup, projections, decimal bytes, probes and insertion, formatting, final steps.
+      {
+        source: "print({str(x):x for x in [22,'22']})",
+        cost: 7 + 2 * 8 + 2 + 9 + 16 + 5,
+        stdout: "{'22': '22'}\n",
+      },
+      // Six setup steps, two eleven-step folds, ten copied bytes and six final steps.
+      {
+        source: "s=''\nfor k in ['a','b']:\n    s+=k\n    s+='|'\nprint(s)",
+        cost: 44,
+        stdout: 'a|b|\n',
+      },
+    ]
+    for (const { source, cost, stdout } of programs) {
+      const argv = ['python3', '-c', source]
+      const fuel = Buffer.byteLength(source) + cost
+      assert.deepEqual(await host.send({ argv, fuel: fuel - 1 }), {
+        code: 1,
+        stderr: 'LimitExceeded\n',
+        stdout,
+      })
+      assert.deepEqual(await host.send({ argv, fuel }), { code: 0, stderr: '', stdout })
+    }
+  })
 
   test.test(`${target}: denial and uncertainty take different branches`, async (t) => {
     const host = worker(target)

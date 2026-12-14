@@ -6,11 +6,62 @@ const python = @import("root.zig");
 
 pub const capacity = 256 << 10;
 const slice = 10_000;
+const Scanner = std.json.Scanner;
+const ParseError = std.json.ParseError(Scanner);
+const Options = std.json.ParseOptions;
+const Allocator = std.mem.Allocator;
+const Bytes = []const u8;
+
+// SDKs send counters as unsigned JSON integers. The generic integer decoder also
+// coerces floats through f128, which links a second float parser into both hosts.
+const Counter = struct {
+    value: u64,
+
+    pub fn jsonParse(_: Allocator, source: *Scanner, _: Options) ParseError!Counter {
+        const token = try source.next();
+        if (token != .number) return error.UnexpectedToken;
+        return .{ .value = try std.fmt.parseInt(u64, token.number, 10) };
+    }
+};
+
+// Parsing []const u8 directly also accepts arrays of numbers through the same decoder.
+const Text = struct {
+    bytes: Bytes = "",
+
+    pub fn jsonParse(alloc: Allocator, source: *Scanner, _: Options) ParseError!Text {
+        return switch (try source.nextAllocMax(alloc, .alloc_if_needed, capacity)) {
+            inline .string, .allocated_string => |s| .{ .bytes = s },
+            else => error.UnexpectedToken,
+        };
+    }
+};
+
+const Strings = struct {
+    items: []const Bytes = &.{},
+
+    pub fn jsonParse(alloc: Allocator, source: *Scanner, options: Options) ParseError!Strings {
+        if (try source.next() != .array_begin) return error.UnexpectedToken;
+        var list: std.ArrayList(Bytes) = .empty;
+        while (try source.peekNextTokenType() != .array_end) {
+            const text = try Text.jsonParse(alloc, source, options);
+            try list.append(alloc, text.bytes);
+        }
+        _ = try source.next();
+        return .{ .items = list.items };
+    }
+};
+
+const Start = struct {
+    argv: Strings,
+    stdin: Text = .{},
+    fuel: Counter = .{ .value = (python.Options{ .argv = &.{} }).fuel },
+    packages: Strings = .{},
+};
 
 const Resume = struct {
-    id: u32,
+    id: Counter,
     status: enum { ok, missing, denied, uncertain },
-    data: []const u8 = "",
+    data: Text = .{},
 };
 
 var machine: python.Machine = undefined;
@@ -52,14 +103,14 @@ pub fn exchange(line: []const u8) []const u8 {
 
 fn start(bytes: []const u8) u32 {
     var scratch = std.heap.FixedBufferAllocator.init(&output);
-    const options = std.json.parseFromSliceLeaky(
-        python.Options,
-        scratch.allocator(),
-        bytes,
-        .{},
-    ) catch return 0;
+    const frame = std.json.parseFromSliceLeaky(Start, scratch.allocator(), bytes, .{}) catch return 0;
     waiting = false;
-    machine.init(options) catch return 0;
+    machine.init(.{
+        .argv = frame.argv.items,
+        .stdin = frame.stdin.bytes,
+        .fuel = frame.fuel.value,
+        .packages = frame.packages.items,
+    }) catch return 0;
     return drive();
 }
 
@@ -68,8 +119,9 @@ fn settle(bytes: []const u8) u32 {
     var scratch = std.heap.FixedBufferAllocator.init(&output);
     const frame = std.json.parseFromSliceLeaky(Resume, scratch.allocator(), bytes, .{}) catch
         return 0;
-    machine.@"resume"(frame.id, switch (frame.status) {
-        .ok => .{ .ok = frame.data },
+    const id = std.math.cast(u32, frame.id.value) orelse return 0;
+    machine.@"resume"(id, switch (frame.status) {
+        .ok => .{ .ok = frame.data.bytes },
         .missing => .missing,
         .denied => .denied,
         .uncertain => .uncertain,
