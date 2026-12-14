@@ -186,6 +186,7 @@ pub fn build(b: *std.Build) void {
         .optimize = optimize,
     });
     const shell = shellModule(b, volume, kernel);
+    const utility_jobs = utilityModule(b, shell);
     const sdk = b.addModule("sdk", .{
         .root_source_file = b.path("src/sdk/root.zig"),
         .target = target,
@@ -195,6 +196,7 @@ pub fn build(b: *std.Build) void {
             .{ .name = "files", .module = volume },
             .{ .name = "python_vm", .module = b.createModule(.{ .root_source_file = b.path("src/python/root.zig") }) },
             .{ .name = "shell", .module = shell },
+            .{ .name = "utility_jobs", .module = utility_jobs },
             .{ .name = "kernel", .module = kernel },
         },
     });
@@ -286,7 +288,8 @@ pub fn build(b: *std.Build) void {
     py_step.dependOn(&b.addInstallBinFile(py_wasm, "zembed-python.wasm").step);
     wasm_step.dependOn(py_step);
     b.addNamedLazyPath("zembed-python.wasm", py_wasm);
-    jobImports(b, jobs.root_module, wasm_shell);
+    jobs.root_module.addImport("kernel", wasm_kernel);
+    jobs.root_module.addImport("utility_jobs", utilityModule(b, wasm_shell));
     jobs.entry = .disabled;
     jobs.rdynamic = true;
     jobs.stack_size = 128 << 10;
@@ -309,7 +312,8 @@ pub fn build(b: *std.Build) void {
     bridge.addImport("files", volume);
     bridge.addImport("shell", shell);
     const jobs_bridge = b.createModule(.{ .root_source_file = b.path("src/kernel/bridge.zig") });
-    jobImports(b, jobs_bridge, shell);
+    jobs_bridge.addImport("kernel", kernel);
+    jobs_bridge.addImport("utility_jobs", utility_jobs);
     const rust = b.addLibrary(.{
         .name = "zembed",
         .root_module = b.createModule(.{
@@ -378,6 +382,16 @@ pub fn build(b: *std.Build) void {
         }),
     });
     const test_utils = b.step("test-utils", "Exercise utility input and output limits");
+    const utility_sim = b.addExecutable(.{ .name = "utility-jobs", .root_module = b.createModule(.{
+        .root_source_file = b.path("tests/sim/utils.zig"),
+        .target = target,
+        .optimize = optimize,
+        .imports = &.{
+            .{ .name = "kernel", .module = kernel },
+            .{ .name = "utility_jobs", .module = utility_jobs },
+        },
+    }) });
+    test_utils.dependOn(&parallel(b.addRunArtifact(utility_sim)).step);
     test_utils.dependOn(&parallel(b.addRunArtifact(utility_example)).step);
     const transfer = b.addSystemCommand(&.{"node"});
     transfer.addFileArg(b.path("tests/sim/utility_cut.ts"));
@@ -995,14 +1009,12 @@ const Verdicts = struct {
     rows: ?[]const u8,
 };
 
-fn jobImports(b: *std.Build, bridge: *std.Build.Module, shell: *std.Build.Module) void {
+fn utilityModule(b: *std.Build, shell: *std.Build.Module) *std.Build.Module {
     const adapter = b.createModule(.{ .root_source_file = b.path("src/utils/jobs.zig") });
     inline for (.{ "kernel", "utils" }) |name| {
-        const module = shell.import_table.get(name).?;
-        bridge.addImport(name, module);
-        adapter.addImport(name, module);
+        adapter.addImport(name, shell.import_table.get(name).?);
     }
-    bridge.addImport("utility_jobs", adapter);
+    return adapter;
 }
 
 fn shellModule(b: *std.Build, volume: *std.Build.Module, kernel: *std.Build.Module) *std.Build.Module {
