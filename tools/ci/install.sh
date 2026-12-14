@@ -24,8 +24,19 @@ esac
 tla_sha=67f9575c3b9ef7a0787b1bded34812862ffe79d711298e5a75b1a77720b19928
 tla_token=${GH_TOKEN:-${GITHUB_TOKEN:-}}
 sum() { if command -v sha256sum >/dev/null; then sha256sum "$1" | cut -d' ' -f1; else shasum -a 256 "$1" | cut -d' ' -f1; fi; }
-curl -fsSL --retry 3 --retry-all-errors -o "$dest/zig.tar.xz" "https://ziglang.org/download/0.17.1/$zig_name.tar.xz"
-[ "$(sum "$dest/zig.tar.xz")" = "$zig_sha" ] || { echo "zig sha256 mismatch" >&2; exit 1; }
+# A slow origin can consume the whole job before the compiler starts. Check every mirror's bytes.
+fetch_zig() {
+  for base in https://zig.squirl.dev https://pkg.hexops.org/zig https://ziglang.org/download/0.17.1; do
+    echo "Fetch Zig from $base" >&2
+    if curl -fsSL --connect-timeout 5 --max-time 30 -o "$dest/zig.tar.xz" "$base/$zig_name.tar.xz" &&
+      [ "$(sum "$dest/zig.tar.xz")" = "$zig_sha" ]; then
+      return 0
+    fi
+  done
+  echo "No download matched the pinned Zig sha256" >&2
+  return 1
+}
+fetch_zig
 tar -xJf "$dest/zig.tar.xz" -C "$dest"
 curl -fsSL --retry 3 --retry-all-errors -o "$dest/binaryen.tar.gz" "https://github.com/WebAssembly/binaryen/releases/download/version_133/$binaryen_name.tar.gz"
 [ "$(sum "$dest/binaryen.tar.gz")" = "$binaryen_sha" ] || { echo "binaryen sha256 mismatch" >&2; exit 1; }

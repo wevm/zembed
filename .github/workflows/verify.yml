@@ -410,7 +410,7 @@ jobs:
       matrix:
         os:
           - { name: Linux, runner: ubuntu-24.04 }
-          - { name: macOS, runner: macos-15 }
+          - { name: macOS, runner: macos-26 }
         part:
           - { name: Checks, group: 'test:zig:checks' }
           - { name: Tests, group: 'test:zig:e2e' }
