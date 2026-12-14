@@ -40,5 +40,7 @@ export default defineConfig({
     },
     globals: true,
     include: ['src/**/*.test.ts', 'test/**/*.test.ts'],
+    // Keep the same type-stripped offsets as Chrome when Node loads the stores entrypoint.
+    server: { deps: { external: [/\/stores\/IndexedDb\.ts$/] } },
   },
 })
