@@ -75,8 +75,8 @@ jobs:
             "$ZIG" build wasm wasm-ts -Dlib="$lib" -p "zig-out/$lib" -Dwasm-opt="$WASM_OPT"
           done
           for module in zembed-cell zembed-cell-ts zembed-fs zembed-jobs zembed-mount \
-              zembed-net zembed-python zembed-recovery zembed-recovery-programs \
-              zembed-sh zembed-store; do
+              zembed-net zembed-python zembed-recovery zembed-recovery-cell \
+              zembed-recovery-programs zembed-sh zembed-store; do
             cp "zig-out/bin/$module.wasm" "dist/$module-$TAG.wasm"
           done
           (cd dist && sha256sum * > SHA256SUMS)

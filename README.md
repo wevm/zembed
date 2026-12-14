@@ -286,6 +286,8 @@ console.log(new TextDecoder().decode((await next.wait('copy')).stdout)) // hi
 
 The [TypeScript](bindings/ts/examples/recovery.ts), [Zig](examples/recovery.zig) and [Rust](bindings/rust/examples/recovery.rs) examples exchange the same checkpoint.
 
+Grant `16` records one pending JavaScript call without granting tool access. The host verifies the snapshot and request before `acceptEffect`. After takeover, resume with the recorded reply or reconcile an `uncertain` outcome. Never resend an accepted call.
+
 ### Filesystem
 
 The [filesystem program](specs/core/002-volume/README.md#file-surfaces) exposes a private `/work` to the harness without an interpreter. Views share files until the owner closes. The tree never touches host files or enters JavaScript snapshots.
