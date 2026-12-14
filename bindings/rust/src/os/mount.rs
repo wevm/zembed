@@ -333,7 +333,7 @@ impl<'a> Script<'a> {
 }
 
 impl<'a> Session<'a> {
-    fn claim(mount: Option<&'a Mount>, shared: &'a Shared) -> Result<Self, Error> {
+    pub(super) fn claim(mount: Option<&'a Mount>, shared: &'a Shared) -> Result<Self, Error> {
         if shared.lock().closed {
             return Err(Error::Closed);
         }
