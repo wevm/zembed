@@ -1,5 +1,6 @@
-//! Scoped JavaScript and private files. Dropping the owner closes its views.
+//! Scoped JavaScript, Python and private files. Dropping the owner closes its views.
 pub mod files;
+pub mod python;
 use crate::{
     Call, Cell, Error, Event, ExecOptions, Language, Output, Status, Tool, ToolError, Value, native,
 };
@@ -18,6 +19,7 @@ pub struct Program(ProgramKind);
 
 enum ProgramKind {
     JavaScript(Box<JavaScriptOptions>),
+    Python,
     // Keep the volume constructor out of JavaScript-only binaries.
     Filesystem(fn(Arc<Shared>, Create) -> Result<files::Files, HostError>),
 }
@@ -25,6 +27,11 @@ enum ProgramKind {
 /// Register the private filesystem. Use [`Os::create_lite`] to omit JavaScript.
 pub fn fs() -> Program {
     Program(ProgramKind::Filesystem(files::Files::install))
+}
+
+/// Register the embedded interpreter without granting access to files or tools.
+pub fn python() -> Program {
+    Program(ProgramKind::Python)
 }
 
 /// Registered handlers become callable by guest code. Each enforces its own policy.
@@ -295,6 +302,22 @@ struct Grants {
 }
 
 impl Grants {
+    fn allows(&self, language: &str) -> bool {
+        self.capabilities.languages.iter().any(|p| p == language)
+    }
+
+    fn cell_limits(&self, mut limits: crate::Limits) -> crate::Limits {
+        // Cell.budget adds an interval. A zero result cannot express a finite ceiling.
+        let checks = (self.fuel / 10_000).saturating_sub(1);
+        limits.max_checks = if limits.max_checks == 0 {
+            checks
+        } else {
+            limits.max_checks.min(checks)
+        };
+        limits.memory_bytes = limits.memory_bytes.min(u64::from(self.memory));
+        limits
+    }
+
     fn narrow(&self, options: Scope) -> Result<Self, HostError> {
         let mut child = self.clone();
         if options.programs.is_some() || options.tools.is_some() {
@@ -407,7 +430,7 @@ impl Deref for JavaScript {
 impl JavaScript {
     pub(crate) fn check(&self) -> Result<(), Error> {
         self.shared.check()?;
-        if self.grants.capabilities.languages.is_empty() {
+        if !self.grants.allows("js") {
             return Err(Error::Denied);
         }
         if self.limits.max_checks == 0 {
@@ -467,10 +490,12 @@ impl Os {
 
     fn install<const DEFAULTS: bool>(mut options: Create) -> Result<Self, HostError> {
         let mut js = None;
+        let mut py = false;
         let mut files = None;
         for Program(program) in std::mem::take(&mut options.programs) {
             match program {
                 ProgramKind::JavaScript(value) if js.is_none() => js = Some(value),
+                ProgramKind::Python if !py => py = true,
                 ProgramKind::Filesystem(install) if files.is_none() => files = Some(install),
                 _ => return Err(HostError::Unsupported),
             }
@@ -483,11 +508,13 @@ impl Os {
         {
             return Err(HostError::Unsupported);
         }
-        let languages = if DEFAULTS || js.is_some() {
-            vec!["js".into()]
-        } else {
-            vec![]
-        };
+        let mut languages = Vec::new();
+        if DEFAULTS || js.is_some() {
+            languages.push("js".into());
+        }
+        if py {
+            languages.push("py".into());
+        }
         let program = js.unwrap_or_default();
         let tools = program.tools;
         if tools.contains_key("") {
@@ -506,15 +533,7 @@ impl Os {
             limits: options.limits,
             ..Scope::default()
         })?;
-        let mut limits = program.limits;
-        // Cell.budget adds an interval. A zero result cannot express a finite ceiling.
-        let checks = (grants.fuel / 10_000).saturating_sub(1);
-        limits.max_checks = if limits.max_checks == 0 {
-            checks
-        } else {
-            limits.max_checks.min(checks)
-        };
-        limits.memory_bytes = limits.memory_bytes.min(u64::from(grants.memory));
+        let limits = grants.cell_limits(program.limits);
         let shared = Arc::new(Shared {
             tools: tools
                 .into_iter()
@@ -576,6 +595,11 @@ pub struct View {
 }
 
 impl View {
+    /// Borrow the Python program with this view's grants.
+    pub fn py(&self) -> python::Python<'_> {
+        python::Python(self)
+    }
+
     /// Inspect effective grants without borrowing any handlers.
     pub fn capabilities(&self) -> &Capabilities {
         &self.js.grants.capabilities
@@ -628,7 +652,7 @@ impl Scoped {
             limits: options.limits,
             ..Scope::default()
         })?;
-        if grants.capabilities.languages.is_empty() {
+        if !grants.allows("js") {
             return Err(HostError::Denied);
         }
         let mut future = pin!(self.execute(&grants, options.source));

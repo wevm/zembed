@@ -1696,7 +1696,8 @@ pub const Os = struct {
                 return error.Unsupported;
             const fuel = options.fuel orelse @min(defaults.fuel, policy.fuel);
             if (fuel == 0 or fuel > policy.fuel) return error.Limit;
-            if (policy.memory < @sizeOf(python_vm.Machine)) return error.Limit;
+            comptime assert(@sizeOf(python_vm.Machine) <= 4 << 20);
+            if (policy.memory < 4 << 20) return error.Limit;
             try shared.io.checkCancel();
             const gpa = shared.allocator;
             const machine = try gpa.create(python_vm.Machine);

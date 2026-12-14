@@ -43,6 +43,8 @@ pub fn main(init: std.process.Init) !void {
     try expect(allowed.code == 0);
     try equal("42\n", allowed.stdout);
     try expectError(error.Limit, reader.py().exec(.{ .source = read, .fuel = 100_001 }));
+    const small = try reader.scope(.{ .limits = .{ .memory_bytes = (4 << 20) - 1 } });
+    try expectError(error.Limit, small.py().exec(.{ .source = read }));
 
     const isolated = try reader.scope(.{ .programs = &.{"py"} });
     var blocked = try isolated.py().exec(.{ .source = read });

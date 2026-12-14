@@ -7,14 +7,15 @@ import * as Driver from './internal/Driver.js'
 import * as Engine from './internal/Engine.js'
 import type * as Volume from './internal/Files.js'
 import * as Policy from './internal/Policy.js'
-import type { Filesystem, JavaScript } from './programs/index.js'
+import type * as PythonHost from './internal/Python.js'
+import type { Filesystem, JavaScript, Python } from './programs/index.js'
 
 /** Effective grants for this view. */
 export type Capabilities = {
   /** Names of the host calls available to this view. */
   readonly hostTools: readonly string[]
   /** Interpreters this view can run. */
-  readonly languages: readonly 'js'[]
+  readonly languages: readonly ('js' | 'py')[]
 }
 
 /** One fresh JavaScript module. */
@@ -38,12 +39,32 @@ export type Limits = {
 }
 
 /** Only the owner can close the machine. */
-export type Os<name extends Name = Name> = View<name> & {
+export type Os<name extends Name = Defaults> = View<name> & {
   /** Close the machine when an `await using` declaration leaves scope. */
   [Symbol.asyncDispose](): Promise<void>
   /** Stop active runs and invalidate all views. Safe to call again. */
   close(): Promise<void>
 } & Pick<{ readonly js: Cells }, Extract<name, 'js'>>
+
+/** Captured streams and exit status from one embedded Python invocation. */
+export type PythonResult = {
+  /** Zero on success. */
+  readonly code: number
+  /** Diagnostic output. */
+  readonly stderr: string
+  /** Standard output. */
+  readonly stdout: string
+}
+
+/** Inputs common to Python source and command invocations. */
+export type PythonInput = {
+  /** Positive fuel units within the view's ceiling. @default 10000000 */
+  fuel?: number
+  /** Optional packages to enable for this invocation only. @default [] */
+  packages?: readonly string[]
+  /** Standard input. @default '' */
+  stdin?: string
+}
 
 /** Terminal receipt. No diagnostic text determines the status. */
 export type Result = {
@@ -70,12 +91,19 @@ export type Scope = {
   tools?: readonly string[]
 }
 
-type Programs =
+type DefaultPrograms =
   | readonly []
   | readonly [JavaScript]
   | readonly [Filesystem]
   | readonly [Filesystem, JavaScript]
   | readonly [JavaScript, Filesystem]
+type Defaults = DefaultPrograms[number]['name']
+type Programs =
+  | DefaultPrograms
+  | readonly [Python, ...DefaultPrograms]
+  | readonly [...DefaultPrograms, Python]
+  | readonly [Filesystem, Python, JavaScript]
+  | readonly [JavaScript, Python, Filesystem]
 type Name = Programs[number]['name']
 type Namespaces = {
   /** Private files without a JavaScript interpreter. */
@@ -85,10 +113,17 @@ type Namespaces = {
     /** Reject invalid requests before dispatch. Guest failures return receipts. */
     exec(options: Exec): Promise<Result>
   }
+  /** Run a fresh embedded Python interpreter with only this view's private files. */
+  readonly py: {
+    /** Run an argument vector starting with python or python3, without a shell. */
+    command(options: PythonInput & { argv: readonly string[] }): Promise<PythonResult>
+    /** Run source as python3 -c followed by the optional arguments. */
+    exec(options: PythonInput & { args?: readonly string[]; source: string }): Promise<PythonResult>
+  }
 }
 
 /** A view holds no owner operations. */
-export type View<name extends Name = Name> = Pick<Namespaces, name> & {
+export type View<name extends Name = Defaults> = Pick<Namespaces, name> & {
   /** Effective authority, independent of mutable caller input. */
   readonly capabilities: Capabilities
   /** Return a narrower view or throw `HostError` on expansion. */
@@ -104,6 +139,7 @@ type Grants = {
 type Machine = {
   controller: AbortController
   engine: Awaited<ReturnType<typeof Engine.create>> | undefined
+  python?: Awaited<ReturnType<typeof PythonHost.create>>
   tools: Readonly<Record<string, Tool>>
 }
 
@@ -139,7 +175,7 @@ function restrict(base: Grants, options: Scope): Grants {
     next.fs = selected.includes('fs')
     next.capabilities = Object.freeze({
       hostTools: tools === undefined ? hostTools : names(tools, hostTools),
-      languages: selected.includes('js') ? languages : Object.freeze([]),
+      languages: Object.freeze(languages.filter((name) => selected.includes(name))),
     })
   }
   if (limits === undefined) return next
@@ -167,6 +203,15 @@ function view(machine: Machine, grants: Grants): Installed {
   return {
     capabilities: grants.capabilities,
     ...(grants.files && { fs: grants.files.fs }),
+    ...(machine.python && {
+      py: machine.python({
+        allowed: grants.capabilities.languages.includes('py'),
+        files: grants.fs && grants.files ? { ...grants.files.fs } : undefined,
+        fuel: grants.limits.fuel,
+        memoryBytes: grants.limits.memoryBytes,
+        signal: machine.controller.signal,
+      }),
+    }),
     ...(machine.engine && {
       js: {
         exec: async (options: Exec) => {
@@ -260,8 +305,12 @@ async function exec(
  * await os.js.exec({ source: 'text(2 * await tools.price())' })
  * ```
  */
-export async function create(options: create.Options = {}): Promise<Os> {
-  return (await install(options, true)) as Os
+export function create<const P extends Programs>(
+  options: create.Options<P> & { programs: P },
+): Promise<Os<Defaults | P[number]['name']>>
+export function create(options?: create.Options): Promise<Os>
+export function create(options: create.Options = {}) {
+  return install(options, true)
 }
 
 /**
@@ -293,15 +342,18 @@ export declare namespace createLite {
 async function install(options: create.Options, includeDefaults: boolean) {
   keys(options, ['cwd', 'files', 'limits', 'permissions', 'programs'])
   const { programs = [] } = options
-  if (!Array.isArray(programs) || programs.length > 2) throw new HostError('unsupported')
+  if (!Array.isArray(programs) || programs.length > 3) throw new HostError('unsupported')
   let js = programs.find((p): p is JavaScript => p?.name === 'js')
   let fs = programs.find((p): p is Filesystem => p?.name === 'fs')
-  if (Number(!!fs) + Number(!!js) !== programs.length) throw new HostError('unsupported')
+  const py = programs.find((p): p is Python => p?.name === 'py')
+  if (Number(!!fs) + Number(!!js) + Number(!!py) !== programs.length)
+    throw new HostError('unsupported')
   if (includeDefaults) {
     js ??= { cells: {}, name: 'js', tools: {} }
     fs ??= { name: 'fs' }
   }
   if (js) keys(js, ['cells', 'name', 'tools'])
+  if (py) keys(py, ['module', 'name'])
   if (fs) keys(fs, ['module', 'name'])
   else keys(options, ['limits', 'programs'])
   const tools = { ...js?.tools }
@@ -312,7 +364,10 @@ async function install(options: create.Options, includeDefaults: boolean) {
     {
       capabilities: Object.freeze({
         hostTools: Object.freeze(Object.keys(tools)),
-        languages: Object.freeze(js ? (['js'] as const) : []),
+        languages: Object.freeze([
+          ...(js ? (['js'] as const) : []),
+          ...(py ? (['py'] as const) : []),
+        ]),
       }),
       fs: !!fs,
       limits: { fuel: 10_000_000_000, memoryBytes: 64 << 20 },
@@ -320,9 +375,11 @@ async function install(options: create.Options, includeDefaults: boolean) {
     options.limits === undefined ? {} : { limits: options.limits },
   )
   const machine: Machine = { controller: new AbortController(), engine: undefined, tools }
-  // Snapshot grants and seed bytes before either program can suspend creation.
+  // Snapshot grants and seed bytes before any program can suspend creation.
   const input = fs && structuredClone({ ...options, programs: undefined })
+  const image = py?.module
   if (js) machine.engine = await openEngine(machine, js, grants)
+  if (py) machine.python = await (await import('./internal/Python.js')).create(image)
   const volume =
     fs && input && (await (await import('./internal/Files.js')).create({ ...input, ...fs }))
   if (volume) grants.files = volume.view

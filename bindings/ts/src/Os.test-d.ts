@@ -1,7 +1,7 @@
 /** Check ownership and terminal receipt narrowing. @module */
 import { Os } from 'zembed'
 import { Os as Lite } from 'zembed/lite'
-import { fs, javascript } from 'zembed/programs'
+import { fs, javascript, python } from 'zembed/programs'
 
 await using empty = await Lite.create()
 expectTypeOf(empty).not.toHaveProperty('js')
@@ -11,6 +11,18 @@ expectTypeOf(os).not.toHaveProperty('fs')
 await using disk = await Lite.create({ programs: [fs()] })
 expectTypeOf(disk).not.toHaveProperty('js')
 await using both = await Os.create()
+expectTypeOf(both).not.toHaveProperty('py')
+await using py = await Lite.create({ programs: [python()] })
+expectTypeOf(py).not.toHaveProperty('fs')
+expectTypeOf(py).not.toHaveProperty('js')
+await using full = await Os.create({ programs: [python()] })
+expectTypeOf(full.scope({}).py).toEqualTypeOf(py.py)
+expectTypeOf(full.fs).toEqualTypeOf(both.fs)
+expectTypeOf(full.py.command({ argv: ['python'] })).toEqualTypeOf<Promise<Os.PythonResult>>()
+// @ts-expect-error Python registration cannot grant a tool.
+python({ tools: { echo: () => 1 } })
+// @ts-expect-error A Python run has no host file override.
+await py.py.exec({ source: '', files: {} })
 expectTypeOf(Os.create({ programs: [fs()] })).toEqualTypeOf<Promise<Os.Os>>()
 expectTypeOf(Lite.create({ programs: [javascript(), fs()] })).toEqualTypeOf<Promise<Os.Os>>()
 expectTypeOf(both.js).toEqualTypeOf(os.js)

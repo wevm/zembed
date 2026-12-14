@@ -1,4 +1,4 @@
-//! Run real native cells against the manual and automatic Rust hosts.
+//! Run embedded programs against the manual and automatic Rust hosts.
 use std::{
     future::{Future, pending, poll_fn},
     pin::pin,
@@ -33,6 +33,228 @@ fn machine_program_defaults() -> Result<(), os::HostError> {
     let empty = Os::create_lite(os::Create::default())?;
     assert_eq!(empty.capabilities().languages, Vec::<String>::new());
     assert_eq!(empty.fs.read_file(b"log", None), Err(os::HostError::Denied));
+    Ok(())
+}
+
+#[test]
+fn python_registration_and_scopes() -> Result<(), os::HostError> {
+    use os::{HostError, python::Command};
+    assert_eq!(Os::new()?.py().exec("print(1)"), Err(HostError::Denied));
+    assert!(matches!(
+        Os::create_lite(os::Create::default().programs(vec![os::python(), os::python()])),
+        Err(HostError::Unsupported)
+    ));
+    let os = Os::create_lite(os::Create::default().programs(vec![os::python()]))?;
+    assert_eq!(os.capabilities().languages, ["py"]);
+    assert_eq!(os.capabilities().host_tools, Vec::<String>::new());
+    assert!(matches!(os.js.spawn("text(1)"), Err(Error::Denied)));
+    assert_eq!(wait(os.js.exec("text(1)")), Err(HostError::Denied));
+    assert_eq!(os.fs.read_file(b"log", None), Err(HostError::Denied));
+    assert_eq!(
+        os.py().exec(
+            "try:\n    open('Cargo.toml').read()\nexcept PermissionError:\n    print('denied')"
+        )?,
+        os::python::Output {
+            stdout: "denied\n".into(),
+            stderr: String::new(),
+            code: 0
+        }
+    );
+    let disabled = os.scope(os::Scope {
+        programs: Some(vec![]),
+        ..Default::default()
+    })?;
+    assert_eq!(disabled.py().exec("print(1)"), Err(HostError::Denied));
+    assert!(matches!(
+        disabled.scope(os::Scope {
+            programs: Some(vec!["py".into()]),
+            ..Default::default()
+        }),
+        Err(HostError::Denied)
+    ));
+    let view = os.scope(os::Scope::default().fuel(100_000))?;
+    assert_eq!(
+        view.py().command(Command {
+            argv: &["/usr/bin/python3", "-c", "print(1)"],
+            ..Default::default()
+        }),
+        Err(HostError::Unsupported)
+    );
+    for fuel in [0, 100_001] {
+        assert_eq!(
+            view.py().command(Command {
+                argv: &["python3", "-c", "print(1)"],
+                fuel: Some(fuel),
+                ..Default::default()
+            }),
+            Err(HostError::Limit)
+        );
+    }
+    assert_eq!(
+        view.py().exec("é".repeat(128 << 10).as_str()),
+        Err(HostError::Limit)
+    );
+    os.close();
+    assert_eq!(view.py().exec("print(1)"), Err(HostError::Closed));
+    Ok(())
+}
+
+#[test]
+fn python_enforces_fuel() -> Result<(), os::HostError> {
+    use os::python::{Exec, Output};
+    let os = Os::with_program(os::python())?;
+    let source = "print(42)";
+    let small = os.scope(os::Scope {
+        limits: os::Limits {
+            memory_bytes: Some((4 << 20) - 1),
+            ..Default::default()
+        },
+        ..Default::default()
+    })?;
+    assert_eq!(small.py().exec(source), Err(os::HostError::Limit));
+    let limited = Output {
+        stdout: String::new(),
+        stderr: "LimitExceeded\n".into(),
+        code: 1,
+    };
+    let view = os.scope(os::Scope::default().fuel(1))?;
+    assert_eq!(view.py().exec(source)?, limited);
+    assert_eq!(
+        os.py().exec(Exec {
+            source,
+            fuel: Some(1),
+            ..Default::default()
+        })?,
+        limited
+    );
+    assert_eq!(
+        os.py().exec(source)?,
+        Output {
+            stdout: "42\n".into(),
+            stderr: String::new(),
+            code: 0,
+        }
+    );
+    Ok(())
+}
+
+#[test]
+fn python_commands_and_packages() -> Result<(), os::HostError> {
+    use os::python::{Command, Exec, Output};
+    let os = Os::with_program(os::python())?;
+    assert_eq!(os.capabilities().languages, ["js", "py"]);
+    let source = "import sys\nprint(sys.argv[1])\nprint(input(), file=sys.stderr)\nsys.exit(7)";
+    let expected = Output {
+        stdout: "two words\n".into(),
+        stderr: "diagnostic\n".into(),
+        code: 7,
+    };
+    assert_eq!(
+        os.py().exec(Exec {
+            source,
+            args: &["two words"],
+            stdin: "diagnostic\n",
+            ..Default::default()
+        })?,
+        expected
+    );
+    for name in ["python", "python3"] {
+        assert_eq!(
+            os.py().command(Command {
+                argv: &[name, "-c", source, "two words"],
+                stdin: "diagnostic\n",
+                ..Default::default()
+            })?,
+            expected
+        );
+    }
+    let dot = "import numpy\nprint(numpy.dot([2, 5], [6, 6]))";
+    let result = Output {
+        stdout: "42\n".into(),
+        stderr: String::new(),
+        code: 0,
+    };
+    assert_eq!(
+        os.py().exec(Exec {
+            source: dot,
+            packages: &["numpy"],
+            ..Default::default()
+        })?,
+        result
+    );
+    assert_eq!(
+        os.py().command(Command {
+            argv: &["python", "-c", dot],
+            packages: &["numpy"],
+            ..Default::default()
+        })?,
+        result
+    );
+    assert_eq!(
+        os.py().exec("import numpy")?,
+        Output {
+            stdout: String::new(),
+            stderr: "ModuleNotFoundError\n".into(),
+            code: 1
+        }
+    );
+    Ok(())
+}
+
+#[test]
+fn python_private_files() -> Result<(), os::HostError> {
+    use os::python::Output;
+    let os = Os::create(
+        os::Create::default()
+            .programs(vec![os::python()])
+            .files(vec![
+                ("/work/sub/in".into(), b"21".to_vec()),
+                ("/work/sub/out".into(), b"old".to_vec()),
+            ]),
+    )?;
+    let view = os.scope(os::Scope {
+        cwd: Some("/work/sub".into()),
+        programs: Some(vec!["fs".into(), "py".into()]),
+        permissions: Some(os::files::Permissions {
+            read: vec!["/work/sub/in".into()],
+            write: vec!["/work/sub/out".into()],
+        }),
+        ..Default::default()
+    })?;
+    assert_eq!(view.capabilities().languages, ["py"]);
+    let source = "open('out', 'w').write(open('in').read())
+open('out', 'a').write('!')
+try:
+    print(open('out').read())
+except PermissionError:
+    print('no read')
+try:
+    open('in', 'w').write('unsafe')
+except PermissionError:
+    print('no write')";
+    assert_eq!(
+        view.py().exec(source)?,
+        Output {
+            stdout: "no read\nno write\n".into(),
+            stderr: String::new(),
+            code: 0
+        }
+    );
+    assert_eq!(os.fs.read_file(b"sub/out", None)?, b"21!");
+    assert_eq!(os.fs.read_file(b"sub/in", None)?, b"21");
+    let bare = view.scope(os::Scope {
+        programs: Some(vec!["py".into()]),
+        ..Default::default()
+    })?;
+    assert_eq!(wait(bare.js.exec("text(1)")), Err(os::HostError::Denied));
+    assert_eq!(
+        bare.py().exec("open('in').read()")?,
+        Output {
+            stdout: String::new(),
+            stderr: "PermissionError\n".into(),
+            code: 1
+        }
+    );
     Ok(())
 }
 

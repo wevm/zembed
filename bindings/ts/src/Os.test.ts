@@ -1,7 +1,7 @@
-/** Drive the installed JavaScript interpreter through its owner and narrower views. @module */
+/** Drive installed interpreters through their owner and narrower views. @module */
 import { Os } from 'zembed'
 import { Os as Lite } from 'zembed/lite'
-import { fs, javascript } from 'zembed/programs'
+import { fs, javascript, python } from 'zembed/programs'
 
 describe('create', () => {
   test('fills missing programs without granting guest tools or widening views', async () => {
@@ -9,6 +9,7 @@ describe('create', () => {
     await using defaults = await Os.create({ programs: [] })
     await using disk = await Os.create({ programs: [fs()] })
     for (const os of [full, defaults, disk]) {
+      expect('py' in os).toBe(false)
       expect(os.capabilities).toStrictEqual({ hostTools: [], languages: ['js'] })
       await os.fs.writeText({ path: 'x', text: 'private' })
       expect((await os.fs.readText({ path: 'x' })).text).toBe('private')
@@ -68,6 +69,118 @@ describe('create', () => {
     )
     await expect(Os.create({ programs: [javascript({ tools: { '': () => 1 } })] })).rejects.toThrow(
       new Os.HostError('unsupported'),
+    )
+  })
+})
+
+describe('py.exec', () => {
+  test('registration grants no host authority and scopes cannot restore Python', async () => {
+    // @ts-expect-error The interpreter accepts no host callbacks.
+    expect(() => python({ tools: {} })).toThrow(new Os.HostError('unsupported'))
+    await using os = await Lite.create({ programs: [python()] })
+    expect(os.capabilities).toStrictEqual({ hostTools: [], languages: ['py'] })
+    expect('fs' in os).toBe(false)
+    const source = `try:
+    print(open('package.json').read())
+except PermissionError:
+    print('denied')`
+    expect(await os.py.exec({ source })).toStrictEqual({ code: 0, stderr: '', stdout: 'denied\n' })
+    const disabled = os.scope({ programs: [] })
+    expect(() => disabled.scope({ programs: ['py'] })).toThrow(new Os.HostError('denied'))
+    await expect(disabled.py.exec({ source })).rejects.toThrow(new Os.HostError('denied'))
+    await os.close()
+    await expect(os.py.exec({ source })).rejects.toThrow(new Os.HostError('closed'))
+  })
+
+  test('resumes private reads, writes and appends once under the current grants', async () => {
+    await using os = await Os.create({
+      files: { '/work/sub/in': '21', '/work/sub/out': 'old' },
+      programs: [python()],
+    })
+    expect(os.capabilities).toStrictEqual({ hostTools: [], languages: ['js', 'py'] })
+    const view = os.scope({
+      cwd: '/work/sub',
+      permissions: { read: ['/work/sub/in'], write: ['/work/sub/out'] },
+      programs: ['fs', 'py'],
+    })
+    expect(view.capabilities).toStrictEqual({ hostTools: [], languages: ['py'] })
+    const source = `open('out', 'w').write(open('in').read())
+open('out', 'a').write('!')
+try:
+    print(open('out').read())
+except PermissionError:
+    print('no read')
+try:
+    open('in', 'w').write('unsafe')
+except PermissionError:
+    print('no write')`
+    expect(await view.py.exec({ source })).toStrictEqual({
+      code: 0,
+      stderr: '',
+      stdout: 'no read\nno write\n',
+    })
+    expect((await os.fs.readText({ path: 'sub/out' })).text).toBe('21!')
+    expect((await os.fs.readText({ path: 'sub/in' })).text).toBe('21')
+    const bare = view.scope({ programs: ['py'] })
+    await expect(bare.js.exec({ source: 'text(1)' })).rejects.toThrow(new Os.HostError('denied'))
+    expect(await bare.py.exec({ source: "open('in').read()" })).toStrictEqual({
+      code: 1,
+      stderr: 'PermissionError\n',
+      stdout: '',
+    })
+  })
+})
+
+describe('py.command', () => {
+  test('both aliases preserve argv, stdin, diagnostics and nonzero exit codes', async () => {
+    await using os = await Lite.create({ programs: [python()] })
+    const source = `import sys
+print(sys.argv[1])
+print(input(), file=sys.stderr)
+sys.exit(7)`
+    const stdin = 'diagnostic\n'
+    const expected = { code: 7, stderr: 'diagnostic\n', stdout: 'two words\n' }
+    const args = ['two words']
+    expect(await os.py.exec({ args, source, stdin })).toStrictEqual(expected)
+    for (const name of ['python', 'python3']) {
+      const argv = [name, '-c', source, ...args]
+      expect(await os.py.command({ argv, stdin })).toStrictEqual(expected)
+    }
+  })
+
+  test('optional packages apply to one invocation only', async () => {
+    await using os = await Lite.create({ programs: [fs(), python()] })
+    const source = 'import numpy\nprint(numpy.dot([2, 5], [6, 6]))'
+    const argv = ['python', '-c', source]
+    const packages = ['numpy']
+    const expected = { code: 0, stderr: '', stdout: '42\n' }
+    expect(await os.py.exec({ packages, source })).toStrictEqual(expected)
+    expect(await os.py.command({ argv, packages })).toStrictEqual(expected)
+    expect(await os.py.exec({ source })).toStrictEqual({
+      code: 1,
+      stderr: 'ModuleNotFoundError\n',
+      stdout: '',
+    })
+  })
+
+  test('refuses host lookup, expanded fuel and oversized UTF-8 frames', async () => {
+    await using os = await Lite.create({ programs: [python()] })
+    const small = os.scope({ limits: { memoryBytes: (4 << 20) - 1 } })
+    await expect(small.py.exec({ source: 'print(42)' })).rejects.toThrow(new Os.HostError('limit'))
+    const view = os.scope({ limits: { fuel: 100 } })
+    await expect(view.py.command({ argv: ['/usr/bin/python'] })).rejects.toThrow(
+      new Os.HostError('unsupported'),
+    )
+    await expect(view.py.command({ argv: ['python'], fuel: 101 })).rejects.toThrow(
+      new Os.HostError('limit'),
+    )
+    expect(await view.py.exec({ source: 'print(42)', fuel: 1 })).toStrictEqual({
+      code: 1,
+      stderr: 'LimitExceeded\n',
+      stdout: '',
+    })
+    await expect(view.py.exec({ source: 'é'.repeat(131072) })).rejects.toThrow(
+      new Os.HostError('limit'),
     )
   })
 })
