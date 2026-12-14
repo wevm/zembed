@@ -288,7 +288,9 @@ console.log(new TextDecoder().decode((await next.wait('copy')).stdout)) // hi
 
 The [TypeScript](bindings/ts/examples/recovery.ts), [Zig](examples/recovery.zig) and [Rust](bindings/rust/examples/recovery.rs) examples exchange the same checkpoint.
 
-Grant `16` records one pending JavaScript call without granting tool access. The host verifies the snapshot and request before `acceptEffect`. After takeover, resume with the recorded reply or reconcile an `uncertain` outcome. Never resend an accepted call.
+Grant `16` records one JavaScript call or a batch of two to eight calls without granting tool access. The host checks the snapshot and requests before `acceptEffect` or `acceptBatch`. Deliver a complete batch in receipt order. Never resend an accepted call.
+
+Grant `20` combines Python and the effect journal. [`spawnPythonFiles`](site/src/content/durable-jobs.md#approve-a-python-file-request) pauses at each file request for host approval. Takeover after acceptance without a recorded reply fails the job. Reconcile the destination before starting another job.
 
 ### Filesystem
 

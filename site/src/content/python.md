@@ -46,7 +46,10 @@ print(sum([int(line) for line in sys.stdin if line.strip()]))
 ### Next steps
 
 Reserve at least 5 MiB per SDK invocation. Limit each source module and each output stream to 64 KiB.
-An interrupted invocation cannot resume after process loss. Inspect earlier writes before deciding whether to start another call.
+Process loss ends `py.exec` and `py.command`. Inspect earlier writes before starting another call.
+
+For straight-line scripts that must survive process loss, start a [durable job](#durable-jobs) with `spawnPythonFiles`.
+The host approves each file request separately. A new owner cannot repeat an accepted write.
 
 Run the [TypeScript](https://github.com/wevm/zembed/blob/main/bindings/ts/examples/python.ts),
 [Zig](https://github.com/wevm/zembed/blob/main/examples/python.zig) or

@@ -48,6 +48,6 @@ if (saved.code === 0) console.log((await os.fs.readText({ path: 'line.svg' })).t
 
 Run the same example in [Zig](https://github.com/wevm/zembed/blob/main/examples/pylib.zig), [Rust](https://github.com/wevm/zembed/blob/main/bindings/rust/examples/pylib.rs) or [TypeScript](https://github.com/wevm/zembed/blob/main/bindings/ts/examples/pylib.ts). The [operation table](https://github.com/wevm/zembed/tree/main/specs/python/010-library) lists numeric bounds and differences from the reference packages.
 
-> **Python waits need a live owner.**
+> **Package calls need a live owner.**
 >
-> [Portable job checkpoints](#durable-jobs) cannot resume a [Python invocation](#python) or a pending file request.
+> [Durable Python jobs](#durable-jobs) can pause at file requests. They cannot import packages or resume a live `py.exec` call.
