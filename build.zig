@@ -379,6 +379,36 @@ pub fn build(b: *std.Build) void {
     });
     const test_utils = b.step("test-utils", "Exercise utility input and output limits");
     test_utils.dependOn(&parallel(b.addRunArtifact(utility_example)).step);
+    const transfer = b.addSystemCommand(&.{"node"});
+    transfer.addFileArg(b.path("tests/sim/utility_cut.ts"));
+    for ([_]bool{ false, true }) |freestanding| {
+        const platform = if (freestanding) b.resolveTargetQuery(.{
+            .cpu_arch = .wasm32,
+            .os_tag = .freestanding,
+        }) else b.graph.host;
+        const probe = b.addExecutable(.{
+            .name = "utility-cut",
+            .root_module = b.createModule(.{
+                .root_source_file = b.path(if (freestanding)
+                    "tests/sim/utility_cut.zig"
+                else
+                    "tests/sim/utility_writer.zig"),
+                .target = platform,
+                .optimize = if (freestanding) .ReleaseSmall else .Debug,
+                .imports = &.{.{ .name = "utils", .module = b.createModule(.{
+                    .root_source_file = b.path("src/utils/root.zig"),
+                    .target = platform,
+                }) }},
+            }),
+        });
+        if (freestanding) {
+            probe.entry = .disabled;
+            probe.rdynamic = true;
+            probe.stack_size = 256 << 10;
+        }
+        transfer.addArtifactArg(probe);
+    }
+    test_utils.dependOn(&transfer.step);
     examples.dependOn(test_utils);
     check.dependOn(&utility_example.step);
     const shell_tests = b.step("test:shell", "Run private shell transcripts");

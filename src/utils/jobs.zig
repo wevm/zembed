@@ -31,7 +31,7 @@ fn reads(name: []const u8) bool {
     return true;
 }
 
-fn compute(ctx: *kernel.Context, state: *State) kernel.Action {
+fn compute(ctx: *kernel.Context, state: *State, env: []const utils.Entry) kernel.Action {
     if (state.size > state.input.len) return .fail;
     ctx.used = 1 + @as(u64, state.size);
     for (ctx.args) |arg| ctx.used += arg.len;
@@ -39,12 +39,18 @@ fn compute(ctx: *kernel.Context, state: *State) kernel.Action {
     // Scratch can contain local pointers. No pointer may survive a yield.
     defer @memset(&state.scratch, 0);
     const result = utils.run(ctx.name, .{
-        .args = ctx.args,
+        .args = if (state.stage == 3) ctx.args[0 .. ctx.args.len - 1] else ctx.args,
+        .env = env,
         .stdin = state.input[0..state.size],
         .stdout = &state.output.bytes,
         .stderr = &state.diagnostic,
         .scratch = &state.scratch,
-    }) catch return .fail;
+    }) catch |failure| return switch (failure) {
+        error.Unsupported => .{ .exit = 2 },
+        error.Missing => .{ .exit = 127 },
+        error.Denied => .fail,
+        error.Limit => .{ .exit = 125 },
+    };
     state.output.total = @intCast(result.stdout.len);
     state.errors = @intCast(result.stderr.len);
     state.status = result.status;
@@ -63,20 +69,58 @@ fn emit(state: *State) kernel.Action {
 
 /// Offers borrow the kernel's process image until the next poll of this stage.
 pub fn poll(ctx: *kernel.Context) kernel.Action {
+    return pollWithEnv(ctx, &.{});
+}
+
+fn sink(name: []const u8) bool {
+    return eq(name, "tee") or eq(name, "sponge");
+}
+
+fn start(ctx: *kernel.Context, state: *State, env: []const utils.Entry) kernel.Action {
+    const args = ctx.args;
+    if (!utils.supportsOptions(ctx.name, args)) return .{ .exit = 2 };
+    if (eq(ctx.name, "cat") and args.len > 1) return .{ .exit = 2 };
+    const file = if (eq(ctx.name, "cat") and args.len == 1 and !eq(args[0], "-"))
+        args[0]
+    else
+        utils.inputFile(ctx.name, args);
+    if (file) |path| {
+        state.stage = 3;
+        return .{ .file = .{ .kind = .read, .id = 1, .path = path } };
+    }
+    if (sink(ctx.name) and args.len > 1 and !eq(args[0], "-a")) return .{ .exit = 2 };
+    if (sink(ctx.name) and args.len > 2) return .{ .exit = 2 };
+    if (!reads(ctx.name)) return compute(ctx, state, env);
+    return .{ .read = state.input.len };
+}
+
+fn finish(ctx: *kernel.Context, state: *State, env: []const utils.Entry) kernel.Action {
+    if (eq(ctx.name, "cat")) return .{ .exit = 0 };
+    if (state.size > state.input.len) return .fail;
+    if (sink(ctx.name) and ctx.args.len != 0) {
+        const append = eq(ctx.args[0], "-a");
+        if (ctx.args.len > @intFromBool(append)) {
+            state.stage = 4;
+            return .{ .file = .{
+                .id = 1,
+                .kind = if (append) .append else .write,
+                .path = ctx.args[ctx.args.len - 1],
+                .data = state.input[0..state.size],
+            } };
+        }
+    }
+    return compute(ctx, state, env);
+}
+
+/// The host supplies the effective environment at use. The continuation retains no grants.
+pub fn pollWithEnv(ctx: *kernel.Context, env: []const utils.Entry) kernel.Action {
     if (ctx.state.len < @sizeOf(State) or ctx.broken) return .fail;
     const state: *State = @ptrCast(ctx.state.ptr);
     const cat = eq(ctx.name, "cat");
-    if (ctx.initial) {
-        if (!utils.supportsOptions(ctx.name, ctx.args)) return .fail;
-        if (cat) for (ctx.args) |arg| {
-            if (!eq(arg, "-")) return .fail;
-        };
-        if (!reads(ctx.name)) return compute(ctx, state);
-        return .{ .read = state.input.len };
-    }
+    if (ctx.initial) return start(ctx, state, env);
     switch (state.stage) {
         0 => {
-            if (ctx.eof) return if (cat) .{ .exit = 0 } else compute(ctx, state);
+            if (ctx.eof) return finish(ctx, state, env);
             if (ctx.input.len == 0) return .fail;
             if (cat) {
                 state.output.append(ctx.input) catch return .fail;
@@ -91,6 +135,7 @@ pub fn poll(ctx: *kernel.Context) kernel.Action {
         },
         1 => {
             state.output.acknowledge(ctx.count) catch return .fail;
+            if (cat and ctx.args.len != 0 and !eq(ctx.args[0], "-")) return emit(state);
             if (cat and state.output.total == 0) {
                 state.stage = 0;
                 return .{ .read = state.input.len };
@@ -98,6 +143,25 @@ pub fn poll(ctx: *kernel.Context) kernel.Action {
             return emit(state);
         },
         2 => return if (ctx.count == state.errors) .{ .exit = state.status } else .fail,
+        3, 4 => {
+            const bytes = switch (ctx.reply orelse return .fail) {
+                .ok => |data| data,
+                .missing => return .{ .exit = 1 },
+                .denied, .uncertain => return .fail,
+            };
+            if (ctx.args.len == 0) return .fail;
+            if (state.stage == 3) {
+                if (bytes.len > state.input.len) return .{ .exit = 125 };
+                @memcpy(state.input[0..bytes.len], bytes);
+                state.size = @intCast(bytes.len);
+                return compute(ctx, state, env);
+            }
+            if (eq(ctx.name, "sponge")) return .{ .exit = 0 };
+            if (state.size > state.input.len) return .fail;
+            state.output.append(state.input[0..state.size]) catch return .fail;
+            state.stage = 1;
+            return emit(state);
+        },
         else => return .fail,
     }
 }
