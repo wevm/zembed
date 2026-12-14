@@ -28,6 +28,7 @@ enum Fault {
     Oversize,
     Disconnect,
     Close(std::sync::Weak<Os>),
+    Python(std::sync::Weak<Os>),
 }
 
 impl Worker for Link {
@@ -58,6 +59,10 @@ impl Worker for Link {
             Some(Fault::Oversize) => reply.bytes.push(0),
             Some(Fault::Disconnect) => return Err(Error::Unavailable),
             Some(Fault::Close(owner)) => owner.upgrade().ok_or(Error::Closed)?.close(),
+            Some(Fault::Python(owner)) => {
+                let os = owner.upgrade().ok_or(Error::Closed)?;
+                assert_eq!(os.py().exec("print(1)"), Err(os::HostError::Limit));
+            }
             None => {}
         }
         Ok(reply)
@@ -259,6 +264,19 @@ fn private_programs_do_not_inherit_the_worker() -> ResultTest {
         restored.resolve(1, zembed::json!("manual"))?.events,
         [zembed::Event::Output(zembed::Output::Text("manual".into()))]
     );
+    Ok(())
+}
+
+#[test]
+fn worker_cannot_reenter_the_active_python_bridge() -> ResultTest {
+    let link = Arc::new(Link::default());
+    let mut config = options(link.clone());
+    config.programs.extend([os::sh(), os::python()]);
+    let os = Arc::new(Os::create_lite(config)?);
+    *link.fault.lock().map_err(|_| Error::Unavailable)? = Some(Fault::Python(Arc::downgrade(&os)));
+    let source = "python -c \"open('/w/log','a').write('A')\"; cat /w/log";
+    assert_eq!(os.sh.exec(source)?.stdout, b"A");
+    assert_eq!(os.py().exec("print(2)")?.stdout, "2\n");
     Ok(())
 }
 

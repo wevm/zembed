@@ -89,6 +89,14 @@ Unlike Nanocode, a simple stdout redirect can publish the final bytes in one mut
 Other redirects and file operands can observe an earlier open. Those opens remain
 separate effects. Append can create a file. Replace requires a prior read and matching revision.
 
+Python `open` in `w` mode truncates at the observed revision. On a missing file it
+requires atomic create. A peer create raises `Conflict`. A worker without this operation
+raises `Unsupported`. Both errors stop the list before the next command.
+
+Mode `a` opens with an empty append. In both modes each later `write` appends separately,
+so a peer append after open survives. A missing read instead raises `FileNotFoundError`
+inside Python and permits shell status handling.
+
 ### Local jobs have no effects
 
 `shell.local` fits a narrower `ZSL1` body in 12,288 bytes. The outer owner must

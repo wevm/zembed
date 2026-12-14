@@ -33,7 +33,7 @@ Before each Python call, debit one stage and half the remaining fuel, capped at
 10 million units for the interpreter. The command returns no unused fuel.
 Charge both returned streams by byte.
 
-A private Python read must fit a 256 KiB reply frame, including JSON escaping.
+A private or mounted Python read must fit a 256 KiB reply frame, including JSON escaping.
 The first reply has 32 bytes of framing. Frame overflow stops the list before any
 fallback branch. A guest exception instead sets the command status.
 

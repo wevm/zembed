@@ -84,6 +84,86 @@ pub fn main(init: std.process.Init) !void {
         saved.bytes, fresh.bytes,
     });
     try std.Io.File.stdout().writeStreamingAll(init.io, text);
+    try livePython(init);
+}
+
+fn livePython(init: std.process.Init) !void {
+    var worker = Worker{ .file = .{ .len = 0, .revision = 0 } };
+    var adapter = worker.adapter();
+    adapter.execute = pythonEffect;
+    var os = try sdk.Os.createLite(init.gpa, init.io, .{
+        .programs = &.{ sdk.fs(), sdk.sh(), sdk.python() },
+        .mount = .{ .binding = original, .worker = adapter, .grants = writer },
+    });
+    defer os.deinit();
+    const reader = try os.scope(.{ .mount = .{ .read = true, .max_bytes = 16 } });
+    const write = "python -c \"open('/w/log','w').write('ab')\"";
+    var denied = try reader.sh.exec(.{ .source = write });
+    defer denied.deinit();
+    try expect(denied.exit_code == 1);
+    try equal("PermissionError\n", denied.stderr);
+    var private = try os.sh.exec(.{ .source = "python -c \"open('log','w').write('P')\"; cat log" });
+    defer private.deinit();
+    try equal("P", private.stdout);
+    try expect(worker.epoch == 0);
+    try expect(worker.calls == 0);
+
+    // The peer creates B before the missing read returns. Create must not overwrite it.
+    try fails(error.Conflict, os.sh.exec(.{ .source = write ++ "; printf X >> /w/log" }));
+    try expect(worker.epoch == 1);
+    try expect(worker.calls == 2);
+    try equal("B", worker.file.slice());
+    try expect(worker.file.revision == 1);
+
+    // The peer removes B. This time the empty create succeeds.
+    worker.file = .{ .len = 0, .revision = 0 };
+    var created = try os.sh.exec(.{ .source = write });
+    defer created.deinit();
+    try expect(created.exit_code == 0);
+    try expect(worker.epoch == 2);
+    try expect(worker.calls == 5);
+    try equal("ab", worker.file.slice());
+    try expect(worker.file.revision == 2);
+
+    var result = try os.sh.exec(.{
+        .source = "printf A >> /w/log; " ++ write ++ "; cat /w/log; " ++
+            "python3 -c \"open('/w/log','a').write('c')\nprint(open('/w/log').read())\"; " ++
+            "cat /w/log log",
+    });
+    defer result.deinit();
+    try expect(result.exit_code == 0);
+    try equal("", result.stderr);
+    try equal("BabBabc\nBabcP", result.stdout);
+    try expect(worker.epoch == 3);
+    try expect(worker.calls == 14);
+    try equal("Babc", worker.file.slice());
+    try expect(worker.file.revision == 8);
+
+    // Lose the reply after the nonempty append commits, not on open('a').
+    try fails(error.Unavailable, os.sh.exec(.{
+        .source = "python -c \"open('/w/log','a').write('d')\"; printf X >> /w/log",
+    }));
+    try expect(worker.epoch == 4);
+    try expect(worker.calls == 16);
+    try equal("Babcd", worker.file.slice());
+    try expect(worker.file.revision == 10);
+    var line: [80]u8 = undefined;
+    const text = try std.fmt.bufPrint(&line, "{s}\n{s}@{d}, {d} claims, {d} calls\n", .{
+        result.stdout, worker.file.slice(), worker.file.revision, worker.epoch, worker.calls,
+    });
+    try std.Io.File.stdout().writeStreamingAll(init.io, text);
+}
+
+fn pythonEffect(ctx: *anyopaque, io: std.Io, epoch: u32, r: M.Request, out: []u8) M.Error!M.Reply {
+    const worker: *Worker = @ptrCast(@alignCast(ctx));
+    worker.calls += 1;
+    const reply = Worker.execute(ctx, io, epoch, r, out) catch |err| {
+        if (epoch == 1 and r.op == .read and err == error.NotFound) try worker.peer('B');
+        return err;
+    };
+    if (r.op == .replace and reply.bytes.len == 0) try worker.peer('B');
+    if (epoch == 4 and r.bytes.len != 0) return error.Unavailable;
+    return reply;
 }
 
 fn storedShell(init: std.process.Init) !void {
@@ -299,7 +379,8 @@ const Worker = struct {
     epoch: u32 = 0,
     grants: M.Grants = .{ .max_bytes = 16 },
     file: File = .{},
-    journal: [8]Entry = undefined,
+    journal: [16]Entry = undefined,
+    calls: u32 = 0,
     used: u32 = 0,
     delayed: bool = false,
 

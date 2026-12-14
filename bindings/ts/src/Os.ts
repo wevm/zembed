@@ -471,18 +471,24 @@ function view(machine: Machine, grants: Grants): Installed {
         },
       },
     }),
-    ...(py && { py }),
+    ...(py && { py: py.direct }),
     ...(grants.files &&
       grants.shell !== undefined && {
         sh: grants.files.shell({
           files: grants.fs,
           limits: grants.limits,
           ...(grants.fs &&
-            grants.mount && {
-              live: { binding: grants.mount.binding, claim: mount, grants: grants.mount.grants },
+            grants.mount &&
+            machine.guard && {
+              live: {
+                binding: grants.mount.binding,
+                check: machine.guard.check,
+                claim: mount,
+                grants: grants.mount.grants,
+              },
             }),
           programs: grants.shell,
-          ...(py && { python: allowed ? py.command : null }),
+          ...(py && { python: allowed ? py.shell : null }),
         }),
       }),
     scope(options) {

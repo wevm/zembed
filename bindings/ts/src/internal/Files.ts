@@ -13,8 +13,9 @@ import type {
 } from '../Files.js'
 import type { Changes, Entry, Owner } from '../Forks.js'
 import * as Mount from '../Mount.js'
-import { HostError, type Limits, type Store, type View as OsView } from '../Os.js'
+import { HostError, type Limits, type Store } from '../Os.js'
 import type { Inspection, Reason, Shell } from '../Shell.js'
+import type { Mounted, ShellCommand } from './Python.js'
 import * as Checkpoint from './Shell.js'
 import type * as Stored from './Stored.js'
 import * as Wasm from './Wasm.js'
@@ -116,10 +117,15 @@ type Options = { cwd?: string; permissions?: Permissions }
 type ShellGrants = {
   files: boolean
   limits: Required<Limits>
-  live?: { binding: Mount.Binding; claim(): Promise<Mount.Session>; grants: Mount.Grants }
+  live?: {
+    binding: Mount.Binding
+    check(grants: Mount.Grants, request: Omit<Mount.Request, 'id'>): void
+    claim(): Promise<Mount.Session>
+    grants: Mount.Grants
+  }
   programs: readonly string[] | null
   // Absent means unregistered. Null keeps discovery but grants no execution.
-  python?: OsView<'py'>['py']['command'] | null
+  python?: ShellCommand | null
 }
 
 type JobKind = FileAction['kind'] | 'list' | 'rename' | 'rm'
@@ -695,16 +701,22 @@ function frame(token: number, data?: Uint8Array) {
   return input
 }
 
-async function deliver(session: Mount.Session, request: object) {
+type Delivery = { bytes: Uint8Array; op: 'append' | 'read' | 'replace' | 'write'; path: string }
+
+function shellDelivery(request: object): Delivery {
   if (!('op' in request && 'path' in request && 'bytes' in request))
     throw new HostError('unsupported')
   const { op, path } = request
   if (typeof path !== 'string' || (op !== 'append' && op !== 'read' && op !== 'replace'))
     throw new HostError('unsupported')
 
-  const bytes = Checkpoint.stream(request.bytes)
+  return { bytes: Checkpoint.stream(request.bytes), op, path }
+}
+
+async function deliver(session: Mount.Session, request: Delivery) {
+  const { bytes, op, path } = request
   const empty = new Uint8Array()
-  if (op === 'replace') {
+  if (op === 'replace' || op === 'write') {
     const read = await session
       .execute({ bytes: empty, id: crypto.randomUUID(), op: 'read', path })
       .catch((error: unknown) => {
@@ -714,7 +726,7 @@ async function deliver(session: Mount.Session, request: object) {
     const id = crypto.randomUUID()
     const receipt = await session.execute(
       read
-        ? { bytes, expectedRevision: read.revision, id, op, path }
+        ? { bytes, expectedRevision: read.revision, id, op: 'replace', path }
         : { bytes, id, op: 'create', path },
     )
     if (receipt.bytes.length !== bytes.length || !bytes.every((b, i) => b === receipt.bytes[i]))
@@ -732,14 +744,18 @@ function names(input: unknown): input is readonly string[] {
   return Array.isArray(input) && input.every((name) => typeof name === 'string')
 }
 
-async function runPython(command: ShellGrants['python'], request: object) {
+async function runPython(
+  request: object,
+  options: { command: ShellGrants['python']; mounted: Mounted },
+) {
+  const { command, mounted } = options
   if (!command) throw new HostError('denied')
   if (!('argv' in request && 'fuel' in request)) throw new HostError('unsupported')
   const { argv, fuel } = request
   if (!names(argv) || typeof fuel !== 'number' || !Number.isSafeInteger(fuel))
     throw new HostError('unsupported')
 
-  const result = await command({ argv, fuel })
+  const result = await command({ argv, fuel, mounted })
   if (result.code < 0 || result.code > 255) throw new HostError('unsupported')
   const stdout = encoder.encode(result.stdout)
   const stderr = encoder.encode(result.stderr)
@@ -754,6 +770,30 @@ async function runPython(command: ShellGrants['python'], request: object) {
 async function runShell(machine: Machine, request: shellCall.Request) {
   const { live } = request.grants
   let session: Mount.Session | undefined
+  const mounted: Mounted = async (event) => {
+    if (!live) return 'denied'
+    const { data, kind, path } = event
+    const bytes = encoder.encode(data)
+    try {
+      // Append checks write rights without a revision or a requirement for create support.
+      live.check(live.grants, { bytes, op: kind === 'write' ? 'append' : kind, path })
+    } catch (error) {
+      if (
+        error instanceof Mount.MountError &&
+        (error.code === 'denied' || error.code === 'invalid')
+      )
+        return 'denied'
+      throw error
+    }
+    session ??= await live.claim()
+    try {
+      return await deliver(session, { bytes, op: kind, path })
+    } catch (error) {
+      if (kind === 'read' && error instanceof Mount.MountError && error.code === 'not-found')
+        return 'missing'
+      throw error
+    }
+  }
   let reply = shellCall(machine, request)
   // Each yield consumes shell fuel and owns one token until resume or drop.
   while (reply && typeof reply === 'object' && 'token' in reply) {
@@ -762,13 +802,13 @@ async function runShell(machine: Machine, request: shellCall.Request) {
       throw new HostError('unsupported')
     try {
       if ('op' in reply && reply.op === 'python') {
-        const data = await runPython(request.grants.python, reply)
+        const data = await runPython(reply, { command: request.grants.python, mounted })
         reply = shellStep(machine, frame(token, data))
         continue
       }
       if (!live) throw new HostError('denied')
       session ??= await live.claim()
-      const data = await deliver(session, reply)
+      const data = await deliver(session, shellDelivery(reply))
       reply = shellStep(machine, frame(token, data))
     } catch (error) {
       try {

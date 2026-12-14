@@ -47,7 +47,13 @@ impl Grants {
         if request.bytes.len() > self.max_bytes as usize {
             return Err(Error::Limit);
         }
-        native::mount_check(request, self)
+        native::mount_check(
+            &request.path,
+            request.op,
+            &request.bytes,
+            request.expected_revision,
+            self,
+        )
     }
 }
 
@@ -219,11 +225,92 @@ impl View {
 pub struct Session<'a> {
     mount: &'a Mount,
     shared: &'a Shared,
-    pub(super) epoch: u32,
+    epoch: u32,
+}
+
+// A shell list and its Python commands share one lazy claim and one sequence of effect ids.
+pub(crate) struct Script<'a> {
+    mount: Option<&'a Mount>,
+    shared: &'a Shared,
+    session: Option<Session<'a>>,
+    sequence: u32,
+}
+
+impl<'a> Script<'a> {
+    pub(super) fn new(mount: Option<&'a Mount>, shared: &'a Shared) -> Self {
+        Self {
+            mount,
+            shared,
+            session: None,
+            sequence: 0,
+        }
+    }
+
+    // Append checks write access and size before replace can observe a revision.
+    pub(super) fn check(&self, path: &str, op: Op, bytes: &[u8]) -> Result<(), Error> {
+        let mount = self.mount.ok_or(Error::Denied)?;
+        let access = if op == Op::Read { Op::Read } else { Op::Append };
+        native::mount_check(path, access, bytes, None, mount.grants)
+    }
+
+    // Only an absent read returns None. A failed claim or mutation stays a worker error.
+    pub(super) fn dispatch(
+        &mut self,
+        mut op: Op,
+        path: String,
+        bytes: Vec<u8>,
+    ) -> Result<Option<Vec<u8>>, Error> {
+        let session = match &self.session {
+            Some(session) => session,
+            None => self
+                .session
+                .insert(Session::claim(self.mount, self.shared)?),
+        };
+        let mut next_id = || {
+            self.sequence = self.sequence.checked_add(1).ok_or(Error::Limit)?;
+            Ok::<_, Error>(format!("sh:{}:{}", session.epoch, self.sequence))
+        };
+        let expected_revision = if op == Op::Replace {
+            let current = session.execute(&Request {
+                id: next_id()?,
+                op: Op::Read,
+                path: path.clone(),
+                bytes: vec![],
+                expected_revision: None,
+            });
+            match current {
+                // A peer creation must conflict, never turn the write into an append.
+                Err(Error::NotFound) => {
+                    op = Op::Create;
+                    None
+                }
+                result => Some(result?.revision),
+            }
+        } else {
+            None
+        };
+        let request = Request {
+            id: next_id()?,
+            op,
+            path,
+            bytes,
+            expected_revision,
+        };
+        let reply = match session.execute(&request) {
+            Err(Error::NotFound) if op == Op::Read => return Ok(None),
+            result => result?,
+        };
+        if (matches!(op, Op::Create | Op::Replace) && reply.bytes != request.bytes)
+            || (op == Op::Append && !reply.bytes.ends_with(&request.bytes))
+        {
+            return Err(Error::Invalid);
+        }
+        Ok(Some(if op == Op::Read { reply.bytes } else { vec![] }))
+    }
 }
 
 impl<'a> Session<'a> {
-    pub(super) fn claim(mount: Option<&'a Mount>, shared: &'a Shared) -> Result<Self, Error> {
+    fn claim(mount: Option<&'a Mount>, shared: &'a Shared) -> Result<Self, Error> {
         if shared.lock().closed {
             return Err(Error::Closed);
         }

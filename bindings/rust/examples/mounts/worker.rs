@@ -7,9 +7,12 @@ pub(crate) struct Workspace(pub Mutex<State>);
 
 #[derive(Default)]
 pub(crate) struct State {
-    epoch: u32,
+    pub epoch: u32,
+    pub calls: u32,
+    pub lose_write: bool,
+    pub race: bool,
     grants: Option<Grants>,
-    files: BTreeMap<String, Reply>,
+    pub files: BTreeMap<String, Reply>,
     pub journal: BTreeMap<String, (Request, Result<Reply, Error>)>,
 }
 
@@ -42,6 +45,33 @@ impl Worker for Workspace {
 
     fn execute(&self, epoch: u32, request: &Request) -> Result<Reply, Error> {
         let mut state = self.0.lock().map_err(|_| Error::Unavailable)?;
+        state.calls += 1;
+        let result = Self::publish(&mut state, epoch, request);
+        // Interleave peer edits after publication, before the shell receives the reply.
+        if state.race && result == Err(Error::NotFound) && request.op == Op::Read {
+            state.files.insert(
+                request.path.clone(),
+                Reply {
+                    bytes: vec![b'B'],
+                    revision: 1,
+                },
+            );
+        }
+        let reply = result?;
+        if state.race && request.op == Op::Replace && reply.bytes.is_empty() {
+            let file = state.files.get_mut(&request.path).ok_or(Error::NotFound)?;
+            file.revision = file.revision.checked_add(1).ok_or(Error::Limit)?;
+            file.bytes.push(b'B');
+        }
+        if state.lose_write && !request.bytes.is_empty() {
+            return Err(Error::Unavailable);
+        }
+        Ok(reply)
+    }
+}
+
+impl Workspace {
+    fn publish(state: &mut State, epoch: u32, request: &Request) -> Result<Reply, Error> {
         if epoch != state.epoch {
             return Err(Error::Fenced);
         }

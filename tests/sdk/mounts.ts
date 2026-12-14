@@ -2,7 +2,9 @@
 import * as assert from 'node:assert/strict'
 import * as child from 'node:child_process'
 
-const expected = 'saved AB, current ABC, fenced, denied\n'
+// Two calls lose the create race, three create and write, nine mix commands and two append.
+const expected =
+  'saved AB, current ABC, fenced, denied\nBabBabc\nBabcP\nBabcd@10, 4 claims, 16 calls\n'
 for (const [program, ...args] of [
   ['zig-out/bin/example-mounts'],
   ['target/debug/examples/mounts'],

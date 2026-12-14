@@ -19,7 +19,7 @@ The [basic group](../../../src/utils/basic.zig) supplies `cat`, `echo`, `env`, `
 `printenv`, `printf` and `true`.
 
 With `sh()` and `python()`, the literal names `python` and `python3` both select
-`py.command`. Each must stand alone in its group. A list can sequence these commands
+the embedded interpreter. Each must stand alone in its group. A list can sequence these commands
 or branch on their exit status. Reject a pipeline stage or redirection on either name.
 
 Without `python()`, both names lack support. With registration, a view that retains

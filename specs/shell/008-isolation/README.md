@@ -26,6 +26,10 @@ guard and the view's mount rights. Read needs one right. Append and replace need
 both since the worker returns file bytes. Neither `ls` nor the
 [private file changes](../017-change/README.md#private-shell-commands) can use this mount.
 
+Shell Python shares the list's claim for `/w` paths only. Admission checks a literal
+script path. For paths inside Python code, the host checks each file request before
+it claims the mount. Direct `py.command` and `py.exec` retain private access only.
+
 Inspection requires shell access but receives no volume. Execution uses the same volume
 as direct file calls. The pipeline driver denies `/tmp/` prefixes rather than use the
 kernel's separate temporary storage.

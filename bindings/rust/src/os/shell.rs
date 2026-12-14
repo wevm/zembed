@@ -80,48 +80,13 @@ struct Effect {
 }
 
 impl Effect {
-    fn dispatch(
-        self,
-        session: &mount::Session<'_>,
-        sequence: &mut u32,
-    ) -> Result<Vec<u8>, mount::Error> {
-        let mut next_id = || {
-            *sequence = sequence.checked_add(1).ok_or(mount::Error::Limit)?;
-            Ok::<_, mount::Error>(format!("sh:{}:{sequence}", session.epoch))
-        };
-        let (op, expected_revision) = if self.op == mount::Op::Replace {
-            match session.execute(&mount::Request {
-                id: next_id()?,
-                op: mount::Op::Read,
-                path: self.path.clone(),
-                bytes: vec![],
-                expected_revision: None,
-            }) {
-                Ok(current) => (self.op, Some(current.revision)),
-                Err(mount::Error::NotFound) => (mount::Op::Create, None),
-                Err(error) => return Err(error),
-            }
-        } else {
-            (self.op, None)
-        };
-        let request = mount::Request {
-            id: next_id()?,
-            op,
-            path: self.path,
-            bytes: self.bytes,
-            expected_revision,
-        };
-        let reply = session.execute(&request)?;
-        if (self.op == mount::Op::Replace && reply.bytes != request.bytes)
-            || (self.op == mount::Op::Append && !reply.bytes.ends_with(&request.bytes))
-        {
-            return Err(mount::Error::Invalid);
-        }
+    fn dispatch(self, script: &mut mount::Script<'_>) -> Result<Vec<u8>, mount::Error> {
+        let bytes = script
+            .dispatch(self.op, self.path, self.bytes)?
+            .ok_or(mount::Error::NotFound)?;
         let mut frame = vec![0];
         frame.extend_from_slice(&self.token.to_le_bytes());
-        if self.op == mount::Op::Read {
-            frame.extend_from_slice(&reply.bytes);
-        }
+        frame.extend_from_slice(&bytes);
         Ok(frame)
     }
 }
@@ -244,8 +209,7 @@ impl Shell {
         mut request: Vec<u8>,
         execute: bool,
     ) -> Result<T, HostError> {
-        let mut session = None;
-        let mut sequence = 0;
+        let mut script = mount::Script::new(self.mount.as_deref(), &self.shared);
         let mut pending = Pending {
             shared: &self.shared,
             token: None,
@@ -272,36 +236,35 @@ impl Shell {
                 let call = serde_json::from_slice(reply).map_err(invalid)?;
                 // Python can suspend on the same private volume. Never hold its lock here.
                 drop(active);
-                request = self.python(token, &call)?;
+                request = self.python(token, &call, &mut script)?;
                 continue;
             }
             let effect: Effect = serde_json::from_slice(reply).map_err(invalid)?;
             drop(active);
-            let claim = match &session {
-                Some(claim) => claim,
-                None => session.insert(
-                    mount::Session::claim(self.mount.as_deref(), &self.shared)
-                        .map_err(HostError::Mount)?,
-                ),
-            };
-            request = effect
-                .dispatch(claim, &mut sequence)
-                .map_err(HostError::Mount)?;
+            request = effect.dispatch(&mut script).map_err(HostError::Mount)?;
         }
     }
 
-    fn python(&self, token: u32, call: &PythonCall) -> Result<Vec<u8>, HostError> {
-        // Bind only the shell's private roots, never a live mount or a sibling's grants.
+    fn python(
+        &self,
+        token: u32,
+        call: &PythonCall,
+        script: &mut mount::Script<'_>,
+    ) -> Result<Vec<u8>, HostError> {
+        // The view supplies private roots. Only the active script owns the mount claim.
         let mut fs = files::Files::disabled(Arc::clone(&self.shared));
         fs.access.clone_from(&self.access);
         fs.enabled = self.access.is_some();
         let view = View::new(fs, self.grants.clone(), None);
         let argv: Vec<_> = call.argv.iter().map(String::as_str).collect();
-        let output = view.py().command(python::Command {
-            argv: &argv,
-            fuel: Some(call.fuel),
-            ..Default::default()
-        })?;
+        let output = view.py().run(
+            python::Command {
+                argv: &argv,
+                fuel: Some(call.fuel),
+                ..Default::default()
+            },
+            Some(script),
+        )?;
         let len = u32::try_from(output.stdout.len()).map_err(|_| HostError::Limit)?;
         let mut frame = Vec::with_capacity(10 + output.stdout.len() + output.stderr.len());
         frame.push(0);

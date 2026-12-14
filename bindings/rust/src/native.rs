@@ -209,6 +209,20 @@ unsafe extern "C" {
 pub(crate) fn run_python(
     view: &View,
     input: &python::Command<'_>,
+    script: Option<&mut mount::Script<'_>>,
+) -> Result<python::Output, HostError> {
+    // A synchronous worker can reenter Python on this thread while it owns the bridge.
+    thread_local! { static ACTIVE: std::cell::RefCell<()> = const { std::cell::RefCell::new(()) }; }
+    ACTIVE.with(|active| {
+        let _run = active.try_borrow_mut().map_err(|_| HostError::Limit)?;
+        drive_python(view, input, script)
+    })
+}
+
+fn drive_python(
+    view: &View,
+    input: &python::Command<'_>,
+    mut script: Option<&mut mount::Script<'_>>,
 ) -> Result<python::Output, HostError> {
     // The interpreter and both frames belong to one run, including every file suspension.
     static LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
@@ -248,7 +262,7 @@ pub(crate) fn run_python(
         match step {
             python::Step::Done(output) => return Ok(output),
             python::Step::File(request) => {
-                let reply = request.answer(&view.fs)?;
+                let reply = request.answer(&view.fs, script.as_deref_mut())?;
                 step = exchange(py_resume, encode(frame(), &reply)?)?;
             }
         }
@@ -468,23 +482,26 @@ pub(crate) fn shell_step(input: &[u8]) -> Result<Vec<u8>, AdvanceError> {
 }
 
 pub(crate) fn mount_check(
-    request: &mount::Request,
+    path: &str,
+    op: mount::Op,
+    bytes: &[u8],
+    revision: Option<u32>,
     grants: mount::Grants,
 ) -> Result<(), mount::Error> {
     use mount::Error;
-    let len = u32::try_from(request.path.len()).map_err(|_| Error::Limit)?;
-    let size = u32::try_from(request.bytes.len()).map_err(|_| Error::Limit)?;
+    let len = u32::try_from(path.len()).map_err(|_| Error::Limit)?;
+    let size = u32::try_from(bytes.len()).map_err(|_| Error::Limit)?;
     let rights = u32::from(grants.read) | (u32::from(grants.write) << 1);
     // SAFETY: The guard only reads len bytes of this live immutable string and retains no pointer.
     let status = unsafe {
         zfs_mount_check(
-            request.path.as_ptr(),
+            path.as_ptr(),
             len,
-            request.op as u32,
+            op as u32,
             rights,
             size,
             grants.max_bytes,
-            request.expected_revision.unwrap_or(0),
+            revision.unwrap_or(0),
         )
     };
     match status {

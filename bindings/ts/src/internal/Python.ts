@@ -1,4 +1,4 @@
-/** Drive the standalone Python interpreter through the current view's private volume. @module */
+/** Drive Python with private files and an optional shell-owned mount route. @module */
 import type { Files } from '../Files.js'
 import { HostError, type PythonInput, type PythonResult, type View } from '../Os.js'
 import * as Wasm from './Wasm.js'
@@ -26,6 +26,31 @@ type Request = {
   id: number
   kind: 'append' | 'read' | 'write'
   path: string
+}
+
+/** Only a shell invocation supplies a route for absolute mount paths. */
+export type Mounted = (request: Request) => Promise<Uint8Array | 'denied' | 'missing'>
+
+/** Bind one command to the current shell continuation. */
+export type ShellCommand = (options: {
+  /** Python command name and arguments. */
+  argv: readonly string[]
+  /** Budget reserved by the shell. */
+  fuel: number
+  /** Shell-owned route for this call only. */
+  mounted: Mounted
+}) => Promise<PythonResult>
+
+async function mountedReply(route: Mounted, request: Request) {
+  const { id } = request
+  const result = await route(request)
+  if (typeof result === 'string') return { id, status: result, data: '' }
+  if (result.length > inputBytes) throw new HostError('limit')
+  try {
+    return { id, status: 'ok', data: decoder.decode(result) }
+  } catch {
+    return { id, status: 'uncertain', data: '' }
+  }
 }
 
 function output(wasm: Exports, length: number): PythonResult | Request {
@@ -106,8 +131,12 @@ function strings(input: readonly string[]) {
 /** Share compiled code across calls, never interpreter memory or file authority. */
 export async function create(image?: WebAssembly.Module) {
   const module = image ?? (await Wasm.compile('./zembed-python.wasm'))
-  return function bind(access: Access): View<'py'>['py'] {
-    async function run(argv: readonly string[], options: PythonInput) {
+  return function bind(access: Access) {
+    async function run(
+      command: { argv: readonly string[]; mounted?: Mounted },
+      options: PythonInput,
+    ) {
+      const { argv, mounted } = command
       if (access.signal.aborted) throw new HostError('closed')
       if (!access.allowed) throw new HostError('denied')
       // The bundled interpreter starts with 5,046,272 bytes of linear memory.
@@ -133,19 +162,22 @@ export async function create(image?: WebAssembly.Module) {
         if (read !== input.length) throw new HostError('limit')
         const event = output(wasm, step(written))
         if ('code' in event) return event
-        input = JSON.stringify(await reply(access.files, event))
+        const live = mounted && (event.path === '/w' || event.path.startsWith('/w/'))
+        input = JSON.stringify(
+          live ? await mountedReply(mounted, event) : await reply(access.files, event),
+        )
         step = wasm.py_resume
       }
       throw new HostError('limit')
     }
-    return {
+    const direct: View<'py'>['py'] = {
       async command(options) {
         if (
           !options ||
           Object.keys(options).some((key) => !['argv', 'fuel', 'packages', 'stdin'].includes(key))
         )
           throw new HostError('unsupported')
-        return run(strings(options.argv), options)
+        return run({ argv: strings(options.argv) }, options)
       },
       async exec(options) {
         if (
@@ -158,8 +190,11 @@ export async function create(image?: WebAssembly.Module) {
         const { args = [], source } = options
         if (typeof source !== 'string' || !source.isWellFormed()) throw new HostError('unsupported')
         if (source.length > inputBytes) throw new HostError('limit')
-        return run(['python3', '-c', source, ...strings(args)], options)
+        return run({ argv: ['python3', '-c', source, ...strings(args)] }, options)
       },
     }
+    const shell: ShellCommand = (options) =>
+      run({ argv: strings(options.argv), mounted: options.mounted }, options)
+    return { direct, shell }
   }
 }

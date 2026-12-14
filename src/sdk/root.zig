@@ -1758,14 +1758,12 @@ pub const Os = struct {
             if (result.pending() == null) return result;
             const policy: *const Policy = @ptrCast(@alignCast(self));
             const shared = policy.shared;
-            var claim: Mount.Claim = undefined;
-            var mounted: ?*const Mount.Session = null;
-            var buffer: []u8 = &.{};
-            defer shared.allocator.free(buffer);
+            var live: Live = .{ .policy = policy };
+            defer shared.allocator.free(live.buffer);
             while (result.pending()) |file| {
                 if (file.op == .python) {
                     const python_view: *const Python = @ptrCast(policy);
-                    var child = try python_view.command(.{ .argv = file.argv, .fuel = file.fuel });
+                    var child = try python_view.run(.{ .argv = file.argv, .fuel = file.fuel }, &live);
                     defer child.deinit();
                     shared.mutex.lockUncancelable(shared.io);
                     defer shared.mutex.unlock(shared.io);
@@ -1773,54 +1771,99 @@ pub const Os = struct {
                     try result.returned(child.code, child.stdout, child.stderr);
                     continue;
                 }
-                if (mounted == null) {
-                    claim = .{
-                        .options = policy.live orelse return error.Denied,
+                const data = try live.dispatch(switch (file.op) {
+                    .python => unreachable,
+                    inline else => |op| @field(@FieldType(Mount.Request, "op"), @tagName(op)),
+                }, file.path, file.bytes);
+                shared.mutex.lockUncancelable(shared.io);
+                defer shared.mutex.unlock(shared.io);
+                if (shared.closed.isSet()) return error.Closed;
+                try result.proceed(data);
+            }
+            return result;
+        }
+
+        // A list and all its interpreters borrow one epoch. Never move the claim after open.
+        const Live = struct {
+            policy: *const Policy,
+            claim: Mount.Claim = undefined,
+            session: ?*const Mount.Session = null,
+            buffer: []u8 = &.{},
+
+            fn dispatch(
+                self: *Live,
+                op: @FieldType(Mount.Request, "op"),
+                path: []const u8,
+                data: []const u8,
+            ) Mount.Error![]const u8 {
+                const shared = self.policy.shared;
+                if (self.session == null) {
+                    self.claim = .{
+                        .options = self.policy.live orelse return error.Denied,
                         .closed = &shared.closed,
                         .io = shared.io,
                         .epoch = 0,
                     };
-                    const size = @min(claim.options.grants.max_bytes, policy.limits.memory_bytes);
-                    buffer = try shared.allocator.alloc(u8, size);
-                    mounted = try claim.open();
+                    const limit = self.claim.options.grants.max_bytes;
+                    const size = @min(limit, self.policy.limits.memory_bytes);
+                    self.buffer = try shared.allocator.alloc(u8, size);
+                    self.session = try self.claim.open();
                 }
-                const session = mounted.?;
-                var request: Mount.Request = .{ .id = "", .op = .read, .path = file.path };
+                const session = self.session.?;
+                var request: Mount.Request = .{ .id = "", .op = op, .path = path, .bytes = data };
                 var key: [16]u8 = undefined;
-                if (file.op == .replace or file.op == .remove) {
+                if (op == .replace or op == .remove) {
                     shared.io.random(&key);
                     const lookup = std.fmt.bytesToHex(key, .lower);
-                    request.id = &lookup;
-                    if (session.execute(request, buffer)) |reply| {
+                    const read: Mount.Request = .{ .id = &lookup, .op = .read, .path = path };
+                    if (session.execute(read, self.buffer)) |reply| {
                         request.expected_revision = reply.revision;
-                    } else |failure| if (failure != error.NotFound) return failure;
-                    if (file.op == .remove and request.expected_revision == null) {
-                        shared.mutex.lockUncancelable(shared.io);
-                        defer shared.mutex.unlock(shared.io);
-                        if (shared.closed.isSet()) return error.Closed;
-                        try result.proceed("");
-                        continue;
+                    } else |err| {
+                        if (err != error.NotFound) return err;
+                        if (op == .remove) return "";
+                        request.op = .create;
                     }
                 }
                 shared.io.random(&key);
                 const id = std.fmt.bytesToHex(key, .lower);
                 request.id = &id;
-                request.op = switch (file.op) {
-                    .python => unreachable,
-                    .replace => if (request.expected_revision == null) .create else .replace,
-                    inline else => |op| @field(@FieldType(Mount.Request, "op"), @tagName(op)),
-                };
-                request.bytes = file.bytes;
-                const reply = try session.execute(request, buffer);
-                if (file.op == .replace and !std.mem.eql(u8, reply.bytes, file.bytes)) return error.Invalid;
-                if (file.op == .append and !std.mem.endsWith(u8, reply.bytes, file.bytes)) return error.Invalid;
-                shared.mutex.lockUncancelable(shared.io);
-                defer shared.mutex.unlock(shared.io);
-                if (shared.closed.isSet()) return error.Closed;
-                try result.proceed(if (file.op == .read or file.op == .list) reply.bytes else "");
+                const reply = try session.execute(request, self.buffer);
+                if (op == .read or op == .list) return reply.bytes;
+                if (op == .replace and !std.mem.eql(u8, reply.bytes, data)) return error.Invalid;
+                if (op == .append and !std.mem.endsWith(u8, reply.bytes, data)) return error.Invalid;
+                return "";
             }
-            return result;
-        }
+
+            fn pythonFile(self: *Live, request: python_vm.Request) Mount.Error!python_vm.Reply {
+                const options = self.policy.live orelse return .denied;
+                const grants = options.grants;
+                const rights: u32 = if (!grants.read) 0 else if (grants.write) 3 else 1;
+                // Both write modes need append rights before even a revision lookup.
+                switch (@import("mount").check(
+                    request.path,
+                    @intFromBool(request.kind != .read),
+                    rights,
+                    @intCast(request.data.len),
+                    grants.max_bytes,
+                    0,
+                )) {
+                    0 => {},
+                    3 => return error.Limit,
+                    else => return .denied,
+                }
+                const data = self.dispatch(switch (request.kind) {
+                    .read => .read,
+                    .write => .replace,
+                    .append => .append,
+                }, request.path, request.data) catch |err| {
+                    // A failed claim is a host error even when the worker reports NotFound.
+                    if (self.session != null and err == error.NotFound and request.kind == .read)
+                        return .missing;
+                    return err;
+                };
+                return Python.fileReply(request.id, data);
+            }
+        };
 
         fn call(
             self: *const Shell,
@@ -2761,6 +2804,10 @@ pub const Os = struct {
         /// Include python or python3 in argv. Omitted fuel uses at most ten million units.
         /// The caller owns both streams until Execution.deinit.
         pub fn command(self: *const Python, options: Python.Command) RunError!Execution {
+            return self.run(options, null);
+        }
+
+        fn run(self: *const Python, options: Python.Command, live: anytype) !Execution {
             const files: *const Files = @ptrCast(self);
             const policy = files.policy();
             const shared = policy.shared;
@@ -2791,6 +2838,10 @@ pub const Os = struct {
                 switch (machine.run(10_000)) {
                     .paused => continue,
                     .request => |request| {
+                        if (@TypeOf(live) != @TypeOf(null) and shell.mountedPath(request.path)) {
+                            try machine.@"resume"(request.id, try live.pythonFile(request));
+                            continue;
+                        }
                         // A read borrows volume pages until resume consumes the reply.
                         shared.mutex.lockUncancelable(shared.io);
                         defer shared.mutex.unlock(shared.io);
@@ -2832,26 +2883,30 @@ pub const Os = struct {
                 .end = capacity + 1,
             };
             const reply = try files.locked(input, null);
-            if (request.kind == .read) {
-                if (reply.data.len > capacity) return error.Limit;
-                if (!std.unicode.utf8ValidateSlice(reply.data)) return .uncertain;
-                // Rust and Wasm fit the entire escaped reply in one Python input frame.
-                if (reply.data.len > (capacity - 64) / 6) {
-                    var count = Io.Writer.Discarding.init(&.{});
-                    std.json.Stringify.value(.{
-                        .id = request.id,
-                        .status = "ok",
-                        .data = reply.data,
-                    }, .{}, &count.writer) catch unreachable;
-                    if (count.fullCount() > capacity) return error.Limit;
-                }
-            }
+            if (request.kind == .read) return fileReply(request.id, reply.data);
             if (reply.status == .conflict) {
                 assert(input.op == .put);
                 input.op = .overwrite;
                 _ = try files.locked(input, null);
             }
             return .{ .ok = reply.data };
+        }
+
+        fn fileReply(id: u32, data: []const u8) error{Limit}!python_vm.Reply {
+            const capacity = 256 << 10;
+            if (data.len > capacity) return error.Limit;
+            if (!std.unicode.utf8ValidateSlice(data)) return .uncertain;
+            // Rust and Wasm fit the entire escaped reply in one Python input frame.
+            if (data.len > (capacity - 64) / 6) {
+                var count = Io.Writer.Discarding.init(&.{});
+                std.json.Stringify.value(.{
+                    .id = id,
+                    .status = "ok",
+                    .data = data,
+                }, .{}, &count.writer) catch unreachable;
+                if (count.fullCount() > capacity) return error.Limit;
+            }
+            return .{ .ok = data };
         }
     };
 

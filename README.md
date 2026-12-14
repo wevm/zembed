@@ -171,8 +171,8 @@ if (inspection.supported) {
 ```
 
 Register `sh()` and `python()` together to run standalone `python` or `python3` commands
-in a shell list. Keep `sh` and `py` in the scope. The shell passes arguments to
-[`py.command`](#python) without a host fallback.
+in a shell list. Keep `sh` and `py` in the scope. The shell uses the embedded
+[Python interpreter](#python) without a host fallback.
 
 ```ts
 // Run the second command only if the first succeeds.
@@ -188,6 +188,11 @@ console.log(new TextDecoder().decode(result.stdout).trim())
 Without `python()`, the shell reports both names as unsupported. If the scope excludes
 `py`, the shell denies the script before any command runs. Python commands support
 neither pipelines nor redirection and cannot resume after interruption.
+
+With `fs` and a mount, shell Python shares the list's `/w` claim. Direct Python calls
+retain private files only. The [Zig](examples/mounts.zig), [Rust](bindings/rust/examples/mounts.rs)
+and [TypeScript](bindings/ts/examples/mount.ts) examples run `python -c "open('/w/log','w').write('ab')"`
+and check a concurrent create.
 
 ### Python
 

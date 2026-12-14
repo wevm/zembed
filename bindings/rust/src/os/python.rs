@@ -1,5 +1,5 @@
-//! Run embedded Python against the current view's private files.
-use super::{HostError, View, files, native};
+//! Run Python against private files and, only inside a shell list, its live workspace.
+use super::{HostError, View, files, mount, native};
 use serde::{Deserialize, Serialize};
 
 /// Python source and inputs for one fresh invocation.
@@ -80,6 +80,14 @@ impl Python<'_> {
     /// # Errors
     /// Rejects closed owners, missing grants, invalid commands, excess limits and bridge errors.
     pub fn command(&self, options: Command<'_>) -> Result<Output, HostError> {
+        self.run(options, None)
+    }
+
+    pub(super) fn run(
+        &self,
+        options: Command<'_>,
+        script: Option<&mut mount::Script<'_>>,
+    ) -> Result<Output, HostError> {
         let view = self.0;
         view.check()?;
         let grants = &view.js.grants;
@@ -99,6 +107,7 @@ impl Python<'_> {
                 fuel: Some(fuel),
                 ..options
             },
+            script,
         )
     }
 }
@@ -134,19 +143,52 @@ pub(crate) struct Reply {
 }
 
 impl Request {
-    pub(crate) fn answer(&self, fs: &files::Files) -> Result<Reply, HostError> {
-        let (status, data) = match self.apply(fs) {
+    pub(crate) fn answer(
+        self,
+        fs: &files::Files,
+        script: Option<&mut mount::Script<'_>>,
+    ) -> Result<Reply, HostError> {
+        let id = self.id;
+        let result = match script {
+            Some(script) if self.path == "/w" || self.path.starts_with("/w/") => self.live(script),
+            _ => self.apply(fs),
+        };
+        let (status, data) = match result {
             Ok(text) => ("ok", text),
-            Err(error @ (HostError::Closed | HostError::Limit)) => return Err(error),
+            Err(error @ (HostError::Closed | HostError::Limit | HostError::Mount(_))) => {
+                return Err(error);
+            }
             Err(HostError::NotFound) => ("missing", String::new()),
             Err(HostError::Denied | HostError::InvalidPath) => ("denied", String::new()),
             Err(_) => ("uncertain", String::new()),
         };
-        Ok(Reply {
-            id: self.id,
-            status,
-            data,
-        })
+        Ok(Reply { id, status, data })
+    }
+
+    fn live(self, script: &mut mount::Script<'_>) -> Result<String, HostError> {
+        let op = match self.kind {
+            Kind::Read => mount::Op::Read,
+            Kind::Append => mount::Op::Append,
+            Kind::Write => mount::Op::Replace,
+        };
+        script
+            .check(&self.path, op, self.data.as_bytes())
+            .map_err(|error| match error {
+                mount::Error::Denied | mount::Error::Invalid => HostError::Denied,
+                _ => HostError::Mount(error),
+            })?;
+        let bytes = script
+            .dispatch(op, self.path, self.data.into_bytes())
+            .map_err(HostError::Mount)?
+            .ok_or(HostError::NotFound)?;
+        Self::text(bytes)
+    }
+
+    fn text(bytes: Vec<u8>) -> Result<String, HostError> {
+        if bytes.len() > native::PY_INPUT as usize {
+            return Err(HostError::Limit);
+        }
+        String::from_utf8(bytes).map_err(|_utf8| HostError::InvalidText)
     }
 
     fn apply(&self, fs: &files::Files) -> Result<String, HostError> {
@@ -156,10 +198,7 @@ impl Request {
         let result = match self.kind {
             Kind::Read => {
                 let bytes = fs.read_file(path, Some((0, native::PY_INPUT + 1)))?;
-                if bytes.len() > native::PY_INPUT as usize {
-                    return Err(HostError::Limit);
-                }
-                return String::from_utf8(bytes).map_err(|_utf8| HostError::InvalidText);
+                return Self::text(bytes);
             }
             Kind::Append => fs.append_file(path, data)?,
             Kind::Write => match fs.write_file(path, data, Mode::Create)? {

@@ -18,6 +18,7 @@ const Command = grammar.Command;
 const assert = std.debug.assert;
 
 pub const Error = runtime.Error || error{Syntax};
+pub const mountedPath = live.mounted;
 pub const Options = runtime.Options;
 pub const local = @import("local.zig");
 const portable = @import("portable.zig");
@@ -465,6 +466,7 @@ const Scan = struct {
         if (equal(arg.text, "-m")) {
             if (!self.files or self.access.read.len == 0) try self.reason("denied", pos);
         } else if (arg.text.len != 0 and arg.text[0] != '-') {
+            if (live.mounted(arg.text)) return self.path(arg, base, false, false);
             try self.private(arg, base, .{ .read = self.access.read });
         }
     }

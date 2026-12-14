@@ -282,6 +282,110 @@ cat log`
     })
   })
 
+  test('shares one claim across Python file waits and shell redirects', async () => {
+    using db = new DatabaseSync(':memory:')
+    await using os = await Os.create({
+      files: { '/work/log': 'B' },
+      mounts: { '/w': { binding, grants, worker: worker(db) } },
+      programs: [fs(), sh(), python()],
+    })
+    const source = `printf A >> /w/a
+python -c 'open("/w/a", "a").write(open("/work/log").read())
+print(open("/w/a").read())'
+python3 -c 'open("/w/a", "w").write("C")'
+cat /w/a`
+    expect(await os.sh.exec({ source })).toStrictEqual({
+      exitCode: 0,
+      stderr: new Uint8Array(),
+      stdout: new TextEncoder().encode('AB\nC'),
+    })
+    expect(await os.py.exec({ source: 'print(open("/w/a").read())' })).toStrictEqual({
+      code: 1,
+      stderr: 'PermissionError\n',
+      stdout: '',
+    })
+    expect(db.prepare('SELECT epoch FROM owner').get()?.epoch).toBe(1)
+    // The shell appends A. Python opens for append, appends B, truncates and appends C.
+    expect(db.prepare('SELECT revision FROM files').get()?.revision).toBe(5)
+    expect(db.prepare('SELECT count(*) AS n FROM journal').get()?.n).toBe(8)
+  })
+
+  test('admits a literal mounted script without opening it during inspection', async () => {
+    using db = new DatabaseSync(':memory:')
+    await using os = await Os.create({
+      mounts: { '/w': { binding, grants, worker: worker(db) } },
+      programs: [fs(), sh(), python()],
+    })
+    const source = `printf 'print(42)' >> /w/task.py; python3 /w/task.py`
+    expect((await os.sh.inspect({ source })).supported).toBe(true)
+    expect(db.prepare('SELECT epoch FROM owner').get()?.epoch).toBe(0)
+    expect(await os.sh.exec({ source })).toStrictEqual({
+      exitCode: 0,
+      stderr: new Uint8Array(),
+      stdout: new TextEncoder().encode('42\n'),
+    })
+    expect(db.prepare('SELECT epoch FROM owner').get()?.epoch).toBe(1)
+  })
+
+  test('denies invalid Python waits before a claim and distinguishes missing from create', async () => {
+    using db = new DatabaseSync(':memory:')
+    await using os = await Os.create({
+      mounts: { '/w': { binding, grants, worker: worker(db) } },
+      programs: [fs(), sh(), python()],
+    })
+    const reader = os.scope({ mount: { maxBytes: 32, read: true } })
+    const permission = {
+      exitCode: 1,
+      stderr: new TextEncoder().encode('PermissionError\n'),
+      stdout: new Uint8Array(),
+    }
+    const source = `python -c 'open("/w/a", "w").write("C")'`
+    expect(await reader.sh.exec({ source })).toStrictEqual(permission)
+    for (const path of ['/w', '/w/', '/w/../a', '/w//a']) {
+      const read = `python -c 'print(open("${path}").read())'`
+      expect(await os.sh.exec({ source: read })).toStrictEqual(permission)
+    }
+    expect(db.prepare('SELECT epoch FROM owner').get()?.epoch).toBe(0)
+
+    const read = `python -c 'print(open("/w/a").read())'`
+    expect(await reader.sh.exec({ source: read })).toStrictEqual({
+      exitCode: 1,
+      stderr: new TextEncoder().encode('FileNotFoundError\n'),
+      stdout: new Uint8Array(),
+    })
+    expect(db.prepare('SELECT * FROM files').all()).toStrictEqual([])
+    expect(await os.sh.exec({ source: `${source}; cat /w/a` })).toStrictEqual({
+      exitCode: 0,
+      stderr: new Uint8Array(),
+      stdout: Uint8Array.of(67),
+    })
+    const rows = db.prepare(`SELECT json_extract(input, '$[1]') AS op FROM journal
+      WHERE revision > 0 ORDER BY rowid`)
+    expect(rows.all().map((row) => row.op)).toStrictEqual(['create', 'append', 'read'])
+  })
+
+  test('stops before the shell suffix when a worker lacks create support', async () => {
+    using db = new DatabaseSync(':memory:')
+    const journal = worker(db)
+    const calls: string[] = []
+    const legacy: Mount.Worker = {
+      binding: journal.binding,
+      claim: journal.claim,
+      execute(epoch, request) {
+        calls.push(request.op)
+        return journal.execute(epoch, request)
+      },
+    }
+    await using os = await Os.create({
+      mounts: { '/w': { binding, grants, worker: legacy } },
+      programs: [fs(), sh(), python()],
+    })
+    const source = `python -c 'open("/w/a", "w").write("C")'; printf D >> /w/b`
+    await expect(os.sh.exec({ source })).rejects.toThrow(new Mount.MountError('unsupported'))
+    expect(calls).toStrictEqual(['read'])
+    expect(db.prepare('SELECT * FROM files').all()).toStrictEqual([])
+  })
+
   test('resumes the original script on one claim after a deferred worker reply', async () => {
     using db = new DatabaseSync(':memory:')
     const journal = worker(db)
@@ -334,12 +438,14 @@ cat log`
       async execute(epoch, request) {
         const reply = await journal.execute(epoch, request)
         if (request.op === 'replace') return { ...reply, bytes: new Uint8Array() }
+        if (request.op === 'append' && request.bytes[0] === 67)
+          return { ...reply, bytes: Uint8Array.of(67, 66) }
         return reply
       },
     }
     await using os = await Os.create({
       mounts: { '/w': { binding, grants, worker: adapter } },
-      programs: [fs(), sh()],
+      programs: [fs(), sh(), python()],
     })
     const source = 'x=A >> /w/a; '.repeat(24) + 'printf %s "$x" >> /w/a; cat /w/a'
     expect((await os.sh.exec({ source })).stdout).toStrictEqual(Uint8Array.of(65))
@@ -347,6 +453,9 @@ cat log`
       new Mount.MountError('invalid'),
     )
     expect((await os.sh.exec({ source: 'cat /w/a' })).stdout).toStrictEqual(Uint8Array.of(66))
+    const append = `python -c 'open("/w/a", "a").write("C")'; printf D >> /w/a`
+    await expect(os.sh.exec({ source: append })).rejects.toThrow(new Mount.MountError('invalid'))
+    expect((await os.sh.exec({ source: 'cat /w/a' })).stdout).toStrictEqual(Uint8Array.of(66, 67))
   })
 
   test('denies a read-only write before a claim or a worker effect', async () => {
@@ -389,21 +498,24 @@ cat log`
     expect((await os.sh.exec({ source: 'cat /w/a' })).stdout).toStrictEqual(Uint8Array.of(66))
   })
 
-  test('drops the continuation on a lost reply without retry or later writes', async () => {
+  test.each([
+    { first: 'printf A >> /w/a', stop: 1 },
+    { first: `python -c 'open("/w/a", "a").write("A")'`, stop: 2 },
+  ])('drops the continuation on a lost reply from $first without retry', async (scenario) => {
     using db = new DatabaseSync(':memory:')
     const lost = new Mount.MountError('unavailable')
     let deliveries = 0
     const journal = worker(db, (point) => {
       if (point === 'before') deliveries++
-      if (point === 'published' && deliveries === 1) throw lost
+      if (point === 'published' && deliveries === scenario.stop) throw lost
     })
     await using os = await Os.create({
       mounts: { '/w': { binding, grants, worker: journal } },
-      programs: [fs(), sh()],
+      programs: [fs(), sh(), python()],
     })
-    const source = 'printf A >> /w/a; printf B >> /w/a'
+    const source = `${scenario.first}; printf B >> /w/a`
     await expect(os.sh.exec({ source })).rejects.toBe(lost)
-    expect(deliveries).toBe(1)
+    expect(deliveries).toBe(scenario.stop)
 
     const reader = os.scope({ mount: { maxBytes: 32, read: true } })
     expect(await reader.sh.exec({ source: 'cat /w/a' })).toStrictEqual({
