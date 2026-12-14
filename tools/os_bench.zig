@@ -16,8 +16,8 @@ fn size(io: Io, path: Text) !u64 {
 
 fn stack(io: Io, name: Text) !Stack {
     if (eql(u8, name, "wasm")) {
-        var total: u64 = 0;
-        inline for (.{ "cell", "fs", "python" }) |module| {
+        var total = try size(io, "bindings/ts/dist/internal/zembed-jobs.wasm");
+        inline for (.{ "cell", "sh", "python" }) |module| {
             total += try size(io, "zig-out/bin/zembed-" ++ module ++ ".wasm");
         }
         return .{
@@ -53,15 +53,16 @@ fn run(io: Io, target: Stack, arg: Text) !Pair {
     const n = target.command.len;
     @memcpy(argv[0..n], target.command);
     argv[n] = arg;
-    const gpa = std.heap.smp_allocator;
-    const child = try std.process.run(gpa, io, .{
+    // Keep pipe growth off the shared allocator during a burst.
+    var storage: [64 << 10]u8 = undefined;
+    var scratch = std.heap.FixedBufferAllocator.init(&storage);
+    const child = try std.process.run(scratch.allocator(), io, .{
         .argv = argv[0 .. n + 1],
+        .reserve_amount = 4096,
         .stdout_limit = .limited(4096),
         .stderr_limit = .limited(8192),
         .timeout = .{ .duration = .{ .clock = .awake, .raw = .fromSeconds(60) } },
     });
-    defer gpa.free(child.stdout);
-    defer gpa.free(child.stderr);
     if (child.term != .exited or child.term.exited != 0 or child.stderr.len != 0) {
         std.debug.print("{s} {s}: {any} {s}\n", .{ target.name, arg, child.term, child.stderr });
         return error.WorkerFailed;
@@ -170,7 +171,10 @@ const Series = struct {
 };
 
 pub fn main(init: std.process.Init) !void {
-    const io = init.io;
+    // Concurrent spawns must not serialize on the driver's safe allocator.
+    var pool = Io.Threaded.init(std.heap.page_allocator, .{ .environ = init.minimal.environ });
+    defer pool.deinit();
+    const io = pool.io();
     const arena = init.arena.allocator();
     const args = try init.minimal.args.toSlice(arena);
     if (args.len < 4 or args.len > 8) return error.ExpectedRoundsCsvAndStacks;

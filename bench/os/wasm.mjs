@@ -1,4 +1,4 @@
-/** Run examples/programs.zig through the compiled TypeScript SDK and Python bridge. @module */
+/** Run examples/programs.zig through the compiled TypeScript SDK. @module */
 import assert from 'node:assert/strict'
 import * as fs from 'node:fs/promises'
 import { Os } from '../../bindings/ts/dist/lite/index.js'
@@ -8,62 +8,21 @@ const mode = process.argv[2]
 assert(['check', '1', '10', '50'].includes(mode))
 const now = process.hrtime.bigint
 const decoder = new TextDecoder('utf-8', { fatal: true })
-const encoder = new TextEncoder()
-const [cell, volume, python] = await Promise.all(['cell', 'fs', 'python'].map(async name => {
+const [cell, volume, python] = await Promise.all(['cell', 'sh', 'python'].map(async name => {
   const url = new URL(`../../zig-out/bin/zembed-${name}.wasm`, import.meta.url)
   return WebAssembly.compile(await fs.readFile(url))
 }))
 
 async function create() {
-  const py = new WebAssembly.Instance(python).exports
-  const os = await Os.create({
+  return Os.create({
     files: { '/work/input.json': '[31,11]' },
     programs: [
       programs.javascript({ module: cell }),
       programs.fs({ module: volume }),
       programs.sh(),
+      programs.python({ module: python }),
     ],
   })
-  return { os, py }
-}
-
-// The SDK lacks py. Only the scoped SDK volume answers src/python/bridge.zig requests.
-async function reply(files, request) {
-  const { data, id, kind, path } = request
-  try {
-    if (kind === 'read') {
-      const bytes = await files.readFile({ path })
-      return { id, status: 'ok', data: decoder.decode(bytes) }
-    }
-    assert.equal(kind, 'append')
-    const result = await files.appendFile({ data, path })
-    assert.equal(result.status, 'committed')
-    return { id, status: 'ok' }
-  } catch (error) {
-    if (!(error instanceof Os.HostError)) throw error
-    if (error.code === 'not-found') return { id, status: 'missing' }
-    if (error.code === 'denied') return { id, status: 'denied' }
-    throw error
-  }
-}
-
-async function runPython(py, options) {
-  function exchange(call, frame) {
-    const bytes = encoder.encode(JSON.stringify(frame))
-    assert(bytes.length <= 256 << 10)
-    new Uint8Array(py.memory.buffer, py.py_input(), bytes.length).set(bytes)
-    const length = call(bytes.length)
-    assert(length > 0)
-    return JSON.parse(decoder.decode(new Uint8Array(py.memory.buffer, py.py_output(), length)))
-  }
-
-  let result = exchange(py.py_start, { argv: ['python', '-c', options.source] })
-  // Python reads numbers, opens log with an empty append, then appends the sum.
-  for (let i = 0; i < 3 && result.kind; i++) {
-    result = exchange(py.py_resume, await reply(options.files, result))
-  }
-  assert(!result.kind)
-  return result
 }
 
 function suspend(os) {
@@ -77,16 +36,14 @@ function suspend(os) {
   }
 }
 
-async function run(machine) {
-  const { os, py } = machine
+async function run(os) {
   const snapshot = suspend(os)
-  const worker = os.scope({ programs: ['fs', 'sh', 'jq', 'sort', 'cat'] })
+  const worker = os.scope({ programs: ['fs', 'sh', 'jq', 'sort', 'cat', 'py'] })
   const sorted = await worker.sh.exec({ source: "jq -r '.[]' < input.json | sort -n > numbers" })
   assert.equal(sorted.exitCode, 0)
   assert.equal(sorted.stderr.length + sorted.stdout.length, 0)
   assert.equal(decoder.decode(await worker.fs.readFile({ path: 'numbers' })), '11\n31\n')
-  const result = await runPython(py, {
-    files: worker.fs,
+  const result = await worker.py.exec({
     source: `total = sum(map(int, open('numbers').read().splitlines()))
 with open('log', 'a') as f:
     f.write(str(total))`,
@@ -125,9 +82,8 @@ with open('log', 'a') as f:
   }
 }
 
-async function check(machine) {
-  await run(machine)
-  const { os, py } = machine
+async function check(os) {
+  await run(os)
   const reader = os.scope({ permissions: { read: ['/work'] } })
   const denied = { name: 'Os.HostError', code: 'denied' }
   const restricted = os.scope({ programs: ['fs', 'sh'] })
@@ -137,7 +93,7 @@ async function check(machine) {
   await assert.rejects(os.sh.exec({ source: '/bin/echo hi' }), { code: 'unsupported' })
   const sources = ["open('/etc/hosts').read()", "open('log', 'a').write('X')"]
   for (const source of sources) {
-    const result = await runPython(py, { files: reader.fs, source })
+    const result = await reader.py.exec({ source })
     assert.notEqual(result.code, 0)
     assert.match(result.stderr, /PermissionError/)
   }
@@ -159,12 +115,12 @@ async function pass(fleet, count) {
   if (cold) {
     for (let i = 0; i < count; i++) fleet.push(await create())
   }
-  for (const machine of fleet) {
+  for (const os of fleet) {
     if (!cold) {
-      const reset = await machine.os.fs.writeFile({ data: '', mode: 'replace', path: 'log' })
+      const reset = await os.fs.writeFile({ data: '', mode: 'replace', path: 'log' })
       assert.equal(reset.status, 'committed')
     }
-    const result = await run(machine)
+    const result = await run(os)
     bytes += result.bytes
     resume += result.resume
     answer = result.answer
@@ -186,5 +142,5 @@ try {
     await pass(fleet, Number(mode))
   }
 } finally {
-  for (const machine of fleet) await machine.os.close()
+  for (const os of fleet) await os.close()
 }
