@@ -38,6 +38,9 @@ import { javascript } from 'zembed/programs'
 await using os = await Os.create({
   programs: [javascript({ tools: { price: () => 21 } })],
 })
+
+const result = await os.js.exec({ source: 'text(2 * await tools.price())' })
+console.log(result.output)
 ```
 
 **[Zig](examples/os.zig)**
@@ -54,12 +57,19 @@ await using os = await Os.create({
     defer os.deinit();
 ```
 
+```zig
+    const view = try os.scope(.{ .tools = &.{"price"} });
+    var result = try view.js.exec(.{ .source = "text(2 * await tools.price())" });
+    defer result.deinit();
+```
+
 **[Rust](bindings/rust/examples/os.rs)**
 
 ```rust
     let price: Tool<'static> = Box::new(|_, _| Box::pin(async { Ok(json!(21)) }));
-    let os = Os::with_program(os::javascript([("price".into(), price)].into()))
-        .map_err(io::Error::other)?;
+    let os = Os::with_program(os::javascript([("price".into(), price)].into()))?;
+
+    let result = os.js.exec("text(2 * await tools.price())").await?;
 ```
 
 ## Installation
