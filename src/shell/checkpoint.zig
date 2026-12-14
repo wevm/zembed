@@ -27,6 +27,7 @@ pub const Input = struct {
     maxBytes: u32,
     reply: ?Bytes = null,
     revision: ?u32 = null,
+    missing: bool = false,
 
     fn request(self: Input) !shell.Slice {
         if (self.job.len == 0 or self.job.len > 64) return error.InvalidHead;
@@ -67,7 +68,8 @@ pub const Input = struct {
 
 pub const Effect = struct {
     id: Bytes,
-    op: enum(u32) { read, append, replace },
+    op: enum(u32) { read, append, replace, create },
+    lookup: bool,
     path: Bytes,
     bytes: Bytes,
     expectedRevision: ?u32 = null,
@@ -96,26 +98,32 @@ fn seal(output: []u8, len: u32, revision: u32) Bytes {
 pub fn advance(arena: std.mem.Allocator, input: Input, old: Bytes, output: []u8) !Output {
     var req = try input.request();
     var expected: u32 = 0;
+    // A portable head starts with the length 8. Prefix only a confirmed absence
+    // with 'C', keeping every revision and all existing effect IDs available.
+    const create = old.len > header and old[header] == 'C';
     if (old.len != 0) {
         if (old.len <= header or old.len > capacity) return error.InvalidHead;
         if (!std.mem.eql(u8, &digest(old[32..]), old[0..32])) return error.InvalidHead;
         expected = std.mem.readInt(u32, old[32..36], .little);
-        req.previous = .{ .bytes = old[header..], .digest = digest(old[header..]) };
+        if (create and expected != 0) return error.InvalidHead;
+        const saved = old[header + @as(u32, @intFromBool(create)) ..];
+        req.previous = .{ .bytes = saved, .digest = digest(saved) };
     }
     const body = output[header..];
     var step = try shell.advance(arena, req, body);
     if (step.restored and step.intent != null) {
         const intent = step.intent.?;
         const file = intent.file;
-        if (file.kind != .write and expected != 0) return error.InvalidHead;
+        if (file.kind != .write and (create or expected != 0)) return error.InvalidHead;
         if (file.kind != .read and input.rights != 3) return error.Denied;
         if (file.data.len > input.maxBytes) return error.Limit;
-        const lookup = file.kind == .write and expected == 0;
+        const lookup = file.kind == .write and expected == 0 and !create;
         const effect: Effect = .{
+            .lookup = lookup,
             .id = try arena.dupe(u8, &std.fmt.bytesToHex(old[0..32].*, .lower)),
             .op = switch (@as(u32, @backingInt(file.kind))) {
                 0 => .read,
-                1 => if (lookup) .read else .replace,
+                1 => if (lookup) .read else if (create) .create else .replace,
                 2 => .append,
                 else => return error.Unsupported,
             },
@@ -131,6 +139,13 @@ pub fn advance(arena: std.mem.Allocator, input: Input, old: Bytes, output: []u8)
             input.maxBytes,
             expected,
         ) != 0) return error.Denied;
+        if (input.missing) {
+            if (!lookup or input.reply != null or input.revision != null) return error.InvalidHead;
+            if (old.len == capacity) return error.Limit;
+            body[0] = 'C';
+            @memcpy(body[1..][0 .. old.len - header], old[header..]);
+            return .{ .head = seal(output, @intCast(old.len - header + 1), 0) };
+        }
         const bytes = input.reply orelse return .{ .effect = effect };
         const revision = input.revision orelse return error.InvalidHead;
         if (revision == 0 or bytes.len > input.maxBytes) return error.InvalidHead;
@@ -148,7 +163,7 @@ pub fn advance(arena: std.mem.Allocator, input: Input, old: Bytes, output: []u8)
             .reply = .{ .ok = if (file.kind == .read) bytes else "" },
         };
         step = try shell.advance(arena, req, body);
-    } else if (expected != 0 or input.reply != null) return error.InvalidHead;
+    } else if (create or expected != 0 or input.reply != null or input.missing) return error.InvalidHead;
     return .{
         .head = if (step.restored) "" else seal(output, @intCast(step.head.bytes.len), 0),
         .result = if (step.result) |r| .{ .stdout = r.stdout, .stderr = r.stderr, .exitCode = r.status } else null,
@@ -188,7 +203,7 @@ export fn zsh_step(p: [*]const u8, n: u32, out: [*]u8, cap: u32) i32 {
             e.id, @tagName(e.op), std.json.fmt(e.path, .{}), std.json.fmt(e.bytes, arrays),
         }) catch return -3;
         if (e.expectedRevision) |rev| w.print(",\"expectedRevision\":{d}", .{rev}) catch return -3;
-        w.writeAll("}}") catch return -3;
+        w.writeAll(if (e.lookup) "},\"lookup\":true}" else "}}") catch return -3;
     } else if (result.result) |r| {
         w.print("{{\"result\":{f}}}", .{std.json.fmt(r, arrays)}) catch return -3;
     } else w.writeAll("{}") catch return -3;

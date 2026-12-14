@@ -31,6 +31,7 @@ fn rpc(line: &str) -> Result<String, Error> {
     match response.as_str() {
         "uncertain" => Err(Error::Uncertain),
         "conflict" => Err(Error::Conflict),
+        "not-found" => Err(Error::NotFound),
         "denied" => Err(Error::Denied),
         _ => Ok(response),
     }
@@ -45,6 +46,10 @@ fn hex(bytes: &[u8]) -> String {
 }
 
 impl Worker for Pipe {
+    fn supports_create(&self) -> bool {
+        true
+    }
+
     fn binding(&self) -> Binding {
         self.0.clone()
     }
@@ -61,7 +66,7 @@ impl Worker for Pipe {
     fn execute(&self, epoch: u32, request: &Request) -> Result<Reply, Error> {
         let op = match request.op {
             Op::Append => "append",
-            Op::Create => return Err(Error::Unsupported),
+            Op::Create => "create",
             Op::Read => "read",
             Op::Replace => "replace",
         };

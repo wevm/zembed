@@ -1,5 +1,5 @@
 /** Decode shell replies and drive a portable checkpoint through a scoped mount. @module */
-import type * as Mount from '../Mount.js'
+import * as Mount from '../Mount.js'
 import { HostError } from '../Os.js'
 import type { Advance, Result } from '../Shell.js'
 import * as Wasm from './Wasm.js'
@@ -124,8 +124,15 @@ export async function advance(options: Advance, policy: Policy): Promise<Result 
     if (!row) throw new HostError('invalid')
     const effect = request(next.reply.effect)
     const session = await claim()
-    const { bytes, revision } = await session.execute(effect)
-    next = step(wasm, { head, message: { ...message, reply: Array.from(bytes), revision } })
+    const lookup = 'lookup' in next.reply && next.reply.lookup === true
+    const receipt = await session.execute(effect).catch((error: unknown) => {
+      if (lookup && error instanceof Mount.MountError && error.code === 'not-found') return null
+      throw error
+    })
+    const outcome = receipt
+      ? { reply: Array.from(receipt.bytes), revision: receipt.revision }
+      : { missing: true }
+    next = step(wasm, { head, message: { ...message, ...outcome } })
     if ('effect' in next.reply) throw new HostError('invalid')
   }
 

@@ -45,6 +45,7 @@ struct Input<'a> {
     incarnation: &'a str,
     rights: u8,
     max_bytes: u32,
+    missing: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     reply: Option<Vec<u8>>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -71,6 +72,8 @@ enum Step {
     Pending {
         #[serde(with = "Effect")]
         effect: mount::Request,
+        #[serde(default)]
+        lookup: bool,
     },
     Done {
         result: Output,
@@ -148,6 +151,7 @@ impl Shell {
             incarnation: &mount.binding.incarnation,
             rights: 1 | (u8::from(mount.grants.write) << 1),
             max_bytes: mount.grants.max_bytes,
+            missing: false,
             reply: None,
             revision: None,
         })
@@ -175,16 +179,21 @@ impl Shell {
         };
         let mut frame = input.step(head)?;
         let (mut step, mut next) = decode(&frame)?;
-        if let Step::Pending { effect } = step {
+        if let Step::Pending { effect, lookup } = step {
             if head.is_empty() || !next.is_empty() {
                 return Err(AdvanceError::Invalid);
             }
             drop(frame);
-            let reply = mount::Session::claim(self.mount.as_deref(), &self.shared)
-                .and_then(|session| session.execute(&effect))
+            let session = mount::Session::claim(self.mount.as_deref(), &self.shared)
                 .map_err(|err| AdvanceError::Host(HostError::Mount(err)))?;
-            input.reply = Some(reply.bytes);
-            input.revision = Some(reply.revision);
+            match session.execute(&effect) {
+                Ok(reply) => {
+                    input.reply = Some(reply.bytes);
+                    input.revision = Some(reply.revision);
+                }
+                Err(mount::Error::NotFound) if lookup => input.missing = true,
+                Err(err) => return Err(AdvanceError::Host(HostError::Mount(err))),
+            }
             frame = input.step(head)?;
             (step, next) = decode(&frame)?;
         }

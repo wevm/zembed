@@ -22,7 +22,7 @@ pub fn main(init: std.process.Init) !void {
         .mount = .{
             .binding = pipe.identity,
             .grants = .{ .read = true, .write = std.mem.eql(u8, args[3], "true"), .max_bytes = 128 },
-            .worker = .{ .context = &pipe, .binding = binding, .claim = claim, .execute = execute },
+            .worker = .{ .context = &pipe, .binding = binding, .claim = claim, .execute = execute, .supports_create = true },
         },
     });
     defer os.deinit();
@@ -53,6 +53,7 @@ fn rpc(ctx: *anyopaque, line: Bytes) M.Error!Bytes {
     const reply = (pipe.input.takeDelimiter('\n') catch return error.Unavailable) orelse return error.Unavailable;
     if (std.mem.eql(u8, reply, "uncertain")) return error.Uncertain;
     if (std.mem.eql(u8, reply, "conflict")) return error.Conflict;
+    if (std.mem.eql(u8, reply, "not-found")) return error.NotFound;
     return reply;
 }
 

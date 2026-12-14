@@ -22,6 +22,8 @@ const hosts = Object.keys(programs) as Sdk[]
 const grants = { maxBytes: 128, read: true, write: true }
 const path = '/w/log'
 const append = 'printf AB >> /w/log'
+const create = 'printf AB > /w/log'
+const empty = "printf '' > /w/log"
 const script = 'x=AB; printf %s "$x" >> /w/log || printf BAD; cat /w/log | cat; printf %s "$x"'
 
 function fixture(db: DatabaseSync, interrupt = false) {
@@ -40,10 +42,10 @@ function fixture(db: DatabaseSync, interrupt = false) {
     published,
     trace,
     workspace,
-    async peer(data: string) {
+    async peer(data: string, op: 'append' | 'create' = 'append') {
       const epoch = await workspace.claim(binding, grants)
       const bytes = Buffer.from(data)
-      return workspace.execute(epoch, { bytes, id: `peer-${data}`, op: 'append', path })
+      return workspace.execute(epoch, { bytes, id: `peer-${data}`, op, path })
     },
   }
 }
@@ -82,25 +84,27 @@ function request(fields: readonly string[], epoch: number): Mount.Request {
     assert.equal(data, 'X')
     return { bytes, expectedRevision: 1, id, op, path }
   }
-  assert.ok(op === 'append' || op === 'read')
+  assert.ok(op === 'append' || op === 'read' || op === 'create')
   assert.equal(revision, '0')
-  assert.equal(data, op === 'append' ? 'AB' : '')
+  if (op !== 'create') assert.equal(data, op === 'append' ? 'AB' : '')
   return { bytes, id, op, path }
 }
 
 type Run = {
+  cutMissing?: boolean
+  cutSave?: string
   fixture: Fixture
   incarnation?: string
   loseSave?: number
-  result: 'cut' | 'denied' | 'uncertain' | 'conflict' | 'ABCAB' | 'AB'
+  result: 'cut' | 'denied' | 'uncertain' | 'conflict' | 'ABCAB' | 'AB' | ''
   source: string
   write?: boolean
 }
 
 function terminal(options: Run, line: string) {
   const { result, source } = options
-  assert.notEqual(result, 'cut')
-  const expected = result === 'AB' || result === 'ABCAB'
+  assert.notEqual(result, 'cut', `${source} ended before SIGKILL: ${line}`)
+  const expected = result === 'AB' || result === 'ABCAB' || result === ''
     ? `done\t0\t${Buffer.from(result).toString('hex')}\t`
     : `error\t${result}`
   assert.equal(line, expected, source)
@@ -136,6 +140,7 @@ async function drive(sdk: Sdk, options: Run) {
         assert.notEqual(response, 'conflict')
         token = Number.parseInt(response, 10)
         if (op === 'save') trace.push(frame.value)
+        if (frame.value === options.cutSave) break
         const lost = op === 'save' && token === options.loseSave
         proc.stdin.write(lost ? 'uncertain\n' : `${response}\n`)
       } else if (op === 'claim') {
@@ -147,17 +152,21 @@ async function drive(sdk: Sdk, options: Run) {
         const effect = request(fields, epoch)
         effects.push(effect)
         trace.push(frame.value)
+        if (effect.op === 'create')
+          assert.equal(Buffer.from(effect.bytes).toString(), source === empty ? '' : 'AB')
         const response = await execute(workspace, { effect, epoch })
-        if (result === 'cut') {
-          assert.equal(response, '1\tAB')
+        if (result === 'cut' && (options.cutMissing || response !== 'not-found')) {
+          assert.equal(options.cutSave, undefined)
+          if (options.cutMissing) assert.equal(response, 'not-found')
+          else assert.equal(response, source === empty ? '1\t' : '1\tAB')
           assert.ok(state.published.includes(effect.id))
           assert.ok(token > 0)
-          assert.ok(proc.kill('SIGKILL'))
           break
         }
         proc.stdin.write(`${response}\n`)
       }
     }
+    if (result === 'cut') assert.ok(proc.kill('SIGKILL'))
     assert.ok((await lines.next()).done)
     assert.deepEqual(await closed, result === 'cut' ? [null, 'SIGKILL'] : [0, null])
     return { effects, token }
@@ -171,17 +180,22 @@ async function drive(sdk: Sdk, options: Run) {
 async function execute(workspace: Mount.Worker, options: { effect: Mount.Request; epoch: number }) {
   try {
     const reply = await workspace.execute(options.epoch, options.effect)
+    if (options.effect.op === 'create') {
+      assert.equal(reply.revision, 1)
+      assert.deepEqual(Buffer.from(reply.bytes), options.effect.bytes)
+    }
     return `${reply.revision}\t${Buffer.from(reply.bytes).toString()}`
   } catch (error) {
     assert.ok(error instanceof Mount.MountError)
+    if (error.code === 'not-found' && options.effect.op === 'read') return error.code
     assert.ok(error.code === 'uncertain' || error.code === 'conflict')
     return error.code
   }
 }
 
-function current(db: DatabaseSync) {
+function current(db: DatabaseSync, expected = { hex: '414243', revision: 2 }) {
   const rows = db.prepare('SELECT path, hex(bytes), revision FROM files').all()
-  assert.deepEqual(rows.map(row => Object.values(row)), [[path, '414243', 2]])
+  assert.deepEqual(rows.map(row => Object.values(row)), [[path, expected.hex, expected.revision]])
 }
 
 async function transfer(from: Sdk, to: Sdk) {
@@ -226,18 +240,59 @@ async function widen(from: Sdk, to: Sdk) {
   return run.fixture.trace
 }
 
-async function uncertain(from: Sdk, to: Sdk) {
+async function uncertain(pair: { from: Sdk; to: Sdk }, source: string) {
   using db = new DatabaseSync(':memory:')
-  const run = { fixture: fixture(db, true), result: 'uncertain', source: append } as const
-  const first = await drive(from, run)
-  const next = await drive(to, run)
-  assert.deepEqual(first.effects.map(item => item.op), ['append'])
-  assert.deepEqual(next.effects, first.effects)
-  assert.deepEqual(run.fixture.published, [])
+  const run = { fixture: fixture(db, true), result: 'uncertain', source } as const
+  const first = await drive(pair.from, run)
+  const next = await drive(pair.to, run)
+  const ops = source === append ? ['append'] : ['read', 'create']
+  assert.deepEqual(first.effects.map(item => item.op), ops)
+  assert.deepEqual(next.effects, first.effects.slice(-1))
+  assert.deepEqual(run.fixture.published, source === append ? [] : [first.effects[0]!.id])
   assert.equal(db.prepare('SELECT * FROM files').get(), undefined)
   const pending = db.prepare('SELECT id FROM journal WHERE revision IS NULL').all()
-  assert.deepEqual(pending.map(row => row.id), [first.effects[0]!.id])
+  assert.deepEqual(pending.map(row => row.id), [first.effects.at(-1)!.id])
   return run.fixture.trace
+}
+
+async function created(pair: { from: Sdk; to: Sdk }, source: string) {
+  using db = new DatabaseSync(':memory:')
+  const state = fixture(db)
+  const run = { fixture: state, source }
+  const cut = await drive(pair.from, { ...run, result: 'cut' })
+  assert.deepEqual(cut.effects.map(item => item.op), ['read', 'create'])
+  const effect = cut.effects[1]!
+  assert.notEqual(cut.effects[0]!.id, effect.id)
+  const head = state.trace.at(-2)!
+  assert.ok(head.startsWith('save\t'))
+  await state.peer('C')
+  const resumed = await drive(pair.to, { ...run, result: '' })
+  assert.deepEqual(resumed.effects, [effect])
+  assert.deepEqual(state.published, [cut.effects[0]!.id, effect.id, 'peer-C'])
+  current(db, { hex: source === empty ? '43' : '414243', revision: 2 })
+  return { effect, head, trace: state.trace }
+}
+
+async function raced(pair: { from: Sdk; to: Sdk; cutMissing: boolean }, saved: Awaited<ReturnType<typeof created>>) {
+  using db = new DatabaseSync(':memory:')
+  const state = fixture(db)
+  const run = { fixture: state, source: create }
+  // Cut either side of the CAS that separates the missing read from create.
+  const boundary = pair.cutMissing ? { cutMissing: true } : { cutSave: saved.head }
+  const cut = await drive(pair.from, { ...run, ...boundary, result: 'cut' })
+  assert.deepEqual(cut.effects.map(item => item.op), ['read'])
+  const read = cut.effects[0]!
+  assert.deepEqual(state.published, [read.id])
+  await state.peer('B', 'create')
+  const resumed = await drive(pair.to, { ...run, result: 'conflict' })
+  assert.deepEqual(resumed.effects, pair.cutMissing ? [read, saved.effect] : [saved.effect])
+  assert.deepEqual(state.published, [read.id, 'peer-B', saved.effect.id])
+  current(db, { hex: '42', revision: 1 })
+  const epoch = await state.workspace.claim(binding, grants)
+  assert.equal(await execute(state.workspace, { effect: read, epoch }), 'not-found')
+  const fresh = { ...read, id: 'fresh' }
+  assert.equal(await execute(state.workspace, { effect: fresh, epoch }), '1\tB')
+  return state.trace
 }
 
 async function ambiguous(pair: { from: Sdk; to: Sdk }, token: number) {
@@ -255,12 +310,19 @@ async function ambiguous(pair: { from: Sdk; to: Sdk }, token: number) {
 
 async function compare(from: Sdk, to: Sdk) {
   const saved = await transfer(from, to)
+  const pair = { from, to }
+  const published = await created(pair, create)
   return [
     saved.trace,
     await replace(from, to),
     await widen(from, to),
-    await uncertain(from, to),
-    await ambiguous({ from, to }, saved.token),
+    await uncertain(pair, append),
+    await ambiguous(pair, saved.token),
+    published.trace,
+    await raced({ ...pair, cutMissing: true }, published),
+    await raced({ ...pair, cutMissing: false }, published),
+    await uncertain(pair, create),
+    (await created(pair, empty)).trace,
   ]
 }
 
@@ -270,7 +332,8 @@ async function main() {
     const traces = await compare(from, to)
     reference ??= traces
     assert.deepEqual(traces, reference, `${from} -> ${to}: checkpoint or request drift`)
-    process.stdout.write(`${from} -> ${to}: AB@1, ABC@2, denied, conflict, uncertain, lost CAS\n`)
+    process.stdout.write(`${from} -> ${to}: AB@1, ABC@2, denied, conflict, uncertain, lost CAS, ` +
+      'create, saved absence, peer create, uncertain create, empty create\n')
   }
 }
 

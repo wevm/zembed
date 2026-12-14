@@ -78,15 +78,19 @@ pub fn advance(policy: anytype, options: Options) Error!?Output {
         var claim: mount.Claim = .{ .options = policy.live.?, .io = shared.io, .closed = &shared.closed, .epoch = 0 };
         const out = try arena.alloc(u8, @min(input.maxBytes, 65536));
         const session = try claim.open();
-        const reply = try session.execute(.{
+        if (session.execute(.{
             .id = effect.id,
             .path = effect.path,
             .bytes = effect.bytes,
             .op = @fromBackingInt(@backingInt(effect.op)),
             .expected_revision = effect.expectedRevision,
-        }, out);
-        input.reply = reply.bytes;
-        input.revision = reply.revision;
+        }, out)) |reply| {
+            input.reply = reply.bytes;
+            input.revision = reply.revision;
+        } else |err| {
+            if (!effect.lookup or err != error.NotFound) return err;
+            input.missing = true;
+        }
         step = bridge.advance(arena, input, head, buffer) catch |err| return failure(err);
     }
     if (shared.closed.isSet()) return error.Closed;

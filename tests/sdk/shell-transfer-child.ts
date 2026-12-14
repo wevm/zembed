@@ -30,11 +30,13 @@ const worker: Mount.Worker = {
     const { bytes, expectedRevision, id, op, path } = request
     const data = Buffer.from(bytes).toString()
     const response = await rpc(['execute', epoch, op, id, path, data, expectedRevision ?? 0])
-    if (response === 'uncertain' || response === 'conflict') throw new Mount.MountError(response)
+    if (response === 'uncertain' || response === 'conflict' || response === 'not-found')
+      throw new Mount.MountError(response)
     const [revision, value] = response.split('\t')
     assert.ok(value !== undefined)
     return { bytes: Buffer.from(value), revision: Number(revision) }
   },
+  supportsCreate: true,
 }
 
 const store: Recovery.Store = {
