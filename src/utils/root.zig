@@ -132,12 +132,26 @@ pub fn runStream(name: []const u8, options: Options) Error!Result {
     return dispatch(stream_groups, name, options);
 }
 
+// Indirect calls keep Wasm optimizers from merging every utility into the dispatcher.
+const Group = struct {
+    names: []const []const u8,
+    accepts: *const fn ([]const u8, c.Args) bool,
+    run: *const fn ([]const u8, c.Context) c.Error!u8,
+};
+
 fn dispatch(comptime registry: anytype, name: []const u8, options: Options) Error!Result {
     if (options.stdin.len > 16 << 20) return error.Limit;
     var scratch = std.heap.FixedBufferAllocator.init(options.scratch);
     var out = std.Io.Writer.fixed(options.stdout);
     var err = std.Io.Writer.fixed(options.stderr);
-    inline for (registry) |group| {
+    const table = comptime blk: {
+        var entries: [registry.len]Group = undefined;
+        for (registry, 0..) |g, i| {
+            entries[i] = .{ .names = &g.names, .accepts = g.accepts, .run = g.run };
+        }
+        break :blk entries;
+    };
+    for (&table) |group| {
         for (group.names) |key| {
             if (!std.mem.eql(u8, key, name)) continue;
             if (!bounded(options.args) or !group.accepts(name, options.args)) return error.Unsupported;

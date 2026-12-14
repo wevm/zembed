@@ -32,45 +32,61 @@ fn literal(s: Bytes) bool {
     return std.mem.findAny(u8, s, "^$.[](){}*+?|\\\n") == null;
 }
 
-const Plan = union(enum) { jq: Filter, grep: Search, sed: Edit, awk: Print };
+// Dispatch before parsing so Wasm compiles only the selected grammar and evaluator.
+const Selector = struct {
+    check: *const fn (Bytes, c.Args) ?Input,
+    run: *const fn (Bytes, c.Context) c.Error!u8,
 
-fn parse(name: Bytes, args: c.Args) ?Plan {
+    const Input = enum { stream, file_allowed };
+
+    fn from(comptime T: type) Selector {
+        const Impl = struct {
+            fn parse(name: Bytes, args: c.Args) ?T {
+                if (T == Search) return T.parseArgs(name, args);
+                return T.parseArgs(args);
+            }
+
+            fn check(name: Bytes, args: c.Args) ?Input {
+                const plan = parse(name, args) orelse return null;
+                // A lone jq operand is a program, even when its syntax is unsupported.
+                if (T == Filter and (!plan.program or plan.null_input)) return .stream;
+                if ((T == Filter or T == Edit) and eq(args[args.len - 1], "-")) return .stream;
+                return .file_allowed;
+            }
+
+            fn execute(name: Bytes, ctx: c.Context) c.Error!u8 {
+                const plan = parse(name, ctx.args) orelse return error.Unsupported;
+                if (ctx.stdin.len > 16 << 20) return error.Limit;
+                return plan.apply(ctx);
+            }
+        };
+        return .{ .check = Impl.check, .run = Impl.execute };
+    }
+};
+
+fn selector(name: Bytes, args: c.Args) ?Selector {
     if (args.len > 32) return null;
     for (args) |arg| if (arg.len > 4096) return null;
-    if (eq(name, "jq")) return .{ .jq = Filter.parseArgs(args) orelse return null };
-    if (eq(name, "sed")) return .{ .sed = Edit.parseArgs(args) orelse return null };
-    for (awk_names) |alias| {
-        if (eq(alias, name)) return .{ .awk = Print.parseArgs(args) orelse return null };
-    }
-    for (grep_names) |alias| {
-        if (eq(alias, name)) return .{ .grep = Search.parseArgs(name, args) orelse return null };
-    }
+    if (eq(name, "jq")) return Selector.from(Filter);
+    if (eq(name, "sed")) return Selector.from(Edit);
+    for (awk_names) |alias| if (eq(alias, name)) return Selector.from(Print);
+    for (grep_names) |alias| if (eq(alias, name)) return Selector.from(Search);
     return null;
 }
 
 pub fn accepts(name: Bytes, args: c.Args) bool {
-    return parse(name, args) != null;
+    const s = selector(name, args) orelse return false;
+    return s.check(name, args) != null;
 }
 
 pub fn acceptsFile(name: Bytes, args: c.Args) bool {
-    const plan = parse(name, args) orelse return false;
-    return switch (plan) {
-        // A lone jq operand is a program, even when its syntax is unsupported.
-        .jq => |filter| filter.program and !filter.null_input and !eq(args[args.len - 1], "-"),
-        .sed => !eq(args[args.len - 1], "-"),
-        .grep, .awk => true,
-    };
+    const s = selector(name, args) orelse return false;
+    return s.check(name, args) == .file_allowed;
 }
 
 pub fn run(name: Bytes, ctx: c.Context) c.Error!u8 {
-    const plan = parse(name, ctx.args) orelse return error.Unsupported;
-    if (ctx.stdin.len > 16 << 20) return error.Limit;
-    return switch (plan) {
-        .jq => |filter| filter.apply(ctx),
-        .sed => |edit| edit.apply(ctx),
-        .awk => |print| print.apply(ctx),
-        .grep => |search| search.apply(ctx),
-    };
+    const s = selector(name, ctx.args) orelse return error.Unsupported;
+    return s.run(name, ctx);
 }
 
 const Lines = struct {
@@ -784,6 +800,40 @@ const Filter = struct {
         return std.ascii.isAlphabetic(ch) or ch == '_';
     }
 
+    // Borrow unescaped scalars. The full decoder handles any other token, including
+    // strings with commas, before the filter emits a single value.
+    fn simpleScalar(token: Bytes) ?Value {
+        if (token.len == 0) return null;
+        if (eq(token, "true")) return .{ .bool = true };
+        if (eq(token, "false")) return .{ .bool = false };
+        if (eq(token, "null")) return .null;
+        if (token[0] == '"') {
+            if (token.len < 2 or token[token.len - 1] != '"') return null;
+            const bytes = token[1 .. token.len - 1];
+            for (bytes) |ch| if (ch < 32 or ch >= 128 or ch == '"' or ch == '\\') return null;
+            return .{ .string = bytes };
+        }
+        const digits = if (token[0] == '-') token[1..] else token;
+        if (digits.len == 0 or (digits.len > 1 and digits[0] == '0')) return null;
+        for (digits) |ch| if (!std.ascii.isDigit(ch)) return null;
+        return .{ .number_string = token };
+    }
+
+    fn flatArray(input: Bytes, alloc: std.mem.Allocator) c.Error!?Value {
+        if (input.len < 2 or input[0] != '[' or input[input.len - 1] != ']') return null;
+        var items: [16]Value = undefined;
+        const inner = trim(input[1 .. input.len - 1]);
+        var tokens = std.mem.splitScalar(u8, inner, ',');
+        var count: u32 = 0;
+        if (inner.len != 0) while (tokens.next()) |token| {
+            if (count == items.len) return null;
+            items[count] = simpleScalar(trim(token)) orelse return null;
+            count += 1;
+        };
+        const values = try alloc.dupe(Value, items[0..count]);
+        return .{ .array = std.json.Array.fromOwnedSlice(alloc, values) };
+    }
+
     fn apply(self: Filter, ctx: c.Context) c.Error!u8 {
         var f = self;
         for (f.steps[0..f.len]) |*step| {
@@ -803,6 +853,14 @@ const Filter = struct {
         var arena = std.heap.ArenaAllocator.init(ctx.allocator);
         defer arena.deinit();
         const alloc = arena.allocator();
+        // Keep large documents on the full decoder so token copies still count
+        // against the utility's scratch limit. Only borrow up to one page.
+        if (!self.slurp and input.len <= 4096) {
+            if (try flatArray(input, alloc)) |root| {
+                try f.select(root, ctx, alloc, &status);
+                return if (self.exit or status == 5) status else 0;
+            }
+        }
         var batch = std.json.Array.init(alloc);
         while (input.len != 0) {
             var scanner = std.json.Scanner.initCompleteInput(alloc, input);

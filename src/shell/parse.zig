@@ -350,6 +350,19 @@ const Parser = struct {
         assert(p.i < p.source.len);
         p.words += 1;
         const start = p.i;
+        // A whole single-quoted word has no escapes or expansions. Adjacent text
+        // still needs the scanner to join the quoted and unquoted fragments.
+        if (p.source[start] == '\'') {
+            const end = mem.findScalarPos(u8, p.source, start + 1, '\'') orelse return error.Syntax;
+            if (end + 1 == p.source.len or boundary(p.source[end + 1])) {
+                p.i = @intCast(end + 1);
+                return p.accept(f, .{
+                    .offset = start,
+                    .raw = p.source[start..p.i],
+                    .text = p.source[start + 1 .. end],
+                });
+            }
+        }
         while (p.i < p.source.len) : (p.i += 1) {
             const class = word_class[p.source[p.i]];
             if (class == .boundary) break;

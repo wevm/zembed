@@ -101,7 +101,7 @@ pub const State = struct {
     }
 
     fn expand(self: *State, word: Word) Error!Bytes {
-        if (!word.dynamic) return word.text;
+        assert(word.dynamic);
         const raw = word.raw;
         var quote: u8 = 0;
         var out: std.ArrayList(u8) = .empty;
@@ -143,7 +143,7 @@ pub const State = struct {
     pub fn assign(self: *State, words: []const Word) Error!void {
         for (words) |w| {
             const key = assignment(w) orelse return error.Unsupported;
-            const value = try self.expand(w);
+            const value = if (w.dynamic) try self.expand(w) else w.text;
             try self.variables.put(self.gpa, key, value[key.len + 1 ..]);
         }
     }
@@ -171,7 +171,9 @@ pub const State = struct {
         const args = try self.gpa.alloc(Bytes, words.len - 1);
         var expanded = false;
         for (args, words[1..]) |*arg, word| {
-            expanded = expanded or word.dynamic;
+            arg.* = word.text;
+            if (!word.dynamic) continue;
+            expanded = true;
             arg.* = try self.expand(word);
         }
         if (piped and workspace(name)) return error.Unsupported;

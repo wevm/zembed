@@ -40,8 +40,35 @@ const Options = struct {
     }
 };
 
+// Share the option scanner, but compile only the selected validator and filter on first use.
+const Command = struct {
+    flags: [2]Str,
+    check: *const fn (*Options) bool,
+    apply: *const fn (c.Context, *const Options) c.Error!u8,
+
+    fn from(comptime name: Str) Command {
+        const Impl = struct {
+            fn check(o: *Options) bool {
+                return validate(name, o);
+            }
+
+            fn apply(ctx: c.Context, o: *const Options) c.Error!u8 {
+                return execute(name, ctx, o);
+            }
+        };
+        return .{ .flags = grammar(name), .check = Impl.check, .apply = Impl.apply };
+    }
+};
+
+const commands = blk: {
+    @setEvalBranchQuota(10000);
+    var entries: [names.len]Command = undefined;
+    for (names, 0..) |name, i| entries[i] = Command.from(name);
+    break :blk entries;
+};
+
 // The first string lists switches and the second lists flags that consume a value.
-fn grammar(name: Str) ?[2]Str {
+fn grammar(comptime name: Str) [2]Str {
     if (eq(name, "sort")) return .{ "bfnrsuzC", "kt" };
     if (eq(name, "uniq")) return .{ "cdiuz", "fsw" };
     if (eq(name, "wc")) return .{ "clmwL", "" };
@@ -56,11 +83,20 @@ fn grammar(name: Str) ?[2]Str {
     if (eq(name, "fmt")) return .{ "su", "w" };
     if (eq(name, "column")) return .{ "t", "s" };
     if (eq(name, "rev") or eq(name, "tac")) return .{ "", "" };
+    @compileError("missing option grammar for " ++ name);
+}
+
+fn parse(name: Str, args: c.Args, o: *Options) ?*const Command {
+    for (names, &commands) |key, *cmd| {
+        if (!eq(name, key)) continue;
+        if (!scan(name, cmd.flags, args, o) or !cmd.check(o)) return null;
+        return cmd;
+    }
     return null;
 }
 
-fn parse(name: Str, args: c.Args, o: *Options) bool {
-    const switches, const values = grammar(name) orelse return false;
+fn scan(name: Str, flags: [2]Str, args: c.Args, o: *Options) bool {
+    const switches, const values = flags;
     const ends = eq(name, "head") or eq(name, "tail");
     var options = true;
     var i: u32 = 0;
@@ -106,13 +142,12 @@ fn parse(name: Str, args: c.Args, o: *Options) bool {
         const n = o.value('n', o.value('c', "10"));
         if (n.len == 0) return false;
         o.width = number(if (has("+-", n[0])) n[1..] else n) orelse return false;
-        return true;
     }
-    return validate(name, o);
+    return true;
 }
 
-fn validate(name: Str, o: *Options) bool {
-    if (eq(name, "sort")) {
+fn validate(comptime name: Str, o: *Options) bool {
+    if (comptime eq(name, "sort")) {
         if (o.value('t', " ").len != 1) return false;
         if (o.flags['k']) o.key = Key.parseKey(o.value('k', "")) orelse return false;
         if (o.key.numeric or o.key.reverse) {
@@ -122,78 +157,82 @@ fn validate(name: Str, o: *Options) bool {
             o.flags['f'] = false;
         }
         return true;
-    } else if (eq(name, "uniq")) {
+    } else if (comptime eq(name, "uniq")) {
         for ("fsw") |ch| if (number(o.value(ch, "0")) == null) return false;
         return true;
-    } else if (eq(name, "cut")) {
+    } else if (comptime eq(name, "cut")) {
         var ranges: Ranges = .{};
         return ranges.parseList(o);
-    } else if (eq(name, "tr")) {
+    } else if (comptime eq(name, "tr")) {
         var map: Translation = .{};
         return map.prepare(o);
-    } else if (eq(name, "paste")) {
+    } else if (comptime eq(name, "paste")) {
         var list: Set = .{};
         return list.expand(o.value('d', "\t"), true);
-    } else if (eq(name, "column")) {
+    } else if (comptime eq(name, "column")) {
         return o.flags['t'] and o.value('s', " ").len > 0;
-    } else if (eq(name, "nl")) {
+    } else if (comptime eq(name, "nl")) {
         const style = o.value('b', "t");
         if (style.len != 1 or !has("atn", style[0])) return false;
         const format = o.value('n', "rn");
         if (!eq(format, "rn") and !eq(format, "ln") and !eq(format, "rz")) return false;
         for ("iv") |ch| if (number(o.value(ch, "1")) == null) return false;
         o.width = number(o.value('w', "6")) orelse return false;
-    } else if (eq(name, "expand") or eq(name, "unexpand")) {
+    } else if (comptime eq(name, "expand") or eq(name, "unexpand")) {
         o.width = number(o.value('t', "8")) orelse return false;
-    } else if (eq(name, "fold") or eq(name, "fmt")) {
-        o.width = number(o.value('w', if (eq(name, "fold")) "80" else "75")) orelse return false;
+    } else if (comptime eq(name, "fold") or eq(name, "fmt")) {
+        const width = if (comptime eq(name, "fold")) "80" else "75";
+        o.width = number(o.value('w', width)) orelse return false;
     } else return true;
     return o.width > 0 and o.width <= 4096;
 }
 
 pub fn accepts(name: Str, args: c.Args) bool {
     var o: Options = .{};
-    return parse(name, args, &o);
+    return parse(name, args, &o) != null;
 }
 
 /// A dash as an option value does not occupy the single input slot.
 pub fn acceptsFile(name: Str, args: c.Args) bool {
     var o: Options = .{};
-    return parse(name, args, &o) and o.count == 0;
+    return parse(name, args, &o) != null and o.count == 0;
 }
 
 pub fn run(name: Str, ctx: c.Context) c.Error!u8 {
     var options: Options = .{};
-    if (!parse(name, ctx.args, &options)) return error.Unsupported;
+    const cmd = parse(name, ctx.args, &options) orelse return error.Unsupported;
     if (ctx.stdin.len > max_input) return error.Limit;
-    const o = &options;
-    if (eq(name, "sort")) return sort(ctx, o);
-    if (eq(name, "uniq")) {
+    return cmd.apply(ctx, &options);
+}
+
+fn execute(comptime name: Str, ctx: c.Context, o: *const Options) c.Error!u8 {
+    if (comptime eq(name, "sort")) return sort(ctx, o);
+    if (comptime eq(name, "uniq")) {
         try unique(ctx, o);
-    } else if (eq(name, "wc")) {
+    } else if (comptime eq(name, "wc")) {
         try counts(ctx, o);
-    } else if (eq(name, "head") or eq(name, "tail")) {
-        try sliceEnds(ctx, o, eq(name, "tail"));
-    } else if (eq(name, "cut")) {
+    } else if (comptime eq(name, "head") or eq(name, "tail")) {
+        try sliceEnds(ctx, o, comptime eq(name, "tail"));
+    } else if (comptime eq(name, "cut")) {
         try cut(ctx, o);
-    } else if (eq(name, "tr")) {
+    } else if (comptime eq(name, "tr")) {
         try translate(ctx, o);
-    } else if (eq(name, "rev")) {
+    } else if (comptime eq(name, "rev")) {
         try reverse(ctx);
-    } else if (eq(name, "tac")) {
+    } else if (comptime eq(name, "tac")) {
         try tac(ctx);
-    } else if (eq(name, "nl")) {
+    } else if (comptime eq(name, "nl")) {
         try numbered(ctx, o);
-    } else if (eq(name, "paste")) {
+    } else if (comptime eq(name, "paste")) {
         try paste(ctx, o);
-    } else if (eq(name, "expand") or eq(name, "unexpand")) {
-        try tabs(ctx, o, eq(name, "expand"));
-    } else if (eq(name, "fold")) {
+    } else if (comptime eq(name, "expand") or eq(name, "unexpand")) {
+        try tabs(ctx, o, comptime eq(name, "expand"));
+    } else if (comptime eq(name, "fold")) {
         try fold(ctx, o);
-    } else if (eq(name, "column")) {
+    } else if (comptime eq(name, "column")) {
         try table(ctx, o);
     } else {
-        std.debug.assert(eq(name, "fmt"));
+        comptime std.debug.assert(eq(name, "fmt"));
         try formatText(ctx, o);
     }
     return 0;
@@ -341,7 +380,11 @@ fn compare(o: *const Options, a: Str, b: Str) std.math.Order {
 }
 
 fn less(o: *const Options, a: Str, b: Str) bool {
-    return compare(o, a, b) == .lt;
+    // Each row borrows a distinct start in stdin. Break ties in input order, even for -r.
+    // Keep this out of compare so -u and -C still recognize equal keys.
+    const order = compare(o, a, b);
+    if (order == .eq) return @intFromPtr(a.ptr) < @intFromPtr(b.ptr);
+    return order == .lt;
 }
 
 // A column needs 256 buckets. Use radix passes only with at least as many rows.
@@ -349,7 +392,7 @@ fn fixedSort(ctx: c.Context, end: u8, rows: []Str) c.Error!bool {
     const input = ctx.stdin;
     if (rows.len < 256 or input.len % rows.len != 0) return false;
     const width: u32 = @intCast(input.len / rows.len);
-    // Cap passes at two per merge level. Long records favor early comparison exits.
+    // Cap passes at two per heap level. Long records favor early comparison exits.
     if (width > 2 * @as(u32, std.math.log2_int(u32, @intCast(rows.len)))) return false;
     // The exact record count rules out any other separators between these ends.
     var pos = width - 1;
@@ -404,7 +447,7 @@ fn sort(ctx: c.Context, o: *const Options) c.Error!u8 {
     if (!custom and !o.flags['u'] and try fixedSort(ctx, o.end, rows)) return 0;
     for (rows) |*row| row.* = it.next().?;
     std.debug.assert(it.rest.len == 0);
-    mem.sort(Str, rows, o, less);
+    std.sort.heap(Str, rows, o, less);
     for (rows, 0..) |row, i| {
         if (o.flags['u'] and i != 0 and compare(o, rows[i - 1], row) == .eq) continue;
         try ctx.out.writeAll(row);
