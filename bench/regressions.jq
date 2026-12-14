@@ -10,7 +10,8 @@ def missing_samples:
     elif $comparison and ([$comparison.timings[] | select(.category == "benchmarks"
       and .metric == $key and .pairs == 8) | .item] | sort) != $workloads then
       "incomplete workload pairs: \($key)"
-    else empty end;
+    else $metrics[$key].items[] | select((.target // 0) <= 0)
+      | "missing workload target: \($key) \(.name)" end;
 
 # Ignore small shifts on shared runners, but report every extra bundle byte.
 [

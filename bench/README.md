@@ -136,7 +136,9 @@ Native execution covers elapsed time for scripts and snapshot writes, and child 
 
 Each host reports wall time from spawn to exit and peak RSS for all 44 workloads. Each workload runs in a fresh process, including separate processes for snapshot write and thaw. Both Wasm process metrics include Node. The separate Wasm execution series retains one shared reactor per round.
 
-Uphill compares each item in eight alternating pairs. The four process metrics carry zero weight to avoid scoring elapsed time twice. CI flags time or RSS increases of at least 20% with agreement in seven pairs, missing measurements and any bundle growth.
+Each workload has [wall time and peak RSS targets](../.agents/uphill/uphill.baseline.yaml) for both hosts. Uphill scores all four metrics but excludes them from the category average to avoid counting elapsed time twice.
+
+Uphill compares each item in eight alternating pairs. CI flags time or RSS increases of at least 20% with agreement in seven pairs, missing measurements or process targets and any bundle growth.
 
 The PR comment covers Cells, Benchmarks and Wasm. Open Benchmarks in the HTML report and expand a metric for individual workloads. The Source metrics job compares the other categories and uploads its report separately. Main records all categories in one note.
 
