@@ -95,6 +95,8 @@ export type Owner = {
   acceptBatch(options: BatchCheckpoint): Promise<void>
   /** Only a fresh commit permits one host dispatch. A mismatch rejects with permission-denied. */
   acceptEffect(options: Checkpoint): Promise<void>
+  /** Approve the exact intent separately first. Only a fresh commit permits one dispatch. */
+  acceptPythonFile(options: PythonFileRequest): Promise<void>
   /** Commit one delivery in receipt order after all replies arrive. The last seals the job. */
   advanceBatch(options: AdvanceBatch): Promise<void>
   /** Retain a cancelled receipt. */
@@ -111,22 +113,46 @@ export type Owner = {
   getCell(id: string): Promise<Cell>
   /** Check the store token before inspecting the local checkpoint. */
   getJob(id: string): Promise<Job>
+  /** Check ownership and copy the pending request, or return null if none remains. */
+  getPythonFile(id: string): Promise<PythonFile | null>
   /** Seal the accepted call with the host's reply. */
   recordEffect(options: RecordEffect): Promise<void>
+  /** Record one accepted result. Takeover before this commit fails the job without replay. */
+  recordPythonFile(options: RecordPythonFile): Promise<void>
   /** Append one reply. Takeover seals an incomplete batch as uncertain without replay. */
   recordReply(options: RecordEffect): Promise<void>
   /** Permanently narrow this idle or running machine's grants and fuel ceiling. */
   scope(options: Scope): Promise<void>
   /** Install the only job this machine can hold, including terminal receipts. */
   spawn(options: Spawn): Promise<void>
+  /** Require both Python and journal grants (20). File jobs cannot fork. */
+  spawnPythonFiles(options: SpawnPythonFiles): Promise<void>
   /** Run without host access. Unsupported source rejects with not-checkpointable. */
   spawnScript(options: SpawnScript): Promise<void>
-  /** Publish a reservation before work, then publish the next checkpoint. */
+  /** Publish a reservation before work. A pending file request rejects with busy. */
   step(): Promise<void>
   /** Release ownership for a clean restore. */
   suspend(): Promise<void>
-  /** Run until the job reaches a terminal receipt. */
+  /** Run until a terminal receipt. A pending file request rejects with busy. */
   wait(id: string): Promise<Job>
+}
+
+/** Inspection never authorizes dispatch. */
+export type PythonFile = Readonly<Omit<PythonFileRequest, 'id'>> & {
+  /** Only an intent can pass the acceptance fence. */
+  readonly phase: 'accepted' | 'intent'
+}
+
+/** Match the invocation binding and check host policy against every field before acceptance. */
+export type PythonFileRequest = Pick<SpawnPythonFiles, 'binding' | 'id'> & {
+  /** Positive 32-bit call id. */
+  call: number
+  /** Exact request bytes, empty for reads. */
+  data: Uint8Array
+  /** Guest operation. */
+  kind: 'append' | 'read' | 'write'
+  /** Exact guest path without normalization. */
+  path: string
 }
 
 /** Result from a single authorized dispatch. */
@@ -139,11 +165,19 @@ export type RecordEffect = {
   reply: Uint8Array
 }
 
+/** Host result for one file dispatch. */
+export type RecordPythonFile = Pick<PythonFileRequest, 'binding' | 'call' | 'id'> & {
+  /** Up to 4096 UTF-8 bytes for a successful read, otherwise empty. */
+  data: Uint8Array
+  /** Report uncertain if the outcome is unknown. */
+  status: 'denied' | 'missing' | 'ok' | 'uncertain'
+}
+
 /** Intersect with the current policy. The job must retain all required grants. */
 export type Scope = {
   /** Total ceiling from 1 through 1000000, at least the fuel already spent. */
   fuel: number
-  /** Combine cat (1), pipe (3), python (4), sh (8) and cell checkpoint (16), never dispatch. */
+  /** Combine cat (1), pipe (3), python (4), sh (8) and journal (16), never dispatch. */
   grants:
     | 0
     | 1
@@ -187,6 +221,18 @@ export type Spawn = {
   name: 'cat' | 'pipe'
   /** At most 4096 bytes. */
   stdin: Uint8Array
+}
+
+/** Bind a portable Python job to a trusted invocation. */
+export type SpawnPythonFiles = Pick<Spawn, 'id'> & {
+  /** Nonzero 32-byte token authenticating tenant, workspace, source and revision. */
+  binding: Uint8Array
+  /** Allow read intents. */
+  read: boolean
+  /** Python source, 1 through 4096 UTF-8 bytes. */
+  source: string
+  /** Allow write and append intents. */
+  write: boolean
 }
 
 /** Portable script with no stdin or host capabilities. */
@@ -444,6 +490,11 @@ async function install(bridge: Image, options: Proposal): Promise<Owner> {
         const request = Bridge.checkpoint(options)
         await publish(bridge.accept(await fence(), request))
       }),
+    acceptPythonFile: (options) =>
+      exclusive(async (bridge) => {
+        const request = Bridge.acceptPythonFile(options)
+        await publish(bridge.run(await fence(), request))
+      }),
     advanceBatch: (options) =>
       exclusive((bridge) => publish(bridge.run(current.head, Bridge.advance(options)))),
     cancel: () => exclusive((bridge) => publish(bridge.run(current.head, { op: 8 }))),
@@ -467,8 +518,11 @@ async function install(bridge: Image, options: Proposal): Promise<Owner> {
     getBatch: (id) => exclusive(async (bridge) => bridge.batch(await fence(), id)),
     getCell: (id) => exclusive(async (bridge) => bridge.cell(await fence(), id)),
     getJob: (id) => exclusive(async (bridge) => bridge.inspect(await fence(), id)),
+    getPythonFile: (id) => exclusive(async (bridge) => bridge.pythonFile(await fence(), id)),
     recordEffect: (options) =>
       exclusive((bridge) => publish(bridge.run(current.head, Bridge.record(options, 16)))),
+    recordPythonFile: (options) =>
+      exclusive((bridge) => publish(bridge.run(current.head, Bridge.recordPythonFile(options)))),
     recordReply: (options) =>
       exclusive((bridge) => publish(bridge.run(current.head, Bridge.record(options, 20)))),
     scope: (options) =>
@@ -477,6 +531,10 @@ async function install(bridge: Image, options: Proposal): Promise<Owner> {
         return publish(bridge.run(current.head, { op: 10, policy }))
       }),
     spawn: (options) => exclusive((bridge) => publish(bridge.spawn(current.head, options))),
+    spawnPythonFiles: (options) =>
+      exclusive(async (bridge) =>
+        publish(await bridge.admit(current.head, Bridge.spawnPythonFiles(options))),
+      ),
     spawnScript: (options) =>
       exclusive(async (bridge) => publish(await bridge.spawnScript(current.head, options))),
     step: () => exclusive(step),

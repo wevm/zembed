@@ -194,6 +194,8 @@ fn hosts(b: *Build, wasm_opt: []const u8, toolchain: *Step) void {
 
     const transfer = command(b, &.{ "node", "tests/sdk/transfer.ts" });
     transfer.step.dependOn(&build.step);
+    transfer.step.dependOn(&driver.step);
+    transfer.step.dependOn(&b.top_level_steps.get("example-recovery").?.step);
     for ([_][]const u8{ "transfer", "transfer-worker" }) |name| {
         const host = b.addExecutable(.{ .name = name, .root_module = b.createModule(.{
             .root_source_file = b.path(b.fmt("tests/sdk/{s}.zig", .{name})),

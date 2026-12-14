@@ -4,9 +4,10 @@ use std::io::{self, Read, Write};
 use zembed::{
     Call, Event, Os, Output, json,
     recovery::{
-        AdvanceBatch, BatchCall, BatchReply, CheckpointBatch, CheckpointCell, Claim, Error,
-        Exchange, Job, Machine, MemoryStore, Options, Phase, RecordEffect, RecordReply, Scope,
-        Spawn, SpawnScript, Status, Store,
+        AcceptPythonFile, AdvanceBatch, BatchCall, BatchReply, CheckpointBatch, CheckpointCell,
+        Claim, Error, Exchange, Job, Machine, MemoryStore, Options, Phase, PythonFileKind,
+        PythonFilePhase, PythonFileStatus, RecordEffect, RecordPythonFile, RecordReply, Scope,
+        Spawn, SpawnPythonFiles, SpawnScript, Status, Store,
     },
 };
 
@@ -20,6 +21,102 @@ const SH: SpawnScript<'static> = SpawnScript {
     name: "sh",
     source: b"printf hi | cat",
 };
+
+// Illustrative trusted token. A host binds the tenant, workspace, source and revision per run.
+const BINDING: [u8; 32] = [
+    1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26,
+    27, 28, 29, 30, 31, 32,
+];
+
+#[derive(Clone, Copy, PartialEq)]
+enum Cut {
+    Intent,
+    Accepted,
+    Recorded,
+}
+
+fn approve_read(machine: &mut Machine<'_>, record: bool) -> Result<(), Error> {
+    let file = machine.get_python_file("copy")?.ok_or(Error::NotFound)?;
+    if file.phase != PythonFilePhase::Intent
+        || file.binding != BINDING
+        || file.call != 1
+        || file.kind != PythonFileKind::Read
+        || file.path != "log"
+        || !file.data.is_empty()
+    {
+        return Err(Error::PermissionDenied);
+    }
+    machine.accept_python_file(AcceptPythonFile {
+        id: "copy",
+        binding: BINDING,
+        call: file.call,
+        kind: file.kind,
+        path: &file.path,
+        data: &file.data,
+    })?;
+    if record {
+        machine.record_python_file(RecordPythonFile {
+            id: "copy",
+            binding: BINDING,
+            call: file.call,
+            status: PythonFileStatus::Ok,
+            data: b"AB",
+        })?;
+    }
+    Ok(())
+}
+
+fn checkpoint_file(store: &MemoryStore, cut: Cut) -> Result<Machine<'_>, Error> {
+    let mut machine = Os::create_stored(
+        store,
+        Options {
+            grants: 20,
+            ..Options::default()
+        },
+    )?;
+    machine.spawn_python_files(SpawnPythonFiles {
+        id: "copy",
+        binding: BINDING,
+        read: true,
+        write: false,
+        source: "print(open('log').read())",
+    })?;
+    assert_eq!(machine.wait("copy"), Err(Error::Busy));
+    if cut != Cut::Intent {
+        approve_read(&mut machine, cut == Cut::Recorded)?;
+    }
+    Ok(machine)
+}
+
+fn resume_file(bytes: &[u8], cut: Cut) -> Result<Vec<u8>, Error> {
+    let store = MemoryStore::default();
+    let options = Options {
+        grants: 20,
+        ..Options::default()
+    };
+    let Exchange::Stored(_) = store.compare_exchange(options.id, None, bytes)? else {
+        return Err(Error::OwnershipLost);
+    };
+    let mut machine = Os::restore_stored(&store, options, Claim::Takeover)?;
+    if cut != Cut::Intent && machine.get_python_file("copy")?.is_some() {
+        return Err(Error::Invalid);
+    }
+    match cut {
+        Cut::Intent => approve_read(&mut machine, true)?,
+        Cut::Accepted => {
+            if machine.get_job("copy")?.status != Status::Failed {
+                return Err(Error::Invalid);
+            }
+            return Ok(b"failed".to_vec());
+        }
+        Cut::Recorded => {}
+    }
+    let job = machine.wait("copy")?;
+    if job.status != Status::Exited {
+        return Err(Error::Invalid);
+    }
+    Ok(job.stdout)
+}
 
 fn check_call(cell: &zembed::Cell) -> Result<(), Error> {
     if cell.state().pending
@@ -396,6 +493,17 @@ fn main() -> Result<(), Error> {
         seed: || 7,
     }
     .install();
+    for cut in [Cut::Intent, Cut::Accepted, Cut::Recorded] {
+        let store = MemoryStore::default();
+        let machine = checkpoint_file(&store, cut)?;
+        let head = store.load(machine.id())?.ok_or(Error::NotFound)?;
+        let expected: &[u8] = if cut == Cut::Accepted {
+            b"failed"
+        } else {
+            b"AB\n"
+        };
+        assert_eq!(resume_file(&head.bytes, cut)?, expected);
+    }
     assert_eq!(resume_js(&create_js(true)?)?, b"AB");
     assert_eq!(resume_js(&create_js(false)?)?, b"uncertain");
     assert_eq!(resume_order(&create_order("CBA", "1")?)?, b"C/CBA/ABC");
@@ -440,6 +548,28 @@ fn main() -> Result<(), Error> {
 }
 
 #[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
+fn crash_file(cut: Cut) -> io::Result<()> {
+    let store = MemoryStore::default();
+    let machine = checkpoint_file(&store, cut).map_err(io::Error::other)?;
+    let head = store
+        .load(machine.id())
+        .map_err(io::Error::other)?
+        .ok_or_else(|| io::Error::other(Error::NotFound))?;
+    // Keep the live owner and its store in scope until the controller kills this process.
+    write_and_wait(&head.bytes)
+}
+
+#[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
+fn write_and_wait(output: &[u8]) -> io::Result<()> {
+    let len = u32::try_from(output.len()).map_err(io::Error::other)?;
+    let mut stdout = io::stdout().lock();
+    stdout.write_all(&len.to_le_bytes())?;
+    stdout.write_all(output)?;
+    stdout.flush()?;
+    io::stdin().read_exact(&mut [0])
+}
+
+#[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
 fn main() -> io::Result<()> {
     let read_head = || -> io::Result<Vec<u8>> {
         let mut bytes = Vec::new();
@@ -450,6 +580,12 @@ fn main() -> io::Result<()> {
     let command = args.next();
     let output = match command.as_deref() {
         Some("create") => create(),
+        Some("crash-file") => return crash_file(Cut::Intent),
+        Some("crash-accepted") => return crash_file(Cut::Accepted),
+        Some("crash-recorded") => return crash_file(Cut::Recorded),
+        Some("resume-file") => resume_file(&read_head()?, Cut::Intent),
+        Some("resume-accepted") => resume_file(&read_head()?, Cut::Accepted),
+        Some("resume-recorded") => resume_file(&read_head()?, Cut::Recorded),
         Some("create-order" | "crash-order") => match (args.next(), args.next(), args.next()) {
             (Some(order), Some(cursor), None) => create_order(&order, &cursor),
             _ => Err(Error::Invalid),
@@ -467,12 +603,7 @@ fn main() -> io::Result<()> {
     };
     let output = output.map_err(io::Error::other)?;
     if command.as_deref() == Some("crash-order") {
-        let len = u32::try_from(output.len()).map_err(io::Error::other)?;
-        let mut stdout = io::stdout().lock();
-        stdout.write_all(&len.to_le_bytes())?;
-        stdout.write_all(&output)?;
-        stdout.flush()?;
-        return io::stdin().read_exact(&mut [0]);
+        return write_and_wait(&output);
     }
     io::stdout().write_all(&output)
 }

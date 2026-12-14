@@ -5,11 +5,14 @@ import { Os, Recovery } from 'zembed'
 import { javascript } from 'zembed/programs'
 
 const command = process.argv[2]
-if (!command || !/^((create|resume)(-js|-lost|-order|-python|-sh)?|crash-order)$/.test(command))
-  throw new Error('Expected create, resume or crash-order.')
+const file = /^(crash|resume)-(file|accepted|recorded)$/.test(command ?? '')
+const other = /^((create|resume)(-js|-lost|-order|-python|-sh)?|crash-order)$/
+if (!command || (!file && !other.test(command)))
+  throw new Error('Expected a create, resume or crash command.')
 const [action, name] = command.split('-')
 const journal = name === 'js' || name === 'lost' || name === 'order'
 const grants = (() => {
+  if (file) return 20
   if (journal) return 16
   if (name === 'python') return 4
   if (name === 'sh') return 8
@@ -80,9 +83,43 @@ async function ordered(os: Recovery.Owner) {
   }
 }
 
+async function pythonFile(os: Recovery.Owner) {
+  // This example trusts one invocation token for a fixed tenant, workspace, source and revision.
+  const binding = Uint8Array.from({ length: 32 }, (_, i) => i + 1)
+  const id = 'copy'
+  if (action === 'crash') {
+    const source = "print(open('log').read())"
+    await os.spawnPythonFiles({ binding, id, read: true, source, write: false })
+    await Assert.rejects(os.wait(id), { code: 'busy' })
+  }
+
+  if (action === 'crash' || name === 'file') {
+    const request = { binding, call: 1, data: new Uint8Array(), kind: 'read', path: 'log' } as const
+    Assert.deepEqual(await os.getPythonFile(id), { ...request, phase: 'intent' })
+    if (action === 'crash' && name === 'file') return
+    await os.acceptPythonFile({ ...request, id })
+    if (name === 'accepted') return
+    await os.recordPythonFile({ binding, call: 1, data: encoder.encode('AB'), id, status: 'ok' })
+  }
+
+  if (action === 'resume') {
+    Assert.equal(await os.getPythonFile(id), null)
+    if (name === 'accepted') {
+      const job = await os.getJob(id)
+      Assert.equal(job.status, 'failed')
+      process.stdout.write(job.status)
+      return
+    }
+    const job = await os.wait(id)
+    Assert.equal(job.status, 'exited')
+    process.stdout.write(job.stdout)
+  }
+}
+
 if (action === 'create' || action === 'crash') {
   const os = await Os.createStored({ grants, store })
-  if (name === 'order') await ordered(os)
+  if (file) await pythonFile(os)
+  else if (name === 'order') await ordered(os)
   else if (journal) {
     await using vm = await Os.create({ programs: [javascript()] })
     const cell = vm.js.spawn({ source: `text(await tools.append('B'))` })
@@ -117,7 +154,7 @@ if (action === 'create' || action === 'crash') {
       stdout: Uint8Array.of(65),
     })
   }
-  if (!journal) await os.suspend()
+  if (!journal && !file) await os.suspend()
   const row = await store.load('default')
   if (!row) throw new Error('Missing head.')
   if (action === 'crash') {
@@ -140,8 +177,9 @@ if (action === 'create' || action === 'crash') {
   const head = bytes.subarray(0, length)
   const result = await store.compareExchange({ expected: null, head, id: 'default' })
   if (result.status !== 'stored') throw new Error('Cannot install head.')
-  const os = await Os.restoreStored({ grants, store, takeover: journal })
-  if (name === 'order') await ordered(os)
+  const os = await Os.restoreStored({ grants, store, takeover: journal || file })
+  if (file) await pythonFile(os)
+  else if (name === 'order') await ordered(os)
   else if (journal) {
     const entry = await os.getCell('copy')
     Assert.equal(entry.call, 1)

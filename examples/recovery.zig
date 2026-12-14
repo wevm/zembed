@@ -1,4 +1,4 @@
-//! Transfer a pipeline, script or manual JavaScript cell through a host store.
+//! Transfer a pipeline, script, Python file request or manual JavaScript cell through a host store.
 const std = @import("std");
 const sdk = @import("sdk");
 const expect = std.testing.expect;
@@ -59,6 +59,7 @@ pub fn main(init: std.process.Init) !void {
         try narrowing(init, store);
         try branches(init, store);
         try takeover(init, store);
+        try fileTransfers(init, store);
         try checkpointOrder(init, store, "ordered", "CAB", 1);
         try resumeOrder(init, store, "ordered");
         for ([_][]const u8{ "js", "lost" }) |id| {
@@ -95,6 +96,21 @@ pub fn main(init: std.process.Init) !void {
 
 fn transfer(init: std.process.Init, store: sdk.Os.JobStore, action: ?[]const u8) !void {
     if (action) |command| {
+        inline for (file_cuts) |cut| {
+            if (std.mem.eql(u8, command, "crash-" ++ @tagName(cut))) {
+                var os = try sdk.Os.createStored(init.gpa, init.io, .{
+                    .store = store,
+                    .grants = 20,
+                });
+                defer os.deinit();
+                try checkpointFile(&os, cut);
+                return writeHead(init, store, true);
+            }
+            if (std.mem.eql(u8, command, "resume-" ++ @tagName(cut))) {
+                try readHead(init, store);
+                return resumeFile(init, store, "default", cut);
+            }
+        }
         if (std.mem.eql(u8, command, "resume-order")) {
             try readHead(init, store);
             return resumeOrder(init, store, "default");
@@ -169,6 +185,137 @@ fn readHead(init: std.process.Init, store: sdk.Os.JobStore) !void {
         .head = bytes,
     });
     try expect(result == .stored);
+}
+
+const FileCut = enum { file, accepted, recorded };
+const file_cuts = [_]FileCut{ .file, .accepted, .recorded };
+
+// This fixture stands for a token the host authenticates independently of the stored head.
+const file_job: Owner.SpawnPythonFiles = .{
+    .id = "copy",
+    .binding = .{
+        1,  2,  3,  4,  5,  6,  7,  8,  9,  10, 11, 12, 13, 14, 15, 16,
+        17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32,
+    },
+    .read = true,
+    .write = false,
+    .source = "print(open('log').read())",
+};
+const file_request: Owner.PythonFileRequest = .{
+    .id = file_job.id,
+    .binding = file_job.binding,
+    .call = 1,
+    .kind = .read,
+    .path = "log",
+    .data = "",
+};
+const file_reply: Owner.RecordPythonFile = .{
+    .id = file_job.id,
+    .binding = file_job.binding,
+    .call = file_request.call,
+    .status = .ok,
+    .data = "AB",
+};
+
+fn fileTransfers(init: std.process.Init, store: sdk.Os.JobStore) !void {
+    inline for (.{ 4, 16 }) |grant| {
+        var denied = try sdk.Os.createStored(init.gpa, init.io, .{
+            .store = store,
+            .id = "deny-files-" ++ std.fmt.comptimePrint("{d}", .{grant}),
+            .grants = grant,
+        });
+        defer denied.deinit();
+        try expectError(error.PermissionDenied, denied.spawnPythonFiles(file_job));
+    }
+    for (file_cuts) |cut| {
+        var os = try sdk.Os.createStored(init.gpa, init.io, .{
+            .store = store,
+            .id = @tagName(cut),
+            .grants = 20,
+        });
+        defer os.deinit();
+        try checkpointFile(&os, cut);
+        try resumeFile(init, store, @tagName(cut), cut);
+        if (cut == .file) try expectError(error.OwnershipLost, os.acceptPythonFile(file_request));
+        if (cut == .accepted) try expectError(error.OwnershipLost, os.recordPythonFile(file_reply));
+    }
+}
+
+fn checkpointFile(os: *Owner, cut: FileCut) !void {
+    try os.spawnPythonFiles(file_job);
+    var buffer: [4096]u8 = undefined;
+    const inspect: Owner.Inspect = .{ .id = file_job.id, .buffer = &buffer };
+    try expect(try os.getPythonFile(inspect) == null);
+    try expectError(error.Busy, os.wait(inspect));
+    try expectError(error.Busy, os.step());
+    try expectError(error.NotCheckpointable, os.fork(.{ .id = "fork", .grants = 20, .fuel = 100 }));
+    try checkFile(os, .file);
+    if (cut == .file) return;
+    var other = file_request;
+    other.id = "other";
+    try expectError(error.NotFound, os.acceptPythonFile(other));
+    other = file_request;
+    other.path = "tmp";
+    try expectError(error.PermissionDenied, os.acceptPythonFile(other));
+    other = file_request;
+    other.binding[0] ^= 1;
+    try expectError(error.PermissionDenied, os.acceptPythonFile(other));
+    try expectError(error.Busy, os.recordPythonFile(file_reply));
+    try os.acceptPythonFile(file_request);
+    try checkFile(os, .accepted);
+    try expectError(error.Busy, os.acceptPythonFile(file_request));
+    if (cut == .accepted) return;
+    var wrong = file_reply;
+    wrong.call += 1;
+    try expectError(error.PermissionDenied, os.recordPythonFile(wrong));
+    wrong = file_reply;
+    wrong.data = "\xff";
+    try expectError(error.Invalid, os.recordPythonFile(wrong));
+    try os.recordPythonFile(file_reply);
+    try expectError(error.Busy, os.recordPythonFile(file_reply));
+    try expect(try os.getPythonFile(inspect) == null);
+}
+
+fn checkFile(os: *Owner, cut: FileCut) !void {
+    var buffer: [3]u8 = undefined;
+    const file = try os.getPythonFile(.{ .id = file_job.id, .buffer = &buffer }) orelse
+        return error.MissingRequest;
+    try expect(if (cut == .file) file.phase == .intent else file.phase == .accepted);
+    try equal(&file_request.binding, &file.binding);
+    try expect(file.call == file_request.call);
+    try expect(file.kind == file_request.kind);
+    try equal(file_request.path, file.path);
+    try equal(file_request.data, file.data);
+}
+
+fn resumeFile(init: std.process.Init, store: sdk.Os.JobStore, id: []const u8, cut: FileCut) !void {
+    var os = try sdk.Os.restoreStored(init.gpa, init.io, .{
+        .store = store,
+        .id = id,
+        .grants = 20,
+        .takeover = true,
+    });
+    defer os.deinit();
+    var buffer: [4096]u8 = undefined;
+    const inspect: Owner.Inspect = .{ .id = file_job.id, .buffer = &buffer };
+    const emit = std.mem.eql(u8, id, "default");
+    if (cut == .file) {
+        try checkFile(&os, .file);
+        try os.acceptPythonFile(file_request);
+        try os.recordPythonFile(file_reply);
+    }
+    try expect(try os.getPythonFile(inspect) == null);
+    if (cut == .accepted) {
+        const job = try os.getJob(inspect);
+        try expect(job.status == .failed);
+        try equal("", job.stdout);
+        if (emit) try std.Io.File.stdout().writeStreamingAll(init.io, "failed");
+        return;
+    }
+    const job = try os.wait(inspect);
+    try expect(job.status == .exited);
+    try equal("AB\n", job.stdout);
+    if (emit) try std.Io.File.stdout().writeStreamingAll(init.io, job.stdout);
 }
 
 fn checkpointOrder(

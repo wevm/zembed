@@ -7,6 +7,7 @@ use std::{collections::BTreeMap, fmt, sync::Mutex};
 pub(crate) const CAPACITY: u32 = 50 << 10;
 const MAX_SNAPSHOT: usize = 16 << 10;
 const MAX_BATCH_SNAPSHOT: usize = 20 << 10;
+const MAX_FILE_BYTES: u32 = 12 << 10;
 pub(crate) const MAX_HEAD: u32 = CAPACITY - 128;
 
 /// Only a new commit permits the caller to continue.
@@ -102,7 +103,7 @@ pub struct Options<'a> {
     /// Defaults to 100,000. Restore cannot replenish fuel.
     pub fuel: u32,
     /// Mask from 0 to 31. `cat` requires 1, `pipe` 3, `python` 4 and `sh` 8.
-    /// Bit 16 permits cell checkpoints, not host dispatch. Defaults to no grants.
+    /// Bit 16 permits effect checkpoints, not host dispatch. Defaults to no grants.
     pub grants: u32,
 }
 
@@ -155,6 +156,105 @@ pub struct SpawnScript<'a> {
     pub name: &'a str,
     /// Up to 4096 bytes of source in the portable subset.
     pub source: &'a [u8],
+}
+
+/// A portable Python job with explicit file requests. Requires grants 4 and 16.
+#[derive(Clone, Copy)]
+pub struct SpawnPythonFiles<'a> {
+    /// Stable job name.
+    pub id: &'a str,
+    /// Nonzero host token for the invocation, tenant, workspace, source and revision.
+    pub binding: [u8; 32],
+    /// Permit read requests, subject to host approval.
+    pub read: bool,
+    /// Permit write and append requests, subject to host approval.
+    pub write: bool,
+    /// Portable Python source, 1 to 4096 UTF-8 bytes.
+    pub source: &'a str,
+}
+
+/// Requested file operation.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[repr(u8)]
+pub enum PythonFileKind {
+    /// Read the file.
+    Read,
+    /// Create or replace the file.
+    Write,
+    /// Append to the file.
+    Append,
+}
+
+/// Publication state of a pending file request.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PythonFilePhase {
+    /// The host may approve this request.
+    Intent,
+    /// The host must not repeat this dispatch.
+    Accepted,
+}
+
+/// An independent copy of the pending request, never permission to dispatch.
+#[derive(Debug, PartialEq, Eq)]
+pub struct PythonFile {
+    /// Invocation token from the host.
+    pub binding: [u8; 32],
+    /// Identifier within this job.
+    pub call: u32,
+    /// Requested operation.
+    pub kind: PythonFileKind,
+    /// Guest path, not a trusted host path.
+    pub path: String,
+    /// Write or append bytes, empty for a read.
+    pub data: Vec<u8>,
+    /// Last committed phase.
+    pub phase: PythonFilePhase,
+}
+
+/// The exact file request the host approves for one dispatch.
+#[derive(Clone, Copy)]
+pub struct AcceptPythonFile<'a> {
+    /// Stable job name.
+    pub id: &'a str,
+    /// Trusted invocation token.
+    pub binding: [u8; 32],
+    /// Pending call identifier.
+    pub call: u32,
+    /// Approved operation.
+    pub kind: PythonFileKind,
+    /// Approved guest path.
+    pub path: &'a str,
+    /// Approved payload, empty for a read.
+    pub data: &'a [u8],
+}
+
+/// Host outcome of one accepted file call.
+#[derive(Clone, Copy)]
+#[repr(u8)]
+pub enum PythonFileStatus {
+    /// The operation succeeded.
+    Ok,
+    /// The file does not exist.
+    Missing,
+    /// The host refused access.
+    Denied,
+    /// The outcome is unknown. Never repeat the operation.
+    Uncertain,
+}
+
+/// The result of one accepted file request.
+#[derive(Clone, Copy)]
+pub struct RecordPythonFile<'a> {
+    /// Stable job name.
+    pub id: &'a str,
+    /// Trusted invocation token.
+    pub binding: [u8; 32],
+    /// Accepted call identifier.
+    pub call: u32,
+    /// Host outcome.
+    pub status: PythonFileStatus,
+    /// Up to 4096 UTF-8 bytes for a successful read, otherwise empty.
+    pub data: &'a [u8],
 }
 
 /// A trusted manual JavaScript cell with exactly one pending tool call.
@@ -546,7 +646,7 @@ pub struct Machine<'a> {
 // Wire order follows Op in src/recovery/bridge.zig.
 #[derive(Clone, Copy, PartialEq, Eq)]
 #[repr(u32)]
-enum Op {
+pub(crate) enum Op {
     Create,
     Cat,
     Reserve,
@@ -570,6 +670,10 @@ enum Op {
     RecordReply,
     AdvanceBatch,
     GetBatch,
+    SpawnPythonFiles,
+    GetPythonFile,
+    AcceptPythonFile,
+    RecordPythonFile,
 }
 
 fn valid(id: &str) -> bool {
@@ -699,6 +803,98 @@ impl<'a> Machine<'a> {
         self.publish(op, Some((script.id, script.source)))
     }
 
+    /// Publish a Python job that can request host file operations but cannot fork.
+    ///
+    /// # Errors
+    /// Rejects invalid inputs, unsupported source, insufficient grants or a failed publication.
+    pub fn spawn_python_files(&mut self, script: SpawnPythonFiles<'_>) -> Result<(), Error> {
+        if script.binding == [0; 32] || !(1..=4096).contains(&script.source.len()) {
+            return Err(Error::Invalid);
+        }
+        let mut bytes = Vec::with_capacity(33 + script.source.len());
+        bytes.extend(script.binding);
+        bytes.push(u8::from(script.read) | (u8::from(script.write) << 1));
+        bytes.extend_from_slice(script.source.as_bytes());
+        self.publish(Op::SpawnPythonFiles, Some((script.id, &bytes)))
+    }
+
+    /// Inspect a pending file request without authorizing dispatch. Returns `None` between calls.
+    ///
+    /// # Errors
+    /// Rejects a stale owner, an invalid job or malformed storage.
+    pub fn get_python_file(&mut self, id: &str) -> Result<Option<PythonFile>, Error> {
+        self.fence()?;
+        let bytes = self.run(Op::GetPythonFile, Some((id, &[])), self.options)?;
+        let Some((phase, request)) = bytes.split_first() else {
+            return Ok(None);
+        };
+        let phase = match phase {
+            0 => PythonFilePhase::Intent,
+            1 => PythonFilePhase::Accepted,
+            _ => return Err(Error::Storage),
+        };
+        let (binding, mut input) = request.split_first_chunk().ok_or(Error::Storage)?;
+        let call = word(&mut input)?;
+        let (kind, mut data) = input.split_first().ok_or(Error::Storage)?;
+        let kind = match kind {
+            0 => PythonFileKind::Read,
+            1 => PythonFileKind::Write,
+            2 => PythonFileKind::Append,
+            _ => return Err(Error::Storage),
+        };
+        let path = String::from_utf8(field(&mut data, 4096)?).map_err(|_utf8| Error::Storage)?;
+        if call == 0 || path.len() + data.len() > MAX_FILE_BYTES as usize {
+            return Err(Error::Storage);
+        }
+        Ok(Some(PythonFile {
+            binding: *binding,
+            call,
+            kind,
+            path,
+            data: data.to_vec(),
+            phase,
+        }))
+    }
+
+    /// Commit the exact request after independent host approval. Only success permits one dispatch.
+    ///
+    /// # Errors
+    /// Rejects mismatched or duplicate requests and failed publications.
+    pub fn accept_python_file(&mut self, request: AcceptPythonFile<'_>) -> Result<(), Error> {
+        if request.call == 0
+            || !(1..=4096).contains(&request.path.len())
+            || request.data.len() > MAX_FILE_BYTES as usize - request.path.len()
+        {
+            return Err(Error::Invalid);
+        }
+        self.fence()?;
+        let len = u32::try_from(request.path.len()).map_err(|_overflow| Error::Invalid)?;
+        let mut bytes = Vec::with_capacity(41 + request.path.len() + request.data.len());
+        bytes.extend(request.binding);
+        bytes.extend(request.call.to_le_bytes());
+        bytes.push(request.kind as u8);
+        bytes.extend(len.to_le_bytes());
+        bytes.extend_from_slice(request.path.as_bytes());
+        bytes.extend_from_slice(request.data);
+        self.publish(Op::AcceptPythonFile, Some((request.id, &bytes)))
+    }
+
+    /// Commit the accepted call's outcome before Python continues.
+    ///
+    /// # Errors
+    /// Rejects invalid results, calls without acceptance and failed publications.
+    pub fn record_python_file(&mut self, result: RecordPythonFile<'_>) -> Result<(), Error> {
+        if result.call == 0 || result.data.len() > 4096 {
+            return Err(Error::Invalid);
+        }
+        let mut bytes = Vec::with_capacity(37 + result.data.len());
+        bytes.extend(result.binding);
+        bytes.extend(result.call.to_le_bytes());
+        bytes.push(result.status as u8);
+        bytes.extend_from_slice(result.data);
+        self.publish(Op::RecordPythonFile, Some((result.id, &bytes)))
+    }
+
     /// Store one trusted manual snapshot and its pending call without invoking the tool.
     /// The host must verify that the call and arguments match the snapshot.
     ///
@@ -815,7 +1011,7 @@ impl<'a> Machine<'a> {
     /// Commit a reservation before advancing one slice and publishing its checkpoint.
     ///
     /// # Errors
-    /// Rejects a non-running job or a failed publication.
+    /// Returns [`Error::Busy`] for a pending file request. Rejects a stopped job or failed commit.
     pub fn step(&mut self) -> Result<(), Error> {
         self.publish(Op::Reserve, None)?;
         self.publish(Op::Advance, None)
@@ -875,7 +1071,7 @@ impl<'a> Machine<'a> {
     /// Advance until the job reaches a terminal receipt.
     ///
     /// # Errors
-    /// Returns inspection or progress failures without retrying a lost commit.
+    /// Returns [`Error::Busy`] for a pending file request. Never retries a lost commit.
     pub fn wait(&mut self, id: &str) -> Result<Job, Error> {
         let mut job = self.get_job(id)?;
         for _ in 0..self.options.fuel {
@@ -936,11 +1132,17 @@ impl<'a> Machine<'a> {
         if head.len() > MAX_HEAD as usize {
             return Err(Error::Storage);
         }
-        let snapshot = matches!(
+        let structured = matches!(
             op,
-            Op::CheckpointCell | Op::CheckpointBatch | Op::AcceptBatch | Op::AdvanceBatch
+            Op::CheckpointCell
+                | Op::CheckpointBatch
+                | Op::AcceptBatch
+                | Op::AdvanceBatch
+                | Op::SpawnPythonFiles
+                | Op::AcceptPythonFile
+                | Op::RecordPythonFile
         );
-        if (!snapshot && payload.len() > 4096) || head.len() + payload.len() > MAX_HEAD as usize {
+        if (!structured && payload.len() > 4096) || head.len() + payload.len() > MAX_HEAD as usize {
             return Err(Error::Invalid);
         }
         let (names, body) = self.buffer.split_at_mut(128);
@@ -966,6 +1168,6 @@ impl<'a> Machine<'a> {
             .copy_from_slice(payload);
         let head_len = u32::try_from(head.len()).map_err(|_overflow| Error::Storage)?;
         let input_len = u32::try_from(payload.len()).map_err(|_overflow| Error::Invalid)?;
-        native::recover(&mut self.buffer, op as u32, head_len, input_len, limits)
+        native::recover(&mut self.buffer, op, head_len, input_len, limits)
     }
 }

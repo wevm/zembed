@@ -22,8 +22,74 @@ const workers = {
   zig: ['zig-out/bin/transfer-worker'],
 } as const
 const hosts = Object.keys(drivers) as Host[]
+const recovery = {
+  rust: ['target/debug/examples/recovery'],
+  wasm: [
+    process.execPath,
+    '--import',
+    './bindings/ts/scripts/resolve.ts',
+    'bindings/ts/examples/recovery.ts',
+  ],
+  zig: ['zig-out/bin/example-recovery'],
+} as const
 const source = `text(await tools.calculate() + '/' + await tools.read())`
 const options = { killSignal: 'SIGKILL', maxBuffer: 8 << 20, timeout: 15_000 } as const
+
+// Persist one complete head while the writer still owns it. A timeout cannot count as a kill.
+async function fileCrash(host: Host, cut: string) {
+  using dir = fs.mkdtempDisposableSync(path.join(os.tmpdir(), 'python-file-'))
+  const file = path.join(dir.path, 'head')
+  const [program, ...prefix] = recovery[host]
+  const writer = child.spawn(program, [...prefix, `crash-${cut}`], {
+    timeout: options.timeout,
+    killSignal: 'SIGTERM',
+  })
+  const closed = once(writer, 'close')
+  const errors: Buffer[] = []
+  writer.stderr.on('data', (chunk) => errors.push(chunk))
+  let frame = Buffer.alloc(0)
+  try {
+    for await (const chunk of writer.stdout) {
+      frame = Buffer.concat([frame, chunk])
+      assert.ok(frame.length <= 4 + (28 << 10))
+      if (frame.length < 4 || frame.length < 4 + frame.readUInt32LE()) continue
+      assert.equal(frame.length, 4 + frame.readUInt32LE())
+      fs.writeFileSync(file, frame.subarray(4), { flag: 'wx', flush: true })
+      assert.ok(writer.kill('SIGKILL'))
+      break
+    }
+  } finally {
+    writer.stdin.end()
+  }
+  assert.deepEqual(await closed, [null, 'SIGKILL'], `${host} ${cut}: ${Buffer.concat(errors)}`)
+  assert.equal(errors.length, 0)
+  const head = fs.readFileSync(file)
+  assert.deepEqual(head.subarray(0, 32), crypto.hash('sha256', head.subarray(32), 'buffer'))
+  return head
+}
+
+async function pythonFiles() {
+  const heads = new Set<string>()
+  for (const cut of ['file', 'accepted', 'recorded']) {
+    let reference: Buffer | undefined
+    for (const from of hosts) {
+      for (const to of hosts) {
+        const input = await fileCrash(from, cut)
+        reference ??= input
+        assert.deepEqual(input, reference, `${from} ${cut}: checkpoint bytes differ`)
+        heads.add(input.subarray(0, 32).toString('hex'))
+        const [program, ...prefix] = recovery[to]
+        const result = child.spawnSync(program, [...prefix, `resume-${cut}`], { ...options, input })
+        assert.ifError(result.error)
+        assert.equal(result.status, 0, `${from}->${to} ${cut}: ${result.stderr}`)
+        assert.equal(result.stderr.length, 0)
+        assert.deepEqual(result.stdout, Buffer.from(cut === 'accepted' ? 'failed' : 'AB\n'))
+        process.stdout.write(`${from}->${to} SIGKILL ${cut}: ${result.stdout.toString().trim()}\n`)
+      }
+    }
+  }
+  assert.equal(heads.size, 3)
+}
 
 function run(host: Host, request: { args: string[]; input: Uint8Array }) {
   const [program, ...prefix] = drivers[host]
@@ -255,6 +321,7 @@ if (process.argv[4] === 'read-wait') {
     dir: path.dirname(file),
   })
 } else {
+  await pythonFiles()
   await authority()
   for (const from of hosts)
     for (const to of hosts) {

@@ -7,6 +7,7 @@ const Io = std.Io;
 const assert = std.debug.assert;
 const capacity = bridge.capacity;
 const max_input = 4096;
+const max_file_bytes = 12 << 10;
 const max_snapshot = bridge.max_snapshot;
 const max_batch_snapshot = bridge.max_batch_snapshot;
 const max_calls = 8;
@@ -130,7 +131,7 @@ pub const Owner = struct {
         store: Store,
         id: []const u8 = "default",
         /// Use 1 for cat, 3 for pipe, 4 for python, 8 for sh and 16 for cell checkpoints.
-        /// A checkpoint grant does not authorize a host tool.
+        /// Python file jobs need 20. A checkpoint grant never authorizes host access.
         grants: u5 = 0,
         fuel: u32 = 100_000,
     };
@@ -143,6 +144,38 @@ pub const Owner = struct {
     };
     pub const Spawn = struct { id: []const u8, name: []const u8, stdin: []const u8 = "" };
     pub const SpawnScript = struct { id: []const u8, name: []const u8, source: []const u8 };
+    pub const SpawnPythonFiles = struct {
+        id: []const u8,
+        /// Authenticate the tenant, workspace, job, invocation, source and revision.
+        binding: [32]u8,
+        read: bool,
+        write: bool,
+        source: []const u8,
+    };
+    pub const PythonFileKind = enum(u8) { read, write, append };
+    pub const PythonFile = struct {
+        binding: [32]u8,
+        call: u32,
+        kind: PythonFileKind,
+        path: []const u8,
+        data: []const u8,
+        phase: enum { intent, accepted },
+    };
+    pub const PythonFileRequest = struct {
+        id: []const u8,
+        binding: [32]u8,
+        call: u32,
+        kind: PythonFileKind,
+        path: []const u8,
+        data: []const u8,
+    };
+    pub const RecordPythonFile = struct {
+        id: []const u8,
+        binding: [32]u8,
+        call: u32,
+        status: enum(u8) { ok, missing, denied, uncertain },
+        data: []const u8,
+    };
     pub const Scope = struct { grants: u5, fuel: u32 };
     pub const Fork = struct { id: []const u8, grants: u5, fuel: u32 };
     pub const Inspect = struct { id: []const u8, buffer: []u8 };
@@ -283,7 +316,7 @@ pub const Owner = struct {
             else => return error.Storage,
         }
         const len = std.mem.readInt(u32, buf[0..4], .little);
-        if (len == 0 or len > max_head) return error.Storage;
+        if ((len == 0 and op != 24) or len > max_head) return error.Storage;
         return buf[4..][0..len];
     }
 
@@ -379,6 +412,92 @@ pub const Owner = struct {
         else
             return error.NotCheckpointable;
         const next = try self.run(op, options.id, options.source, null);
+        try self.install(next, false);
+    }
+
+    /// Start a portable Python job with a nonzero host binding and up to 4096 UTF-8 bytes.
+    /// Step and wait return error.Busy while a file request needs host action.
+    pub fn spawnPythonFiles(self: *Owner, options: SpawnPythonFiles) Error!void {
+        try self.enter();
+        defer self.mutex.unlock(self.io);
+        if (!validId(options.id) or options.source.len == 0 or options.source.len > max_input or
+            std.mem.allEqual(u8, &options.binding, 0) or
+            !std.unicode.utf8ValidateSlice(options.source)) return error.Invalid;
+        const input = self.buffer[128 + self.head_len ..];
+        const len = 33 + options.source.len;
+        if (len > input.len) return error.Invalid;
+        @memcpy(input[0..32], &options.binding);
+        input[32] = @as(u8, @intFromBool(options.write)) * 2 + @intFromBool(options.read);
+        @memcpy(input[33..len], options.source);
+        const next = try self.invoke(23, options.id, @intCast(len), null);
+        try self.install(next, false);
+    }
+
+    /// Return null without a pending file request. Path and data borrow the caller's buffer.
+    /// Allow 12 KiB for both. Neither phase permits dispatch on inspection alone.
+    pub fn getPythonFile(self: *Owner, options: Inspect) Error!?PythonFile {
+        try self.enter();
+        defer self.mutex.unlock(self.io);
+        if (!validId(options.id)) return error.Invalid;
+        try self.fence();
+        const bytes = try self.run(24, options.id, "", null);
+        if (bytes.len == 0) return null;
+        if (bytes.len < 42 or bytes[0] > 1 or bytes[37] > 2) return error.Storage;
+        const call = std.mem.readInt(u32, bytes[33..37], .little);
+        const size = std.mem.readInt(u32, bytes[38..42], .little);
+        const body = bytes[42..];
+        if (call == 0 or size == 0 or size > max_input or size > body.len or
+            body.len > max_file_bytes or !std.unicode.utf8ValidateSlice(body[0..size]))
+            return error.Storage;
+        if (body.len > options.buffer.len) return error.Limited;
+        @memcpy(options.buffer[0..body.len], body);
+        return .{
+            .binding = bytes[1..33].*,
+            .call = call,
+            .kind = @fromBackingInt(bytes[37]),
+            .path = options.buffer[0..size],
+            .data = options.buffer[size..body.len],
+            .phase = if (bytes[0] == 0) .intent else .accepted,
+        };
+    }
+
+    /// Approve the binding and exact request independently before this call.
+    /// Only fresh success permits one dispatch. Never retry an accepted request.
+    pub fn acceptPythonFile(self: *Owner, options: PythonFileRequest) Error!void {
+        try self.enter();
+        defer self.mutex.unlock(self.io);
+        if (!validId(options.id) or options.call == 0 or options.path.len == 0 or
+            options.path.len > max_input or options.data.len > max_file_bytes - options.path.len or
+            !std.unicode.utf8ValidateSlice(options.path)) return error.Invalid;
+        try self.fence();
+        const input = self.buffer[128 + self.head_len ..];
+        const end = 41 + options.path.len;
+        const len = end + options.data.len;
+        if (len > input.len) return error.Invalid;
+        @memcpy(input[0..32], &options.binding);
+        std.mem.writeInt(u32, input[32..36], options.call, .little);
+        input[36] = @backingInt(options.kind);
+        std.mem.writeInt(u32, input[37..41], @intCast(options.path.len), .little);
+        @memcpy(input[41..end], options.path);
+        @memcpy(input[end..len], options.data);
+        const next = try self.invoke(25, options.id, @intCast(len), null);
+        try self.install(next, false);
+    }
+
+    /// Record an accepted result. Only successful reads carry up to 4096 UTF-8 bytes.
+    pub fn recordPythonFile(self: *Owner, options: RecordPythonFile) Error!void {
+        try self.enter();
+        defer self.mutex.unlock(self.io);
+        if (!validId(options.id) or options.call == 0 or options.data.len > max_input)
+            return error.Invalid;
+        const input = self.buffer[128 + self.head_len ..];
+        const len = 37 + options.data.len;
+        if (len > input.len) return error.Invalid;
+        @memcpy(input[0..32], &options.binding);
+        std.mem.writeInt(u32, input[32..36], options.call, .little);
+        input[36] = @backingInt(options.status);
+        @memcpy(input[37..len], options.data);
+        const next = try self.invoke(26, options.id, @intCast(len), null);
         try self.install(next, false);
     }
 

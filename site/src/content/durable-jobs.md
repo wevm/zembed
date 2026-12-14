@@ -55,7 +55,46 @@ console.log(new TextDecoder().decode((await next.wait('sum')).stdout)) // 42
 
 The shell exposes stdout only at exit. A Python runtime error preserves earlier output with status `failed`. A fuel unit pays for one continuation step. Bound admissions and wall time separately.
 
-**Example: restrict a branch from its checkpoint.**
+### Approve a Python file request
+
+Grant `20` combines Python (`4`) and the effect journal (`16`). The `read` and `write` flags limit guest requests. Neither flag authorizes host access. File jobs use the programs image and cannot fork.
+
+The host assigns a nonzero 32-byte binding to one invocation. Keep its association with the tenant, workspace, source and revision in trusted storage across restarts. Never trust a binding from the checkpoint alone.
+
+```ts
+// This host keeps one invocation and its only permitted file in memory.
+import { Os, Recovery } from 'zembed'
+
+const owner = await Os.createStored({ grants: 20, store: Recovery.memory() })
+const id = 'copy'
+const binding = crypto.getRandomValues(new Uint8Array(32))
+const source = "print(open('log').read())"
+await owner.spawnPythonFiles({ id, binding, read: true, write: false, source })
+while ((await owner.getJob(id)).status === 'running') {
+  const file = await owner.getPythonFile(id)
+  if (!file) {
+    await owner.step()
+    continue
+  }
+  const { call, data, kind, path, phase } = file
+  if (phase !== 'intent' || !binding.every((byte, i) => byte === file.binding[i]) ||
+      kind !== 'read' || path !== 'log' || data.length !== 0) throw new Error('Denied')
+  await owner.acceptPythonFile({ id, binding, call, data, kind, path })
+  const reply = new TextEncoder().encode('AB')
+  await owner.recordPythonFile({ id, binding, call, status: 'ok', data: reply })
+}
+console.log(new TextDecoder().decode((await owner.getJob(id)).stdout)) // AB
+```
+
+`getPythonFile` returns `null` between requests. At a pending request, `step` and `wait` reject with `busy`. Check `getJob` for terminal status. Only a fresh `acceptPythonFile` success permits one dispatch. Never dispatch from an `accepted` checkpoint.
+
+After a crash, approve an `intent` again before acceptance. Takeover after acceptance but before recording fails the job without replay. Reconcile the destination separately. After recording, the next owner continues from the saved result.
+
+Source and paths use UTF-8 text. Only a successful read returns data, at most 4,096 UTF-8 bytes. Pass empty bytes for successful writes and appends, and for `missing`, `denied` or `uncertain` results.
+
+Opening in `w` mode requests an empty write. Opening in `a` mode requests an empty append. Each subsequent `write` requests a separate append. Check the exact path and bytes on every call.
+
+### Restrict a branch from its checkpoint
 
 `scope` permanently narrows a stored machine. A later call cannot restore a removed grant or raise the total fuel ceiling. `fork` copies an idle or running checkpoint into a fresh machine ID in the same store. It preserves fuel spent and may narrow the policy further.
 

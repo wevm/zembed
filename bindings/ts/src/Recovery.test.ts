@@ -458,6 +458,141 @@ describe('acceptEffect', () => {
   })
 })
 
+describe('spawnPythonFiles', () => {
+  const binding = Uint8Array.from({ length: 32 }, (_, i) => i + 1)
+  const busy = { code: 'busy' }
+  const denied = { code: 'permission-denied' }
+  const empty = new Uint8Array()
+  const id = 'copy'
+  const source = "print(open('log').read())"
+  const read = { binding, call: 1, data: empty, kind: 'read', path: 'log' } as const
+
+  test('requires the Python and journal grants and a bounded invocation', async () => {
+    for (const grants of [4, 16] as const) {
+      const os = await Os.createStored({ grants, store: Recovery.memory() })
+      await expect(
+        os.spawnPythonFiles({ binding, id, read: true, source, write: false }),
+      ).rejects.toMatchObject(denied)
+    }
+    const os = await Os.createStored({ grants: 20, store: Recovery.memory() })
+    const job = { binding, id, read: true, source, write: false }
+    for (const change of [
+      { binding: new Uint8Array(32) },
+      { binding: binding.subarray(1) },
+      { source: 'é'.repeat(2049) },
+      { source: '\ud800' },
+    ]) {
+      await expect(os.spawnPythonFiles({ ...job, ...change })).rejects.toMatchObject({
+        code: 'invalid',
+      })
+    }
+    await os.spawnPythonFiles(job)
+    expect(await os.getPythonFile(id)).toBeNull()
+    await expect(os.fork({ fuel: 100000, grants: 20, id: 'child' })).rejects.toMatchObject({
+      code: 'not-checkpointable',
+    })
+  })
+
+  test('counts UTF-8 bytes across the approval and read limits', async () => {
+    const os = await Os.createStored({ grants: 20, store: Recovery.memory() })
+    const source = "print(open('é').read())"
+    await os.spawnPythonFiles({ binding, id, read: true, source, write: false })
+    await expect(os.wait(id)).rejects.toMatchObject(busy)
+    const request = { ...read, path: 'é' }
+    expect(await os.getPythonFile(id)).toStrictEqual({ ...request, phase: 'intent' })
+
+    // The two path bytes and data share 12 KiB. A mismatch at the cap reaches the bridge.
+    const data = new Uint8Array(12287)
+    await expect(os.acceptPythonFile({ ...request, data, id })).rejects.toMatchObject({
+      code: 'invalid',
+    })
+    await expect(
+      os.acceptPythonFile({ ...request, data: data.subarray(1), id }),
+    ).rejects.toMatchObject(denied)
+    await os.acceptPythonFile({ ...request, id })
+    const text = 'é'.repeat(2048)
+    const reply = new TextEncoder().encode(text)
+    await os.recordPythonFile({ binding, call: 1, data: reply, id, status: 'ok' })
+    expect((await os.wait(id)).stdout).toStrictEqual(new TextEncoder().encode(`${text}\n`))
+  })
+
+  test('fences stale approval and fails a lost dispatch without replay', async () => {
+    const store = Recovery.memory()
+    const os = await Os.createStored({ grants: 20, store })
+    await os.spawnPythonFiles({ binding, id, read: true, source, write: false })
+    await expect(os.wait(id)).rejects.toMatchObject(busy)
+    await expect(os.step()).rejects.toMatchObject(busy)
+    const request = { ...read, id }
+    const next = await Os.restoreStored({ grants: 20, store, takeover: true })
+    await expect(os.acceptPythonFile(request)).rejects.toMatchObject({ code: 'ownership-lost' })
+    expect(await next.getPythonFile(id)).toStrictEqual({ ...read, phase: 'intent' })
+    await expect(next.acceptPythonFile({ ...request, id: 'other' })).rejects.toMatchObject({
+      code: 'not-found',
+    })
+    for (const change of [
+      { binding: new Uint8Array(32).fill(1) },
+      { call: 2 },
+      { kind: 'write' },
+      { path: 'other' },
+    ] as const) {
+      await expect(next.acceptPythonFile({ ...request, ...change })).rejects.toMatchObject(denied)
+    }
+
+    const token = binding.slice()
+    const acceptance = next.acceptPythonFile({ ...request, binding: token })
+    token.fill(0)
+    await acceptance
+    expect(await next.getPythonFile(id)).toStrictEqual({ ...read, phase: 'accepted' })
+    await expect(next.acceptPythonFile(request)).rejects.toMatchObject(busy)
+    const survivor = await Os.restoreStored({ grants: 20, store, takeover: true })
+    await expect(
+      next.recordPythonFile({ binding, call: 1, data: empty, id, status: 'ok' }),
+    ).rejects.toMatchObject({ code: 'ownership-lost' })
+    expect((await survivor.getJob(id)).status).toBe('failed')
+    expect(await survivor.getPythonFile(id)).toBeNull()
+  })
+
+  test('rejects stale append receipts and delivers the recorded read once', async () => {
+    const store = Recovery.memory()
+    const os = await Os.createStored({ grants: 20, store })
+    const source = "open('log', 'a').write('B')\nprint(open('log').read())"
+    await os.spawnPythonFiles({ binding, id, read: true, source, write: true })
+    const append = { ...read, kind: 'append' } as const
+    const first = { binding, call: 1, data: empty, id, status: 'ok' } as const
+    await expect(os.wait(id)).rejects.toMatchObject(busy)
+    expect(await os.getPythonFile(id)).toStrictEqual({ ...append, phase: 'intent' })
+    await os.acceptPythonFile({ ...append, id })
+    await os.recordPythonFile(first)
+    await expect(os.recordPythonFile(first)).rejects.toMatchObject(busy)
+
+    const second = { ...append, call: 2, data: Uint8Array.of(66) }
+    await expect(os.wait(id)).rejects.toMatchObject(busy)
+    expect(await os.getPythonFile(id)).toStrictEqual({ ...second, phase: 'intent' })
+    await expect(
+      os.acceptPythonFile({ ...second, data: Uint8Array.of(65), id }),
+    ).rejects.toMatchObject(denied)
+    await os.acceptPythonFile({ ...second, id })
+    await expect(os.recordPythonFile(first)).rejects.toMatchObject(denied)
+    await os.recordPythonFile({ ...first, call: 2 })
+
+    await expect(os.wait(id)).rejects.toMatchObject(busy)
+    expect(await os.getPythonFile(id)).toStrictEqual({ ...read, call: 3, phase: 'intent' })
+    await os.acceptPythonFile({ ...read, call: 3, id })
+    await expect(os.recordPythonFile(first)).rejects.toMatchObject(denied)
+    for (const data of [Uint8Array.of(255), new Uint8Array(4097)]) {
+      await expect(os.recordPythonFile({ ...first, call: 3, data })).rejects.toMatchObject({
+        code: 'invalid',
+      })
+    }
+    await os.recordPythonFile({ ...first, call: 3, data: Uint8Array.of(65, 66) })
+    const next = await Os.restoreStored({ grants: 20, store, takeover: true })
+    expect(await next.getPythonFile(id)).toBeNull()
+    const result = await next.wait(id)
+    expect(result.status).toBe('exited')
+    expect(result.stdout).toStrictEqual(Uint8Array.of(65, 66, 10))
+  })
+})
+
 describe('spawnScript', () => {
   test('retains a failed interpreter receipt after integer overflow', async () => {
     const store = Recovery.memory()

@@ -7,16 +7,24 @@ import type {
   Cell,
   Checkpoint,
   Job,
+  PythonFile,
+  PythonFileRequest,
   RecordEffect,
+  RecordPythonFile,
   Scope,
   Spawn,
+  SpawnPythonFiles,
   SpawnScript,
   StoredOptions,
 } from '../Recovery.js'
 import * as Wasm from './Wasm.js'
 
 const capacity = 50 << 10
+const fileKinds = ['read', 'write', 'append'] as const
+const filePhases = ['intent', 'accepted'] as const
+const fileStatuses = ['ok', 'missing', 'denied', 'uncertain'] as const
 const maxBatchSnapshot = 20 << 10
+const maxFileBytes = 12 << 10
 const maxSnapshot = 16 << 10
 const errors = [
   'invalid',
@@ -71,6 +79,43 @@ function payload(call: number, size: number) {
   const input = new Uint8Array(size)
   new DataView(input.buffer).setUint32(0, call, true)
   return input
+}
+
+function validateBinding(binding: Uint8Array) {
+  if (!(binding instanceof Uint8Array) || binding.length !== 32) throw new RecoveryError('invalid')
+}
+
+function encodeText(text: string) {
+  if (typeof text !== 'string' || text.length > 4096 || !text.isWellFormed())
+    throw new RecoveryError('invalid')
+  const bytes = new TextEncoder().encode(text)
+  bounded(bytes, 4096)
+  return bytes
+}
+
+/** Freeze the approved request before the ownership check can yield. */
+export function acceptPythonFile(options: PythonFileRequest) {
+  const { binding, call, data, id, kind, path } = options
+  const allowed = ['binding', 'call', 'data', 'id', 'kind', 'path']
+  if (Object.keys(options).some((key) => !allowed.includes(key)))
+    throw new RecoveryError('not-checkpointable')
+  identifier(id)
+  validateBinding(binding)
+  validateCall(call)
+  const tag = fileKinds.indexOf(kind)
+  const name = encodeText(path)
+  if (tag < 0 || !(data instanceof Uint8Array) || name.length + data.length > maxFileBytes)
+    throw new RecoveryError('invalid')
+
+  const input = new Uint8Array(41 + name.length + data.length)
+  const view = new DataView(input.buffer)
+  input.set(binding)
+  view.setUint32(32, call, true)
+  input[36] = tag
+  view.setUint32(37, name.length, true)
+  input.set(name, 41)
+  input.set(data, 41 + name.length)
+  return { input, job: id, op: 25 }
 }
 
 /** Pair the next receipt with its post-delivery snapshot. */
@@ -217,6 +262,31 @@ function decodeCell(bytes: Uint8Array): Cell {
   return { arguments: args, call, fuel, phase, reply, snapshot, tool }
 }
 
+function decodePythonFile(bytes: Uint8Array): PythonFile | null {
+  if (!bytes.length) return null
+  const phase = filePhases[bytes[0] ?? -1]
+  const kind = fileKinds[bytes[37] ?? -1]
+  if (!phase || !kind || bytes.length < 42) throw new RecoveryError('invalid')
+
+  const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.length)
+  const binding = bytes.subarray(1, 33)
+  const call = view.getUint32(33, true)
+  const end = 42 + view.getUint32(38, true)
+  validateBinding(binding)
+  validateCall(call)
+  if (end > bytes.length || bytes.length > 42 + maxFileBytes || !binding.some(Boolean))
+    throw new RecoveryError('invalid')
+  const name = bytes.subarray(42, end)
+  bounded(name, 4096)
+  // A leading byte order mark belongs to the guest path.
+  try {
+    const path = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(name)
+    return { binding, call, data: bytes.subarray(end), kind, path, phase }
+  } catch (cause) {
+    throw new RecoveryError('invalid', { cause })
+  }
+}
+
 type Transition = {
   input?: Uint8Array
   job?: string
@@ -259,7 +329,7 @@ export async function load(options: StoredOptions) {
     if (status === 10) return './zembed-recovery-cell.wasm'
     if (status !== 0) throw new RecoveryError(errors[status - 1] ?? 'invalid')
     const length = new DataView(wasm.memory.buffer, ptr).getUint32(0, true)
-    if (length === 0 || length > capacity - prefix) throw new RecoveryError('invalid')
+    if ((!length && op !== 24) || length > capacity - prefix) throw new RecoveryError('invalid')
     return new Uint8Array(wasm.memory.buffer, ptr + 4, length).slice()
   }
 
@@ -318,6 +388,9 @@ export async function load(options: StoredOptions) {
     get module() {
       return image.module
     },
+    pythonFile(head: Uint8Array, job: string) {
+      return decodePythonFile(run(head, { job, op: 24 }))
+    },
     run,
     spawn(head: Uint8Array, options: Spawn) {
       const { id, name, stdin } = options
@@ -348,4 +421,44 @@ export function record(options: RecordEffect, op: 16 | 20) {
   const input = payload(call, 4 + reply.length)
   input.set(reply, 4)
   return { input, job: id, op }
+}
+
+/** The program image checks the reply against the accepted operation. */
+export function recordPythonFile(options: RecordPythonFile) {
+  const { binding, call, data, id, status } = options
+  const allowed = ['binding', 'call', 'data', 'id', 'status']
+  if (Object.keys(options).some((key) => !allowed.includes(key)))
+    throw new RecoveryError('not-checkpointable')
+  identifier(id)
+  validateBinding(binding)
+  validateCall(call)
+  const tag = fileStatuses.indexOf(status)
+  if (tag < 0 || !(data instanceof Uint8Array) || data.length > 4096)
+    throw new RecoveryError('invalid')
+
+  const input = new Uint8Array(37 + data.length)
+  input.set(binding)
+  new DataView(input.buffer).setUint32(32, call, true)
+  input[36] = tag
+  input.set(data, 37)
+  return { input, job: id, op: 26 }
+}
+
+/** Capture the invocation before loading the optional program image. */
+export function spawnPythonFiles(options: SpawnPythonFiles) {
+  const { binding, id, read, source, write } = options
+  const allowed = ['binding', 'id', 'read', 'source', 'write']
+  if (Object.keys(options).some((key) => !allowed.includes(key)))
+    throw new RecoveryError('not-checkpointable')
+  identifier(id)
+  validateBinding(binding)
+  if (!binding.some(Boolean) || typeof read !== 'boolean' || typeof write !== 'boolean')
+    throw new RecoveryError('invalid')
+
+  const text = encodeText(source)
+  const input = new Uint8Array(33 + text.length)
+  input.set(binding)
+  input[32] = Number(read) | (Number(write) << 1)
+  input.set(text, 33)
+  return { input, job: id, op: 23 }
 }

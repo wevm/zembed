@@ -2,9 +2,11 @@
 use zembed::{
     Call, Event, Os, Output, json,
     recovery::{
-        AcceptBatch, AcceptEffect, AdvanceBatch, Batch, BatchCall, BatchReply, Cell,
-        CheckpointBatch, CheckpointCell, Claim, Error, Exchange, Head, Job, MemoryStore, Options,
-        Phase, RecordEffect, RecordReply, SavedCall, Scope, Spawn, SpawnScript, Status, Store,
+        AcceptBatch, AcceptEffect, AcceptPythonFile, AdvanceBatch, Batch, BatchCall, BatchReply,
+        Cell, CheckpointBatch, CheckpointCell, Claim, Error, Exchange, Head, Job, MemoryStore,
+        Options, Phase, PythonFile, PythonFileKind, PythonFilePhase, PythonFileStatus,
+        RecordEffect, RecordPythonFile, RecordReply, SavedCall, Scope, Spawn, SpawnPythonFiles,
+        SpawnScript, Status, Store,
     },
 };
 
@@ -24,6 +26,223 @@ const SH: SpawnScript<'static> = SpawnScript {
     name: "sh",
     source: b"printf hi | cat",
 };
+
+const FILES: SpawnPythonFiles<'static> = SpawnPythonFiles {
+    id: "copy",
+    binding: [7; 32],
+    read: true,
+    write: false,
+    source: "print(open('log').read())",
+};
+const READ: AcceptPythonFile<'static> = AcceptPythonFile {
+    id: FILES.id,
+    binding: FILES.binding,
+    call: 1,
+    kind: PythonFileKind::Read,
+    path: "log",
+    data: b"",
+};
+const RESULT: RecordPythonFile<'static> = RecordPythonFile {
+    id: FILES.id,
+    binding: FILES.binding,
+    call: 1,
+    status: PythonFileStatus::Ok,
+    data: b"AB",
+};
+
+#[test]
+fn python_file_jobs_require_both_grants_and_cannot_fork() -> Result<(), Error> {
+    for grants in [4, 16] {
+        let store = MemoryStore::default();
+        let mut owner = Os::create_stored(
+            &store,
+            Options {
+                grants,
+                ..Options::default()
+            },
+        )?;
+        assert_eq!(
+            owner.spawn_python_files(FILES),
+            Err(Error::PermissionDenied)
+        );
+    }
+    let store = MemoryStore::default();
+    let options = Options {
+        grants: 20,
+        ..Options::default()
+    };
+    let mut owner = Os::create_stored(&store, options)?;
+    assert_eq!(
+        owner.spawn_python_files(SpawnPythonFiles {
+            binding: [0; 32],
+            ..FILES
+        }),
+        Err(Error::Invalid)
+    );
+    owner.spawn_python_files(FILES)?;
+    assert_eq!(owner.get_python_file(FILES.id)?, None);
+    assert_eq!(
+        owner
+            .fork(Options {
+                id: "child",
+                ..options
+            })
+            .err(),
+        Some(Error::NotCheckpointable)
+    );
+    assert_eq!(store.load("child")?, None);
+    Ok(())
+}
+
+#[test]
+fn python_file_requires_exact_approval() -> Result<(), Error> {
+    let store = MemoryStore::default();
+    let options = Options {
+        grants: 20,
+        ..Options::default()
+    };
+    let mut owner = Os::create_stored(&store, options)?;
+    owner.spawn_python_files(FILES)?;
+    assert_eq!(owner.wait(FILES.id), Err(Error::Busy));
+    let request = PythonFile {
+        binding: FILES.binding,
+        call: 1,
+        kind: PythonFileKind::Read,
+        path: "log".into(),
+        data: vec![],
+        phase: PythonFilePhase::Intent,
+    };
+    assert_eq!(owner.get_python_file(FILES.id)?.as_ref(), Some(&request));
+    let head = store.load(owner.id())?;
+    assert_eq!(owner.step(), Err(Error::Busy));
+    assert_eq!(
+        owner.accept_python_file(AcceptPythonFile {
+            id: "other",
+            ..READ
+        }),
+        Err(Error::NotFound)
+    );
+    for wrong in [
+        AcceptPythonFile {
+            binding: [8; 32],
+            ..READ
+        },
+        AcceptPythonFile { call: 2, ..READ },
+        AcceptPythonFile {
+            kind: PythonFileKind::Append,
+            ..READ
+        },
+        AcceptPythonFile {
+            path: "other",
+            ..READ
+        },
+    ] {
+        assert_eq!(
+            owner.accept_python_file(wrong),
+            Err(Error::PermissionDenied)
+        );
+    }
+    assert_eq!(store.load(owner.id())?, head);
+    owner.accept_python_file(READ)?;
+    assert_eq!(
+        owner.get_python_file(FILES.id)?,
+        Some(PythonFile {
+            phase: PythonFilePhase::Accepted,
+            ..request
+        })
+    );
+    assert_eq!(owner.accept_python_file(READ), Err(Error::Busy));
+    Ok(())
+}
+
+#[test]
+fn python_file_receipts_do_not_cross_calls() -> Result<(), Error> {
+    let store = MemoryStore::default();
+    let options = Options {
+        grants: 20,
+        ..Options::default()
+    };
+    let mut owner = Os::create_stored(&store, options)?;
+    owner.spawn_python_files(SpawnPythonFiles {
+        write: true,
+        source: "open('log', 'a').write('B')\nprint(open('log').read())",
+        ..FILES
+    })?;
+    let append = AcceptPythonFile {
+        kind: PythonFileKind::Append,
+        ..READ
+    };
+    let first = RecordPythonFile {
+        data: b"",
+        ..RESULT
+    };
+    assert_eq!(owner.wait(FILES.id), Err(Error::Busy));
+    owner.accept_python_file(append)?;
+    owner.record_python_file(first)?;
+    assert_eq!(owner.record_python_file(first), Err(Error::Busy));
+    assert_eq!(owner.wait(FILES.id), Err(Error::Busy));
+    let second = AcceptPythonFile {
+        call: 2,
+        data: b"B",
+        ..append
+    };
+    assert_eq!(
+        owner.accept_python_file(AcceptPythonFile {
+            data: b"A",
+            ..second
+        }),
+        Err(Error::PermissionDenied)
+    );
+    owner.accept_python_file(second)?;
+    assert_eq!(
+        owner.record_python_file(first),
+        Err(Error::PermissionDenied)
+    );
+    owner.record_python_file(RecordPythonFile { call: 2, ..first })?;
+    assert_eq!(owner.wait(FILES.id), Err(Error::Busy));
+    owner.accept_python_file(AcceptPythonFile { call: 3, ..READ })?;
+    let result = RecordPythonFile { call: 3, ..RESULT };
+    let accepted = store.load(owner.id())?;
+    assert_eq!(
+        owner.record_python_file(RecordPythonFile { call: 2, ..RESULT }),
+        Err(Error::PermissionDenied)
+    );
+    assert_eq!(
+        owner.record_python_file(RecordPythonFile {
+            data: &[0xff],
+            ..result
+        }),
+        Err(Error::Invalid)
+    );
+    assert_eq!(store.load(owner.id())?, accepted);
+    owner.record_python_file(result)?;
+    let mut restored = Os::restore_stored(&store, options, Claim::Takeover)?;
+    assert_eq!(restored.get_python_file(FILES.id)?, None);
+    let job = restored.wait(FILES.id)?;
+    assert_eq!(job.status, Status::Exited);
+    assert_eq!(job.stdout, b"AB\n");
+    Ok(())
+}
+
+#[test]
+fn takeover_fences_python_file_dispatch_and_settlement() -> Result<(), Error> {
+    let store = MemoryStore::default();
+    let options = Options {
+        grants: 20,
+        ..Options::default()
+    };
+    let mut stale = Os::create_stored(&store, options)?;
+    stale.spawn_python_files(FILES)?;
+    assert_eq!(stale.wait(FILES.id), Err(Error::Busy));
+    let mut owner = Os::restore_stored(&store, options, Claim::Takeover)?;
+    assert_eq!(stale.accept_python_file(READ), Err(Error::OwnershipLost));
+    owner.accept_python_file(READ)?;
+    let mut successor = Os::restore_stored(&store, options, Claim::Takeover)?;
+    assert_eq!(owner.record_python_file(RESULT), Err(Error::OwnershipLost));
+    assert_eq!(successor.get_job(FILES.id)?.status, Status::Failed);
+    assert_eq!(successor.get_python_file(FILES.id)?, None);
+    Ok(())
+}
 
 const JS: Options<'static> = Options {
     id: "default",

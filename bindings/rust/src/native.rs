@@ -275,7 +275,7 @@ unsafe extern "C" {
 
 pub(crate) fn recover<'a>(
     buffer: &'a mut [u8],
-    op: u32,
+    op: crate::recovery::Op,
     head_len: u32,
     input_len: u32,
     options: crate::recovery::Options<'_>,
@@ -289,7 +289,7 @@ pub(crate) fn recover<'a>(
     let status = unsafe {
         recovery_run(
             buffer.as_mut_ptr(),
-            op,
+            op as u32,
             head_len,
             input_len,
             options.fuel,
@@ -302,7 +302,7 @@ pub(crate) fn recover<'a>(
                 return Err(Error::Storage);
             };
             let len = u32::from_le_bytes(*size);
-            if !(1..=MAX_HEAD).contains(&len) {
+            if len > MAX_HEAD || (len == 0 && op != crate::recovery::Op::GetPythonFile) {
                 return Err(Error::Storage);
             }
             bytes.get(..len as usize).ok_or(Error::Storage)
