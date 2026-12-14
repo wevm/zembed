@@ -201,13 +201,7 @@ zig build proofs -Dlean="$(command -v lean)"
 zig build budget
 ```
 
-`zig build test-image` runs the [ledger](../../examples/image.js) across native and Wasm [processes](../../examples/image.zig). To run one cell against the same setup:
-
-```sh
-# Install the ledger from examples/image.js and run a cell against it.
-zig build -Dimage-script=examples/image.js -Dimage-contract=ledger-1
-echo '{"id":"a","source":"text(ledger.add(7))"}' | zig-out/bin/zembed-cell
-```
+`zig build test-image` checks custom images across native and Wasm processes.
 
 ## References
 

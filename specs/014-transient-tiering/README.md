@@ -153,22 +153,6 @@ zig build migration
 zig build sim
 ```
 
-### Example: estimate the impact of a shorter timeout
-
-```js
-// Count only requests that pass today but would fail under the proposal.
-const limits = await tools.timeoutChange({ service: 'search' }) // { from: 800, to: 500 }
-const samples = await tools.latenciesMs({ service: 'search' }) // [90, 500, 620, 800, 920]
-let affected = 0
-for (let i = 0; i < samples.length; i++) {
-  const ms = samples[i]
-  if (ms > limits.to && ms <= limits.from) affected++
-}
-text({ affected, total: samples.length }) // { affected: 2, total: 5 }
-```
-
-On a long sample, the native interpreter can optimize a hot loop. A new worker needs only the saved loop state and data to finish the count.
-
 ## References
 
 - [Dispatch and admission](../../src/run.zig): `run`, `fast`, `EntryGuard`, `inherited`, `siteValue`

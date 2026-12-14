@@ -188,18 +188,6 @@ zig build fuzz-snapshot --fuzz=10K
 zig build cell-metrics
 ```
 
-### Example: find pending orders that never shipped
-
-```js
-// Keep only the fields needed to check fulfillment.
-const orders = await tools.pendingOrders({ warehouse: 'SEA' })
-const rows = orders.map(order => ({ id: order.id, due: order.shipBy }))
-const shipped = new Set(await tools.shippedIds({ ids: rows.map(row => row.id) }))
-text(rows.filter(row => !shipped.has(row.id)))
-```
-
-At `shippedIds`, the snapshot holds `{ id, due }` pairs. Consecutive order IDs and repeated ship dates produce small or zero differences.
-
 ## References
 
 - [Shape transform](../../src/snapshot.zig): `slot`, `earlier`, `deltaEncode`, `Decoder.expand`

@@ -19,8 +19,6 @@
 
 Zembed runs agent code inside an application, natively or in WebAssembly. The harness chooses the programs, exposes tools and sets execution limits. The agent supplies code.
 
-`Os` starts with JavaScript for **Code Mode**. An agent can call several tools, combine their results and return just the answer in one run. The [OS design](https://github.com/wevm/zembed/pull/4) extends that model to a shell, Python and file tools in one private workspace.
-
 ## Quick Prompt
 
 ```txt
@@ -31,7 +29,7 @@ Use only APIs the installed version exports.
 
 ## Usage
 
-Register `price` once. The agent can call `tools.price()` without access to the host's other functions.
+Use Zembed’s JavaScript engine for **Code Mode**. An agent writes a script that calls tools, combines their results and returns just the answer to the harness.
 
 ```ts
 /** Give a fresh JavaScript module access to one host call. @module */
@@ -70,176 +68,106 @@ The `Os` examples require [the JavaScript branch](https://github.com/wevm/zembed
 
 ## Programs
 
-Each interpreter has its own namespace. The **Coming soon** examples preview the [proposed API](https://github.com/wevm/zembed/tree/spec/os-contracts/specs/033-kernel).
+Register programs in `Os.create`, then call `exec` on the program’s namespace. The **Coming soon** examples preview the [proposed API](https://github.com/wevm/zembed/tree/spec/os-contracts/specs/033-kernel#program-admission).
 
 | Program | Register | Run | Status |
 | :--- | :--- | :--- | :--- |
-| [JavaScript](#javascript) | `javascript()` | `os.js.exec({ source })` | Fresh runs on this branch |
-| [JavaScript sessions](#javascript-sessions-coming-soon) | `javascript()` | `os.js.session.create()` | Coming soon |
-| [Shell and utilities](#shell-and-command-line-tools-coming-soon) | `psh()` | `os.psh.exec({ source })` | Coming soon |
-| [Python](#python-coming-soon) | `python()` | `os.python.exec({ source })` | Coming soon |
-| [Custom commands](#custom-commands-coming-soon) | `command({ name, run })` | `os.exec({ command: name })` | Coming soon |
+| [JavaScript](#javascript) | `javascript()` | `os.js.exec({ source })` | Implemented |
+| [Shell](#shell) | `psh()` | `os.psh.exec({ source })` | Coming soon |
+| [Python](#python) | `python()` | `os.python.exec({ source })` | Coming soon |
+| [Commands](#commands) | `command({ name, run })` | `os.command.exec({ name, args })` | Coming soon |
 
 ### JavaScript
 
-Each `os.js.exec` starts a fresh [cell](specs/018-cells/) with new globals, zero clocks and a fixed random seed. Use `os.scope` to share a narrower view without changing the owner.
+Run JavaScript in an isolated [cell](specs/018-cells/). Use `text()` to send a result back to the harness.
 
 ```ts
-// Run a calculation without the price lookup.
-import { Os } from 'zembed'
-import { javascript } from 'zembed/programs'
-
-const os = await Os.create({ programs: [javascript({ tools: { price: () => 21 } })] })
-try {
-  const view = os.scope({ programs: ['js'], tools: [] })
-  const result = await view.js.exec({ source: 'text(6 * 7)', limits: { fuel: 100_000 } })
-  console.log(result.output) // [{ type: 'text', text: '42' }]
-} finally {
-  await os.close()
-}
+// Return 42 as text.
+await os.js.exec({ source: 'text(6 * 7)' })
 ```
 
-`scope` and `exec` inherit each omitted list. An empty list removes all names in that category. Neither call can add a program, replace a tool or raise a limit.
+### Shell
 
-<details>
-<summary>Zig: restrict a view to one tool</summary>
-
-The [Zig example](examples/os.zig) registers `price` and `hold`. Only the owner can close the machine and cancel all active runs.
-
-```zig
-    // Drop hold before sharing the view.
-    const view = try os.scope(.{ .tools = &.{"price"} });
-    var result = try view.js.exec(.{ .source = "text(2 * await tools.price())" });
-    defer result.deinit();
-```
-
-</details>
-
-#### JavaScript sessions (Coming soon)
-
-The proposed `os.js.session.create()` keeps JavaScript variables across turns. The standalone [`Runtime`](bindings/ts/examples/basic.ts) already supports TypeScript, sessions and [snapshots](specs/015-snapshots/).
+Run shell scripts in the workspace with [psh](https://github.com/earendil-works/psh). Use pipes and redirection to combine commands.
 
 ```ts
-// Proposed API. Save a counter and resume it in the next turn.
-import { Os } from 'zembed'
-import { javascript } from 'zembed/programs'
-
-const os = await Os.create({ programs: [javascript()] })
-try {
-  const session = os.js.session.create()
-  await session.exec({ source: 'globalThis.count = 40' })
-  const snapshot = session.snapshot()
-  session.close()
-
-  const resumed = os.js.session.restore({ snapshot })
-  const result = await resumed.exec({ source: 'text(globalThis.count + 2)' })
-  console.log(result.output) // [{ type: 'text', text: '42' }]
-  resumed.close()
-} finally {
-  await os.close()
-}
+// Write a greeting to a file.
+await os.psh.exec({ source: 'echo hello > message.txt' })
 ```
 
-### Shell and command-line tools (Coming soon)
+### Python
 
-The proposed shell uses [psh](https://github.com/earendil-works/psh) to interpret pipelines and redirections. The shell and file tools share `/work` without access to the host shell or its `PATH`.
+Run Python scripts with [RustPython](https://github.com/RustPython/RustPython). Python shares the same workspace as the shell.
 
 ```ts
-// Proposed API. Sort a file in the shell and read it through the file tools.
-import { Os } from 'zembed'
-import { psh } from 'zembed/programs'
-import { files } from 'zembed/tools'
-
-const os = await Os.create({
-  files: { '/work/names.txt': 'Zoe\nAda\n' },
-  programs: [psh()],
-  tools: [files()],
-})
-try {
-  const result = await os.psh.exec({ source: 'sort names.txt > sorted.txt' })
-  if (result.status !== 'exited' || result.code !== 0) throw new Error(result.stderr)
-  const { text } = await os.files.read({ path: 'sorted.txt' })
-  console.log(text) // "Ada\nZoe\n"
-} finally {
-  await os.close()
-}
+// Print the sum of two numbers.
+await os.python.exec({ source: 'print(sum([19, 23]))' })
 ```
 
-For a single command, `os.exec({ command: 'sort', args: ['names.txt'] })` passes arguments literally. The proposal covers the utilities the program registers, without promising full Bash or GNU compatibility.
+### Commands
 
-### Python (Coming soon)
-
-The proposed Python program loads [RustPython](https://github.com/RustPython/RustPython) separately. It reads the same workspace as the shell. The design targets a subset of Python modules, without promising CPython or native extension compatibility.
+Run a registered command by name. Arguments go directly to the command without a shell.
 
 ```ts
-// Proposed API. Sum the prices in a workspace file.
-import { Os } from 'zembed'
-import { python } from 'zembed/programs'
-
-const os = await Os.create({
-  files: { '/work/prices.txt': '19\n23\n' },
-  programs: [python()],
-})
-try {
-  const result = await os.python.exec({ source: 'print(sum(map(int, open("prices.txt"))))' })
-  console.log(result.stdout) // "42\n"
-} finally {
-  await os.close()
-}
-```
-
-### Custom commands (Coming soon)
-
-The proposed `command` helper lets the harness register its own commands. A trusted host handler receives the job's arguments, streams and scoped filesystem. It runs outside the guest sandbox.
-
-```ts
-// Proposed API. Register a command without installing a shell.
-import { Os } from 'zembed'
-import { command } from 'zembed/programs'
-
-const os = await Os.create({
-  files: { '/work/a.txt': 'a', '/work/b.txt': 'b' },
-  programs: [
-    command({
-      name: 'count',
-      async run(call) {
-        const entries = await call.fs.readDir({ path: call.cwd })
-        await call.stdout(`${entries.length}\n`)
-        return 0
-      },
-    }),
-  ],
-})
-try {
-  const result = await os.exec({ command: 'count' })
-  console.log(result.stdout) // "2\n"
-} finally {
-  await os.close()
-}
+// Call the harness’s greet command.
+await os.command.exec({ name: 'greet', args: ['Ada'] })
 ```
 
 ## Comparison
 
-### JavaScript
+### JavaScript engine
 
-The standalone runtime can pause a loop, save the cell and resume it on a compatible host. The snapshot includes pending calls and remaining fuel.
+#### Execution and persistence
 
-| Engine | Execution limits | What can move to another process |
-| :--- | :--- | :--- |
-| [zembed](specs/015-snapshots/) | Fuel, pause or fail | A paused or waiting cell, including across native and Wasm hosts |
-| [djs](https://github.com/earendil-works/djs/blob/21eda41a/ARCH.md) | Fuel, return to host | A durable snapshot at idle or a same-build memory image mid-loop |
-| [Ibex](https://github.com/expo/ibex/blob/d1f0cea/crates/ibex-vm/src/snapshot.rs) | Fuel, pause | A realm snapshot without an active loop |
-| [QuickJS-NG](https://github.com/quickjs-ng/quickjs/blob/a71d444b/quickjs.h) | Interrupt handler | A serialized object graph |
+| Capability | [zembed](src/snapshot.zig) | [djs](https://github.com/earendil-works/djs/blob/21eda41a/ARCH.md) | [Ibex](https://github.com/expo/ibex/blob/d1f0cea/crates/ibex-vm/src/snapshot.rs) | [QuickJS-NG](https://github.com/quickjs-ng/quickjs/blob/a71d444b/quickjs.h) |
+| :--- | :---: | :---: | :---: | :---: |
+| Durable mid-loop snapshots | ✅ | ❌ | ❌ | ❌ |
+| Mid-loop serialization | ✅ | ✅¹ | ❌ | ❌ |
+| In-memory preemption | ✅ | ✅ | ✅ | ❌ |
+| Fuel budgets | ✅ | ✅ | ✅ | ❌ |
+| Realm snapshots | ✅ | ✅ | ✅ | ❌ |
+| Object graph serialization | ✅ | ✅ | ✅ | ✅ |
 
-The [Code Mode benchmarks](bench/README.md) compare engines, excluding the `Os` wrapper. Each engine ran 29 scripts 12 times on the same Linux x86-64 core. All 1,392 runs matched the expected output.
+¹ djs can restore a [same-build memory image](https://github.com/earendil-works/djs/blob/21eda41a/crates/djs-core/src/vm/mod.rs) mid-loop. Its durable snapshots require an idle point. zembed resumes mid-loop without recompiling the script on compatible hosts.
 
-| Lowest median across 29 scripts | zembed `780eaa2` | djs `21eda41a` | Ibex `97a44c3` | QuickJS `1febd3c` |
-| :--- | ---: | ---: | ---: | ---: |
-| CPU time | 27 | 0 | 2 | 0 |
-| Elapsed time | 27 | 0 | 2 | 0 |
-| Peak resident memory | 28 | 0 | 0 | 1 |
+#### Engine design
 
-The [engine specs](specs/) cover [fuel](specs/013-fuel/), [portable snapshots](specs/015-snapshots/), [custom images](specs/029-realm-images/#custom-images) and [sandbox grants](specs/032-sandbox/).
+| Design | zembed | djs | Ibex | QuickJS-NG |
+| :--- | :--- | :--- | :--- | :--- |
+| Implementation | Zig | Rust | Rust and C | C |
+| Interpreter | [Frame-relative register windows](src/registers.zig) | Stack | [Registers](https://github.com/expo/ibex/blob/d1f0cea/crates/ibex-vm/src/dispatch.c) | Stack |
+| Garbage collection | [Mark and compact](src/gc.zig) | Mark and compact | [Generational](https://github.com/expo/ibex/blob/d1f0cea/crates/ibex-heap/src/gc.rs) | Reference counting with cycle collection |
+| Execution limits | Pause or fail | Return to host | Pause | Throw on interrupt |
+
+Each instruction names its operands through a fixed window in its frame. Native and Wasm use the same windows, including across a pause. The [collector](src/liveness.zig) drops references in locals that no continuation reads.
+
+#### Performance
+
+The tables show medians from 16 runs on one Linux x86-64 core. The last column divides the lowest competing median by zembed’s before rounding.
+
+| Workload | zembed | djs | Ibex | QuickJS | Zembed vs best |
+| :--- | ---: | ---: | ---: | ---: | ---: |
+| Cell startup | 0.96 ms | 2.03 ms | 9.83 ms | 1.95 ms | 2.03× |
+| Numeric loop | 1.33 ms | 269.22 ms | 79.92 ms | 121.00 ms | 59.87× |
+| Function calls | 7.53 ms | 13.35 ms | 14.93 ms | 8.03 ms | 1.07× |
+| JSON | 25.97 ms | 50.22 ms | 37.07 ms | 92.24 ms | 1.43× |
+| Schema validation | 11.43 ms | 44.69 ms | 17.22 ms | 26.35 ms | 1.51× |
+| Generators | 2.29 ms | 43.92 ms | 22.95 ms | 9.71 ms | 4.24× |
+| Array pipeline | 10.72 ms | 21.70 ms | 32.28 ms | 16.89 ms | 1.58× |
+| Map churn | 19.04 ms | 49.16 ms | 22.59 ms | 19.39 ms | 1.02× |
+| 16 MiB buffer | 6.34 ms | 11.10 ms | 15.68 ms | 8.86 ms | 1.40× |
+| Empty cell memory | 2.12 MiB | 4.95 MiB | 11.08 MiB | 3.91 MiB | 1.84× |
+| Map churn memory | 3.54 MiB | 5.61 MiB | 16.31 MiB | 4.11 MiB | 1.16× |
+| 100,000 live objects | 11.43 MiB | 12.71 MiB | 18.33 MiB | 13.77 MiB | 1.11× |
+
+The [snapshot benchmark](bench/cell_snap.zig) keeps 20,000 objects live while a cell waits on a call. A fresh process restores the snapshot, settles the call and finishes the run.
+
+| Operation | zembed | djs | Zembed vs best |
+| :--- | ---: | ---: | ---: |
+| Snapshot size | 298415 bytes | 603178 bytes | 2.02× |
+| Restore and finish | 4.50 ms | 34.92 ms | 7.75× |
+
+These results use `0a8d8d0` plus the strided byte reduction. The [29-script comparison](bench/README.md) uses `780eaa2` and includes buffer rotation, object rotation and log search.
 
 ---
 
