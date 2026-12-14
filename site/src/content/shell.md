@@ -37,6 +37,18 @@ Standalone assignments set local variables. `$name`, `${name}` and `$?` expand i
 double-quoted `printf` values. Use literal command names and redirect paths. Globs,
 command substitution and background jobs lack support.
 
+### Private files
+
+`ls .` lists immediate names in byte order and skips dot names. `rm -f note` removes
+one file and ignores a missing file. Both require `fs` and run outside pipelines.
+
+Use `sort -n scores | cat` to read one literal file through a filter. A file operand
+replaces pipeline input after the shell opens explicit redirects.
+
+Inspection follows literal scripts inside wrappers such as `bash -lc 'cargo build'`.
+The shell never runs these wrappers or Python. Choose another executor only before
+dispatch and never on denial.
+
 ### Scope and results
 
 For this script, `os.scope({ programs: ['sh', 'fs', 'printf', 'cat'] })` retains the

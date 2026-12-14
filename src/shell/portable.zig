@@ -296,6 +296,8 @@ pub fn advance(gpa: std.mem.Allocator, commands: []const grammar.Command, req: R
     var width: u32 = 1;
     for (commands) |command| {
         if (width >= 16) return error.Limit;
+        // The delayed-file protocol has no namespace operations.
+        if (command.words.len != 0 and runtime.workspace(command.words[0].text)) return error.Unsupported;
         for (command.redirects) |redirect| {
             if (redirect.op != .merge and !fs) return error.Denied;
             if (redirect.target.text.len > files.max_path) return error.Limit;

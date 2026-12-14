@@ -14,6 +14,8 @@ import time
 
 here = Path(__file__).resolve().parent
 nano = here.parents[2] / 'nano-ref'
+if not nano.exists():
+    nano = here.parents[2] / 'nano'
 pin = '3bd6e6f9e1b4343e962145e738f57ea18c12ac04'
 # Each tuple specifies source, stdout, status and diagnostic presence.
 cases = {
@@ -27,9 +29,22 @@ cases = {
     'failure': ('echo before; false', 'before\n', 1, False),
     'syntax': ('echo bad &&', '', 2, True),
 }
+# Nano bin/nanocode-sim/src/workspacestack.rs at the pin, with relative paths.
+workspace = {
+    'overwrite': ("printf '%s' 'abc' > a.txt\nprintf '%s' 'b' > a.txt\ncat a.txt",
+                  'b', 0, False),
+    'append': ("printf '%s' 'ab' > a.txt\nprintf '%s' 'c' >> a.txt\ncat a.txt",
+               'abc', 0, False),
+    'remove': ("printf '%s' 'ab' > b.txt\nrm -f b.txt\nrm -f b.txt\n"
+               "printf '%s' 'c' >> b.txt\ncat b.txt", 'c', 0, False),
+    'list': ("printf '%s' 'a' > .keep\nprintf '%s' 'b' > a.txt\nls .; cat .keep",
+             'a.txt\na', 0, False),
+    'syntax': ("printf '%s' 'prefix'; rm -f a.txt &&", '', 2, True),
+    'unsupported': ("printf '%s' 'prefix'; printf '%s' 'a' > a.txt; cargo build", '', 2, True),
+}
 
 
-def metadata(shells):
+def metadata(shells, selected):
     def read(path):
         return Path(path).read_text().strip()
 
@@ -44,7 +59,7 @@ def metadata(shells):
                 cpu=next(x for x in read('/proc/cpuinfo').splitlines() if 'model name' in x),
                 memory=read('/proc/meminfo').splitlines()[0], limits=limits,
                 affinity=sorted(os.sched_getaffinity(0)), load=os.getloadavg(),
-                binaries={k: info(v) for k, v in shells.items()}, cases=cases)
+                binaries={k: info(v) for k, v in shells.items()}, cases=selected)
     if 'psh' in shells:
         meta['nano'] = subprocess.check_output(['git', '-C', nano, 'rev-parse', 'HEAD'],
                                                text=True).strip()
@@ -54,7 +69,7 @@ def metadata(shells):
     return meta
 
 
-def sample(path, case, count, tools):
+def sample(path, case, count, tools, selected):
     results = tools.parent
     if case == 'fleet':
         source, stdout, _, _ = cases['pipeline']
@@ -66,7 +81,7 @@ def sample(path, case, count, tools):
         return dict(wall_ns=wall, user_us=user, system_us=system, rss_kib=rss,
                     errors=([errors] if errors or child.stderr else []),
                     stderr=child.stderr.decode(errors='replace'))
-    source, stdout, status, diagnostic = cases[case]
+    source, stdout, status, diagnostic = selected[case]
     script = '\n'.join([source] * count)
     with (tempfile.TemporaryDirectory(dir=results) as folder,
           tempfile.TemporaryFile(dir=results) as out):
@@ -82,6 +97,8 @@ def sample(path, case, count, tools):
         if actual != (stdout * count).encode():
             errors.append('stdout')
         if bool(child.stderr) != diagnostic:
+            errors.append('stderr')
+        elif case == 'unsupported' and child.stderr != b'Unsupported':
             errors.append('stderr')
         row = dict(wall_ns=wall, user_us=user, system_us=system, rss_kib=rss, exit=code,
                    errors=errors, stderr=child.stderr.decode(errors='replace'))
@@ -142,6 +159,7 @@ def main():
     parser.add_argument('--candidate', type=Path,
                         default=here.parents[1] / 'zig-out/bin/shell-probe')
     parser.add_argument('--candidate-only', action='store_true', help='Skip reference shells.')
+    parser.add_argument('--workspace', action='store_true', help='Run private workspace cases.')
     parser.add_argument('--results', type=Path,
                         help='Directory for raw samples and the optional psh executable.')
     parser.add_argument('--metrics', action='store_true', help='Print Uphill metric lines.')
@@ -156,7 +174,8 @@ def main():
     if not args.candidate_only:
         shells.update(dash=Path('/bin/dash'), bash=Path('/bin/bash'), psh=results / 'psh')
     shells['zembed'] = args.candidate.resolve(strict=True)
-    meta = metadata(shells)
+    selected = workspace if args.workspace else cases
+    meta = metadata(shells, selected)
     core = max(meta['affinity'])
     meta.update(core=core, rounds=args.rounds)
     os.sched_setaffinity(0, {core})
@@ -172,11 +191,14 @@ def main():
                             '-o', tools / tool], check=True)
         print(json.dumps(meta), file=raw)
         for i in range(args.rounds + 1):
-            for index, case in enumerate([*cases, 'fleet']):
-                for n in ([1] if case == 'syntax' else [1, 10, 50]):
+            for index, case in enumerate(workspace if args.workspace else [*cases, 'fleet']):
+                for n in ([1] if case in ('syntax', 'unsupported') else [1, 10, 50]):
                     start = (i + index + n) % len(names)
                     for name in names[start:] + names[:start]:
-                        row = sample(shells[name], case, n, tools)
+                        # Only the private shell must reject the Hand-only suffix.
+                        if case == 'unsupported' and name != 'zembed':
+                            continue
+                        row = sample(shells[name], case, n, tools, selected)
                         row.update(case=case, n=n, shell=name, round=i)
                         print(json.dumps(row), file=raw)
                         if row['errors'] and not failed:
@@ -185,6 +207,8 @@ def main():
                         if i:
                             rows.setdefault((case, n, name), []).append(row)
     if failed:
+        if args.workspace and not args.metrics:
+            summary(rows)
         raise SystemExit(1)
     if target := os.getenv('UPHILL_METRICS'):
         with Path(target).open('a') as stream:

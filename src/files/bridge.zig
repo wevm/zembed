@@ -125,6 +125,7 @@ fn script(handle: *Handle, input: []const u8) shell.Error![]const u8 {
     if (!standalone and handle.owner != null and s.files and s.execute) return error.Unsupported;
     const options: shell.Options = .{
         .source = s.source,
+        .file_grant = s.files,
         .tree = if (s.files and s.execute) &handle.volume else null,
         .access = .{ .cwd = s.cwd, .read = s.read, .write = s.write },
         .fuel = s.fuel,

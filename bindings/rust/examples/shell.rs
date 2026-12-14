@@ -9,5 +9,7 @@ fn main() -> Result<(), os::HostError> {
     assert_eq!(result.exit_code, 0);
     assert_eq!(result.stdout, b"A");
     assert_eq!(os.fs.read_text("log", None)?.text, "A");
+    let cleanup = os.sh.exec("ls .; rm -f log; ls .")?;
+    assert_eq!(cleanup.stdout, b"log\n");
     Ok(())
 }

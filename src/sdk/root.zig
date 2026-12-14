@@ -1759,6 +1759,7 @@ pub const Os = struct {
             if (!contains(policy.grants.languages, "sh")) return error.Denied;
             return shell.run(shared.allocator, .{
                 .source = script.source,
+                .file_grant = policy.files,
                 .programs = policy.programs,
                 .fuel = policy.limits.fuel,
                 .memory = policy.limits.memory_bytes,

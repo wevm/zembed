@@ -8,4 +8,6 @@ const inspection = await os.sh.inspect({ source })
 if (inspection.supported) {
   const result = await os.sh.exec({ source })
   console.log(result.exitCode, new TextDecoder().decode(result.stdout))
+  const cleanup = await os.sh.exec({ source: 'ls .; rm -f log' })
+  console.log(new TextDecoder().decode(cleanup.stdout).trimEnd())
 } else console.log(inspection.reasons)

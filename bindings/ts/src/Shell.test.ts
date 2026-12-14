@@ -42,6 +42,7 @@ describe('inspect', () => {
     await using os = await Os.create({ programs: [sh()] })
     expect('fs' in os).toBe(false)
     expect('js' in os).toBe(false)
+    await expect(os.sh.exec({ source: 'cargo; ls .' })).rejects.toThrow(denied)
     for (const source of [
       'echo "$(cargo build)"',
       'timeout 5 cargo build',
@@ -95,6 +96,20 @@ describe('scope', () => {
 })
 
 describe('exec', () => {
+  test('checks file grants before dispatch and shares private names with filters', async () => {
+    await using os = await Os.create({ files: { '/work/data': '31\n2\n' }, programs: [fs(), sh()] })
+    const programs = ['sh', 'sort', 'ls', 'rm', 'cat']
+    const restricted = os.scope({ programs })
+    await expect(restricted.sh.exec({ source: 'cargo; sort data' })).rejects.toThrow(denied)
+    const view = os.scope({ programs: ['fs', ...programs] })
+    const source = 'ls .; sort -n data | cat; rm -f data; ls .'
+    expect(await view.sh.exec({ source })).toStrictEqual({
+      exitCode: 0,
+      stderr: new Uint8Array(),
+      stdout: new TextEncoder().encode('data\n2\n31\n'),
+    })
+  })
+
   test('connects the pipeline before applying each stage’s redirections', async () => {
     await using os = await Os.create({ programs: [fs(), sh()] })
     const view = os.scope({ programs: ['fs', 'sh', 'printf', 'cat'] })

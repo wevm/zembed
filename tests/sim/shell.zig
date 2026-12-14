@@ -174,7 +174,60 @@ fn local() !void {
     }
 }
 
+// Nano 3bd6e6f9, bin/nanocode-sim/src/workspacestack.rs:621-693. Translate /w to
+// /work. Enumerate every one-to-four-line word over the three volume operations.
+fn workspace(gpa: std.mem.Allocator) !void {
+    const lines = [_][]const u8{
+        "printf '%s' 'a\nb' > /work/a.txt\n",
+        "printf '%s' c >> /work/a.txt\n",
+        "rm -f /work/a.txt\n",
+    };
+    var runs: u32 = 0;
+    for ([_]u32{ 3, 9, 27, 81 }) |bound| {
+        for (0..bound) |seed| {
+            var tree = files.Volume.init(gpa);
+            defer tree.deinit();
+            _ = try tree.apply(.{}, .{ .op = .seed, .path = "/work/.keep", .a = "K" });
+            _ = try tree.apply(.{}, .{ .op = .seed, .path = "/work/d/e/f", .a = "hidden" });
+            _ = try tree.apply(.{}, .{ .op = .seed, .path = "/work/b.txt", .a = "B" });
+            var source: [256]u8 = undefined;
+            var w = std.Io.Writer.fixed(&source);
+            try w.writeAll("ls /work; cat /work/.keep\n");
+            var bytes: [16]u8 = undefined;
+            var model = std.Io.Writer.fixed(&bytes);
+            var present = false;
+            var divisor: u32 = 1;
+            while (divisor < bound) : (divisor *= 3) {
+                const op = (seed / divisor) % 3;
+                try w.writeAll(lines[op]);
+                if (op != 1) model.end = 0;
+                present = op != 2;
+                if (present) try model.writeAll(if (op == 0) "a\nb" else "c");
+            }
+            var options = request.options;
+            options.tree = &tree;
+            options.programs = &.{ "sh", "fs", "ls", "cat", "printf", "rm" };
+            const end = w.end;
+            try w.writeAll("cargo build");
+            options.source = w.buffered();
+            try rejects(error.Unsupported, shell.run(gpa, options, true));
+            const read: files.Request = .{ .op = .read, .path = "a.txt", .end = 16 };
+            try rejects(error.NotFound, tree.apply(.{}, read));
+            options.source = w.buffered()[0..end];
+            var result = try shell.run(gpa, options, true);
+            defer result.deinit();
+            try equal("b.txt\nd\nK", result.stdout);
+            try equal("", result.stderr);
+            try expect(result.exit_code == 0);
+            if (present) try equal(model.buffered(), (try tree.apply(.{}, read)).data) else try rejects(error.NotFound, tree.apply(.{}, read));
+            runs += 1;
+        }
+    }
+    std.debug.print("workspace: {d} lists and late cargo rejections\n", .{runs});
+}
+
 pub fn main(init: std.process.Init) !void {
+    try workspace(init.gpa);
     try local();
     const gpa = init.arena.allocator();
     var driver: Driver = .{

@@ -28,6 +28,7 @@ pub fn main(init: std.process.Init) !void {
     try expect(result.exit_code == 0);
     try std.Io.File.stdout().writeStreamingAll(init.io, result.stdout);
     try admission(os);
+    try workspace(os);
     try streams(os);
     try simulation(os);
 }
@@ -48,8 +49,9 @@ fn admission(os: sdk.Os) !void {
     try expectError(error.Syntax, os.sh.exec(.{ .source = "printf X >> log; echo |" }));
     try expectError(error.Unsupported, os.sh.exec(.{ .source = "printf X >> log; echo *" }));
     for ([_][]const u8{
-        "x=y | cat", "cat | > log", "x=-q; cat \"$x\"", "touch other", "ls log",
-        "sort log",  "date",        "shuf",             "git status",
+        "x=y | cat",      "cat | > log", "x=-q; cat \"$x\"", "touch other", "ls log",
+        "sort log other", "date",        "shuf",             "git status",  "sleep 1",
+        "rm -rf log",     "ls | cat",
     }) |suffix| {
         var source: [64]u8 = undefined;
         const text = try std.fmt.bufPrint(&source, "printf X >> log; {s}", .{suffix});
@@ -60,12 +62,34 @@ fn admission(os: sdk.Os) !void {
     }
     for ([_][]const u8{
         "sh -c 'cargo' \"$(false)\"",
+        "bash --norc -lc -- 'cargo; false'",
+        "sh -o errexit -ec 'false'",
+        "printf \"${x:-${y:+$(false)}}\"",
+        "printf \"${x:-'$(false)'}\"",
+        "false(){ printf A; }; command -p -- false",
+        "false(){ printf A; }; timeout -- 2 false",
         "false(){ printf A; }; sh -c 'false'",
         "printf \"$(false(){ printf x; }; false)$(false)\"",
         "env printf A; cargo",
         "timeout -s TERM 2 false",
         "sort; cargo",
     }) |source| try expectError(error.Denied, view.sh.exec(.{ .source = source }));
+    for ([_][]const u8{
+        "false(){ printf A; }; printf \"$(false)\"",
+        "command -v false",
+        "sh(){ printf A; }; sh -lc 'false'",
+        "printf ${x:-'$(false)'}",
+    }) |source| try expectError(error.Unsupported, view.sh.exec(.{ .source = source }));
+    const chain = "command -p env --unset X -C . -- Y=z gtimeout --signal TERM -k 1 2 " ++
+        "bash --noprofile -lc -- 'printf é;'\" cargo\"";
+    var wrapped = try os.sh.inspect(.{ .source = chain });
+    defer wrapped.deinit();
+    const names = [_][]const u8{ "command", "env", "gtimeout", "bash", "printf", "cargo" };
+    try expect(wrapped.commands.len == names.len);
+    for (names, wrapped.commands) |name, found| try equal(name, found);
+    const last = wrapped.reasons[wrapped.reasons.len - 1];
+    try equal("missing", last.code);
+    try expect(last.offset == chain.len - "cargo\"".len);
     var nested = try os.sh.inspect(.{ .source = "echo \"$(cargo build)\"; timeout 5 cargo; sh -c 'git status'; ./run; \"$cmd\"" });
     defer nested.deinit();
     try expect(!nested.supported);
@@ -77,6 +101,24 @@ fn admission(os: sdk.Os) !void {
     try expectError(error.Denied, reader.sh.exec(.{ .source = "printf X | cat >> log" }));
     var buf: [16]u8 = undefined;
     try equal("AB", try os.fs.readFile(.{ .path = "log", .buffer = &buf }));
+}
+
+fn workspace(os: sdk.Os) !void {
+    const no_files = try os.scope(.{ .programs = &.{ "sh", "sort", "rm", "ls", "cat" } });
+    for ([_][]const u8{ "cargo; sort log", "rm -f missing", "ls .", "cat log" }) |source|
+        try expectError(error.Denied, no_files.sh.exec(.{ .source = source }));
+    const writer = try os.scope(.{ .permissions = .{ .write = &.{"/work"} } });
+    try expectError(error.Denied, writer.sh.exec(.{ .source = "ls /work/missing" }));
+    const reader = try os.scope(.{ .permissions = .{ .read = &.{"/work"} } });
+    try expectError(error.Denied, reader.sh.exec(.{ .source = "rm -f log" }));
+    try expectError(error.Unsupported, os.sh.exec(.{ .source = "rm -f log; python -c 'pass'" }));
+    try expectError(error.NotFound, os.sh.exec(.{ .source = "printf C >> log; sort missing" }));
+    var result = try os.sh.exec(.{
+        .source = "sleep 0; printf '31\\n2\\n' > data; ls .; sort -n data | cat; " ++
+            "rm -f data; rm -f data; cat log",
+    });
+    defer result.deinit();
+    try equal("data\nlog\n2\n31\nABC", result.stdout);
 }
 
 fn streams(os: sdk.Os) !void {
