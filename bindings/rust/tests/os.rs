@@ -853,7 +853,9 @@ fn fork_inherits_only_file_rights() -> Result<(), os::HostError> {
         ],
         ..Default::default()
     })?;
-    for name in ["copy", "cat", "gtimeout", "sleep", "timeout", "xargs", "yes"] {
+    for name in [
+        "copy", "cat", "gtimeout", "sleep", "timeout", "xargs", "yes",
+    ] {
         assert!(os.capabilities().commands.iter().any(|item| item == name));
     }
     assert_eq!(os.capabilities().host_tools, ["price"]);

@@ -28,6 +28,7 @@ describe('memory', () => {
 
     await using next = await Lite.restore({ id: 'work', programs: [fs()], store })
     expect(next.id).toBe('work')
+    await expect(next.fs.open({ path: 'log' })).rejects.toMatchObject({ code: 'unsupported' })
     expect(await next.fs.readFile({ path: 'log' })).toStrictEqual(new Uint8Array([255, 65]))
     await using other = await Os.create({ store })
     expect(other.id).toBe('default')
