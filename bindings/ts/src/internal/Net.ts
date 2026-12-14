@@ -178,16 +178,27 @@ async function settle(
       return claim.outcome
     }
     if (claim.status !== 'fresh') throw new HostError('uncertain')
-    const { body, follow: _, ...fields } = plan
-    const hop = Object.freeze({ ...fields, body: binary(body), ...clock })
+    // A transport can retain the headers. Never lend it the machine's cached pairs.
+    const { body, follow: _, headers, ...fields } = plan
+    const hop = Object.freeze({ ...fields, body: binary(body), headers: copy(headers), ...clock })
     // Save a refusal too, rather than strand an unfulfilled claim in the journal.
     const outcome: Net.Outcome = options.charge() ? await send(host, hop) : { error: 'limit' }
-    await wait(hop, () => host.finish(effect, structuredClone(outcome)))
+    await wait(hop, () => {
+      if ('error' in outcome) return host.finish(effect, { error: outcome.error })
+      const { body, headers, ...fields } = outcome.response
+      return host.finish(effect, {
+        response: { body: body.slice(), headers: copy(headers), ...fields },
+      })
+    })
     return outcome
   } catch {
     check(clock)
     throw new HostError('uncertain')
   }
+}
+
+function copy(headers: Net.Headers): Net.Headers {
+  return headers.map((pair) => [pair[0], pair[1]])
 }
 
 function guest(net: Net.Net, networkId: string): Tool | undefined {
@@ -225,8 +236,8 @@ export async function create(host: Net.Host, owner: AbortSignal) {
   )
   const wasm = instance.exports as unknown as Exports
 
-  // Only immutable bytes from this machine's last pure call. Never reuse a claim or host reply.
-  type Memo = { input: string; text: string }
+  // Keep the parsed plan private to this machine. Never reuse a claim or host reply.
+  type Memo = { input: string; next: Plan; text: string }
   let last: Memo | undefined
   let requests = 0
   async function request(grants: Grants, options: Net.Request): Promise<Net.Response> {
@@ -246,11 +257,7 @@ export async function create(host: Net.Host, owner: AbortSignal) {
     for (let hop = 0; hop <= input.maxRedirects; hop++) {
       check(clock)
       const key = JSON.stringify({ ...input, previous })
-      const text = last?.input === key ? last.text : plan(wasm, key)
-      const next: Plan | { error: HostError['code'] } = JSON.parse(text)
-      if ('error' in next) throw new HostError(next.error)
-      // Cap retained strings at 256 Ki code units, including grants, limits and redirect history.
-      last = key.length + text.length <= 256 << 10 ? { input: key, text } : undefined
+      const { next, text } = resolve(key)
       const outcome = await settle(host, {
         charge() {
           if (requests >= networkRequests) return false
@@ -280,6 +287,16 @@ export async function create(host: Net.Host, owner: AbortSignal) {
       previous.push({ bytes: reply.body.length, location, status: reply.status })
     }
     throw new HostError('redirect')
+  }
+  function resolve(input: string): Memo {
+    if (last?.input === input) return last
+    const text = plan(wasm, input)
+    const next: Plan | { error: HostError['code'] } = JSON.parse(text)
+    if ('error' in next) throw new HostError(next.error)
+    const entry = { input, next, text }
+    // Charge the parsed strings against the same 256 Ki code unit ceiling.
+    last = input.length + 2 * text.length <= 256 << 10 ? entry : undefined
+    return entry
   }
   return { guest, request }
 }

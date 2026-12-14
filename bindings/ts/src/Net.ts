@@ -159,6 +159,8 @@ export type SqliteOptions = {
   path: string
 }
 
+const decoder = new TextDecoder('utf-8', { fatal: true })
+
 function encode(outcome: Outcome) {
   if ('error' in outcome) return JSON.stringify(outcome)
   const { body, ...fields } = outcome.response
@@ -166,7 +168,7 @@ function encode(outcome: Outcome) {
 }
 
 function decode(bytes: Uint8Array): Outcome {
-  const value = JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(bytes))
+  const value = JSON.parse(decoder.decode(bytes))
   if ('error' in value) return { error: value.error }
   const { body, ...fields } = value.response
   if (typeof body !== 'string' || body.length > 2 << 20) throw new HostError('corrupt')

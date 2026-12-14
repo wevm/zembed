@@ -31,8 +31,8 @@ impl Machine for Clock {
     }
 }
 
-struct Fixture {
-    port: u16,
+pub(crate) struct Fixture {
+    pub(crate) port: u16,
 }
 
 impl Fetch for Fixture {
@@ -45,7 +45,7 @@ impl Fetch for Fixture {
 }
 
 impl Fixture {
-    fn exchange(&self, request: Request) -> io::Result<Response> {
+    pub(crate) fn exchange(&self, request: Request) -> io::Result<Response> {
         let expected = headers(&request);
         assert_eq!(request.headers.len(), expected.len());
         let path = request.url.strip_prefix("https://local.test").unwrap();
@@ -169,7 +169,7 @@ fn response(request: Request, bytes: &[u8]) -> io::Result<Response> {
     })
 }
 
-fn shell() -> Shell {
+pub(crate) fn shell() -> Shell {
     Shell::new(Config {
         fs: Rc::new(MemFs::new(Rc::new(Clock))),
         commands: Rc::new(NoCommands),
@@ -196,14 +196,8 @@ fn shell() -> Shell {
     })
 }
 
-fn main() -> io::Result<()> {
-    let [_, port, case, count]: [String; 4] = env::args()
-        .collect::<Vec<_>>()
-        .try_into()
-        .expect("reference PORT CASE COUNT");
-    let port: u16 = port.parse().expect("port");
-    let count: u32 = count.parse().expect("count");
-    let (source, stdin) = match case.as_str() {
+pub(crate) fn script(case: &str) -> Script {
+    let (source, stdin) = match case {
         "post" => (
             "curl -s --data-binary @- https://local.test/echo",
             Some((0..=255u8).collect::<Vec<_>>().repeat(128).into()),
@@ -222,31 +216,52 @@ fn main() -> io::Result<()> {
         ),
         _ => panic!("expected post, http, git or remote"),
     };
+    Script {
+        source: source.into(),
+        name: b"bash".to_vec(),
+        args: vec![],
+        options: vec![],
+        stdin,
+    }
+}
+
+pub(crate) fn run(shell: &mut Shell, script: &Script) -> Vec<u8> {
+    let ran = block_on(shell.run(
+        Script {
+            source: script.source.clone(),
+            name: script.name.clone(),
+            args: vec![],
+            options: vec![],
+            stdin: script.stdin.clone(),
+        },
+        4096,
+    ));
+    assert_eq!(
+        ran.ended,
+        Ended::Exited(0),
+        "{}",
+        String::from_utf8_lossy(&ran.stderr)
+    );
+    assert!(!ran.truncated);
+    assert!(ran.stderr.is_empty());
+    ran.stdout
+}
+
+fn main() -> io::Result<()> {
+    let [_, port, case, count]: [String; 4] = env::args()
+        .collect::<Vec<_>>()
+        .try_into()
+        .expect("reference PORT CASE COUNT");
+    let port: u16 = port.parse().expect("port");
+    let count: u32 = count.parse().expect("count");
+    let script = script(&case);
     let mut shell = shell();
     shell.set_fetch(Rc::new(Fixture { port }));
     let mut stdout = io::stdout().lock();
     let start = std::time::Instant::now();
     let mut first = 0;
     for i in 0..count {
-        let ran = block_on(shell.run(
-            Script {
-                source: source.into(),
-                name: b"bash".to_vec(),
-                args: vec![],
-                options: vec![],
-                stdin: stdin.clone(),
-            },
-            4096,
-        ));
-        assert_eq!(
-            ran.ended,
-            Ended::Exited(0),
-            "{}",
-            String::from_utf8_lossy(&ran.stderr)
-        );
-        assert!(!ran.truncated);
-        assert!(ran.stderr.is_empty());
-        stdout.write_all(&ran.stdout)?;
+        stdout.write_all(&run(&mut shell, &script))?;
         stdout.flush()?;
         if i == 0 {
             first = start.elapsed().as_nanos();

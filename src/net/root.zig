@@ -145,12 +145,14 @@ pub const Exchange = struct {
             std.json.fmt(r.url, .{}), std.json.fmt(r.method, .{}), std.json.fmt(r.headers, .{}),
         });
         // Admission bounds the body to 1 MiB. Reserve once instead of writing each digit.
-        const digits = "0123456789abcdef";
+        const pairs = comptime blk: {
+            const digits = "0123456789abcdef";
+            var table: [256][2]u8 = undefined;
+            for (&table, 0..) |*pair, i| pair.* = .{ digits[i >> 4], digits[i & 15] };
+            break :blk table;
+        };
         const hex = try out.writableSlice(2 * r.body.len);
-        for (r.body, 0..) |byte, i| {
-            hex[2 * i] = digits[byte >> 4];
-            hex[2 * i + 1] = digits[byte & 15];
-        }
+        for (r.body, 0..) |byte, i| hex[2 * i ..][0..2].* = pairs[byte];
         try out.print("\",\"follow\":{},\"maxResponseBytes\":{d}}}", .{
             r.follow, self.remaining.response,
         });

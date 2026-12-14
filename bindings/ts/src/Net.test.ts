@@ -37,6 +37,7 @@ async function listen() {
   const paths: string[] = []
   const server = Http.createServer((request, reply) => {
     paths.push(`${request.method} ${request.url}`)
+    if (request.headers['x-value']) reply.setHeader('X-Value', request.headers['x-value'])
     if (request.url === '/hold') return
     if (request.url === '/drop') return reply.destroy()
     if (request.url === '/start' || request.url === '/away') {
@@ -286,6 +287,34 @@ describe('network', () => {
 })
 
 describe('request', () => {
+  test('isolates the next send and the caller from host-owned fields', async () => {
+    await using endpoint = await listen()
+    using db = journal()
+    const localHost = local(db, endpoint.port)
+    const host: Net.Host = {
+      ...localHost,
+      async fetch(hop) {
+        const reply = await localHost.fetch(hop)
+        Reflect.set(hop.headers[0]!, 1, 'mutated')
+        return reply
+      },
+      async finish(effect, outcome) {
+        await db.finish(effect, outcome)
+        if ('response' in outcome) {
+          outcome.response.body.fill(1)
+          Reflect.set(outcome.response.headers[0]!, 1, 'mutated')
+        }
+      },
+    }
+    await using os = await Lite.create({ host, permissions })
+    for (const id of ['one', 'two']) {
+      const reply = await os.net.request({ ...get, headers: [['X-Value', 'original']], id })
+      expect(reply.body).toStrictEqual(bytes)
+      expect(reply.headers[0]).toStrictEqual(['X-Value', 'original'])
+    }
+    expect(endpoint.paths).toStrictEqual(['GET /', 'GET /'])
+  })
+
   test('rechecks narrower grants and changed bytes after an identical plan', async () => {
     await using endpoint = await listen()
     using db = journal()
