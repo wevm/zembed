@@ -6,8 +6,9 @@
 #[cfg(feature = "web")]
 use crate::Sandbox;
 use crate::os::{
-    HostError,
+    HostError, View,
     files::{Access, Request},
+    python,
 };
 use crate::{Error, Language, Limits, Status};
 #[cfg(feature = "web")]
@@ -30,6 +31,7 @@ unsafe extern "C" {
     fn jobs_next(handle: *mut c_void) -> u32;
     fn jobs_state(handle: *mut c_void) -> *mut u8;
     fn jobs_reply(handle: *mut c_void, len: u32);
+    fn jobs_complete(handle: *mut c_void, slot: u32, id: u32, tag: u32, len: u32) -> u32;
     fn jobs_cancel(handle: *mut c_void);
     fn jobs_free(handle: *mut c_void);
 }
@@ -37,6 +39,7 @@ unsafe extern "C" {
 pub(crate) struct Job(*mut c_void);
 
 pub(crate) enum Frame<'a> {
+    File(&'a [u8]),
     Poll(&'a [u8], &'a mut [u8]),
     Terminal(&'a [u8]),
 }
@@ -118,8 +121,17 @@ impl Job {
                 let state = unsafe { slice::from_raw_parts_mut(ptr, 65536) };
                 Ok(Frame::Poll(self.buffer(), state))
             }
+            3 => Ok(Frame::File(self.buffer())),
             _ => Err(HostError::Driver(Error::InvalidReport)),
         }
+    }
+
+    pub(crate) fn deny_file(&mut self, slot: u32, id: u32) -> Result<(), HostError> {
+        // SAFETY: The job owns the pending request. Denied carries no buffer bytes.
+        if unsafe { jobs_complete(self.0, slot, id, 3, 0) } != 0 {
+            return Err(HostError::Driver(Error::InvalidReport));
+        }
+        Ok(())
     }
 
     pub(crate) fn reply(&mut self, len: u32) -> Result<(), HostError> {
@@ -135,6 +147,72 @@ impl Job {
         // SAFETY: The exclusive job borrow outlives the cancellation request.
         unsafe { jobs_cancel(self.0) }
     }
+}
+
+pub(crate) const PY_INPUT: u32 = 256 << 10;
+
+// SAFETY: The pointers and 32-bit frame lengths match src/python/bridge.zig.
+unsafe extern "C" {
+    fn py_input() -> *mut u8;
+    fn py_start(len: u32) -> u32;
+    fn py_resume(len: u32) -> u32;
+    fn py_output() -> *const u8;
+}
+
+pub(crate) fn run_python(
+    view: &View,
+    input: &python::Command<'_>,
+) -> Result<python::Output, HostError> {
+    // The interpreter and both frames belong to one run, including every file suspension.
+    static LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    let _guard = LOCK
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    view.js
+        .shared
+        .check()
+        .map_err(|_closed| HostError::Closed)?;
+
+    // SAFETY: The lock grants exclusive access to the static input until the run ends.
+    // Initialize the whole frame before exposing its bytes to Rust.
+    let buffer = unsafe {
+        let bytes = py_input();
+        bytes.write_bytes(0, PY_INPUT as usize);
+        bytes
+    };
+    let exchange = |send: unsafe extern "C" fn(u32) -> u32, len: u32| {
+        // SAFETY: The writer ended its borrow and filled exactly len bytes within the frame.
+        let size = unsafe { send(len) };
+        if size == 0 || size > 1 << 20 {
+            return Err(HostError::Limit);
+        }
+        // SAFETY: The bridge promises size initialized bytes until the next call. Decode
+        // into owned strings while the lock excludes all other calls.
+        let bytes = unsafe { slice::from_raw_parts(py_output(), size as usize) };
+        serde_json::from_slice(bytes).map_err(|_json| HostError::Driver(Error::InvalidReport))
+    };
+    let frame = || {
+        // SAFETY: Each writer borrows the full initialized input only until encoding ends.
+        unsafe { slice::from_raw_parts_mut(buffer, PY_INPUT as usize) }
+    };
+    let mut step = exchange(py_start, encode(frame(), input)?)?;
+    // Each file call consumes guest fuel in the interpreter.
+    for _ in 0..=input.fuel.ok_or(HostError::Limit)? {
+        match step {
+            python::Step::Done(output) => return Ok(output),
+            python::Step::File(request) => {
+                let reply = request.answer(&view.fs)?;
+                step = exchange(py_resume, encode(frame(), &reply)?)?;
+            }
+        }
+    }
+    Err(HostError::Limit)
+}
+
+fn encode(buffer: &mut [u8], value: &impl serde::Serialize) -> Result<u32, HostError> {
+    let mut writer = std::io::Cursor::new(buffer);
+    serde_json::to_writer(&mut writer, value).map_err(|_full| HostError::Limit)?;
+    u32::try_from(writer.position()).map_err(|_overflow| HostError::Limit)
 }
 
 #[repr(C)]

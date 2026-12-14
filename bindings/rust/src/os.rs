@@ -1,6 +1,7 @@
-//! Scoped commands, JavaScript, shell and private files. Dropping the owner closes its views.
+//! Scoped commands, JavaScript, Python, shell and private files. Dropping the owner closes its views.
 pub mod files;
 pub mod jobs;
+pub mod python;
 pub mod shell;
 use crate::{
     Call, Cell, Error, Event, ExecOptions, Language, Output, Status, Tool, ToolError, Value, native,
@@ -21,6 +22,7 @@ pub struct Program(ProgramKind);
 enum ProgramKind {
     Command(String, jobs::Handler),
     JavaScript(Box<JavaScriptOptions>),
+    Python,
     // Keep the volume constructor out of JavaScript-only binaries.
     Filesystem(fn(Arc<Shared>, Create) -> Result<files::Files, HostError>),
     Shell(fn() -> Result<native::Volume, HostError>),
@@ -42,6 +44,11 @@ pub fn command(
 /// Register the private filesystem. Use [`Os::create_lite`] to omit JavaScript.
 pub fn fs() -> Program {
     Program(ProgramKind::Filesystem(files::Files::install))
+}
+
+/// Register the embedded interpreter without granting access to files or tools.
+pub fn python() -> Program {
+    Program(ProgramKind::Python)
 }
 
 /// Registered handlers become callable by guest code. Each enforces its own policy.
@@ -388,7 +395,7 @@ impl Grants {
     fn allows_program(&self, name: &str) -> bool {
         match name {
             "fs" => self.files,
-            "js" | "sh" => self.allows(name),
+            "js" | "py" | "sh" => self.allows(name),
             _ => {
                 self.capabilities.commands.iter().any(|p| p == name)
                     || self.allows_shell_program(name)
@@ -627,12 +634,13 @@ impl Os {
         let mut commands = BTreeMap::new();
         let mut names = Vec::new();
         let mut js = None;
+        let mut py = false;
         let mut files = None;
         let mut shell = None;
         for Program(program) in std::mem::take(&mut options.programs) {
             match program {
                 ProgramKind::Command(name, run) => {
-                    if matches!(name.as_str(), "" | "js" | "fs" | "sh")
+                    if matches!(name.as_str(), "" | "js" | "fs" | "py" | "sh")
                         || commands.contains_key(&name)
                     {
                         return Err(HostError::Unsupported);
@@ -641,6 +649,7 @@ impl Os {
                     commands.insert(name, run);
                 }
                 ProgramKind::JavaScript(value) if js.is_none() => js = Some(value),
+                ProgramKind::Python if !py => py = true,
                 ProgramKind::Filesystem(install) if files.is_none() => files = Some(install),
                 ProgramKind::Shell(open) if shell.is_none() => shell = Some(open),
                 _ => return Err(HostError::Unsupported),
@@ -652,6 +661,9 @@ impl Os {
         let mut languages = Vec::new();
         if DEFAULTS || js.is_some() {
             languages.push("js".into());
+        }
+        if py {
+            languages.push("py".into());
         }
         if shell.is_some() {
             languages.push("sh".into());
@@ -689,7 +701,7 @@ impl Os {
         };
         Ok(Self {
             js: JavaScript {
-                view: View::new(fs, Scoped { shared, grants }),
+                view: View::new(fs, grants),
                 limits,
                 storage_bytes: program.storage_bytes,
                 #[cfg(feature = "web")]
@@ -738,7 +750,12 @@ pub struct View {
 }
 
 impl View {
-    fn new(fs: files::Files, js: Scoped) -> Self {
+    fn new(fs: files::Files, grants: Grants) -> Self {
+        let js = Scoped {
+            shared: Arc::clone(&fs.shared),
+            access: fs.access.clone(),
+            grants,
+        };
         Self {
             command: jobs::Commands::new(&js.shared, &js.grants),
             sh: shell::Shell::new(&js, &fs),
@@ -747,9 +764,27 @@ impl View {
         }
     }
 
+    /// Borrow the Python program with this view's grants.
+    pub fn py(&self) -> python::Python<'_> {
+        python::Python(self)
+    }
+
     /// Inspect effective grants without borrowing any handlers.
     pub fn capabilities(&self) -> &Capabilities {
         &self.js.grants.capabilities
+    }
+
+    fn check(&self) -> Result<(), HostError> {
+        if self.js.shared.lock().closed {
+            return Err(HostError::Closed);
+        }
+        // Public fields can move. Reject another owner or a sibling's wider file roots.
+        if !Arc::ptr_eq(&self.js.shared, &self.fs.shared)
+            || self.js.access.as_ref().map(Arc::as_ptr) != self.fs.access.as_ref().map(Arc::as_ptr)
+        {
+            return Err(HostError::Denied);
+        }
+        Ok(())
     }
 
     /// Derive a view without owner actions.
@@ -757,13 +792,7 @@ impl View {
     /// # Errors
     /// Rejects closed owners and any expansion of authority or limits.
     pub fn scope(&self, options: Scope) -> Result<Self, HostError> {
-        if self.js.shared.lock().closed {
-            return Err(HostError::Closed);
-        }
-        // Public view fields can move. Never pair one volume with another owner's roots.
-        if !Arc::ptr_eq(&self.js.shared, &self.fs.shared) {
-            return Err(HostError::Denied);
-        }
+        self.check()?;
         let Scope {
             cwd,
             mut permissions,
@@ -782,10 +811,7 @@ impl View {
         }
         Ok(Self::new(
             self.fs.scope(cwd, permissions, grants.files)?,
-            Scoped {
-                shared: Arc::clone(&self.js.shared),
-                grants,
-            },
+            grants,
         ))
     }
 }
@@ -793,6 +819,7 @@ impl View {
 /// Fresh cells share no guest globals, clock samples or random state.
 pub struct Scoped {
     pub(crate) shared: Arc<Shared>,
+    access: Option<Arc<files::Access>>,
     grants: Grants,
 }
 

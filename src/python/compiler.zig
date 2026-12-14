@@ -299,7 +299,7 @@ const Parser = struct {
         if (try p.take("=")) {
             if (target.op != .load or p.code.len != start + 1) return error.SyntaxError;
             p.code.len = start;
-            try p.expression();
+            try p.assignmentValue();
             return p.emit(.{ .op = .store, .text = target.text });
         }
         const text = p.token.text;
@@ -308,11 +308,35 @@ const Parser = struct {
         {
             if (target.op != .load or p.code.len != start + 1) return error.SyntaxError;
             try p.advance();
-            try p.expression();
+            try p.assignmentValue();
             try p.emit(.{ .op = .binary, .text = text[0 .. text.len - 1] });
             return p.emit(.{ .op = .store, .text = target.text });
         }
         try p.op(.pop);
+    }
+
+    // A conditional RHS evaluates its guard before either arm. Relocate only expression
+    // branches, whose targets belong to the first arm including its end position.
+    fn assignmentValue(p: *Parser) Error!void {
+        const begin = p.code.len;
+        try p.expression();
+        if (!try p.take("if")) return;
+        const end = p.code.len;
+        try p.op(.jump);
+        const code = &p.code.instructions;
+        @memmove(code[begin + 1 .. end + 1], code[begin..end]);
+        for (code[begin + 1 .. end + 1]) |*inst| {
+            if (inst.op == .jump_false or inst.op == .jump) inst.arg += 1;
+        }
+        const exit = p.code.len;
+        try p.op(.jump);
+        code[begin] = .{ .op = .jump, .arg = p.code.len, .line = p.token.line };
+        try p.expression();
+        try p.expect("else");
+        try p.emit(.{ .op = .jump_false, .arg = p.code.len + 2 });
+        try p.emit(.{ .op = .jump, .arg = begin + 1 });
+        try p.expression();
+        p.patch(exit);
     }
 
     fn moduleName(p: *Parser) Error!Bytes {

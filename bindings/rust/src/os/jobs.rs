@@ -235,6 +235,14 @@ impl Job<'_> {
             }
             let action = match handle.next()? {
                 native::Frame::Terminal(bytes) => return Reader(bytes).receipt(),
+                native::Frame::File(bytes) => {
+                    // The kernel serves scratch itself. Direct commands have no other file grant.
+                    let mut reader = Reader(bytes);
+                    let slot = reader.word()?;
+                    let id = reader.word()?;
+                    handle.deny_file(slot, id)?;
+                    continue;
+                }
                 native::Frame::Poll(bytes, state) => {
                     let ctx = Reader(bytes).context(state)?;
                     let run = self.commands.shared.commands.get(ctx.name).ok_or(INVALID)?;

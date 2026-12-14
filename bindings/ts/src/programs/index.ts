@@ -115,6 +115,43 @@ export declare namespace javascript {
   }
 }
 
+/** The standalone Python interpreter has no host callbacks. */
+export type Python = {
+  /** Optional precompiled zembed-python.wasm. */
+  readonly module?: WebAssembly.Module
+  /** Interpreter namespace. */
+  readonly name: 'py'
+}
+
+/**
+ * Install Python without granting host tools or host files. Invalid options throw `Os.HostError`.
+ * @example
+ * ```ts
+ * // Run without a filesystem.
+ * import { Os } from 'zembed/lite'
+ * import { python } from 'zembed/programs'
+ * await using os = await Os.create({ programs: [python()] })
+ * await os.py.exec({ source: 'print(6 * 7)' })
+ * ```
+ */
+export function python(options: python.Options = {}): Python {
+  if (
+    !options ||
+    typeof options !== 'object' ||
+    Array.isArray(options) ||
+    Object.keys(options).some((key) => key !== 'module') ||
+    (options.module !== undefined && !(options.module instanceof WebAssembly.Module))
+  )
+    throw new HostError('unsupported')
+  return Object.freeze({ ...options, name: 'py' })
+}
+
+/** Python registration. */
+export declare namespace python {
+  /** Supply a precompiled module instead of loading the bundled file. */
+  type Options = Pick<Python, 'module'>
+}
+
 /** Register the embedded shell and its utilities without any host callbacks. */
 export type Shell = {
   /** Interpreter namespace. */

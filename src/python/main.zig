@@ -5,6 +5,9 @@ const python = @import("root.zig");
 const bridge = @import("bridge.zig");
 const File = std.Io.File;
 
+// The command has no native signal handler that needs a separate stack.
+pub const std_options: std.Options = .{ .signal_stack_size = null };
+
 var buffer: [bridge.capacity + 1]u8 = undefined;
 
 pub fn main(init: std.process.Init) !u8 {

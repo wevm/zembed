@@ -57,11 +57,14 @@ impl Os {
             limits: Limits {
                 fuel: Some(self.js.grants.fuel),
                 memory_bytes: Some(self.js.grants.memory),
-                ..Limits::default()
+                pipe_bytes: Some(self.js.grants.jobs.pipe),
+                output_bytes: Some(self.js.grants.jobs.output),
+                io_bytes: Some(u64::from(self.js.grants.jobs.io)),
             },
             ..Create::default()
         })?;
         owner.js.view.fs.access.clone_from(&self.fs.access);
+        owner.js.view.js.access.clone_from(&self.fs.access);
         owner.fs.call(Request {
             op: 41,
             a: &snapshot.data,

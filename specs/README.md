@@ -78,7 +78,16 @@ or [JavaScript](javascript/000-overview/research/). Each paper ends with the evi
 ### Python
 
 - [PY-000 · Python interpreter](python/000-overview/README.md)
-- [PY-009 · Reply delivery](python/009-delivery/README.md)
+- [PY-001 · Invocation](python/001-invocation/README.md)
+- [PY-002 · Source](python/002-source/README.md)
+- [PY-003 · Values](python/003-values/README.md)
+- [PY-004 · Frames](python/004-frames/README.md)
+- [PY-005 · Fuel](python/005-fuel/README.md)
+- [PY-006 · Imports](python/006-imports/README.md)
+- [PY-007 · Effects](python/007-effects/README.md)
+- [PY-008 · Outcomes](python/008-outcomes/README.md)
+- [PY-009 · Delivery](python/009-delivery/README.md)
+- [PY-010 · Library](python/010-library/README.md)
 
 ### Commands
 
