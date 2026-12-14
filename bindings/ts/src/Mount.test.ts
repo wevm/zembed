@@ -136,6 +136,7 @@ describe('mount', () => {
     await expect(os.fs.readFile({ path: a.path })).rejects.toThrow(new Os.HostError('denied'))
     const limited = await child.mount()
     await expect(limited.execute(a)).rejects.toThrow(denied)
+    await expect(limited.execute({ ...b, op: 'create' })).rejects.toThrow(denied)
     expect(await limited.execute(read)).toStrictEqual({ bytes: new Uint8Array([65]), revision: 1 })
     await os.close()
     await expect(limited.execute(read)).rejects.toThrow(new Mount.MountError('closed'))
@@ -164,6 +165,81 @@ describe('mount', () => {
 })
 
 describe('execute', () => {
+  test('creates once, conflicts even on empty files and replays the original receipt', async () => {
+    using db = new DatabaseSync(':memory:')
+    await using os = await open(worker(db))
+    const session = await os.mount()
+    const empty = { ...read, id: 'empty', op: 'create' } as const
+    const create = { ...a, op: 'create' } as const
+    const conflict = new Mount.MountError('conflict')
+    expect(await session.execute(empty)).toStrictEqual({ bytes: new Uint8Array(), revision: 1 })
+    await expect(session.execute(create)).rejects.toThrow(conflict)
+    await expect(session.execute({ ...create, path: b.path })).rejects.toThrow(conflict)
+    expect(await session.execute({ ...a, id: 'append' })).toStrictEqual({
+      bytes: Uint8Array.of(65),
+      revision: 2,
+    })
+
+    const peer = await os.mount()
+    await expect(peer.execute({ ...create, id: 'other' })).rejects.toThrow(conflict)
+    expect(await peer.execute(empty)).toStrictEqual({ bytes: new Uint8Array(), revision: 1 })
+    expect(await peer.execute(read)).toStrictEqual({ bytes: Uint8Array.of(65), revision: 2 })
+    expect(await peer.execute({ ...b, op: 'create' })).toStrictEqual({
+      bytes: Uint8Array.of(66),
+      revision: 1,
+    })
+    await expect(peer.execute(b)).rejects.toThrow(conflict)
+  })
+
+  test('replays a create conflict after a peer wins between intent and publication', async () => {
+    const dir = Fs.mkdtempSync(Path.join(OsInfo.tmpdir(), 'zembed-mount-'))
+    try {
+      const path = Path.join(dir, 'worker.db')
+      const create = { ...a, op: 'create' } as const
+      const conflict = new Mount.MountError('conflict')
+      {
+        using db = new DatabaseSync(path)
+        const journal = worker(db, (point) => {
+          if (point === 'intent') db.prepare('INSERT INTO files VALUES(?,?,1)').run(a.path, b.bytes)
+        })
+        await using os = await open(journal)
+        const session = await os.mount()
+        await expect(session.execute(create)).rejects.toThrow(conflict)
+      }
+
+      using db = new DatabaseSync(path)
+      await using os = await open(worker(db))
+      const session = await os.mount()
+      await expect(session.execute({ ...create, path: b.path })).rejects.toThrow(conflict)
+      await expect(session.execute(create)).rejects.toThrow(conflict)
+      expect(await session.execute(read)).toStrictEqual({ bytes: Uint8Array.of(66), revision: 1 })
+      expect(await session.execute({ ...a, id: 'append' })).toStrictEqual({
+        bytes: Uint8Array.of(66, 65),
+        revision: 2,
+      })
+    } finally {
+      Fs.rmSync(dir, { force: true, recursive: true })
+    }
+  })
+
+  test('requires explicit worker support before dispatch of create', async () => {
+    using db = new DatabaseSync(':memory:')
+    const { binding, claim, execute } = worker(db)
+    await using os = await open({ binding, claim, execute })
+    const session = await os.mount()
+    await expect(session.bulk([a, { ...b, op: 'create' }])).rejects.toThrow(
+      new Mount.MountError('unsupported'),
+    )
+    // @ts-expect-error A truthy flag from JavaScript does not establish support.
+    await using other = await open({ binding, claim, execute, supportsCreate: 1 })
+    const peer = await other.mount()
+    await expect(peer.execute({ ...b, op: 'create' })).rejects.toThrow(
+      new Mount.MountError('unsupported'),
+    )
+    const rows = db.prepare('SELECT id FROM journal').all()
+    expect(rows.map((row) => row.id)).toStrictEqual(['a'])
+  })
+
   test('bounds the guard slab by UTF-8 bytes, not UTF-16 code units', async () => {
     using db = new DatabaseSync(':memory:')
     await using os = await open(worker(db))
@@ -187,6 +263,10 @@ describe('execute', () => {
     await expect(session.execute({ ...a, path: '/work/a' })).rejects.toThrow(denied)
     // @ts-expect-error Only replacements may carry revisions on the wire.
     await expect(session.execute({ ...a, expectedRevision: 1 })).rejects.toThrow(
+      new Mount.MountError('invalid'),
+    )
+    // @ts-expect-error Create requires absence, not a sentinel revision.
+    await expect(session.execute({ ...a, expectedRevision: 0, op: 'create' })).rejects.toThrow(
       new Mount.MountError('invalid'),
     )
     for (const expectedRevision of [0, -1, 1.5, 2 ** 32])

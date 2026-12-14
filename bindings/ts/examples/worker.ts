@@ -25,9 +25,12 @@ function transaction<T>(db: DatabaseSync, apply: () => T): T {
   }
 }
 
-function result(db: DatabaseSync, request: Mount.Request): Mount.Reply {
+function result(db: DatabaseSync, request: Mount.Request): Mount.Reply | 'conflict' {
   const row = db.prepare('SELECT * FROM files WHERE path=?').get(request.path)
-  if (!row && request.op !== 'append') throw new Mount.MountError('not-found')
+  // Return the conflict so the transaction commits its receipt before the worker throws.
+  if (request.op === 'create' && row) return 'conflict'
+  if (!row && request.op !== 'append' && request.op !== 'create')
+    throw new Mount.MountError('not-found')
   const revision = Number(row?.revision ?? 0)
   const bytes = row?.bytes as Uint8Array | undefined
   if (request.op === 'read') return { bytes: bytes!, revision }
@@ -97,8 +100,8 @@ export function worker(
         const limit = admit(db, { epoch, request })
         const row = db.prepare('SELECT * FROM journal WHERE id=?').get(id)
         if (row) {
-          if (row.input !== input) throw new Mount.MountError('conflict')
-          if (!row.revision) throw new Mount.MountError('uncertain')
+          if (row.input !== input || row.revision === 0) throw new Mount.MountError('conflict')
+          if (row.revision === null) throw new Mount.MountError('uncertain')
           const data = new Uint8Array(row.bytes as Uint8Array)
           if (data.length > limit) throw new Mount.MountError('limit')
           return { bytes: data, revision: Number(row.revision) }
@@ -112,14 +115,24 @@ export function worker(
             .get(path)
         )
           throw new Mount.MountError('uncertain')
-        if (result(db, request).bytes.length > limit) throw new Mount.MountError('limit')
+        const next = result(db, request)
+        if (next === 'conflict') {
+          db.prepare('INSERT INTO journal(id,input,revision) VALUES(?,?,0)').run(id, input)
+          return next
+        }
+        if (next.bytes.length > limit) throw new Mount.MountError('limit')
         db.prepare('INSERT INTO journal(id,input) VALUES(?,?)').run(id, input)
       })
+      if (saved === 'conflict') throw new Mount.MountError(saved)
       if (saved) return saved
       checkpoint?.('intent', id)
       const reply = transaction(db, () => {
         const limit = admit(db, { epoch, request })
         const next = result(db, request)
+        if (next === 'conflict') {
+          db.prepare('UPDATE journal SET revision=0 WHERE id=?').run(id)
+          return next
+        }
         if (next.bytes.length > limit) throw new Mount.MountError('limit')
         if (op !== 'read')
           db.prepare('INSERT OR REPLACE INTO files VALUES(?,?,?)').run(
@@ -136,7 +149,9 @@ export function worker(
         return next
       })
       checkpoint?.('published', id)
+      if (reply === 'conflict') throw new Mount.MountError(reply)
       return reply
     },
+    supportsCreate: true,
   }
 }
