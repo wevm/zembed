@@ -3,25 +3,25 @@
  * @module
  */
 // Run a cell with one tool.
-import { Runtime } from 'zembed'
+import { Os } from 'zembed'
+import { javascript } from 'zembed/programs'
 
-const runtime = await Runtime.create({
-  limits: { maxChecks: 1000 },
-  tools: { greet: (name) => `Hello, ${name}!` },
+await using os = await Os.create({
+  limits: { fuel: 10_000_000 },
+  programs: [javascript({ tools: { greet: (name) => `Hello, ${name}!` }, typescript: true })],
 })
-const result = await runtime.exec({ source: `text(await tools.greet('Ada'))` })
+const result = await os.js.exec({ source: `text(await tools.greet('Ada'))` })
 console.log(result.output) // [{ type: 'text', text: 'Hello, Ada!' }]
 
 // Save a waiting cell and answer its original call without dispatching it twice.
-const typed = await Runtime.create({ typescript: true })
-const cell = typed.spawn({
+const cell = os.js.spawn({
   allTools: ['lookup'],
   language: 'ts',
   source: `const n: number = await tools[ALL_TOOLS[0]](); text(n)`,
 })
 const snapshot = cell.snapshot()
 cell.close()
-const restored = typed.restore({ snapshot })
+const restored = os.js.restore({ snapshot })
 try {
   const call = restored.state.pending[0]
   if (!call) throw new Error('Expected a pending call.')
@@ -31,7 +31,7 @@ try {
 }
 
 // Keep a TypeScript closure alive for the next JavaScript turn.
-const session = typed.sessions.open()
+const session = os.js.session.create()
 try {
   await session.exec({ language: 'ts', source: 'let n: number = 41; globalThis.next = () => ++n' })
   console.log((await session.exec({ source: 'text(next())' })).output)

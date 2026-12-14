@@ -4,7 +4,7 @@
 
 ## Motivation
 
-A runtime can share a realm image across runs without sharing authority. A library determines
+A machine can share a realm image across runs without sharing authority. A library determines
 which interfaces exist, not which host resources a cell may use. A snapshot must preserve
 execution without reviving revoked access, repeating effects or replenishing fuel.
 
@@ -15,22 +15,22 @@ the durable journal, authentication of snapshots and the mapping of providers to
 
 ### Resolve authority
 
-The default image serves `esnext`. `web` adds Web APIs and `node` includes both plus a subset of Node modules. Build with `zig build -Dlib=node`, enable the `node` Cargo feature or select `lib: ['node']` in TypeScript on `Runtime.create`.
+The default image serves `esnext`. `web` adds Web APIs and `node` includes both plus a subset of Node modules. Build with `zig build -Dlib=node`, enable the `node` Cargo feature or use `Os.create({ programs: [javascript({ lib: ['node'] })] })` in TypeScript.
 
 Node starts with private files and a synthetic environment. A workspace provider must confine resolved paths to its grants. Custom tools enforce their own policy.
 
-Runtime creation fixes `lib` (`esnext`, `web` or `node`) and the compatible image identity.
-A run cannot switch either. The host may supply `tools`, `sandbox` and `limits` at creation
-and at run entry. Guest inputs and tool metadata confer no authority.
+Registration fixes the library, image identity and available tools. Manual cells and sessions
+can narrow the program's sandbox. Fresh `os.js.exec` calls never inherit sandbox providers.
+Guest inputs and tool metadata confer no authority.
 
-Apply this table independently to the tool map and the sandbox grant set. An explicit empty
-map or set means no grants. Omission of a whole option differs from omission of an entry.
+The model treats the tool map and sandbox grants independently. The SDK always supplies a
+ceiling for both. Omission at registration means an empty set, so only the last two rows apply.
 
-| Runtime option | Run option | Effective grants |
+| Host ceiling | Run option | Effective grants |
 | --- | --- | --- |
 | Absent | Absent | None |
 | Absent | Present | Host grants for this run |
-| Present | Absent | Runtime grants |
+| Present | Absent | Host grants |
 | Present | Present | Intersection only |
 
 Tool grants identify host bindings, not just spellings. A narrower map cannot substitute
@@ -43,9 +43,13 @@ access. Deny missing authority before invoking the host.
 
 ### Account for limits
 
-Resolve each limit separately. An omitted run field inherits the runtime field. Without either,
+Resolve each limit separately. An omitted run field inherits the program field. Without either,
 use the engine default. When both specify a ceiling, apply the tighter bound. For `maxChecks`,
 zero means infinity, so zero cannot override a finite ceiling.
+
+Fresh calls take exact fuel. Manual cells and sessions use `(maxChecks + 1) × 10,000` fuel.
+Round the machine ceiling down to whole intervals. Below 20,000 fuel, refuse those operations
+because zero checks would remove the ceiling.
 
 Charge work against the same total across slices, waits and restores. Preserve exact fuel,
 including partial checks and overdraft. A slice controls scheduling, not total fuel.
@@ -102,13 +106,13 @@ the cell. Unlimited checks permit nontermination. The model allows stuttering an
 
 ## Alternatives
 
-Library selection alone cannot express per-run restrictions. Replacing runtime grants at run
+Library selection alone cannot express per-run restrictions. Replacing program grants at run
 entry lets a narrower caller add authority. Trusting saved grants alone ignores revocation.
 Retrying uncertain operations trades possible lost work for duplicate effects.
 
 ## Verification
 
-[Sandbox.lean](lean/Sandbox.lean) proves the runtime ceiling for arbitrary grant predicates
+[Sandbox.lean](lean/Sandbox.lean) proves the host ceiling for arbitrary grant predicates
 and the exact intersection after any finite sequence of restores. It also proves that a cap
 on the remaining budget bounds the sum of fuel and overdraft without discarding usable fuel.
 Run `zig build proofs -Dlean="$LEAN"` to check the proofs and three planted faults.
@@ -157,7 +161,7 @@ without replacing handlers. A denied call in a batch prevents dispatch of the en
 
 ## References
 
-- [Runtime options and cell API](../../../bindings/ts/src/Runtime.ts)
+- [Program options](../../../bindings/ts/src/programs/index.ts) and [cell API](../../../bindings/ts/src/Cell.ts)
 - [Wasm start and thaw](../../../bindings/ts/src/internal/Engine.ts)
 - [Cell fuel accounting](../../../src/cell/cell.zig) and [cell protocol](../018-cells/README.md)
 - [Realm images](../029-realm-images/README.md)

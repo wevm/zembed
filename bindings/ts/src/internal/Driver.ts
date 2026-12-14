@@ -2,16 +2,7 @@
  * Executes concurrent host work but delivers only one reply at each wait.
  * @module
  */
-import type {
-  Call,
-  exec as automatic,
-  Json,
-  Output,
-  Result,
-  Runtime,
-  State,
-  Tool,
-} from '../Runtime.js'
+import type { Call, Cells, exec as automatic, Json, Output, Result, State, Tool } from '../Cell.js'
 
 type Reply = { id: number; value: Json } | { id: number; message: string }
 
@@ -120,7 +111,7 @@ function queue(options: automatic.Options) {
 
 /** Keep the event loop responsive between slices and cancel unfinished work on exit. */
 export async function run(
-  spawn: Runtime['spawn'],
+  spawn: Cells['spawn'],
   options: automatic.Options & {
     onLimit?: (limit: 'operations' | 'outputBytes') => void
   },

@@ -16,8 +16,8 @@ cost of execution depend on the size of the whole live program.
 
 The [machine](../../core/000-overview/README.md) starts a fresh cell for each `os.js.exec` call.
 The cell owns the JavaScript continuation and charges [fuel](../013-fuel/README.md).
-The host sets the limit and decides which tools the cell may call. A standalone `Runtime`
-can also drive a cell without `Os`.
+The host sets the limit and decides which tools the cell may call. The owner can drive a cell
+manually with `os.js.spawn` or keep a realm across turns with `os.js.session.create()`.
 
 ### Separate the machine from its host
 

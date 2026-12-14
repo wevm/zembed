@@ -1,9 +1,11 @@
 /** Register embedded programs without starting a cell. @module */
 import { HostError } from '../Os.js'
-import type { Tool } from '../Runtime.js'
+import type { CellOptions, Tool } from '../Cell.js'
 
 /** A JavaScript image and the host tools its guests may call. */
 export type JavaScript = {
+  /** Image and policy for the owner's manual cells and sessions. */
+  readonly cells: CellOptions
   /** Interpreter namespace. */
   readonly name: 'js'
   /** Host handlers captured before any asynchronous work. */
@@ -17,8 +19,9 @@ export type JavaScript = {
  * // Run without host tools.
  * import { Os } from 'zembed'
  * import { javascript } from 'zembed/programs'
- * const os = await Os.create({ programs: [javascript()] })
- * await os.close()
+ *
+ * await using os = await Os.create({ programs: [javascript()] })
+ * await os.js.exec({ source: 'text(6 * 7)' })
  * ```
  */
 export function javascript(options: javascript.Options = {}): JavaScript {
@@ -26,18 +29,22 @@ export function javascript(options: javascript.Options = {}): JavaScript {
     !options ||
     typeof options !== 'object' ||
     Array.isArray(options) ||
-    Object.keys(options).some((key) => key !== 'tools') ||
+    Object.keys(options).some(
+      (key) =>
+        !['image', 'lib', 'limits', 'module', 'sandbox', 'tools', 'typescript'].includes(key),
+    ) ||
     (options.tools !== undefined &&
       (!options.tools || typeof options.tools !== 'object' || Array.isArray(options.tools)))
   )
     throw new HostError('unsupported')
-  return Object.freeze({ name: 'js', tools: Object.freeze({ ...options.tools }) })
+  const { tools, ...cells } = options
+  return Object.freeze({ cells, name: 'js', tools: Object.freeze({ ...tools }) })
 }
 
 /** Registration options. */
 export declare namespace javascript {
   /** Named host calls. */
-  type Options = {
+  type Options = CellOptions & {
     /** Expose these handlers to guest code. Each handler enforces its own policy. @default {} */
     tools?: Readonly<Record<string, Tool>>
   }

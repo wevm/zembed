@@ -2,10 +2,10 @@
  * Checks event narrowing and the host tool boundary.
  * @module
  */
-import type { Cell, CellEvent, Json, Runtime, Session, Tool } from 'zembed'
+import type { Cell, CellEvent, Json, Os, Session, Tool } from 'zembed'
 
-declare const runtime: Runtime.Runtime
-const session = runtime.sessions.open()
+declare const os: Os.Os
+const session = os.js.session.create()
 expectTypeOf(session).toEqualTypeOf<Session>()
 expectTypeOf(session.current).toEqualTypeOf<Cell | undefined>()
 // @ts-expect-error Heap size belongs to the session.

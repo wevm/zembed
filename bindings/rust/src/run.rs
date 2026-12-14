@@ -1,6 +1,6 @@
 //! Executor-independent host loop. Poll concurrent tools and deliver one reply at each wait.
 use crate::{
-    Call, Cell, Error, Event, Failure, Output, Runtime, SpawnOptions, Status, Stored, Value,
+    Call, Cell, Error, Event, Failure, Output, Status, Stored, TurnOptions, Value, os::Shared,
 };
 use std::{
     collections::{BTreeMap, VecDeque},
@@ -21,13 +21,10 @@ pub type EventHandler<'a> = Box<dyn FnMut(&Event) + Send + 'a>;
 
 /// Inputs and callbacks for an automatic run.
 #[derive(Default)]
-pub struct ExecOptions<'a, Input = SpawnOptions<'a>> {
-    /// Supply `SpawnOptions` for a runtime, or `TurnOptions` for a session.
+pub struct ExecOptions<'a, Input = TurnOptions<'a>> {
+    /// Inputs for the session turn.
     /// The automatic driver uses 10,000 fuel per slice when `slice` is zero.
     pub spawn: Input,
-    /// Without runtime tools, dispatch these callbacks. With them, a nonempty map selects names
-    /// but never replaces a runtime handler. A missing tool rejects its promise inside the guest.
-    pub tools: BTreeMap<String, Tool<'a>>,
     /// An optional allowlist. An empty list denies every tool, including inherited handlers.
     pub allowed_tools: Option<Vec<String>>,
     /// Observe each effect once in emission order.
@@ -73,24 +70,7 @@ pub(crate) async fn interrupt(
     .await
 }
 
-impl Runtime {
-    /// Poll up to 256 outstanding calls and collect up to 16 MiB of output.
-    /// Dropping the returned future cancels the run and all outstanding work.
-    ///
-    /// # Errors
-    /// Returns an error on cancellation, allocation, invalid reports or timer failure.
-    pub async fn exec(&self, mut options: ExecOptions<'_>) -> Result<ExecResult, Error> {
-        interrupt(options.cancel.take(), async {
-            let mut spawn = std::mem::take(&mut options.spawn);
-            if spawn.limits.slice == 0 && self.limits.is_none_or(|limits| limits.slice == 0) {
-                spawn.limits.slice = 10_000;
-            }
-            let mut cell = self.spawn(spawn)?;
-            self.drive(&mut cell, options, None).await
-        })
-        .await
-    }
-
+impl Shared {
     pub(crate) async fn drive<Input>(
         &self,
         cell: &mut Cell,
@@ -177,12 +157,7 @@ impl Runtime {
             {
                 return Err(Error::Timer);
             }
-            work.dispatch(
-                &cell.state.pending,
-                &mut options.tools,
-                self,
-                options.allowed_tools.as_deref(),
-            );
+            work.dispatch(&cell.state.pending, self, options.allowed_tools.as_deref());
             let (id, reply) = poll_fn(|cx| work.poll(cx)).await?;
             match reply {
                 Ok(value) => cell.resolve(id, value)?,
@@ -203,13 +178,7 @@ struct Work<'a> {
 }
 
 impl<'a> Work<'a> {
-    fn dispatch(
-        &mut self,
-        pending: &[Call],
-        tools: &mut BTreeMap<String, Tool<'a>>,
-        runtime: &Runtime,
-        allowed: Option<&[String]>,
-    ) {
+    fn dispatch(&mut self, pending: &[Call], shared: &Shared, allowed: Option<&[String]>) {
         self.timers
             .retain(|id, _| pending.iter().any(|call| call.id() == *id));
         let now = std::cell::LazyCell::new(Instant::now);
@@ -231,16 +200,9 @@ impl<'a> Work<'a> {
                         if allowed.is_some_and(|names| !names.contains(name)) {
                             return missing();
                         }
-                        let Some(defaults) = &runtime.tools else {
-                            return tools
-                                .get_mut(name)
-                                .map_or_else(missing, |tool| tool(*id, input.clone()));
-                        };
-                        if !tools.is_empty() && !tools.contains_key(name) {
-                            return missing();
-                        }
                         // Hold the lock only to construct the future, never while polling it.
-                        let Some(mut tool) = defaults.get(name).and_then(|t| t.lock().ok()) else {
+                        let Some(mut tool) = shared.tools.get(name).and_then(|t| t.lock().ok())
+                        else {
                             return missing();
                         };
                         tool(*id, input.clone())

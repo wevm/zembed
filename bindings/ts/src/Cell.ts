@@ -1,10 +1,7 @@
 /**
- * Creates a runtime for manual stepping, snapshots and automatic runs.
+ * Describes JavaScript cells, their effects and persistent sessions.
  * @module
  */
-import * as Driver from './internal/Driver.js'
-import * as Engine from './internal/Engine.js'
-import * as Policy from './internal/Policy.js'
 
 /** Values that cross the cell boundary as JSON. */
 export type Json =
@@ -125,7 +122,7 @@ export type Cell = {
 
 /** Cell limits from src/cell/cell.zig. */
 export type Limits = {
-  /** Total interrupt budget, or zero for unlimited. @default 1000000 */
+  /** Each check adds 10,000 fuel to the first 10,000. The machine ceiling always applies. */
   maxChecks?: number
   /** Heap size in bytes. The engine reserves at least one MiB. @default 67108864 */
   memoryBytes?: number
@@ -175,19 +172,17 @@ export type Result = Stop<'done'> & {
 }
 
 /**
- * One wasm instance shared by independent cells. Host failures throw `Errors.HostError`.
+ * The machine owner can suspend and restore cells. Host failures throw `Errors.HostError`.
  * The host limits each report to 16 MiB. A run permits 16 MiB of output and 256 pending calls.
  * The result counts UTF-8 payloads, at least one byte per chunk, not native object sizes.
  */
-export type Runtime = {
-  /** Drive a cell to completion. Aborting rejects with the signal's reason. */
-  exec(options: exec.Options): Promise<Result>
+export type Cells = {
   /** Resume without dispatch. Rebind only grants from the host's authenticated journal. */
   restore(options: Restore): Cell
   /** Create or resume a realm for sequential turns. */
-  sessions: {
+  session: {
     /** Allocate a fixed heap and initialize the realm. */
-    open(options?: Omit<spawn.Options, 'language' | 'source'>): Session
+    create(options?: Omit<spawn.Options, 'language' | 'source'>): Session
     /** Resume a checkpoint without dispatch. Rebind grants from a trusted journal only. */
     restore(options: Restore): Session
   }
@@ -215,7 +210,7 @@ export type Session = {
   close(): void
   /** Active manual or restored turn, or undefined when idle. */
   readonly current: Cell | undefined
-  /** Drive one turn exclusively, with the runtime's tools unless narrowed. */
+  /** Drive one turn exclusively, with the registered tools unless narrowed. */
   exec(options: Turn & Pick<exec.Options, 'onEvent' | 'signal' | 'tools'>): Promise<Result>
   /** Copy the realm while idle, paused or waiting. */
   snapshot(): Uint8Array
@@ -233,7 +228,7 @@ export declare namespace spawn {
     language?: 'js' | 'ts'
     /** Heap and instruction limits. */
     limits?: Limits
-    /** Omit to inherit the runtime's built-in grants. An empty object removes access. */
+    /** Omit to inherit the program's built-in grants. An empty object removes access. */
     sandbox?: Sandbox
     /** Module source with optional top-level await. */
     source: string
@@ -257,44 +252,18 @@ export declare namespace exec {
   }
 }
 
-/**
- * Load the bundled wasm module or instantiate the supplied one.
- * @example
- * ```ts
- * // Run a JavaScript module.
- * import { Runtime } from 'zembed'
- * const runtime = await Runtime.create()
- * const result = await runtime.exec({ source: 'text(42)' })
- * ```
- */
-export async function create(options: create.Options = {}): Promise<Runtime> {
-  const defaults = Policy.defaults(options)
-  const engine = await Engine.create(defaults)
-  return {
-    exec: async (options) => Driver.run(engine.spawn, Policy.resolve(defaults, options)),
-    restore: engine.restore,
-    sessions: engine.sessions,
-    spawn: (options) => engine.spawn(Policy.resolve(defaults, options)),
-  }
-}
-
-/** Runtime configuration. */
-export declare namespace create {
-  /** Select the wasm module. */
-  type Options = {
-    /** Trusted prebuilt image with custom setup scripts. Mutually exclusive with module. */
-    image?: WebAssembly.Module
-    /** Select the bundled image. Node includes Web. @default ['esnext'] */
-    lib?: readonly ('esnext' | 'node' | 'web')[]
-    /** Per-cell defaults. Explicit caps cannot increase on a run. */
-    limits?: Limits
-    /** Precompiled module, for example in a Worker without a filesystem. */
-    module?: WebAssembly.Module
-    /** Maximum built-in grants. Omit to let each run supply its own. */
-    sandbox?: Sandbox
-    /** Maximum tool registry. An explicit run registry can only select existing handlers. */
-    tools?: Readonly<Record<string, Tool>>
-    /** Load the bundle with TypeScript support. @default false */
-    typescript?: boolean
-  }
+/** Image selection and defaults for manual cells and sessions. */
+export type CellOptions = {
+  /** Trusted prebuilt image with custom setup scripts. Mutually exclusive with module. */
+  image?: WebAssembly.Module
+  /** Select the bundled image. Node includes Web. @default ['esnext'] */
+  lib?: readonly ('esnext' | 'node' | 'web')[]
+  /** Per-cell defaults. Explicit caps cannot increase on a run. */
+  limits?: Limits
+  /** Precompiled module, for example in a Worker without a filesystem. */
+  module?: WebAssembly.Module
+  /** Maximum built-in grants for manual cells and sessions. */
+  sandbox?: Sandbox
+  /** Load the bundle with TypeScript support. @default false */
+  typescript?: boolean
 }

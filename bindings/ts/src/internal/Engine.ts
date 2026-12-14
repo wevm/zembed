@@ -3,18 +3,7 @@
  * @module
  */
 import * as Errors from '../Errors.js'
-import type {
-  Call,
-  Cell,
-  create as runtime,
-  exec,
-  Json,
-  Runtime,
-  Sandbox,
-  Session,
-  spawn,
-  State,
-} from '../Runtime.js'
+import type { Call, Cell, Cells, exec, Json, Sandbox, Session, spawn, State } from '../Cell.js'
 import * as Driver from './Driver.js'
 import * as Policy from './Policy.js'
 import * as Report from './Report.js'
@@ -221,7 +210,7 @@ function turn(owner: Owner, options: { input: spawn.Options; finish: () => void 
   })
 }
 
-function session(owner: Owner, options: { defaults: runtime.Options; phase?: number }): Session {
+function session(owner: Owner, options: { defaults: Policy.Defaults; phase?: number }): Session {
   const { exclusive, wasm } = owner
   const { defaults, phase } = options
   let current: Cell | undefined
@@ -264,6 +253,7 @@ function session(owner: Owner, options: { defaults: runtime.Options; phase?: num
     },
     async exec(input) {
       const turn = exclusive(() => prepare(input))
+      turn.signal = turn.signal ? AbortSignal.any([defaults.signal, turn.signal]) : defaults.signal
       driving = true
       try {
         return await Driver.run((input) => exclusive(() => spawn(input)), turn)
@@ -276,10 +266,17 @@ function session(owner: Owner, options: { defaults: runtime.Options; phase?: num
   }
 }
 
-async function reactor(defaults: runtime.Options) {
+async function reactor(defaults: Policy.Defaults) {
   const policies = new Map<number, Sandbox>()
   const wasm = await Wasm.load(defaults, policies)
   let entered = false
+  // A synchronous provider can close its owner from a wasm import. Free only after return.
+  function release() {
+    if (entered) return
+    for (const handle of policies.keys()) wasm.zcc_close(handle)
+    policies.clear()
+  }
+  defaults.signal.addEventListener('abort', release, { once: true })
   function exclusive<T>(operation: () => T): T {
     if (entered) busy()
     entered = true
@@ -287,25 +284,26 @@ async function reactor(defaults: runtime.Options) {
       return operation()
     } finally {
       entered = false
+      if (defaults.signal.aborted) release()
     }
   }
 
-  function bind(handle: number, sandbox: Sandbox): Owner {
+  function bind(handle: number, sandbox?: Sandbox): Owner {
     if (!handle) throw new Errors.HostError('out-of-memory', 'Cannot open the cell.')
-    if (wasm.zcc_bind) {
+    if (sandbox) {
       policies.set(handle >>> 0, sandbox)
-      wasm.zcc_bind(handle)
+      wasm.zcc_bind?.(handle)
     }
     return {
       close() {
         if (!handle) return
-        policies.delete(handle >>> 0)
-        wasm.zcc_close(handle)
+        if (!sandbox || policies.delete(handle >>> 0)) wasm.zcc_close(handle)
         handle = 0
       },
       exclusive,
       live() {
-        if (!handle) throw new Errors.HostError('closed', 'Cell is closed.')
+        if (!handle || (sandbox && defaults.signal.aborted))
+          throw new Errors.HostError('closed', 'Cell is closed.')
         return handle
       },
       wasm,
@@ -325,7 +323,7 @@ type Reactor = Awaited<ReturnType<typeof reactor>>
 
 function restore(
   host: Reactor,
-  options: Parameters<Runtime['restore']>[0] & { persistent: boolean },
+  options: Parameters<Cells['restore']>[0] & { persistent: boolean },
 ) {
   const { bind, defaults, validate, wasm } = host
   const { persistent } = options
@@ -409,9 +407,9 @@ function start(
   })
 }
 
-/** A machine owns one reactor. Only the fresh, metered entrypoint can open its cells. */
-export async function isolated() {
-  const { bind, exclusive, wasm } = await reactor({})
+// A fresh, metered run never inherits the owner's session providers.
+function isolated(host: Reactor) {
+  const { bind, exclusive, wasm } = host
   return (options: {
     fuel: number
     memoryBytes: number
@@ -419,7 +417,7 @@ export async function isolated() {
     source: string
   }) =>
     exclusive(() =>
-      start(bind(wasm.zcc_isolated(options.memoryBytes, BigInt(options.fuel)), {}), {
+      start(bind(wasm.zcc_isolated(options.memoryBytes, BigInt(options.fuel))), {
         context: '{"ordered":true,"room":0,"stored":[]}',
         onLimit: options.onLimit,
         run: wasm.zcc_start,
@@ -429,17 +427,20 @@ export async function isolated() {
 }
 
 /** Bind the reactor to the cell methods. No view survives a wasm allocation. */
-export async function create(defaults: runtime.Options): Promise<Omit<Runtime, 'exec'>> {
+export async function create(
+  defaults: Policy.Defaults,
+): Promise<Cells & { isolated: ReturnType<typeof isolated> }> {
   const host = await reactor(defaults)
   const { exclusive, wasm } = host
   return {
+    isolated: isolated(host),
     restore: (input) =>
       exclusive(() => {
         const { owner, phase } = restore(host, { ...input, persistent: false })
         return open(owner, resumed(phase))
       }),
-    sessions: {
-      open: (input = {}) =>
+    session: {
+      create: (input = {}) =>
         exclusive(() => {
           const setup = allocate(host, Policy.resolve(defaults, { ...input, source: '' }))
           const { owner, context } = setup
@@ -462,8 +463,9 @@ export async function create(defaults: runtime.Options): Promise<Omit<Runtime, '
           return session(setup.owner, setup)
         }),
     },
-    spawn: (options) =>
+    spawn: (input) =>
       exclusive(() => {
+        const options = Policy.resolve(defaults, input)
         const run = syntax(wasm, options)
         const { context, owner } = allocate(host, options)
         return start(owner, { context, run, source: options.source })

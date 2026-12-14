@@ -1,13 +1,10 @@
-/** Give a fresh JavaScript module access to one host call. @module */
+/** Calculate a total with the machine's price tool. @module */
 import { Os } from 'zembed'
 import { javascript } from 'zembed/programs'
 
-const os = await Os.create({
+await using os = await Os.create({
   programs: [javascript({ tools: { price: () => 21 } })],
 })
-try {
-  const result = await os.js.exec({ source: 'text(2 * await tools.price())' })
-  console.log(result.output)
-} finally {
-  await os.close()
-}
+
+const result = await os.js.exec({ source: 'text(2 * await tools.price())' })
+console.log(result.output)

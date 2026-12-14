@@ -2,8 +2,8 @@
 #[cfg(feature = "web")]
 use crate::Grants;
 use crate::{
-    Cell, Error, Event, ExecOptions, ExecResult, Language, Limits, Runtime, State, Status, Stored,
-    Value, budget, run,
+    Cell, Error, Event, ExecOptions, ExecResult, Language, Limits, State, Status, Stored, Value,
+    budget, os::JavaScript, run,
 };
 
 /// Initial realm contents and fixed ceilings for all turns.
@@ -55,12 +55,12 @@ pub struct TurnOptions<'a> {
     pub limits: TurnLimits,
 }
 
-/// Session operations under a runtime's grants.
-pub struct Sessions<'r>(&'r Runtime);
+/// Session operations under the owner's grants.
+pub struct Sessions<'r>(&'r JavaScript);
 
-impl Runtime {
-    /// Open or restore persistent realms under this runtime.
-    pub fn sessions(&self) -> Sessions<'_> {
+impl JavaScript {
+    /// Create or restore persistent realms on this machine.
+    pub fn session(&self) -> Sessions<'_> {
         Sessions(self)
     }
 }
@@ -70,14 +70,14 @@ impl<'r> Sessions<'r> {
     ///
     /// # Errors
     /// Returns an error if allocation or realm initialization fails.
-    pub fn open(&self, options: SessionOptions<'_>) -> Result<Session<'r>, Error> {
+    pub fn create(&self, options: SessionOptions<'_>) -> Result<Session<'r>, Error> {
         let limits = options.limits.restricted(self.0.limits)?;
         let (mut handle, context) = self.0.allocate(options, None)?;
         handle.init_session(&context)?;
         Ok(Session {
             runtime: self.0,
             limits,
-            cell: Cell::new(handle),
+            cell: Cell::new(handle, Some(self.0.shared.clone())),
             phase: Phase::Idle,
         })
     }
@@ -141,7 +141,7 @@ enum Phase {
 
 /// One realm. After a hard failure or abandonment, restore an earlier snapshot explicitly.
 pub struct Session<'r> {
-    runtime: &'r Runtime,
+    runtime: &'r JavaScript,
     limits: Limits,
     cell: Cell,
     phase: Phase,
@@ -161,7 +161,10 @@ impl Session<'_> {
                 options.spawn.limits.slice = 10_000;
             }
             self.begin(options.spawn)?;
-            let result = self.runtime.drive(&mut self.cell, options, None).await?;
+            let shared = &self.runtime.shared;
+            let result = shared
+                .drive_session(shared.drive(&mut self.cell, options, None))
+                .await?;
             if result.status == self.cell.state.status && self.cell.handle.idle() {
                 self.phase = Phase::Idle;
             }
@@ -171,6 +174,7 @@ impl Session<'_> {
     }
 
     fn begin(&mut self, options: TurnOptions<'_>) -> Result<(), Error> {
+        self.runtime.check()?;
         if !matches!(self.phase, Phase::Idle) {
             return Err(Error::SessionUnavailable);
         }
@@ -219,6 +223,7 @@ impl Session<'_> {
     /// # Errors
     /// Returns an error if the session cannot resume or exceeds the snapshot limit.
     pub fn snapshot(&mut self) -> Result<Vec<u8>, Error> {
+        self.runtime.check()?;
         if matches!(self.phase, Phase::Unavailable) {
             return Err(Error::SessionUnavailable);
         }

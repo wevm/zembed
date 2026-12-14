@@ -8,8 +8,8 @@ use std::{
     time::{Duration, Instant},
 };
 use zembed::{
-    Call, Error, Event, ExecOptions, ExecResult, Language, Limits, Output, Runtime, RuntimeOptions,
-    SessionOptions, SpawnOptions, State, Status, Tool, TurnLimits, TurnOptions, json, os,
+    Call, Error, Event, ExecOptions, ExecResult, Language, Limits, Os, Output, SessionOptions,
+    SpawnOptions, State, Status, Tool, TurnLimits, TurnOptions, json, os,
 };
 
 fn spawn(source: &str) -> SpawnOptions<'_> {
@@ -20,11 +20,13 @@ fn spawn(source: &str) -> SpawnOptions<'_> {
 }
 
 #[test]
-fn reuse_discards_guest_state_and_preserves_order() -> Result<(), Error> {
-    let runtime = Runtime::new();
-    let prior = runtime.spawn(spawn("globalThis.x=7; store('n',9); await tools.left(3)"))?;
+fn reuse_discards_guest_state_and_preserves_order() -> Result<(), Box<dyn std::error::Error>> {
+    let os = Os::create(os::Create::default())?;
+    let prior = os
+        .js
+        .spawn(spawn("globalThis.x=7; store('n',9); await tools.left(3)"))?;
     assert_eq!(prior.state().status, Status::Waiting);
-    let mut next = runtime.spawn_reusing(
+    let mut next = os.js.spawn_reusing(
         spawn("store('n',typeof x+typeof load('n')); text(await tools.right(4))"),
         Some(prior),
     )?;
@@ -49,7 +51,7 @@ fn reuse_discards_guest_state_and_preserves_order() -> Result<(), Error> {
         next.resolve(1, 42)?.events,
         [Event::Output(Output::Text("42".into()))]
     );
-    let limited = runtime.spawn_reusing(
+    let limited = os.js.spawn_reusing(
         SpawnOptions {
             limits: Limits {
                 slice: 1,
@@ -65,11 +67,11 @@ fn reuse_discards_guest_state_and_preserves_order() -> Result<(), Error> {
 
 #[test]
 fn drain_single_effects_across_reuse() -> Result<(), Box<dyn std::error::Error>> {
-    let runtime = Runtime::new();
+    let os = Os::create(os::Create::default())?;
     let mut previous = None;
     for label in ["é", "😃"] {
         let tools = serde_json::value::to_raw_value(&json!([label]))?;
-        let mut cell = runtime.spawn_reusing(
+        let mut cell = os.js.spawn_reusing(
             SpawnOptions {
                 all_tools: Some(&tools),
                 ..spawn(r#"store('k', await tools['a"b']({label: ALL_TOOLS[0]}))"#)
@@ -102,9 +104,9 @@ fn drain_single_effects_across_reuse() -> Result<(), Box<dyn std::error::Error>>
 }
 
 #[test]
-fn wait_restore_and_reject() -> Result<(), Error> {
-    let runtime = Runtime::new();
-    let mut cell = runtime.spawn(SpawnOptions {
+fn wait_restore_and_reject() -> Result<(), Box<dyn std::error::Error>> {
+    let os = Os::create(os::Create::default())?;
+    let mut cell = os.js.spawn(SpawnOptions {
         language: Language::Ts,
         stored: [("n".into(), json!(3))].into(),
         ..spawn(
@@ -150,9 +152,9 @@ fn wait_restore_and_reject() -> Result<(), Error> {
     assert_eq!(cell.resolve(2, json!(null)), Err(Error::UnknownCall));
     let mut snapshot = cell.snapshot()?;
     drop(cell);
-    let mut cell = runtime.restore(&snapshot)?;
+    let mut cell = os.js.restore(&snapshot)?;
     snapshot.pop();
-    assert!(matches!(runtime.restore(&snapshot), Err(Error::Restore)));
+    assert!(matches!(os.js.restore(&snapshot), Err(Error::Restore)));
     assert_eq!(cell.state().pending, [a.clone(), b]);
     assert_eq!(cell.state().events, Vec::<Event>::new());
     assert_eq!(cell.reject(3, "denied")?.pending, [a]);
@@ -166,9 +168,9 @@ fn wait_restore_and_reject() -> Result<(), Error> {
 }
 
 #[test]
-fn paused_restore_recovers_outstanding_sibling() -> Result<(), Error> {
-    let runtime = Runtime::new();
-    let mut cell = runtime.spawn(SpawnOptions {
+fn paused_restore_recovers_outstanding_sibling() -> Result<(), Box<dyn std::error::Error>> {
+    let os = Os::create(os::Create::default())?;
+    let mut cell = os.js.spawn(SpawnOptions {
         limits: Limits {
             slice: 1000,
             ..Default::default()
@@ -181,7 +183,7 @@ fn paused_restore_recovers_outstanding_sibling() -> Result<(), Error> {
     assert_eq!(cell.state().status, Status::Waiting);
     assert_eq!(cell.resolve(2, json!(null))?.status, Status::Paused);
     assert_eq!(cell.state().events, Vec::<Event>::new());
-    let mut restored = runtime.restore(&cell.snapshot()?)?;
+    let mut restored = os.js.restore(&cell.snapshot()?)?;
     assert_eq!(restored.state().status, Status::Paused);
     for _ in 0..256 {
         if restored.proceed()?.status != Status::Paused {
@@ -391,13 +393,17 @@ fn turn(source: &str) -> TurnOptions<'_> {
 }
 
 #[test]
-fn session_exec_preserves_bindings_and_reports_only_turn_writes() -> Result<(), Error> {
+fn session_exec_preserves_bindings_and_reports_only_turn_writes()
+-> Result<(), Box<dyn std::error::Error>> {
     let echo: Tool<'static> = Box::new(|_, input| Box::pin(async move { Ok(input) }));
-    let runtime = Runtime::with_options(RuntimeOptions {
-        tools: Some([("echo".into(), echo)].into()),
+    let os = Os::create(os::Create {
+        programs: [os::Program {
+            tools: [("echo".into(), echo)].into(),
+            ..Default::default()
+        }],
         ..Default::default()
-    });
-    let mut session = runtime.sessions().open(SessionOptions {
+    })?;
+    let mut session = os.js.session().create(SessionOptions {
         stored: [("seed".into(), json!(3))].into(),
         ..Default::default()
     })?;
@@ -430,7 +436,7 @@ fn session_exec_preserves_bindings_and_reports_only_turn_writes() -> Result<(), 
             .is_some_and(|e| e.message.contains("oops"))
     );
     drop(failed);
-    let mut restored = runtime.sessions().restore(&session.snapshot()?)?;
+    let mut restored = os.js.session().restore(&session.snapshot()?)?;
     assert!(restored.current().is_none());
     let next = wait(restored.exec(ExecOptions {
         spawn: turn("text(load('a')); store('b', bump())"),
@@ -449,9 +455,9 @@ fn session_exec_preserves_bindings_and_reports_only_turn_writes() -> Result<(), 
 }
 
 #[test]
-fn session_restores_active_turn_without_replay() -> Result<(), Error> {
-    let runtime = Runtime::new();
-    let mut session = runtime.sessions().open(SessionOptions::default())?;
+fn session_restores_active_turn_without_replay() -> Result<(), Box<dyn std::error::Error>> {
+    let os = Os::create(os::Create::default())?;
+    let mut session = os.js.session().create(SessionOptions::default())?;
     let mut active = session.spawn(TurnOptions {
         limits: TurnLimits {
             slice: 500,
@@ -467,8 +473,8 @@ fn session_restores_active_turn_without_replay() -> Result<(), Error> {
         session.spawn(turn("")),
         Err(Error::SessionUnavailable)
     ));
-    assert!(matches!(runtime.restore(&paused), Err(Error::Restore)));
-    let mut restored = runtime.sessions().restore(&paused)?;
+    assert!(matches!(os.js.restore(&paused), Err(Error::Restore)));
+    let mut restored = os.js.session().restore(&paused)?;
     let mut active = restored.current().ok_or(Error::SessionUnavailable)?;
     for _ in 0..256 {
         if active.proceed()?.status != Status::Paused {
@@ -476,7 +482,7 @@ fn session_restores_active_turn_without_replay() -> Result<(), Error> {
         }
     }
     assert_eq!(active.state().status, Status::Waiting);
-    let mut waiting = runtime.sessions().restore(&active.snapshot()?)?;
+    let mut waiting = os.js.session().restore(&active.snapshot()?)?;
     assert!(matches!(
         waiting.spawn(turn("")),
         Err(Error::SessionUnavailable)
@@ -508,9 +514,9 @@ fn session_restores_active_turn_without_replay() -> Result<(), Error> {
 }
 
 #[test]
-fn session_exhaustion_requires_restore() -> Result<(), Error> {
-    let runtime = Runtime::new();
-    let mut session = runtime.sessions().open(SessionOptions {
+fn session_exhaustion_requires_restore() -> Result<(), Box<dyn std::error::Error>> {
+    let os = Os::create(os::Create::default())?;
+    let mut session = os.js.session().create(SessionOptions {
         limits: Limits {
             max_checks: 1,
             ..Default::default()
@@ -534,7 +540,7 @@ fn session_exhaustion_requires_restore() -> Result<(), Error> {
         session.spawn(turn("")),
         Err(Error::SessionUnavailable)
     ));
-    let mut restored = runtime.sessions().restore(&before)?;
+    let mut restored = os.js.session().restore(&before)?;
     assert_eq!(
         restored.spawn(turn("text(42)"))?.state().events,
         [Event::Output(Output::Text("42".into()))]
@@ -543,17 +549,25 @@ fn session_exhaustion_requires_restore() -> Result<(), Error> {
 }
 
 #[test]
-fn runtime_tools_only_narrow() -> Result<(), Error> {
+fn session_tools_only_narrow() -> Result<(), Box<dyn std::error::Error>> {
     let echo: Tool<'static> = Box::new(|_, input| Box::pin(async move { Ok(input) }));
-    let runtime = Runtime::with_options(RuntimeOptions {
-        tools: Some([("echo".into(), echo)].into()),
+    let os = Os::create(os::Create {
+        programs: [os::Program {
+            tools: [("echo".into(), echo)].into(),
+            ..Default::default()
+        }],
         ..Default::default()
-    });
+    })?;
     let script = "text(await tools.echo(7).catch(e=>e.message));
                   text(await tools.other().catch(e=>e.message))";
-    for (allow, first) in [(None, "7"), (Some(vec![]), "Unknown tool: echo")] {
-        let result = wait(runtime.exec(ExecOptions {
-            spawn: spawn(script),
+    let mut session = os.js.session().create(SessionOptions::default())?;
+    for (allow, first) in [
+        (None, "7"),
+        (Some(vec![]), "Unknown tool: echo"),
+        (Some(vec!["echo".into(), "other".into()]), "7"),
+    ] {
+        let result = wait(session.exec(ExecOptions {
+            spawn: turn(script),
             allowed_tools: allow,
             ..Default::default()
         }))?;
@@ -568,47 +582,32 @@ fn runtime_tools_only_narrow() -> Result<(), Error> {
             ]
         );
     }
-    let mut explicit = ExecOptions {
-        spawn: spawn(script),
-        ..Default::default()
-    };
-    for name in ["echo", "other"] {
-        explicit.tools.insert(
-            name.into(),
-            Box::new(|_, _| Box::pin(async { Ok(json!(42)) })),
-        );
-    }
-    let result = wait(runtime.exec(explicit))?;
-    assert_eq!(result.status, Status::Done);
-    assert_eq!(
-        result.output,
-        [
-            Output::Text("7".into()),
-            Output::Text("Unknown tool: other".into())
-        ]
-    );
     Ok(())
 }
 
 #[test]
-fn runtime_budgets_survive_zero_and_restore() -> Result<(), Error> {
-    let runtime = Runtime::with_options(RuntimeOptions {
-        limits: Some(Limits {
-            max_checks: 1,
+fn machine_budgets_survive_zero_and_restore() -> Result<(), Box<dyn std::error::Error>> {
+    let os = Os::create(os::Create {
+        programs: [os::Program {
+            limits: Limits {
+                max_checks: 1,
+                ..Default::default()
+            },
+            storage_bytes: Some(1),
             ..Default::default()
-        }),
-        storage_bytes: Some(1),
+        }],
         ..Default::default()
-    });
+    })?;
     let script = "for(let i=0;i<100000;i++){} text(1)";
     for max_checks in [0, 10, Limits::default().max_checks] {
-        let result = wait(runtime.exec(ExecOptions {
-            spawn: SpawnOptions {
-                limits: Limits {
+        let mut session = os.js.session().create(SessionOptions::default())?;
+        let result = wait(session.exec(ExecOptions {
+            spawn: TurnOptions {
+                limits: TurnLimits {
                     max_checks,
                     ..Default::default()
                 },
-                ..spawn(script)
+                ..turn(script)
             },
             ..Default::default()
         }))?;
@@ -619,17 +618,20 @@ fn runtime_budgets_survive_zero_and_restore() -> Result<(), Error> {
         );
         assert_eq!(result.output, []);
     }
-    let mut prior = Runtime::new().spawn(spawn(&format!("await tools.a(); {script}")))?;
-    let mut restored = runtime.restore(&prior.snapshot()?)?;
+    let other = Os::create(os::Create::default())?;
+    let mut prior = other
+        .js
+        .spawn(spawn(&format!("await tools.a(); {script}")))?;
+    let mut restored = os.js.restore(&prior.snapshot()?)?;
     assert_eq!(restored.state().events, []);
     assert_eq!(restored.resolve(1, json!(null))?.status, Status::Failed);
-    let full = runtime.spawn(SpawnOptions {
+    let full = os.js.spawn(SpawnOptions {
         storage_bytes: 200,
         ..spawn("store('x', 1)")
     })?;
     assert_eq!(full.state().status, Status::Failed);
     assert!(matches!(
-        runtime.spawn(SpawnOptions {
+        os.js.spawn(SpawnOptions {
             limits: Limits {
                 memory_bytes: (1 << 20) - 1,
                 ..Default::default()
@@ -643,29 +645,33 @@ fn runtime_budgets_survive_zero_and_restore() -> Result<(), Error> {
 
 #[cfg(feature = "web")]
 #[test]
-fn synchronous_sources_follow_the_cell() -> Result<(), Error> {
+fn synchronous_sources_follow_the_cell() -> Result<(), Box<dyn std::error::Error>> {
     use zembed::{Clock, Grants, Sandbox};
-    let runtime = Runtime::with_options(RuntimeOptions {
-        sandbox: Sandbox {
-            clock: Some(Clock {
-                wall: Arc::new(|| 1234.0),
-                monotonic: Arc::new(|| 17.0),
-            }),
-            random: Some(Arc::new(|| 0.25)),
-            bytes: Some(Arc::new(|bytes| {
-                bytes.fill(9);
-                true
-            })),
+    let os = Os::create(os::Create {
+        programs: [os::Program {
+            sandbox: Sandbox {
+                clock: Some(Clock {
+                    wall: Arc::new(|| 1234.0),
+                    monotonic: Arc::new(|| 17.0),
+                }),
+                random: Some(Arc::new(|| 0.25)),
+                bytes: Some(Arc::new(|bytes| {
+                    bytes.fill(9);
+                    true
+                })),
+                ..Default::default()
+            },
             ..Default::default()
-        },
+        }],
         ..Default::default()
-    });
-    let mut cell = runtime.spawn(spawn(
+    })?;
+    let mut cell = os.js.spawn(spawn(
         "await tools.resume(); text([Date.now(), performance.now(),
         Math.random(), crypto.getRandomValues(new Uint8Array(1))[0]])",
     ))?;
     let mut restored =
-        runtime.restore_scoped(&cell.snapshot()?, Limits::default(), Grants::default())?;
+        os.js
+            .restore_scoped(&cell.snapshot()?, Limits::default(), Grants::default())?;
     assert_eq!(restored.state().events, []);
     let state = restored.resolve(1, json!(null))?;
     assert_eq!(state.status, Status::Done, "{state:?}");
@@ -673,7 +679,7 @@ fn synchronous_sources_follow_the_cell() -> Result<(), Error> {
         state.events,
         [Event::Output(Output::Text("[1234,17,0.25,9]".into()))]
     );
-    let restricted = runtime.spawn_reusing(
+    let restricted = os.js.spawn_reusing(
         SpawnOptions {
             sandbox: Grants {
                 bytes: Some(false),
@@ -692,22 +698,25 @@ fn synchronous_sources_follow_the_cell() -> Result<(), Error> {
 
 #[cfg(feature = "node")]
 #[test]
-fn workspace_roots_and_environment_only_narrow() -> Result<(), Error> {
+fn workspace_roots_and_environment_only_narrow() -> Result<(), Box<dyn std::error::Error>> {
     use zembed::{Grants, Sandbox};
-    let runtime = Runtime::with_options(RuntimeOptions {
-        sandbox: Sandbox {
-            env: [("KEEP".into(), "yes".into()), ("DROP".into(), "no".into())].into(),
-            read: vec!["/work".into()],
-            write: vec!["/work".into()],
-            fs: Some(Arc::new(|request| match request.get("path")?.as_str()? {
-                "/work" => Some(json!({"kind":"dir"})),
-                _ => Some(json!({"kind":"file", "data":"b2s="})),
-            })),
+    let os = Os::create(os::Create {
+        programs: [os::Program {
+            sandbox: Sandbox {
+                env: [("KEEP".into(), "yes".into()), ("DROP".into(), "no".into())].into(),
+                read: vec!["/work".into()],
+                write: vec!["/work".into()],
+                fs: Some(Arc::new(|request| match request.get("path")?.as_str()? {
+                    "/work" => Some(json!({"kind":"dir"})),
+                    _ => Some(json!({"kind":"file", "data":"b2s="})),
+                })),
+                ..Default::default()
+            },
             ..Default::default()
-        },
+        }],
         ..Default::default()
-    });
-    let cell = runtime.spawn(SpawnOptions {
+    })?;
+    let cell = os.js.spawn(SpawnOptions {
         sandbox: Grants {
             env: Some(vec!["KEEP".into(), "MISSING".into()]),
             read: Some(vec!["/".into()]),
@@ -733,12 +742,33 @@ fn workspace_roots_and_environment_only_narrow() -> Result<(), Error> {
 }
 
 #[test]
-fn concurrent_tools_and_timers() -> Result<(), Error> {
-    let mut options = ExecOptions {
-        spawn: SpawnOptions {
-            stored: [("seed".into(), json!(9))].into(),
-            ..spawn(
-                r"
+fn concurrent_tools_and_timers() -> Result<(), Box<dyn std::error::Error>> {
+    // A session drains the loser of Promise.race before the next turn can start.
+    let slow: Tool<'static> = Box::new(|_, _| {
+        let mut first = true;
+        Box::pin(poll_fn(move |cx| {
+            if std::mem::take(&mut first) {
+                cx.waker().wake_by_ref();
+                Poll::Pending
+            } else {
+                Poll::Ready(Ok(json!(0)))
+            }
+        }))
+    });
+    let echo: Tool<'static> = Box::new(|_, input| Box::pin(async move { Ok(input) }));
+    let os = Os::create(os::Create {
+        programs: [os::javascript(
+            [("slow".into(), slow), ("echo".into(), echo)].into(),
+        )],
+        ..Default::default()
+    })?;
+    let mut session = os.js.session().create(SessionOptions {
+        stored: [("seed".into(), json!(9))].into(),
+        ..Default::default()
+    })?;
+    let result = wait(session.exec(ExecOptions {
+        spawn: turn(
+            r"
             const timer = setTimeout(() => text('bad'), 1000);
             const winner = await Promise.race([tools.slow(), tools.echo(load('seed'))]);
             clearTimeout(timer); store('answer', winner);
@@ -746,18 +776,9 @@ fn concurrent_tools_and_timers() -> Result<(), Error> {
             text(load('answer')); image('data:image/png;base64,AA==');
             try { await tools.missing() } catch (e) { text(e.message) }
         ",
-            )
-        },
+        ),
         ..Default::default()
-    };
-    options
-        .tools
-        .insert("slow".into(), Box::new(|_, _| Box::pin(pending())));
-    options.tools.insert(
-        "echo".into(),
-        Box::new(|_, input| Box::pin(async move { Ok(input) })),
-    );
-    let result = wait(Runtime::new().exec(options))?;
+    }))?;
     assert_eq!(result.status, Status::Done);
     assert_eq!(result.stored, [("answer".to_owned(), json!(9))].into());
     assert_eq!(result.error, None);
@@ -776,19 +797,20 @@ fn concurrent_tools_and_timers() -> Result<(), Error> {
 }
 
 #[test]
-fn output_budget_spans_reports() -> Result<(), Error> {
-    let mut options = ExecOptions {
-        spawn: spawn(
+fn output_budget_spans_reports() -> Result<(), Box<dyn std::error::Error>> {
+    let next: Tool<'static> = Box::new(|_, _| Box::pin(async { Ok(json!(null)) }));
+    let os = Os::create(os::Create {
+        programs: [os::javascript([("next".into(), next)].into())],
+        ..Default::default()
+    })?;
+    let mut session = os.js.session().create(SessionOptions::default())?;
+    let result = wait(session.exec(ExecOptions {
+        spawn: turn(
             "const s='x'.repeat(1048576);
                       for(let i=0;i<16;i++){text(s); await tools.next()} text('!')",
         ),
         ..Default::default()
-    };
-    options.tools.insert(
-        "next".into(),
-        Box::new(|_, _| Box::pin(async { Ok(json!(null)) })),
-    );
-    let result = wait(Runtime::new().exec(options))?;
+    }))?;
     assert_eq!(result.status, Status::Failed);
     assert_eq!(result.output.len(), 16);
     assert_eq!(
@@ -799,11 +821,12 @@ fn output_budget_spans_reports() -> Result<(), Error> {
 }
 
 #[test]
-fn cancellation_and_limits() -> Result<(), Error> {
-    let runtime = Runtime::new();
+fn cancellation_and_limits() -> Result<(), Box<dyn std::error::Error>> {
+    let os = Os::create(os::Create::default())?;
     let mut first = true;
-    let result = wait(runtime.exec(ExecOptions {
-        spawn: spawn("for (;;) {}"),
+    let mut session = os.js.session().create(SessionOptions::default())?;
+    let result = wait(session.exec(ExecOptions {
+        spawn: turn("for (;;) {}"),
         cancel: Some(Box::pin(poll_fn(move |_| {
             if std::mem::take(&mut first) {
                 Poll::Pending
@@ -814,8 +837,9 @@ fn cancellation_and_limits() -> Result<(), Error> {
         ..Default::default()
     }));
     assert_eq!(result, Err(Error::Canceled));
-    let result = wait(runtime.exec(ExecOptions {
-        spawn: spawn("for(let i=0;i<257;i++) tools.f(i); await new Promise(()=>{});"),
+    let mut session = os.js.session().create(SessionOptions::default())?;
+    let result = wait(session.exec(ExecOptions {
+        spawn: turn("for(let i=0;i<257;i++) tools.f(i); await new Promise(()=>{});"),
         ..Default::default()
     }));
     let result = result?;
@@ -824,14 +848,14 @@ fn cancellation_and_limits() -> Result<(), Error> {
         result.error.map(|e| e.message),
         Some("More than 256 pending calls.".into())
     );
-    let stalled = runtime.spawn(spawn("await new Promise(()=>{})"))?;
+    let stalled = os.js.spawn(spawn("await new Promise(()=>{})"))?;
     assert_eq!(stalled.state().status, Status::Failed);
     assert!(stalled.state().error.is_some());
     assert!(matches!(
-        runtime.spawn(spawn("setTimeout(() => {}, 4294967296)")),
+        os.js.spawn(spawn("setTimeout(() => {}, 4294967296)")),
         Err(Error::TimerLimit)
     ));
-    let full = runtime.spawn(SpawnOptions {
+    let full = os.js.spawn(SpawnOptions {
         storage_bytes: 1,
         ..spawn("store('x', 1)")
     })?;

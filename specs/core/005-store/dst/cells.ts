@@ -6,8 +6,9 @@ import * as os from 'node:os'
 import * as path from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 import * as util from 'node:util'
-import { Runtime } from '../../../../bindings/ts/dist/index.js'
-import type * as Os from '../Os.js'
+import { Os } from '../../../../bindings/ts/dist/index.js'
+import { javascript } from '../../../../bindings/ts/dist/programs/index.js'
+import type { Store as Storage } from '../Os.js'
 import * as Store from './sqlite.ts'
 
 const source = `
@@ -40,7 +41,8 @@ async function capture(start: string) {
     assert.deepEqual(wait.report.calls, wire)
     return Buffer.from(wait.snapshot, 'base64')
   }
-  const cell = (await Runtime.create()).spawn({ source })
+  await using machine = await Os.create({ programs: [javascript()] })
+  const cell = machine.js.spawn({ source })
   try {
     assert.deepEqual(cell.state.pending, pending)
     return cell.snapshot()
@@ -69,7 +71,8 @@ async function resume(snapshot: Uint8Array, options: Delivery) {
     assert.deepEqual(done.report.output, output)
     return
   }
-  const cell = (await Runtime.create()).restore({ snapshot })
+  await using machine = await Os.create({ programs: [javascript()] })
+  const cell = machine.js.restore({ snapshot })
   try {
     assert.deepEqual(cell.state.pending, pending)
     assert.deepEqual(cell.state.events, [])
@@ -135,7 +138,7 @@ type Head = {
   owner: string
 } & ({ phase: 'intent' | 'accepted' } | { phase: 'recorded'; value: string })
 
-async function claim(store: Os.Store, bindings: Mounts) {
+async function claim(store: Storage, bindings: Mounts) {
   const current = await store.load(id)
   assert.ok(current)
   const state: Head = JSON.parse(new TextDecoder().decode(current.head))

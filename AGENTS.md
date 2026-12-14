@@ -135,7 +135,7 @@ vendor/          test262, checked out by `zig build test262`, never committed
 - **The host owns every effect.** The cell reads the clock and entropy, and the host settles nested calls. The engine never opens a file, a socket, or a process, so the same code runs natively and in wasm.
 - **Decisions live in a `step`.** `cellrun.step` takes a state and an event and returns a plan, and the cell carries it out. That is what lets a lab rebuild state from plans alone.
 - **Programs.** Write the shell, its utilities and the Python interpreter from scratch in Zig. Use other implementations only for comparison. Programs share kernel services and own their continuations. Never fall back to host executables.
-- **Public modules.** `sdk` exposes `Os` and `Runtime`. The standalone `zembed` and `cell` modules remain independent of `Os`.
+- **Public modules.** Use `Os` as the only SDK entry point for execution. Keep the standalone Zig `zembed` and `cell` modules independent of `Os`.
 
 ## Proof packets
 
@@ -305,7 +305,7 @@ Citation keys:
 - **One engine.** Keep execution, fuel, snapshot validation and call state in Zig. Bindings translate the wire format and drive the host. Never dispatch an outstanding call again on restore.
 - **Reply order.** When a host checkpoints queued results, save their delivery order and cursor with the cell. Sorting by call ID can change the winner of `Promise.race` and the next tool call, even when every call receives the right value.
 - **One comparison.** Drive the public APIs with the same cell sources, limits and host replies. Compare each stop, output, pending call and stored value. Name any normalization and explain why it preserves the contract. Test snapshot transfer across hosts, not just round trips on one host.
-- **Examples.** Pair each shared feature with runnable examples in `examples/`, `bindings/ts/examples/` and `bindings/rust/examples/`. Show the call through `Os`, a runtime or a cell in the README. Copy whole lines from the examples.
+- **Examples.** Pair each shared feature with runnable examples in `examples/`, `bindings/ts/examples/` and `bindings/rust/examples/`. Show the call through `Os` in the README. Copy whole lines from the examples.
 - **Uphill.** Apply the language rules in `.agents/uphill/rules.md` to their own bindings. Run `npx --yes uphill@0.0.14` from the root with Bun, Cargo, Clippy and rustfmt available. The TypeScript pack reads the Git index. The Rust pack requires a root Cargo workspace with `bindings/rust` as a member.
 
 ```sh
@@ -378,7 +378,7 @@ Apply its writing rules, not its dictionary.
 - Headings use sentence case. Headings in `AGENTS.md` are short labels. No questions or gerunds.
 - **Specs.** Follow `specs/template.md`. Define observable behavior independently of test cases. Turn downstream requirements into machine or program contracts without naming or linking the consuming harness.
 - `README.md` opens with Overview, Quick Prompt, Usage, Installation, Programs and Comparison. Copy Usage from `bindings/ts/examples/os.ts` starting at the imports. Put one install command per SDK in Installation. In the Programs table, mark implemented APIs with ✅ and proposed APIs with 🔜. Group comparisons by program.
-- **Usage examples.** Each TypeScript example must stand alone. Include imports, `Os.create` with inline options, the program or tool call and `os.close()` in `finally` in the same block. Copy each `zig` block verbatim from a program in `examples/`.
+- **Usage examples.** Each TypeScript example must stand alone. Include imports, `await using os = await Os.create({ ... })` with inline options and the program or tool call. Copy each `zig` block verbatim from a program in `examples/`.
 - Keep a paragraph to one topic. In a record, at most six sentences. In a guide or README, two or three sentences and at most 50 words.
 - Use bullets for enumerable content, tables for comparisons and mappings, and a numbered list for steps. Start each item of a list of topics with a bold label.
 - Check facts against the code. Update docs and doc comments in the same change as the behavior, and run each example.
@@ -404,7 +404,7 @@ Apply its writing rules, not its dictionary.
 
 ## Learned facts
 
-- **The realm occupies part of the guest heap.** Check the smallest `Os` heap with `cargo test --features node --test runtime machine`. The Node image alone exceeds 1 MiB, which suffices for the default image.
+- **The realm occupies part of the guest heap.** Check the smallest `Os` heap with `cargo test --features node --test os machine`. The Node image alone exceeds 1 MiB, which suffices for the default image.
 - **A closure can outlive its source slot.** Reusing `sources[2]` across turns leaves `Function.prototype.toString` with offsets into unrelated text. Keep the source on the heap with the script's code.
 - **`jsdiff` hashes comments too.** After a comment edit, recompute the first 16 SHA-256 digits over the source that `caseOf` joins. Keep the recorded replies intact.
 - **An array in the test262 host inherits the test's setters.** Two Promise cases install a throwing setter on `Array.prototype[0]`. The host keeps output in a string so `$DONE` can report success without a call to that setter.

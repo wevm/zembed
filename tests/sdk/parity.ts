@@ -5,9 +5,10 @@
  */
 import * as assert from 'node:assert/strict'
 import * as child from 'node:child_process'
-import { Runtime, type State } from '../../bindings/ts/dist/index.js'
+import { Os, type State } from '../../bindings/ts/dist/index.js'
+import { javascript } from '../../bindings/ts/dist/programs/index.js'
 
-const runtime = await Runtime.create({ typescript: true })
+await using os = await Os.create({ programs: [javascript({ typescript: true })] })
 const cases = [
   {
     source: `
@@ -92,7 +93,7 @@ function describe(state: State) {
 
 const wasm: Worker = (scenario, snapshot) => {
   if ('next' in scenario) {
-    const session = snapshot ? runtime.sessions.restore({ snapshot }) : runtime.sessions.open()
+    const session = snapshot ? os.js.session.restore({ snapshot }) : os.js.session.create()
     try {
       const turn = session.spawn(snapshot ? { source: scenario.next } : {
         language: 'ts', source: scenario.source,
@@ -102,7 +103,7 @@ const wasm: Worker = (scenario, snapshot) => {
       session.close()
     }
   }
-  const cell = snapshot ? runtime.restore({ snapshot }) : runtime.spawn({
+  const cell = snapshot ? os.js.restore({ snapshot }) : os.js.spawn({
     language: 'ts', limits: { slice: scenario.slice }, source: scenario.source,
   })
   try {

@@ -18,8 +18,9 @@ that reached another system. Restarting the program can repeat the write.
 Each `os.js.exec` starts a fresh cell. A scope or run can remove names and lower fuel or memory
 limits. Closing the owner cancels active runs and invalidates its views.
 
-The standalone `Runtime` also supports sessions and snapshots. A cell snapshot records the
-JavaScript computation alone. It cannot establish whether a host tool committed a write.
+Only the owner can create [sessions](../001-kernel/README.md#javascript-sessions) or drive
+manual cells through `os.js`. A cell snapshot records the JavaScript computation alone.
+It cannot establish whether a host tool committed a write.
 
 ### What the proposed kernel adds
 

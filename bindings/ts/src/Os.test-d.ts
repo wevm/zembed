@@ -2,8 +2,12 @@
 import { Os } from 'zembed'
 import { javascript } from 'zembed/programs'
 
-const os = await Os.create({ programs: [javascript()] })
+await using os = await Os.create({ programs: [javascript()] })
 const view = os.scope({ programs: ['js'], tools: [] })
+expectTypeOf<typeof import('zembed')>().not.toHaveProperty('Runtime')
+// @ts-expect-error Only the owner can restore or drive cells.
+view.js.session.create()
+expectTypeOf(view).not.toExtend<AsyncDisposable>()
 // @ts-expect-error Only the owner can install programs.
 os.scope({ programs: [javascript()] })
 // @ts-expect-error Programs and tools take name lists on views.

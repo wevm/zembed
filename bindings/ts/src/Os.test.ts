@@ -32,8 +32,8 @@ describe('create', () => {
     await expect(Os.create({ mounts: {}, programs: [javascript()] })).rejects.toThrow(
       new Os.HostError('unsupported'),
     )
-    // @ts-expect-error The isolated interpreter accepts JavaScript only.
-    expect(() => javascript({ typescript: true })).toThrow(new Os.HostError('unsupported'))
+    // @ts-expect-error The program cannot grant itself host files.
+    expect(() => javascript({ mounts: {} })).toThrow(new Os.HostError('unsupported'))
     // @ts-expect-error Never silently ignore an obsolete restriction.
     await expect(Os.create({ permissions: {}, programs: [javascript()] })).rejects.toThrow(
       new Os.HostError('unsupported'),
@@ -153,6 +153,40 @@ describe('exec', () => {
     }
   })
 
+  test('only sessions and manual cells inherit the registered clock', async () => {
+    await using os = await Os.create({
+      programs: [
+        javascript({
+          lib: ['node'],
+          sandbox: { clock: { monotonic: () => 22, wall: () => 111 } },
+        }),
+      ],
+    })
+    const source = 'text([Date.now(),performance.now()])'
+    expect(await os.js.exec({ source })).toStrictEqual({
+      code: 0,
+      output: [{ text: '[0,0]', type: 'text' }],
+      status: 'exited',
+    })
+    const session = os.js.session.create()
+    const cell = os.js.spawn({ source })
+    const output = [{ text: '[111,22]', type: 'text' }]
+    expect(cell.state.events).toStrictEqual(output)
+    expect(await session.exec({ source })).toStrictEqual({ output, status: 'done', stored: {} })
+  })
+
+  test('never rounds a cell budget up or down to unlimited', async () => {
+    await using small = await Os.create({ limits: { fuel: 19_999 }, programs: [javascript()] })
+    const source = 'text(42)'
+    expect((await small.js.exec({ source })).status).toBe('exited')
+    expect(() => small.js.spawn({ source })).toThrow(new Os.HostError('limit'))
+    expect(() => small.js.session.create()).toThrow(new Os.HostError('limit'))
+
+    await using os = await Os.create({ limits: { fuel: 20_000 }, programs: [javascript()] })
+    expect(os.js.spawn({ source }).state.status).toBe('done')
+    expect(() => os.js.session.create({ limits: { maxChecks: 2 } })).toThrow('policy')
+  })
+
   test('distinguishes guest exceptions from real fuel and heap limits', async () => {
     const os = await Os.create({ limits: { fuel: 100_000 }, programs: [javascript()] })
     try {
@@ -191,6 +225,34 @@ describe('exec', () => {
 })
 
 describe('close', () => {
+  test('owner disposal invalidates sessions and suspended cells, even through saved methods', async () => {
+    const os = await Os.create({ programs: [javascript()] })
+    const { spawn, session } = os.js
+    const cell = spawn({ source: 'await tools.wait()' })
+    const realm = session.create()
+    const turn = realm.spawn({ source: 'await tools.wait()' })
+    expect(cell.state.status).toBe('waiting')
+    expect(turn.state.status).toBe('waiting')
+    expect('session' in os.scope({}).js).toBe(false)
+    await os.close()
+    expect(() => spawn({ source: '' })).toThrow('closed')
+    expect(() => session.create()).toThrow('closed')
+    expect(() => cell.snapshot()).toThrow('closed')
+    expect(() => turn.resolve({ id: 1, value: 42 })).toThrow('closed')
+    expect(() => realm.spawn({ source: '' })).toThrow('closed')
+  })
+
+  test('await using revokes a view when its owner leaves scope', async () => {
+    async function openView() {
+      await using os = await Os.create({ programs: [javascript()] })
+      return os.scope({})
+    }
+
+    const view = await openView()
+    expect(Symbol.asyncDispose in view).toBe(false)
+    await expect(view.js.exec({ source: 'text(1)' })).rejects.toThrow(new Os.HostError('closed'))
+  })
+
   test('cancel interrupts one wait, close interrupts the other and revokes all views', async () => {
     const started = Promise.withResolvers<void>()
     const signals: AbortSignal[] = []

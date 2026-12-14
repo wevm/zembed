@@ -1,6 +1,6 @@
 //! Resume a TypeScript module from a raw snapshot and supply its tool result.
 use std::io::{self, Write};
-use zembed::{Event, Language, Limits, Output, Runtime, SpawnOptions, Status, json};
+use zembed::{Event, Language, Limits, Os, Output, SpawnOptions, Status, json};
 
 fn main() -> io::Result<()> {
     // This example uses a fixed clock and seed. Applications supply their platform sources.
@@ -11,9 +11,10 @@ fn main() -> io::Result<()> {
         seed: || 7,
     }
     .install();
-    let runtime = Runtime::new();
+    let os = Os::create(zembed::os::Create::default()).map_err(io::Error::other)?;
     let tools = serde_json::value::to_raw_value(&["count"])?;
-    let mut cell = runtime
+    let mut cell = os
+        .js
         .spawn(SpawnOptions {
             all_tools: Some(&tools),
             source: "const n: number = await tools[ALL_TOOLS[0]]({path: 'src'});
@@ -29,7 +30,7 @@ fn main() -> io::Result<()> {
     let snapshot = cell.snapshot().map_err(io::Error::other)?;
     drop(cell);
 
-    let mut resumed = runtime.restore(&snapshot).map_err(io::Error::other)?;
+    let mut resumed = os.js.restore(&snapshot).map_err(io::Error::other)?;
     let [call] = resumed.state().pending.as_slice() else {
         return Err(io::Error::other("expected one pending call"));
     };

@@ -1,4 +1,4 @@
-//! Drive JavaScript and TypeScript cells with [`Runtime::spawn`] or [`Runtime::exec`].
+//! Drive JavaScript and TypeScript cells through the JavaScript program on [`Os`].
 //! On bare Wasm, install `WasmHost` before starting cells and drive timers through `spawn`.
 mod native;
 pub mod os;
@@ -16,7 +16,7 @@ pub use run::{EventHandler, ExecOptions, ExecResult, Tool, ToolFuture};
 pub use sandbox::{ByteSource, Clock, Grants, Sandbox, Workspace};
 pub use serde_json::{Value, json};
 pub use session::{Session, SessionOptions, Sessions, Turn, TurnLimits, TurnOptions};
-use std::{collections::BTreeMap, fmt, sync::Mutex};
+use std::{collections::BTreeMap, fmt, sync::Arc};
 
 /// Limits apply to one cell. The engine reserves at least 1 MiB of heap.
 #[derive(Debug, Clone, Copy)]
@@ -24,7 +24,7 @@ use std::{collections::BTreeMap, fmt, sync::Mutex};
 pub struct Limits {
     /// Heap capacity in bytes. Defaults to 64 MiB.
     pub memory_bytes: u64,
-    /// Zero disables the total fuel budget.
+    /// Zero inherits the ceiling. Each check adds 10,000 fuel to the initial 10,000.
     pub max_checks: u64,
     /// Fuel per slice. Zero disables pauses.
     pub slice: u64,
@@ -41,12 +41,11 @@ impl Default for Limits {
 }
 
 impl Limits {
-    fn restricted(self, ceiling: Option<Self>) -> Result<Self, Error> {
+    fn restricted(self, cap: Self) -> Result<Self, Error> {
         // The backend rounds smaller heaps up. Never silently exceed a requested ceiling.
-        if self.memory_bytes < 1 << 20 || ceiling.is_some_and(|cap| cap.memory_bytes < 1 << 20) {
+        if self.memory_bytes < 1 << 20 || cap.memory_bytes < 1 << 20 {
             return Err(Error::Open);
         }
-        let Some(cap) = ceiling else { return Ok(self) };
         let default = Self::default();
         Ok(Self {
             memory_bytes: if self.memory_bytes == default.memory_bytes {
@@ -92,9 +91,9 @@ pub struct SpawnOptions<'a> {
     pub source: &'a str,
     /// JavaScript by default.
     pub language: Language,
-    /// Heap and execution budgets. Fields at their defaults inherit runtime limits.
+    /// Heap and execution budgets. Fields at their defaults inherit program limits.
     pub limits: Limits,
-    /// Optional restrictions on the runtime's library providers.
+    /// Optional restrictions on the program's library providers.
     #[cfg(feature = "web")]
     pub sandbox: Grants,
     /// Initial values for `load`.
@@ -239,6 +238,10 @@ pub struct State {
 /// Host errors. A script exception instead sets `State::error` and `Status::Failed`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Error {
+    /// The machine no longer accepts operations.
+    Closed,
+    /// The machine cannot admit a cell within the requested budget.
+    Limit,
     /// Native cell allocation failed.
     Open,
     /// Snapshot data failed validation or exceeds available memory.
@@ -266,6 +269,8 @@ pub enum Error {
 impl fmt::Display for Error {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str(match self {
+            Self::Closed => "machine closed",
+            Self::Limit => "machine limit too low for a cell",
             Self::Open => "cannot allocate cell",
             Self::Restore => "cannot restore snapshot",
             Self::Snapshot => "cannot snapshot cell",
@@ -283,60 +288,7 @@ impl fmt::Display for Error {
 
 impl std::error::Error for Error {}
 
-/// Defaults and upper bounds shared by independent cells.
-#[derive(Default)]
-pub struct RuntimeOptions {
-    /// Runtime tool grants. None accepts per-run callbacks, while an empty map denies all.
-    pub tools: Option<BTreeMap<String, Tool<'static>>>,
-    /// Optional heap, fuel and slice ceilings.
-    pub limits: Option<Limits>,
-    /// Optional ceiling for new storage writes.
-    pub storage_bytes: Option<u32>,
-    /// Library providers. The default grants no ambient filesystem or environment access.
-    #[cfg(feature = "web")]
-    pub sandbox: Sandbox,
-}
-
-/// Native host for independent cells.
-#[derive(Default)]
-pub struct Runtime {
-    tools: Option<BTreeMap<String, Mutex<Tool<'static>>>>,
-    limits: Option<Limits>,
-    storage_bytes: Option<u32>,
-    #[cfg(feature = "web")]
-    sandbox: Sandbox,
-}
-
-impl fmt::Debug for Runtime {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("Runtime")
-            .field("limits", &self.limits)
-            .finish_non_exhaustive()
-    }
-}
-
-impl Runtime {
-    /// Create a host without allocating a cell.
-    pub fn new() -> Self {
-        Self::default()
-    }
-
-    /// Configure defaults once. Per-run settings can narrow but not widen these grants.
-    pub fn with_options(options: RuntimeOptions) -> Self {
-        Self {
-            tools: options.tools.map(|tools| {
-                tools
-                    .into_iter()
-                    .map(|(name, tool)| (name, Mutex::new(tool)))
-                    .collect()
-            }),
-            limits: options.limits,
-            storage_bytes: options.storage_bytes,
-            #[cfg(feature = "web")]
-            sandbox: options.sandbox,
-        }
-    }
-
+impl os::JavaScript {
     /// Run a module to the first pause, wait or end. The cell owns a copy of its source.
     ///
     /// # Errors
@@ -364,7 +316,7 @@ impl Runtime {
         };
         let (mut handle, context) = self.allocate(options_for_cell, previous)?;
         let status = handle.spawn(options.source, options.language, &context)?;
-        let mut cell = Cell::new(handle);
+        let mut cell = Cell::new(handle, Some(Arc::clone(&self.shared)));
         cell.update(status)?;
         Ok(cell)
     }
@@ -387,6 +339,7 @@ impl Runtime {
             #[serde(skip_serializing_if = "Option::is_none")]
             all_tools: Option<&'a serde_json::value::RawValue>,
         }
+        self.check()?;
         let context = serde_json::to_string(&Context {
             stored: options
                 .stored
@@ -414,8 +367,8 @@ impl Runtime {
         Ok((handle, context))
     }
 
-    /// Restore a snapshot under the runtime's limits and grants. No outstanding call runs again.
-    /// Raw snapshots omit host restrictions. Restore with the same or narrower runtime grants.
+    /// Restore under the machine's limits and grants. No outstanding call runs again.
+    /// Raw snapshots omit host restrictions. Restore with the same or narrower grants.
     ///
     /// # Errors
     /// Returns an error for invalid snapshots or insufficient heap space.
@@ -450,7 +403,7 @@ impl Runtime {
         )
     }
 
-    /// Rebind grants from the authenticated host journal under the current runtime ceiling.
+    /// Rebind grants from the authenticated host journal under the current machine ceiling.
     ///
     /// # Errors
     /// Returns an error for invalid snapshots or insufficient heap space.
@@ -476,6 +429,7 @@ impl Runtime {
         session: bool,
         #[cfg(feature = "web")] grants: Grants,
     ) -> Result<Cell, Error> {
+        self.check()?;
         let (handle, status) = native::Handle::restore(
             snapshot,
             limits.restricted(self.limits).map_err(|_| Error::Restore)?,
@@ -483,7 +437,7 @@ impl Runtime {
             #[cfg(feature = "web")]
             self.sandbox.restrict(grants),
         )?;
-        let mut cell = Cell::new(handle);
+        let mut cell = Cell::new(handle, Some(Arc::clone(&self.shared)));
         if status != Status::Done {
             cell.recover_pending = status == Status::Paused;
             cell.update(status)?;
@@ -496,14 +450,16 @@ impl Runtime {
 /// An independent cell. Dropping the cell releases all native memory, even at a pause.
 pub struct Cell {
     handle: native::Handle,
+    owner: Option<Arc<os::Shared>>,
     state: State,
     recover_pending: bool,
 }
 
 impl Cell {
-    fn new(handle: native::Handle) -> Self {
+    fn new(handle: native::Handle, owner: Option<Arc<os::Shared>>) -> Self {
         Self {
             handle,
+            owner,
             state: State {
                 status: Status::Done,
                 events: vec![],
@@ -554,6 +510,9 @@ impl Cell {
     }
 
     fn settle(&mut self, id: u32, value: &str, failed: bool) -> Result<&State, Error> {
+        if let Some(owner) = &self.owner {
+            owner.check()?;
+        }
         if self.state.status != Status::Waiting {
             return Err(Error::UnknownCall);
         }
@@ -573,6 +532,9 @@ impl Cell {
     /// # Errors
     /// Returns an error outside a pause or on an invalid report.
     pub fn proceed(&mut self) -> Result<&State, Error> {
+        if let Some(owner) = &self.owner {
+            owner.check()?;
+        }
         if self.state.status != Status::Paused {
             return Err(Error::NotPaused);
         }
@@ -585,6 +547,9 @@ impl Cell {
     /// # Errors
     /// Returns an error after termination or when the snapshot exceeds 8 MiB.
     pub fn snapshot(&mut self) -> Result<Vec<u8>, Error> {
+        if let Some(owner) = &self.owner {
+            owner.check()?;
+        }
         if !matches!(self.state.status, Status::Waiting | Status::Paused) {
             return Err(Error::Snapshot);
         }

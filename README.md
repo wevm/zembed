@@ -27,28 +27,23 @@ Read https://github.com/wevm/zembed#readme, then show me how to let an agent run
 
 ## Usage
 
-Use Zembed’s JavaScript engine for **Code Mode**. An agent writes a script that calls tools, combines their results and returns just the answer to the harness.
+Use Zembed's JavaScript program for **Code Mode**. An agent writes a script that calls tools, combines their results and returns just the answer to the harness.
 
 ```ts
 import { Os } from 'zembed'
 import { javascript } from 'zembed/programs'
 
-const os = await Os.create({
+await using os = await Os.create({
   programs: [javascript({ tools: { price: () => 21 } })],
 })
-try {
-  const result = await os.js.exec({ source: 'text(2 * await tools.price())' })
-  console.log(result.output)
-} finally {
-  await os.close()
-}
-```
 
-The [TypeScript](bindings/ts/examples/os.ts), [Zig](examples/os.zig) and [Rust](bindings/rust/examples/os.rs) examples all return `42` as text. Each host callback runs with the harness's authority and must check its own inputs.
+const result = await os.js.exec({ source: 'text(2 * await tools.price())' })
+console.log(result.output)
+```
 
 ## Installation
 
-The three SDKs share one [release](https://github.com/wevm/zembed/releases). Zig and Rust require Zig 0.17.1 on `PATH`.
+The three SDKs share one [release](https://github.com/wevm/zembed/releases). The [TypeScript examples](bindings/ts/examples/os.ts) use `await using` (Node.js 24+). [Zig](examples/os.zig) and [Rust](bindings/rust/examples/os.rs) require Zig 0.17.1 on `PATH`.
 
 ```sh
 # TypeScript.
@@ -61,36 +56,31 @@ zig fetch --save git+https://github.com/wevm/zembed.git
 cargo add --git https://github.com/wevm/zembed zembed
 ```
 
-Releases through v0.6.6 use the [standalone `Runtime`](bindings/ts/examples/basic.ts) instead of `Os`.
-
 ## Programs
 
 Register [programs](specs/core/001-kernel/README.md#program-admission) in `Os.create`, then call their methods on the machine.
 
-| Program | Register | Call | Status |
+| Program | Register | Description | Status |
 | :--- | :--- | :--- | :---: |
-| [JavaScript](#javascript) | `javascript()` | `os.js.exec({ source })` | ✅ |
-| [Shell](#shell) | `sh()` | `os.sh.exec({ source })` | 🔜 |
-| [Python](#python) | `python()` | `os.py.exec({ source })` | 🔜 |
-| [Commands](#commands) | `command({ name, run })` | `os.command.exec({ name, args })` | 🔜 |
-| [Filesystem](#filesystem) | `fs()` | `os.fs.readFile({ path })` | 🔜 |
+| [JavaScript](#javascript) | `javascript()` | Run isolated scripts that call host tools. | ✅ |
+| [Shell](#shell) | `sh()` | Chain utilities with pipes and redirect output to files. | 🔜 |
+| [Python](#python) | `python()` | Run Python scripts without a host Python installation. | 🔜 |
+| [Commands](#commands) | `command({ name, run })` | Expose a host function as a command with streams and an exit code. | 🔜 |
+| [Filesystem](#filesystem) | `fs()` | Search, read and edit workspace files without an interpreter. | 🔜 |
 
 ### JavaScript
 
-Run JavaScript in an isolated [cell](specs/javascript/018-cells/).
+Each `os.js.exec` starts a fresh [cell](specs/javascript/018-cells/). Use [`os.js.session.create()`](bindings/ts/examples/basic.ts) to keep variables across turns, or `os.js.spawn` and `os.js.restore` to drive a cell manually.
 
 ```ts
 // Return 42 as text.
 import { Os } from 'zembed'
 import { javascript } from 'zembed/programs'
 
-const os = await Os.create({ programs: [javascript()] })
-try {
-  const result = await os.js.exec({ source: 'text(6 * 7)' })
-  console.log(result.output)
-} finally {
-  await os.close()
-}
+await using os = await Os.create({ programs: [javascript()] })
+
+const result = await os.js.exec({ source: 'text(6 * 7)' })
+console.log(result.output)
 ```
 
 ### Shell
@@ -102,13 +92,10 @@ Use pipes and redirection to combine commands in [Zembed’s shell](specs/shell/
 import { Os } from 'zembed'
 import { sh } from 'zembed/programs'
 
-const os = await Os.create({ programs: [sh()] })
-try {
-  const result = await os.sh.exec({ source: 'echo hello > message.txt && cat message.txt' })
-  console.log(result.stdout)
-} finally {
-  await os.close()
-}
+await using os = await Os.create({ programs: [sh()] })
+
+const result = await os.sh.exec({ source: 'echo hello > message.txt && cat message.txt' })
+console.log(result.stdout)
 ```
 
 ### Python
@@ -120,25 +107,22 @@ Run scripts in [Zembed’s Python interpreter](specs/python/000-overview/). Pyth
 import { Os } from 'zembed'
 import { python } from 'zembed/programs'
 
-const os = await Os.create({ programs: [python()] })
-try {
-  const result = await os.py.exec({ source: 'print(sum([19, 23]))' })
-  console.log(result.stdout)
-} finally {
-  await os.close()
-}
+await using os = await Os.create({ programs: [python()] })
+
+const result = await os.py.exec({ source: 'print(sum([19, 23]))' })
+console.log(result.stdout)
 ```
 
 ### Commands
 
-Run a registered command by name. Arguments go directly to the command without a shell.
+`command()` will let a harness add its own CLI to Zembed. Call it [directly](specs/core/001-kernel/README.md#direct-commands) with literal arguments or use it in a shell pipeline like `greet | sort`. Zembed never searches the host’s `PATH`.
 
 ```ts
 // Coming soon. Register a host command without a shell.
 import { Os } from 'zembed'
 import { command } from 'zembed/programs'
 
-const os = await Os.create({
+await using os = await Os.create({
   programs: [
     command({
       name: 'greet',
@@ -149,35 +133,29 @@ const os = await Os.create({
     }),
   ],
 })
-try {
-  const result = await os.command.exec({ name: 'greet' })
-  console.log(result.stdout)
-} finally {
-  await os.close()
-}
+
+const result = await os.command.exec({ name: 'greet' })
+console.log(result.stdout)
 ```
 
 ### Filesystem
 
-The proposed [filesystem program](specs/core/002-volume/README.md#file-surfaces) shares the machine’s workspace without loading an interpreter. Use `readFile` for bytes or `readText` for a window of text and its version. Pass that version to `edit` to protect newer changes.
+The proposed [filesystem program](specs/core/002-volume/README.md#file-surfaces) shares the machine’s workspace. If another job changes the workspace after `readText`, `edit` returns `conflict` and leaves the file untouched.
 
 ```ts
 // Coming soon. Edit one file in the private workspace.
 import { Os } from 'zembed'
 import { fs } from 'zembed/programs'
 
-const os = await Os.create({
+await using os = await Os.create({
   files: { '/work/price.txt': '19' },
   programs: [fs()],
 })
-try {
-  const path = 'price.txt'
-  const { version } = await os.fs.readText({ path })
-  const result = await os.fs.edit({ path, oldText: '19', newText: '21', ifVersion: version })
-  console.log(result.status)
-} finally {
-  await os.close()
-}
+
+const path = 'price.txt'
+const { version } = await os.fs.readText({ path })
+const result = await os.fs.edit({ path, oldText: '19', newText: '21', ifVersion: version })
+console.log(result.status)
 ```
 
 ## Comparison

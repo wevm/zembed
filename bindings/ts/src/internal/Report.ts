@@ -3,7 +3,7 @@
  * @module
  */
 import * as Errors from '../Errors.js'
-import type { Call, CellEvent, Output, State } from '../Runtime.js'
+import type { Call, CellEvent, Output, State } from '../Cell.js'
 
 type Report = {
   calls?: readonly { id: number; input: string; omitted?: true; timer?: boolean; tool: string }[]

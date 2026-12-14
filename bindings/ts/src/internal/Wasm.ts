@@ -3,7 +3,7 @@
  * @module
  */
 import type * as Fs from 'node:fs/promises'
-import type { create as runtime, Sandbox } from '../Runtime.js'
+import type { CellOptions, Sandbox } from '../Cell.js'
 import * as Policy from './Policy.js'
 
 type Start = (cell: number, context: number, size: number, source: number, len: number) => number
@@ -55,11 +55,8 @@ async function compile(lib: number, typed = false) {
   return WebAssembly.compile(await response.arrayBuffer())
 }
 
-/** Instantiate one WASI reactor per runtime. */
-export async function load(
-  options: runtime.Options,
-  policies: Map<number, Sandbox>,
-): Promise<Exports> {
+/** Instantiate one WASI reactor per machine. */
+export async function load(options: CellOptions, policies: Map<number, Sandbox>): Promise<Exports> {
   let lib = 0
   for (const name of options.lib ?? []) {
     const index = ['esnext', 'web', 'node'].indexOf(name)

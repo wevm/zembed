@@ -1,8 +1,5 @@
 //! Scoped fresh JavaScript. Dropping the owner closes its views. Dropping a run drops its tools.
-use crate::{
-    Call, Cell, Error, Event, ExecOptions, Language, Output, Runtime, RuntimeOptions, Status, Tool,
-    native,
-};
+use crate::{Call, Cell, Error, Event, ExecOptions, Language, Output, Status, Tool, native};
 use std::{
     collections::{BTreeMap, BTreeSet},
     fmt,
@@ -15,17 +12,31 @@ use std::{
 
 /// Registered handlers become callable by guest code. Each enforces its own policy.
 #[derive(Default)]
-pub struct Program(BTreeMap<String, Tool<'static>>);
+pub struct Program {
+    /// Named host calls shared by fresh runs and sessions.
+    pub tools: BTreeMap<String, Tool<'static>>,
+    /// Additional ceilings for manual cells and sessions.
+    pub limits: crate::Limits,
+    /// Maximum room for new writes.
+    pub storage_bytes: Option<u32>,
+    /// Providers for manual cells and sessions only.
+    #[cfg(feature = "web")]
+    pub sandbox: crate::Sandbox,
+}
 
 /// Register the built-in interpreter and its host tool registry.
 pub fn javascript(tools: BTreeMap<String, Tool<'static>>) -> Program {
-    Program(tools)
+    Program {
+        tools,
+        ..Default::default()
+    }
 }
 
 /// Per-run ceilings. An omitted field inherits its parent ceiling.
 #[derive(Default, Clone, Copy)]
 pub struct Limits {
-    /// Positive fuel units including setup. Defaults to ten billion.
+    /// Positive fuel units including setup. Defaults to ten billion. Manual cells and
+    /// sessions need at least 20,000 and round down to multiples of 10,000.
     pub fuel: Option<u64>,
     /// Guest heap bytes, between 2 and 64 MiB to fit all three built-in images.
     pub memory_bytes: Option<u32>,
@@ -193,19 +204,70 @@ struct Active {
     waiting: BTreeMap<u64, Waker>,
 }
 
-struct Shared {
-    runtime: Runtime,
+pub(crate) struct Shared {
+    pub(crate) tools: BTreeMap<String, Mutex<Tool<'static>>>,
     active: Mutex<Active>,
 }
 
 impl Shared {
+    pub(crate) fn check(&self) -> Result<(), Error> {
+        if self.lock().closed {
+            return Err(Error::Closed);
+        }
+        Ok(())
+    }
+
+    pub(crate) async fn drive_session<T>(
+        &self,
+        work: impl Future<Output = Result<T, Error>>,
+    ) -> Result<T, Error> {
+        let mut registration = Registration::start(self).map_err(|_| Error::Closed)?;
+        let mut future = pin!(work);
+        poll_fn(|cx| {
+            if registration.closed(cx.waker()) {
+                return Poll::Ready(Err(Error::Canceled));
+            }
+            future.as_mut().poll(cx)
+        })
+        .await
+    }
+
     fn lock(&self) -> MutexGuard<'_, Active> {
         self.active.lock().unwrap_or_else(PoisonError::into_inner)
     }
 }
 
 /// Machine owner. Views share its tool registry and lifetime.
-pub struct Os(View);
+pub struct Os {
+    /// The owner can also drive cells and persistent sessions.
+    pub js: JavaScript,
+}
+
+/// The machine's JavaScript program. Views only borrow its isolated execution API.
+pub struct JavaScript {
+    view: View,
+    pub(crate) limits: crate::Limits,
+    pub(crate) storage_bytes: Option<u32>,
+    #[cfg(feature = "web")]
+    pub(crate) sandbox: crate::Sandbox,
+}
+
+impl Deref for JavaScript {
+    type Target = Scoped;
+    fn deref(&self) -> &Scoped {
+        &self.view.js
+    }
+}
+
+impl JavaScript {
+    pub(crate) fn check(&self) -> Result<(), Error> {
+        self.shared.check()?;
+        if self.limits.max_checks == 0 {
+            return Err(Error::Limit);
+        }
+        Ok(())
+    }
+}
 
 impl Os {
     /// Install one interpreter and freeze the root grant.
@@ -213,7 +275,8 @@ impl Os {
     /// # Errors
     /// Rejects empty tool names and invalid ceilings.
     pub fn create(options: Create) -> Result<Self, HostError> {
-        let [Program(tools)] = options.programs;
+        let [program] = options.programs;
+        let tools = program.tools;
         if tools.contains_key("") {
             return Err(HostError::Unsupported);
         }
@@ -229,16 +292,33 @@ impl Os {
             limits: options.limits,
             ..Scope::default()
         })?;
+        let mut limits = program.limits;
+        // Cell.budget adds an interval. A zero result cannot express a finite ceiling.
+        let checks = (grants.fuel / 10_000).saturating_sub(1);
+        limits.max_checks = if limits.max_checks == 0 {
+            checks
+        } else {
+            limits.max_checks.min(checks)
+        };
+        limits.memory_bytes = limits.memory_bytes.min(u64::from(grants.memory));
         let shared = Arc::new(Shared {
-            runtime: Runtime::with_options(RuntimeOptions {
-                tools: Some(tools),
-                ..Default::default()
-            }),
+            tools: tools
+                .into_iter()
+                .map(|(name, tool)| (name, Mutex::new(tool)))
+                .collect(),
             active: Mutex::default(),
         });
-        Ok(Self(View {
-            js: JavaScript { shared, grants },
-        }))
+        Ok(Self {
+            js: JavaScript {
+                view: View {
+                    js: Scoped { shared, grants },
+                },
+                limits,
+                storage_bytes: program.storage_bytes,
+                #[cfg(feature = "web")]
+                sandbox: program.sandbox,
+            },
+        })
     }
 
     /// Invalidate every view and wake all pending runs. No executor runs under the lock.
@@ -256,7 +336,7 @@ impl Os {
 impl Deref for Os {
     type Target = View;
     fn deref(&self) -> &View {
-        &self.0
+        &self.js.view
     }
 }
 
@@ -269,7 +349,7 @@ impl Drop for Os {
 /// A view can only narrow its own grants.
 pub struct View {
     /// Scoped JavaScript interpreter.
-    pub js: JavaScript,
+    pub js: Scoped,
 }
 
 impl View {
@@ -287,7 +367,7 @@ impl View {
             return Err(HostError::Closed);
         }
         Ok(Self {
-            js: JavaScript {
+            js: Scoped {
                 shared: Arc::clone(&self.js.shared),
                 grants: self.js.grants.narrow(options)?,
             },
@@ -296,12 +376,12 @@ impl View {
 }
 
 /// Fresh cells share no guest globals, clock samples or random state.
-pub struct JavaScript {
-    shared: Arc<Shared>,
+pub struct Scoped {
+    pub(crate) shared: Arc<Shared>,
     grants: Grants,
 }
 
-impl JavaScript {
+impl Scoped {
     /// Drive one module. Caller cancellation and close drop outstanding tool futures.
     ///
     /// # Errors
@@ -347,7 +427,7 @@ impl JavaScript {
             Language::Js,
             r#"{"ordered":true,"room":0,"stored":[]}"#,
         )?;
-        let mut cell = Cell::new(handle);
+        let mut cell = Cell::new(handle, None);
         cell.update(status)?;
         let mut run = Run {
             tools: &grants.capabilities.host_tools,
@@ -355,7 +435,6 @@ impl JavaScript {
         };
         let result = self
             .shared
-            .runtime
             .drive(&mut cell, ExecOptions::<()>::default(), Some(&mut run))
             .await?;
         let status = if let Some(stop) = run.stop {
