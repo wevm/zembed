@@ -98,6 +98,20 @@ Burst counts once per width and rank. Copy cost stays a hardware control.
 
 ## Restore and snapshot size account for every native loss
 
+At `e704241`, all 24,400 turns in [20 rounds](e704241.csv) returned `42/42B`.
+The gate still rejects 111 of 291 [comparisons](e704241.txt). Zig and Rust each miss all
+24 restore and snapshot ranks against Nanocode. Wasm misses 50 against Nanocode and 13 against the host.
+
+| 50 warm owners, p50 | Wall | CPU | Resume | Snapshot bytes | Burst, both turns |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Zig | 108.49 ms | 108.16 ms | 39.54 ms | 741,900 | 95.81 ms |
+| Rust | 69.72 ms | 69.35 ms | 40.20 ms | 736,050 | 79.36 ms |
+| Wasm | 197.70 ms | 315.38 ms | 89.47 ms | 738,800 | 1,885.36 ms |
+| Nanocode | 202.00 ms | 195.36 ms | 17.46 ms | 49,400 | 424.19 ms |
+
+Wasm led Nanocode by 4.30 ms on warm wall time but spent 120.02 ms more CPU.
+It lost every burst comparison to both competitors. The two runs used separate rotations, so rank changes alone cannot establish a speedup.
+
 The [20 rounds](e470039.csv) at `e470039` miss 117 of 291 [comparisons](e470039.txt).
 Zig and Rust each lose 24 to Nanocode, all on restore and snapshot bytes.
 Wasm misses 54 against Nanocode and 15 against the host. Each comparison uses observed ranks without a significance claim.
