@@ -1,0 +1,7 @@
+# Spec	config	expect
+Cursor	cursor	-
+Cursor	cursor-lab	-
+Cursor	cursor-mutation-whole	NoSkip
+Cursor	cursor-mutation-restart	NoRepeat
+Cursor	cursor-mutation-strict	ValidCounts
+Cursor	cursor-witness-continuation	WitnessContinuation

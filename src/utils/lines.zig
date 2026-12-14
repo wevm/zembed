@@ -1,0 +1,901 @@
+//! SH-012. Finite stdin filters, after GNU coreutils 9.7 and util-linux 2.41.5.
+//! No locale or terminal state. Table layout and paragraph wrapping use byte widths.
+const std = @import("std");
+const c = @import("context.zig");
+const mem = std.mem;
+const Str = []const u8;
+const blank = " \t";
+const max_input = 16 << 20;
+
+pub const names = [_]Str{
+    "sort", "uniq", "wc",    "head",   "tail",     "cut",  "tr",     "rev",
+    "tac",  "nl",   "paste", "expand", "unexpand", "fold", "column", "fmt",
+};
+
+fn eq(a: Str, b: Str) bool {
+    return mem.eql(u8, a, b);
+}
+
+fn has(bytes: Str, byte: u8) bool {
+    return mem.findScalar(u8, bytes, byte) != null;
+}
+
+fn number(s: Str) ?u32 {
+    if (s.len == 0) return null;
+    for (s) |ch| if (!std.ascii.isDigit(ch)) return null;
+    return std.fmt.parseInt(u32, s, 10) catch null;
+}
+
+const Options = struct {
+    flags: [128]bool = @splat(false),
+    values: [26]Str = @splat(""),
+    operands: [2]Str = @splat(""),
+    count: u32 = 0,
+    end: u8 = '\n',
+    width: u32 = 0,
+    key: Key = .{},
+
+    fn value(o: *const Options, ch: u8, fallback: Str) Str {
+        return if (o.flags[ch]) o.values[ch - 'a'] else fallback;
+    }
+};
+
+// The first string lists switches and the second lists flags that consume a value.
+fn grammar(name: Str) ?[2]Str {
+    if (eq(name, "sort")) return .{ "bfnrsuzC", "kt" };
+    if (eq(name, "uniq")) return .{ "cdiuz", "fsw" };
+    if (eq(name, "wc")) return .{ "clmwL", "" };
+    if (eq(name, "head") or eq(name, "tail")) return .{ "qz", "nc" };
+    if (eq(name, "cut")) return .{ "sz", "bcdf" };
+    if (eq(name, "tr")) return .{ "cCdst", "" };
+    if (eq(name, "nl")) return .{ "", "bnisvw" };
+    if (eq(name, "paste")) return .{ "sz", "d" };
+    if (eq(name, "expand")) return .{ "i", "t" };
+    if (eq(name, "unexpand")) return .{ "a", "t" };
+    if (eq(name, "fold")) return .{ "bs", "w" };
+    if (eq(name, "fmt")) return .{ "su", "w" };
+    if (eq(name, "column")) return .{ "t", "s" };
+    if (eq(name, "rev") or eq(name, "tac")) return .{ "", "" };
+    return null;
+}
+
+fn parse(name: Str, args: c.Args, o: *Options) bool {
+    const switches, const values = grammar(name) orelse return false;
+    const ends = eq(name, "head") or eq(name, "tail");
+    var options = true;
+    var i: u32 = 0;
+    while (i < args.len) : (i += 1) {
+        const arg = args[i];
+        if (options and eq(arg, "--")) {
+            options = false;
+            continue;
+        }
+        if (!options or arg.len < 2 or arg[0] != '-') {
+            if (eq(name, "tr")) {
+                if (o.count == 2) return false;
+                o.operands[o.count] = arg;
+            } else if (!eq(arg, "-") or (o.count != 0 and !eq(name, "paste"))) return false;
+            o.count += 1;
+            continue;
+        }
+        if (i == 0 and (ends or eq(name, "fold") or eq(name, "fmt")) and number(arg[1..]) != null) {
+            const ch: u8 = if (ends) 'n' else 'w';
+            o.flags[ch] = true;
+            o.values[ch - 'a'] = arg[1..];
+            continue;
+        }
+        for (arg[1..], 2..) |ch, next| {
+            if (has(switches, ch)) {
+                o.flags[ch] = true;
+                continue;
+            }
+            if (!has(values, ch) or o.flags[ch]) return false;
+            o.flags[ch] = true;
+            const v = if (next < arg.len) arg[next..] else blk: {
+                i += 1;
+                if (i == args.len) return false;
+                break :blk args[i];
+            };
+            o.values[ch - 'a'] = v;
+            break;
+        }
+    }
+    if (o.flags['z']) o.end = 0;
+    if (ends) {
+        if (o.flags['n'] and o.flags['c']) return false;
+        const n = o.value('n', o.value('c', "10"));
+        if (n.len == 0) return false;
+        o.width = number(if (has("+-", n[0])) n[1..] else n) orelse return false;
+        return true;
+    }
+    return validate(name, o);
+}
+
+fn validate(name: Str, o: *Options) bool {
+    if (eq(name, "sort")) {
+        if (o.value('t', " ").len != 1) return false;
+        if (o.flags['k']) o.key = Key.parseKey(o.value('k', "")) orelse return false;
+        if (o.key.numeric or o.key.reverse) {
+            // Explicit key modifiers replace global ordering except for the tie break.
+            o.flags['n'] = false;
+            o.flags['b'] = false;
+            o.flags['f'] = false;
+        }
+        return true;
+    } else if (eq(name, "uniq")) {
+        for ("fsw") |ch| if (number(o.value(ch, "0")) == null) return false;
+        return true;
+    } else if (eq(name, "cut")) {
+        var ranges: Ranges = .{};
+        return ranges.parseList(o);
+    } else if (eq(name, "tr")) {
+        var map: Translation = .{};
+        return map.prepare(o);
+    } else if (eq(name, "paste")) {
+        var list: Set = .{};
+        return list.expand(o.value('d', "\t"), true);
+    } else if (eq(name, "column")) {
+        return o.flags['t'] and o.value('s', " ").len > 0;
+    } else if (eq(name, "nl")) {
+        const style = o.value('b', "t");
+        if (style.len != 1 or !has("atn", style[0])) return false;
+        const format = o.value('n', "rn");
+        if (!eq(format, "rn") and !eq(format, "ln") and !eq(format, "rz")) return false;
+        for ("iv") |ch| if (number(o.value(ch, "1")) == null) return false;
+        o.width = number(o.value('w', "6")) orelse return false;
+    } else if (eq(name, "expand") or eq(name, "unexpand")) {
+        o.width = number(o.value('t', "8")) orelse return false;
+    } else if (eq(name, "fold") or eq(name, "fmt")) {
+        o.width = number(o.value('w', if (eq(name, "fold")) "80" else "75")) orelse return false;
+    } else return true;
+    return o.width > 0 and o.width <= 4096;
+}
+
+pub fn accepts(name: Str, args: c.Args) bool {
+    var o: Options = .{};
+    return parse(name, args, &o);
+}
+
+pub fn run(name: Str, ctx: c.Context) c.Error!u8 {
+    var options: Options = .{};
+    if (!parse(name, ctx.args, &options)) return error.Unsupported;
+    if (ctx.stdin.len > max_input) return error.Limit;
+    const o = &options;
+    if (eq(name, "sort")) return sort(ctx, o);
+    if (eq(name, "uniq")) {
+        try unique(ctx, o);
+    } else if (eq(name, "wc")) {
+        try counts(ctx, o);
+    } else if (eq(name, "head") or eq(name, "tail")) {
+        try sliceEnds(ctx, o, eq(name, "tail"));
+    } else if (eq(name, "cut")) {
+        try cut(ctx, o);
+    } else if (eq(name, "tr")) {
+        try translate(ctx, o);
+    } else if (eq(name, "rev")) {
+        try reverse(ctx);
+    } else if (eq(name, "tac")) {
+        try tac(ctx);
+    } else if (eq(name, "nl")) {
+        try numbered(ctx, o);
+    } else if (eq(name, "paste")) {
+        try paste(ctx, o);
+    } else if (eq(name, "expand") or eq(name, "unexpand")) {
+        try tabs(ctx, o, eq(name, "expand"));
+    } else if (eq(name, "fold")) {
+        try fold(ctx, o);
+    } else if (eq(name, "column")) {
+        try table(ctx, o);
+    } else {
+        std.debug.assert(eq(name, "fmt"));
+        try formatText(ctx, o);
+    }
+    return 0;
+}
+
+const Lines = struct {
+    rest: Str,
+    end: u8 = '\n',
+
+    fn next(it: *Lines) ?Str {
+        if (it.rest.len == 0) return null;
+        const line, it.rest = mem.cutScalar(u8, it.rest, it.end) orelse .{ it.rest, "" };
+        return line;
+    }
+};
+
+fn records(input: Str, end: u8) u32 {
+    if (input.len == 0) return 0;
+    return @intCast(mem.countScalar(u8, input, end) + @intFromBool(input[input.len - 1] != end));
+}
+
+fn sliceEnds(ctx: c.Context, o: *const Options, tail: bool) c.Error!void {
+    const n = o.value('n', o.value('c', "10"));
+    const size: u32 = if (o.flags['c']) @intCast(ctx.stdin.len) else records(ctx.stdin, o.end);
+    var offset = o.width;
+    if (tail and n[0] == '+') offset -|= 1 else if (tail or n[0] == '-') offset = size -| offset;
+    var it = Lines{ .rest = ctx.stdin, .end = o.end };
+    if (o.flags['c']) it.rest = ctx.stdin[@min(size, offset)..] else {
+        for (0..@min(size, offset)) |_| _ = it.next();
+    }
+    try ctx.out.writeAll(if (tail) it.rest else ctx.stdin[0 .. ctx.stdin.len - it.rest.len]);
+}
+
+const Key = struct {
+    start: u32 = 1,
+    stop: u32 = 0,
+    numeric: bool = false,
+    reverse: bool = false,
+
+    fn parseKey(s: Str) ?Key {
+        const fields = mem.trimEnd(u8, s, "nr");
+        const modifiers = s[fields.len..];
+        const a, const b = mem.cutScalar(u8, fields, ',') orelse .{ fields, "0" };
+        const start = number(a) orelse return null;
+        const stop = number(b) orelse return null;
+        if (start == 0 or (has(fields, ',') and stop < start)) return null;
+        return .{
+            .start = start,
+            .stop = stop,
+            .numeric = has(modifiers, 'n'),
+            .reverse = has(modifiers, 'r'),
+        };
+    }
+
+    fn select(o: *const Options, line: Str) Str {
+        var prefix: u32 = @intCast(line.len);
+        var pos: u32 = 0;
+        var index: u32 = 1;
+        while (pos < line.len) : (index += 1) {
+            if (index == o.key.start) prefix = pos;
+            if (index == o.key.start and o.key.stop == 0) break;
+            if (o.flags['t']) {
+                const delim = o.value('t', "")[0];
+                pos = @intCast(mem.findScalarPos(u8, line, pos, delim) orelse line.len);
+            } else {
+                while (pos < line.len and has(blank, line[pos])) pos += 1;
+                while (pos < line.len and !has(blank, line[pos])) pos += 1;
+            }
+            if (index == o.key.stop or pos == line.len) break;
+            if (o.flags['t']) pos += 1;
+        }
+        std.debug.assert(prefix <= pos);
+        const key = line[prefix..if (o.key.stop == 0) line.len else pos];
+        return if (o.flags['b']) mem.trimStart(u8, key, blank) else key;
+    }
+};
+
+// Numeric sort compares decimal prefixes exactly, even beyond machine precision.
+const Decimal = struct {
+    negative: bool,
+    whole: Str,
+    fraction: Str,
+
+    fn read(s: Str) Decimal {
+        const trimmed = mem.trimStart(u8, s, blank);
+        const digits = mem.cutPrefix(u8, trimmed, "-") orelse trimmed;
+        var i: u32 = 0;
+        while (i < digits.len and std.ascii.isDigit(digits[i])) i += 1;
+        const whole = mem.trimStart(u8, digits[0..i], "0");
+        var fraction: Str = "";
+        if (i < digits.len and digits[i] == '.') {
+            const start = i + 1;
+            i = start;
+            while (i < digits.len and std.ascii.isDigit(digits[i])) i += 1;
+            fraction = mem.trimEnd(u8, digits[start..i], "0");
+        }
+        return .{
+            .negative = digits.len != trimmed.len and whole.len + fraction.len != 0,
+            .whole = whole,
+            .fraction = fraction,
+        };
+    }
+
+    fn order(a: Decimal, b: Decimal) std.math.Order {
+        if (a.negative != b.negative) return if (a.negative) .lt else .gt;
+        var cmp = std.math.order(a.whole.len, b.whole.len);
+        if (cmp == .eq) cmp = mem.order(u8, a.whole, b.whole);
+        if (cmp == .eq) cmp = mem.order(u8, a.fraction, b.fraction);
+        return if (a.negative) cmp.invert() else cmp;
+    }
+};
+
+fn compare(o: *const Options, a: Str, b: Str) std.math.Order {
+    const x = Key.select(o, a);
+    const y = Key.select(o, b);
+    var cmp: std.math.Order = .eq;
+    if (o.flags['n'] or o.key.numeric) {
+        cmp = Decimal.read(x).order(Decimal.read(y));
+    } else if (o.flags['f']) {
+        for (0..@min(x.len, y.len)) |i| {
+            cmp = std.math.order(std.ascii.toUpper(x[i]), std.ascii.toUpper(y[i]));
+            if (cmp != .eq) break;
+        }
+        if (cmp == .eq) cmp = std.math.order(x.len, y.len);
+    } else cmp = mem.order(u8, x, y);
+    if (cmp == .eq and !o.flags['u'] and !o.flags['s']) {
+        cmp = mem.order(u8, a, b);
+    } else if (o.key.reverse or o.key.numeric) return if (o.key.reverse) cmp.invert() else cmp;
+    return if (o.flags['r']) cmp.invert() else cmp;
+}
+
+fn less(o: *const Options, a: Str, b: Str) bool {
+    return compare(o, a, b) == .lt;
+}
+
+fn sort(ctx: c.Context, o: *const Options) c.Error!u8 {
+    var it = Lines{ .rest = ctx.stdin, .end = o.end };
+    if (o.flags['C']) {
+        var prev = it.next() orelse return 0;
+        while (it.next()) |line| {
+            const cmp = compare(o, prev, line);
+            if (cmp == .gt or (cmp == .eq and o.flags['u'])) return 1;
+            prev = line;
+        }
+        return 0;
+    }
+    const rows = try ctx.allocator.alloc(Str, records(ctx.stdin, o.end));
+    defer ctx.allocator.free(rows);
+    for (rows) |*row| row.* = it.next().?;
+    std.debug.assert(it.rest.len == 0);
+    mem.sort(Str, rows, o, less);
+    for (rows, 0..) |row, i| {
+        if (o.flags['u'] and i != 0 and compare(o, rows[i - 1], row) == .eq) continue;
+        try ctx.out.writeAll(row);
+        try ctx.out.writeByte(o.end);
+    }
+    return 0;
+}
+
+fn unique(ctx: c.Context, o: *const Options) c.Error!void {
+    const skip = number(o.value('s', "0")).?;
+    const width = number(o.value('w', "4294967295")).?;
+    const fields = number(o.value('f', "0")).?;
+    var it = Lines{ .rest = ctx.stdin, .end = o.end };
+    var first: Str = "";
+    var prev: Str = "";
+    var count: u32 = 0;
+    while (true) {
+        const line = it.next();
+        var key = line orelse "";
+        for (0..fields) |_| {
+            key = mem.trimStart(u8, key, blank);
+            key = key[mem.findAny(u8, key, blank) orelse key.len ..];
+            if (key.len == 0) break;
+        }
+        key = key[@min(key.len, skip)..];
+        key = key[0..@min(width, key.len)];
+        const same = if (o.flags['i']) std.ascii.eqlIgnoreCase(prev, key) else eq(prev, key);
+        if (count != 0 and (line == null or !same)) {
+            if (!(if (count == 1) o.flags['d'] else o.flags['u'])) {
+                if (o.flags['c']) try ctx.out.print("{d:>7} ", .{count});
+                try ctx.out.writeAll(first);
+                try ctx.out.writeByte(o.end);
+            }
+            count = 0;
+        }
+        if (line == null) break;
+        if (count == 0) first = line.?;
+        prev = key;
+        count += 1;
+    }
+}
+
+fn counts(ctx: c.Context, o: *const Options) c.Error!void {
+    var column: u32 = 0;
+    var longest: u32 = 0;
+    var words: u32 = 0;
+    var inside = false;
+    for (ctx.stdin) |ch| {
+        const word = !std.ascii.isWhitespace(ch);
+        if (word and !inside) words += 1;
+        inside = word;
+        switch (ch) {
+            '\r', '\n', 12 => column = 0,
+            '\t' => column += 8 - column % 8,
+            else => if (std.ascii.isPrint(ch)) {
+                column += 1;
+            },
+        }
+        longest = @max(longest, column);
+    }
+    const chars = if (o.flags['m'])
+        std.unicode.utf8CountCodepoints(ctx.stdin) catch ctx.stdin.len
+    else
+        0;
+    const lines = mem.countScalar(u8, ctx.stdin, '\n');
+    const values = [_]u64{ lines, words, chars, ctx.stdin.len, longest };
+    var n: u32 = 0;
+    for ("lwmcL") |ch| {
+        if (o.flags[ch]) n += 1;
+    }
+    var first = true;
+    for ("lwmcL", values) |ch, v| {
+        if (!(if (n == 0) has("lwc", ch) else o.flags[ch])) continue;
+        if (!first) try ctx.out.writeByte(' ');
+        if (n == 1) try ctx.out.print("{d}", .{v}) else try ctx.out.print("{d:>7}", .{v});
+        first = false;
+    }
+    if (o.count != 0) try ctx.out.writeAll(" -");
+    try ctx.out.writeByte('\n');
+}
+
+const Ranges = struct {
+    spans: [64][2]u32 = undefined,
+    len: u32 = 0,
+
+    fn parseList(r: *Ranges, o: *const Options) bool {
+        if (o.flags['f']) {
+            if (o.flags['b'] or o.flags['c'] or o.value('d', "\t").len != 1) return false;
+        } else if (o.flags['b'] == o.flags['c'] or o.flags['s'] or o.flags['d']) return false;
+        const list = o.value('f', o.value('c', o.value('b', "")));
+        var it = mem.splitScalar(u8, list, ',');
+        while (it.next()) |span| {
+            if (r.len == r.spans.len or eq(span, "-")) return false;
+            const left, const right = mem.cutScalar(u8, span, '-') orelse .{ span, span };
+            if (span.len == 0) return false;
+            const lo = if (left.len == 0) 1 else number(left) orelse return false;
+            const hi = if (right.len == 0) 0xffffffff else number(right) orelse return false;
+            if (lo == 0 or lo > hi) return false;
+            r.spans[r.len] = .{ lo, hi };
+            r.len += 1;
+        }
+        return true;
+    }
+
+    fn selected(r: *const Ranges, index: u32) bool {
+        for (r.spans[0..r.len]) |span| if (span[0] <= index and index <= span[1]) return true;
+        return false;
+    }
+};
+
+fn cut(ctx: c.Context, o: *const Options) c.Error!void {
+    var ranges: Ranges = .{};
+    if (!ranges.parseList(o)) return error.Unsupported;
+    const delimiter = o.value('d', "\t")[0];
+    var it = Lines{ .rest = ctx.stdin, .end = o.end };
+    while (it.next()) |line| {
+        if (!o.flags['f']) {
+            for (line, 1..) |ch, i| if (ranges.selected(@intCast(i))) try ctx.out.writeByte(ch);
+        } else if (!has(line, delimiter)) {
+            if (o.flags['s']) continue;
+            try ctx.out.writeAll(line);
+        } else {
+            var fields = mem.splitScalar(u8, line, delimiter);
+            var index: u32 = 0;
+            var first = true;
+            while (fields.next()) |field| {
+                index += 1;
+                if (!ranges.selected(index)) continue;
+                if (!first) try ctx.out.writeByte(delimiter);
+                first = false;
+                try ctx.out.writeAll(field);
+            }
+        }
+        try ctx.out.writeByte(o.end);
+    }
+}
+
+const Set = struct {
+    data: [512]u8 = undefined,
+    len: u32 = 0,
+
+    fn append(s: *Set, ch: u8) bool {
+        if (s.len == s.data.len) return false;
+        s.data[s.len] = ch;
+        s.len += 1;
+        return true;
+    }
+
+    fn expand(s: *Set, input: Str, delimiters: bool) bool {
+        var rest = input;
+        while (rest.len > 0) {
+            if (!delimiters and mem.startsWith(u8, rest, "[:")) {
+                const class, rest = mem.cut(u8, rest[2..], ":]") orelse return false;
+                const before = s.len;
+                for (0..128) |i| {
+                    const ch: u8 = @intCast(i);
+                    if (matches(class, ch) and !s.append(ch)) return false;
+                }
+                if (s.len == before) return false;
+                continue;
+            }
+            if (!delimiters and rest[0] == '[' and (has(rest, '*') or has(rest, '='))) return false;
+            const lo = decode(&rest) orelse return false;
+            if (!delimiters and rest.len > 1 and rest[0] == '-') {
+                rest = rest[1..];
+                const hi = decode(&rest) orelse return false;
+                if (hi < lo) return false;
+                for (lo..@as(u32, hi) + 1) |i| if (!s.append(@intCast(i))) return false;
+            } else if (!s.append(lo)) return false;
+        }
+        return true;
+    }
+
+    fn decode(rest: *Str) ?u8 {
+        const ch = rest.*[0];
+        rest.* = rest.*[1..];
+        if (ch != '\\') return ch;
+        if (rest.len == 0) return null;
+        var n: u16 = 0;
+        var i: u32 = 0;
+        while (i < 3 and i < rest.len and has("01234567", rest.*[i])) : (i += 1) {
+            n = n * 8 + (rest.*[i] - '0');
+        }
+        if (i > 0) {
+            rest.* = rest.*[i..];
+            return std.math.cast(u8, n);
+        }
+        const esc = rest.*[0];
+        rest.* = rest.*[1..];
+        const idx = mem.findScalar(u8, "abfnrtv", esc) orelse return esc;
+        return "\x07\x08\x0c\n\r\t\x0b"[idx];
+    }
+
+    fn matches(class: Str, ch: u8) bool {
+        if (eq(class, "lower")) return std.ascii.isLower(ch);
+        if (eq(class, "upper")) return std.ascii.isUpper(ch);
+        if (eq(class, "alpha")) return std.ascii.isAlphabetic(ch);
+        if (eq(class, "alnum")) return std.ascii.isAlphanumeric(ch);
+        if (eq(class, "digit")) return std.ascii.isDigit(ch);
+        if (eq(class, "xdigit")) return std.ascii.isHex(ch);
+        if (eq(class, "space")) return std.ascii.isWhitespace(ch);
+        if (eq(class, "blank")) return has(blank, ch);
+        if (eq(class, "cntrl")) return !std.ascii.isPrint(ch);
+        if (eq(class, "print")) return std.ascii.isPrint(ch);
+        if (eq(class, "graph")) return std.ascii.isPrint(ch) and ch != ' ';
+        if (eq(class, "punct")) {
+            return std.ascii.isPrint(ch) and ch != ' ' and !std.ascii.isAlphanumeric(ch);
+        }
+        return false;
+    }
+};
+
+const Translation = struct {
+    map: [256]?u8 = undefined,
+    squeeze: [256]bool = @splat(false),
+
+    fn prepare(t: *Translation, o: *const Options) bool {
+        const del = o.flags['d'];
+        const sq = o.flags['s'];
+        if (o.count == 0 or (del and sq != (o.count == 2))) return false;
+        if (!del and !sq and o.count != 2) return false;
+        if (!del and mem.find(u8, o.operands[1], "[:") != null) {
+            const up = eq(o.operands[0], "[:lower:]") and eq(o.operands[1], "[:upper:]");
+            const down = eq(o.operands[0], "[:upper:]") and eq(o.operands[1], "[:lower:]");
+            if (!up and !down) return false;
+        }
+        var a: Set = .{};
+        var b: Set = .{};
+        if (!a.expand(o.operands[0], false) or !b.expand(o.operands[1], false)) return false;
+        if (o.flags['c'] or o.flags['C']) {
+            var inv: Set = .{};
+            for (0..256) |i| {
+                const ch: u8 = @intCast(i);
+                if (!has(a.data[0..a.len], ch)) _ = inv.append(ch);
+            }
+            a = inv;
+        }
+        for (&t.map, 0..) |*item, i| item.* = @intCast(i);
+        if (sq) {
+            const set = if (o.count == 1) &a else &b;
+            for (set.data[0..set.len]) |ch| t.squeeze[ch] = true;
+        }
+        for (a.data[0..a.len], 0..) |ch, i| {
+            if (del) t.map[ch] = null else if (o.count == 2) {
+                if (o.flags['t'] and i >= b.len) break;
+                if (b.len == 0) return false;
+                t.map[ch] = b.data[@min(i, b.len - 1)];
+            }
+        }
+        return true;
+    }
+};
+
+fn translate(ctx: c.Context, o: *const Options) c.Error!void {
+    var t: Translation = .{};
+    if (!t.prepare(o)) return error.Unsupported;
+    var prev: ?u8 = null;
+    for (ctx.stdin) |byte| {
+        const ch = t.map[byte] orelse continue;
+        if (prev == ch and t.squeeze[ch]) continue;
+        try ctx.out.writeByte(ch);
+        prev = ch;
+    }
+}
+
+fn reverse(ctx: c.Context) c.Error!void {
+    var it = Lines{ .rest = ctx.stdin };
+    while (it.next()) |line| {
+        var end: u32 = @intCast(line.len);
+        while (end != 0) {
+            var start = end - 1;
+            while (start != 0 and end - start < 4 and line[start] & 0xc0 == 0x80) start -= 1;
+            if (end - start > 1 and !std.unicode.utf8ValidateSlice(line[start..end])) {
+                start = end - 1;
+            }
+            try ctx.out.writeAll(line[start..end]);
+            end = start;
+        }
+        if (it.rest.len > 0 or ctx.stdin[ctx.stdin.len - 1] == '\n') try ctx.out.writeByte('\n');
+    }
+}
+
+fn tac(ctx: c.Context) c.Error!void {
+    var rest = ctx.stdin;
+    while (rest.len > 0) {
+        const index = mem.findScalarLast(u8, rest[0 .. rest.len - 1], '\n');
+        const start = if (index) |i| i + 1 else 0;
+        try ctx.out.writeAll(rest[start..]);
+        rest = rest[0..start];
+    }
+}
+
+fn numbered(ctx: c.Context, o: *const Options) c.Error!void {
+    const style = o.value('b', "t")[0];
+    const sep = o.value('s', "\t");
+    const format = o.value('n', "rn");
+    const step = number(o.value('i', "1")).?;
+    const start = number(o.value('v', "1")).?;
+    var current: u64 = start;
+    var body = true;
+    var it = Lines{ .rest = ctx.stdin };
+    while (it.next()) |line| {
+        if (eq(line, "\\:") or eq(line, "\\:\\:") or eq(line, "\\:\\:\\:")) {
+            body = line.len == 4;
+            if (line.len == 6) current = start;
+            try ctx.out.writeByte('\n');
+            continue;
+        }
+        if (body and (style == 'a' or (style == 't' and line.len != 0))) {
+            var buf: [20]u8 = undefined;
+            const text = std.fmt.bufPrint(&buf, "{d}", .{current}) catch unreachable;
+            const pad = o.width -| text.len;
+            if (format[0] == 'r') try ctx.out.splatByteAll(if (format[1] == 'z') '0' else ' ', pad);
+            try ctx.out.writeAll(text);
+            if (format[0] == 'l') try ctx.out.splatByteAll(' ', pad);
+            try ctx.out.writeAll(sep);
+            current += step;
+        } else try ctx.out.splatByteAll(' ', o.width + sep.len);
+        try ctx.out.writeAll(line);
+        try ctx.out.writeByte('\n');
+    }
+}
+
+fn paste(ctx: c.Context, o: *const Options) c.Error!void {
+    var list: Set = .{};
+    if (!list.expand(o.value('d', "\t"), true)) return error.Unsupported;
+    if (list.len == 0) _ = list.append(0);
+    const serial = o.flags['s'];
+    const columns = @max(1, o.count);
+    var it = Lines{ .rest = ctx.stdin, .end = o.end };
+    var i: u32 = 0;
+    while (it.rest.len != 0 or (!serial and i != 0)) {
+        if (i != 0) {
+            const delim = list.data[(i - 1) % list.len];
+            if (delim != 0) try ctx.out.writeByte(delim);
+        }
+        try ctx.out.writeAll(it.next() orelse "");
+        i += 1;
+        if (!serial and i == columns) {
+            try ctx.out.writeByte(o.end);
+            i = 0;
+        }
+    }
+    if (serial) try ctx.out.splatByteAll(o.end, columns);
+}
+
+fn tabs(ctx: c.Context, o: *const Options, expand: bool) c.Error!void {
+    const all = if (expand) !o.flags['i'] else o.flags['a'] or o.flags['t'];
+    var initial = true;
+    var pos: u64 = 0;
+    var spaces: u32 = 0;
+    for (ctx.stdin) |ch| {
+        const distance: u32 = @intCast(o.width - pos % o.width);
+        if (ch == '\t' and (initial or all)) {
+            if (expand) try ctx.out.splatByteAll(' ', distance) else try ctx.out.writeByte('\t');
+            pos += distance;
+            spaces = 0;
+            continue;
+        }
+        if (!expand and ch == ' ' and (initial or all)) {
+            pos += 1;
+            spaces += 1;
+            if (distance == 1 and spaces > 1) {
+                try ctx.out.writeByte('\t');
+                spaces = 0;
+            } else if (distance == 1) {
+                try ctx.out.writeByte(' ');
+                spaces = 0;
+            }
+            continue;
+        }
+        try ctx.out.splatByteAll(' ', spaces);
+        spaces = 0;
+        try ctx.out.writeByte(ch);
+        if (!has(blank, ch)) initial = ch == '\n';
+        pos = switch (ch) {
+            '\n' => 0,
+            8 => pos -| 1,
+            else => pos + 1,
+        };
+    }
+    try ctx.out.splatByteAll(' ', spaces);
+}
+
+fn fold(ctx: c.Context, o: *const Options) c.Error!void {
+    var start: u32 = 0;
+    var pos: u32 = 0;
+    var split: u32 = 0;
+    var i: u32 = 0;
+    while (i < ctx.stdin.len) : (i += 1) {
+        const ch = ctx.stdin[i];
+        if (ch == '\n') {
+            try ctx.out.writeAll(ctx.stdin[start .. i + 1]);
+            start = i + 1;
+            pos = 0;
+            continue;
+        }
+        const next = if (o.flags['b']) pos + 1 else switch (ch) {
+            '\t' => pos + 8 - pos % 8,
+            '\r' => 0,
+            8 => pos -| 1,
+            else => pos + 1,
+        };
+        if (next > o.width and i > start) {
+            const boundary = if (o.flags['s'] and split > start) split else i;
+            try ctx.out.writeAll(ctx.stdin[start..boundary]);
+            try ctx.out.writeByte('\n');
+            start = boundary;
+            i = boundary - 1;
+            pos = 0;
+            continue;
+        }
+        if (has(blank, ch)) split = i + 1;
+        pos = next;
+    }
+    try ctx.out.writeAll(ctx.stdin[start..]);
+}
+
+fn table(ctx: c.Context, o: *const Options) c.Error!void {
+    var widths: [128]u32 = @splat(0);
+    var columns: u32 = 0;
+    const separators = o.value('s', blank);
+    for (0..2) |pass| {
+        var it = Lines{ .rest = ctx.stdin };
+        while (it.next()) |line| {
+            if (mem.trim(u8, line, blank).len == 0) continue;
+            var fields = mem.splitAny(u8, line, separators);
+            var i: u32 = 0;
+            while (fields.next()) |field| {
+                if (!o.flags['s'] and field.len == 0) continue;
+                if (i == widths.len) return error.Limit;
+                if (pass == 0) {
+                    widths[i] = @max(widths[i], @as(u32, @intCast(field.len)));
+                    columns = @max(columns, i + 1);
+                } else {
+                    if (i > 0) try ctx.out.writeAll("  ");
+                    try ctx.out.writeAll(field);
+                    if (i + 1 < columns) try ctx.out.splatByteAll(' ', widths[i] - field.len);
+                }
+                i += 1;
+            }
+            if (pass == 1) {
+                while (i < columns) : (i += 1) {
+                    try ctx.out.writeAll("  ");
+                    if (i + 1 < columns) try ctx.out.splatByteAll(' ', widths[i]);
+                }
+                try ctx.out.writeByte('\n');
+            }
+        }
+    }
+}
+
+const Word = struct {
+    text: Str,
+    gap: u32,
+    next: u32 = 0,
+    width: u32 = 0,
+    cost: u64 = std.math.maxInt(u64),
+};
+
+const Layout = struct {
+    indent: u32 = 0,
+    tabbed: bool = false,
+
+    fn space(layout: Layout, ctx: c.Context, from: u32, to: u32) c.Error!void {
+        std.debug.assert(from <= to);
+        var start = from;
+        if (layout.tabbed and from / 8 < to / 8) {
+            try ctx.out.splatByteAll('\t', to / 8 - from / 8);
+            start = to - to % 8;
+        }
+        std.debug.assert(start <= to);
+        try ctx.out.splatByteAll(' ', to - start);
+    }
+};
+
+// Minimize squared shortfall and raggedness, without GNU's punctuation penalties.
+fn paragraph(ctx: c.Context, words: []Word, layout: Layout, width: u32) c.Error!void {
+    const goal: i64 = width * 187 / 200;
+    var i: u32 = @intCast(words.len);
+    while (i > 0) {
+        i -= 1;
+        var len = layout.indent;
+        for (words[i..], i + 1..) |word, next| {
+            len += @intCast(word.text.len);
+            if (len >= width and next != i + 1) break;
+            var cost: u64 = 0;
+            if (next < words.len) {
+                const short = goal - len;
+                const delta = @as(i64, len) - words[next].width;
+                cost = words[next].cost +| @as(u64, @intCast(short * short * 100));
+                if (words[next].next < words.len) cost +|= @intCast(delta * delta * 50);
+            }
+            if (cost < words[i].cost or words[i].next == 0) {
+                words[i].cost = cost;
+                words[i].next = @intCast(next);
+                words[i].width = len;
+            }
+            len += @intCast(word.gap);
+        }
+        words[i].cost +|= 4900;
+        // Penalize a final line with a single short word.
+        if (i + 1 == words.len) words[i].cost +|= 22500 / (words[i].text.len + 2);
+    }
+    while (i < words.len) {
+        const stop = words[i].next;
+        std.debug.assert(stop > i);
+        std.debug.assert(stop <= words.len);
+        var column = layout.indent;
+        try layout.space(ctx, 0, column);
+        while (i < stop) : (i += 1) {
+            try ctx.out.writeAll(words[i].text);
+            column += @intCast(words[i].text.len);
+            if (i + 1 < stop) try layout.space(ctx, column, column + words[i].gap);
+            column += words[i].gap;
+        }
+        try ctx.out.writeByte('\n');
+    }
+}
+
+fn formatText(ctx: c.Context, o: *const Options) c.Error!void {
+    var it = Lines{ .rest = ctx.stdin };
+    var words: std.ArrayList(Word) = .empty;
+    defer words.deinit(ctx.allocator);
+    var layout: Layout = .{};
+    while (it.next()) |line| {
+        const content = mem.trimStart(u8, line, blank);
+        const prefix = line[0 .. line.len - content.len];
+        var column: u32 = 0;
+        for (prefix) |ch| column += if (ch == '\t') 8 - column % 8 else 1;
+        if (content.len == 0 or o.flags['s'] or column != layout.indent) {
+            try paragraph(ctx, words.items, layout, o.width);
+            words.clearRetainingCapacity();
+        }
+        if (content.len == 0) {
+            try ctx.out.writeByte('\n');
+            continue;
+        }
+        layout.tabbed = layout.tabbed or has(line, '\t');
+        layout.indent = column;
+        var rest = content;
+        while (rest.len > 0) {
+            const word = rest[0 .. mem.findAny(u8, rest, blank) orelse rest.len];
+            const suffix = rest[word.len..];
+            rest = mem.trimStart(u8, suffix, blank);
+            column += @intCast(word.len);
+            const before = column;
+            for (suffix[0 .. suffix.len - rest.len]) |ch| {
+                column += if (ch == '\t') 8 - column % 8 else 1;
+            }
+            var gap = column - before;
+            if (rest.len == 0 or o.flags['u']) {
+                const sentence = has(".!?", word[word.len - 1]) and (gap > 1 or rest.len == 0);
+                gap = if (sentence) 2 else 1;
+            }
+            try words.append(ctx.allocator, .{ .text = word, .gap = gap });
+        }
+    }
+    try paragraph(ctx, words.items, layout, o.width);
+}
