@@ -138,6 +138,9 @@ jobs:
           pnpm test:coverage
           pnpm example
 
+      - name: Crash recovery
+        run: node tests/sdk/crash.ts
+
       - name: Exchange snapshots
         run: |
           node tests/sdk/parity.ts
