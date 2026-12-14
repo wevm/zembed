@@ -416,7 +416,7 @@ jobs:
           - { name: Linux WebAssembly, runner: ubuntu-24.04, group: 'test:zig:wasm' }
           - { name: Linux Simulation, runner: ubuntu-24.04, group: 'test:zig:simulation' }
           # One Mac builds the native cell for both its size budget and the recorded cases.
-          - { name: macOS Tests, runner: macos-26, group: 'test:zig:wasm jsdiff' }
+          - { name: macOS Tests, runner: macos-26, group: 'budget-native jsdiff migration' }
     runs-on: ${{ needs.changes.outputs.changed == 'true' && matrix.runner || 'ubuntu-24.04' }}
     timeout-minutes: 15
 

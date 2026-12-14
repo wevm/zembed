@@ -722,10 +722,16 @@ pub fn build(b: *std.Build) void {
         if (target.result.os.tag == .linux) exe.root_module.unwind_tables = .none;
         break :cross exe;
     };
-    const budget_run = parallel(b.addRunArtifact(devTool(b, "budget", "bench/budget.zig", &.{})));
+    const budget_tool = devTool(b, "budget", "bench/budget.zig", &.{});
+    const native_budget = b.step("budget-native", "Check the stripped native cell size");
+    const native_run = parallel(b.addRunArtifact(budget_tool));
+    native_run.addFileArg(b.path("bench/budgets.zon"));
+    native_run.addArg("cell_bytes");
+    native_run.addArtifactArg(budget_cell);
+    native_budget.dependOn(&native_run.step);
+
+    const budget_run = parallel(b.addRunArtifact(budget_tool));
     budget_run.addFileArg(b.path("bench/budgets.zon"));
-    budget_run.addArg("cell_bytes");
-    budget_run.addArtifactArg(budget_cell);
     budget_run.addArg("wasm_bytes");
     budget_run.addFileArg(cell_wasm);
     budget_run.addArg("typed_wasm_bytes");
@@ -735,6 +741,7 @@ pub fn build(b: *std.Build) void {
     budget_run.addArg("store_wasm_bytes");
     budget_run.addFileArg(b.named_lazy_paths.get("zembed-store.wasm").?);
     const budget = b.step("budget", "Check the sizes of zembed-cell and zembed-cell.wasm against bench/budgets.zon");
+    budget.dependOn(native_budget);
     budget.dependOn(&budget_run.step);
 
     // The cell metrics: the same cells on the engine and, with -Dcell-metrics-djs= and

@@ -5,7 +5,7 @@ on:
   workflow_dispatch:
 
 jobs:
-  # Verify runs jsdiff and the Wasm group on Darwin. Repeat the other Linux groups here.
+  # Verify runs jsdiff, native size and migration on Darwin. Repeat the full groups here.
   macos:
     name: macOS ${{ matrix.name }}
     runs-on: macos-26
@@ -16,6 +16,7 @@ jobs:
           - { name: Checks, group: 'test:zig:checks' }
           - { name: Native, group: test-native }
           - { name: Simulation, group: 'test:zig:simulation' }
+          - { name: WebAssembly, group: 'test:zig:wasm' }
     timeout-minutes: 15
 
     steps:
