@@ -180,7 +180,7 @@ const Waits = struct {
 fn script(handle: *Handle, input: []const u8) shell.Error![]const u8 {
     if (input.len > 512 << 10) return error.Limit;
     if (input.len != 0 and input[0] <= 1) return handle.waits.deliver(input);
-    if (input.len < 17 or input[0] != 2 or input[1] > 1 or input[2] > 1 or input[3] > 3)
+    if (input.len < 17 or input[0] != 2 or input[1] > 1 or input[2] > 1 or input[3] > 15)
         return error.InvalidText;
     const execute = input[1] != 0;
     const granted = input[2] != 0;

@@ -35,10 +35,19 @@ pub const Binding = struct {
 pub const Grants = struct {
     read: bool = false,
     write: bool = false,
+    /// Allow revision-checked removal with read and write access.
+    remove: bool = false,
+    /// Allow directory enumeration with read access.
+    list: bool = false,
     max_bytes: u32,
 
+    pub fn rights(self: Grants) u8 {
+        return @as(u8, @intFromBool(self.read)) | (@as(u8, @intFromBool(self.write)) << 1) |
+            (@as(u8, @intFromBool(self.remove)) << 2) | (@as(u8, @intFromBool(self.list)) << 3);
+    }
+
     pub fn narrow(self: Grants, child: Grants) error{ Denied, Limit }!Grants {
-        if ((child.read and !self.read) or (child.write and !self.write)) return error.Denied;
+        if (child.rights() & ~self.rights() != 0) return error.Denied;
         if (child.max_bytes == 0 or child.max_bytes > self.max_bytes) return error.Limit;
         return child;
     }
@@ -47,7 +56,8 @@ pub const Request = struct {
     id: Bytes,
     path: Bytes,
     /// Create publishes only if absent, without an expected revision.
-    op: enum(u32) { read, append, replace, create },
+    /// Remove checks the observed revision. List returns sorted visible names with final newlines.
+    op: enum(u32) { read, append, replace, create, remove, list },
     bytes: Bytes = "",
     expected_revision: ?u32 = null,
 };
@@ -117,7 +127,7 @@ pub const Session = opaque {
         switch (core.check(
             request.path,
             @backingInt(request.op),
-            if (grants.write) 3 else 1,
+            grants.rights(),
             @intCast(request.bytes.len),
             grants.max_bytes,
             request.expected_revision orelse 0,
@@ -139,6 +149,11 @@ pub const Session = opaque {
         if (reply.bytes.len > out.len) return error.Limit;
         if (reply.bytes.len != 0 and reply.bytes.ptr != out.ptr) return error.Invalid;
         if (reply.revision == 0) return error.Invalid;
+        switch (core.reply(@backingInt(request.op), reply.bytes)) {
+            0 => {},
+            3 => return error.Limit,
+            else => return error.Invalid,
+        }
         return reply;
     }
 

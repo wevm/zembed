@@ -1787,13 +1787,20 @@ pub const Os = struct {
                 const session = mounted.?;
                 var request: Mount.Request = .{ .id = "", .op = .read, .path = file.path };
                 var key: [16]u8 = undefined;
-                if (file.op == .replace) {
+                if (file.op == .replace or file.op == .remove) {
                     shared.io.random(&key);
                     const lookup = std.fmt.bytesToHex(key, .lower);
                     request.id = &lookup;
                     if (session.execute(request, buffer)) |reply| {
                         request.expected_revision = reply.revision;
                     } else |failure| if (failure != error.NotFound) return failure;
+                    if (file.op == .remove and request.expected_revision == null) {
+                        shared.mutex.lockUncancelable(shared.io);
+                        defer shared.mutex.unlock(shared.io);
+                        if (shared.closed.isSet()) return error.Closed;
+                        try result.proceed("");
+                        continue;
+                    }
                 }
                 shared.io.random(&key);
                 const id = std.fmt.bytesToHex(key, .lower);
@@ -1810,7 +1817,7 @@ pub const Os = struct {
                 shared.mutex.lockUncancelable(shared.io);
                 defer shared.mutex.unlock(shared.io);
                 if (shared.closed.isSet()) return error.Closed;
-                try result.proceed(if (file.op == .read) reply.bytes else "");
+                try result.proceed(if (file.op == .read or file.op == .list) reply.bytes else "");
             }
             return result;
         }
@@ -1828,8 +1835,7 @@ pub const Os = struct {
             if (!contains(policy.grants.languages, "sh")) return error.Denied;
             return shell.run(shared.allocator, .{
                 .source = script.source,
-                .rights = if (policy.live) |m| @as(u8, @intFromBool(m.grants.read)) |
-                    (@as(u8, @intFromBool(m.grants.write)) << 1) else 0,
+                .rights = if (policy.live) |m| m.grants.rights() else 0,
                 .file_grant = policy.files,
                 .python = if (contains(policy.grants.languages, "py"))
                     .granted

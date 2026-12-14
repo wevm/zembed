@@ -304,6 +304,21 @@ const Scan = struct {
         const name = words[0].text;
         assert(runtime.workspace(name));
         const last = words[words.len - 1];
+        if (live.mounted(last.text) and (equal(name, "ls") or equal(name, "rm"))) {
+            self.mounted = true;
+            const remove = equal(name, "rm");
+            // A nonzero placeholder checks the revision shape before any host lookup.
+            const status = mount.check(
+                last.text,
+                if (remove) 4 else 5,
+                self.rights,
+                0,
+                mount.max_bytes,
+                @intFromBool(remove),
+            );
+            if (!self.files or status != 0) try self.reason("denied", base + last.offset);
+            return;
+        }
         if (equal(name, "ls")) return self.path(last, base, false, true);
         if (words.len == 1) return;
         // The default root leaves the unused right unrestricted during this check.
@@ -509,7 +524,11 @@ const Scan = struct {
                     if (w.dynamic and !w.unsupported and !(equal(name, "printf") and i > 0))
                         try self.reason("unknown", base + w.offset);
                 }
-                if (runtime.workspace(name)) try self.workspace(words, base);
+                if (runtime.workspace(name)) {
+                    if (cmd.redirects.len != 0 and live.mounted(words[words.len - 1].text))
+                        try self.reason("unsupported-syntax", pos);
+                    try self.workspace(words, base);
+                }
                 if (utils.inputFile(name, args) != null)
                     try self.path(words[words.len - 1], base, false, false);
                 if (equal(name, "cat")) for (words[1..]) |arg| {

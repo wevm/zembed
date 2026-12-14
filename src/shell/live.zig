@@ -16,7 +16,7 @@ pub fn mounted(path: Bytes) bool {
 }
 
 pub const Request = struct {
-    op: enum { read, append, replace, python },
+    op: enum { read, append, replace, python, remove, list },
     path: Bytes = "",
     bytes: Bytes = "",
     argv: []const Bytes = &.{},
@@ -57,6 +57,14 @@ pub const Run = struct {
     }
 
     pub fn complete(self: *Run, bytes: Bytes) Error!void {
+        if (self.request.op == .list or self.request.op == .remove) {
+            assert(self.job == null);
+            if (bytes.len > 65536 or (self.request.op == .remove and bytes.len != 0)) return error.Limit;
+            try self.state.send(.stdout, bytes);
+            self.state.status = 0;
+            self.finish();
+            return;
+        }
         const job = self.job.?;
         const slot = self.host.pending.?;
         const file = job.pending(slot).?;
@@ -165,6 +173,18 @@ pub const Run = struct {
                             try self.state.single(try self.state.stage(cmd, false));
                         } else try self.launch(&.{cmd});
                     } else if (cmd.words.len != 0 and runtime.workspace(cmd.words[0].text)) {
+                        const path = cmd.words[cmd.words.len - 1].text;
+                        if (mounted(path)) {
+                            assert(self.end == 1);
+                            assert(cmd.redirects.len == 0);
+                            try self.state.charge(1);
+                            const name = cmd.words[0].text;
+                            const op: @FieldType(Request, "op") = if (std.mem.eql(u8, name, "ls"))
+                                .list
+                            else if (std.mem.eql(u8, name, "rm")) .remove else return error.Unsupported;
+                            self.request = .{ .op = op, .path = path };
+                            return true;
+                        }
                         try self.state.single(try self.state.stage(cmd, false));
                     } else try self.launch(self.commands[0..self.end]);
                 }
