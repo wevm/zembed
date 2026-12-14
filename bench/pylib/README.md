@@ -10,6 +10,75 @@ Each target runs the same source in a fresh job. The small programs measure star
 | pandas | [Three rows](group.py) | [2,048 rows, two labels and two value columns](rows.py) |
 | Matplotlib | [Three points](plot.py) | [384 points in one SVG path](line.py) |
 
+## Native and ahead-of-time Wasm win all eight median comparisons
+
+The [three paired rounds](round2.json) compare `e470039` with a JSON cursor that dispatches
+on the first byte, accumulates short integers and reserves plain quoted strings once.
+Callgrind counted 11,969,753 then 10,748,913 instructions per ten records jobs.
+
+Each cell reports **cold CPU ms / cold peak RSS KiB / warm CPU µs per job**.
+Warm samples cover jobs 51 through 100. Both native and the optional wasm2c executable
+beat both references on median CPU, wall time and peak RSS for all three process sizes.
+They also won both warm clocks. Plot storage and rendering differ as described below.
+
+| Program | Native | Node | wasm2c | CPython | Nanocode |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| JSON | 1.719 / 4056 / 2.98 | 37.533 / 48716 / 11.72 | 0.849 / 2284 / 6.00 | 25.430 / 11520 / 19.49 | 74.454 / 29652 / 87.00 |
+| Dot | 1.792 / 4056 / 2.83 | 32.756 / 48716 / 81.36 | 0.832 / 2176 / 4.88 | 82.568 / 26332 / 20.05 | 258.364 / 50160 / 88.97 |
+| Group | 1.688 / 4056 / 4.83 | 36.565 / 48984 / 55.60 | 0.926 / 2212 / 9.08 | 295.744 / 70068 / 855.34 | 993.275 / 140220 / 5268.06 |
+| Plot | 1.592 / 4056 / 4.07 | 33.378 / 48716 / 118.36 | 0.831 / 2208 / 7.21 | 515.464 / 70840 / 65138.40 | 1429.876 / 107036 / 294449.11 |
+| Records | 1.824 / 4056 / 69.70 | 66.845 / 57652 / 436.48 | 0.995 / 2212 / 101.87 | 25.642 / 11560 / 176.34 | 76.251 / 30032 / 434.92 |
+| Vectors | 1.963 / 4116 / 263.56 | 85.283 / 63444 / 365.60 | 1.329 / 2272 / 363.75 | 91.578 / 26588 / 11166.93 | 332.175 / 52152 / 101802.72 |
+| Rows | 1.811 / 4056 / 76.84 | 38.718 / 53020 / 691.50 | 1.108 / 2272 / 168.37 | 330.365 / 70340 / 1749.47 | 983.712 / 140928 / 14954.06 |
+| Line | 1.712 / 4056 / 34.08 | 33.996 / 48984 / 283.60 | 0.951 / 2208 / 46.98 | 521.454 / 80080 / 78597.22 | 1342.033 / 107408 / 287382.68 |
+
+## Node still loses short runs
+
+Node lost both JSON process rows to CPython at every batch size and to Nanocode at 50.
+It used more memory than CPython for JSON and dot at both scales.
+Nanocode also beat Node on cold RSS for JSON, records and vectors.
+
+Short warm records rose from 415.14 to 436.48 µs in Node and lost to both references.
+The [five longer rounds](round2-steady.json) cut records from 269.64 to 141.57 µs
+over 2,000 jobs in Node and from 76.61 to 75.03 µs natively.
+Node dot rose from 29.76 to 33.47 µs, rows from 223.98 to 229.33 and line from 86.24 to 88.10.
+Native rows rose from 73.90 to 75.16 µs.
+
+The [five matched rounds](round2-focus.json) repeat 2,000 warm jobs with both references.
+Node records fell from 245.94 to 137.32 µs against CPython at 176.30 and Nanocode at 433.97.
+Node lost dot (31.74 vs 20.42 µs) and JSON (28.95 vs 18.57 µs) to CPython.
+This run sets `workloads` to `('records', 'dot', 'json')` without `--scaled` and uses
+`--warm 2000 --rounds 5 --nanocode "$NANOCODE"` with the same hosts.
+
+The `tuned` row uses `--v8-pool-size=1 --wasm-tiering-budget=1000000` on Node 26.13.1.
+It cut short warm dot to 12.98 µs but raised cold dot CPU to 44.977 ms and RSS to 51,140 KiB.
+It also raised short warm records to 492.74 µs. The default row keeps Node defaults.
+
+## The small Wasm host pays compilation at build time
+
+Native shrank from 562,768 to 560,864 bytes. Wasm grew from 162,364 to 163,163 bytes,
+excluding Node (150,348,872 bytes). CPython measures 6,832,784 bytes before packages
+and Nanocode measures 73,117,816 bytes.
+
+WABT 1.0.36 rejects typed function references from Binaryen 133 with `--all-features`.
+The `portable` Node and `aot` rows use identical 163,301-byte Wasm input with fewer proposals.
+The [standalone benchmark host](aot.c) links the WABT runtime into a 317,984-byte Linux executable.
+No SDK links it. Translation took 0.05 s and GCC 14.2 took 8.67 s before measurement.
+
+Use the setup and `build` function below, with `git worktree add --detach ../e470039 e470039`.
+Run `build e470039 ../e470039` and `build v3 .`, then the commands in [aot.c](aot.c).
+
+```sh
+# Compare the default, portable, ahead-of-time and tuned hosts on CPU 0.
+run() {
+  "$py" -I "$b/bench.py" "$out/v3" "$out/v3.min.wasm" --scaled --cpu 0 \
+    --baseline "$out/e470039" "$out/e470039.min.wasm" --tuned \
+    --aot "$out/v3.portable.wasm" "$out/v3.aot" "$@"
+}
+run --warm 50 --rounds 3 --nanocode "$NANOCODE" > "$out/round2.json"
+run --candidate-only --warm 2000 --rounds 5 > "$out/round2-steady.json"
+```
+
 ## The larger programs expose the primitive costs
 
 Callgrind 3.24 counted instructions for ten sessions on x86-64 with Zig 0.17.1 ReleaseSafe.

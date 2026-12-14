@@ -148,6 +148,9 @@ def main():
     parser.add_argument('--scaled', action='store_true', help='Include larger package workloads.')
     parser.add_argument('--warm', type=int, default=0, help='Also time this many warm sessions.')
     parser.add_argument('--baseline', type=Path, nargs=2, metavar=('NATIVE', 'WASM'))
+    parser.add_argument('--aot', type=Path, nargs=2, metavar=('PORTABLE_WASM', 'EXECUTABLE'),
+                        help='Compare the same portable module in Node and via wasm2c.')
+    parser.add_argument('--tuned', action='store_true', help='Also run Node with one V8 worker.')
     parser.add_argument('--cpu', type=int, default=min(os.sched_getaffinity(0)))
     options = parser.parse_args()
     binary = options.binary.resolve(strict=True)
@@ -166,6 +169,12 @@ def main():
     if options.baseline:
         native_base, wasm_base = (p.resolve(strict=True) for p in options.baseline)
         prefixes.update(native_base=[native_base], wasm_base=[node, root / 'wasm.mjs', wasm_base])
+    if options.aot:
+        portable, aot = (p.resolve(strict=True) for p in options.aot)
+        prefixes.update(portable=[node, root / 'wasm.mjs', portable], aot=[aot])
+    if options.tuned:
+        flags = ['--v8-pool-size=1', '--wasm-tiering-budget=1000000']
+        prefixes['tuned'] = [node, *flags, root / 'wasm.mjs', wasm]
     if options.candidate_only:
         del prefixes['cpython']
     if options.nanocode:
@@ -183,6 +192,12 @@ def main():
             if command[-1] == '1':
                 subprocess.run(command, stdin=devnull, stdout=devnull, env=env, check=True)
         machine = metadata(binary, programs)
+        if options.tuned:
+            machine['node_flags_tuned'] = flags
+        if options.aot:
+            machine['aot'] = {name: dict(bytes=p.stat().st_size,
+                                         sha256=hashlib.sha256(p.read_bytes()).hexdigest())
+                              for name, p in [('portable', portable), ('executable', aot)]}
         if options.baseline:
             machine['baseline'] = {name: dict(bytes=p.stat().st_size,
                                               sha256=hashlib.sha256(p.read_bytes()).hexdigest())

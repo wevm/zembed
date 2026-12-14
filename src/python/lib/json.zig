@@ -101,7 +101,10 @@ const Cursor = struct {
     rest: []const u8,
 
     fn space(self: *Cursor) void {
-        self.rest = std.mem.trimStart(u8, self.rest, " \r\n\t");
+        while (self.rest.len != 0) switch (self.rest[0]) {
+            ' ', '\r', '\n', '\t' => self.rest = self.rest[1..],
+            else => break,
+        };
     }
 
     fn peek(self: Cursor) u8 {
@@ -109,7 +112,9 @@ const Cursor = struct {
     }
 
     fn take(self: *Cursor, token: []const u8) bool {
-        if (!std.mem.startsWith(u8, self.rest, token)) return false;
+        if (token.len == 1) {
+            if (self.peek() != token[0]) return false;
+        } else if (!std.mem.startsWith(u8, self.rest, token)) return false;
         self.rest = self.rest[token.len..];
         return true;
     }
@@ -123,16 +128,29 @@ const Cursor = struct {
     }
 
     fn scalar(self: *Cursor, alloc: std.mem.Allocator) Error!Value {
-        if (self.peek() == '"') return .{ .str = try self.string(alloc) };
-        if (self.take("null")) return .none;
-        if (self.take("true")) return .{ .boolean = true };
-        if (self.take("false")) return .{ .boolean = false };
-        if (self.take("NaN")) return .{ .float = std.math.nan(f64) };
-        if (self.take("Infinity")) return .{ .float = std.math.inf(f64) };
-        if (self.take("-Infinity")) return .{ .float = -std.math.inf(f64) };
+        switch (self.peek()) {
+            '"' => return .{ .str = try self.string(alloc) },
+            'n' => if (self.take("null")) return .none,
+            't' => if (self.take("true")) return .{ .boolean = true },
+            'f' => if (self.take("false")) return .{ .boolean = false },
+            'N' => if (self.take("NaN")) return .{ .float = std.math.nan(f64) },
+            'I' => if (self.take("Infinity")) return .{ .float = std.math.inf(f64) },
+            '-' => if (self.take("-Infinity")) return .{ .float = -std.math.inf(f64) },
+            '0'...'9' => {},
+            else => return error.ValueError,
+        }
         const start = self.rest;
-        _ = self.take("-");
-        if (!self.take("0")) try self.digits();
+        const negative = self.take("-");
+        if (!std.ascii.isDigit(self.peek())) return error.ValueError;
+        // Accumulate short integers during the grammar scan. Longer mantissas
+        // may still have an exponent, so defer overflow until the token ends.
+        var magnitude: i64 = 0;
+        if (!self.take("0")) {
+            while (std.ascii.isDigit(self.peek())) {
+                magnitude = magnitude *% 10 +% (self.rest[0] - '0');
+                self.rest = self.rest[1..];
+            }
+        }
         const fraction = self.take(".");
         if (fraction) try self.digits();
         const exponent = self.take("e") or self.take("E");
@@ -144,6 +162,7 @@ const Cursor = struct {
         if (fraction or exponent) {
             return .{ .float = std.fmt.parseFloat(f64, text) catch return error.ValueError };
         }
+        if (text.len <= 18) return .{ .int = if (negative) -magnitude else magnitude };
         return .{ .int = std.fmt.parseInt(i64, text, 10) catch return error.OverflowError };
     }
 
@@ -262,24 +281,34 @@ fn dumps(ctx: anytype, root: Value) Error!Value {
 
 fn emit(ctx: anytype, out: *Bytes, text: []const u8) Error!void {
     try ctx.charge(text.len);
-    try out.appendSlice(ctx.alloc, text);
+    if (out.unusedCapacitySlice().len < text.len) try out.ensureUnusedCapacity(ctx.alloc, text.len);
+    out.appendSliceAssumeCapacity(text);
 }
 
 fn quote(ctx: anytype, out: *Bytes, text: []const u8) Error!void {
     try ctx.charge(text.len);
-    try emit(ctx, out, "\"");
     var rest = text;
-    while (rest.len > 0) {
+    while (true) {
         var plain: u32 = 0;
         for (rest) |byte| {
             if (byte < 32 or byte > 126 or byte == '"' or byte == '\\') break;
             plain += 1;
         }
+        // One reservation covers the quotes and payload of an ordinary ASCII string.
+        if (plain == text.len) {
+            try ctx.charge(text.len + 2);
+            const dest = try out.addManyAsSlice(ctx.alloc, text.len + 2);
+            dest[0] = '"';
+            @memcpy(dest[1..][0..text.len], text);
+            dest[dest.len - 1] = '"';
+            return;
+        }
+        if (rest.len == text.len) try emit(ctx, out, "\"");
         if (plain != 0) {
             try emit(ctx, out, rest[0..plain]);
             rest = rest[plain..];
-            if (rest.len == 0) break;
         }
+        if (rest.len == 0) break;
         const n = std.unicode.utf8ByteSequenceLength(rest[0]) catch return error.ValueError;
         if (n > rest.len) return error.ValueError;
         const cp = std.unicode.wtf8Decode(rest[0..n]) catch return error.ValueError;
