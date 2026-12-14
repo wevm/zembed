@@ -44,6 +44,76 @@ Any mismatch fails the run. A failed operation, nonzero exit, truncation or stde
 The driver emits percentiles only on success. Each group has 41 samples.
 Nearest ranks 21 and 39 yield p50 and p95 independently for each field.
 
+## Full continuations still cost more than a pipe
+
+The primary comparison keeps `main.zig` byte-identical at `e470039` and `314896f`
+(SHA-256 prefix `590e96ede4c8f0b7`). Each job clears three 65,536-byte continuations.
+At 50 sessions that costs 9,830,400 bytes of writes beyond the input copy.
+
+The table reports wall p50 in microseconds on CPU 2 of a four-vCPU Linux 6.1.190+ Xeon orb.
+Each cell lists Job, Linux pipe and direct copy in that order.
+All five series returned 65,536 correct bytes per session across 3,690 batches.
+
+| Sessions | [Full](full.csv) | [Utility](utility.csv) | [Declared parent](declared.csv) |
+| --- | ---: | ---: | ---: |
+| Cold 1 | 78.4 / 31.9 / 19.8 | 49.1 / 31.9 / 19.9 | 31.1 / 31.6 / 19.8 |
+| Cold 10 | 838.9 / 304.6 / 185.1 | 454.6 / 296.7 / 193.0 | 280.7 / 304.7 / 189.2 |
+| Cold 50 | 5384.6 / 1926.0 / 1038.5 | 2855.5 / 1702.3 / 1038.5 | 1549.9 / 1625.7 / 1034.2 |
+| Warm 1 | 7.6 / 12.0 / 3.1 | 5.9 / 11.9 / 3.1 | 4.9 / 11.8 / 3.1 |
+| Warm 10 | 119.4 / 121.1 / 30.8 | 73.2 / 123.2 / 32.5 | 46.5 / 122.6 / 31.4 |
+| Warm 50 | 1540.8 / 726.3 / 254.5 | 600.3 / 743.1 / 265.4 | 286.6 / 723.1 / 260.7 |
+
+Utility replaces only the child registration with the SDK's `jobs.program("cat")`.
+It keeps the full parent. Declared also sets the benchmark parent's `state_bytes` to one.
+Neither series measures SDK startup or the host's final result copy.
+
+Each loss count compares 246 pairs by phase, width and round. Every Job series lost
+all RSS pairs to both controls. Warm 50 reports Job wall p95, CPU p50 and live RSS p50.
+
+| Series | Pipe losses, wall / CPU | Copy losses, wall / CPU | Wall p95 | CPU p50 | RSS bytes |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| [Full base](full-base.csv) | 244 / 244 | 246 / 246 | 2888 µs | 2638 µs | 26,656,768 |
+| Full | 181 / 181 | 245 / 245 | 2025 µs | 1542 µs | 14,917,632 |
+| [Utility base](utility-base.csv) | 243 / 243 | 246 / 246 | 3446 µs | 2980 µs | 27,615,232 |
+| Utility | 128 / 128 | 244 / 244 | 1049 µs | 602 µs | 8,548,352 |
+| Declared parent | 39 / 42 | 233 / 234 | 367 µs | 287 µs | 5,271,552 |
+
+The declared parent lost all three cold p95 comparisons to Linux despite lower medians.
+The direct copy remains faster at every median. Its warm 50 median was 261 µs against
+287 µs with the declared parent. Both controls retain the allocator's safe-build fill.
+
+## Reproduce the utility comparison
+
+Use the same command for each revision, without the declared variant at `e470039`.
+The driver changes only the registrations. The controls, source windows and timers stay fixed.
+
+```sh
+# Build the shipping utility and a separate explicit parent bound.
+set -e
+sed 's/\.{ .name = "cat", .run = cat }/@import("utility_jobs").program("cat")/' \
+  bench/jobs/main.zig > ../utility.zig
+sed 's/\.run = pipeline }/.run = pipeline, .state_bytes = 1 }/' ../utility.zig > ../declared.zig
+for driver in utility declared; do
+  zig build-exe -O ReleaseSafe --dep kernel --dep utility_jobs -Mroot=../$driver.zig \
+    -O ReleaseSafe --dep kernel --dep utils -Mutility_jobs=src/utils/jobs.zig \
+    -O ReleaseSafe -Mkernel=src/kernel/root.zig -O ReleaseSafe -Mutils=src/utils/root.zig \
+    -femit-bin=../$driver
+  env -u UPHILL_METRICS taskset -c 2 ../$driver >../$driver.csv 2>../$driver.txt
+done
+```
+
+Native jobs borrow immutable spans inside their own stdin copy. Mixed writes materialize
+the unread prefix in the ring. Portable jobs and Wasm use the ring throughout.
+The closed recovery registry keeps its existing checkpoint encoding.
+
+```sh
+# Check mixed spans, slot reuse, one-byte pipes, cancellation, limits and portable resume.
+zig run --dep kernel -Mroot=bench/jobs/check.zig -Mkernel=src/kernel/root.zig
+zig run --dep kernel --dep utility_jobs -Mroot=bench/jobs/cat.zig \
+  --dep kernel --dep utils -Mutility_jobs=src/utils/jobs.zig \
+  -Mkernel=src/kernel/root.zig -Mutils=src/utils/root.zig
+```
+
 ## Results at `ff7c136`
 
 The [samples](samples.csv) cover 738 batches without errors on CPU 2 of a shared
