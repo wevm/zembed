@@ -1,5 +1,6 @@
 /** Exercise the embedded shell through owners and views of the private machine. @module */
 import { DatabaseSync } from 'node:sqlite'
+import { Recovery } from 'zembed'
 import { Mount, Os } from 'zembed/lite'
 import { fs, python, sh } from 'zembed/programs'
 import { binding, worker } from '../examples/worker.js'
@@ -7,6 +8,59 @@ import { binding, worker } from '../examples/worker.js'
 const denied = new Os.HostError('denied')
 const grants = { maxBytes: 32, read: true, write: true }
 const unsupported = new Os.HostError('unsupported')
+
+describe('advance', () => {
+  test('publishes before dispatch and reads a terminal head without another claim or save', async () => {
+    using db = new DatabaseSync(':memory:')
+    const mounts = { '/w': { binding, grants, worker: worker(db) } }
+    const store = Recovery.sqlite(db)
+    const options = { job: 'script', source: 'printf AB >> /w/log; cat /w/log', store }
+    const limits = { fuel: 100_000, memoryBytes: 8 << 20 }
+    await using os = await Os.create({ mounts, programs: [fs(), sh()] })
+    const view = os.scope({ limits, programs: ['sh', 'fs', 'printf', 'cat'] })
+    expect(await view.sh.advance(options)).toBeUndefined()
+    const narrow = view.scope({ limits: { pipeBytes: 128 } })
+    await expect(narrow.sh.advance(options)).rejects.toThrow(denied)
+    expect(db.prepare('SELECT epoch FROM owner').get()?.epoch).toBe(0)
+    expect(await store.load(options.job)).not.toBeNull()
+    await os.close()
+
+    await using next = await Os.create({ mounts, programs: [fs(), sh()] })
+    const resumed = next.scope({ limits, programs: ['cat', 'printf', 'fs', 'sh'] })
+    const expected = { exitCode: 0, stderr: new Uint8Array(), stdout: Uint8Array.of(65, 66) }
+    let result
+    for (let step = 0; step < 16 && !result; step++) result = await resumed.sh.advance(options)
+    expect(result).toStrictEqual(expected)
+    const terminal = await store.load(options.job)
+    expect(await resumed.sh.advance(options)).toStrictEqual(expected)
+    expect(await store.load(options.job)).toStrictEqual(terminal)
+    expect(db.prepare('SELECT epoch FROM owner').get()?.epoch).toBe(2)
+  })
+
+  test('requires explicit shell, file and mount grants and rejects empty stored heads', async () => {
+    using db = new DatabaseSync(':memory:')
+    const mounts = { '/w': { binding, grants, worker: worker(db) } }
+    await using os = await Os.create({ mounts, programs: [fs(), sh()] })
+    const store = Recovery.memory()
+    const options = { job: 'script', source: 'printf A', store }
+    await expect(os.sh.advance(options)).rejects.toThrow(denied)
+    for (const programs of [
+      ['fs', 'printf'],
+      ['sh', 'printf'],
+    ]) {
+      await expect(os.scope({ programs }).sh.advance(options)).rejects.toThrow(denied)
+    }
+    const programs = ['sh', 'printf', 'fs']
+    const revoked = os.scope({ mount: { maxBytes: 32 }, programs })
+    await expect(revoked.sh.advance(options)).rejects.toThrow(denied)
+    await using bare = await Os.create({ programs: [fs(), sh()] })
+    await expect(bare.scope({ programs }).sh.advance(options)).rejects.toThrow(denied)
+    await store.compareExchange({ expected: null, head: new Uint8Array(), id: options.job })
+    await expect(os.scope({ programs }).sh.advance(options)).rejects.toThrow(
+      new Os.HostError('invalid'),
+    )
+  })
+})
 
 describe('create', () => {
   test('rejects duplicate registration and closes all views', async () => {

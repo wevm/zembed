@@ -7,6 +7,7 @@ const recovery = @import("recovery.zig");
 const volume = @import("files");
 const python_vm = @import("python_vm");
 const shell = @import("shell");
+const stored_shell = @import("stored_shell.zig");
 const utility_jobs = @import("utility_jobs");
 const forks = @import("forks.zig");
 pub const Mount = @import("mount.zig");
@@ -1736,6 +1737,14 @@ pub const Os = struct {
     pub const Shell = opaque {
         pub const Script = struct { source: []const u8 };
         const ShellError = shell.Error || Mount.Error;
+        pub const Output = stored_shell.Output;
+
+        /// Publish one list checkpoint. A terminal result belongs to the caller until deinit.
+        pub fn advance(self: *const Shell, options: stored_shell.Options) stored_shell.Error!?Shell.Output {
+            const policy: *const Policy = @ptrCast(@alignCast(self));
+            if (!policy.files or !contains(policy.grants.languages, "sh")) return error.Denied;
+            return stored_shell.advance(policy, options);
+        }
 
         /// The caller owns the report until deinit. Inspection never borrows the tree.
         pub fn inspect(self: *const Shell, script: Script) ShellError!shell.Inspection {

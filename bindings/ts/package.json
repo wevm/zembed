@@ -60,6 +60,7 @@
     "./zembed-recovery-cell.wasm": "./src/internal/zembed-recovery-cell.wasm",
     "./zembed-recovery-programs.wasm": "./src/internal/zembed-recovery-programs.wasm",
     "./zembed-sh.wasm": "./src/internal/zembed-sh.wasm",
+    "./zembed-shell-checkpoint.wasm": "./src/internal/zembed-shell-checkpoint.wasm",
     "./zembed-store.wasm": "./src/internal/zembed-store.wasm"
   },
   "engines": {

@@ -74,6 +74,7 @@ pub fn main(init: std.process.Init) !void {
     try restrictions(os);
     try schedules(init);
     try liveShell(init);
+    try storedShell(init);
     os.close();
     try fails(error.Closed, current.execute(read, &out));
     var line: [80]u8 = undefined;
@@ -81,6 +82,30 @@ pub fn main(init: std.process.Init) !void {
         saved.bytes, fresh.bytes,
     });
     try std.Io.File.stdout().writeStreamingAll(init.io, text);
+}
+
+fn storedShell(init: std.process.Init) !void {
+    var worker = Worker{};
+    var store = sdk.Os.MemoryStore{ .gpa = init.gpa, .io = init.io };
+    defer store.deinit();
+    var os = try sdk.Os.createLite(init.gpa, init.io, .{
+        .programs = &.{ sdk.fs(), sdk.sh() },
+        .mount = .{ .binding = original, .worker = worker.adapter(), .grants = writer },
+    });
+    defer os.deinit();
+    const view = try os.scope(.{ .programs = &.{ "sh", "fs", "printf", "cat" } });
+    for (0..16) |_| {
+        var result = try view.sh.advance(.{
+            .job = "copy",
+            .store = store.store(),
+            .source = "printf B | cat >> /w/log; cat /w/log",
+        }) orelse continue;
+        defer result.deinit();
+        try equal("AB", result.stdout);
+        try expect(worker.used == 2);
+        return;
+    }
+    return error.Limit;
 }
 
 fn liveShell(init: std.process.Init) !void {

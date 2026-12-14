@@ -15,6 +15,7 @@ import type { Changes, Entry, Owner } from '../Forks.js'
 import * as Mount from '../Mount.js'
 import { HostError, type Limits, type Store, type View as OsView } from '../Os.js'
 import type { Inspection, Reason, Shell } from '../Shell.js'
+import * as Checkpoint from './Shell.js'
 import type * as Stored from './Stored.js'
 import * as Wasm from './Wasm.js'
 
@@ -92,6 +93,7 @@ type Request = {
 }
 type Machine = {
   binding: string
+  checkpoint?: ReturnType<typeof Checkpoint.open> | undefined
   handle: number
   input?: Input | undefined
   name?: Uint8Array | undefined
@@ -113,7 +115,7 @@ type Options = { cwd?: string; permissions?: Permissions }
 type ShellGrants = {
   files: boolean
   limits: Required<Limits>
-  live?: { claim(): Promise<Mount.Session>; grants: Mount.Grants }
+  live?: { binding: Mount.Binding; claim(): Promise<Mount.Session>; grants: Mount.Grants }
   programs: readonly string[] | null
   // Absent means unregistered. Null keeps discovery but grants no execution.
   python?: OsView<'py'>['py']['command'] | null
@@ -681,12 +683,6 @@ declare namespace shellCall {
   }
 }
 
-function stream(data: unknown) {
-  if (!Array.isArray(data) || !data.every((n) => Number.isInteger(n) && n >= 0 && n <= 255))
-    throw new HostError('unsupported')
-  return new Uint8Array(data)
-}
-
 function frame(token: number, data?: Uint8Array) {
   // Only a drop omits data. Successful writes resume with an empty payload.
   const input = new Uint8Array(5 + (data?.length ?? 0))
@@ -703,7 +699,7 @@ async function deliver(session: Mount.Session, request: object) {
   if (typeof path !== 'string' || (op !== 'append' && op !== 'read' && op !== 'replace'))
     throw new HostError('unsupported')
 
-  const bytes = stream(request.bytes)
+  const bytes = Checkpoint.stream(request.bytes)
   const empty = new Uint8Array()
   if (op === 'replace') {
     const read = await session.execute({ bytes: empty, id: crypto.randomUUID(), op: 'read', path })
@@ -867,23 +863,39 @@ function view(machine: Machine, access: Access): View {
     shell(grants) {
       if (machine.stored) throw new HostError('unsupported')
       return {
-        async exec(options) {
-          const reply = await runShell(machine, { access, execute: true, grants, options })
+        async advance(options) {
+          if (!machine.wasm) throw new HostError('closed')
+          const { limits, live, programs } = grants
+          if (!live?.grants.read || !programs?.includes('sh')) throw new HostError('denied')
           if (
-            !reply ||
-            typeof reply !== 'object' ||
-            !('exitCode' in reply) ||
-            typeof reply.exitCode !== 'number' ||
-            !Number.isInteger(reply.exitCode) ||
-            !('stderr' in reply) ||
-            !('stdout' in reply)
+            !options ||
+            Object.keys(options).some((key) => !['job', 'source', 'store'].includes(key))
           )
             throw new HostError('unsupported')
-          return {
-            exitCode: reply.exitCode,
-            stderr: stream(reply.stderr),
-            stdout: stream(reply.stdout),
-          }
+          const { job, source, store } = options
+          if (text(source).length > 64 << 10) throw new HostError('limit')
+          return Checkpoint.advance(
+            { job: text(job), source, store },
+            {
+              ...live,
+              cwd: decoder.decode(access.cwd),
+              fuel: limits.fuel,
+              image() {
+                if (!machine.wasm) throw new HostError('closed')
+                return (machine.checkpoint ??= Checkpoint.open())
+              },
+              memory: limits.memoryBytes,
+              pipeBytes: limits.pipeBytes,
+              programs: [...new Set(['fs', ...programs])].sort(),
+              read: decoder.decode(access.read),
+              write: decoder.decode(access.write),
+            },
+          )
+        },
+        async exec(options) {
+          return Checkpoint.result(
+            await runShell(machine, { access, execute: true, grants, options }),
+          )
         },
         async inspect(options) {
           return inspection(shellCall(machine, { access, execute: false, grants, options }))
@@ -915,6 +927,7 @@ async function open(module: WebAssembly.Module) {
 
 function close(machine: Machine) {
   machine.wasm?.zfs_close(machine.handle)
+  machine.checkpoint = undefined
   machine.input = undefined
   machine.name = undefined
   machine.reply = undefined

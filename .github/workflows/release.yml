@@ -76,7 +76,7 @@ jobs:
           done
           for module in zembed-cell zembed-cell-ts zembed-fs zembed-jobs zembed-mount \
               zembed-net zembed-python zembed-recovery zembed-recovery-cell \
-              zembed-recovery-programs zembed-sh zembed-store; do
+              zembed-recovery-programs zembed-sh zembed-shell-checkpoint zembed-store; do
             cp "zig-out/bin/$module.wasm" "dist/$module-$TAG.wasm"
           done
           (cd dist && sha256sum * > SHA256SUMS)

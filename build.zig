@@ -210,6 +210,13 @@ pub fn build(b: *std.Build) void {
         .optimize = optimize,
     });
     const shell = shellModule(b, volume, kernel);
+    const checkpoint = b.createModule(.{
+        .root_source_file = b.path("src/shell/checkpoint.zig"),
+        .imports = &.{
+            .{ .name = "shell", .module = shell },
+            .{ .name = "mount", .module = shell.import_table.get("mount").? },
+        },
+    });
     const python_vm = b.createModule(.{ .root_source_file = b.path("src/python/root.zig") });
     const utility_jobs = utilityModule(b, shell);
     const recovery = b.createModule(.{
@@ -231,6 +238,7 @@ pub fn build(b: *std.Build) void {
             .{ .name = "files", .module = volume },
             .{ .name = "python_vm", .module = python_vm },
             .{ .name = "shell", .module = shell },
+            .{ .name = "checkpoint", .module = checkpoint },
             .{ .name = "utility_jobs", .module = utility_jobs },
             .{ .name = "mount", .module = shell.import_table.get("mount").? },
             .{ .name = "kernel", .module = kernel },
@@ -268,12 +276,13 @@ pub fn build(b: *std.Build) void {
     const recovery_step = b.step("wasm-recovery", "Build portable job recovery");
     wasm_step.dependOn(recovery_step);
     var recovery_base: std.Build.LazyPath = undefined;
-    inline for (.{ "base", "bridge", "cell" }) |root| {
+    inline for (.{ "base", "bridge", "cell", "checkpoint" }) |root| {
+        const stored_shell = comptime std.mem.eql(u8, root, "checkpoint");
         const programs = comptime std.mem.eql(u8, root, "bridge");
         const base = comptime std.mem.eql(u8, root, "base");
-        const name = if (programs) "zembed-recovery-programs" else if (base) "zembed-recovery" else "zembed-recovery-cell";
+        const name = if (stored_shell) "zembed-shell-checkpoint" else if (programs) "zembed-recovery-programs" else if (base) "zembed-recovery" else "zembed-recovery-cell";
         const durable = b.addExecutable(.{ .name = name, .root_module = b.createModule(.{
-            .root_source_file = b.path("src/recovery/" ++ root ++ ".zig"),
+            .root_source_file = b.path(if (stored_shell) "src/shell/checkpoint.zig" else "src/recovery/" ++ root ++ ".zig"),
             .target = b.resolveTargetQuery(.{ .cpu_arch = .wasm32, .os_tag = .freestanding }),
             .optimize = .ReleaseSmall,
             .single_threaded = true,
@@ -281,6 +290,10 @@ pub fn build(b: *std.Build) void {
             .unwind_tables = .none,
         }) });
         durable.root_module.addImport("kernel", wasm_kernel);
+        if (stored_shell) {
+            durable.root_module.addImport("shell", wasm_shell);
+            durable.root_module.addImport("mount", wasm_shell.import_table.get("mount").?);
+        }
         if (programs) {
             durable.root_module.addImport("shell", wasm_shell);
             durable.root_module.addImport("python_vm", b.createModule(.{ .root_source_file = b.path("src/python/root.zig") }));
@@ -288,7 +301,7 @@ pub fn build(b: *std.Build) void {
         durable.root_module.addImport("utility_jobs", wasm_utilities);
         durable.entry = .disabled;
         durable.rdynamic = true;
-        durable.stack_size = if (programs) 512 << 10 else 128 << 10;
+        durable.stack_size = if (programs or stored_shell) 512 << 10 else 128 << 10;
         const compress = b.addSystemCommand(&.{ wasm_opt, "-Oz", "--strip-debug", "--strip-producers", "--all-features", "--disable-custom-descriptors" });
         if (base) compress.addArgs(&.{ "--flatten", "--rereloop", "-Oz", "--converge" });
         compress.addArtifactArg(durable);
@@ -457,6 +470,7 @@ pub fn build(b: *std.Build) void {
                 .{ .name = "backend", .module = cell },
                 .{ .name = "fs_bridge", .module = bridge },
                 .{ .name = "jobs_bridge", .module = jobs_bridge },
+                .{ .name = "checkpoint", .module = checkpoint },
                 .{ .name = "recovery", .module = recovery },
                 .{ .name = "mount_bridge", .module = b.createModule(.{
                     .root_source_file = b.path("src/mount/bridge.zig"),
@@ -479,7 +493,7 @@ pub fn build(b: *std.Build) void {
     const hosts = b.step("test-hosts", "Check migration, wasm fleets and typed cells");
     const native_tests = b.step("test-native", "Run corpora, module graphs and benchmark smoke tests");
 
-    inline for (.{ "sdk-parity", "mount-transfer" }, .{ "parity", "mount-transfer" }) |name, file| {
+    inline for (.{ "sdk-parity", "mount-transfer", "shell-transfer" }, .{ "parity", "mount-transfer", "shell-transfer" }) |name, file| {
         const driver = b.addExecutable(.{
             .name = name,
             .root_module = b.createModule(.{

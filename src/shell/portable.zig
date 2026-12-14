@@ -1,6 +1,6 @@
 //! SH-009. One host reservation advances a bounded slice of one command group.
-//! A trusted store binds the current digest to an owner generation. Only a freshly
-//! published intent can dispatch. Restoring an intent consumes a receipt, never a retry.
+//! A trusted store binds the current digest to an owner generation. Restoring an intent
+//! requires a receipt or the exact worker journal. A local volume must never retry it.
 const std = @import("std");
 const kernel = @import("kernel");
 const files = @import("files");
@@ -36,6 +36,8 @@ pub const Request = struct {
     polls: u32 = 64,
     previous: ?Head = null,
     receipt: ?Receipt = null,
+    // Only a journal-backed driver may recover the exact request for lookup.
+    journal: ?Digest = null,
 };
 pub const Intent = struct {
     slot: u32,
@@ -50,6 +52,7 @@ pub const Intent = struct {
 pub const Step = struct {
     head: Head,
     charged: u64,
+    restored: bool = false,
     intent: ?Intent = null,
     result: ?pipe.Result = null,
 };
@@ -65,6 +68,7 @@ fn binding(req: Request) Digest {
     const options = req.options;
     var h = Hash.init(.{});
     h.update("ZSH00001");
+    if (req.journal) |key| h.update(&key);
     for ([_]Bytes{ req.tenant, req.workspace, req.job, options.source, options.access.cwd, options.access.read, options.access.write }) |value| field(&h, value);
     var limits: [16]u8 = undefined;
     std.mem.writeInt(u64, limits[0..8], options.fuel, .little);
@@ -156,7 +160,7 @@ pub fn launch(state: *runtime.State, host: *pipe.Host, group: []const grammar.Co
     return job;
 }
 
-fn restore(job: *kernel.Job, host: *pipe.Host, req: Request, r: *frames.Decoder) Error!void {
+fn restore(job: *kernel.Job, host: *pipe.Host, req: Request, r: *frames.Decoder) Error!?Intent {
     try r.load(&job.image, host);
     const slot = try r.number(@intCast(host.processes.len));
     for (1..host.processes.len + 1) |i| {
@@ -164,19 +168,28 @@ fn restore(job: *kernel.Job, host: *pipe.Host, req: Request, r: *frames.Decoder)
     }
     if (slot == 0) {
         if (req.receipt != null) return error.InvalidHead;
-        return;
+        return null;
     }
     const frame = &job.image.processes[slot];
     const id = try r.number(host.id - 1);
     if (id + 1 != host.id) return error.InvalidHead;
     frame.id = id;
-    frame.kind = @fromBackingInt(@as(u2, @intCast(try r.number(2))));
+    frame.kind = @fromBackingInt(@intCast(try r.number(2)));
     const path = try r.span(4096);
     const data = try r.span(capacity);
     frame.path_len = @intCast(path.len);
     @memcpy(frame.path[0..path.len], path);
     frame.pending_bytes.len = @intCast(data.len);
     @memcpy(frame.pending_bytes.bytes[0..data.len], data);
+    if (req.journal != null and req.receipt == null) {
+        if (r.r.bufferedLen() != 0) return error.InvalidHead;
+        return .{ .slot = slot, .access = req.options.access, .file = .{
+            .id = id,
+            .kind = frame.kind,
+            .path = path,
+            .data = data,
+        } };
+    }
     const receipt = req.receipt orelse return error.Uncertain;
     if (receipt.slot != slot or receipt.id != id or
         !std.mem.eql(u8, &receipt.intent, &req.previous.?.digest)) return error.InvalidHead;
@@ -190,6 +203,7 @@ fn restore(job: *kernel.Job, host: *pipe.Host, req: Request, r: *frames.Decoder)
         },
     }
     if (!job.complete(slot, id, receipt.reply)) return error.InvalidHead;
+    return null;
 }
 
 fn save(job: *kernel.Job, host: *pipe.Host, w: *frames.Encoder, access: files.Access) Error!?Intent {
@@ -197,6 +211,7 @@ fn save(job: *kernel.Job, host: *pipe.Host, w: *frames.Encoder, access: files.Ac
     try w.number(host.pending orelse 0);
     const slot = host.pending orelse return null;
     const file = job.pending(slot) orelse return error.Limit;
+    if (@as(u32, @backingInt(file.kind)) > 2) return error.Unsupported;
     try w.number(file.id);
     try w.number(@backingInt(file.kind));
     const path = try w.span(file.path);
@@ -250,7 +265,22 @@ fn step(c: *Cursor, gpa: std.mem.Allocator, cmds: []const grammar.Command, req: 
         const job = try launch(&state, &host, group, req.pipe_bytes);
         defer job.deinit();
         host.id = c.id;
-        if (active) try restore(job, &host, req, r);
+        if (req.journal != null) for (host.processes) |*p| {
+            const stage = p.stage;
+            if (stage.redirects.len != 1) continue;
+            const redirect = stage.redirects[0];
+            if (redirect.op != .write and redirect.op != .append) continue;
+            if (runtime.contains(&.{ ":", "exit" }, stage.name)) continue;
+            if (std.mem.eql(u8, stage.name, "cat") and stage.args.len != 0) continue;
+            p.publish = redirect;
+            p.next = 1;
+        };
+        if (active) if (try restore(job, &host, req, r)) |pending| return .{
+            .head = req.previous.?,
+            .charged = req.options.fuel - state.fuel + job.image.fuel,
+            .intent = pending,
+            .restored = true,
+        };
         if (r.r.bufferedLen() != 0) return error.InvalidHead;
         for (0..req.polls) |_| {
             if (!job.step()) break;
@@ -282,7 +312,7 @@ fn seal(w: *frames.Encoder, charged: u64, intent: ?Intent, result: ?pipe.Result)
     return .{ .head = .{ .bytes = bytes, .digest = hash(bytes) }, .charged = charged, .intent = intent, .result = result };
 }
 
-/// Only intent access borrows options. All other returned spans borrow output.
+/// Restored intents borrow the previous head. New spans borrow output, access borrows options.
 pub fn advance(gpa: std.mem.Allocator, commands: []const grammar.Command, req: Request, output: []u8) Error!Step {
     if (req.polls == 0 or req.polls > 4096 or req.pipe_bytes == 0 or req.pipe_bytes > 4096)
         return error.Limit;
@@ -327,7 +357,12 @@ pub fn advance(gpa: std.mem.Allocator, commands: []const grammar.Command, req: R
         if (!std.mem.eql(u8, try r.span(8), "ZSH00001")) return error.InvalidHead;
         if (!std.mem.eql(u8, try r.span(32), &key)) return error.Denied;
         const active = try c.read(gpa, &r, @intCast(commands.len));
-        if (c.id == 0 or c.first == commands.len) return error.InvalidHead;
+        if (c.id == 0) return error.InvalidHead;
+        if (c.first == commands.len) {
+            if (req.journal == null or active or r.r.bufferedLen() != 0 or req.receipt != null)
+                return error.InvalidHead;
+            return .{ .head = head, .charged = req.options.fuel - c.remaining, .restored = true, .result = try c.write(&w, false) };
+        }
         return step(&c, gpa, commands, req, active, &r, &w);
     }
     if (req.receipt != null) return error.InvalidHead;

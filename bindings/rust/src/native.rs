@@ -9,6 +9,7 @@ use crate::os::{
     HostError, View,
     files::{Access, Request},
     mount, python,
+    shell::AdvanceError,
 };
 use crate::{Error, Language, Limits, Status};
 use std::sync::Arc;
@@ -410,6 +411,7 @@ unsafe extern "C" {
     fn zfs_close(handle: *mut c_void);
     fn zsh_registered(ptr: *const u8, len: u32) -> u32;
     fn zsh_call(handle: *mut c_void, ptr: *const u8, len: u32) -> *const RawReply;
+    fn zsh_step(input: *const u8, len: u32, out: *mut u8, cap: u32) -> i32;
     fn zfs_call(
         handle: *mut c_void,
         op: u32,
@@ -442,6 +444,27 @@ pub(crate) fn shell_registered(name: &str) -> bool {
     };
     // SAFETY: The registry only reads the borrowed UTF-8 bytes during this call.
     unsafe { zsh_registered(name.as_ptr(), len) == 1 }
+}
+
+pub(crate) fn shell_step(input: &[u8]) -> Result<Vec<u8>, AdvanceError> {
+    const CAP: u32 = 5 << 20;
+    let len = u32::try_from(input.len()).map_err(|_| AdvanceError::Host(HostError::Limit))?;
+    let mut out = vec![0; CAP as usize];
+    // SAFETY: Input and output stay live and disjoint. Zig retains neither and writes at most CAP.
+    let status = unsafe { zsh_step(input.as_ptr(), len, out.as_mut_ptr(), CAP) };
+    let used = match status {
+        -2 => return Err(AdvanceError::Host(HostError::Denied)),
+        -3 => return Err(AdvanceError::Host(HostError::Limit)),
+        -4 => return Err(AdvanceError::Host(HostError::Unsupported)),
+        -5 => return Err(AdvanceError::Host(HostError::Syntax)),
+        1.. => usize::try_from(status).map_err(|_| AdvanceError::Invalid)?,
+        _ => return Err(AdvanceError::Invalid),
+    };
+    if used > out.len() {
+        return Err(AdvanceError::Invalid);
+    }
+    out.truncate(used);
+    Ok(out)
 }
 
 pub(crate) fn mount_check(

@@ -40,7 +40,13 @@ pub fn advance(allocator: Allocator, request: Slice, output: []u8) portable.Erro
     var fixed = std.heap.FixedBufferAllocator.init(ptr[0..size]);
     const gpa = fixed.allocator();
     const commands = try grammar.parse(gpa, options.source);
-    var scan: Scan = .{ .gpa = gpa, .programs = list, .files = contains(list, "fs") };
+    var scan: Scan = .{
+        .gpa = gpa,
+        .programs = list,
+        .files = contains(list, "fs"),
+        .rights = options.rights,
+        .mounted_only = request.journal != null,
+    };
     return switch (try scan.decide(commands, true)) {
         .deny => error.Denied,
         .reject => error.Unsupported,
@@ -193,6 +199,7 @@ const Scan = struct {
     files: bool,
     access: volume.Access = .{},
     rights: u8 = 0,
+    mounted_only: bool = false,
     mounted: bool = false,
     python: @FieldType(Options, "python") = .absent,
     python_command: bool = false,
@@ -262,7 +269,10 @@ const Scan = struct {
     fn path(self: *Scan, word: Word, base: u32, write: bool, namespace: bool) Error!void {
         const pos = base + word.offset;
         if (!self.files) return self.reason("denied", pos);
-        if (!live.mounted(word.text)) return;
+        if (!live.mounted(word.text)) {
+            if (self.mounted_only) try self.reason("denied", pos);
+            return;
+        }
         self.mounted = true;
         const rights: u32 = if (write) 3 else 1;
         if (self.rights & rights != rights) return self.reason("denied", pos);

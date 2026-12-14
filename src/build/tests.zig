@@ -122,7 +122,7 @@ fn hosts(b: *Build, wasm_opt: []const u8, toolchain: *Step) void {
     parity.step.dependOn(&build.step);
     parity.step.dependOn(&b.top_level_steps.get("sdk-parity").?.step);
     const driver = command(b, &.{ "cargo", "build", "--locked", "--example", "parity", "--example", "files", "--example", "fork", "--example", "jobs" });
-    driver.addArgs(&.{ "--example", "recovery", "--example", "mounts", "--example", "mount_transfer" });
+    driver.addArgs(&.{ "--example", "recovery", "--example", "mounts", "--example", "mount_transfer", "--example", "shell_transfer" });
     const durable = command(b, &.{ "node", "specs/core/009-recovery/dst/transfer.ts" });
     durable.step.dependOn(&build.step);
     durable.step.dependOn(&driver.step);
@@ -175,6 +175,13 @@ fn hosts(b: *Build, wasm_opt: []const u8, toolchain: *Step) void {
     takeover.step.dependOn(&mounts.step);
     takeover.step.dependOn(&b.top_level_steps.get("mount-transfer").?.step);
     conformance.dependOn(&takeover.step);
+    const shell_transfer = command(b, &.{
+        "node", "--import", "./bindings/ts/scripts/resolve.ts", "tests/sdk/shell-transfer.ts",
+    });
+    shell_transfer.step.dependOn(&build.step);
+    shell_transfer.step.dependOn(&driver.step);
+    shell_transfer.step.dependOn(&b.top_level_steps.get("shell-transfer").?.step);
+    conformance.dependOn(&shell_transfer.step);
     const crash = command(b, &.{ "node", "tests/sdk/crash.ts" });
     crash.step.dependOn(&build.step);
     const crashes = b.step("test:crash", "Check Code Mode recovery and private file isolation");

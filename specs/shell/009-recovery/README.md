@@ -1,6 +1,6 @@
 # SH-009. Recovery boundary
 
-**A live SDK wait retains the original call. Only the internal driver restores a portable head.**
+**A stored list restores its cursor and resolves each `/w` wait through the original worker journal.**
 
 ## Motivation
 
@@ -21,7 +21,7 @@ a checkpoint, a checkpoint with one file intent, or a terminal result.
 
 `ZSH00001` binds the source, tenant, workspace, job, ordered grants, access roots,
 fuel, memory and pipe width by SHA-256. The host supplies those inputs again.
-`ZJOB0002` cannot carry this payload. No SDK shell operation restores it.
+The stored shell uses a separate key from `ZJOB0002` and needs no cell image.
 
 The driver rebuilds topology and expands the active group from its entry variables.
 It restores live bytes, status, fuel, stream cursors and pending replies. A slice
@@ -41,6 +41,39 @@ Only the owner that wins publication can dispatch, under the bound access roots.
 The intent carries little-endian 32-bit slot, increasing request id, kind
 (read 0, write 1, append 2) and length-prefixed path and data. Paths fit 4,096 bytes.
 Data and read replies fit 65,536 bytes. A receipt names the digest, slot and id.
+
+### Stored lists bind the original workspace
+
+`sh.advance` consumes one [trusted store](../../core/009-recovery/) head. Absence starts
+a new list. Each new head needs an atomic compare and exchange against the loaded token.
+A conflict, replay or uncertain publication stops the call. A terminal head returns
+both streams and status without a claim or publication.
+
+The [bridge](../../../src/shell/checkpoint.zig) prefixes `ZSH00001` with a 32-byte SHA-256
+digest of the remaining bytes and a little-endian 32-bit replacement revision.
+The store authenticates the head. A checksum alone neither authenticates it nor prevents rollback.
+
+The binding also covers provider, incarnation, read and write rights and the worker byte cap.
+Hosts sort the explicit shell program set before admission. The source and each stream
+fit 64 KiB. Private paths and namespace operations fail admission before any prefix runs.
+
+```text
+load -> validate -> local progress -> CAS -> return
+                 -> saved wait -> claim -> exact journal request -> CAS
+                 -> terminal -> return saved output
+```
+
+Only a wait from the loaded head permits a claim. The [worker](../../core/008-mounts/)
+checks the epoch and the exact request. The lowercase hex digest identifies the effect
+across claims. A fresh journal slot admits it once. A saved slot returns its receipt.
+An unresolved slot returns `uncertain`.
+
+For replace, zero requests a lookup. The next head retains its positive revision.
+This changes the digest and selects conditional replace. A peer update conflicts
+unless the journal already holds the exact replacement receipt. Never refresh a stale lookup.
+
+The host must reserve a unique job key per invocation and retain both stores.
+Recovery excludes loss of the trusted store or the authoritative journal.
 
 ### Live waits retain one call
 
@@ -74,8 +107,8 @@ the body, exit flag and charge floor. `output` borrows terminal stdout from the 
   across calls, not shell variables or a delivery record.
 - **Loss.** A caller cannot infer a safe replay point from source and inspection alone.
   The shell offers no crash recovery guarantee for that volume.
-- **Resume.** A restored intent consumes its matching receipt or stops. It never
-  dispatches again. The host must commit a write and its receipt together to resolve loss.
+- **Resume.** A restored intent consumes its matching receipt or stops. Only the worker
+  journal can authorize the first dispatch of an absent request.
 - **Pipes.** The head stores FIFO bytes and the unacknowledged write suffix.
   Changing the poll budget preserves total charges and output for a fixed pipe width.
 
@@ -85,6 +118,10 @@ A kernel snapshot alone omits the driver's borrowed slices. Replaying source rec
 control flow only by issuing effects again.
 
 ## Verification
+
+The [transfer suite](../../../tests/sdk/shell-transfer.ts) compares checkpoint bytes and
+worker requests across all nine ordered Zig, Rust and TypeScript pairs. It kills an owner
+after publication, changes the file and checks receipt identity, conflicts and uncertain writes.
 
 `zig build test:shell` replaces owners across six pipe widths and six poll budgets.
 The [exchange](../../../tests/sim/shell_exchange.mjs) compares native and Wasm heads
@@ -105,6 +142,10 @@ zig build shell-probe
 [admission](../002-admission/README.md).
 
 ### Prior art
+
+Nanocode `3bd6e6f9`, `crates/patches/psh/crates/psh-engine/src/exec.rs:364-386`,
+short-circuits lists left to right. Its `crates/runtime/workspace/src/worker.rs:23-39`
+uses one-shot replies. Stored lists require the additional exact journal for recovery.
 
 [POSIX.1-2024 §2.7.3][p]
 defines append at the end of the file, which makes repeated writes observable.

@@ -1,4 +1,15 @@
 /** Shell requests and replies on a private machine. @module */
+import type { Store } from './Recovery.js'
+
+/** A portable shell job on a single mounted workspace. */
+export type Advance = {
+  /** Stable checkpoint key of one to 64 ASCII letters, digits, underscores or hyphens. */
+  job: string
+  /** Complete script, identical on each advance. */
+  source: string
+  /** Host-owned checkpoint store, separate from the mount journal. */
+  store: Store
+}
 
 /** Static command discovery under the current grants. */
 export type Inspection = {
@@ -32,6 +43,13 @@ export type Result = {
 
 /** Operations reject invalid source, denied requests and exhausted limits with `Os.HostError`. */
 export type Shell = {
+  /**
+   * Commit one transition or return an existing terminal receipt. Undefined means more work.
+   * Scope programs explicitly with fs, sh and the required utilities. Only a pending effect
+   * claims the mount. Worker and store failures propagate. An uncertain commit rejects with
+   * `Os.HostError('uncertain')`, a lost comparison with `Os.HostError('conflict')`.
+   */
+  advance(options: Advance): Promise<Result | undefined>
   /**
    * Execute the original source without a host shell. The first live operation claims `/w`
    * for this script under the current fs and mount grants. Worker errors propagate without retry.

@@ -119,6 +119,8 @@ pub const Decoder = struct {
         stage.next = try self.number(@intCast(stage.stage.redirects.len));
         for (stage.stage.redirects[0..stage.next]) |r| _ = stage.redirect(r, 0);
         if (try self.number(1) == 1) {
+            // A simple redirect clears its stdout before it waits for publication.
+            stage.publish = null;
             const status: u8 = @intCast(try self.number(255));
             stage.writing = try self.number(1) == 1;
             stage.diagnostic = try self.number(1) == 1;

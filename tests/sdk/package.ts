@@ -53,17 +53,22 @@ for (const name of fs.globSync('zembed-cell*.wasm', { cwd: internal }))
 run('bindings/ts/examples/jobs.ts')
 run('bindings/ts/examples/python.ts')
 run('bindings/ts/examples/pylib.ts')
+fs.copyFileSync('bindings/ts/examples/worker.ts', path.join(consumer.path, 'worker.ts'))
+function mounted(name: string) {
+  fs.copyFileSync(`bindings/ts/examples/${name}`, path.join(consumer.path, name))
+  return child.execFileSync(process.execPath, [
+    '--import', path.resolve('bindings/ts/scripts/resolve.ts'), name,
+  ], { cwd: consumer.path, encoding: 'utf8' })
+}
+strictEqual(mounted('shell-checkpoint.ts'), '0 hello\n')
+fs.unlinkSync(path.join(internal, 'zembed-shell-checkpoint.wasm'))
 run('bindings/ts/examples/shell.ts')
 for (const name of ['zembed-jobs.wasm', 'zembed-python.wasm', 'zembed-sh.wasm'])
   fs.unlinkSync(path.join(internal, name))
 run('bindings/ts/examples/files.ts')
 run('bindings/ts/examples/fork.ts')
 run('bindings/ts/examples/patch.ts')
-fs.copyFileSync('bindings/ts/examples/worker.ts', path.join(consumer.path, 'worker.ts'))
-fs.copyFileSync('bindings/ts/examples/mount.ts', path.join(consumer.path, 'mount.ts'))
-child.execFileSync(process.execPath, [
-  '--import', path.resolve('bindings/ts/scripts/resolve.ts'), 'mount.ts',
-], { cwd: consumer.path })
+mounted('mount.ts')
 run('tests/sdk/os.ts')
 
 // A durable job needs only its own image, in both processes.

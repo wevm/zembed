@@ -16,6 +16,7 @@ for (const name of [
   'zembed-recovery-cell.wasm',
   'zembed-recovery-programs.wasm',
   'zembed-sh.wasm',
+  'zembed-shell-checkpoint.wasm',
   'zembed-store.wasm',
 ]) {
   await Fs.copyFile(

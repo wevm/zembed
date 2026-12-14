@@ -5,6 +5,7 @@ const Cell = backend.Cell;
 const pages = if (@import("builtin").cpu.arch.isWasm()) std.heap.wasm_allocator else std.heap.page_allocator;
 
 comptime {
+    _ = @import("checkpoint");
     _ = @import("fs_bridge");
     _ = @import("jobs_bridge");
     _ = @import("mount_bridge");

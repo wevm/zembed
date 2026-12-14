@@ -90,7 +90,8 @@ Invalid syntax, denial and exhausted limits reject the call. Source and each cap
 stream have separate 64 KiB ceilings.
 
 Each call starts with fresh variables. A runtime error can leave earlier writes in the
-private volume. The shell has no resume operation, and repeating an append can duplicate data.
+private volume. Repeating `exec` after a lost reply can duplicate an append.
+Use a [stored shell list](#stored-shell) for resumable `/w` operations.
 
 ### Live files
 

@@ -477,7 +477,10 @@ function view(machine: Machine, grants: Grants): Installed {
         sh: grants.files.shell({
           files: grants.fs,
           limits: grants.limits,
-          ...(grants.fs && grants.mount && { live: { claim: mount, grants: grants.mount.grants } }),
+          ...(grants.fs &&
+            grants.mount && {
+              live: { binding: grants.mount.binding, claim: mount, grants: grants.mount.grants },
+            }),
           programs: grants.shell,
           ...(py && { python: allowed ? py.command : null }),
         }),

@@ -1,5 +1,8 @@
 //! Inspect and run shell scripts with private files and an optional live workspace.
+mod checkpoint;
+
 use super::{Grants, HostError, Scoped, Shared, View, files, mount, python};
+pub use checkpoint::AdvanceError;
 use serde::{Deserialize, de::DeserializeOwned};
 use std::sync::Arc;
 

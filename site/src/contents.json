@@ -22,6 +22,7 @@
   "Programs": [
     "cells",
     "shell",
+    "stored-shell",
     "python",
     "python-libraries",
     "utilities",
