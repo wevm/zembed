@@ -17,7 +17,7 @@ pub const Redirect = struct {
 pub const Result = struct { stdout: Bytes, stderr: Bytes, status: u8 };
 
 const Destination = union(enum) { stdout, stderr, file: Bytes };
-const Process = struct {
+pub const Process = struct {
     stage: Stage,
     next: u32 = 0,
     input: ?Bytes = null,
@@ -33,7 +33,7 @@ const Process = struct {
     stdout: []u8,
     stderr: []u8,
 
-    fn redirect(self: *Process, r: Redirect, id: u32) kernel.Action {
+    pub fn redirect(self: *Process, r: Redirect, id: u32) kernel.Action {
         assert(self.result == null);
         assert(self.next <= self.stage.redirects.len);
         switch (r.op) {
@@ -163,7 +163,7 @@ const Process = struct {
     }
 };
 
-const Host = struct {
+pub const Host = struct {
     processes: []Process,
     pipeline: []kernel.Stage,
     scratch: []u8,
@@ -172,7 +172,7 @@ const Host = struct {
     id: u32 = 1,
 };
 
-fn poll(ctx: *kernel.Context) kernel.Action {
+pub fn poll(ctx: *kernel.Context) kernel.Action {
     const host: *Host = @ptrCast(@alignCast(ctx.host.?));
     if (ctx.slot == 0) {
         if (ctx.initial) return .{ .pipeline = host.pipeline };
@@ -198,7 +198,7 @@ fn poll(ctx: *kernel.Context) kernel.Action {
     return action;
 }
 
-fn apply(tree: *files.Volume, access: files.Access, file: kernel.File) Error!kernel.Reply {
+pub fn apply(tree: *files.Volume, access: files.Access, file: kernel.File) Error!kernel.Reply {
     assert(file.id != 0);
     assert(file.data.len <= capacity);
     const request: files.Request = .{

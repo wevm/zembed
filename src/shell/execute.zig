@@ -38,13 +38,13 @@ fn equal(a: Bytes, b: Bytes) bool {
     return std.mem.eql(u8, a, b);
 }
 
-fn buffer(gpa: Allocator) Error![]u8 {
+pub fn buffer(gpa: Allocator) Error![]u8 {
     const ptr = gpa.rawAlloc(capacity, .@"1", @returnAddress()) orelse return error.Limit;
     return ptr[0..capacity];
 }
 
 const Destination = union(enum) { stdout, stderr, file: Bytes };
-const State = struct {
+pub const State = struct {
     gpa: Allocator,
     options: Options,
     fuel: u64,
@@ -102,7 +102,7 @@ const State = struct {
         return out.items;
     }
 
-    fn stage(self: *State, cmd: Command, piped: bool) Error!pipeline.Stage {
+    pub fn stage(self: *State, cmd: Command, piped: bool) Error!pipeline.Stage {
         try self.charge(1);
         const redirects = try self.gpa.alloc(pipeline.Redirect, cmd.redirects.len);
         for (cmd.redirects, redirects) |r, *dest| {
