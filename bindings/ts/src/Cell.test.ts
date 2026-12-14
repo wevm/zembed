@@ -11,7 +11,7 @@ import {
   type FileRequest,
   type Json,
   Os,
-  type Permissions,
+  type Sandbox,
   type Session,
 } from 'zembed'
 import { javascript } from 'zembed/programs'
@@ -21,10 +21,10 @@ async function turn(
   os: Os.Os,
   input: Parameters<Session['exec']>[0] & Parameters<Os.Os['js']['session']['create']>[0],
 ) {
-  const { limits, permissions, stored, ...options } = input
+  const { limits, sandbox, stored, ...options } = input
   const session = os.js.session.create({
     ...(limits && { limits }),
-    ...(permissions && { permissions }),
+    ...(sandbox && { sandbox }),
     ...(stored && { stored }),
   })
   try {
@@ -45,11 +45,11 @@ describe('create', () => {
     const tools = { search }
     const env = ['NODE_ENV']
     await using os = await Os.create({
-      permissions: { env },
       programs: [
         javascript({
           lib: ['web', 'node', 'web'],
           tools,
+          sandbox: { env },
           limits: { memoryBytes: 16 << 20, maxChecks: 4 },
         }),
       ],
@@ -62,7 +62,7 @@ describe('create', () => {
         const result = await turn(os, {
           source,
           ...(useTools ? {} : { tools: {} }),
-          ...(useEnv ? {} : { permissions: {} }),
+          ...(useEnv ? {} : { sandbox: {} }),
         })
         expect(result).toStrictEqual({
           output: [
@@ -78,8 +78,8 @@ describe('create', () => {
     for (const options of [
       { tools },
       { tools: { extra: search } },
-      { permissions: { env: ['HOME'] } },
-      { permissions: { net: ['example.org'] } },
+      { sandbox: { env: ['HOME'] } },
+      { sandbox: { net: { allow: ['example.org'] } } },
       { limits: { maxChecks: 0 } },
       { limits: { maxChecks: 5 } },
       { limits: { memoryBytes: (1 << 20) - 1 } },
@@ -93,35 +93,21 @@ describe('create', () => {
 
   test('restricts image exchanges to the granted provider', async () => {
     const exchange = (request: string) => (request === 'read' ? 'result' : undefined)
-    await using denied = await Os.create({
-      programs: [javascript({ lib: ['web'] })],
-      providers: { exchange },
-    })
     await using os = await Os.create({
-      permissions: { exchange: true },
-      programs: [javascript({ lib: ['web'] })],
-      providers: { exchange },
+      programs: [javascript({ lib: ['web'], sandbox: { exchange } })],
     })
     const source = `for (const request of ['read', 'write']) {
       try { text(__zembedHost('exchange', request)) } catch { text('denied') }
     }`
-    await expect(turn(denied, { permissions: { exchange: true }, source })).rejects.toThrow(
-      'policy',
-    )
-    expect((await turn(denied, { source })).output).toStrictEqual([
-      { text: 'denied', type: 'text' },
-      { text: 'denied', type: 'text' },
-    ])
     expect((await turn(os, { source })).output).toStrictEqual([
       { text: 'result', type: 'text' },
       { text: 'denied', type: 'text' },
     ])
-    expect((await turn(os, { permissions: {}, source })).output).toStrictEqual([
+    expect((await turn(os, { sandbox: {}, source })).output).toStrictEqual([
       { text: 'denied', type: 'text' },
       { text: 'denied', type: 'text' },
     ])
-    // @ts-expect-error Permissions cannot replace the host callback.
-    await expect(turn(os, { permissions: { exchange: () => 'other' }, source })).rejects.toThrow(
+    await expect(turn(os, { sandbox: { exchange: () => 'other' }, source })).rejects.toThrow(
       'policy',
     )
   })
@@ -134,11 +120,10 @@ describe('create', () => {
       bytes: (length: number) => new Uint8Array(length).fill(17),
     }
     await using os = await Os.create({
-      programs: [javascript({ lib: ['web'] })],
-      providers: { clock, random },
+      programs: [javascript({ lib: ['web'], sandbox: { clock, random } })],
     })
     const cell = os.js.spawn({
-      permissions: {},
+      sandbox: {},
       source: `const n=Date.now(); await tools.checkpoint(); text([n,+new Date(),performance.now(),Math.random(),crypto.getRandomValues(new Uint8Array(2)).toHex()])`,
     })
     const snapshot = cell.snapshot()
@@ -155,12 +140,10 @@ describe('create', () => {
       restored.close()
     }
     await expect(
-      // @ts-expect-error Only the owner installs time sources.
-      turn(os, { source: '', permissions: { clock: { ...clock, wall: () => 0 } } }),
+      turn(os, { source: '', sandbox: { clock: { ...clock, wall: () => 0 } } }),
     ).rejects.toThrow('policy')
     await expect(
-      // @ts-expect-error Only the owner installs entropy sources.
-      turn(os, { source: '', permissions: { random: { ...random, number: () => 0 } } }),
+      turn(os, { source: '', sandbox: { random: { ...random, number: () => 0 } } }),
     ).rejects.toThrow('policy')
   })
 
@@ -182,11 +165,9 @@ describe('create', () => {
         }
         return {}
       }
-      const fs = { read: ['/work'], write: ['/work'] }
+      const fs = { provider, read: ['/work'], write: ['/work'] }
       await using os = await Os.create({
-        permissions: { fs },
-        programs: [javascript({ lib: ['node'] })],
-        providers: { fs: provider },
+        programs: [javascript({ lib: ['node'], sandbox: { fs } })],
       })
       const source = `const fs=require('fs'); fs.writeFileSync('a','one'); fs.renameSync('a','b'); text(fs.readFileSync('b','utf8'))`
       expect(await turn(os, { source })).toStrictEqual({
@@ -204,7 +185,7 @@ describe('create', () => {
       })
       const snapshot = opened.snapshot()
       opened.close()
-      const resumed = os.js.restore({ snapshot, permissions: narrow })
+      const resumed = os.js.restore({ snapshot, sandbox: narrow })
       try {
         expect(resumed.resolve({ id: 1, value: null })).toStrictEqual({
           events: [{ type: 'text', text: 'revoked' }],
@@ -215,7 +196,7 @@ describe('create', () => {
         resumed.close()
       }
       const check = await turn(os, {
-        permissions: narrow,
+        sandbox: narrow,
         source: `const fs = require('fs')
           text(fs.readFileSync('b','utf8'))
           try { fs.readFileSync('bad') } catch { text('no read') }
@@ -229,7 +210,7 @@ describe('create', () => {
       expect(await Fs.readFile(root + '/b', 'utf8')).toBe('one')
       const restricted = { fs: { ...fs, write: ['/work/b'] } }
       expect(
-        (await turn(os, { permissions: restricted, source: `require('fs').renameSync('b','bad')` }))
+        (await turn(os, { sandbox: restricted, source: `require('fs').renameSync('b','bad')` }))
           .status,
       ).toBe('failed')
       expect(await Fs.readdir(root)).toStrictEqual(['b'])
@@ -238,7 +219,7 @@ describe('create', () => {
         { ...fs, write: ['/work/../bad'] },
         { ...fs, provider: () => null },
       ])
-        await expect(turn(os, { source, permissions: { fs: grant } })).rejects.toThrow('policy')
+        await expect(turn(os, { source, sandbox: { fs: grant } })).rejects.toThrow('policy')
       expect((await turn(os, { source: `require('fs').unlinkSync('b')` })).status).toBe('done')
       expect(await Fs.readdir(root)).toStrictEqual([])
     } finally {
@@ -251,12 +232,11 @@ describe('create', () => {
     const image = await WebAssembly.compile(bytes)
     const random = { number: () => 1, bytes: () => new Uint8Array(0) }
     await using os = await Os.create({
-      permissions: { net: ['other.example.org'] },
-      providers: { random },
       programs: [
         javascript({
           image,
           lib: ['esnext', 'web'],
+          sandbox: { random, net: { allow: ['other.example.org'] } },
         }),
       ],
     })
@@ -270,7 +250,7 @@ describe('create', () => {
       Os.create({ programs: [javascript({ limits: { maxChecks: -1 } })] }),
     ).rejects.toThrow('policy')
     const bad = await turn(os, {
-      permissions: {},
+      sandbox: { random },
       source: `try { Math.random() } catch { text('invalid number') }
         try { crypto.getRandomValues(new Uint8Array(1)) } catch { text('invalid bytes') }`,
     })
@@ -280,7 +260,7 @@ describe('create', () => {
     ])
     const source = `text(await fetch('https://example.org').then(()=>true,()=>false))`
     expect(
-      (await turn(os, { source, permissions: { net: ['other.example.org'] } })).output,
+      (await turn(os, { source, sandbox: { net: { allow: ['other.example.org'] } } })).output,
     ).toStrictEqual([{ type: 'text', text: 'false' }])
     await expect(Os.create({ programs: [javascript({ image, module: image })] })).rejects.toThrow(
       'policy',
@@ -289,14 +269,14 @@ describe('create', () => {
       'mismatch',
     )
     await expect(
-      Os.create({ programs: [javascript({ image })], permissions: { env: ['HOME'] } }),
+      Os.create({ programs: [javascript({ image, sandbox: { env: ['HOME'] } })] }),
     ).rejects.toThrow('compatible')
     await expect(
       Os.create({ programs: [javascript({ lib: ['bogus' as 'web'] })] }),
     ).rejects.toThrow('Unknown library')
-    await expect(Os.create({ permissions: { tools: {} } as Permissions })).rejects.toThrow(
-      'unsupported',
-    )
+    await expect(
+      Os.create({ programs: [javascript({ sandbox: { tools: {} } as Sandbox })] }),
+    ).rejects.toThrow('policy')
     await expect(
       Os.create({ programs: [javascript({ tools: { __zembedFetch: () => null } })] }),
     ).rejects.toThrow('policy')
@@ -397,13 +377,10 @@ describe('spawn', () => {
 
 describe('restore', () => {
   test('requires fresh workspace authorization and respects a tighter fuel ceiling', async () => {
-    const permissions = { fs: { read: ['/work/x'] } }
-    const providers = { fs: () => ({ kind: 'file', data: 'b2s=' }) }
-    await using first = await Os.create({
-      programs: [javascript({ lib: ['node'] })],
-      permissions,
-      providers,
-    })
+    const sandbox = {
+      fs: { read: ['/work/x'], provider: () => ({ kind: 'file', data: 'b2s=' }) },
+    }
+    await using first = await Os.create({ programs: [javascript({ lib: ['node'], sandbox })] })
     const cell = first.js.spawn({
       source: `await tools.stop();
         try { text(require('fs').readFileSync('x','utf8')) } catch { text('denied') }
@@ -411,18 +388,14 @@ describe('restore', () => {
     })
     const snapshot = cell.snapshot().slice()
     cell.close()
-    await using fresh = await Os.create({
-      programs: [javascript({ lib: ['node'] })],
-      permissions,
-      providers,
-    })
+    await using fresh = await Os.create({ programs: [javascript({ lib: ['node'], sandbox })] })
     const sliced = fresh.js.restore({ snapshot, limits: { slice: 1000 } })
     try {
       expect(sliced.resolve({ id: 1, value: null }).status).toBe('paused')
     } finally {
       sliced.close()
     }
-    for (const grant of [{}, { permissions }, { permissions, limits: { maxChecks: 1 } }]) {
+    for (const grant of [{}, { sandbox }, { sandbox, limits: { maxChecks: 1 } }]) {
       const restored = fresh.js.restore({ snapshot, ...grant })
       try {
         const result = restored.resolve({ id: 1, value: null })
@@ -430,7 +403,7 @@ describe('restore', () => {
         else {
           expect(result.status).toBe('done')
           expect(result.events).toStrictEqual([
-            { type: 'text', text: grant.permissions ? 'ok' : 'denied' },
+            { type: 'text', text: grant.sandbox ? 'ok' : 'denied' },
           ])
         }
       } finally {
@@ -878,12 +851,12 @@ describe('sessions', () => {
       expect(() => session.close()).toThrow('busy')
       return 77
     }
+    const sandbox = { clock: { monotonic: () => 1, wall } }
     await using os = await Os.create({
-      providers: { clock: { monotonic: () => 1, wall } },
-      programs: [javascript({ lib: ['web'], limits: { maxChecks: 100 } })],
+      programs: [javascript({ lib: ['web'], sandbox, limits: { maxChecks: 100 } })],
     })
     expect(() => os.js.session.create({ limits: { maxChecks: 101 } })).toThrow('policy')
-    const session = os.js.session.create({ limits: { maxChecks: 50 } })
+    const session = os.js.session.create({ limits: { maxChecks: 50 }, sandbox })
     try {
       const limits = { memoryBytes: 1 << 20, maxChecks: 30 }
       expect(() => session.spawn({ source, limits })).toThrow('policy')

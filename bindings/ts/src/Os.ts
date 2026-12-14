@@ -1,6 +1,6 @@
 /// <reference lib="esnext.disposable" preserve="true" />
 /** Scope private files, JavaScript runs, manual cells and sessions to one owner. @module */
-import type { Cells, Output, Permissions as HostPermissions, Providers, Tool } from './Cell.js'
+import type { Cells, Output, Tool } from './Cell.js'
 import * as Errors from './Errors.js'
 import type { Bytes, Files, Permissions } from './Files.js'
 import * as Driver from './internal/Driver.js'
@@ -289,8 +289,7 @@ export declare namespace createLite {
   /** File options require a filesystem registration. */
   type Options<P extends Programs = Programs> = Pick<create.Options, 'limits'> &
     (P extends readonly [] ? { programs?: P } : { programs: P }) &
-    ('fs' extends P[number]['name'] ? FileOptions : {}) &
-    ('js' extends P[number]['name'] ? HostOptions : {})
+    ('fs' extends P[number]['name'] ? FileOptions : {})
 }
 
 /**
@@ -334,7 +333,7 @@ export async function restoreLite<
 }
 
 async function install(options: create.Options, includeDefaults: boolean, claim = false) {
-  keys(options, ['cwd', 'files', 'id', 'limits', 'permissions', 'programs', 'providers', 'store'])
+  keys(options, ['cwd', 'files', 'id', 'limits', 'permissions', 'programs', 'store'])
   const { store, id = store ? 'default' : undefined } = options
   if (
     (claim && options.files !== undefined) ||
@@ -352,15 +351,7 @@ async function install(options: create.Options, includeDefaults: boolean, claim 
   }
   if (js) keys(js, ['cells', 'name', 'tools'])
   if (fs) keys(fs, ['module', 'name'])
-  else keys(options, ['limits', 'programs', 'permissions', 'providers'])
-  const { permissions, providers } = options
-  if (permissions !== undefined)
-    keys(permissions, [
-      ...(fs ? ['read', 'write'] : []),
-      ...(js ? ['env', 'exchange', 'fs', 'net'] : []),
-    ])
-  if (providers !== undefined && !js) throw new HostError('unsupported')
-  const { read, write, ...external } = permissions ?? {}
+  else keys(options, ['limits', 'programs'])
   const tools = { ...js?.tools }
   for (const [name, handler] of Object.entries(tools)) {
     if (!name || typeof handler !== 'function') throw new HostError('unsupported')
@@ -378,16 +369,8 @@ async function install(options: create.Options, includeDefaults: boolean, claim 
   )
   const machine: Machine = { controller: new AbortController(), engine: undefined, tools }
   // Snapshot grants and seed bytes before either program can suspend creation.
-  const input =
-    fs &&
-    structuredClone({
-      ...options,
-      programs: undefined,
-      providers: undefined,
-      store: undefined,
-      ...(permissions && { permissions: { ...(read && { read }), ...(write && { write }) } }),
-    })
-  if (js) machine.engine = await openEngine(machine, js, grants, Policy.bind(external, providers))
+  const input = fs && structuredClone({ ...options, programs: undefined, store: undefined })
+  if (js) machine.engine = await openEngine(machine, js, grants)
   const volume =
     fs &&
     input &&
@@ -408,10 +391,9 @@ async function install(options: create.Options, includeDefaults: boolean, claim 
   }
 }
 
-async function openEngine(machine: Machine, js: JavaScript, grants: Grants, bound: Policy.Bound) {
+async function openEngine(machine: Machine, js: JavaScript, grants: Grants) {
   const defaults = Policy.defaults({
     ...js.cells,
-    bound,
     signal: machine.controller.signal,
     tools: machine.tools,
   })
@@ -484,23 +466,15 @@ type FileOptions = {
   store?: Store
 }
 
-type HostOptions = {
-  /** Limit host access separately from private reads and writes. */
-  permissions?: HostPermissions
-  /** Capture host callbacks before starting any cells. */
-  providers?: Providers
-}
-
 /** Creation options. */
 export declare namespace create {
   /** Register each program at most once. */
-  type Options<P extends Programs = Programs> = FileOptions &
-    HostOptions & {
-      /** Set ceilings for every run on this machine. */
-      limits?: Limits
-      /** Replace matching defaults and grant registered host calls. @default [] */
-      programs?: P
-    }
+  type Options<P extends Programs = Programs> = FileOptions & {
+    /** Set ceilings for every run on this machine. */
+    limits?: Limits
+    /** Replace matching defaults and grant registered host calls. @default [] */
+    programs?: P
+  }
 }
 
 /** Failure to admit a request. */

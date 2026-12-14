@@ -1,18 +1,9 @@
 /** Resolve host permissions before a guest can emit its first event. @module */
 import * as Errors from '../Errors.js'
-import type { CellOptions, exec, Json, Permissions, Providers, Tool } from '../Cell.js'
-
-/** Only the checked callbacks and paths reach the Wasm bridge. */
-export type Bound = Providers &
-  Pick<Permissions, 'env' | 'net'> & {
-    /** Host workspace roots after narrowing. */
-    roots?: Permissions['fs']
-  }
+import type { CellOptions, exec, Json, Sandbox, Tool } from '../Cell.js'
 
 /** One program's captured policy and owner lifetime. */
 export type Defaults = CellOptions & {
-  /** Grants captured before the first await. */
-  bound: Bound
   /** Owner cancellation also interrupts a running session. */
   signal: AbortSignal
   /** Only the owner installs callbacks. */
@@ -41,69 +32,51 @@ function inside(name: string, roots: readonly string[] = []) {
   return roots.some((root) => root === '/' || name === root || name.startsWith(`${root}/`))
 }
 
-/** Capture host callbacks and apply the owner's grants. */
-export function bind(input: Permissions, providers: Providers = {}): Bound {
-  if (!providers || typeof providers !== 'object' || Array.isArray(providers)) deny()
-  for (const key of Object.keys(providers))
-    if (!['fs', 'clock', 'random', 'exchange'].includes(key)) deny()
-  return grants(input, providers)
-}
-
-function grants(input: Permissions, providers: Providers, base?: Bound): Bound {
-  if (!input || typeof input !== 'object' || Array.isArray(input)) deny()
-  const result: Bound = {}
+function grants(input: Sandbox, base?: Sandbox): Sandbox {
+  const result: Sandbox = {}
   for (const key of Object.keys(input)) {
-    if (!['fs', 'net', 'env', 'exchange'].includes(key)) deny()
+    if (!['fs', 'net', 'env', 'clock', 'random', 'exchange'].includes(key)) deny()
   }
-  if (input.exchange !== undefined && typeof input.exchange !== 'boolean') deny()
-  if (input.exchange) {
-    if (typeof providers.exchange !== 'function') deny()
-    result.exchange = providers.exchange
+  if (input.exchange !== undefined) {
+    if (typeof input.exchange !== 'function' || (base && input.exchange !== base.exchange)) deny()
+    result.exchange = input.exchange
   }
-  if (input.fs !== undefined) {
-    if (!input.fs || typeof input.fs !== 'object' || Array.isArray(input.fs)) deny()
-    const { read = [], write = [] } = input.fs
-    const provider = providers.fs
-    if (
-      typeof provider !== 'function' ||
-      !Array.isArray(read) ||
-      !Array.isArray(write) ||
-      Object.keys(input.fs).some((k) => k !== 'read' && k !== 'write')
-    )
-      deny()
-    const roots = { read: read.map(path), write: write.map(path) }
+  if (input.fs) {
+    const { provider, read = [], write = [] } = input.fs
+    if (typeof provider !== 'function' || (base && provider !== base.fs?.provider)) deny()
+    const fs = { provider, read: read.map(path), write: write.map(path) }
     if (
       base &&
-      (roots.read.some((p) => !inside(p, base.roots?.read)) ||
-        roots.write.some((p) => !inside(p, base.roots?.write)))
+      (fs.read.some((p) => !inside(p, base.fs?.read)) ||
+        fs.write.some((p) => !inside(p, base.fs?.write)))
     )
       deny()
-    result.fs = provider
-    result.roots = roots
+    result.fs = fs
   }
-  if (input.net !== undefined) {
-    if (!Array.isArray(input.net)) deny()
-    const allow = [...input.net]
+  if (input.net) {
+    const allow = [...input.net.allow]
     for (const host of allow) {
-      if (!/^[a-z0-9.-]+$/.test(host) || (base && !base.net?.includes(host))) deny()
+      if (!/^[a-z0-9.-]+$/.test(host) || (base && !base.net?.allow.includes(host))) deny()
     }
-    result.net = allow
+    result.net = { allow }
   }
-  if (input.env !== undefined) {
-    if (!Array.isArray(input.env)) deny()
+  if (input.env) {
     result.env = [...input.env]
     for (const name of result.env) {
       if (typeof name !== 'string' || (base && !base.env?.includes(name))) deny()
     }
   }
   // Removing external grants must not silently switch replay back to live draws.
-  const { clock, random } = providers
+  const clock = input.clock ?? base?.clock
+  const random = input.random ?? base?.random
   if (clock) {
-    if (typeof clock.wall !== 'function' || typeof clock.monotonic !== 'function') deny()
+    if (base && (clock.wall !== base.clock?.wall || clock.monotonic !== base.clock?.monotonic))
+      deny()
     result.clock = { wall: clock.wall, monotonic: clock.monotonic }
   }
   if (random) {
-    if (typeof random.bytes !== 'function' || typeof random.number !== 'function') deny()
+    if (base && (random.bytes !== base.random?.bytes || random.number !== base.random?.number))
+      deny()
     result.random = { bytes: random.bytes, number: random.number }
   }
   return result
@@ -124,6 +97,7 @@ export function defaults(options: Defaults): Defaults {
   const config = { ...options }
   if (options.lib) config.lib = [...options.lib]
   config.tools = registry(options.tools)
+  config.sandbox = grants(options.sandbox ?? {})
   if (options.limits) {
     config.limits = { ...options.limits }
     for (const value of Object.values(config.limits))
@@ -135,8 +109,7 @@ export function defaults(options: Defaults): Defaults {
 }
 
 /** An explicit map replaces inherited grants. Resource caps inherit field by field. */
-export function resolve(base: Defaults, input: exec.Options): exec.Options & { bound: Bound } {
-  if ('sandbox' in input || 'providers' in input) deny()
+export function resolve(base: Defaults, input: exec.Options): exec.Options {
   const options = { ...input }
   const limits = { ...base.limits, ...input.limits }
   if (limits.memoryBytes !== undefined && limits.memoryBytes > 0xffffffff)
@@ -151,12 +124,12 @@ export function resolve(base: Defaults, input: exec.Options): exec.Options & { b
   )
     deny()
   options.limits = limits
-  const bound =
-    input.permissions === undefined ? base.bound : grants(input.permissions, base.bound, base.bound)
+  const sandbox = input.sandbox ? grants(input.sandbox, base.sandbox) : base.sandbox
+  if (sandbox) options.sandbox = sandbox
   const tools = input.tools ? registry(input.tools, base.tools) : base.tools
   if (tools) options.tools = tools
-  if (bound.net) options.tools = { ...tools, __zembedFetch: network(bound.net) }
-  return { ...options, bound }
+  if (sandbox?.net) options.tools = { ...tools, __zembedFetch: network(sandbox.net.allow) }
+  return options
 }
 
 function network(allow: readonly string[]): Tool {
@@ -204,16 +177,14 @@ function network(allow: readonly string[]): Tool {
   }
 }
 
-function file(policy: Bound, input: unknown): Json {
-  const { fs: provider, roots: fs } = policy
-  if (!fs || !provider) deny()
+function file(fs: NonNullable<Sandbox['fs']>, input: unknown): Json {
   if (!input || typeof input !== 'object' || !('op' in input)) deny()
   const op = input.op
   if (op === 'rename' && 'from' in input && 'to' in input) {
     const from = path(input.from)
     const to = path(input.to)
     if (!inside(from, fs.write) || !inside(to, fs.write)) deny()
-    return provider({ op, from, to })
+    return fs.provider({ op, from, to })
   }
   if (!('path' in input)) deny()
   const name = path(input.path)
@@ -226,17 +197,17 @@ function file(policy: Bound, input: unknown): Json {
         return { kind: 'dir' }
       deny()
     }
-    return provider({ op, path: name })
+    return fs.provider({ op, path: name })
   }
   if (!inside(name, fs.write)) deny()
-  if (op === 'remove' || op === 'mkdir') return provider({ op, path: name })
+  if (op === 'remove' || op === 'mkdir') return fs.provider({ op, path: name })
   if ((op === 'write' || op === 'append') && 'data' in input && typeof input.data === 'string')
-    return provider({ op, path: name, data: input.data })
+    return fs.provider({ op, path: name, data: input.data })
   return deny()
 }
 
 /** Handle only known requests. Never forward arbitrary guest fields to a provider. */
-export function dispatch(policy: Bound, request: unknown): Json {
+export function dispatch(policy: Sandbox, request: unknown): Json {
   if (!Array.isArray(request) || request.length !== 2) deny()
   const op: unknown = request[0]
   const input: unknown = request[1]
@@ -249,7 +220,7 @@ export function dispatch(policy: Bound, request: unknown): Json {
     }
     return { connected: !!policy.fs, env, append: true }
   }
-  if (op === 'fs') return file(policy, input)
+  if (op === 'fs' && policy.fs) return file(policy.fs, input)
   if (op === 'exchange' && policy.exchange && typeof input === 'string') {
     const reply = policy.exchange(input)
     if (typeof reply !== 'string') deny()

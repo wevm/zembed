@@ -14,12 +14,9 @@ export type {
   Json,
   Limits,
   Output,
-  Providers,
   Result,
+  Sandbox,
   Session,
   State,
   Tool,
 } from './Cell.js'
-
-/** Private volume and guest permissions on OS creation and restore. */
-export type Permissions = import('./Files.js').Permissions & import('./Cell.js').Permissions

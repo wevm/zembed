@@ -126,33 +126,6 @@ Within [one cell](examples/os.zig), views of a `SharedArrayBuffer` share bytes.
 The Web and Node images also run [WebAssembly modules](src/lib/README.md) as guest JavaScript.
 The optional [Intl and Temporal image](src/lib/intl/README.md) adds locale data, calendars and time zones.
 
-#### Permissions and providers
-
-Set `permissions` and `providers` on `Os.create` instead of `sandbox` on `javascript`.
-`permissions.fs` limits the [host workspace](site/src/content/workspace.md).
-`permissions.read` and `permissions.write` cover only the private volume.
-
-```ts
-// Only the listed path can reach the provider.
-import { Os } from 'zembed'
-import { javascript } from 'zembed/programs'
-
-await using os = await Os.create({
-  permissions: { fs: { read: ['/work/count'] } },
-  programs: [javascript({ lib: ['node'] })],
-  providers: {
-    fs: (request) => {
-      if (request.op === 'read' && request.path === '/work/count')
-        return { kind: 'file', data: 'NDI=' }
-      return { kind: 'none' }
-    },
-  },
-})
-const cell = os.js.spawn({ source: `text(require('fs').readFileSync('/work/count', 'utf8'))` })
-console.log(cell.state.events)
-cell.close()
-```
-
 #### Custom images
 
 [Defer a script](site/src/content/images.md) to keep its data outside the initial heap.

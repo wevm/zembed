@@ -15,7 +15,7 @@ pub use native::WasmHost;
 pub use os::Os;
 pub use run::{EventHandler, ExecOptions, ExecResult, Tool, ToolError, ToolFuture};
 #[cfg(feature = "web")]
-pub use sandbox::{ByteSource, Clock, Exchange, Grants, Providers, Workspace};
+pub use sandbox::{ByteSource, Clock, Exchange, Grants, Sandbox, Workspace};
 pub use serde_json::{Value, json};
 pub use session::{Session, SessionOptions, Sessions, Turn, TurnLimits, TurnOptions};
 use std::{collections::BTreeMap, fmt, sync::Arc};
@@ -97,7 +97,7 @@ pub struct SpawnOptions<'a> {
     pub limits: Limits,
     /// Optional restrictions on the program's library providers.
     #[cfg(feature = "web")]
-    pub permissions: Grants,
+    pub sandbox: Grants,
     /// Initial values for `load`.
     pub stored: Stored,
     /// JSON metadata exposed as `ALL_TOOLS` without changing the compiled source.
@@ -113,7 +113,7 @@ impl Default for SpawnOptions<'_> {
             language: Language::Js,
             limits: Limits::default(),
             #[cfg(feature = "web")]
-            permissions: Grants::default(),
+            sandbox: Grants::default(),
             stored: Stored::new(),
             all_tools: None,
             storage_bytes: 1 << 20,
@@ -356,7 +356,7 @@ impl os::JavaScript {
             all_tools: options.all_tools,
             storage_bytes: options.storage_bytes,
             #[cfg(feature = "web")]
-            permissions: options.permissions,
+            sandbox: options.sandbox,
         };
         let (mut handle, context) = self.allocate(options_for_cell, previous)?;
         let status = handle.spawn(options.source, options.language, &context)?;
@@ -405,7 +405,7 @@ impl os::JavaScript {
             previous.map(|cell| cell.handle),
             options.limits.restricted(self.limits).ok_or(Error::Open)?,
             #[cfg(feature = "web")]
-            self.host.restrict(options.permissions),
+            self.sandbox.restrict(options.sandbox),
         )?;
         Ok((handle, context))
     }
@@ -433,7 +433,8 @@ impl os::JavaScript {
         #[cfg(feature = "web")]
         let grants = Grants {
             env: Some(vec![]),
-            fs: Some(os::files::Permissions::default()),
+            read: Some(vec![]),
+            write: Some(vec![]),
             bytes: Some(false),
             exchange: Some(false),
             ..Grants::default()
@@ -478,7 +479,7 @@ impl os::JavaScript {
             limits.restricted(self.limits).ok_or(Error::Restore)?,
             session,
             #[cfg(feature = "web")]
-            self.host.restrict(grants),
+            self.sandbox.restrict(grants),
         )?;
         let mut cell = Cell::new(handle, Some(Arc::clone(&self.shared)));
         if status != Status::Done {

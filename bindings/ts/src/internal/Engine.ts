@@ -3,7 +3,18 @@
  * @module
  */
 import * as Errors from '../Errors.js'
-import type { Call, Cell, CellEvent, Cells, exec, Json, Session, spawn, State } from '../Cell.js'
+import type {
+  Call,
+  Cell,
+  CellEvent,
+  Cells,
+  exec,
+  Json,
+  Sandbox,
+  Session,
+  spawn,
+  State,
+} from '../Cell.js'
 import * as Driver from './Driver.js'
 import * as Policy from './Policy.js'
 import * as Report from './Report.js'
@@ -289,8 +300,8 @@ function session(handle: Owner, options: { defaults: Policy.Defaults; phase?: nu
     manual()
     if (current) busy()
     const turn = { ...input, limits: { ...input.limits } }
-    if ('memoryBytes' in turn.limits || 'permissions' in turn)
-      throw new Errors.HostError('invalid-policy', 'Session policy fixes memory and permissions.')
+    if ('memoryBytes' in turn.limits || 'sandbox' in turn)
+      throw new Errors.HostError('invalid-policy', 'Session policy fixes memory and sandbox.')
     return Policy.resolve(defaults, turn)
   }
 
@@ -336,7 +347,7 @@ function session(handle: Owner, options: { defaults: Policy.Defaults; phase?: nu
 }
 
 async function reactor(defaults: Policy.Defaults) {
-  const policies = new Map<number, Policy.Bound>()
+  const policies = new Map<number, Sandbox>()
   const wasm = await Wasm.load(defaults, policies)
   let entered = false
   // A synchronous provider can close its owner from a wasm import. Free only after return.
@@ -357,21 +368,21 @@ async function reactor(defaults: Policy.Defaults) {
     }
   }
 
-  function bind(handle: number, bound?: Policy.Bound): Owner {
+  function bind(handle: number, sandbox?: Sandbox): Owner {
     if (!handle) throw new Errors.HostError('out-of-memory', 'Cannot open the cell.')
-    if (bound) {
-      policies.set(handle >>> 0, bound)
+    if (sandbox) {
+      policies.set(handle >>> 0, sandbox)
       wasm.zcc_bind?.(handle)
     }
     return {
       close() {
         if (!handle) return
-        if (!bound || policies.delete(handle >>> 0)) wasm.zcc_close(handle)
+        if (!sandbox || policies.delete(handle >>> 0)) wasm.zcc_close(handle)
         handle = 0
       },
       exclusive,
       live() {
-        if (!handle || (bound && defaults.signal.aborted))
+        if (!handle || (sandbox && defaults.signal.aborted))
           throw new Errors.HostError('closed', 'Cell is closed.')
         return handle
       },
@@ -379,12 +390,12 @@ async function reactor(defaults: Policy.Defaults) {
     }
   }
 
-  function validate(bound: Policy.Bound) {
+  function validate(sandbox: Sandbox) {
     const lib = wasm.zcc_lib?.() ?? 0
-    if ((lib < 2 && (bound.env || bound.fs)) || (lib === 0 && Object.keys(bound).length))
-      throw new Errors.HostError('invalid-policy', 'Permissions require a compatible library.')
+    if ((lib < 2 && (sandbox.env || sandbox.fs)) || (lib === 0 && Object.keys(sandbox).length))
+      throw new Errors.HostError('invalid-policy', 'Sandbox requires a compatible library.')
   }
-  validate(defaults.bound)
+  validate(defaults.sandbox ?? {})
   return { bind, defaults, exclusive, validate, wasm }
 }
 
@@ -398,13 +409,12 @@ function restore(
   const { persistent } = options
   const bytes = options.snapshot
   // Raw portable snapshots never grant access to this runtime's host providers.
-  const { bound, limits = {} } = Policy.resolve(defaults, {
-    ...options,
-    permissions: options.permissions ?? {},
+  const { sandbox = {}, limits = {} } = Policy.resolve(defaults, {
+    sandbox: options.sandbox ?? {},
     limits: options.limits ?? {},
     source: '',
   })
-  validate(bound)
+  validate(sandbox)
   // The cell snapshot starts with the slice and then cellrun.Phase, not Cell.State.
   const phase = (bytes[8] ?? 0) - (persistent ? 128 : 0)
   if (phase !== 2 && phase !== 3 && !(persistent && phase === 4))
@@ -429,13 +439,13 @@ function restore(
     },
   })
   if (!handle) throw new Errors.HostError('invalid-snapshot', 'Cannot restore the snapshot.')
-  return { owner: bind(handle, bound), phase, defaults: { ...defaults, limits, bound } }
+  return { owner: bind(handle, sandbox), phase, defaults: { ...defaults, limits, sandbox } }
 }
 
-function allocate(host: Reactor, options: spawn.Options & { bound: Policy.Bound }) {
+function allocate(host: Reactor, options: spawn.Options) {
   const { bind, defaults, validate, wasm } = host
-  const { limits = {}, bound, storageBytes = 1 << 20, stored = {} } = options
-  validate(bound)
+  const { limits = {}, sandbox = {}, storageBytes = 1 << 20, stored = {} } = options
+  validate(sandbox)
   const context = JSON.stringify({
     all_tools: options.allTools,
     ordered: true,
@@ -450,7 +460,7 @@ function allocate(host: Reactor, options: spawn.Options & { bound: Policy.Bound 
     BigInt(limit(limits.maxChecks ?? maxChecks)),
     BigInt(limit(limits.slice ?? 0)),
   )
-  return { context, owner: bind(handle, bound), defaults: { ...defaults, limits, bound } }
+  return { context, owner: bind(handle, sandbox), defaults: { ...defaults, limits, sandbox } }
 }
 
 function start(
