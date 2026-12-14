@@ -35,7 +35,8 @@ pub fn main(init: std.process.Init) !void {
     });
     defer os.deinit();
     try files(os, out);
-    try python(os);
+    try python(os, out);
+    try combined(os, init.arena.allocator(), out);
 
     var branch = try os.fork();
     defer branch.deinit();
@@ -192,7 +193,7 @@ fn files(os: sdk.Os, out: *std.Io.Writer) !void {
 }
 
 // Python reads the shell's output without inheriting its writer or its utilities.
-fn python(os: sdk.Os) !void {
+fn python(os: sdk.Os, out: *std.Io.Writer) !void {
     const parent = try os.scope(.{
         .programs = &.{ "fs", "py" },
         .permissions = .{ .read = &.{"/work/a"} },
@@ -214,14 +215,57 @@ fn python(os: sdk.Os) !void {
     try expect(result.code == 0);
     try equal("", result.stderr);
     try equal("ABC\n", result.stdout);
+    try out.print("py={s}py-files=denied\npy-limits=bounded\n", .{result.stdout});
 }
 
 fn permissionError(view: sdk.Os.View, source: []const u8) !void {
     var result = try view.py().exec(.{ .source = source });
     defer result.deinit();
-    try expect(result.code != 0);
+    try expect(result.code == 1);
     try equal("", result.stdout);
-    try expect(std.mem.find(u8, result.stderr, "PermissionError") != null);
+    try equal("PermissionError\n", result.stderr);
+}
+
+fn combined(os: sdk.Os, arena: std.mem.Allocator, out: *std.Io.Writer) !void {
+    const writer = try os.scope(.{
+        .cwd = "/work/a",
+        .permissions = .{ .read = &.{"/work/a"}, .write = &.{"/work/a/log"} },
+        .programs = &.{ "fs", "py", "sh", "cat" },
+        .tools = &.{},
+    });
+    const append = "with open('log', 'a') as f:\n    f.write('D')";
+    var result = try writer.py().exec(.{ .source = append });
+    defer result.deinit();
+    try expect(result.code == 0);
+    try equal("", result.stdout);
+    try equal("", result.stderr);
+    var cat = try writer.sh.exec(.{ .source = "cat log" });
+    defer cat.deinit();
+    try expect(cat.exit_code == 0);
+    try equal("", cat.stderr);
+    try equal("ABCD", cat.stdout);
+    try out.print("combined={s}\n", .{cat.stdout});
+    const files_only = try writer.scope(.{ .programs = &.{"fs"} });
+    try expectError(error.Denied, files_only.py().exec(.{ .source = append }));
+    try expectError(error.Denied, files_only.scope(.{ .programs = &.{"py"} }));
+    try out.writeAll("py-drop=denied\n");
+
+    const hits = try writer.fs.grep(.{ .arena = arena, .path = "/work/a", .text = "BC" });
+    try expect(!hits.truncated);
+    try expect(hits.matches.len == 1);
+    const hit = hits.matches[0];
+    try expect(hit.line == 1);
+    try out.print("m2={s}:{d}-{d}\n", .{ hit.path, hit.start_byte, hit.end_byte });
+    const sibling = "/work/a2/log";
+    try expectError(error.Denied, writer.fs.grep(.{ .arena = arena, .path = "/work", .text = "BC" }));
+    try expectError(error.Denied, writer.fs.open(.{ .path = sibling }));
+    try expectError(error.Denied, writer.fs.rename(.{ .path = "log", .to = sibling }));
+    const reader = try writer.scope(.{ .permissions = .{ .read = &.{"/work/a"} } });
+    try expectError(error.Denied, reader.fs.rm(.{ .path = "log" }));
+    var buf: [64]u8 = undefined;
+    try equal("ABCD", try os.fs.readFile(.{ .path = "/work/a/log", .buffer = &buf }));
+    try equal("other", try os.fs.readFile(.{ .path = sibling, .buffer = &buf }));
+    try out.writeAll("m2-cross=denied\n");
 }
 
 // The receipt owns the returned text.

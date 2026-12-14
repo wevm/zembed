@@ -27,7 +27,9 @@ Each native process has a ten-second timeout and an 8 MiB stdout cap. The driver
 
 ## The controls distinguish denial from a broken program
 
-The reader can read `a/log` but cannot append or read `a2/log`. An explicit writer appends B. A shell pipeline appends C. Its final `ABC` rules out earlier writes from rejected scripts. Zig also checks Python against that volume at 100,000 fuel and one unit above it.
+The reader can read `a/log` but cannot append or read `a2/log`. An explicit writer appends B. A shell pipeline appends C. Python reads `ABC` at 100,000 fuel. The host refuses one unit more. Dropping filesystem access yields a guest `PermissionError`. Dropping Python yields a host denial.
+
+A combined scope grants writes only to `/work/a/log`. Python appends D and the shell reads `ABCD` relative to `/work/a`. M2 grep finds `BC` at bytes 1 through 2. A wider scan, a sibling open, a cross-root rename and a read-only removal all fail. The owner checks both files afterward.
 
 The job child spends three steps and writes one scratch byte. Its parent spends three steps and reads that byte. Five fuel units or one I/O byte must stop the combined job. A command without a provider receives denial for `/work/log` after two steps.
 
@@ -35,7 +37,7 @@ Forks inherit fuel, memory, I/O, output and pipe ceilings. Each test requests on
 
 ## Raw sample on Linux x86-64
 
-The three hosts produced these rows on `8a58188` plus the authority drivers. Each of nine producer and consumer pairs restored the same wait twice. Both restores retained call 1 without a new event. Resolving it returned `[null,null]` and `["green",null]` respectively.
+The three hosts produced these rows on `ff7c136` plus the authority drivers. Each of nine producer and consumer pairs restored the same wait twice. Both restores retained call 1 without a new event. Resolving it returned `[null,null]` and `["green",null]` respectively.
 
 ```text
 read=A
@@ -49,6 +51,13 @@ shell-sibling=denied
 utility=denied
 shell-fuel=limited
 pipeline=ABC
+py=ABC
+py-files=denied
+py-limits=bounded
+combined=ABCD
+py-drop=denied
+m2=/work/a/log:1-3
+m2-cross=denied
 tool=42
 drop=permission-denied
 regain=denied
@@ -76,4 +85,4 @@ The optional Wasm control alternates two precreated sibling views with identical
 | 6 | 0.757 | 1.132 | 229.981 | 260.946 |
 | 7 | 0.507 | 0.991 | 227.167 | 264.327 |
 
-Each batch runs 1,000 one-byte reads or 100 fresh JavaScript executions of `text(2 * await tools.price())`. This gate excludes native timing, live network providers, durable job restart and Python outside the Zig SDK.
+Each batch on `8a58188` plus the original drivers ran 1,000 one-byte reads or 100 fresh JavaScript executions of `text(2 * await tools.price())`. This gate excludes native timing, live network providers and durable job restart.
