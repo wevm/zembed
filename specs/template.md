@@ -1,10 +1,11 @@
 # 000. Title
 
-<!-- Define the abstraction and its scope in one bold sentence. Keep the six headings in order. -->
+<!-- Number each series from 000. Only interpreter titles take a prefix: JS-, SH- or PY-. -->
+<!-- Define the abstraction and its scope in one bold sentence. Keep the headings in order. -->
 
 ## Motivation
 
-<!-- State the constraints the engine must satisfy together. Omit scenarios and sample programs. -->
+<!-- State the constraints the machine or program must satisfy. Omit scenarios and sample programs. -->
 
 ## Design
 
@@ -27,4 +28,12 @@
 
 ## References
 
-<!-- Link the implementation, related specs and primary sources. -->
+<!-- Link the implementation and related specs. -->
+
+### Prior art
+
+<!-- Link directly to authoritative primary sources relevant to this spec. -->
+<!-- Prefer specific standards clauses, original papers or code from established implementations. -->
+<!-- For each source, explain in one sentence which design choice it informs and why. -->
+
+<!-- Under ### Research, link the design paper in research/README.md, not its supporting experiments. -->

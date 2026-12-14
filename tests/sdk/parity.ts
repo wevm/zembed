@@ -5,10 +5,22 @@
  */
 import * as assert from 'node:assert/strict'
 import * as child from 'node:child_process'
-import { Runtime, type State } from '../../bindings/ts/dist/index.js'
+import { Os, type State } from '../../bindings/ts/dist/index.js'
+import { javascript } from '../../bindings/ts/dist/programs/index.js'
 
-const runtime = await Runtime.create({ typescript: true })
+await using os = await Os.create({ programs: [javascript({ typescript: true })] })
 const cases = [
+  {
+    source: `
+      const box = await Promise.resolve({ n: 3 })
+      let alias = box
+      const bump = (() => { let step: number = 0; return () => box.n += ++step })()
+      text(bump())`,
+    next: `await 0; text([alias.n, bump(), alias === box, globalThis.box === undefined])`,
+    slice: 0,
+    start: 'done[]text:4|',
+    resume: 'done[]text:[4,6,true,true]|',
+  },
   {
     source: `
       const first = tools.a(7)
@@ -50,7 +62,9 @@ type Worker = (scenario: Scenario, snapshot?: Uint8Array) => {
 
 function native(path: string): Worker {
   return (scenario, snapshot) => {
-    const bytes = child.execFileSync(path, [scenario.source, String(scenario.slice)], {
+    const args = [scenario.source, String(scenario.slice)]
+    if ('next' in scenario) args.push(scenario.next)
+    const bytes = child.execFileSync(path, args, {
       input: snapshot ?? new Uint8Array(),
       maxBuffer: 9 << 20,
       timeout: 10000,
@@ -78,7 +92,18 @@ function describe(state: State) {
 }
 
 const wasm: Worker = (scenario, snapshot) => {
-  const cell = snapshot ? runtime.restore({ snapshot }) : runtime.start({
+  if ('next' in scenario) {
+    const session = snapshot ? os.js.session.restore({ snapshot }) : os.js.session.create()
+    try {
+      const turn = session.spawn(snapshot ? { source: scenario.next } : {
+        language: 'ts', source: scenario.source,
+      })
+      return { bytes: snapshot ? new Uint8Array() : session.snapshot(), line: describe(turn.state) }
+    } finally {
+      session.close()
+    }
+  }
+  const cell = snapshot ? os.js.restore({ snapshot }) : os.js.spawn({
     language: 'ts', limits: { slice: scenario.slice }, source: scenario.source,
   })
   try {

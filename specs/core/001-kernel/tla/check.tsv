@@ -1,0 +1,12 @@
+# spec	config	expect
+Kernel	kernel	-
+Kernel	kernel-mutation-empty	Policy
+Kernel	kernel-mutation-late	Correlated
+Kernel	kernel-mutation-overwrite	Fifo
+Kernel	kernel-mutation-eof	Drained
+Kernel	kernel-mutation-orphan	Stopped
+Kernel	kernel-mutation-wake	Settles
+Kernel	kernel-mutation-short	Suffix
+Kernel	kernel-witness-drain	NoDrain
+Kernel	kernel-witness-broken	NoBroken
+Kernel	kernel-witness-early-read	NoEarlyRead

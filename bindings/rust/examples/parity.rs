@@ -1,19 +1,54 @@
 //! Exchange checkpoints with the other SDKs through tests/sdk/parity.ts.
 use std::io::{self, Read, Write};
-use zembed::{Call, Event, Language, Limits, Output, Runtime, StartOptions, State, Status, json};
+use zembed::{
+    Call, Event, Language, Limits, Os, Output, SessionOptions, SpawnOptions, State, Status,
+    TurnLimits, TurnOptions, json,
+};
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
-    let runtime = Runtime::new();
+    let os = Os::create(zembed::os::Create::default())?;
     let mut out = io::stdout().lock();
     let mut input = Vec::new();
     io::stdin().take(8 << 20).read_to_end(&mut input)?;
+    let mut args = std::env::args().skip(1);
+    let source = args.next();
+    let slice = args.next();
+    if let Some(next) = args.next() {
+        let mut session = if input.is_empty() {
+            os.js.session().create(SessionOptions::default())?
+        } else {
+            os.js.session().restore(&input)?
+        };
+        let turn = session.spawn(TurnOptions {
+            source: if input.is_empty() {
+                source.as_deref().ok_or("missing source")?
+            } else {
+                &next
+            },
+            language: if input.is_empty() {
+                Language::Ts
+            } else {
+                Language::Js
+            },
+            limits: TurnLimits {
+                slice: slice.ok_or("missing slice")?.parse()?,
+                ..Default::default()
+            },
+        })?;
+        describe(turn.state(), &mut out)?;
+        drop(turn);
+        writeln!(out)?;
+        if input.is_empty() {
+            out.write_all(&session.snapshot()?)?;
+        }
+        return Ok(());
+    }
     if input.is_empty() {
-        let mut args = std::env::args().skip(1);
-        let mut cell = runtime.start(StartOptions {
-            source: &args.next().ok_or("missing source")?,
+        let mut cell = os.js.spawn(SpawnOptions {
+            source: &source.ok_or("missing source")?,
             language: Language::Ts,
             limits: Limits {
-                slice: args.next().ok_or("missing slice")?.parse()?,
+                slice: slice.ok_or("missing slice")?.parse()?,
                 ..Default::default()
             },
             ..Default::default()
@@ -23,7 +58,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         out.write_all(&cell.snapshot()?)?;
         return Ok(());
     }
-    let mut cell = runtime.restore(&input)?;
+    let mut cell = os.js.restore(&input)?;
     describe(cell.state(), &mut out)?;
     for _ in 0..1024 {
         let state = match cell.state().status {

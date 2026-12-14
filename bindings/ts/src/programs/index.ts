@@ -1,0 +1,51 @@
+/** Register embedded programs without starting a cell. @module */
+import { HostError } from '../Os.js'
+import type { CellOptions, Tool } from '../Cell.js'
+
+/** A JavaScript image and the host tools its guests may call. */
+export type JavaScript = {
+  /** Image and policy for the owner's manual cells and sessions. */
+  readonly cells: CellOptions
+  /** Interpreter namespace. */
+  readonly name: 'js'
+  /** Host handlers captured before any asynchronous work. */
+  readonly tools: Readonly<Record<string, Tool>>
+}
+
+/**
+ * Install the built-in JavaScript interpreter. Unsupported image options throw `Os.HostError`.
+ * @example
+ * ```ts
+ * // Run without host tools.
+ * import { Os } from 'zembed'
+ * import { javascript } from 'zembed/programs'
+ *
+ * await using os = await Os.create({ programs: [javascript()] })
+ * await os.js.exec({ source: 'text(6 * 7)' })
+ * ```
+ */
+export function javascript(options: javascript.Options = {}): JavaScript {
+  if (
+    !options ||
+    typeof options !== 'object' ||
+    Array.isArray(options) ||
+    Object.keys(options).some(
+      (key) =>
+        !['image', 'lib', 'limits', 'module', 'sandbox', 'tools', 'typescript'].includes(key),
+    ) ||
+    (options.tools !== undefined &&
+      (!options.tools || typeof options.tools !== 'object' || Array.isArray(options.tools)))
+  )
+    throw new HostError('unsupported')
+  const { tools, ...cells } = options
+  return Object.freeze({ cells, name: 'js', tools: Object.freeze({ ...tools }) })
+}
+
+/** Registration options. */
+export declare namespace javascript {
+  /** Named host calls. */
+  type Options = CellOptions & {
+    /** Expose these handlers to guest code. Each handler enforces its own policy. @default {} */
+    tools?: Readonly<Record<string, Tool>>
+  }
+}

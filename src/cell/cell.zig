@@ -351,15 +351,20 @@ pub const Cell = struct {
     source: []u8 = &.{},
     language: Language = .js,
     prepared: ?Prepared = null,
+    session: bool = false,
     fuel: u64,
     /// The run protocol: which stop the cell is at and what a paused cell continues.
     run: cellrun.State,
     /// The last resolve named no call the cell waits on.
     unknown: bool = false,
+    /// A hard stop has a machine-readable cause independent of guest exception text.
+    limit: Limit = .none,
     all: js.Buffers = undefined,
     limits: Limits,
     owned: ?[]u8,
     mapped: bool,
+
+    pub const Limit = enum(u8) { none, fuel, memory };
 
     /// Bytes for the aligned core block, excluding source, reports and compiler scratch.
     pub fn memoryRequired(limits: Limits) Error!usize {
@@ -378,6 +383,19 @@ pub const Cell = struct {
         var cell = try create(limits, null);
         errdefer cell.close();
         try cell.begin();
+        return cell;
+    }
+
+    /// Start a fresh machine run without sampling host clocks or entropy. The realm image
+    /// starts both clocks at zero. The fuel cap includes the cell prelude.
+    pub fn openIsolated(memory: u64, fuel: u64) Error!Cell {
+        assert(memory >= 1 << 20);
+        assert(fuel > 0);
+        var cell = try create(.{ .memory_bytes = memory, .slice = 10_000, .seed = 1 }, null);
+        cell.vm.compile_gpa = scratch;
+        cell.vm.random_state = 1;
+        cell.fuel = fuel;
+        cell.vm.fuel = fuel;
         return cell;
     }
 
@@ -404,10 +422,7 @@ pub const Cell = struct {
             .gpa = gpa,
             .memory = memory,
             .buffers = buffers,
-            .fuel = if (limits.max_checks == 0)
-                std.math.maxInt(u64)
-            else
-                (limits.max_checks +| 1) *| 10_000,
+            .fuel = budget(limits.max_checks),
             .run = .{ .slice = limits.slice },
             .limits = limits,
         };
@@ -461,6 +476,8 @@ pub const Cell = struct {
             cell.source = &.{};
         }
         cell.unknown = false;
+        cell.limit = .none;
+        cell.session = false;
         cell.run = .{ .slice = cell.limits.slice };
         const engine = cell.vm;
         const copied = cell.all.template;
@@ -531,7 +548,42 @@ pub const Cell = struct {
         return cell.startWithLanguage(context, source, .js);
     }
 
-    /// Only the initial module accepts types. A thaw continues the compiled closure.
+    fn budget(checks: u64) u64 {
+        return if (checks == 0) std.math.maxInt(u64) else (checks +| 1) *| 10_000;
+    }
+
+    /// Install the prelude once. Setup consumes its own bounded run, never a turn's slice.
+    pub fn initSession(cell: *Cell, context: []const u8) State {
+        assert(cell.run.phase == .idle);
+        cell.run.slice = 0;
+        const state = cell.start(context, "");
+        cell.session = state == .done;
+        return state;
+    }
+
+    /// Each turn owns a fresh cellrun. Only the realm and the host bridge persist.
+    /// A suspended or exhausted run never accepts another source or a fuel refill.
+    pub fn turn(cell: *Cell, source: []const u8, language: Language, max_checks: u64, slice: u64) ?State {
+        if (!cell.session or cell.run.phase != .done) return null;
+        const engine = cell.vm;
+        assert(engine.paused.kind == .none);
+        assert(engine.fp == 0);
+        cell.run = .{ .slice = slice };
+        cell.unknown = false;
+        engine.extra_roots[0] = .undefined;
+        const left_now = @min(cell.fuel, budget(max_checks));
+        cell.setFuel(cellrun.step(&cell.run, .{ .start = left_now }));
+        const kind: js.compiler.Kind = if (language == .ts) .typescript_async_script else .async_script;
+        const result = js.evaluate(engine, scratch, source, kind, 2);
+        if (result == .syntax) {
+            _ = cellrun.step(&cell.run, .{ .ran = .{ .outcome = .threw, .left = cell.left() } });
+            cell.run.phase = .done;
+            return cell.syntaxError(source, result.syntax);
+        }
+        return cell.after(result);
+    }
+
+    /// A thaw continues the compiled closure without compiling the source again.
     pub fn startWithLanguage(
         cell: *Cell,
         context: []const u8,
@@ -543,7 +595,7 @@ pub const Cell = struct {
             cell.source.len != 0 and std.mem.eql(u8, cell.source, source) and
             engine.heap.inject == 0 and engine.fuel == cell.fuel;
         if (!same) {
-            const copy = cell.gpa.dupe(u8, source) catch return cell.fail("out of memory");
+            const copy = cell.gpa.dupe(u8, source) catch return cell.fail(.memory);
             if (cell.prepared) |image| cell.gpa.free(image.bytes);
             cell.prepared = null;
             cell.gpa.free(cell.source);
@@ -560,15 +612,16 @@ pub const Cell = struct {
             cell.gpa.free(image.bytes);
             cell.prepared = null;
         };
-        cell.setGlobals() catch return cell.fail("out of memory");
+        cell.setGlobals() catch return cell.fail(.memory);
         assert(engine.realm.host != 0);
         switch (js.call(engine, Value.object(engine.realm.host), .undefined, &.{})) {
             .value => {},
             .threw => |e| return cell.failWith(e),
-            else => return cell.fail("out of memory"),
+            .out_of_fuel => return cell.fail(.fuel),
+            else => return cell.fail(.memory),
         }
-        cell.clearGlobals() catch return cell.fail("out of memory");
-        engine.extra_roots[1] = cell.global("__zc") catch return cell.fail("out of memory");
+        cell.clearGlobals() catch return cell.fail(.memory);
+        engine.extra_roots[1] = cell.global("__zc") catch return cell.fail(.memory);
         const kind: js.compiler.Kind = if (language == .ts) .typescript_module else .module;
         const probe = struct {
             extern "probe" fn tick(mark: u32) void;
@@ -598,20 +651,21 @@ pub const Cell = struct {
         // Context initialization can collect and move the module before its first instruction.
         engine.extra_roots[2] = closure;
         if (engine.sync_call != null) {
-            const bind = cell.global("__zembedBind") catch return cell.fail("missing sandbox image");
-            const sync = js.builtins.newNative(engine, js.builtins.nativeId("%Sandbox%")) catch return cell.fail("out of memory");
+            const bind = cell.global("__zembedBind") catch return cell.fail(.image);
+            const sync = js.builtins.newNative(engine, js.builtins.nativeId("%Sandbox%")) catch return cell.fail(.memory);
             switch (js.call(engine, bind, .undefined, &.{sync})) {
                 .value => {},
                 .threw => |e| return cell.failWith(e),
-                else => return cell.fail("sandbox initialization failed"),
+                else => return cell.fail(.sandbox),
             }
         }
-        const input = engine.heap.utf8(context) catch return cell.fail("out of memory");
+        const input = engine.heap.utf8(context) catch return cell.fail(.memory);
         const configure = engine.elements(engine.extra_roots[3])[11];
         switch (js.call(engine, configure, .undefined, &.{Value.string(input)})) {
             .value => {},
             .threw => |e| return cell.failWith(e),
-            else => return cell.fail("out of memory"),
+            .out_of_fuel => return cell.fail(.fuel),
+            else => return cell.fail(.memory),
         }
         const module = engine.extra_roots[2];
         engine.extra_roots[2] = .undefined;
@@ -653,7 +707,7 @@ pub const Cell = struct {
                 .out_of_fuel => .out_of_fuel,
                 .out_of_memory, .syntax => .out_of_memory,
             };
-            const settled: cellrun.Settled = if (stage == .jobs and kind == .value) switch (engine.obj(engine.extra_roots[0]).b) {
+            const settled: cellrun.Settled = if (stage == .jobs and kind == .value and !cell.hasCalls()) switch (engine.obj(engine.extra_roots[0]).b) {
                 1 => .fulfilled,
                 2 => .rejected,
                 else => .pending,
@@ -672,6 +726,15 @@ pub const Cell = struct {
         unreachable;
     }
 
+    // The fast slot holds a lone call. Overlap moves it into the prelude's waiter map.
+    fn hasCalls(cell: *Cell) bool {
+        if (!cell.session) return false;
+        const slot = cell.vm.elements(cell.vm.extra_roots[3]);
+        assert(slot.len == 13);
+        assert(cell.vm.obj(slot[12]).class == .map);
+        return slot[0] != .undefined or cell.vm.obj(slot[12]).c != 0;
+    }
+
     /// The outcome of a job run, as `js.call` returns one.
     fn jobs(cell: *Cell, status: js.vm.Status) js.Outcome {
         return switch (status) {
@@ -686,7 +749,7 @@ pub const Cell = struct {
     fn stopAt(cell: *Cell, st: cellrun.Stop, outcome: js.Outcome) State {
         const engine = cell.vm;
         switch (st.reason) {
-            .budget => return cell.fail("the cell ran past its step budget"),
+            .budget => return cell.fail(.fuel),
             .unknown_call => {
                 cell.unknown = true;
                 return .waiting;
@@ -696,15 +759,19 @@ pub const Cell = struct {
         switch (st.phase) {
             .paused => return .paused,
             .waiting, .done => {
-                if (!cell.writeReport(null)) return cell.fail("out of memory");
+                if (cell.session and outcome == .exited) return cell.fail(.exited);
+                if (!cell.writeReport(null)) return cell.fail(.memory);
                 return if (st.phase == .done) .done else .waiting;
             },
             .failed => return switch (outcome) {
-                .syntax => |d| cell.syntaxError(d),
+                .syntax => |d| cell.syntaxError(cell.source, d),
                 .threw => |e| cell.failWith(e),
-                .out_of_memory => cell.fail("out of memory"),
-                // A module that settled rejected.
-                else => cell.failWith(engine.obj(engine.extra_roots[0]).value),
+                .out_of_memory => cell.fail(.memory),
+                // A rejected script has drained its jobs. Keep mutations made before the throw.
+                else => blk: {
+                    if (cell.session) cell.run.phase = .done;
+                    break :blk cell.failWith(engine.obj(engine.extra_roots[0]).value);
+                },
             },
             .idle, .running => unreachable,
         }
@@ -729,6 +796,7 @@ pub const Cell = struct {
     /// Writes a snapshot of the cell between two instructions: waiting on nested calls, or
     /// paused. `thaw` reads it in another process.
     pub fn snapshot(cell: *Cell, w: *std.Io.Writer) std.Io.Writer.Error!void {
+        if (cell.session and cell.run.phase == .failed) return error.WriteFailed;
         if (cellrun.step(&cell.run, .snapshot) != .write) return error.WriteFailed;
         // The heap goes out up to its top, so garbage would travel too: a cell holding 20,000
         // small objects wrote 5.1 MB without a collection. A collection marks the whole realm,
@@ -743,19 +811,31 @@ pub const Cell = struct {
         assert(cell.vm.heap.top >= cell.vm.pinned);
         if (cell.vm.heap.top - cell.vm.pinned > snapshot_collect_bytes) js.gc.collect(cell.vm);
         try w.writeInt(u64, cell.run.slice, .little);
-        try w.writeByte(@backingInt(cell.run.phase));
+        try w.writeByte(@backingInt(cell.run.phase) | if (cell.session) session_bit else 0);
         try w.writeByte(@backingInt(cell.run.stage));
         js.snapshot.write(cell.vm, cell.gpa, w, cell.all.template) catch return error.WriteFailed;
     }
 
+    const session_bit: u8 = 0x80;
+
     /// Reject corrupt checkpoints and checkpoints from a different base image.
     pub fn thaw(limits: Limits, bytes: []const u8) (Error || error{InvalidSnapshot})!Cell {
-        if (bytes.len < 10) return error.InvalidSnapshot;
+        return restore(limits, bytes, false);
+    }
+
+    /// A session can also resume between two turns, with no pending report.
+    pub fn thawSession(limits: Limits, bytes: []const u8) (Error || error{InvalidSnapshot})!Cell {
+        return restore(limits, bytes, true);
+    }
+
+    fn restore(limits: Limits, bytes: []const u8, session: bool) (Error || error{InvalidSnapshot})!Cell {
+        if (bytes.len < 10 or (bytes[8] & session_bit != 0) != session) return error.InvalidSnapshot;
         var cell = try create(limits, null);
         errdefer cell.close();
+        cell.session = session;
         cell.run = .{
             .slice = std.mem.readInt(u64, bytes[0..8], .little),
-            .phase = std.enums.fromInt(cellrun.Phase, bytes[8]) orelse return error.InvalidSnapshot,
+            .phase = std.enums.fromInt(cellrun.Phase, bytes[8] & ~session_bit) orelse return error.InvalidSnapshot,
             .stage = std.enums.fromInt(cellrun.Stage, bytes[9]) orelse return error.InvalidSnapshot,
         };
         const own = cell.vm.sources;
@@ -777,6 +857,17 @@ pub const Cell = struct {
             .idle, .running => false,
         };
         if (!consistent) return error.InvalidSnapshot;
+        if (session) {
+            const vm = cell.vm;
+            const root = vm.extra_roots[3];
+            if (cell.run.phase == .failed or !root.isObject() or vm.obj(root).class != .array)
+                return error.InvalidSnapshot;
+            const slot = vm.elements(root);
+            if (slot.len != 13 or !slot[12].isObject() or vm.obj(slot[12]).class != .map)
+                return error.InvalidSnapshot;
+            if (cell.run.phase == .done and (vm.fp != 0 or vm.job_head != vm.job_len or cell.hasCalls()))
+                return error.InvalidSnapshot;
+        }
         // The sources point into `bytes`: the cell keeps its own copy of the cell's source, and
         // the realm's sources as `open` set them.
         const text = cell.vm.sources[2].text;
@@ -901,7 +992,7 @@ pub const Cell = struct {
         const g = Value.object(engine.realm.global);
         const exit = try js.builtins.newNative(engine, js.builtins.nativeId("__intrinsics.exit"));
         try js.vm.setOwn(engine, g, try engine.key("__zc_exit"), exit, js.vm.prop_hidden);
-        engine.extra_roots[3] = try engine.newArray(12);
+        engine.extra_roots[3] = try engine.newArray(13);
         try js.vm.setOwn(engine, g, try engine.key("__zc_slot"), engine.extra_roots[3], js.vm.prop_hidden);
         inline for (.{ "__zc_call", "__zc_settle" }, .{ "__intrinsics.cellCall", "__intrinsics.cellSettle" }) |key, name| {
             try js.vm.setOwn(engine, g, try engine.key(key), try js.builtins.newNative(engine, js.builtins.nativeId(name)), js.vm.prop_hidden);
@@ -935,8 +1026,12 @@ pub const Cell = struct {
         const items = cell.report_bytes.items;
         assert(items[items.len - 1] == '}');
         cell.report_bytes.items.len -= 1;
-        const sep: []const u8 = if (cell.report_bytes.items.len > 1) "," else "";
-        cell.report_bytes.print(cell.gpa, "{s}\"error\":{s}}}", .{ sep, error_json.items }) catch return false;
+        const key: []const u8 = if (items.len > 2) ",\"error\":" else "\"error\":";
+        const out = &cell.report_bytes;
+        out.ensureUnusedCapacity(cell.gpa, key.len + error_json.items.len + 1) catch return false;
+        out.appendSliceAssumeCapacity(key);
+        out.appendSliceAssumeCapacity(error_json.items);
+        out.appendAssumeCapacity('}');
         return true;
     }
 
@@ -948,7 +1043,11 @@ pub const Cell = struct {
         out.clearRetainingCapacity();
         try out.appendSlice(gpa, "{\"calls\":[");
         if (slot[0] != .undefined and slot[4] != .true) {
-            try out.print(gpa, "{{\"id\":{d},\"input\":", .{@as(u64, @intFromFloat(slot[0].asNumber()))});
+            try out.appendSlice(gpa, "{\"id\":");
+            var digits: [20]u8 = undefined;
+            const id: u64 = @intFromFloat(slot[0].asNumber());
+            try out.appendSlice(gpa, digits[0..std.fmt.printInt(&digits, id, 10, .lower, .{})]);
+            try out.appendSlice(gpa, ",\"input\":");
             try escapeJson(gpa, heap, slot[2].payload(), out);
             try out.appendSlice(gpa, ",\"tool\":");
             try escapeJson(gpa, heap, slot[1].payload(), out);
@@ -1017,6 +1116,9 @@ pub const Cell = struct {
     /// Fails the cell with exception `e`: its string form and, for an Error, its stack.
     fn failWith(cell: *Cell, e: Value) State {
         const engine = cell.vm;
+        if (e == Value.object(engine.realm.oom) or
+            (e.isObject() and engine.obj(e).class == .err and engine.obj(e).a == 1))
+            cell.limit = .memory;
         engine.fuel = std.math.maxInt(u64);
         engine.extra_roots[2] = e;
         defer engine.extra_roots[2] = .undefined;
@@ -1026,27 +1128,44 @@ pub const Cell = struct {
                 js.gc.collect(engine);
                 continue;
             };
-        } else return cell.fail("out of memory");
-        if (!cell.writeReport(Value.string(text))) return cell.fail("out of memory");
+        } else return cell.fail(.memory);
+        if (!cell.writeReport(Value.string(text))) return cell.fail(.memory);
         return .failed;
     }
 
-    fn syntaxError(cell: *Cell, d: js.compiler.Diagnostic) State {
+    fn syntaxError(cell: *Cell, source: []const u8, d: js.compiler.Diagnostic) State {
         const engine = cell.vm;
-        const pos = Vm.position(cell.source, d.at);
+        const pos = Vm.position(source, d.at);
         var buf: [512]u8 = undefined;
         const text = if (d.bare)
             std.fmt.bufPrint(&buf, "{s}: {s}", .{ d.name, d.message }) catch "SyntaxError"
         else
             std.fmt.bufPrint(&buf, "SyntaxError: {s}\n    at <cell>:{d}:{d}\n", .{ d.message, pos.line, pos.col }) catch "SyntaxError";
-        const s = engine.heap.utf8(text) catch return cell.fail("out of memory");
-        if (!cell.writeReport(Value.string(s))) return cell.fail("out of memory");
+        const s = engine.heap.utf8(text) catch return cell.fail(.memory);
+        if (!cell.writeReport(Value.string(s))) return cell.fail(.memory);
         return .failed;
     }
 
-    fn fail(cell: *Cell, message: []const u8) State {
+    fn fail(cell: *Cell, comptime cause: enum { fuel, memory, exited, image, sandbox }) State {
+        const message = switch (cause) {
+            .fuel => "the cell ran past its step budget",
+            .memory => "out of memory",
+            .exited => "the session exited",
+            .image => "missing sandbox image",
+            .sandbox => "sandbox initialization failed",
+        };
+        return cell.failure(switch (cause) {
+            .fuel => .fuel,
+            .memory => .memory,
+            else => .none,
+        }, "{\"error\":\"" ++ message ++ "\"}");
+    }
+
+    fn failure(cell: *Cell, limit: Limit, report_json: []const u8) State {
+        if (cell.session) cell.run.phase = .failed;
+        cell.limit = limit;
         cell.report_bytes.clearRetainingCapacity();
-        cell.report_bytes.print(cell.gpa, "{{\"error\":\"{s}\"}}", .{message}) catch {};
+        cell.report_bytes.appendSlice(cell.gpa, report_json) catch {};
         return .failed;
     }
 };
@@ -1082,21 +1201,21 @@ fn escapeJson(gpa: std.mem.Allocator, heap: *js.heap.Heap, s: u32, out: *std.Arr
             '\t' => try out.appendSlice(gpa, "\\t"),
             0x08 => try out.appendSlice(gpa, "\\b"),
             0x0C => try out.appendSlice(gpa, "\\f"),
-            0...0x07, 0x0B, 0x0E...0x1F => try out.print(gpa, "\\u{x:0>4}", .{u}),
-            0xD800...0xDBFF => {
-                const next = if (i + 1 < n) heap.unit(s, i + 1) else 0;
-                if (next >= 0xDC00 and next < 0xE000) {
-                    const cp = 0x10000 + ((@as(u21, u) - 0xD800) << 10) + (next - 0xDC00);
-                    var buf: [4]u8 = undefined;
-                    const len = std.unicode.utf8Encode(cp, &buf) catch unreachable;
-                    try out.appendSlice(gpa, buf[0..len]);
-                    i += 1;
-                } else try out.print(gpa, "\\u{x:0>4}", .{u});
-            },
-            0xDC00...0xDFFF => try out.print(gpa, "\\u{x:0>4}", .{u}),
             else => {
+                var cp: u21 = u;
+                if (u < 32 or (u >= 0xD800 and u < 0xE000)) {
+                    const next = if (i + 1 < n) heap.unit(s, i + 1) else 0;
+                    if (u < 0xD800 or u >= 0xDC00 or next < 0xDC00 or next >= 0xE000) {
+                        var escape: [6]u8 = undefined;
+                        _ = std.fmt.bufPrint(&escape, "\\u{x:0>4}", .{u}) catch unreachable;
+                        try out.appendSlice(gpa, &escape);
+                        continue;
+                    }
+                    cp = 0x10000 + ((cp - 0xD800) << 10) + (next - 0xDC00);
+                    i += 1;
+                }
                 var buf: [4]u8 = undefined;
-                const len = std.unicode.utf8Encode(u, &buf) catch unreachable;
+                const len = std.unicode.utf8Encode(cp, &buf) catch unreachable;
                 try out.appendSlice(gpa, buf[0..len]);
             },
         }

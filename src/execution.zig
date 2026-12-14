@@ -34,7 +34,7 @@ pub fn evaluate(
     };
     // A script's `this` is the global object, strict or not, and a module's is undefined
     // (ECMA-262 16.1.6, ScriptEvaluation, and 16.2.1.6.4, InitializeEnvironment).
-    const this: Value = if (kind == .script) Value.object(engine.realm.global) else .undefined;
+    const this: Value = if (kind.isScript()) Value.object(engine.realm.global) else .undefined;
     return call(engine, closure, this, &.{});
 }
 

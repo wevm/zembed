@@ -7,6 +7,7 @@
   'use strict'
   let pending = []
   const waiters = new Map()
+  slot[12] = waiters
   let output = []
   // Each value as JSON text, so `load` returns a fresh copy, as a structured clone would.
   const values = new Map()

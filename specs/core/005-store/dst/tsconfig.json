@@ -1,0 +1,14 @@
+{
+  "compilerOptions": {
+    "allowImportingTsExtensions": true,
+    "module": "esnext",
+    "moduleResolution": "bundler",
+    "noEmit": true,
+    "noUncheckedIndexedAccess": true,
+    "strict": true,
+    "target": "esnext",
+    "typeRoots": ["../../../../bindings/ts/node_modules/@types"],
+    "types": ["node"]
+  },
+  "include": ["*.ts"]
+}

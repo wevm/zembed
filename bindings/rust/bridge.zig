@@ -47,6 +47,21 @@ export fn zembed_open(out: *?*Cell, limits: Limits) i32 {
     return 0;
 }
 
+export fn zembed_isolated(memory: u32, fuel: u64) ?*Cell {
+    if (memory < 1 << 20 or fuel == 0) return null;
+    const cell = pages.create(Cell) catch return null;
+    cell.* = Cell.openIsolated(memory, fuel) catch {
+        pages.destroy(cell);
+        return null;
+    };
+    cell.tuple_reports = true;
+    return cell;
+}
+
+export fn zembed_limit(cell: *const Cell) u32 {
+    return @backingInt(cell.limit);
+}
+
 export fn zcc_set_host(
     cell: *Cell,
     ctx: ?*anyopaque,
@@ -55,7 +70,7 @@ export fn zcc_set_host(
     cell.setHost(ctx, callback);
 }
 
-export fn zembed_start(
+export fn zembed_spawn(
     cell: *Cell,
     state: *i32,
     language: u32,
@@ -71,10 +86,46 @@ export fn zembed_start(
     return 0;
 }
 
-export fn zembed_restore(out: **Cell, state: *i32, limits: Limits, snapshot: Bytes) i32 {
+export fn zembed_session(cell: *Cell, context: Bytes) i32 {
+    return if (cell.initSession(context.slice()) == .done) 0 else -1;
+}
+
+export fn zembed_turn(
+    cell: *Cell,
+    state: *i32,
+    language: u32,
+    source: Bytes,
+    max_checks: u64,
+    slice: u64,
+) i32 {
+    const lang: backend.Language = switch (language) {
+        0 => .js,
+        1 => .ts,
+        else => return -1,
+    };
+    state.* = @backingInt(cell.turn(source.slice(), lang, max_checks, slice) orelse return -1);
+    return 0;
+}
+
+export fn zembed_idle(cell: *const Cell) i32 {
+    return if (cell.run.phase == .done) 1 else 0;
+}
+
+export fn zembed_restore(
+    out: **Cell,
+    state: *i32,
+    limits: Limits,
+    snapshot: Bytes,
+    session: u32,
+) i32 {
+    if (session > 1) return -1;
     if (snapshot.len > Cell.max_snapshot_bytes) return -1;
     const cell = pages.create(Cell) catch return -1;
-    cell.* = Cell.thaw(limits.native(), snapshot.slice()) catch {
+    const thaw = if (session == 1)
+        Cell.thawSession(limits.native(), snapshot.slice())
+    else
+        Cell.thaw(limits.native(), snapshot.slice());
+    cell.* = thaw catch {
         pages.destroy(cell);
         return -1;
     };
@@ -89,7 +140,9 @@ export fn zembed_restore(out: **Cell, state: *i32, limits: Limits, snapshot: Byt
     cell.tuple_reports = true;
     if (cell.run.phase == .paused) {
         state.* = @backingInt(backend.State.paused);
-    } else if (cell.writeWaiting()) {
+    } else if (session == 1 and cell.run.phase == .done) {
+        state.* = @backingInt(backend.State.done);
+    } else if (cell.run.phase == .waiting and cell.writeWaiting()) {
         state.* = @backingInt(backend.State.waiting);
     } else {
         cell.close();

@@ -1,0 +1,69 @@
+{
+  "about": "Planted bugs in src/cell/cellrun.zig, one per law of specs/javascript/018-cells/README.md. Each must be caught by the lab, and by the integration check in its `check`. tools/mutate.zig applies one at a time to a copy and requires a failure.",
+  "file": "src/cell/cellrun.zig",
+  "code": [
+    {
+      "id": "fuel_past_slice",
+      "breaks": "C1",
+      "find": "    const now = if (slice == 0) left else @min(slice, left);\n    const out: Fuel = .{ .fuel = now, .overdraft = left - now };\n    assert(out.fuel +| out.overdraft == left);\n    assert(slice == 0 or out.fuel <= slice);",
+      "replace": "    const now = if (slice == 0) left else left;\n    const out: Fuel = .{ .fuel = now, .overdraft = left - now };\n    assert(out.fuel +| out.overdraft == left);",
+      "check": [
+        "sim"
+      ]
+    },
+    {
+      "id": "lose_overdraft",
+      "breaks": "C2",
+      "find": "    const out: Fuel = .{ .fuel = now, .overdraft = left - now };\n    assert(out.fuel +| out.overdraft == left);",
+      "replace": "    const out: Fuel = .{ .fuel = now, .overdraft = 0 };",
+      "check": [
+        "sim"
+      ]
+    },
+    {
+      "id": "pause_without_budget",
+      "breaks": "C3",
+      "find": "            if (left == 0) return stop(state, .{ .phase = .failed, .reason = .budget });\n            assert(state.slice != 0);",
+      "replace": "            if (left == std.math.maxInt(u64)) return stop(state, .{ .phase = .failed, .reason = .budget });",
+      "check": [
+        "sim"
+      ]
+    },
+    {
+      "id": "resolve_while_paused",
+      "breaks": "C4",
+      "find": "            if (state.phase != .waiting) return .refused;",
+      "replace": "            if (state.phase != .waiting and state.phase != .paused) return .refused;",
+      "check": [
+        "sim"
+      ]
+    },
+    {
+      "id": "forget_stage",
+      "breaks": "C5",
+      "find": "            return begin(state, state.stage, left);",
+      "replace": "            return begin(state, .module, left);",
+      "check": [
+        "sim"
+      ]
+    },
+    {
+      "id": "proceed_after_end",
+      "breaks": "C6",
+      "find": "            if (state.phase != .paused) return .refused;",
+      "replace": "            if (state.phase != .paused and state.phase != .done) return .refused;",
+      "check": [
+        "sim"
+      ]
+    },
+    {
+      "id": "slice_zero_starves",
+      "breaks": "C7",
+      "find": "    const now = if (slice == 0) left else @min(slice, left);",
+      "replace": "    const now = @min(slice, left);",
+      "check": [
+        "sim"
+      ]
+    }
+  ]
+}

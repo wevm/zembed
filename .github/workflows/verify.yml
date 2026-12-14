@@ -64,20 +64,27 @@ jobs:
     if: >-
       github.event_name == 'push' && github.ref == 'refs/heads/main' &&
       needs.changes.outputs.changed == 'true'
-    needs: [changes, sdk, test262, typescript, verify]
+    needs: [changes, sdk, test262, verify]
     permissions:
       contents: write
       id-token: write
     uses: ./.github/workflows/release.yml
 
   sdk:
-    name: SDKs
+    name: ${{ matrix.name }}
     needs: changes
     if: needs.changes.outputs.changed == 'true'
     concurrency:
       cancel-in-progress: true
-      group: verify-sdk-${{ github.ref }}
+      group: verify-${{ matrix.name }}-${{ github.ref }}
     runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { name: SDKs, group: 'test:sdk' }
+          - { name: Rust, group: 'test:rust' }
+          - { name: TypeScript compiler, group: 'test:ts:conformance' }
     timeout-minutes: 10
 
     steps:
@@ -87,9 +94,10 @@ jobs:
       - name: Install tools
         uses: ./.github/actions/tools
         with:
-          cache: sdk
+          cache: ${{ matrix.name }}
 
       - name: Install pnpm
+        if: matrix.name == 'SDKs'
         uses: wevm/actions/vendor/pnpm/action-setup/viem-wagmi@6b4fb98f9c9354b9cad7356d3b096dd3065093a2 # v1.0.5
         with:
           package_json_file: bindings/ts/package.json
@@ -99,102 +107,164 @@ jobs:
         with:
           node-version: '24'
 
-      - name: Build hosts
+      - name: Run tests
         run: |
-          echo "$(dirname "$ZIG")" >> "$GITHUB_PATH"
-          "$ZIG" build wasm wasm-ts sdk-parity -Dwasm-opt="$WASM_OPT"
-          for lib in web node; do
-            "$ZIG" build wasm wasm-ts test-lib -Dlib="$lib" -p "zig-out/$lib" -Dwasm-opt="$WASM_OPT"
-          done
+          export PATH="$(dirname "$ZIG"):$PATH"
+          zig build ${{ matrix.group }} -j4 -Dwasm-opt="$WASM_OPT" --error-style minimal
 
-      - name: Check Rust
-        run: |
-          cargo fmt --check
-          cargo clippy --locked --all-targets -- -D warnings
-          cargo test --locked --all-targets
-          cargo test --locked --all-targets --features node
-          cargo build --locked --example parity
-          cargo run --locked --example cell
-
-      - name: Rust Wasm
-        run: |
-          rustup target add wasm32-unknown-unknown
-          cargo build --locked --release --target wasm32-unknown-unknown --example cell
-          node --input-type=module <<'JS'
-          import { readFileSync } from 'node:fs'
-          const bytes = readFileSync('target/wasm32-unknown-unknown/release/examples/cell.wasm')
-          const { instance } = await WebAssembly.instantiate(bytes)
-          process.exitCode = instance.exports.main(0, 0)
-          JS
-
-      - name: Check TypeScript
-        working-directory: bindings/ts
-        run: |
-          pnpm install --frozen-lockfile
-          node scripts/version.ts
-          pnpm build
-          pnpm check
-          pnpm check:types
-          pnpm test:coverage
-          pnpm example
-
-      - name: Exchange snapshots
-        run: node tests/sdk/parity.ts
-
-      - name: Test package
-        working-directory: bindings/ts
-        run: |
-          node_modules/.bin/zile publish:prepare
-          trap 'node_modules/.bin/zile publish:post' EXIT
-          consumer=$(mktemp -d)
-          npm pack --pack-destination "$consumer" --silent
-          npm install --prefix "$consumer" --ignore-scripts "$consumer"/*.tgz
-          cp examples/basic.ts "$consumer/"
-          node "$consumer/basic.ts"
-
-  typescript:
-    name: TypeScript compiler
+  # Build both revisions for baseline x86-64. The timing runner can have a different CPU.
+  metric-tools:
+    name: Build metrics
     needs: changes
     if: needs.changes.outputs.changed == 'true'
-    concurrency:
-      cancel-in-progress: true
-      group: verify-typescript-${{ github.ref }}
     runs-on: ubuntu-24.04
-    timeout-minutes: 10
+    timeout-minutes: 5
+    outputs:
+      base: ${{ steps.build.outputs.base }}
 
     steps:
       - name: Clone repository
         uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
 
       - name: Install tools
         uses: ./.github/actions/tools
         with:
-          cache: typescript
+          cache: metric-tools
+
+      - name: Build programs
+        id: build
+        env:
+          BASE: ${{ github.event.pull_request.base.sha }}
+        run: |
+          build() {
+            "$ZIG" build --build-file metrics.zig metric-tools -j4 -Dwasm-opt="$WASM_OPT" \
+              -p "$RUNNER_TEMP/programs/$(git rev-parse HEAD)"
+          }
+          build
+          # Only compare revisions that implement the same benchmark protocol.
+          if [[ -n $BASE ]] && git cat-file -e "$BASE:bench/execution.mjs"; then
+            git worktree add --detach "$RUNNER_TEMP/base" "$BASE"
+            # Apply the same CPU policy to the base revision's own build graph.
+            cp metrics.zig "$RUNNER_TEMP/base/"
+            (cd "$RUNNER_TEMP/base" && build)
+            echo "base=$BASE" >> "$GITHUB_OUTPUT"
+          fi
+          tar -C "$RUNNER_TEMP/programs" -cf programs.tar .
+
+      - name: Upload programs
+        uses: actions/upload-artifact@v4
+        with:
+          name: metric-tools
+          path: programs.tar
+          retention-days: 1
+
+  # A fresh Node process per workload adds 704 launches to an eight-pair comparison.
+  wasm-processes:
+    name: Wasm process metrics
+    needs: metric-tools
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: read
+
+    steps:
+      - name: Install Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+
+      - name: Download programs
+        uses: actions/download-artifact@v4
+        with:
+          name: metric-tools
+
+      - name: Measure isolated workloads in Uphill order
+        env:
+          BASE: ${{ needs.metric-tools.outputs.base }}
+          METRIC_PASS: isolated
+        run: |
+          mkdir programs samples
+          tar -C programs -xf programs.tar
+          measure() {
+            bin="programs/$1/bin"
+            "programs/$GITHUB_SHA/bin/cell-metrics" --zembed "$bin/zembed-cell" \
+              --snap "$bin/cell-snap" --execution "$bin/zembed-cell.wasm" > "samples/$1-$2"
+          }
+          if [[ -n $BASE ]]; then
+            for i in {1..8}; do
+              if (( i % 2 )); then
+                measure "$GITHUB_SHA" "$i"
+                measure "$BASE" "$i"
+              else
+                measure "$BASE" "$i"
+                measure "$GITHUB_SHA" "$i"
+              fi
+            done
+          else
+            for i in {1..5}; do measure "$GITHUB_SHA" "$i"; done
+          fi
+
+      - name: Upload samples
+        uses: actions/upload-artifact@v4
+        with:
+          name: wasm-samples
+          path: samples/
+          retention-days: 1
+
+  # PRs time eight pairs. Run the source packs on another runner while the tools build.
+  source-metrics:
+    name: Source metrics
+    needs: changes
+    if: github.event_name == 'pull_request' && needs.changes.outputs.changed == 'true'
+    continue-on-error: true
+    permissions:
+      contents: read
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+
+    steps:
+      - name: Clone repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Install tools
+        uses: ./.github/actions/tools
+        with:
+          cache: metrics
 
       - name: Install Node
         uses: actions/setup-node@v4
         with:
           node-version: '24'
 
-      - name: Fetch compiler tests
-        run: |
-          for repo in djs ibex; do
-            read -r url rev < <(awk -v name="$repo" '$1 == name { print $2, $3 }' oracle.lock)
-            git init -q "$RUNNER_TEMP/$repo"
-            git -C "$RUNNER_TEMP/$repo" fetch -q --depth=1 "$url" "$rev"
-          done
-          npm install --prefix "$RUNNER_TEMP" --ignore-scripts typescript@6.0.3
+      - name: Install Bun
+        uses: wevm/actions/vendor/oven-sh/setup-bun/v2.2.0@6b4fb98f9c9354b9cad7356d3b096dd3065093a2 # v1.0.5
+        with:
+          bun-version: '1.4.4'
 
-      - name: Compare compilers
+      - name: Compare source metrics
+        env:
+          BASE: ${{ github.event.pull_request.base.sha }}
         run: |
-          NODE_PATH="$RUNNER_TEMP/node_modules" "$ZIG" build typescript type-parity \
-            -Dtype-oracles="$RUNNER_TEMP" -Dtype-count=16384 -Dwasm-opt="$WASM_OPT"
-          "$ZIG" build type-latency -Dwasm-opt="$WASM_OPT"
+          export PATH="$(dirname "$ZIG"):$PATH"
+          yq -i 'del(.cells, .benchmarks, .wasm)' .agents/uphill/uphill.yaml
+          npx --yes uphill@0.0.14 --compare "$BASE"
+          cat .uphill/comment.md >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload source report
+        uses: actions/upload-artifact@v4
+        with:
+          include-hidden-files: true
+          name: source-metrics
+          path: .uphill/report.*
 
   # Uphill publishes trends without blocking releases.
   metrics:
     name: Metrics
-    needs: changes
+    needs: [changes, metric-tools, wasm-processes]
     if: needs.changes.outputs.changed == 'true'
     # One run per ref pushes notes and gh-pages at a time.
     concurrency:
@@ -207,7 +277,7 @@ jobs:
       pages: write
       pull-requests: write
     runs-on: ubuntu-24.04
-    timeout-minutes: 30
+    timeout-minutes: 5
 
     steps:
       # The report draws each metric's trend from main's earlier notes, so the clone takes the
@@ -218,6 +288,7 @@ jobs:
           fetch-depth: 0
 
       - name: Install tools
+        if: github.event_name == 'push'
         uses: ./.github/actions/tools
         with:
           cache: metrics
@@ -229,14 +300,33 @@ jobs:
           node-version: '24'
 
       - name: Install Bun
+        if: github.event_name == 'push'
         uses: wevm/actions/vendor/oven-sh/setup-bun/v2.2.0@6b4fb98f9c9354b9cad7356d3b096dd3065093a2 # v1.0.5
         with:
           bun-version: '1.4.4'
 
+      - name: Download programs
+        uses: actions/download-artifact@v4
+        with:
+          name: metric-tools
+          path: ${{ runner.temp }}
+
+      - name: Download Wasm process samples
+        uses: actions/download-artifact@v4
+        with:
+          name: wasm-samples
+          path: ${{ runner.temp }}/samples
+
       - name: Prepare Uphill
         run: |
-          # Cargo's build script invokes zig by name.
-          echo "$(dirname "$ZIG")" >> "$GITHUB_PATH"
+          mkdir "$RUNNER_TEMP/programs"
+          tar -C "$RUNNER_TEMP/programs" -xf "$RUNNER_TEMP/programs.tar"
+          if [[ $GITHUB_EVENT_NAME == pull_request ]]; then
+            yq -i 'pick(["timeout", "cells", "benchmarks", "wasm"])' .agents/uphill/uphill.yaml
+          else
+            # Main records every category in one note. Cargo invokes zig by name.
+            echo "$(dirname "$ZIG")" >> "$GITHUB_PATH"
+          fi
           git fetch origin 'refs/notes/uphill*:refs/notes/uphill*' || true
           git config user.name 'github-actions[bot]'
           git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
@@ -248,17 +338,26 @@ jobs:
 
       - name: Run Uphill
         uses: wevm/uphill@v0.0.14
+        env:
+          # Both revisions run the same workloads and Node host against their own engines.
+          METRIC_DRIVER: ${{ runner.temp }}/programs/${{ github.sha }}/bin/cell-metrics
+          METRIC_SAMPLES: ${{ runner.temp }}/samples
+          METRIC_TOOLS: ${{ runner.temp }}/programs
         with:
-          args: ${{ github.event_name == 'push' && '--update --note' || '--update' }}
+          args: ${{ github.event_name == 'push' && '--update --note' || '' }}
+          compare: ${{ needs.metric-tools.outputs.base }}
           publish: true
 
       - name: Push notes
         if: github.event_name == 'push'
         run: git push origin 'refs/notes/uphill*:refs/notes/uphill*'
 
+      - name: Check regressions
+        run: jq -e -f bench/regressions.jq .uphill/report.json
+
       - name: Upload baselines
         uses: actions/upload-artifact@v4
-        if: always()
+        if: always() && github.event_name == 'push'
         with:
           include-hidden-files: true
           name: baselines
@@ -292,17 +391,9 @@ jobs:
         with:
           cache: test262
 
-      - name: Fetch Test262
+      - name: Run tests
         if: needs.changes.outputs.changed == 'true'
-        run: |
-          rev=$(awk '$1 == "test262" { print $3 }' oracle.lock)
-          git init -q vendor/test262
-          git -C vendor/test262 fetch -q --depth 1 https://github.com/tc39/test262 "$rev"
-          git -C vendor/test262 checkout -q FETCH_HEAD
-
-      - name: Run Test262
-        if: needs.changes.outputs.changed == 'true'
-        run: '"$ZIG" build test262 -Dtest262-shard=${{ matrix.shard }} --summary failures'
+        run: '"$ZIG" build test:js -Dtest262-shard=${{ matrix.shard }} --error-style minimal'
 
   verify:
     name: ${{ matrix.os.name }} ${{ matrix.part.name }}
@@ -318,10 +409,10 @@ jobs:
           - { name: Linux, runner: ubuntu-24.04 }
           - { name: macOS, runner: macos-15 }
         part:
-          - { name: Checks, args: check-tools examples tidy trace }
-          - { name: Tests, args: test-native jsdiff }
-          - { name: WebAssembly, args: test-hosts wasm budget }
-          - { name: Simulation, args: sim }
+          - { name: Checks, group: 'test:zig:checks' }
+          - { name: Tests, group: 'test:zig:e2e' }
+          - { name: WebAssembly, group: 'test:zig:wasm' }
+          - { name: Simulation, group: 'test:zig:simulation' }
     runs-on: ${{ needs.changes.outputs.changed == 'true' && matrix.os.runner || 'ubuntu-24.04' }}
     timeout-minutes: 15
 
@@ -334,21 +425,15 @@ jobs:
         if: needs.changes.outputs.changed == 'true'
         uses: ./.github/actions/tools
         with:
-          cache: verify-${{ matrix.part.args }}
+          cache: verify-${{ matrix.part.name }}
 
       # Node 22 crashes in WASI fd_write on macOS arm64 during snapshot migration.
       - name: Install Node
         uses: actions/setup-node@v4
-        if: >-
-          needs.changes.outputs.changed == 'true' &&
-          (startsWith(matrix.part.args, 'test-hosts') || contains(matrix.part.args, 'examples'))
+        if: needs.changes.outputs.changed == 'true'
         with:
           node-version: '24'
 
-      - name: Run checks
+      - name: Run tests
         if: needs.changes.outputs.changed == 'true'
-        run: '"$ZIG" build ${{ matrix.part.args }} -j4 -Dwasm-opt="$WASM_OPT" --summary failures'
-
-      - name: Test commit seeds
-        if: needs.changes.outputs.changed == 'true' && matrix.part.args == 'sim'
-        run: '"$ZIG" build sim -Dseed=$((16#${GITHUB_SHA:0:8})) -Dseeds=200 --summary failures'
+        run: '"$ZIG" build ${{ matrix.part.group }} -j4 -Dwasm-opt="$WASM_OPT" --error-style minimal'

@@ -41,6 +41,7 @@
   ],
   "exports": {
     ".": "./src/index.ts",
+    "./programs": "./src/programs/index.ts",
     "./zembed-cell.wasm": "./src/internal/zembed-cell.wasm",
     "./zembed-cell-node.wasm": "./src/internal/zembed-cell-node.wasm",
     "./zembed-cell-node-ts.wasm": "./src/internal/zembed-cell-node-ts.wasm",

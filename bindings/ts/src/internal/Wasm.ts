@@ -3,7 +3,7 @@
  * @module
  */
 import type * as Fs from 'node:fs/promises'
-import type { create as runtime, Sandbox } from '../Runtime.js'
+import type { CellOptions, Sandbox } from '../Cell.js'
 import * as Policy from './Policy.js'
 
 type Start = (cell: number, context: number, size: number, source: number, len: number) => number
@@ -17,15 +17,27 @@ export type Exports = {
   zcc_lib?(): number
   zcc_close(cell: number): void
   zcc_free(ptr: number, len: number): void
+  zcc_isolated(memory: number, fuel: bigint): number
+  zcc_limit(cell: number): number
   zcc_open_sliced(memory: number, checks: bigint, slice: bigint): number
   zcc_proceed(cell: number): number
   zcc_report(cell: number): number
   zcc_report_len(cell: number): number
   zcc_resolve(cell: number, id: number, ptr: number, len: number, failed: number): number
+  zcc_session_init(cell: number, context: number, len: number): number
+  zcc_session_thaw(memory: number, checks: bigint, ptr: number, len: number): number
   zcc_snapshot(cell: number): bigint
   zcc_start: Start
   zcc_start_ts?: Start
   zcc_thaw(memory: number, checks: bigint, ptr: number, len: number): number
+  zcc_turn(
+    cell: number,
+    source: number,
+    len: number,
+    typed: number,
+    checks: bigint,
+    slice: bigint,
+  ): number
   zcc_waiting(cell: number): number
 }
 
@@ -43,11 +55,8 @@ async function compile(lib: number, typed = false) {
   return WebAssembly.compile(await response.arrayBuffer())
 }
 
-/** Instantiate one WASI reactor per runtime. */
-export async function load(
-  options: runtime.Options,
-  policies: Map<number, Sandbox>,
-): Promise<Exports> {
+/** Instantiate one WASI reactor per machine. */
+export async function load(options: CellOptions, policies: Map<number, Sandbox>): Promise<Exports> {
   let lib = 0
   for (const name of options.lib ?? []) {
     const index = ['esnext', 'web', 'node'].indexOf(name)

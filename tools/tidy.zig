@@ -13,6 +13,7 @@
 //! 7. Every `zig` block of `README.md` is lines copied whole from a program in `examples`,
 //!    which `zig build examples` runs, so each example in the README runs as shown.
 //! 8. Each numbered spec follows the section order in `specs/template.md`.
+//! 9. Each TypeScript example in the README creates its own machine.
 //!
 //! zempo's `src/tidy.zig` does the same job.
 const std = @import("std");
@@ -63,7 +64,7 @@ pub fn main(init: std.process.Init) !void {
         const text = try std.Io.Dir.cwd().readFileAlloc(io, path, arena, .limited(16 << 20));
         const chapter = std.mem.startsWith(u8, path, "specs/") and
             std.mem.endsWith(u8, path, "/README.md") and
-            std.mem.countScalar(u8, path, '/') == 2;
+            std.ascii.isDigit(std.fs.path.basename(std.fs.path.dirname(path).?)[0]);
         problems += checkProse(path, text, if (chapter) template else null);
     }
     var programs: std.ArrayList([]const u8) = .empty;
@@ -203,7 +204,7 @@ fn checkProse(path: []const u8, text: []const u8, template: ?[]const u8) usize {
 
 const Source = struct { path: []const u8, text: []const u8 };
 
-/// Each `zig` block of `readme` must appear whole, as consecutive lines, in one of `sources`.
+/// Check each example independently. Setup from an earlier fence does not carry over.
 fn checkReadme(arena: std.mem.Allocator, readme: []const u8, sources: []const Source) !usize {
     var problems: usize = 0;
     var lines = std.mem.splitScalar(u8, readme, '\n');
@@ -218,6 +219,11 @@ fn checkReadme(arena: std.mem.Allocator, readme: []const u8, sources: []const So
         if (block) |b| {
             block = null;
             const body = readme[b.from..at];
+            if (std.mem.eql(u8, b.lang, "ts")) {
+                if (std.mem.indexOf(u8, body, "Os.create(") == null)
+                    problems += report("README.md", b.start, "include Os.create here", b.lang);
+                continue;
+            }
             const needle = try std.mem.concat(arena, u8, &.{ "\n", body });
             const ext = ".zig";
             const found = for (sources) |source| {
@@ -236,7 +242,7 @@ fn checkReadme(arena: std.mem.Allocator, readme: []const u8, sources: []const So
             continue;
         }
         const lang = std.mem.trim(u8, line[3..], " ");
-        block = if (std.mem.eql(u8, lang, "zig")) .{
+        block = if (std.mem.eql(u8, lang, "zig") or std.mem.eql(u8, lang, "ts")) .{
             .lang = lang,
             .start = number,
             .from = offset,

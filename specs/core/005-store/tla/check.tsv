@@ -1,0 +1,10 @@
+# spec	config	expect
+Store	store	-
+Store	store-mutation-stale	Serial
+Store	store-mutation-split	Paired
+Store	store-mutation-latest	Historical
+Store	store-mutation-guess	Expired
+Store	store-mutation-grant	FreshOnly
+Store	store-witness-replay	NoReplay
+Store	store-witness-conflict	NoConflict
+Store	store-witness-expiry	NoExpiry

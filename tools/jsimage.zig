@@ -48,7 +48,10 @@ pub fn main(init: std.process.Init) !void {
         .value => |f| engine.realm.host = f.payload(),
         else => return error.ScriptFailed,
     }
-    if (args.len > 5) try install(engine, io, gpa, args[5..]);
+    if (args.len > 5) {
+        try install(engine, io, gpa, args[5..]);
+        try stripSetupLocations(engine);
+    }
     var source: std.Io.Writer.Allocating = .init(gpa);
     defer source.deinit();
     try js.lz.compressImage(gpa, script, &source.writer);
@@ -79,6 +82,25 @@ pub fn main(init: std.process.Init) !void {
         }
         try std.Io.Dir.cwd().writeFile(io, .{ .sub_path = path, .data = out.written() });
     }
+}
+
+// Source 3 has no text at runtime. Stack frames and Function.toString treat it as native.
+// Keep the prelude, engine specializations and dynamically compiled sources intact.
+fn stripSetupLocations(engine: *js.vm.Vm) !void {
+    const heap = &engine.heap;
+    const empty = try heap.rawCell(.bytes, 0);
+    assert(heap.header(empty).len == 0);
+    var at: u32 = @sizeOf(js.heap.Header);
+    while (at < heap.top) : (at += heap.header(at).size) {
+        if (heap.header(at).kind != .code) continue;
+        const code = heap.code(at);
+        if (code.source != 3 or code.text != 0) continue;
+        code.pos = 0;
+        code.text_start = 0;
+        code.text_end = 0;
+        code.lines = empty;
+    }
+    assert(at == heap.top);
 }
 
 fn install(engine: *js.vm.Vm, io: std.Io, gpa: std.mem.Allocator, inputs: []const [:0]const u8) !void {

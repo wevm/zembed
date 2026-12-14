@@ -7,17 +7,16 @@
 //! fuel slices, nested host calls, and snapshots (`src/cell/cell.zig`). Artifacts: `zembed-cell`,
 //! the cell process, and the lazy path `zembed-cell.wasm`, which the `wasm` step installs.
 //!
-//! Checks: `check` (compile only), `test` (the snapshot reader's corpus and the module graphs),
-//! `examples`, `jsdiff` (cells against their recorded replies), `sim` (the deterministic
-//! simulation), `tidy`, `trace`, `budget` (sizes against
-//! `bench/budgets.zon`), and `verify` (all of these). `spec`, `lab`, `mutate`, `mutants`,
-//! `proofs`, `test262`, `fuzz-snapshot`, and `cell-metrics` run as their own CI jobs.
+//! `test` runs every Verify group. `src/build/tests.zig` groups the same steps by language
+//! and concern. `verify` keeps the offline engine checks. Nightly runs the deeper model checks,
+//! proofs, mutations and fuzz targets separately.
 //!
 //! The spec steps need Java and tla2tools.jar: `-Djava=` and `-Dtla2tools=`, or the `JAVA` and
 //! `TLA2TOOLS_JAR` environment variables. The wasm step needs Binaryen's `wasm-opt`:
 //! `-Dwasm-opt=`, `WASM_OPT`, or `wasm-opt` on `PATH`. `proofs` needs `-Dlean=`. Each fails when
 //! its tool is missing, so no check passes by skipping.
 const std = @import("std");
+const tests = @import("src/build/tests.zig");
 
 const zig_version: std.SemanticVersion = .{ .major = 0, .minor = 17, .patch = 1 };
 
@@ -46,18 +45,27 @@ const Lab = struct {
     deep: bool = false,
 };
 
+// A model precedes its core. Move its entry to packets when the lab can walk real code.
+const models = [_]struct { name: []const u8, dir: []const u8 }{
+    .{ .name = "kernel", .dir = "specs/core/001-kernel" },
+    .{ .name = "volume", .dir = "specs/core/002-volume" },
+    .{ .name = "files", .dir = "specs/core/003-files" },
+    .{ .name = "handoff", .dir = "specs/core/004-handoff" },
+    .{ .name = "store", .dir = "specs/core/005-store" },
+};
+
 const packets = [_]Packet{
     // The arguments are each config's `Budget` and `Slice`.
-    .{ .name = "cellrun", .dir = "specs/018-cells", .labs = &.{
+    .{ .name = "cellrun", .dir = "specs/javascript/018-cells", .labs = &.{
         .{ .config = "cellrun-lab", .args = &.{ "3", "1" } },
         .{ .config = "cellrun-whole", .args = &.{ "4", "0" } },
     }, .module = "src/cell/cellrun.zig" },
     // The arguments are each config's `N` and `R`. The lab drives the whole engine.
-    .{ .name = "jobs", .dir = "specs/011-promises", .labs = &.{
+    .{ .name = "jobs", .dir = "specs/javascript/011-promises", .labs = &.{
         .{ .config = "jobs-lab", .args = &.{ "2", "3" } },
     }, .module = "src/zembed.zig" },
     // The argument is each config's `N`. The lab drives the whole engine with modules.
-    .{ .name = "modules", .dir = "specs/012-modules", .labs = &.{
+    .{ .name = "modules", .dir = "specs/javascript/012-modules", .labs = &.{
         .{ .config = "modules-lab", .args = &.{"2"} },
     }, .module = "src/zembed.zig" },
 };
@@ -69,7 +77,7 @@ const Library = enum { esnext, web, node };
 // Keep library internals in one lexical scope, separate from custom setup scripts.
 fn imageScripts(b: *std.Build, lib: Library, custom: []const std.Build.LazyPath) []const std.Build.LazyPath {
     if (lib == .esnext) return custom;
-    const web = .{ "bind", "utf8", "console", "random", "noble/crypto", "web", "bytes" };
+    const web = .{ "bind", "utf8", "console", "random", "noble/crypto", "idna/data", "web", "bytes" };
     const node = .{
         "buffer",  "host",   "events", "process",     "path",           "fs",     "util",            "assert", "child-process",
         "crypto",  "module", "os",     "querystring", "string-decoder", "timers", "timers-promises", "url",    "zlib",
@@ -209,11 +217,8 @@ pub fn build(b: *std.Build) void {
     const tools = b.step("check-tools", "Compile the cell, test262 runner and labs");
     check.dependOn(tools);
     tools.dependOn(&zembed_cell.step);
-    const test_step = b.step("test", "Run native and cross-host tests");
     const hosts = b.step("test-hosts", "Check migration, wasm fleets and typed cells");
     const native_tests = b.step("test-native", "Run corpora, module graphs and benchmark smoke tests");
-    test_step.dependOn(hosts);
-    test_step.dependOn(native_tests);
 
     const sdk_parity = b.addExecutable(.{
         .name = "sdk-parity",
@@ -230,7 +235,7 @@ pub fn build(b: *std.Build) void {
 
     // Each program in examples/, built against the public modules and run.
     const examples = b.step("examples", "Build and run each example");
-    for ([_][]const u8{ "evaluate", "cell", "sdk" }) |name| {
+    for ([_][]const u8{ "evaluate", "cell", "sdk", "os" }) |name| {
         const exe = b.addExecutable(.{ .name = b.fmt("example-{s}", .{name}), .root_module = b.createModule(.{ .root_source_file = b.path(b.fmt("examples/{s}.zig", .{name})), .target = target, .optimize = optimize, .imports = &.{ .{ .name = "zembed", .module = zembed }, .{ .name = "cell", .module = cell }, .{ .name = "sdk", .module = sdk } } }) });
         check.dependOn(&exe.step);
         examples.dependOn(&parallel(b.addRunArtifact(exe)).step);
@@ -301,10 +306,23 @@ pub fn build(b: *std.Build) void {
     examples.dependOn(&image_test.step);
     b.step("test-image", "Exchange custom image snapshots across hosts").dependOn(&image_test.step);
     const library_test = parallel(b.addSystemCommand(&.{ "node", "--no-warnings" }));
-    library_test.addFileArg(b.path("tests/migration/library.mjs"));
+    library_test.addFileArg(b.path("tests/lib/run.mjs"));
     library_test.addArg(@tagName(lib));
     library_test.addArtifactArg(zembed_cell);
     library_test.addFileArg(cell_wasm);
+    if (lib != .esnext) {
+        const entropy = b.addExecutable(.{
+            .name = "library-entropy",
+            .root_module = b.createModule(.{
+                .root_source_file = b.path("tests/lib/harness/entropy.zig"),
+                .target = target,
+                .optimize = optimize,
+                .imports = &.{.{ .name = "sdk", .module = sdk }},
+            }),
+        });
+        library_test.addArtifactArg(entropy);
+    }
+    hosts.dependOn(&library_test.step);
     b.step("test-lib", "Check the selected library on native and Wasm").dependOn(&library_test.step);
     const wasm_fleet = parallel(b.addSystemCommand(&.{ "node", "--no-warnings" }));
     wasm_fleet.addFileArg(b.path("tests/migration/fleet.mjs"));
@@ -315,27 +333,10 @@ pub fn build(b: *std.Build) void {
     // Stripped, as `zembed-cell` ships, since `cell-metrics` measures it.
     diff_zembed.root_module.strip = true;
     if (b.graph.host.result.os.tag == .linux) diff_zembed.root_module.unwind_tables = .none;
-    const typed = parallel(b.addSystemCommand(&.{ "node", "--no-warnings" }));
-    typed.addFileArg(b.path("tests/migration/typescript.mjs"));
-    typed.addArtifactArg(diff_zembed);
-    typed.addFileArg(cell_wasm);
-    typed.addFileArg(typed_wasm);
-    if (b.option([]const u8, "type-oracles", "Directory with djs and ibex checkouts")) |dir| {
-        typed.addArg(dir);
-        typed.setCwd(b.path("."));
-    }
-    hosts.dependOn(&typed.step);
-    b.step("typescript", "Check typed cells on native and Wasm hosts").dependOn(&typed.step);
     const pairs = hostTool(b, "type-pairs", "tests/migration/pairs.zig", &.{
         .{ .name = "cell", .module = host_cell },
     });
-    const parity = parallel(b.addSystemCommand(&.{ "node", "--no-warnings" }));
-    parity.addFileArg(b.path("tests/migration/parity.mjs"));
-    parity.addArtifactArg(pairs);
-    parity.setCwd(b.path("."));
-    parity.addArg(b.option([]const u8, "type-seed", "First TypeScript seed") orelse "0");
-    parity.addArg(b.option([]const u8, "type-count", "TypeScript cells to compare") orelse "4096");
-    b.step("type-parity", "Compare typed cells with tsc").dependOn(&parity.step);
+    tests.typescript(b, diff_zembed, cell_wasm, typed_wasm, pairs, hosts);
     const jsdiff_exe = devTool(b, "jsdiff", "tools/jsdiff.zig", &.{});
     const jsdiff_run = parallel(b.addRunArtifact(jsdiff_exe));
     jsdiff_run.addArtifactArg(diff_zembed);
@@ -362,15 +363,7 @@ pub fn build(b: *std.Build) void {
     {
         const t262_exe = hostTool(b, "test262", "tools/test262.zig", &.{ .{ .name = "js", .module = host_js }, .{ .name = "cell", .module = host_cell } });
         t262_exe.root_module.link_libc = true;
-        const t262_run = b.addRunArtifact(t262_exe);
-        t262_run.setCwd(b.path("."));
-        t262_run.has_side_effects = true;
-        t262_run.addArg(b.option([]const u8, "test262", "Path to a test262 checkout at djs's pinned commit") orelse "vendor/test262");
-        t262_run.addArg("tests/test262/zembed-failures.txt");
-        if (b.option(bool, "test262-update", "Rewrite tests/test262/zembed-failures.txt") orelse false) t262_run.addArg("--update");
-        if (b.option([]const u8, "test262-only", "Run the test262 tests under one path prefix")) |p| t262_run.addArgs(&.{ "--only", p });
-        if (b.option([]const u8, "test262-shard", "Run only part I of N of the tests, as I/N")) |s| t262_run.addArgs(&.{ "--shard", s });
-        b.step("test262", "Run test262 on the engine over djs's active set").dependOn(&t262_run.step);
+        tests.javascript(b, t262_exe);
         tools.dependOn(&t262_exe.step);
 
         const jsmod_exe = hostTool(b, "jsmod", "tools/jsmod.zig", &.{ .{ .name = "js", .module = host_js }, .{ .name = "cell", .module = host_cell } });
@@ -431,7 +424,25 @@ pub fn build(b: *std.Build) void {
     var last_tree_run: ?*std.Build.Step.Run = null;
     // Host grants have a verdict table but no engine step or state-graph lab.
     if (selected(only_packets, "sandbox")) {
-        _ = modelCheck(b, .{ .step = spec, .exe = tlc_exe, .java = java, .jar = tla2tools, .dir = "specs/032-sandbox/tla", .labs = &.{}, .spec = "Sandbox", .full = full, .rows = only_rows });
+        _ = modelCheck(b, .{ .step = spec, .exe = tlc_exe, .java = java, .jar = tla2tools, .dir = "specs/javascript/032-sandbox/tla", .labs = &.{}, .spec = "Sandbox", .full = full, .rows = only_rows });
+    }
+    for (models) |model| {
+        if (!selected(only_packets, model.name)) continue;
+        _ = modelCheck(b, .{
+            .step = spec,
+            .exe = tlc_exe,
+            .java = java,
+            .jar = tla2tools,
+            .dir = b.pathJoin(&.{ model.dir, "tla" }),
+            .labs = &.{},
+            .spec = capitalized(b, model.name),
+            .full = full,
+            .rows = only_rows,
+        });
+        const run = parallel(b.addRunArtifact(trace_exe));
+        run.setCwd(b.path("."));
+        run.addArgs(&.{ model.dir, "--model" });
+        trace.dependOn(&run.step);
     }
     for (packets) |packet| {
         if (!selected(only_packets, packet.name)) continue;
@@ -490,16 +501,28 @@ pub fn build(b: *std.Build) void {
     // with the Zig core (tests/labs/fuel_lab.zig).
     const proofs = b.step("proofs", "Check the Lean proofs, require each planted bug to break one, and compare the model with the core");
     if (b.option([]const u8, "lean", "Lean 4 for the proofs step")) |lean_exe| {
+        for (models) |model| {
+            const file = b.fmt("{s}/lean/{s}.lean", .{ model.dir, capitalized(b, model.name) });
+            _ = plantAll(b, .{
+                .step = proofs,
+                .exe = mutate_exe,
+                .table = b.pathJoin(&.{ model.dir, "lean/mutations.json" }),
+                .name = b.fmt("proofs-{s}", .{model.name}),
+                .check = &.{ "specs/javascript/018-cells/lean/proofs_check.sh", lean_exe, file },
+                .after = &.{},
+                .shard = mutate_shard,
+            });
+        }
         _ = plantAll(b, .{
             .step = proofs,
             .exe = mutate_exe,
-            .table = "specs/032-sandbox/lean/mutations.json",
+            .table = "specs/javascript/032-sandbox/lean/mutations.json",
             .name = "proofs-sandbox",
-            .check = &.{ "specs/018-cells/lean/proofs_check.sh", lean_exe, "specs/032-sandbox/lean/Sandbox.lean" },
+            .check = &.{ "specs/javascript/018-cells/lean/proofs_check.sh", lean_exe, "specs/javascript/032-sandbox/lean/Sandbox.lean" },
             .after = &.{},
             .shard = mutate_shard,
         });
-        const execution = "specs/018-cells/lean/Execution.lean";
+        const execution = "specs/javascript/018-cells/lean/Execution.lean";
         const register_lab = parallel(b.addSystemCommand(&.{ lean_exe, "--run" }));
         register_lab.addFileArg(b.path(execution));
         register_lab.addArtifactArg(diff_zembed);
@@ -508,24 +531,24 @@ pub fn build(b: *std.Build) void {
         _ = plantAll(b, .{
             .step = proofs,
             .exe = mutate_exe,
-            .table = "specs/018-cells/lean/execution.mutations.json",
+            .table = "specs/javascript/018-cells/lean/execution.mutations.json",
             .name = "proofs-execution",
-            .check = &.{ "specs/018-cells/lean/proofs_check.sh", lean_exe, execution },
+            .check = &.{ "specs/javascript/018-cells/lean/proofs_check.sh", lean_exe, execution },
             .after = &.{},
             .shard = mutate_shard,
         });
-        const proved = parallel(b.addSystemCommand(&.{ lean_exe, "specs/018-cells/lean/Fuel.lean" }));
+        const proved = parallel(b.addSystemCommand(&.{ lean_exe, "specs/javascript/018-cells/lean/Fuel.lean" }));
         proved.setCwd(b.path("."));
-        proved.addFileInput(b.path("specs/018-cells/lean/Fuel.lean"));
+        proved.addFileInput(b.path("specs/javascript/018-cells/lean/Fuel.lean"));
         proved.expectStdOutEqual("");
         proofs.dependOn(&proved.step);
-        _ = plantAll(b, .{ .step = proofs, .exe = mutate_exe, .table = "specs/018-cells/lean/proofs.mutations.json", .name = "proofs-cellrun", .check = &.{ "specs/018-cells/lean/proofs_check.sh", lean_exe }, .after = &.{}, .shard = mutate_shard });
+        _ = plantAll(b, .{ .step = proofs, .exe = mutate_exe, .table = "specs/javascript/018-cells/lean/proofs.mutations.json", .name = "proofs-cellrun", .check = &.{ "specs/javascript/018-cells/lean/proofs_check.sh", lean_exe }, .after = &.{}, .shard = mutate_shard });
         const fuel_lab = b.addExecutable(.{ .name = "fuel_lab", .root_module = b.createModule(.{ .root_source_file = b.path("tests/labs/fuel_lab.zig"), .target = b.graph.host, .optimize = .ReleaseSafe, .imports = &.{.{ .name = "cellrun", .module = b.createModule(.{ .root_source_file = b.path("src/cell/cellrun.zig"), .target = b.graph.host, .optimize = .ReleaseSafe }) }} }) });
         const fuel_run = parallel(b.addRunArtifact(fuel_lab));
         fuel_run.setCwd(b.path("."));
-        fuel_run.addArgs(&.{ lean_exe, "specs/018-cells/lean/Fuel.lean" });
+        fuel_run.addArgs(&.{ lean_exe, "specs/javascript/018-cells/lean/Fuel.lean" });
         proofs.dependOn(&fuel_run.step);
-        _ = plantAll(b, .{ .step = proofs, .exe = mutate_exe, .table = "specs/018-cells/lean/fuel.mutations.json", .name = "fuel-cellrun", .check = &.{ "tests/labs/fuel_check.sh", b.graph.zig_exe, lean_exe }, .after = &.{}, .shard = mutate_shard });
+        _ = plantAll(b, .{ .step = proofs, .exe = mutate_exe, .table = "specs/javascript/018-cells/lean/fuel.mutations.json", .name = "fuel-cellrun", .check = &.{ "tests/labs/fuel_check.sh", b.graph.zig_exe, lean_exe }, .after = &.{}, .shard = mutate_shard });
     } else proofs.dependOn(&b.addFail("the proofs step needs -Dlean=PATH to Lean 4").step);
 
     // The deterministic simulation (tests/sim/zembed.zig) over seeds `-Dseed` to `-Dseed + -Dseeds`.
@@ -544,7 +567,7 @@ pub fn build(b: *std.Build) void {
     const Sim = struct { seeds: u64, gate_seeds: u64, mutate_seeds: u64, tables: []const []const u8 };
     const sim: Sim = .{ .seeds = 4000, .gate_seeds = 400, .mutate_seeds = 200, .tables = &.{
         "tests/sim/zembed",
-        "specs/018-cells/dst/zembed_cell",
+        "specs/javascript/018-cells/dst/zembed_cell",
         "tests/sim/zembed_engine",
         "tests/sim/zembed_strings",
         "tests/sim/zembed_run",
@@ -582,6 +605,7 @@ pub fn build(b: *std.Build) void {
             sim_step.dependOn(&run.step);
             start += size;
         }
+        tests.simulation(b, exe, sim_step);
         var offset: u32 = 0;
         if (selected(only_packets, "sim-zembed")) for (sim.tables, 0..) |table, index| {
             const sim_check: []const []const u8 = &.{ "tests/sim/zembed_check.sh", b.graph.zig_exe, "0", b.fmt("{d}", .{sim.mutate_seeds}) };
@@ -623,10 +647,17 @@ pub fn build(b: *std.Build) void {
     // cells build ReleaseSafe and stripped, as `zembed-cell` ships, whatever the command line's mode.
     const runner = hostTool(b, "cell-metrics", "bench/cells.zig", &.{});
     const snap = hostTool(b, "cell-snap", "bench/cell_snap.zig", &.{.{ .name = "backend", .module = host_cell }});
+    const binaries = b.step("metric-tools", "Install the programs Uphill runs in paired rounds");
+    for ([_]*std.Build.Step.Compile{ runner, diff_zembed, snap }) |exe| {
+        binaries.dependOn(&b.addInstallArtifact(exe, .{}).step);
+    }
+    binaries.dependOn(wasm_step);
+    binaries.dependOn(typed_step);
     const cell_metrics_run = b.addRunArtifact(runner);
+    const metrics = b.addRunArtifact(runner);
     const bench = b.addRunArtifact(runner);
     const smoke = parallel(b.addRunArtifact(runner));
-    for ([_]*std.Build.Step.Run{ cell_metrics_run, bench, smoke }) |run| {
+    for ([_]*std.Build.Step.Run{ cell_metrics_run, metrics, bench, smoke }) |run| {
         run.addArg("--zembed");
         run.addArtifactArg(diff_zembed);
         run.addArg("--snap");
@@ -634,6 +665,9 @@ pub fn build(b: *std.Build) void {
         run.setCwd(b.path("."));
         run.has_side_effects = true;
     }
+    metrics.addArg("--execution");
+    metrics.addFileArg(cell_wasm);
+    b.step("bench-metrics", "Time native and Wasm benchmarks for Uphill").dependOn(&metrics.step);
     bench.addArgs(&.{ "--bench", "3" });
     bench.addPassthruArgs();
     b.step("bench", "Compare workload time and peak memory on local JS engines").dependOn(&bench.step);
@@ -657,7 +691,8 @@ pub fn build(b: *std.Build) void {
     b.step("cell-metrics", "Measure cells on the engine, djs, and ibex for Uphill").dependOn(&cell_metrics_run.step);
 
     const verify = b.step("verify", "Compile everything and run the integration checks");
-    for ([_]*std.Build.Step{ check, test_step, examples, jsdiff, sim_step, tidy, trace, wasm_step, budget }) |s| verify.dependOn(s);
+    for ([_]*std.Build.Step{ check, hosts, native_tests, examples, jsdiff, sim_step, tidy, trace, wasm_step, budget }) |s| verify.dependOn(s);
+    tests.groups(b, wasm_opt);
 }
 
 /// The cell on the engine for `target`, with the realm image it restores.
@@ -733,7 +768,7 @@ const Verdicts = struct {
     exe: *std.Build.Step.Compile,
     java: []const u8,
     jar: ?[]const u8,
-    /// `specs/<packet>/tla`, from the repository root.
+    /// `specs/<series>/<chapter>/tla`, from the repository root.
     dir: []const u8,
     /// The configs whose state graphs the packet's lab walks.
     labs: []const Lab,

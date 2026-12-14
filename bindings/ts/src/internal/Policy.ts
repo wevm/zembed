@@ -1,6 +1,14 @@
 /** Resolve host permissions before a guest can emit its first event. @module */
 import * as Errors from '../Errors.js'
-import type { create, Json, run, Sandbox, Tool } from '../Runtime.js'
+import type { CellOptions, exec, Json, Sandbox, Tool } from '../Cell.js'
+
+/** One program's captured policy and owner lifetime. */
+export type Defaults = CellOptions & {
+  /** Owner cancellation also interrupts a running session. */
+  signal: AbortSignal
+  /** Only the owner installs callbacks. */
+  tools: Readonly<Record<string, Tool>>
+}
 
 function deny(): never {
   throw new Errors.HostError('invalid-policy', 'Invalid or expanded runtime policy.')
@@ -70,7 +78,7 @@ function grants(input: Sandbox, base?: Sandbox): Sandbox {
   return result
 }
 
-function registry(input: NonNullable<run.Options['tools']>, base?: run.Options['tools']) {
+function registry(input: NonNullable<exec.Options['tools']>, base?: exec.Options['tools']) {
   const tools = { ...input }
   for (const [name, handler] of Object.entries(tools)) {
     if (name === '__zembedFetch' || typeof handler !== 'function') deny()
@@ -80,12 +88,12 @@ function registry(input: NonNullable<run.Options['tools']>, base?: run.Options['
 }
 
 /** Capture configuration before the first await. */
-export function defaults(options: create.Options): create.Options {
+export function defaults(options: Defaults): Defaults {
   if (options.image && options.module) deny()
   const config = { ...options }
   if (options.lib) config.lib = [...options.lib]
-  if (options.tools) config.tools = registry(options.tools)
-  if (options.sandbox) config.sandbox = grants(options.sandbox)
+  config.tools = registry(options.tools)
+  config.sandbox = grants(options.sandbox ?? {})
   if (options.limits) {
     config.limits = { ...options.limits }
     for (const value of Object.values(config.limits))
@@ -97,12 +105,15 @@ export function defaults(options: create.Options): create.Options {
 }
 
 /** An explicit map replaces inherited grants. Resource caps inherit field by field. */
-export function resolve(base: create.Options, input: run.Options): run.Options {
+export function resolve(base: Defaults, input: exec.Options): exec.Options {
   const options = { ...input }
   const limits = { ...base.limits, ...input.limits }
+  if (limits.memoryBytes !== undefined && limits.memoryBytes > 0xffffffff)
+    throw new Errors.HostError('invalid-limit', 'Invalid cell limit.')
   if (limits.memoryBytes !== undefined && limits.memoryBytes < 1 << 20) deny()
   if (base.limits?.maxChecks && (!limits.maxChecks || limits.maxChecks > base.limits.maxChecks))
     deny()
+  if (base.limits?.slice && (!limits.slice || limits.slice > base.limits.slice)) deny()
   if (
     base.limits?.memoryBytes !== undefined &&
     (limits.memoryBytes ?? Infinity) > base.limits.memoryBytes

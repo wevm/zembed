@@ -1,0 +1,36 @@
+{
+  "about": "Planted bugs in src/cell/cell.zig, the cell's slices, snapshots, and seeds, that tests/sim/zembed.zig must catch. tools/mutate.zig applies one at a time to a copy and requires tests/sim/zembed_check.sh to fail.",
+  "file": "src/cell/cell.zig",
+  "code": [
+    {
+      "id": "typed_slice",
+      "breaks": "a typed cell keeps its language under slicing",
+      "find": "if (language == .ts) .typescript_module else .module;",
+      "replace": "if (language == .ts and cell.run.slice == 0) .typescript_module else .module;"
+    },
+    {
+      "id": "stale_context",
+      "breaks": "a recycled module reads the current stored values",
+      "find": "return cell.launch(image.closure, context);",
+      "replace": "return cell.launch(image.closure, empty_context);"
+    },
+    {
+      "id": "stage_not_saved",
+      "breaks": "a thawed cell continues the stage it paused in",
+      "find": "try w.writeByte(@backingInt(cell.run.stage));",
+      "replace": "try w.writeByte(1);"
+    },
+    {
+      "id": "phase_not_restored",
+      "breaks": "a thawed cell stops where the snapshot's cell stopped",
+      "find": ".phase = std.enums.fromInt(cellrun.Phase, bytes[8] & ~session_bit) orelse return error.InvalidSnapshot,",
+      "replace": ".phase = .paused,"
+    },
+    {
+      "id": "fixed_seed",
+      "breaks": "fresh cells draw separate Math.random sequences",
+      "find": "engine.random_state = if (limits.seed != 0) limits.seed else drawSeed();",
+      "replace": "engine.random_state = if (limits.seed != 0) limits.seed else 0x9E3779B97F4A7C15;"
+    }
+  ]
+}

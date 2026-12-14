@@ -5,34 +5,40 @@ use std::{
     pin::pin,
     task::{Context, Poll, Waker},
 };
-use zembed::{Limits, Output, RunOptions, Runtime, RuntimeOptions, StartOptions, Status, Tool};
+use zembed::{ExecOptions, Limits, Os, Output, SessionOptions, Status, Tool, TurnOptions, os};
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let echo: Tool<'static> = Box::new(|_, value| Box::pin(async move { Ok(value) }));
-    let runtime = Runtime::with_options(RuntimeOptions {
-        tools: Some([("echo".into(), echo)].into()),
-        limits: Some(Limits {
-            max_checks: 10,
+    let os = Os::create(os::Create {
+        programs: [os::Program {
+            tools: [("echo".into(), echo)].into(),
+            limits: Limits {
+                max_checks: 10,
+                ..Default::default()
+            },
+            #[cfg(feature = "node")]
+            sandbox: zembed::Sandbox {
+                env: [
+                    ("LABEL".into(), "hello".into()),
+                    ("OTHER".into(), "private".into()),
+                ]
+                .into(),
+                ..Default::default()
+            },
             ..Default::default()
-        }),
+        }],
+        ..Default::default()
+    })?;
+    let mut session = os.js.session().create(SessionOptions {
         #[cfg(feature = "node")]
-        sandbox: zembed::Sandbox {
-            env: [
-                ("LABEL".into(), "hello".into()),
-                ("OTHER".into(), "private".into()),
-            ]
-            .into(),
+        sandbox: zembed::Grants {
+            env: Some(vec!["LABEL".into()]),
             ..Default::default()
         },
         ..Default::default()
-    });
-    let mut run = pin!(runtime.run(RunOptions {
-        start: StartOptions {
-            #[cfg(feature = "node")]
-            sandbox: zembed::Grants {
-                env: Some(vec!["LABEL".into()]),
-                ..Default::default()
-            },
+    })?;
+    let mut run = pin!(session.exec(ExecOptions {
+        spawn: TurnOptions {
             source: if cfg!(feature = "node") {
                 "text(await tools.echo(process.env.OTHER ?? process.env.LABEL))"
             } else {

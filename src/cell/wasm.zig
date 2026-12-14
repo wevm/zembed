@@ -13,6 +13,8 @@
 //!   `Cell.Limits` of these values.
 //! - `zcc_open_sliced` takes a third argument, the fuel per slice. A pause returns 3.
 //!   `zcc_proceed(cell)` continues it or returns -1 at any other stop.
+//! - `zcc_isolated(memory_bytes, fuel)` opens a fresh cell with a fixed clock and seed.
+//!   `zcc_limit(cell)` distinguishes fuel (1) and heap (2) from guest failure (0).
 //! - `zcc_waiting(cell)` replaces the report with all outstanding calls at a wait. After
 //!   restore from a pause, earlier calls become visible only once the cell waits again.
 //! - `zcc_recycle(cell) -> 0 or -1`: `Cell.recycle`, which makes a cell that ended a fresh one
@@ -94,6 +96,20 @@ export fn zcc_open_sliced(memory_bytes: u32, max_checks: u64, slice: u64) ?*Cell
     return cell;
 }
 
+export fn zcc_isolated(memory_bytes: u32, fuel: u64) ?*Cell {
+    if (memory_bytes < 1 << 20 or fuel == 0) return null;
+    const cell = gpa.create(Cell) catch return null;
+    cell.* = Cell.openIsolated(memory_bytes, fuel) catch {
+        gpa.destroy(cell);
+        return null;
+    };
+    return cell;
+}
+
+export fn zcc_limit(cell: *const Cell) u32 {
+    return @backingInt(cell.limit);
+}
+
 export fn zcc_proceed(cell: *Cell) i32 {
     const state = cell.proceed() catch return -1;
     return @intCast(@backingInt(state));
@@ -107,6 +123,18 @@ export fn zcc_recycle(cell: *Cell) i32 {
 export fn zcc_close(cell: *Cell) void {
     cell.close();
     gpa.destroy(cell);
+}
+
+export fn zcc_session_init(cell: *Cell, context: ?[*]const u8, len: u32) i32 {
+    if (cell.run.phase != .idle) return -1;
+    return @backingInt(cell.initSession(bytesOf(context, len)));
+}
+
+export fn zcc_turn(cell: *Cell, source: ?[*]const u8, len: u32, typed: u32, checks: u64, slice: u64) i32 {
+    if (typed > @intFromBool(zembed_typescript)) return -1;
+    const language: @import("backend").Language = if (typed == 0) .js else .ts;
+    const state = cell.turn(bytesOf(source, len), language, checks, slice) orelse return -1;
+    return @backingInt(state);
 }
 
 export fn zcc_start(
@@ -176,19 +204,27 @@ export fn zcc_snapshot(cell: *Cell) u64 {
 }
 
 export fn zcc_thaw(memory_bytes: u32, max_checks: u64, bytes: ?[*]const u8, len: u32) ?*Cell {
+    return thaw(memory_bytes, max_checks, bytesOf(bytes, len), false);
+}
+
+export fn zcc_session_thaw(memory_bytes: u32, max_checks: u64, bytes: ?[*]const u8, len: u32) ?*Cell {
+    return thaw(memory_bytes, max_checks, bytesOf(bytes, len), true);
+}
+
+fn thaw(memory_bytes: u32, max_checks: u64, bytes: []const u8, session: bool) ?*Cell {
     if (comptime @hasDecl(Cell, "thaw")) {
         const cell = gpa.create(Cell) catch return null;
         const limits: @import("backend").Limits = .{
             .memory_bytes = memory_bytes,
             .max_checks = max_checks,
         };
-        cell.* = Cell.thaw(limits, bytesOf(bytes, len)) catch {
+        cell.* = (if (session) Cell.thawSession(limits, bytes) else Cell.thaw(limits, bytes)) catch {
             gpa.destroy(cell);
             return null;
         };
         cell.vm.fuel = @min(cell.vm.fuel, cell.fuel);
         cell.vm.fuel_overdraft = @min(cell.vm.fuel_overdraft, cell.fuel - cell.vm.fuel);
-        if (cell.run.phase == .paused) return cell;
+        if (cell.run.phase == .paused or (session and cell.run.phase == .done)) return cell;
         if (!cell.writeWaiting()) {
             cell.close();
             gpa.destroy(cell);

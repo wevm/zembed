@@ -1,37 +1,73 @@
 # Specs
 
-- [000 · Overview](000-overview/README.md)
-- [001 · Values](001-values/README.md)
-- [002 · Heap](002-heap/README.md)
-- [003 · Compiler](003-compiler/README.md)
-- [004 · Bytecode](004-bytecode/README.md)
-- [005 · Register stack](005-register-stack/README.md)
-- [006 · Function calls](006-function-calls/README.md)
-- [007 · Garbage collection](007-garbage-collection/README.md)
-- [008 · Shared realms](008-shared-realms/README.md)
-- [009 · Objects](009-objects/README.md)
-- [010 · Generators](010-generators/README.md)
-- [011 · Promises and the job queue](011-promises/README.md)
-- [012 · Modules](012-modules/README.md)
-- [013 · Fuel](013-fuel/README.md)
-- [014 · Transient tiering](014-transient-tiering/README.md)
-- [015 · Snapshots](015-snapshots/README.md)
-- [016 · Shape-delta compression](016-shape-delta-compression/README.md)
-- [017 · Embedding](017-embedding/README.md)
-- [018 · Cells](018-cells/README.md)
-- [019 · Dispatch](019-dispatch/README.md)
-- [020 · Instruction retry](020-instruction-retry/README.md)
-- [021 · Loop specialization](021-loop-specialization/README.md)
-- [022 · Reconstructive execution](022-reconstructive-execution/README.md)
-- [023 · Arrays and collections](023-arrays-and-collections/README.md)
-- [024 · Binary data](024-binary-data/README.md)
-- [025 · Numbers](025-numbers/README.md)
-- [026 · Strings](026-strings/README.md)
-- [027 · Regular expressions](027-regular-expressions/README.md)
-- [028 · JSON](028-json/README.md)
-- [029 · Realm images](029-realm-images/README.md)
-- [030 · Restore validation](030-restore-validation/README.md)
-- [031 · Prepared modules](031-prepared-modules/README.md)
-- [032 · Sandbox](032-sandbox/README.md)
+Each chapter defines a contract. Its research paper explains the design choices and tradeoffs.
+Start with [the machine](core/000-overview/research/), [private storage](core/003-files/research/)
+or [JavaScript](javascript/000-overview/research/). Each paper ends with the evidence behind it.
+
+## Core
+
+- [000 · Machine overview](core/000-overview/README.md)
+- [001 · Kernel and jobs](core/001-kernel/README.md) and [HTTP transport](core/001-kernel/README.md#http-transport)
+- [002 · Volume commits and the filesystem program](core/002-volume/README.md)
+- [003 · File identity and storage](core/003-files/README.md)
+- [004 · Publication and handoff](core/004-handoff/README.md)
+- [005 · Durable store](core/005-store/README.md)
+
+## Programs
+
+### JavaScript
+
+- [JS-000 · JavaScript engine](javascript/000-overview/README.md)
+- [JS-001 · Values](javascript/001-values/README.md)
+- [JS-002 · Heap](javascript/002-heap/README.md)
+- [JS-003 · Compiler](javascript/003-compiler/README.md)
+- [JS-004 · Bytecode](javascript/004-bytecode/README.md)
+- [JS-005 · Register stack](javascript/005-register-stack/README.md)
+- [JS-006 · Function calls](javascript/006-function-calls/README.md)
+- [JS-007 · Garbage collection](javascript/007-garbage-collection/README.md)
+- [JS-008 · Shared realms](javascript/008-shared-realms/README.md)
+- [JS-009 · Objects](javascript/009-objects/README.md)
+- [JS-010 · Generators](javascript/010-generators/README.md)
+- [JS-011 · Promises and the job queue](javascript/011-promises/README.md)
+- [JS-012 · Modules](javascript/012-modules/README.md)
+- [JS-013 · Fuel](javascript/013-fuel/README.md)
+- [JS-014 · Transient tiering](javascript/014-transient-tiering/README.md)
+- [JS-015 · Snapshots](javascript/015-snapshots/README.md)
+- [JS-016 · Shape-delta compression](javascript/016-shape-delta-compression/README.md)
+- [JS-017 · Embedding](javascript/017-embedding/README.md)
+- [JS-018 · Cells](javascript/018-cells/README.md)
+- [JS-019 · Dispatch](javascript/019-dispatch/README.md)
+- [JS-020 · Instruction retry](javascript/020-instruction-retry/README.md)
+- [JS-021 · Loop specialization](javascript/021-loop-specialization/README.md)
+- [JS-022 · Reconstructive execution](javascript/022-reconstructive-execution/README.md)
+- [JS-023 · Arrays and collections](javascript/023-arrays-and-collections/README.md)
+- [JS-024 · Binary data](javascript/024-binary-data/README.md)
+- [JS-025 · Numbers](javascript/025-numbers/README.md)
+- [JS-026 · Strings](javascript/026-strings/README.md)
+- [JS-027 · Regular expressions](javascript/027-regular-expressions/README.md)
+- [JS-028 · JSON](javascript/028-json/README.md)
+- [JS-029 · Realm images](javascript/029-realm-images/README.md)
+- [JS-030 · Restore validation](javascript/030-restore-validation/README.md)
+- [JS-031 · Prepared modules](javascript/031-prepared-modules/README.md)
+- [JS-032 · Sandbox](javascript/032-sandbox/README.md)
+- [Host callbacks](core/001-kernel/README.md#authority)
+
+### Shell
+
+- [SH-000 · Shell and utilities](shell/000-overview/README.md)
+
+### Python
+
+- [PY-000 · Python interpreter](python/000-overview/README.md)
+
+### Commands
+
+- [Direct commands](core/001-kernel/README.md#direct-commands)
+
+### Filesystem
+
+- [`os.fs` methods](core/002-volume/README.md#file-surfaces)
+
+---
 
 [Spec template](template.md)

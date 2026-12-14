@@ -139,29 +139,32 @@ pub noinline fn run(vm: *vm_mod.Vm, bytes: []const u8, locals: [*]Value, consts:
         };
         if (!enter) break;
         for (body) |i| {
-            if (i.op == .make_object) {
-                if (!appendRecord(vm, &loop, &regs, i.a)) break :iterations;
-                continue;
-            }
-            const a = regs[i.a];
-            const b = if (i.op == .get_elem) 0 else regs[i.b];
+            // A record carries a key and a lookup carries a mask, not register operands.
             regs[i.dst] = switch (i.op) {
+                .make_object => {
+                    if (!appendRecord(vm, &loop, &regs, i.a)) break :iterations;
+                    continue;
+                },
                 .delete_elem => blk: {
                     const remove = builtins.table[builtins.nativeId("Map.prototype.delete")].f;
-                    const hit = remove(vm, loop.output.?, &.{Value.number(a)}) catch unreachable;
-                    break :blk if (hit == .true) b + 1 else b;
+                    const key = Value.number(regs[i.a]);
+                    const hit = remove(vm, loop.output.?, &.{key}) catch unreachable;
+                    break :blk if (hit == .true) regs[i.b] + 1 else regs[i.b];
                 },
-                .set_loc => a,
-                .inc => a + 1,
-                .dec => a - 1,
-                .add => a + b,
-                .sub => a - b,
-                .mul => a * b,
-                .div => a / b,
-                .call_method => @sqrt(a),
-                .get_elem => @floatFromInt(loop.lengths[@import("number.zig").toUint32(a) & i.b]),
-                .band => ops.numeric(.band, a, b),
-                .mod, .bor, .bxor, .shl, .sar, .shr => ops.numeric(i.op, a, b),
+                .set_loc => regs[i.a],
+                .inc => regs[i.a] + 1,
+                .dec => regs[i.a] - 1,
+                .add => regs[i.a] + regs[i.b],
+                .sub => regs[i.a] - regs[i.b],
+                .mul => regs[i.a] * regs[i.b],
+                .div => regs[i.a] / regs[i.b],
+                .call_method => @sqrt(regs[i.a]),
+                .get_elem => blk: {
+                    const index = @import("number.zig").toUint32(regs[i.a]) & i.b;
+                    break :blk @floatFromInt(loop.lengths[index]);
+                },
+                .band => ops.numeric(.band, regs[i.a], regs[i.b]),
+                .mod, .bor, .bxor, .shl, .sar, .shr => ops.numeric(i.op, regs[i.a], regs[i.b]),
                 else => unreachable,
             };
         }

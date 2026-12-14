@@ -5,6 +5,7 @@
 
 /** Host operation that failed before the cell could return its next state. */
 export type Code =
+  | 'busy'
   | 'closed'
   | 'invalid-json'
   | 'invalid-limit'
@@ -14,6 +15,7 @@ export type Code =
   | 'not-paused'
   | 'out-of-memory'
   | 'report-limit'
+  | 'session-unavailable'
   | 'timer-limit'
   | 'unknown-call'
   | 'unsupported-language'
