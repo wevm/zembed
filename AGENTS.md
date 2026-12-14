@@ -382,8 +382,8 @@ Apply its writing rules, not its dictionary.
 - **Research diagrams.** Open each research paper and supporting study with a concrete ASCII diagram after the problem statement. In the paper, trace one example through the design before `## Evidence`. In a study, show the experiment and its control. Label the decision, what changes and the observable result. Distinguish proposals and rejected paths from current behavior.
 - **Diagram review.** Use a `text` fence, spaces and at most 76 columns. Read the diagram without the surrounding prose. Check arrow alignment, values and outcomes against the cited source.
 - **Evidence.** Put sources, experiments and measurements under `## Evidence` at the end of the paper. Link longer studies in `research/evidence/` from that section. Cite primary sources and revisions. Include the workload, controls, results, limits and reproduction steps. Distinguish prototypes from SDK behavior.
-- **README.** Start with a runnable sandbox example. Show installation, programs, scoped access and recovery. Link the manual for details.
-- **Programs.** Document only shipped programs in the README. Keep proposals in their owning specs.
+- **README.** Show usage and installation. Link the manual for guides on scoped access and recovery.
+- **Programs.** List programs in the README with a short description and status. Mark future programs as planned and link their specs. Show usage only for available programs.
 - **Usage examples.** Each TypeScript example must stand alone. Include imports, `await using sandbox = await Sandbox.create({ ... })` with inline options and the program or tool call. Copy each `zig` block verbatim from a program in `examples/`.
 - Keep a paragraph to one topic. In a record, at most six sentences. In a guide or README, two or three sentences and at most 50 words.
 - Use bullets for enumerable content, tables for comparisons and mappings, and a numbered list for steps. Start each item of a list of topics with a bold label.

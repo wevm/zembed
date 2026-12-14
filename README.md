@@ -19,9 +19,9 @@
 
 Zembed is an embeddable sandbox for agents. A sandbox combines [programs](#programs) that let an agent run code, work with files and call [actions](#register-an-action) the application provides.
 
-An application can use the TypeScript, Zig or Rust SDK to register programs, configure the [filesystem](#filesystem) and [set permissions and resource limits](#scope-a-task-and-set-limits) for each task.
+An application can use the TypeScript, Zig or Rust SDK to register programs, configure the filesystem and [set permissions and resource limits](site/src/content/permissions.md) for each task.
 
-For example, the [JavaScript program](#javascript) enables **Code Mode**. The agent writes a single script that calls several actions and returns only the result the model needs.
+For example, the [JavaScript program](#usage) enables **Code Mode**. The agent writes a single script that calls several actions and returns only the result the model needs.
 
 ## Quick Prompt
 
@@ -114,152 +114,15 @@ Use [`sandbox.js.new_session()`](bindings/rust/examples/session.rs) to keep bind
 
 ## Programs
 
-`Sandbox.create()` installs JavaScript and a private filesystem. Explicit registrations add custom programs or replace matching defaults. Duplicate registrations fail.
+Programs work together inside a sandbox. For example, a script can read a list of products, look up prices through a custom program and save the total to a file.
 
-To install only the listed programs, use [`zembed/lite`](bindings/ts/examples/files.ts), [Zig `Sandbox.createLite`](examples/files.zig) or [Rust `Sandbox::create_lite`](bindings/rust/examples/files.rs). Lite starts empty. On either entry, `scope({ programs: [] })` disables all programs.
-
-| Program | Register | What it does |
+| Program | Description | Status |
 | :--- | :--- | :--- |
-| [JavaScript](#javascript) | `javascript` | Runs a fresh script or keeps a session across turns. |
-| [Filesystem](#filesystem) | `fs` | Shares private files across runs and supports guarded edits. |
-| [Custom](#usage) | `program` | Exposes named host actions to scripts and the application. |
-
-### Scope a task and set limits
-
-Keep the owner in the application. Pass a [view](site/src/content/permissions.md) to each task. A view can remove programs, restrict private paths or lower the fuel and memory ceilings.
-
-```ts
-import { Sandbox } from 'zembed'
-
-await using sandbox = await Sandbox.create({ files: { '/work/price': '21' } })
-const view = sandbox.scope({
-  programs: ['js', 'fs'],
-  permissions: { read: ['/work/price'], write: [] },
-  limits: { fuel: 100_000, memoryBytes: 8 << 20 },
-})
-try {
-  console.log(view.capabilities)
-  const result = await view.js.exec({
-    source: `
-      const price = await sandbox.fs.readText({ path: 'price' })
-      text(2 * Number(price.text))
-    `,
-  })
-  console.log(result.status, result.output)
-} finally {
-  view.revoke()
-}
-```
-
-`capabilities` reports `limits`, languages and custom programs. With `fs`, it also reports `cwd` and private file `permissions`. `view.revoke()` expires the view and all its descendants. The owner and sibling views remain usable.
-
-Fuel measures interpreter work, not elapsed time. Use an [abort signal](site/src/content/cancellation.md) for a deadline. The sandbox has 256 concurrent handler slots. A handler runs with host authority and must validate its input.
-
-### JavaScript
-
-Fresh runs accept erasable TypeScript by default. Register `javascript({ typescript: false })` for JavaScript alone. Manual cells and session turns default to JavaScript and take `language: 'ts'` for TypeScript.
-
-In [Code Mode](#usage), JavaScript calls the programs the harness registers. Each `sandbox.js.exec` starts a fresh cell. [`sandbox.js.session.create()`](bindings/ts/examples/basic.ts) keeps variables across turns, while `sandbox.js.spawn` and `sandbox.js.restore` let the harness drive a cell manually.
-
-```ts
-import { Sandbox } from 'zembed'
-
-await using sandbox = await Sandbox.create()
-const result = await sandbox.js.exec({ source: 'text(6 * 7)' })
-console.log(result.output)
-```
-
-### Save and restore a session
-
-Use a [session](site/src/content/sessions.md) when a later turn needs a variable from an earlier turn. Save a snapshot before closing the session. The restored turn prints `42`.
-
-```ts
-import { Sandbox } from 'zembed'
-
-await using sandbox = await Sandbox.create()
-const session = sandbox.js.session.create()
-const snapshot = await (async () => {
-  try {
-    await session.exec({ source: 'globalThis.count = 41' })
-    return session.snapshot()
-  } finally {
-    session.close()
-  }
-})()
-const resumed = sandbox.js.session.restore({ snapshot })
-try {
-  console.log((await resumed.exec({ source: 'text(++count)' })).output)
-} finally {
-  resumed.close()
-}
-```
-
-### Settle a pending call
-
-Use `spawn` for manual approval. A guest call through `tools` waits for the application instead of dispatching a registered action. Check the pending operation and input before calling `resolve` or `reject` with its ID.
-
-```ts
-import { Sandbox } from 'zembed'
-
-await using sandbox = await Sandbox.create()
-const cell = sandbox.js.spawn({ source: 'text(await tools.approve(42))' })
-try {
-  const call = cell.state.pending[0]
-  if (call?.type !== 'tool' || call.name !== 'approve') throw Error('Unexpected call')
-  const state = call.input === 42
-    ? cell.resolve({ id: call.id, value: true })
-    : cell.reject({ id: call.id, message: 'Declined' })
-  console.log(state.status, state.events)
-} finally {
-  cell.close()
-}
-```
-
-The guest emits `true`. For an external write, [record the outcome](site/src/content/recovery.md) before delivering it. A snapshot alone cannot establish whether a service committed a write.
-
-### Filesystem
-
-The filesystem program exposes a private `/work` to the harness without starting the interpreter. Views share files until the owner closes. The tree never touches host files or enters JavaScript snapshots.
-
-`readText` returns a file reference that identifies the path, volume version and byte range. If a peer writes anywhere on the volume, `edit` returns `conflict` without writing. The [TypeScript](bindings/ts/examples/files.ts), [Zig](examples/files.zig) and [Rust](bindings/rust/examples/files.rs) examples use this guard.
-
-```ts
-import { Sandbox } from 'zembed/lite'
-import { fs } from 'zembed/programs'
-
-await using sandbox = await Sandbox.create({
-  files: { '/work/price.txt': '19' },
-  programs: [fs()],
-})
-
-const { file } = await sandbox.fs.readText({ path: 'price.txt' })
-const result = await sandbox.fs.edit({ file, oldText: '19', newText: '21' })
-console.log(result.status)
-```
-
-#### Private file stores
-
-Pass a [store](site/src/content/stores.md) to keep `/work` and edit receipts across owners. `memory()` lasts for one process. `sqlite(db, { key })` survives a restart with the same local database and key. JavaScript starts fresh.
-
-```ts
-import * as assert from 'node:assert/strict'
-import { Sandbox } from 'zembed'
-import { memory } from 'zembed/stores'
-
-const store = memory()
-await using sandbox = await Sandbox.create({ files: { '/work/log': 'A' }, store })
-const { file } = await sandbox.fs.readText({ path: 'log' })
-const request = { sequence: 1, stream: 'review' }
-const first = await sandbox.fs.edit({ file, newText: 'B', oldText: 'A', request })
-
-await using next = await Sandbox.restore({ store })
-await next.fs.appendFile({ data: 'C', path: 'log' })
-const retry = await next.fs.edit({ file, newText: 'B', oldText: 'A', request })
-assert.deepEqual(retry, first)
-assert.equal((await next.fs.readText({ path: 'log' })).text, 'BC')
-```
-
-`Sandbox.restore` claims the existing files and stops the old owner from writing. The [TypeScript](bindings/ts/examples/store.ts), [Zig](examples/store.zig) and [Rust](bindings/rust/examples/store.rs) examples repeat the original edit after a later append. The retry returns the saved result and leaves `BC` intact.
+| [JavaScript](#usage) | An interpreter for JavaScript and erasable TypeScript that lets scripts call other sandbox programs. | Built in by default |
+| [Filesystem](bindings/ts/examples/files.ts) | A private workspace where the application and agent can read, write and share files across runs. | Built in by default |
+| [Custom programs](#register-an-action) | Actions the application makes available to agents, such as searching a catalog or looking up a price. | Available |
+| [Shell](specs/shell/000-overview/README.md) | A command interpreter for running utilities, connecting them with pipes and redirecting output to files. | Planned |
+| [Python](specs/python/000-overview/README.md) | A Python interpreter that runs scripts inside the sandbox without a host Python installation. | Planned |
 
 ## Comparison
 
