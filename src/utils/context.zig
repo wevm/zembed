@@ -12,6 +12,7 @@ pub const Context = struct {
     err: *std.Io.Writer,
     allocator: std.mem.Allocator,
     files: []const Entry = &.{},
+    nodes: []const @import("node.zig").Node = &.{},
     targets: []const Target = &.{},
     env: []const Entry = &.{},
     entropy: []const u8 = "",
