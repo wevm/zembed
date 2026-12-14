@@ -21,6 +21,14 @@ The SQLite adapters key each hop by owner, exchange ID and hop number. They comp
 the exact binding and planner bytes before consulting the remaining quota. A fresh claim
 increments `used` and inserts a pending row in one `BEGIN IMMEDIATE` transaction.
 
+Replay reads a committed WAL snapshot without taking the writer lock. A miss grants no rights.
+The claimant takes the lock and repeats the lookup before it charges quota. If another owner won
+the race, the second lookup returns that row's outcome, uncertainty or conflict.
+
+Both writes keep `synchronous=FULL`. The claim commits before transport starts. The outcome
+commits before delivery. A failed rollback cannot authorize replay from an open transaction.
+The [ledger comparison](../../../bench/network/ledger.md) measures each path separately.
+
 The transaction requires `used` below both the original owner ceiling and the current
 scope ceiling. A refusal inserts nothing. Each committed reservation costs one slot, even
 if the process dies before dispatch. Saving an outcome only replaces a matching null value.
@@ -98,6 +106,10 @@ The [remote test](../../../tests/network/remote.mjs) captures four exchanges fro
 The SDK sends the same packets to a second Git repository. Both repositories publish the same ref.
 The reference shell owns negotiation and checkout. The SDK owns only the HTTP exchanges.
 
+The [negotiation test](../../../tests/network/negotiate.mjs) runs an independent Git v0 client
+through a loopback proxy and the SDK. It compares the requested commit, checkout and push with
+Nanocode. A second Git client repeats the operation from SQLite without contacting the backend.
+
 The [cancellation test](../../../tests/network/cancel.ts) uses TLS. It aborts after the server accepts
 a binary POST or publishes a Git tag. Each socket closes before the owner exits. A new owner reports
 `uncertain` without a second send, even with one unused reservation.
@@ -108,6 +120,7 @@ zig build wasm-net
 python3 bench/network/build.py
 node --import ./bindings/ts/scripts/resolve.ts tests/network/hops.ts
 node --import ./bindings/ts/scripts/resolve.ts tests/network/remote.mjs
+node --import ./bindings/ts/scripts/resolve.ts tests/network/negotiate.mjs
 node --import ./bindings/ts/scripts/resolve.ts tests/network/cancel.ts
 ```
 
@@ -116,6 +129,10 @@ node --import ./bindings/ts/scripts/resolve.ts tests/network/cancel.ts
 The Zig program leaves a binary response, a timeout and a pending claim. Rust and
 TypeScript replay those rows and refuse a fourth dispatch. The test uses the module
 arguments from `sdk-store` to link the native SDK without changing the shared build graph.
+
+The [native comparison](../../../tests/network/native.mjs) sends the same 32 KiB POST and Git
+discovery, upload and push through Zig and Rust. Each pushes a pack into an empty repository.
+The other native SDK and TypeScript reopen each journal while another writer holds uncommitted changes.
 
 ```sh
 # Run from the repository root after staging the TypeScript Wasm images.
@@ -128,7 +145,31 @@ zig-out/bin/network-sqlite "$ZEMBED_NET_ZIG_DB"
 cargo test --locked --features sqlite --test network -- --include-ignored
 node --import ./bindings/ts/scripts/resolve.ts tests/network/reopen.ts "$ZEMBED_NET_ZIG_DB"
 node --import ./bindings/ts/scripts/resolve.ts tests/network/crash.ts
+sh tests/network/native.sh
 ```
+
+### Run Nanocode's Git seeds through the Rust SDK
+
+The [driver](../../../tests/network/gate.rs) runs seeds 0 through 199 directly and through the SDK.
+It compares each trace digest and all Git counters. The [launcher](../../../bench/network/gate.py)
+wraps one call in a temporary copy of the pinned `gitremote.rs`. The judge and server stay intact.
+
+The simulator negotiates each operation. The driver maps its HTTP origin to `https://sim.test`
+and keeps synthetic challenge headers inside the simulator. Only an approved SDK hop with matching
+method, path and bytes can invoke the in-memory server. No socket or real credential enters this gate.
+
+Each of 3,483 exchanges commits one outcome and replays it once. A second dispatch fails the check.
+The driver compares each response with the SDK result before the simulator consumes it.
+The direct judge also catches all ten Git mutations over 200 seeds each, as in Nanocode's
+[canary table](https://github.com/nanocodexyz/nanocode/blob/3bd6e6f9e1b4343e962145e738f57ea18c12ac04/bin/nanocode-sim/cfo.sh#L210-L219).
+
+```sh
+# Use the pinned sibling checkout and cached Rust dependencies from the checks above.
+python3 -B bench/network/gate.py
+```
+
+The [standalone judges](../../../bench/network/seeds.md) also run Nanocode's Git and workspace
+crash simulations without an SDK. Only the Git comparison above routes sends through zembed.
 
 ## References
 

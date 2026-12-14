@@ -17,6 +17,7 @@ extern fn sqlite3_prepare_v2(*Db, [*:0]const u8, c_int, *?*Stmt, ?*anyopaque) c_
 extern fn sqlite3_finalize(*Stmt) c_int;
 extern fn sqlite3_step(*Stmt) c_int;
 extern fn sqlite3_changes(*Db) c_int;
+extern fn sqlite3_get_autocommit(*Db) c_int;
 extern fn sqlite3_bind_blob(*Stmt, c_int, [*]const u8, c_int, ?*anyopaque) c_int;
 extern fn sqlite3_bind_int64(*Stmt, c_int, i64) c_int;
 extern fn sqlite3_column_int64(*Stmt, c_int) i64;
@@ -79,7 +80,8 @@ fn open(gpa: Allocator, options: Options, ceiling: ?u32) Error!Self {
     if (sqlite3_step(mode) != row or sqlite3_column_bytes(mode, 0) != 3) return error.Storage;
     const name = sqlite3_column_blob(mode, 0) orelse return error.Storage;
     if (!std.mem.eql(u8, name[0..3], "wal") or sqlite3_step(mode) != done) return error.Storage;
-    try exec(db, "PRAGMA synchronous=FULL; BEGIN IMMEDIATE");
+    try exec(db, "PRAGMA synchronous=FULL");
+    try exec(db, if (ceiling != null) "BEGIN IMMEDIATE" else "BEGIN");
     errdefer exec(db, "ROLLBACK") catch {};
     if (ceiling != null) try exec(db, schema);
     const stmt = try prepare(db, if (ceiling != null)
@@ -160,11 +162,7 @@ fn claim(ctx: ?*anyopaque, io: Io, arena: Allocator, effect: Net.Effect) Io.Canc
     return self.reserve(arena, effect) catch .uncertain;
 }
 
-fn reserve(self: *Self, arena: Allocator, effect: Net.Effect) Error!Net.Claim {
-    const db = self.db;
-    try exec(db, "BEGIN IMMEDIATE");
-    var committed = false;
-    defer if (!committed) exec(db, "ROLLBACK") catch {};
+fn prior(self: *Self, arena: Allocator, effect: Net.Effect) Error!?Net.Claim {
     const read = try self.hopStatement(effect,
         \\SELECT binding=?4 AND plan=?5,outcome FROM zembed_net_hops
         \\WHERE owner=?1 AND id=?2 AND hop=?3
@@ -180,9 +178,20 @@ fn reserve(self: *Self, arena: Allocator, effect: Net.Effect) Error!Net.Claim {
             const ptr = sqlite3_column_blob(read, 1) orelse return .uncertain;
             return decode(arena, ptr[0..@intCast(len)]) catch .uncertain;
         },
-        done => {},
+        done => return null,
         else => return error.Storage,
     }
+}
+
+fn reserve(self: *Self, arena: Allocator, effect: Net.Effect) Error!Net.Claim {
+    const db = self.db;
+    if (sqlite3_get_autocommit(db) == 0) return error.Storage;
+    // The first snapshot can replay but cannot grant a send. Recheck misses under the lock.
+    if (try self.prior(arena, effect)) |result| return result;
+    try exec(db, "BEGIN IMMEDIATE");
+    var committed = false;
+    defer if (!committed) exec(db, "ROLLBACK") catch {};
+    if (try self.prior(arena, effect)) |result| return result;
     const charge = try prepare(db,
         \\UPDATE zembed_net_owners SET used=used+1 WHERE owner=? AND used<ceiling AND used<?
     );
@@ -205,6 +214,7 @@ fn finish(ctx: ?*anyopaque, io: Io, effect: Net.Effect, outcome: Net.Outcome) Io
     const self: *Self = @ptrCast(@alignCast(ctx.?));
     try self.mutex.lock(io);
     defer self.mutex.unlock(io);
+    if (sqlite3_get_autocommit(self.db) == 0) return false;
     var out = Io.Writer.Allocating.init(self.gpa);
     defer out.deinit();
     encode(&out.writer, outcome) catch return false;

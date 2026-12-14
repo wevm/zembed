@@ -260,13 +260,16 @@ function callbacks(db: import('node:sqlite').DatabaseSync, owner: Uint8Array): J
   }
   return {
     async claim(effect) {
+      if (db.isTransaction) throw new HostError('uncertain')
       const { ceiling, hop } = effect
       const id = encoder.encode(effect.id)
       const binding = encoder.encode(effect.binding)
       const plan = encoder.encode(effect.plan)
-      db.exec('BEGIN IMMEDIATE')
+      // A committed row needs no writer lock. Only a second miss under that lock can reserve.
+      const prior = read.get(binding, plan, owner, id, hop)
+      if (!prior) db.exec('BEGIN IMMEDIATE')
       try {
-        const row = read.get(binding, plan, owner, id, hop)
+        const row = prior ?? read.get(binding, plan, owner, id, hop)
         if (row) {
           if (!row.matches) return { status: 'conflict' }
           if (!(row.outcome instanceof Uint8Array)) return { status: 'uncertain' }
@@ -283,6 +286,7 @@ function callbacks(db: import('node:sqlite').DatabaseSync, owner: Uint8Array): J
     },
     close,
     async finish(effect, outcome) {
+      if (db.isTransaction) throw new HostError('uncertain')
       const { binding, hop, id, plan } = effect
       const result = save.run(
         encoder.encode(encode(outcome)),

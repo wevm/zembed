@@ -1,7 +1,8 @@
 # HTTPS clients and planner overhead
 
 For the scoped SDK with SQLite and the pinned reference shell, use the
-[binary POST and Git comparison](matched.md). This page isolates the planner instead.
+[binary POST and Git comparison](matched.md). The [ledger comparison](ledger.md) measures
+fresh claims and replay under contention. This page isolates the planner instead.
 
 This comparison measures the cost of adding Zig request planning to Node HTTPS.
 `direct` takes a fixed GET request. `zig` plans the same request through `zembed-net.wasm`

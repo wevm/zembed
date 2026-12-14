@@ -15,6 +15,7 @@ unsafe extern "C" {
     fn sqlite3_close(db: Handle) -> i32;
     fn sqlite3_busy_timeout(db: Handle, ms: i32) -> i32;
     fn sqlite3_changes(db: Handle) -> i32;
+    fn sqlite3_get_autocommit(db: Handle) -> i32;
     fn sqlite3_prepare_v2(
         db: Handle,
         sql: *const c_char,
@@ -85,6 +86,11 @@ impl Db {
         .ok_or(Error::Uncertain)?;
         db.execute(c"PRAGMA synchronous=FULL", &[])?;
         Ok(db)
+    }
+
+    pub(super) fn autocommit(&self) -> bool {
+        // SAFETY: The journal mutex excludes concurrent operations on the open handle.
+        unsafe { sqlite3_get_autocommit(self.0) != 0 }
     }
 
     pub(super) fn transaction<T>(

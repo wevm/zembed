@@ -78,8 +78,8 @@ impl SqliteJournal {
         let owner = self.owner.as_bytes();
         let id = key.id.as_bytes();
         let binding = key.binding.as_bytes();
-        db.transaction(|db| {
-            if let Some(prior) = db.query(
+        let prior = |db: &mut Db| {
+            db.query(
                 c"SELECT binding,plan,outcome FROM zembed_net_hops
                   WHERE owner=? AND id=? AND hop=?",
                 &[Blob(owner), Blob(id), Int(key.hop)],
@@ -89,8 +89,21 @@ impl SqliteJournal {
                     }
                     row.blob(2)?.map_or(Ok(Claim::Uncertain), decode)
                 },
-            )? {
-                return Ok(prior);
+            )
+        };
+        // Never replay an uncommitted outcome after a failed rollback.
+        if !db.autocommit() {
+            return Claim::Uncertain;
+        }
+        // A WAL snapshot can replay a committed row. Only a miss under the lock can reserve.
+        match prior(&mut db) {
+            Ok(Some(result)) => return result,
+            Err(_) => return Claim::Uncertain,
+            Ok(None) => {}
+        }
+        db.transaction(|db| {
+            if let Some(result) = prior(db)? {
+                return Ok(result);
             }
             if !db.execute(
                 c"UPDATE zembed_net_owners SET used=used+1 WHERE owner=?

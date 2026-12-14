@@ -59,6 +59,8 @@ using db = Net.sqlite(options)
 
 Zig exposes `Net.Sqlite.create` and `reopen` with `-lsqlite3`. Pass `journal.host()` to the owner. Rust exposes `os::net::SqliteJournal` with the `sqlite` feature. Delegate `Host::claim` and `Host::finish` to it. Bare Wasm needs an external durable host.
 
+SQLite can replay a committed reply while another writer holds the database. A pending claim still returns `uncertain` until the writer commits its outcome. A fresh claim rechecks the key under the writer lock before it spends a slot.
+
 Keep the database and its journal files private and outside guest mounts. They contain request and response bytes. Never roll them back, delete pending rows or replace the owner after a crash. A lost reply can mean the service accepted the POST. Never retry it under a new ID.
 
 ### Keep authority in the host

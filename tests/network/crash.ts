@@ -16,6 +16,9 @@ const receipt = Uint8Array.of(128, 13, 0, 255)
 
 async function owner(file: string, options: { action: string; endpoint: string; id: string }) {
   const { action, endpoint, id } = options
+  // A concurrent writer must not hide a receipt that survived SIGKILL.
+  using writer = action === 'saved' ? new sql.DatabaseSync(file) : null
+  writer?.exec('BEGIN IMMEDIATE; UPDATE zembed_net_hops SET outcome=NULL')
   const journal = sqlite({ path: file, owner: 'tenant' })
   let status: string | undefined
   const host: Net.Host = {
