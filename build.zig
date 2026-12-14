@@ -85,12 +85,7 @@ fn imageScripts(b: *std.Build, lib: Library, custom: []const std.Build.LazyPath)
     };
     var parts: std.ArrayList([]const u8) = .empty;
     parts.append(b.allocator, "(() => { 'use strict';") catch @panic("OOM");
-    // Nanocode's decoder compiles modules to guest functions under the cell's own limits.
-    parts.append(
-        b.allocator,
-        "Object.defineProperty(globalThis, 'WebAssembly', { writable: true, configurable: true, value: (function(WebAssembly) {\n" ++
-            @embedFile("src/lib/wasm/runtime.js") ++ "\n})({}) });",
-    ) catch @panic("OOM");
+    parts.append(b.allocator, @embedFile("src/lib/wasm/load.js")) catch @panic("OOM");
     inline for (web ++ node, 0..) |file, i| {
         if (i < web.len or lib == .node) {
             parts.append(b.allocator, @embedFile("src/lib/" ++ file ++ ".js")) catch @panic("OOM");
@@ -98,9 +93,13 @@ fn imageScripts(b: *std.Build, lib: Library, custom: []const std.Build.LazyPath)
     }
     parts.append(b.allocator, "})();") catch @panic("OOM");
     const source = std.mem.join(b.allocator, "\n", parts.items) catch @panic("OOM");
-    const scripts = b.allocator.alloc(std.Build.LazyPath, custom.len + 1) catch @panic("OOM");
-    scripts[0] = b.addWriteFiles().add("library.js", source);
-    @memcpy(scripts[1..], custom);
+    const scripts = b.allocator.alloc(std.Build.LazyPath, custom.len + 2) catch @panic("OOM");
+    const decoder = "// Deferred initializer.\n" ++
+        "Object.defineProperty(globalThis, 'WebAssembly', { writable: true, configurable: true, value: (function(WebAssembly) {\n" ++
+        @embedFile("src/lib/wasm/runtime.js") ++ "\n})({}) });";
+    scripts[0] = b.addWriteFiles().add("decoder.js", decoder);
+    scripts[1] = b.addWriteFiles().add("library.js", source);
+    @memcpy(scripts[2..], custom);
     return scripts;
 }
 

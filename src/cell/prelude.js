@@ -3,7 +3,7 @@
 // with resolve, so a cell suspends between host round trips with no thread and no callback.
 // `context` is JSON from the engine: the session's stored values, the bytes left for more, and
 // the deferred tools' `ALL_TOOLS` entries.
-(function (g, exit, slot, callHost, settle) {
+globalThis.__zc_boot = function (g, exit, slot, callHost, settle) {
   'use strict'
   let pending = []
   const waiters = new Map()
@@ -265,4 +265,4 @@
     yielded = true
   }
   g.exit = exit
-})(globalThis, __zc_exit, __zc_slot, __zc_call, __zc_settle)
+}

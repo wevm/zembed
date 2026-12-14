@@ -4,6 +4,9 @@ const backend = @import("backend");
 const Cell = backend.Cell;
 const pages = if (@import("builtin").cpu.arch.isWasm()) std.heap.wasm_allocator else std.heap.page_allocator;
 
+// Rust recycles owned cells on both targets.
+pub const reuse_modules = true;
+
 comptime {
     _ = @import("fs_bridge");
 }

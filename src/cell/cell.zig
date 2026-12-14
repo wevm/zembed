@@ -35,6 +35,7 @@ const pages = if (is_wasm) std.heap.wasm_allocator else std.heap.page_allocator;
 /// The compiler's scratch for one evaluation.
 const scratch = if (is_wasm) std.heap.wasm_allocator else std.heap.smp_allocator;
 const is_wasm = @import("builtin").cpu.arch.isWasm();
+const reuse_modules = !is_wasm or (@hasDecl(@import("root"), "reuse_modules") and @import("root").reuse_modules);
 const realm_image = @import("realm_image");
 const image_script = if (@hasDecl(realm_image, "scripts") and realm_image.scripts.len != 0) loadScript else null;
 
@@ -493,7 +494,7 @@ pub const Cell = struct {
     /// Keep 64 KiB past the realm warm, or 256 KiB when the module repeats.
     pub fn recycle(cell: *Cell) Error!void {
         cell.report_bytes.clearRetainingCapacity();
-        if (is_wasm or cell.source.len > 16384) {
+        if (!reuse_modules or cell.source.len > 16384) {
             cell.gpa.free(cell.source);
             cell.source = &.{};
         }
@@ -613,7 +614,7 @@ pub const Cell = struct {
         language: Language,
     ) State {
         const engine = cell.vm;
-        const same = !is_wasm and cell.language == language and cell.owned != null and
+        const same = reuse_modules and cell.language == language and cell.owned != null and
             cell.source.len != 0 and std.mem.eql(u8, cell.source, source) and
             engine.heap.inject == 0 and engine.fuel == cell.fuel;
         if (!same) {
@@ -626,7 +627,7 @@ pub const Cell = struct {
         }
         engine.sources[1] = .{ .name = "<prelude>", .text = prelude };
         engine.sources[2] = .{ .name = "<cell>", .text = cell.source };
-        if (!is_wasm) if (cell.prepared) |*image| {
+        if (reuse_modules) if (cell.prepared) |*image| {
             if (engine.fuel >= image.fuel) {
                 image.load(cell);
                 return cell.launch(image.closure, context);
@@ -634,15 +635,14 @@ pub const Cell = struct {
             cell.gpa.free(image.bytes);
             cell.prepared = null;
         };
-        cell.setGlobals() catch return cell.fail(.memory);
+        const args = cell.preludeArgs() catch return cell.fail(.memory);
         assert(engine.realm.host != 0);
-        switch (js.call(engine, Value.object(engine.realm.host), .undefined, &.{})) {
+        switch (js.call(engine, Value.object(engine.realm.host), .undefined, &args)) {
             .value => {},
             .threw => |e| return cell.failWith(e),
             .out_of_fuel => return cell.fail(.fuel),
             else => return cell.fail(.memory),
         }
-        cell.clearGlobals() catch return cell.fail(.memory);
         engine.extra_roots[1] = cell.global("__zc") catch return cell.fail(.memory);
         const kind: js.compiler.Kind = if (language == .ts) .typescript_module else .module;
         const probe = struct {
@@ -1010,22 +1010,18 @@ pub const Cell = struct {
         return js.vm.getProp(engine, Value.object(engine.realm.global), try engine.key(name));
     }
 
-    fn setGlobals(cell: *Cell) js.vm.Error!void {
+    fn preludeArgs(cell: *Cell) js.vm.Error![5]Value {
         const engine = cell.vm;
-        const g = Value.object(engine.realm.global);
-        const exit = try js.builtins.newNative(engine, js.builtins.nativeId("__intrinsics.exit"));
-        try js.vm.setOwn(engine, g, try engine.key("__zc_exit"), exit, js.vm.prop_hidden);
+        assert(engine.fp == 0);
+        assert(engine.extra_roots[3] == .undefined);
         engine.extra_roots[3] = try engine.newArray(13);
-        try js.vm.setOwn(engine, g, try engine.key("__zc_slot"), engine.extra_roots[3], js.vm.prop_hidden);
-        inline for (.{ "__zc_call", "__zc_settle" }, .{ "__intrinsics.cellCall", "__intrinsics.cellSettle" }) |key, name| {
-            try js.vm.setOwn(engine, g, try engine.key(key), try js.builtins.newNative(engine, js.builtins.nativeId(name)), js.vm.prop_hidden);
-        }
-    }
-
-    fn clearGlobals(cell: *Cell) js.vm.Error!void {
-        const engine = cell.vm;
-        js.vm.deleteOwn(engine, engine.realm.global, try engine.key("__zc_exit"));
-        inline for (.{ "__zc_slot", "__zc_call", "__zc_settle" }) |key| js.vm.deleteOwn(engine, engine.realm.global, try engine.key(key));
+        return .{
+            Value.object(engine.realm.global),
+            try js.builtins.newNative(engine, js.builtins.nativeId("__intrinsics.exit")),
+            engine.extra_roots[3],
+            try js.builtins.newNative(engine, js.builtins.nativeId("__intrinsics.cellCall")),
+            try js.builtins.newNative(engine, js.builtins.nativeId("__intrinsics.cellSettle")),
+        };
     }
 
     /// Sets the report from `__zc.report()`, with `error` added last when `error_text` is given,
@@ -1116,7 +1112,7 @@ pub const Cell = struct {
             if (slot[5] != .true and (slot[6] == .undefined or (slot[6].isString() and slot[7].isString()))) {
                 const call = slot[0] != .undefined and slot[4] != .true;
                 const store = slot[6] != .undefined;
-                if (!is_wasm and cell.tuple_reports and success and call != store) {
+                if (cell.tuple_reports and success and call != store) {
                     cell.tupleReport(slot, call) catch return false;
                 } else cell.simpleReport(slot) catch return false;
                 return true;

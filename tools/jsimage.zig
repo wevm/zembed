@@ -45,10 +45,13 @@ pub fn main(init: std.process.Init) !void {
     try js.init(engine, gpa, buffers);
     const script = try std.Io.Dir.cwd().readFileAlloc(io, args[3], gpa, .unlimited);
     defer gpa.free(script);
-    switch (js.compile(engine, gpa, script, .script, 1)) {
-        .value => |f| engine.realm.host = f.payload(),
-        else => return error.ScriptFailed,
-    }
+    // Save the factory itself. The cell passes its capabilities as arguments, never globals.
+    if (js.evaluate(engine, gpa, script, .script, 1) != .value) return error.ScriptFailed;
+    const boot = try engine.key("__zc_boot");
+    const factory = try js.vm.getProp(engine, .object(engine.realm.global), boot);
+    if (!js.vm.isCallable(engine, factory)) return error.ScriptFailed;
+    engine.realm.host = factory.payload();
+    js.vm.deleteOwn(engine, engine.realm.global, boot);
     var deferred = std.Io.Writer.Allocating.init(gpa);
     defer deferred.deinit();
     if (args.len > 6) {
