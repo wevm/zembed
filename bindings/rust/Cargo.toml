@@ -10,6 +10,7 @@ publish = false
 [features]
 external-image = []
 node = ["web"]
+sqlite = []
 web = []
 
 [dependencies]
@@ -22,3 +23,7 @@ workspace = true
 [[example]]
 name = "sandbox"
 required-features = ["web"]
+
+[[example]]
+name = "store_parity"
+required-features = ["sqlite"]

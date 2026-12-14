@@ -1,6 +1,9 @@
 # 005. Durable store
 
-**The proposed `Os.Store` persists immutable blocks and atomically selects one machine head.**
+**`Os.Store` persists immutable blocks and atomically selects one machine head.**
+
+The SDK restores private files and guarded edit receipts. Jobs, live mounts, browser persistence
+and external effects remain proposals. JavaScript starts fresh after `Os.restore`.
 
 ## Motivation
 
@@ -12,13 +15,13 @@ cannot authorize a second send.
 
 ### Machine identity
 
-`Os.create()` starts fresh in memory. Pass `store` to recover execution and private `/work`
+`Os.create()` starts fresh in memory. Pass `store` to recover private `/work`
 across owners. With a store, `Os.create` and `Os.restore` select `default` within its tenant
 unless the host specifies `id`. The owner exposes the resolved name as read-only `os.id`.
 
-Each machine in a shared store has its own `/work`, jobs and receipts. Use the same machine ID
-for creation and restore. To recover a job after a lost reply, supply its ID to `os.command.spawn`
-and pass that job ID to `os.getJob` on the restored owner.
+Each machine in a shared store has its own `/work` and receipts. Use the same machine ID,
+working directory and file grants for creation and restore. A new claim invalidates the old
+owner's file access. It cannot cancel an external operation.
 
 | Call | Selected machine | Guard |
 | --- | --- | --- |
@@ -35,7 +38,7 @@ A driver can die after creation commits but before the caller learns a generated
 Selecting the newest machine could claim a peer's work. A stable name lets the host locate
 the head without listing machines or retrying creation.
 
-### A store and a live volume
+### A store and a live volume (proposal)
 
 The host can [combine `store` and `mounts`](../001-kernel/README.md#stores-and-mounts).
 The store selects the private root and the continuation. Each provider selects its own live
@@ -55,19 +58,19 @@ those commits, reconcile by effect ID. Never infer success from a head swap or r
 
 ### Built-in stores
 
-The proposed [`zembed/stores` factories](stores.d.ts) live in the host. Importing `Os` adds
+The [`zembed/stores` factories](../../../bindings/ts/src/stores/index.ts) live in the host. Importing `Os` adds
 no database driver to the engine or Wasm image. All stores use the same four operations.
 The lifetime of the backing data determines which failures a machine can survive.
 
 | Factory | Survives | Write boundary |
 | --- | --- | --- |
 | `memory()` | A new owner with the same store object, never process loss | Copy bytes and replace the head and witness together without a yield. Each factory call starts empty. |
-| `sqlite(db)` | A replacement process on the same local database | Lock with `BEGIN IMMEDIATE`, compare and update both rows, then acknowledge after `COMMIT`. Use WAL and `synchronous=FULL`. |
-| `await indexedDb({ name: 'agent' })` | A reload in the same origin and storage partition while the browser retains the database | Use one [read-write transaction][idb] for the head and witness. Request strict durability. Wait for `complete`, never a request's `success`. |
+| `sqlite(db, { key })` | A replacement process with the same local database and key | Lock with `BEGIN IMMEDIATE`, compare and update the head and witness, then acknowledge after `COMMIT`. Use WAL and `synchronous=FULL`. |
+| Proposed `await indexedDb({ name: 'agent' })` | A reload in the same origin and storage partition while the browser retains the database | Use one [read-write transaction][idb] for the head and witness. Request strict durability. Wait for `complete`, never a request's `success`. |
 
-The host binds each store to one authenticated tenant. Use `sqlite(db, { tenant })` on a
-shared database. Omission selects a separate namespace for a dedicated file. Reject an empty
-tenant. A browser database name alone cannot isolate scripts on the same origin.
+The host dedicates one database and one random 32-byte key to each tenant. Keep the key
+outside the database. The MAC authenticates the head but cannot encrypt data or detect
+rollback to an earlier valid database. IDs within a tenant do not isolate tenants.
 
 Only the trusted host holds the store. A guest, program or scoped view cannot select a tenant,
 read a checkpoint or replace a head. Reserve the SQLite connection for the adapter so no outer
@@ -95,40 +98,60 @@ in the first set of factories.
 
 ### Four operations
 
-The [adapter types](Os.d.ts) describe the host boundary. The driver owns the checkpoint
+The [adapter types](../../../bindings/ts/src/Os.ts) describe the host boundary. The driver owns the checkpoint
 format and recovery decisions. The store sees opaque bytes and tokens. Use the same semantics
 in Zig, Rust and TypeScript.
 
 | Operation | Contract |
 | --- | --- |
 | `load(id)` | Return the latest consistent `{ head, token }` pair. Only absence returns `null`. |
-| `writeBlock({ id, digest, data })` | Verify the digest and persist immutable bytes before acknowledgment. An identical put succeeds. Never overwrite different bytes. |
-| `readBlock({ id, digest })` | Verify and return the bytes. Reject missing or damaged data. Only the file map can declare a sparse range. |
-| `compareExchange({ id, expected, head })` | Install the exact bytes if the token matches. Explicit `null` requires absence. Return an `Exchange` below. |
+| `writeBlocks({ id, blocks })` | Persist the bounded batch under the driver's digests before acknowledgment. An identical put succeeds. Never overwrite different bytes. |
+| `readBlock({ id, digest })` | Return owned bytes or reject a missing block. The driver verifies every digest before use. |
+| `compareExchange({ id, expected, head, blocks })` | Install the exact head if the token matches. Include an optional final batch. Explicit `null` requires absence. Return an `Exchange` below. |
 
 Scope every lookup to the tenant and instance. Never recycle an instance ID or reset tokens.
 Serialize reads and swaps of one head in real time. Return owned copies. Callers keep input
 bytes stable until completion. Never retain a borrowed Wasm view across a yield.
 
-Use lowercase SHA-256 hex for blocks. Authenticate the versioned head separately. Bind it to
-the tenant, instance, owner, program images, grants, limits, charges and deadline. Its roots
-select the [published tree, checkpoint, journal and receipts](../004-handoff/README.md#the-durable-head).
+Use raw 32-byte SHA-256 digests for blocks. The [private file codec](../../../src/files/storage.zig)
+authenticates the `ZFS1` head with HMAC-SHA256. It binds the ID, directory, file grants,
+incarnation, owner epoch, revision, catalog digest and receipts under the tenant key.
 
-Persist every referenced block before the swap. Keep large values outside the bounded head.
-The token changes on every swap. The owner epoch changes on a claim. Only a visible private
-tree change advances the private revision. A checkpoint alone cannot invalidate a reviewed edit.
+Limit a head to 4 KiB and a batch to 256 blocks. A `DIR1` catalog maps names to `IDX1` leaves.
+Each leaf references up to 32 pieces. Verify every block, byte length and newline count before
+claiming ownership. No older root can substitute for missing data.
+
+The [proposed job checkpoint](../004-handoff/README.md#the-durable-head) must also bind
+program images, limits, charges, deadline, journal and job receipts.
+
+Persist bulk data first. A local transaction can include the final batch with the head and
+witness. A split store must persist that batch before the swap. Neither may expose a head
+with missing data. Never hold the writer lock across guest work, callbacks or remote waits.
+
+| Identity | Changes on |
+| --- | --- |
+| Volume incarnation | Creation of a distinct private tree, even under the same name in another store |
+| Published revision | Each visible mutation, even a return to earlier bytes |
+| Owner epoch | Each claim, including takeover after driver loss |
+| Store token | Every successful exchange, even a checkpoint or a recorded conflict |
+
+A checkpoint alone cannot invalidate a reviewed edit. Never use a process address or a
+fresh owner handle as the identity of a stored file observation.
 
 ### The winner at the original token
 
 Freeze the entire proposal before submission, including a distinct claim identity for each
-contender. A witness records which head digest won at one predecessor, including absence.
-Commit both rows below or neither. The digest assumes collision resistance and grants no rights.
+contender. A witness identifies the winning head at one predecessor, including absence.
+Commit both logical records below or neither. A witness grants no rights.
 
 ```text
 One transaction, after the expected token matches:
   (tenant, instance)                  -> fresh token, exact head bytes
-  (tenant, instance, previous token)  -> SHA-256 of those bytes
+  (tenant, instance, previous token)  -> exact head bytes or their SHA-256 digest
 ```
+
+SQLite retains the current and previous heads in one row. Their tokens advance by one.
+The native memory store retains two digests instead and assumes collision resistance.
 
 | Exchange | Evidence | Driver action |
 | --- | --- | --- |
@@ -151,7 +174,8 @@ A [direct edit][edit] on `/work` can outlive the comparison witness for its head
 Keep its answer in the machine head, separate from job receipts. The driver implements this
 protocol with the same four store operations. It does not cover effects on live mounts.
 
-Scope each stream to the authenticated tenant, machine and caller. Allow one outstanding
+The host assigns at most 32 distinct streams per machine and keeps each private to one caller.
+Names occupy 1 to 255 UTF-8 bytes without NUL. Sequences fit in 32 bits. Allow one outstanding
 request per stream. Start at sequence 1. Before sending N+1, the caller must durably save
 result N. Accepting N+1 retires N and replaces its slot in the same head change.
 
@@ -201,13 +225,17 @@ Reserve recovery space across all machines that share storage. Count abandoned b
 the space to publish the outcome. If storage still fails after an external effect, stop dispatch.
 Without exact evidence, recover as `uncertain`.
 
+The built-in stores retain old blocks. Memory limits each store to 1,024 machines and
+256 MiB of block charges. Each distinct block costs its length plus 64 bytes. SQLite
+grows with distinct blocks until the host runs out of space.
+
 A failed proposal may leave unreachable blocks. Start with offline reclamation only. Stop
 readers and writers and preserve all roots, including open files, forks, staged changes and
 checkpoints. Keep deletion outside the adapter's four operations.
 
 ## Laws and invariants
 
-S1 through S5 constrain one instance under serialized exchanges. They assume a surviving
+S1 through S6 constrain one instance under serialized exchanges. They assume a surviving
 store, trusted drivers and unique tokens. They make no progress guarantee.
 
 - **S1. Only the current predecessor can advance the head.** Inv `Serial`. Mutation `spec:stale`.
@@ -215,6 +243,7 @@ store, trusted drivers and unique tokens. They make no progress guarantee.
 - **S3. A retained winner decides the retry.** Inv `Historical`. Mutation `spec:latest`.
 - **S4. An expired witness leaves uncertainty.** Inv `Expired`. Mutation `spec:guess`.
 - **S5. Only a fresh swap issues a token.** Inv `FreshOnly`. Mutation `spec:grant`.
+- **S6. The selected head references durable data.** Inv `Reachable`. Mutation `spec:early`.
 
 ## Alternatives
 
@@ -222,14 +251,18 @@ Comparing only the current bytes loses the original decision after a second writ
 success status for both fresh and historical commits lets two dispatchers send one call twice.
 Keeping every proposal forever would grow storage with each checkpoint.
 
-Stage immutable blocks before the conditional transaction. Commit the head and its witness
-together so the driver can recover a lost reply. Never hold the transaction open while a
-guest runs or a remote tool responds.
+One transaction per object adds a durability barrier to each insert. A single unbounded
+transaction instead delays competing writers. Use bounded staging and allow small proposals
+to fit in the final transaction.
 
 ## Verification
 
+The [SDK crash test](research/evidence/publication.md#the-sdk-recovers-the-same-edit-across-three-hosts)
+cuts the writer at five points. Zig, Rust and Wasm recover one guarded edit from SQLite.
+The probes below also cover proposed contracts beyond private files.
+
 [Store.tla](tla/Store.tla) models three distinct proposals, up to four swaps and the last
-two witnesses. TLC reached 1,399 states at depth 6. Five faults violate their respective laws.
+two witnesses. Six faults violate their respective laws.
 Three witnesses require replay and conflict at the same final head, then uncertainty after eviction.
 
 [Store.lean](lean/Store.lean) proves fresh token issuance and original-winner lookup for

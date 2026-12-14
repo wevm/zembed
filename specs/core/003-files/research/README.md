@@ -89,6 +89,14 @@ An edit builds a private path to the changed page. The [store](../../005-store/r
 persists the changed data and index nodes before it selects a new root. A durable reference
 must survive a different address space. It need not resemble the in-memory pointer.
 
+Cutting pages at absolute offsets changes every digest after a one-byte prepend. Keep an
+ordered sequence of variable-length pieces instead. Store byte and newline counts relative
+to each parent. Split a full leaf locally and reuse later leaves even when their offsets move.
+
+Use stable inode IDs rather than paths for a future open handle. Keep the memory layout
+independent of the persistent encoding. Rebuild the name cache, page ranks and reference
+counts from validated objects. A transfer pack need not be the unit of replacement.
+
 The prototypes isolate individual costs. A test of the combined design would compare a
 fragmented workspace with many pinned roots against one with a single owner. It would include
 allocation, permission checks, interrupted reads and recovery.
@@ -97,6 +105,7 @@ allocation, permission checks, interrupted reads and recovery.
 
 ### Identity and retained versions
 
+- [Local splits](evidence/splices.md) retained 63 of 64 leaves after a one-byte prepend.
 - [Open files](evidence/open-files.md) distinguish overwrites from replacement and unlink on Linux and Wasm.
 - [Page size](evidence/page-layout.md) compares four block sizes and whole files across 53 repository revisions.
 - [Copy-on-write](evidence/copy-on-write.md) traces the first edit after a pin. Two versions shared 2,047 of 2,048 pages.

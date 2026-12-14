@@ -167,13 +167,14 @@ pub fn build(b: *std.Build) void {
             .{ .name = "cellrun", .module = b.createModule(.{ .root_source_file = b.path("src/cell/cellrun.zig"), .target = target, .optimize = optimize }) },
         },
     });
+    const volume = b.createModule(.{ .root_source_file = b.path("src/files/volume.zig") });
     const sdk = b.addModule("sdk", .{
         .root_source_file = b.path("src/sdk/root.zig"),
         .target = target,
         .optimize = optimize,
         .imports = &.{
             .{ .name = "backend", .module = cell },
-            .{ .name = "files", .module = b.createModule(.{ .root_source_file = b.path("src/files/volume.zig") }) },
+            .{ .name = "files", .module = volume },
         },
     });
     const zembed_cell = b.addExecutable(.{ .name = "zembed-cell", .root_module = b.createModule(.{ .root_source_file = b.path("src/cell/main.zig"), .target = target, .optimize = optimize, .imports = &.{.{ .name = "backend", .module = cell }} }) });
@@ -198,31 +199,38 @@ pub fn build(b: *std.Build) void {
     b.addNamedLazyPath("zembed-cell-ts.wasm", typed_wasm);
     const wasm_step = b.step("wasm", "Build zembed-cell.wasm for JavaScript hosts");
     wasm_step.dependOn(&b.addInstallBinFile(cell_wasm, "zembed-cell.wasm").step);
-    const files = b.addExecutable(.{ .name = "zembed-fs", .root_module = b.createModule(.{
-        .root_source_file = b.path("src/files/bridge.zig"),
-        .target = b.resolveTargetQuery(.{
-            .cpu_arch = .wasm32,
-            .os_tag = .freestanding,
-            .cpu_features_add = std.Target.wasm.featureSet(&.{.simd128}),
-        }),
-        .optimize = .ReleaseSmall,
-        .single_threaded = true,
-        .strip = true,
-        .unwind_tables = .none,
-    }) });
-    files.entry = .disabled;
-    files.rdynamic = true;
-    files.stack_size = 128 << 10;
-    const shrink = b.addSystemCommand(&.{
-        wasm_opt, "-Oz", "--converge", "--strip-debug", "--strip-producers", "--all-features",
-    });
-    shrink.addArtifactArg(files);
-    shrink.addArg("-o");
-    const fs_wasm = shrink.addOutputFileArg("zembed-fs.wasm");
     const fs_step = b.step("wasm-fs", "Build the standalone private filesystem");
-    fs_step.dependOn(&b.addInstallBinFile(fs_wasm, "zembed-fs.wasm").step);
     wasm_step.dependOn(fs_step);
-    b.addNamedLazyPath("zembed-fs.wasm", fs_wasm);
+    inline for (.{ false, true }) |stored| {
+        const name = if (stored) "zembed-store" else "zembed-fs";
+        const options = b.addOptions();
+        options.addOption(bool, "stored", stored);
+        const files = b.addExecutable(.{ .name = name, .root_module = b.createModule(.{
+            .root_source_file = b.path("src/files/bridge.zig"),
+            .imports = &.{.{ .name = "files", .module = b.createModule(.{ .root_source_file = b.path("src/files/volume.zig") }) }},
+            .target = b.resolveTargetQuery(.{
+                .cpu_arch = .wasm32,
+                .os_tag = .freestanding,
+                .cpu_features_add = std.Target.wasm.featureSet(&.{.simd128}),
+            }),
+            .optimize = .ReleaseSmall,
+            .single_threaded = true,
+            .strip = true,
+            .unwind_tables = .none,
+        }) });
+        files.root_module.addOptions("config", options);
+        files.entry = .disabled;
+        files.rdynamic = true;
+        files.stack_size = 128 << 10;
+        const shrink = b.addSystemCommand(&.{
+            wasm_opt, "-Oz", "--converge", "--strip-debug", "--strip-producers", "--all-features",
+        });
+        shrink.addArtifactArg(files);
+        shrink.addArg("-o");
+        const output = shrink.addOutputFileArg(name ++ ".wasm");
+        fs_step.dependOn(&b.addInstallBinFile(output, name ++ ".wasm").step);
+        b.addNamedLazyPath(name ++ ".wasm", output);
+    }
     // A consumer installs the module under its own name: `dependency.namedLazyPath("zembed-cell.wasm")`.
     b.addNamedLazyPath("zembed-cell.wasm", cell_wasm);
 
@@ -230,6 +238,13 @@ pub fn build(b: *std.Build) void {
     // ZLS does, so it never reads the tables below or builds the oracle.
     if (!b.isRoot()) return;
 
+    const native_options = b.addOptions();
+    native_options.addOption(bool, "sqlite", b.option(bool, "sqlite", "Link the Rust SQLite adapter") orelse false);
+    const bridge = b.createModule(.{ .root_source_file = b.path("src/files/bridge.zig"), .imports = &.{
+        .{ .name = "files", .module = volume },
+        .{ .name = "sdk", .module = sdk },
+    } });
+    bridge.addOptions("config", native_options);
     const rust = b.addLibrary(.{
         .name = "zembed",
         .root_module = b.createModule(.{
@@ -240,7 +255,7 @@ pub fn build(b: *std.Build) void {
             .strip = strip,
             .imports = &.{
                 .{ .name = "backend", .module = cell },
-                .{ .name = "fs_bridge", .module = b.createModule(.{ .root_source_file = b.path("src/files/bridge.zig") }) },
+                .{ .name = "fs_bridge", .module = bridge },
             },
         }),
     });
@@ -269,6 +284,25 @@ pub fn build(b: *std.Build) void {
     b.step("sdk-parity", "Install the Zig SDK transcript host").dependOn(
         &b.addInstallArtifact(sdk_parity, .{}).step,
     );
+    const stored_host = b.addExecutable(.{ .name = "sdk-store", .root_module = b.createModule(.{
+        .root_source_file = b.path("tests/sdk/store.zig"),
+        .target = target,
+        .optimize = optimize,
+        .link_libc = true,
+        .imports = &.{.{ .name = "sdk", .module = sdk }},
+    }) });
+    stored_host.root_module.linkSystemLibrary("sqlite3", .{});
+    b.step("sdk-store", "Install the SQLite recovery host").dependOn(
+        &b.addInstallArtifact(stored_host, .{}).step,
+    );
+    const store_fuzz = b.addTest(.{ .root_module = b.createModule(.{
+        .root_source_file = b.path("tests/sdk/store_fuzz.zig"),
+        .target = target,
+        .optimize = .ReleaseSafe,
+        .imports = &.{.{ .name = "sdk", .module = sdk }},
+    }) });
+    b.step("fuzz-store", "Fuzz stored file recovery through the Zig SDK").dependOn(&b.addRunArtifact(store_fuzz).step);
+    native_tests.dependOn(&b.addRunArtifact(store_fuzz).step);
 
     const file_bench = b.addExecutable(.{ .name = "bench-files", .root_module = b.createModule(.{
         .root_source_file = b.path("bench/files.zig"),
@@ -282,7 +316,7 @@ pub fn build(b: *std.Build) void {
 
     // Each program in examples/, built against the public modules and run.
     const examples = b.step("examples", "Build and run each example");
-    for ([_][]const u8{ "evaluate", "cell", "sdk", "os", "files", "hello" }) |name| {
+    for ([_][]const u8{ "evaluate", "cell", "sdk", "os", "files", "hello", "store" }) |name| {
         const exe = b.addExecutable(.{ .name = b.fmt("example-{s}", .{name}), .root_module = b.createModule(.{ .root_source_file = b.path(b.fmt("examples/{s}.zig", .{name})), .target = target, .optimize = optimize, .imports = &.{ .{ .name = "zembed", .module = zembed }, .{ .name = "cell", .module = cell }, .{ .name = "sdk", .module = sdk } } }) });
         check.dependOn(&exe.step);
         examples.dependOn(&parallel(b.addRunArtifact(exe)).step);
@@ -687,7 +721,9 @@ pub fn build(b: *std.Build) void {
     budget_run.addArg("typed_wasm_bytes");
     budget_run.addFileArg(typed_wasm);
     budget_run.addArg("fs_wasm_bytes");
-    budget_run.addFileArg(fs_wasm);
+    budget_run.addFileArg(b.named_lazy_paths.get("zembed-fs.wasm").?);
+    budget_run.addArg("store_wasm_bytes");
+    budget_run.addFileArg(b.named_lazy_paths.get("zembed-store.wasm").?);
     const budget = b.step("budget", "Check the sizes of zembed-cell and zembed-cell.wasm against bench/budgets.zon");
     budget.dependOn(&budget_run.step);
 

@@ -3,6 +3,7 @@
 //! I/O, reentry or suspension can intervene between the version check and publication.
 const std = @import("std");
 const blocks = @import("blocks.zig");
+pub const storage = @import("storage.zig");
 const wasm = @import("builtin").cpu.arch.isWasm();
 const assert = std.debug.assert;
 const Allocator = std.mem.Allocator;
@@ -253,7 +254,7 @@ pub const Volume = struct {
         const name = if (entry) |e| existing: {
             if (r.op == .seed) return error.InvalidPath;
             if (r.op == .create or r.op == .put) return .{ .status = .conflict };
-            const status = try self.change(&self.files.items[e.slot], r);
+            const status = try self.change(&self.files.items[e.slot], r, false);
             if (status != .ok) return .{ .status = status };
             break :existing e.name;
         } else missing: {
@@ -286,7 +287,27 @@ pub const Volume = struct {
         };
     }
 
-    fn change(self: *Volume, file: *blocks.File, r: Request) Error!Status {
+    // A receipt is not a grant. Check both rights even when the reference is stale.
+    pub fn authorizeEdit(self: *Volume, access: Access, path: Bytes) Error!Bytes {
+        try canonical(path);
+        if (!allows(access.read, path) or !allows(access.write, path)) return error.Denied;
+        const entry = self.names.getEntry(path) orelse return error.NotFound;
+        if (entry.value_ptr.* == directory) return error.InvalidPath;
+        return entry.key_ptr.*;
+    }
+
+    // An edit on a stored file must detach the changed pages even at equal width.
+    pub fn editStored(self: *Volume, name: Bytes, r: Request) Error!Reply {
+        assert(r.op == .edit or r.op == .all);
+        if (r.revision != self.revision) return .{ .status = .conflict };
+        if (self.revision == std.math.maxInt(u32)) return error.Limit;
+        const status = try self.change(&self.files.items[self.names.get(name).?], r, true);
+        if (status != .ok) return .{ .status = status };
+        self.revision += 1;
+        return .{ .path = name, .revision = self.revision };
+    }
+
+    fn change(self: *Volume, file: *blocks.File, r: Request, comptime stored: bool) Error!Status {
         if (r.op == .append) {
             try file.append(&self.space, r.a);
             return .ok;
@@ -311,7 +332,9 @@ pub const Volume = struct {
         const rest = window[first + r.a.len ..];
         if (std.mem.find(u8, rest, r.a) == null) {
             const at = r.start + @as(u32, @intCast(first));
-            try file.edit(&self.space, at, r.a, r.b);
+            if (stored) {
+                try file.splice(&self.space, at, at + @as(u32, @intCast(r.a.len)), r.b);
+            } else try file.edit(&self.space, at, r.a, r.b);
             return .ok;
         }
         if (r.op != .all) return .ambiguous;

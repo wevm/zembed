@@ -1,4 +1,4 @@
-/** Private, in-memory files owned by a single machine. @module */
+/** Private files owned by a single machine. @module */
 
 /** A string encodes as UTF-8. Byte operations preserve arbitrary bytes. */
 export type Bytes = string | Uint8Array
@@ -38,10 +38,13 @@ export type Files = {
   appendFile(options: { data: Bytes; path: Bytes }): Promise<Committed<Uint8Array>>
   /** Replace one exact match in the observed lines. Only a whole read permits replaceAll. */
   edit(
-    options: { newText: string; oldText: string; path?: never } & (
-      | { file: File; replaceAll?: false }
-      | { file: WholeFile; replaceAll: boolean }
-    ),
+    options: {
+      newText: string
+      oldText: string
+      path?: never
+      /** Persist one reply per stream. Start at one and advance after consuming the reply. */
+      request?: { sequence: number; stream: string }
+    } & ({ file: File; replaceAll?: false } | { file: WholeFile; replaceAll: boolean }),
   ): Promise<Commit | { status: 'ambiguous' | 'no-match' }>
   /** Copy a byte range, stopping at EOF. Omit range for the entire file. */
   readFile(options: {

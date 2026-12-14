@@ -72,4 +72,4 @@ The guest does not catch the refusal, so the turn ends with `failed`. The exampl
 
 > **Application contract**
 >
-> The [host contract](https://github.com/wevm/zembed/tree/f602298/specs/javascript/032-sandbox) assigns durable records, tenant identity and snapshot authentication to the application. The SDK does not provide a database.
+> The [host contract](https://github.com/wevm/zembed/tree/f602298/specs/javascript/032-sandbox) assigns external call records, tenant identity and snapshot authentication to the application. The [private file store](#stores) covers only `/work` and edit receipts.

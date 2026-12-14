@@ -7,6 +7,9 @@ The tabs name the host language. JavaScript examples use the TypeScript SDK. Nat
 |[Register](#cells)|`javascript`|`sdk.javascript`|`Os::with_tool`, `os::JavaScriptOptions::tool`, `os::javascript`|
 |[Create](#os)|`Os.create`|`sdk.Os.create`|`Os::new`, `Os::with_program`, `Os::create`|
 |[Create with explicit programs only](#os)|`Os.create` from `zembed/lite`|`sdk.Os.createLite`|`Os::create_lite`|
+|[Keep private files](#stores)|`memory()` or `sqlite(db, { key })`|`sdk.stores.memory` or `sdk.stores.sqlite`|`os::Store::memory` or `os::Store::sqlite`|
+|[Claim private files](#stores)|`Os.restore`|`sdk.Os.restore`|`Os::restore`|
+|[Retry an edit](#stores)|`fs.edit` with `request`|`fs.edit` with `.request`|`fs.edit_with_request`|
 |[Inspect](#os)|`capabilities`|`capabilities`|`capabilities()`|
 |[Restrict](#permissions)|`scope`|`scope`|`scope`|
 |[Run](#errors)|`js.exec`|`js.exec`|`js.exec`|

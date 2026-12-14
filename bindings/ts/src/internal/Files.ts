@@ -1,6 +1,8 @@
 /** Translate SDK calls to the private volume ABI. One synchronous call owns the slab. @module */
 import type { Bytes, Commit, Committed, File, Files, Permissions } from '../Files.js'
 import { HostError } from '../Os.js'
+import type { Store } from '../Os.js'
+import type * as Stored from './Stored.js'
 import * as Wasm from './Wasm.js'
 
 const encoder = new TextEncoder()
@@ -20,15 +22,23 @@ const op = {
   put: 9,
   overwrite: 10,
 } as const
-const errors = [
-  'denied',
-  'limit',
-  'invalid-path',
-  'invalid-range',
-  'invalid-text',
-  'unsupported',
-  'not-found',
-] as const
+const errors: Readonly<Record<number, HostError['code']>> = {
+  4: 'denied',
+  5: 'limit',
+  6: 'invalid-path',
+  7: 'invalid-range',
+  8: 'invalid-text',
+  9: 'unsupported',
+  10: 'not-found',
+  32: 'already-exists',
+  33: 'corrupt',
+  34: 'gap',
+  35: 'mismatch',
+  36: 'ownership-lost',
+  37: 'retired',
+  38: 'storage',
+  39: 'uncertain',
+}
 
 type Exports = {
   memory: WebAssembly.Memory
@@ -45,6 +55,7 @@ type Request = {
   a?: Bytes
   b?: Bytes
   file?: File
+  retry?: { sequence: number; stream: string } | undefined
   start?: number
   end?: number
 }
@@ -54,6 +65,7 @@ type Machine = {
   input?: Input | undefined
   name?: Uint8Array | undefined
   reply?: Uint32Array | undefined
+  stored?: Stored.Driver
   upload?: Uint8Array | undefined
   wasm: Exports | undefined
 }
@@ -154,6 +166,19 @@ function call(machine: Machine, request: Request) {
   const whole = file ? file.whole : false
   if (typeof whole !== 'boolean') throw new HostError('invalid-range')
   const expected = file ? revisionOf(machine, file.version) : 0
+  const retry = request.retry
+  if (
+    retry !== undefined &&
+    (!retry ||
+      !machine.stored ||
+      typeof retry.stream !== 'string' ||
+      retry.stream.length > 255 ||
+      !Number.isInteger(retry.sequence) ||
+      retry.sequence < 1 ||
+      retry.sequence > max)
+  )
+    throw new HostError('unsupported')
+  const stream = retry && encoder.encode(text(retry.stream))
   const upload =
     typeof a !== 'string' &&
     lengthOf(a) >= 32 << 10 &&
@@ -162,12 +187,13 @@ function call(machine: Machine, request: Request) {
       : undefined
   const { handle, wasm } = machine
   if (!wasm) throw new HostError('closed')
-  const size = (upload ? 0 : capacity(a)) + capacity(b)
+  const size = (upload ? 0 : capacity(a)) + capacity(b) + (stream?.length ?? 0)
   const input = prepare(machine, { access, path, size, wasm })
   const { end: aAt, pathAt, readAt, slab, writeAt } = input
   const ptr = slab.byteOffset
   const bAt = a && !upload ? put(slab, { at: aAt, data: a }) : aAt
   const stop = b ? put(slab, { at: bAt, data: b }) : bAt
+  if (stream) slab.set(stream, stop)
   if (upload) machine.upload = upload
   try {
     const reply =
@@ -191,6 +217,9 @@ function call(machine: Machine, request: Request) {
         ptr + bAt,
         stop - bAt,
         0, // Wasm gathers disjoint runs into the volume's scratch buffer.
+        stream ? ptr + stop : 0,
+        stream?.length ?? 0,
+        retry?.sequence ?? 0,
       ) >>> 0
     if (!machine.reply?.length || machine.reply.byteOffset !== reply)
       machine.reply = new Uint32Array(wasm.memory.buffer, reply, 9)
@@ -199,7 +228,7 @@ function call(machine: Machine, request: Request) {
   }
   const words = machine.reply
   const status = words[0]!
-  if (status >= 4) throw new HostError(errors[status - 4] ?? 'unsupported')
+  if (status >= 4) throw new HostError(errors[status] ?? 'unsupported')
   return words
 }
 
@@ -285,7 +314,9 @@ function bind(machine: Machine, access: Access): Files {
     },
     async edit(options) {
       if (
-        Object.keys(options).some((k) => !['file', 'oldText', 'newText', 'replaceAll'].includes(k))
+        Object.keys(options).some(
+          (k) => !['file', 'oldText', 'newText', 'replaceAll', 'request'].includes(k),
+        )
       )
         throw new HostError('unsupported')
       const { file, replaceAll = false } = options
@@ -293,6 +324,7 @@ function bind(machine: Machine, access: Access): Files {
       const reply = call(machine, {
         access,
         op: replaceAll ? op.all : op.edit,
+        retry: options.request,
         file,
         path: text(file.path),
         a: text(options.oldText),
@@ -366,24 +398,29 @@ function bind(machine: Machine, access: Access): Files {
   }
 }
 
-function view(machine: Machine, access: Access): View {
+function narrow(access: Access, options: Options) {
+  const { cwd, permissions } = options
+  if (
+    permissions !== undefined &&
+    (!permissions ||
+      typeof permissions !== 'object' ||
+      Array.isArray(permissions) ||
+      Object.keys(permissions).some((k) => k !== 'read' && k !== 'write'))
+  )
+    throw new HostError('unsupported')
   return {
-    fs: bind(machine, access),
+    cwd: cwd === undefined ? access.cwd : bytes(text(cwd)),
+    read: permissions ? roots(permissions.read) : access.read,
+    write: permissions ? roots(permissions.write) : access.write,
+  }
+}
+
+function view(machine: Machine, access: Access): View {
+  const fs = bind(machine, access)
+  return {
+    fs: machine.stored ? machine.stored.wrap(fs) : fs,
     scope(options) {
-      const { cwd, permissions } = options
-      if (
-        permissions !== undefined &&
-        (!permissions ||
-          typeof permissions !== 'object' ||
-          Array.isArray(permissions) ||
-          Object.keys(permissions).some((k) => k !== 'read' && k !== 'write'))
-      )
-        throw new HostError('unsupported')
-      const next = {
-        cwd: cwd === undefined ? access.cwd : bytes(text(cwd)),
-        read: permissions ? roots(permissions.read) : access.read,
-        write: permissions ? roots(permissions.write) : access.write,
-      }
+      const next = narrow(access, options)
       call(machine, { access, op: op.scope, path: next.cwd, a: next.read, b: next.write })
       return view(machine, next)
     },
@@ -392,7 +429,13 @@ function view(machine: Machine, access: Access): View {
 
 /** Load the independent filesystem module only for a machine that installs it. */
 export async function create(
-  options: Options & { files?: Readonly<Record<string, Bytes>>; module?: WebAssembly.Module },
+  options: Options & {
+    files?: Readonly<Record<string, Bytes>>
+    module?: WebAssembly.Module
+    claim: boolean
+    id: string | undefined
+    store: Store | undefined
+  },
 ) {
   if (
     options.files !== undefined &&
@@ -401,7 +444,8 @@ export async function create(
     throw new HostError('unsupported')
   const binding = crypto.randomUUID() + ':'
   const instance = await WebAssembly.instantiate(
-    options.module ?? (await Wasm.compile('./zembed-fs.wasm')),
+    options.module ??
+      (await Wasm.compile(options.store ? './zembed-store.wasm' : './zembed-fs.wasm')),
     {
       zfs: {
         copy(dest: number, offset: number, length: number) {
@@ -423,9 +467,26 @@ export async function create(
   try {
     for (const [path, a] of Object.entries(options.files ?? {}))
       call(machine, { access, op: op.seed, path, a })
+    const next = narrow(access, options)
+    if (options.store) {
+      const { open } = await import('./Stored.js')
+      machine.input = undefined
+      machine.stored = await open(wasm, {
+        access: next,
+        claim: options.claim,
+        errors,
+        handle,
+        id: options.id!,
+        store: options.store,
+      })
+      machine.binding = machine.stored.binding
+    }
+    call(machine, { access, op: op.scope, path: next.cwd, a: next.read, b: next.write })
+    if (machine.stored) await machine.stored.publish()
     return {
-      view: view(machine, access).scope(options),
-      close() {
+      view: view(machine, next),
+      async close() {
+        if (machine.stored) await machine.stored.close()
         machine.wasm?.zfs_close(handle)
         machine.input = undefined
         machine.name = undefined

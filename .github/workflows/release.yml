@@ -74,7 +74,7 @@ jobs:
           for lib in web node; do
             "$ZIG" build wasm wasm-ts -Dlib="$lib" -p "zig-out/$lib" -Dwasm-opt="$WASM_OPT"
           done
-          for module in zembed-cell zembed-cell-ts zembed-fs; do
+          for module in zembed-cell zembed-cell-ts zembed-fs zembed-store; do
             cp "zig-out/bin/$module.wasm" "dist/$module-$TAG.wasm"
           done
           (cd dist && sha256sum * > SHA256SUMS)

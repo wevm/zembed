@@ -1,5 +1,6 @@
 //! Scoped JavaScript and private files. Dropping the owner closes its views.
 pub mod files;
+pub use crate::native::Store;
 use crate::{
     Call, Cell, Error, Event, ExecOptions, Language, Output, Status, Tool, ToolError, Value, native,
 };
@@ -19,7 +20,7 @@ pub struct Program(ProgramKind);
 enum ProgramKind {
     JavaScript(Box<JavaScriptOptions>),
     // Keep the volume constructor out of JavaScript-only binaries.
-    Filesystem(fn(Arc<Shared>, Create) -> Result<files::Files, HostError>),
+    Filesystem(fn(Arc<Shared>, Create, bool) -> Result<files::Files, HostError>),
 }
 
 /// Register the private filesystem. Use [`Os::create_lite`] to omit JavaScript.
@@ -89,6 +90,10 @@ pub struct Limits {
 /// Configure shipped programs and freeze the machine's grants.
 #[derive(Default)]
 pub struct Create {
+    /// Host-owned storage for private files and edit receipts.
+    pub store: Option<Store>,
+    /// Machine name within the store. Defaults to `default` for stored owners.
+    pub id: Option<String>,
     /// Explicit registrations replace matching defaults. Lite installs only these programs.
     pub programs: Vec<Program>,
     /// Seed absolute paths under /work in order. Duplicate paths fail creation.
@@ -249,6 +254,22 @@ pub struct Receipt {
 /// Failure to admit or drive a run.
 #[derive(Debug, PartialEq, Eq)]
 pub enum HostError {
+    /// Create found a stored machine under this name.
+    AlreadyExists,
+    /// A stored object failed authentication or validation.
+    Corrupt,
+    /// A request skipped a sequence number.
+    Gap,
+    /// The saved request names different inputs.
+    Mismatch,
+    /// The store no longer selects this owner.
+    OwnershipLost,
+    /// A subsequent request replaced this receipt.
+    Retired,
+    /// The store refused the operation.
+    Storage,
+    /// The driver cannot establish whether publication succeeded.
+    Uncertain,
     /// Owner has closed.
     Closed,
     /// Missing or expanded permission.
@@ -384,6 +405,8 @@ impl Shared {
 
 /// Machine owner. Views share its tool registry and lifetime.
 pub struct Os {
+    /// The selected machine name, absent without a store.
+    pub id: Option<String>,
     /// The owner can also drive cells and persistent sessions.
     pub js: JavaScript,
 }
@@ -454,7 +477,14 @@ impl Os {
     /// # Errors
     /// Rejects empty tool names and invalid ceilings.
     pub fn create(options: Create) -> Result<Self, HostError> {
-        Self::install::<true>(options)
+        Self::install::<true>(options, false)
+    }
+
+    /// Claim private files and edit receipts. JavaScript starts fresh.
+    /// # Errors
+    /// Refuses missing, damaged or differently scoped machines.
+    pub fn restore(options: Create) -> Result<Self, HostError> {
+        Self::install::<true>(options, true)
     }
 
     /// Install only explicit programs. An empty list grants neither files nor JavaScript.
@@ -462,10 +492,29 @@ impl Os {
     /// # Errors
     /// Rejects duplicate programs, invalid grants and file options without a filesystem.
     pub fn create_lite(options: Create) -> Result<Self, HostError> {
-        Self::install::<false>(options)
+        Self::install::<false>(options, false)
     }
 
-    fn install<const DEFAULTS: bool>(mut options: Create) -> Result<Self, HostError> {
+    /// Claim a stored volume with explicit programs only.
+    /// # Errors
+    /// Requires a store, a filesystem and the original grants.
+    pub fn restore_lite(options: Create) -> Result<Self, HostError> {
+        Self::install::<false>(options, true)
+    }
+
+    fn install<const DEFAULTS: bool>(
+        mut options: Create,
+        restore: bool,
+    ) -> Result<Self, HostError> {
+        if (restore && !options.files.is_empty())
+            || (options.store.is_none() && (restore || options.id.is_some()))
+        {
+            return Err(HostError::Unsupported);
+        }
+        let id = options
+            .store
+            .as_ref()
+            .map(|_| options.id.get_or_insert_with(|| "default".into()).clone());
         let mut js = None;
         let mut files = None;
         for Program(program) in std::mem::take(&mut options.programs) {
@@ -479,7 +528,10 @@ impl Os {
             files.get_or_insert(files::Files::install);
         }
         if files.is_none()
-            && (!options.files.is_empty() || options.cwd.is_some() || options.permissions.is_some())
+            && (id.is_some()
+                || !options.files.is_empty()
+                || options.cwd.is_some()
+                || options.permissions.is_some())
         {
             return Err(HostError::Unsupported);
         }
@@ -523,10 +575,11 @@ impl Os {
             active: Mutex::default(),
         });
         let fs = match files {
-            Some(install) => install(Arc::clone(&shared), options)?,
+            Some(install) => install(Arc::clone(&shared), options, restore)?,
             None => files::Files::disabled(Arc::clone(&shared)),
         };
         Ok(Self {
+            id,
             js: JavaScript {
                 view: View {
                     fs,

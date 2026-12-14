@@ -39,7 +39,7 @@ assert!(worker.capabilities().host_tools.is_empty());
 
 The worker reports `languages: ['js']` and `hostTools: []`. Each run inherits the machine’s 8 MiB heap ceiling and the worker’s 100,000 fuel limit.
 
-`Os.create()` installs JavaScript and a private filesystem. Configuring [JavaScript](#cells) replaces its default and keeps the filesystem. Guest code gains no tools or file access from the defaults.
+`Os.create()` installs JavaScript and a private filesystem. A [store](#stores) keeps `/work` across owners. Configuring [JavaScript](#cells) replaces its default and keeps the filesystem. Guest code gains no tools or file access from the defaults.
 
 > **Explicit programs**
 >

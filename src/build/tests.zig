@@ -73,7 +73,7 @@ fn rust(b: *Build, toolchain: *Step) void {
     const build = command(b, &.{
         "cargo", "build", "--locked", "--release", "--target", target,
     });
-    for ([_][]const u8{ "cell", "files" }) |name| {
+    for ([_][]const u8{ "cell", "files", "store" }) |name| {
         native.dependOn(&command(b, &.{ "cargo", "run", "--locked", "--example", name }).step);
         build.addArgs(&.{ "--example", name });
     }
@@ -126,7 +126,15 @@ fn hosts(b: *Build, wasm_opt: []const u8, toolchain: *Step) void {
     b.step("test:sdk:conformance", "Exchange snapshots across three SDKs").dependOn(&parity.step);
     const crash = command(b, &.{ "node", "tests/sdk/crash.ts" });
     crash.step.dependOn(&build.step);
-    b.step("test:crash", "Recover Code Mode calls across process kills").dependOn(&crash.step);
+    const cuts = b.step("test:crash", "Recover Code Mode calls and private edits across process kills");
+    cuts.dependOn(&crash.step);
+    const recovery = command(b, &.{ "node", "tests/sdk/store.ts" });
+    recovery.step.dependOn(&build.step);
+    recovery.step.dependOn(&b.top_level_steps.get("sdk-store").?.step);
+    const peer = command(b, &.{ "cargo", "build", "--locked", "--features", "sqlite", "--example", "store_parity" });
+    peer.step.dependOn(toolchain);
+    recovery.step.dependOn(&peer.step);
+    cuts.dependOn(&recovery.step);
 
     const sim = b.step("test:sdk:simulation", "Simulate volumes, handoff and storage");
     const types = b.addSystemCommand(&.{ ts ++ "/node_modules/.bin/tsc", "-p", store });
