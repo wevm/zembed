@@ -1,14 +1,21 @@
 /** Drive the installed JavaScript interpreter through its owner and narrower views. @module */
 import { Os } from 'zembed'
 import { Os as Lite } from 'zembed/lite'
-import { fs, javascript } from 'zembed/programs'
+import { fs, javascript, sh } from 'zembed/programs'
 
 describe('create', () => {
+  test('registers the shell explicitly after JavaScript regardless of input order', async () => {
+    await using owner = await Os.create({ programs: [sh(), javascript(), fs()] })
+    expect(owner.capabilities).toStrictEqual({ hostTools: [], languages: ['js', 'sh'] })
+    expect(owner.scope({ programs: ['sh'] }).capabilities.languages).toStrictEqual(['sh'])
+  })
+
   test('fills missing programs without granting guest tools or widening views', async () => {
     await using full = await Os.create()
     await using defaults = await Os.create({ programs: [] })
     await using disk = await Os.create({ programs: [fs()] })
     for (const os of [full, defaults, disk]) {
+      expect('sh' in os).toBe(false)
       expect(os.capabilities).toStrictEqual({ hostTools: [], languages: ['js'] })
       await os.fs.writeText({ path: 'x', text: 'private' })
       expect((await os.fs.readText({ path: 'x' })).text).toBe('private')

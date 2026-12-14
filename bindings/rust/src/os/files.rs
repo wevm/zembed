@@ -112,8 +112,8 @@ pub(crate) struct Request<'a> {
 
 /// Direct access to the owner's private volume. Dropping the owner closes this view.
 pub struct Files {
-    shared: Arc<Shared>,
-    access: Option<Arc<Access>>,
+    pub(super) shared: Arc<Shared>,
+    pub(super) access: Option<Arc<Access>>,
 }
 
 fn roots(paths: &[String]) -> Result<String, HostError> {

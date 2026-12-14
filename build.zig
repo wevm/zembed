@@ -58,6 +58,9 @@ const packets = [_]Packet{
     .{ .name = "cursor", .dir = "specs/shell/015-cursor", .labs = &.{
         .{ .config = "cursor-lab", .args = &.{} },
     }, .module = "src/utils/cursor.zig" },
+    .{ .name = "admission", .dir = "specs/shell/002-admission", .labs = &.{
+        .{ .config = "admission-lab", .args = &.{} },
+    }, .module = "src/shell/admission.zig" },
     // The arguments are each config's `Budget` and `Slice`.
     .{ .name = "cellrun", .dir = "specs/javascript/018-cells", .labs = &.{
         .{ .config = "cellrun-lab", .args = &.{ "3", "1" } },
@@ -164,13 +167,16 @@ pub fn build(b: *std.Build) void {
             .{ .name = "cellrun", .module = b.createModule(.{ .root_source_file = b.path("src/cell/cellrun.zig"), .target = target, .optimize = optimize }) },
         },
     });
+    const volume = b.createModule(.{ .root_source_file = b.path("src/files/volume.zig") });
+    const shell = shellModule(b, volume);
     const sdk = b.addModule("sdk", .{
         .root_source_file = b.path("src/sdk/root.zig"),
         .target = target,
         .optimize = optimize,
         .imports = &.{
             .{ .name = "backend", .module = cell },
-            .{ .name = "files", .module = b.createModule(.{ .root_source_file = b.path("src/files/volume.zig") }) },
+            .{ .name = "files", .module = volume },
+            .{ .name = "shell", .module = shell },
         },
     });
     const zembed_cell = b.addExecutable(.{ .name = "zembed-cell", .root_module = b.createModule(.{ .root_source_file = b.path("src/cell/main.zig"), .target = target, .optimize = optimize, .imports = &.{.{ .name = "backend", .module = cell }} }) });
@@ -207,6 +213,9 @@ pub fn build(b: *std.Build) void {
         .strip = true,
         .unwind_tables = .none,
     }) });
+    const wasm_volume = b.createModule(.{ .root_source_file = b.path("src/files/volume.zig") });
+    files.root_module.addImport("files", wasm_volume);
+    files.root_module.addImport("shell", shellModule(b, wasm_volume));
     files.entry = .disabled;
     files.rdynamic = true;
     files.stack_size = 128 << 10;
@@ -227,6 +236,9 @@ pub fn build(b: *std.Build) void {
     // ZLS does, so it never reads the tables below or builds the oracle.
     if (!b.isRoot()) return;
 
+    const bridge = b.createModule(.{ .root_source_file = b.path("src/files/bridge.zig") });
+    bridge.addImport("files", volume);
+    bridge.addImport("shell", shell);
     const rust = b.addLibrary(.{
         .name = "zembed",
         .root_module = b.createModule(.{
@@ -237,7 +249,7 @@ pub fn build(b: *std.Build) void {
             .strip = strip,
             .imports = &.{
                 .{ .name = "backend", .module = cell },
-                .{ .name = "fs_bridge", .module = b.createModule(.{ .root_source_file = b.path("src/files/bridge.zig") }) },
+                .{ .name = "fs_bridge", .module = bridge },
             },
         }),
     });
@@ -297,10 +309,21 @@ pub fn build(b: *std.Build) void {
     test_utils.dependOn(&parallel(b.addRunArtifact(utility_example)).step);
     examples.dependOn(test_utils);
     check.dependOn(&utility_example.step);
-    for ([_][]const u8{ "evaluate", "cell", "sdk", "os", "files", "hello" }) |name| {
+    const shell_tests = b.step("test:shell", "Run private shell transcripts");
+    const probe = b.addExecutable(.{ .name = "shell-probe", .root_module = b.createModule(.{
+        .root_source_file = b.path("tools/shell_probe.zig"),
+        .target = target,
+        .optimize = optimize,
+        .strip = true,
+        .imports = &.{.{ .name = "sdk", .module = sdk }},
+    }) });
+    b.step("shell-probe", "Build the isolated shell driver").dependOn(&b.addInstallArtifact(probe, .{}).step);
+    for ([_][]const u8{ "evaluate", "cell", "sdk", "os", "files", "hello", "shell" }) |name| {
         const exe = b.addExecutable(.{ .name = b.fmt("example-{s}", .{name}), .root_module = b.createModule(.{ .root_source_file = b.path(b.fmt("examples/{s}.zig", .{name})), .target = target, .optimize = optimize, .imports = &.{ .{ .name = "zembed", .module = zembed }, .{ .name = "cell", .module = cell }, .{ .name = "sdk", .module = sdk } } }) });
         check.dependOn(&exe.step);
-        examples.dependOn(&parallel(b.addRunArtifact(exe)).step);
+        const run = parallel(b.addRunArtifact(exe));
+        examples.dependOn(&run.step);
+        if (std.mem.eql(u8, name, "shell")) shell_tests.dependOn(&run.step);
     }
 
     // Each case of tests/js on the engine against its recorded replies, ReleaseSafe whatever the
@@ -445,6 +468,15 @@ pub fn build(b: *std.Build) void {
     const snapshot_fuzz = b.addTest(.{ .root_module = b.createModule(.{ .root_source_file = b.path("src/snapshot_fuzz.zig"), .target = target, .optimize = .ReleaseSafe }) });
     b.step("fuzz-snapshot", "Fuzz the snapshot reader past its checksum: zig build fuzz-snapshot --fuzz[=N]").dependOn(&b.addRunArtifact(snapshot_fuzz).step);
     native_tests.dependOn(&b.addRunArtifact(snapshot_fuzz).step);
+
+    const shell_fuzz = b.addTest(.{ .root_module = b.createModule(.{
+        .root_source_file = b.path("tests/shell/fuzz.zig"),
+        .target = target,
+        .optimize = .ReleaseSafe,
+        .imports = &.{.{ .name = "shell", .module = shell }},
+    }) });
+    b.step("fuzz-shell", "Fuzz shell admission and execution").dependOn(&b.addRunArtifact(shell_fuzz).step);
+    native_tests.dependOn(&b.addRunArtifact(shell_fuzz).step);
 
     const type_fuzz = b.addTest(.{ .root_module = b.createModule(.{
         .root_source_file = b.path("tests/typescript.zig"),
@@ -843,6 +875,14 @@ const Verdicts = struct {
     /// The configs `step` checks, comma separated, or null for every row.
     rows: ?[]const u8,
 };
+
+fn shellModule(b: *std.Build, volume: *std.Build.Module) *std.Build.Module {
+    const module = b.createModule(.{ .root_source_file = b.path("src/shell/root.zig") });
+    module.addImport("files", volume);
+    module.addImport("kernel", b.createModule(.{ .root_source_file = b.path("src/kernel/root.zig") }));
+    module.addImport("utils", b.createModule(.{ .root_source_file = b.path("src/utils/root.zig") }));
+    return module;
+}
 
 /// One step per row of the packet's `check.tsv` (`tools/tlc.zig --config`), so the build runner
 /// model-checks every config beside the others. Returns the step that dumps each lab config's

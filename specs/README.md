@@ -55,6 +55,15 @@ or [JavaScript](javascript/000-overview/research/). Each paper ends with the evi
 ### Shell
 
 - [SH-000 · Shell and utilities](shell/000-overview/README.md)
+- [SH-001 · Script grammar](shell/001-grammar/README.md)
+- [SH-002 · Script admission](shell/002-admission/README.md)
+- [SH-003 · Word expansion](shell/003-expansion/README.md)
+- [SH-004 · Command registry](shell/004-registry/README.md)
+- [SH-005 · Redirection](shell/005-redirection/README.md)
+- [SH-006 · Pipeline scheduling](shell/006-pipelines/README.md)
+- [SH-007 · Shell limits](shell/007-limits/README.md)
+- [SH-008 · Host isolation](shell/008-isolation/README.md)
+- [SH-009 · Recovery boundary](shell/009-recovery/README.md)
 
 ### Python
 

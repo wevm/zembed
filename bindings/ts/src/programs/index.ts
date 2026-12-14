@@ -84,3 +84,24 @@ export declare namespace javascript {
     tools?: Readonly<Record<string, Tool>>
   }
 }
+
+/** Register the embedded shell and its utilities without any host callbacks. */
+export type Shell = {
+  /** Interpreter namespace. */
+  readonly name: 'sh'
+}
+
+/**
+ * Install the private shell. Unsupported options throw `Os.HostError`.
+ * @example
+ * ```ts
+ * import { Os } from 'zembed/lite'
+ * import { sh } from 'zembed/programs'
+ * await using os = await Os.create({ programs: [sh()] })
+ * await os.sh.exec({ source: 'printf A' })
+ * ```
+ */
+export function sh(): Shell {
+  if (arguments.length) throw new HostError('unsupported')
+  return Object.freeze({ name: 'sh' })
+}

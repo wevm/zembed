@@ -1,5 +1,6 @@
-//! Scoped JavaScript and private files. Dropping the owner closes its views.
+//! Scoped JavaScript, shell and private files. Dropping the owner closes its views.
 pub mod files;
+pub mod shell;
 use crate::{
     Call, Cell, Error, Event, ExecOptions, Language, Output, Status, Tool, ToolError, Value, native,
 };
@@ -20,6 +21,12 @@ enum ProgramKind {
     JavaScript(Box<JavaScriptOptions>),
     // Keep the volume constructor out of JavaScript-only binaries.
     Filesystem(fn(Arc<Shared>, Create) -> Result<files::Files, HostError>),
+    Shell(fn() -> Result<native::Volume, HostError>),
+}
+
+/// Register the embedded shell and its utilities. No command runs on the host.
+pub fn sh() -> Program {
+    Program(ProgramKind::Shell(native::Volume::open))
 }
 
 /// Register the private filesystem. Use [`Os::create_lite`] to omit JavaScript.
@@ -263,7 +270,9 @@ pub enum HostError {
     NotFound,
     /// Zero, too small or expanded resource limit.
     Limit,
-    /// Invalid registration.
+    /// Malformed shell source.
+    Syntax,
+    /// Invalid registration or unsupported shell operation.
     Unsupported,
     /// Underlying host failure.
     Driver(Error),
@@ -290,24 +299,47 @@ pub struct Capabilities {
 struct Grants {
     capabilities: Arc<Capabilities>,
     files: bool,
+    shell_programs: Option<Arc<[String]>>,
     fuel: u64,
     memory: u32,
 }
 
 impl Grants {
+    fn allows(&self, language: &str) -> bool {
+        self.capabilities.languages.iter().any(|p| p == language)
+    }
+
+    fn allows_program(&self, name: &str) -> bool {
+        match name {
+            "fs" => self.files,
+            "js" | "sh" => self.allows(name),
+            _ => {
+                self.allows("sh")
+                    && self.shell_programs.as_ref().map_or_else(
+                        || native::shell_registered(name),
+                        |names| names.iter().any(|p| p == name),
+                    )
+            }
+        }
+    }
+
+    fn cell_limits(&self, mut limits: crate::Limits) -> crate::Limits {
+        // Cell.budget adds an interval. A zero result cannot express a finite ceiling.
+        let checks = (self.fuel / 10_000).saturating_sub(1);
+        limits.max_checks = if limits.max_checks == 0 {
+            checks
+        } else {
+            limits.max_checks.min(checks)
+        };
+        limits.memory_bytes = limits.memory_bytes.min(u64::from(self.memory));
+        limits
+    }
+
     fn narrow(&self, options: Scope) -> Result<Self, HostError> {
         let mut child = self.clone();
         if options.programs.is_some() || options.tools.is_some() {
             let base = &self.capabilities;
-            let mut installed = base.languages.clone();
-            if self.files {
-                installed.push("fs".into());
-            }
-            for (names, allowed) in [
-                (options.programs.as_ref(), &installed),
-                (options.tools.as_ref(), &base.host_tools),
-            ] {
-                let Some(names) = names else { continue };
+            for names in [&options.programs, &options.tools].into_iter().flatten() {
                 let mut seen = BTreeSet::new();
                 if names
                     .iter()
@@ -315,13 +347,25 @@ impl Grants {
                 {
                     return Err(HostError::Unsupported);
                 }
-                if names.iter().any(|name| !allowed.contains(name)) {
+            }
+            let mut languages = base.languages.clone();
+            if let Some(mut names) = options.programs {
+                if names.iter().any(|name| !self.allows_program(name)) {
                     return Err(HostError::Denied);
                 }
+                child.files = names.iter().any(|p| p == "fs");
+                languages.retain(|p| names.contains(p));
+                names.retain(|p| p != "fs" && p != "js");
+                child.shell_programs = Some(names.into());
             }
-            let mut languages = options.programs.unwrap_or(installed);
-            child.files = languages.iter().any(|p| p == "fs");
-            languages.retain(|p| p != "fs");
+            if options
+                .tools
+                .iter()
+                .flatten()
+                .any(|name| !base.host_tools.contains(name))
+            {
+                return Err(HostError::Denied);
+            }
             child.capabilities = Arc::new(Capabilities {
                 languages,
                 host_tools: options.tools.unwrap_or_else(|| base.host_tools.clone()),
@@ -407,7 +451,7 @@ impl Deref for JavaScript {
 impl JavaScript {
     pub(crate) fn check(&self) -> Result<(), Error> {
         self.shared.check()?;
-        if self.grants.capabilities.languages.is_empty() {
+        if !self.grants.allows("js") {
             return Err(Error::Denied);
         }
         if self.limits.max_checks == 0 {
@@ -468,10 +512,12 @@ impl Os {
     fn install<const DEFAULTS: bool>(mut options: Create) -> Result<Self, HostError> {
         let mut js = None;
         let mut files = None;
+        let mut shell = None;
         for Program(program) in std::mem::take(&mut options.programs) {
             match program {
                 ProgramKind::JavaScript(value) if js.is_none() => js = Some(value),
                 ProgramKind::Filesystem(install) if files.is_none() => files = Some(install),
+                ProgramKind::Shell(open) if shell.is_none() => shell = Some(open),
                 _ => return Err(HostError::Unsupported),
             }
         }
@@ -483,11 +529,13 @@ impl Os {
         {
             return Err(HostError::Unsupported);
         }
-        let languages = if DEFAULTS || js.is_some() {
-            vec!["js".into()]
-        } else {
-            vec![]
-        };
+        let mut languages = Vec::new();
+        if DEFAULTS || js.is_some() {
+            languages.push("js".into());
+        }
+        if shell.is_some() {
+            languages.push("sh".into());
+        }
         let program = js.unwrap_or_default();
         let tools = program.tools;
         if tools.contains_key("") {
@@ -499,6 +547,7 @@ impl Os {
                 host_tools: tools.keys().cloned().collect(),
             }),
             files: files.is_some(),
+            shell_programs: None,
             fuel: 10_000_000_000,
             memory: 64 << 20,
         }
@@ -506,15 +555,7 @@ impl Os {
             limits: options.limits,
             ..Scope::default()
         })?;
-        let mut limits = program.limits;
-        // Cell.budget adds an interval. A zero result cannot express a finite ceiling.
-        let checks = (grants.fuel / 10_000).saturating_sub(1);
-        limits.max_checks = if limits.max_checks == 0 {
-            checks
-        } else {
-            limits.max_checks.min(checks)
-        };
-        limits.memory_bytes = limits.memory_bytes.min(u64::from(grants.memory));
+        let limits = grants.cell_limits(program.limits);
         let shared = Arc::new(Shared {
             tools: tools
                 .into_iter()
@@ -522,16 +563,17 @@ impl Os {
                 .collect(),
             active: Mutex::default(),
         });
-        let fs = match files {
-            Some(install) => install(Arc::clone(&shared), options)?,
-            None => files::Files::disabled(Arc::clone(&shared)),
+        let fs = if let Some(install) = files {
+            install(Arc::clone(&shared), options)?
+        } else {
+            if let Some(open) = shell {
+                shared.lock().volume = Some(open()?);
+            }
+            files::Files::disabled(Arc::clone(&shared))
         };
         Ok(Self {
             js: JavaScript {
-                view: View {
-                    fs,
-                    js: Scoped { shared, grants },
-                },
+                view: View::new(fs, Scoped { shared, grants }),
                 limits,
                 storage_bytes: program.storage_bytes,
                 #[cfg(feature = "web")]
@@ -573,9 +615,19 @@ pub struct View {
     pub fs: files::Files,
     /// Scoped JavaScript interpreter.
     pub js: Scoped,
+    /// Scoped shell interpreter. Requires explicit [`sh`] registration.
+    pub sh: shell::Shell,
 }
 
 impl View {
+    fn new(fs: files::Files, js: Scoped) -> Self {
+        Self {
+            sh: shell::Shell::new(&js, &fs),
+            fs,
+            js,
+        }
+    }
+
     /// Inspect effective grants without borrowing any handlers.
     pub fn capabilities(&self) -> &Capabilities {
         &self.js.grants.capabilities
@@ -589,6 +641,10 @@ impl View {
         if self.js.shared.lock().closed {
             return Err(HostError::Closed);
         }
+        // Public view fields can move. Never pair one volume with another owner's roots.
+        if !Arc::ptr_eq(&self.js.shared, &self.fs.shared) {
+            return Err(HostError::Denied);
+        }
         let Scope {
             cwd, permissions, ..
         } = options;
@@ -598,13 +654,13 @@ impl View {
             limits: options.limits,
             ..Scope::default()
         })?;
-        Ok(Self {
-            fs: self.fs.scope(cwd, permissions, grants.files)?,
-            js: Scoped {
+        Ok(Self::new(
+            self.fs.scope(cwd, permissions, grants.files)?,
+            Scoped {
                 shared: Arc::clone(&self.js.shared),
                 grants,
             },
-        })
+        ))
     }
 }
 
@@ -628,7 +684,7 @@ impl Scoped {
             limits: options.limits,
             ..Scope::default()
         })?;
-        if grants.capabilities.languages.is_empty() {
+        if !grants.allows("js") {
             return Err(HostError::Denied);
         }
         let mut future = pin!(self.execute(&grants, options.source));

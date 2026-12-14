@@ -3,6 +3,7 @@
 const std = @import("std");
 const backend = @import("backend");
 const volume = @import("files");
+const shell = @import("shell");
 const assert = std.debug.assert;
 const Allocator = std.mem.Allocator;
 const Io = std.Io;
@@ -1131,12 +1132,18 @@ pub fn fs() Os.Program {
     return .fs;
 }
 
+/// Install the private shell and its utilities without host providers.
+pub fn sh() Os.Program {
+    return .sh;
+}
+
 /// A machine owns its programs. Only the owner can create sessions and restore snapshots.
 /// Close requests cancellation. Await active calls before deinit, which invalidates all borrows.
 pub const Os = struct {
     owner: *Shared,
     js: *const JavaScript,
     fs: *const Files,
+    sh: *const Shell,
     capabilities: Capabilities,
 
     const Names = []const []const u8;
@@ -1155,7 +1162,7 @@ pub const Os = struct {
         active: std.DoublyLinkedList = .{},
     };
 
-    pub const Program = union(enum) { js: JavaScriptOptions, fs };
+    pub const Program = union(enum) { js: JavaScriptOptions, fs, sh };
     pub const Permissions = struct { read: Names = &.{}, write: Names = &.{} };
     pub const Seed = struct { path: []const u8, data: []const u8 };
 
@@ -1241,7 +1248,11 @@ pub const Os = struct {
     fn install(gpa: Allocator, io: Io, options: Create, defaults: bool) Admission!Os {
         var js: ?JavaScriptOptions = null;
         var files = false;
+        var has_shell = false;
         for (options.programs) |entry| switch (entry) {
+            .sh => if (has_shell) return error.Unsupported else {
+                has_shell = true;
+            },
             .js => |opts| if (js != null) return error.Unsupported else {
                 js = opts;
             },
@@ -1282,7 +1293,7 @@ pub const Os = struct {
             .shared = shared,
             .files = files,
             .grants = .{
-                .languages = if (js != null) &.{"js"} else &.{},
+                .languages = languages(js != null, has_shell),
                 .host_tools = try copy(shared.arena.allocator(), program.tools),
             },
         };
@@ -1295,6 +1306,7 @@ pub const Os = struct {
         return .{
             .js = &shared.js,
             .fs = root.fs,
+            .sh = root.sh,
             .capabilities = root.capabilities,
             .owner = shared,
         };
@@ -1360,6 +1372,7 @@ pub const Os = struct {
     pub const View = struct {
         fs: *const Files,
         js: *const Scoped,
+        sh: *const Shell,
         capabilities: Capabilities,
 
         pub fn scope(self: View, options: Scope) Admission!View {
@@ -1367,10 +1380,53 @@ pub const Os = struct {
         }
     };
 
+    fn languages(js: bool, has_shell: bool) Names {
+        if (js) return if (has_shell) &.{ "js", "sh" } else &.{"js"};
+        return if (has_shell) &.{"sh"} else &.{};
+    }
+
+    /// The owner serializes a script and all its private file operations under one lock.
+    pub const Shell = opaque {
+        pub const Script = struct { source: []const u8 };
+        const ShellError = shell.Error || error{Closed};
+
+        /// The caller owns the report until deinit. Inspection never borrows the tree.
+        pub fn inspect(self: *const Shell, script: Script) ShellError!shell.Inspection {
+            return self.call(script, false);
+        }
+
+        /// The caller owns both byte streams until deinit.
+        pub fn exec(self: *const Shell, script: Script) ShellError!shell.Execution {
+            return self.call(script, true);
+        }
+
+        fn call(
+            self: *const Shell,
+            script: Script,
+            comptime execute: bool,
+        ) ShellError!shell.Result(execute) {
+            const policy: *const Policy = @ptrCast(@alignCast(self));
+            const shared = policy.shared;
+            shared.mutex.lockUncancelable(shared.io);
+            defer shared.mutex.unlock(shared.io);
+            if (shared.closed.isSet()) return error.Closed;
+            if (!contains(policy.grants.languages, "sh")) return error.Denied;
+            return shell.run(shared.allocator, .{
+                .source = script.source,
+                .programs = policy.programs,
+                .fuel = policy.fuel,
+                .memory = policy.memory,
+                .access = policy.access,
+                .tree = if (execute and policy.files) &shared.tree.? else null,
+            }, execute);
+        }
+    };
+
     const Policy = struct {
         shared: *Shared,
         grants: Capabilities,
         files: bool,
+        programs: ?Names = null,
         access: volume.Access = .{},
         fuel: u64 = 10_000_000_000,
         memory: u32 = 64 << 20,
@@ -1386,15 +1442,17 @@ pub const Os = struct {
             if (self.shared.closed.isSet()) return error.Closed;
             var child = self;
             if (options.programs) |names| {
-                const allowed: Names = if (!self.files)
-                    self.grants.languages
-                else if (self.grants.languages.len > 0)
-                    &.{ "js", "fs" }
-                else
-                    &.{"fs"};
-                _ = try subset(allowed, names);
+                try validate(names);
+                for (names) |name| {
+                    if (self.files and std.mem.eql(u8, name, "fs")) continue;
+                    if (contains(self.grants.languages, name)) continue;
+                    if (!contains(self.grants.languages, "sh")) return error.Denied;
+                    if (!shell.registered(name)) return error.Denied;
+                    if (self.programs) |parent| if (!contains(parent, name)) return error.Denied;
+                }
+                child.programs = names;
                 child.files = contains(names, "fs");
-                if (!contains(names, "js")) child.grants.languages = &.{};
+                child.grants.languages = languages(contains(names, "js"), contains(names, "sh"));
             }
             child.grants.host_tools = try subset(self.grants.host_tools, options.tools);
             child.fuel = options.limits.fuel orelse self.fuel;
@@ -1434,7 +1492,13 @@ pub const Os = struct {
             const child = try gpa.create(Policy);
             child.* = narrowed;
             if (options.tools) |names| child.grants.host_tools = try copy(gpa, names);
-            return .{ .js = @ptrCast(child), .fs = @ptrCast(child), .capabilities = child.grants };
+            if (options.programs) |names| child.programs = try copy(gpa, names);
+            return .{
+                .js = @ptrCast(child),
+                .fs = @ptrCast(child),
+                .sh = @ptrCast(child),
+                .capabilities = child.grants,
+            };
         }
 
         fn roots(buf: []u8, names: Names) Admission![]const u8 {
@@ -1659,7 +1723,7 @@ pub const Os = struct {
                 .tools = options.tools,
                 .limits = options.limits,
             });
-            if (child.grants.languages.len == 0) return error.Denied;
+            if (!contains(child.grants.languages, "js")) return error.Denied;
             const shared = child.shared;
             try shared.io.checkCancel();
             var scratch = Arena.init(shared.allocator);

@@ -1,6 +1,7 @@
 /** Translate SDK calls to the private volume ABI. One synchronous call owns the slab. @module */
 import type { Bytes, Commit, Committed, File, Files, Permissions } from '../Files.js'
-import { HostError } from '../Os.js'
+import { HostError, type Limits } from '../Os.js'
+import type { Inspection, Reason, Shell } from '../Shell.js'
 import * as Wasm from './Wasm.js'
 
 const encoder = new TextEncoder()
@@ -28,6 +29,7 @@ const errors = [
   'invalid-text',
   'unsupported',
   'not-found',
+  'syntax',
 ] as const
 
 type Exports = {
@@ -36,6 +38,8 @@ type Exports = {
   zfs_close(handle: number): void
   zfs_input(handle: number, size: number): number
   zfs_open(): number
+  zsh_call(handle: number, ptr: number, length: number): number
+  zsh_registered(ptr: number, length: number): number
 }
 type Access = { cwd: Uint8Array; read: Uint8Array; write: Uint8Array }
 type Request = {
@@ -67,9 +71,23 @@ type Input = {
   writeAt: number
 }
 type Options = { cwd?: string; permissions?: Permissions }
+type ShellGrants = {
+  files: boolean
+  limits: Required<Limits>
+  programs: readonly string[] | null
+}
 
 /** One restricted view of the machine's shared volume. */
-export type View = { fs: Files; scope(options: Options): View }
+export type View = {
+  /** Direct operations on the view's paths. */
+  fs: Files
+  /** Query the interpreter's command registry without dispatch. */
+  registered(name: string): boolean
+  /** Validate a narrower path grant. */
+  scope(options: Options): View
+  /** Bind the embedded interpreter to this view of the volume. */
+  shell(grants: ShellGrants): Shell
+}
 
 function text(input: string) {
   if (typeof input !== 'string' || !input.isWellFormed()) throw new HostError('invalid-text')
@@ -366,9 +384,115 @@ function bind(machine: Machine, access: Access): Files {
   }
 }
 
+function shellInput(machine: Machine, input: Uint8Array) {
+  const { handle, wasm } = machine
+  if (!wasm) throw new HostError('closed')
+  // Both registry lookups and scripts overwrite the cached filesystem path and grants.
+  machine.input = undefined
+  const ptr = wasm.zfs_input(handle, input.length) >>> 0
+  if (!ptr) throw new HostError('limit')
+  new Uint8Array(wasm.memory.buffer, ptr, input.length).set(input)
+  return { handle, ptr, wasm }
+}
+
+function shellCall(machine: Machine, request: shellCall.Request) {
+  const { access, execute, grants, options } = request
+  const { files, limits, programs } = grants
+  if (!machine.wasm) throw new HostError('closed')
+  if (programs && !programs.includes('sh')) throw new HostError('denied')
+  if (
+    !options ||
+    typeof options !== 'object' ||
+    Array.isArray(options) ||
+    Object.keys(options).some((key) => key !== 'source')
+  )
+    throw new HostError('unsupported')
+  const source = text(options.source)
+  // Bound JSON escaping before allocation. The parser checks the exact UTF-8 byte count.
+  if (source.length > 64 << 10) throw new HostError('limit')
+  const input = encoder.encode(
+    JSON.stringify({
+      source,
+      execute,
+      cwd: decoder.decode(access.cwd),
+      read: decoder.decode(access.read),
+      write: decoder.decode(access.write),
+      files,
+      programs,
+      fuel: limits.fuel,
+      memory: limits.memoryBytes,
+    }),
+  )
+
+  const { handle, ptr, wasm } = shellInput(machine, input)
+  if (!wasm.zsh_call) throw new HostError('unsupported')
+  const reply = wasm.zsh_call(handle, ptr, input.length) >>> 0
+  const words = new Uint32Array(wasm.memory.buffer, reply, 9)
+  if (words[0]) throw new HostError(errors[words[0] - 4] ?? 'unsupported')
+  try {
+    const json = decoder.decode(new Uint8Array(words.buffer, words[7]!, words[5]!))
+    return JSON.parse(json) as unknown
+  } catch {
+    throw new HostError('unsupported')
+  }
+}
+
+declare namespace shellCall {
+  type Request = {
+    access: Access
+    execute: boolean
+    grants: ShellGrants
+    options: { source: string }
+  }
+}
+
+function stream(data: unknown) {
+  if (!Array.isArray(data) || !data.every((n) => Number.isInteger(n) && n >= 0 && n <= 255))
+    throw new HostError('unsupported')
+  return new Uint8Array(data)
+}
+
+function inspection(value: unknown): Inspection {
+  function names(input: unknown): input is readonly string[] {
+    return Array.isArray(input) && input.every((name) => typeof name === 'string')
+  }
+  function reason(item: unknown): item is Reason {
+    return (
+      !!item &&
+      typeof item === 'object' &&
+      'code' in item &&
+      typeof item.code === 'string' &&
+      'offset' in item &&
+      Number.isSafeInteger(item.offset)
+    )
+  }
+  if (
+    !value ||
+    typeof value !== 'object' ||
+    !('commands' in value) ||
+    !names(value.commands) ||
+    !('missing' in value) ||
+    !names(value.missing) ||
+    !('reasons' in value) ||
+    !Array.isArray(value.reasons) ||
+    !value.reasons.every(reason) ||
+    !('supported' in value) ||
+    typeof value.supported !== 'boolean'
+  )
+    throw new HostError('unsupported')
+  const { commands, missing, reasons, supported } = value
+  return { commands, missing, reasons, supported }
+}
+
 function view(machine: Machine, access: Access): View {
   return {
     fs: bind(machine, access),
+    registered(name) {
+      const input = bytes(name)
+      const { ptr, wasm } = shellInput(machine, input)
+      if (!wasm.zsh_registered) throw new HostError('unsupported')
+      return wasm.zsh_registered(ptr, input.length) === 1
+    },
     scope(options) {
       const { cwd, permissions } = options
       if (
@@ -386,6 +510,31 @@ function view(machine: Machine, access: Access): View {
       }
       call(machine, { access, op: op.scope, path: next.cwd, a: next.read, b: next.write })
       return view(machine, next)
+    },
+    shell(grants) {
+      return {
+        async exec(options) {
+          const reply = shellCall(machine, { access, execute: true, grants, options })
+          if (
+            !reply ||
+            typeof reply !== 'object' ||
+            !('exitCode' in reply) ||
+            typeof reply.exitCode !== 'number' ||
+            !Number.isInteger(reply.exitCode) ||
+            !('stderr' in reply) ||
+            !('stdout' in reply)
+          )
+            throw new HostError('unsupported')
+          return {
+            exitCode: reply.exitCode,
+            stderr: stream(reply.stderr),
+            stdout: stream(reply.stdout),
+          }
+        },
+        async inspect(options) {
+          return inspection(shellCall(machine, { access, execute: false, grants, options }))
+        },
+      }
     },
   }
 }

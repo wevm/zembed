@@ -1,7 +1,7 @@
 /** Check ownership and terminal receipt narrowing. @module */
-import { Os } from 'zembed'
+import { Os, type Shell } from 'zembed'
 import { Os as Lite } from 'zembed/lite'
-import { fs, javascript } from 'zembed/programs'
+import { fs, javascript, sh } from 'zembed/programs'
 
 await using empty = await Lite.create()
 expectTypeOf(empty).not.toHaveProperty('js')
@@ -11,6 +11,19 @@ expectTypeOf(os).not.toHaveProperty('fs')
 await using disk = await Lite.create({ programs: [fs()] })
 expectTypeOf(disk).not.toHaveProperty('js')
 await using both = await Os.create()
+expectTypeOf(both).not.toHaveProperty('sh')
+await using shell = await Lite.create({ programs: [sh()] })
+expectTypeOf(shell).not.toHaveProperty('fs')
+expectTypeOf(shell).not.toHaveProperty('js')
+await using full = await Os.create({ programs: [sh()] })
+expectTypeOf(full.sh).toEqualTypeOf(shell.sh)
+const script = full.scope({ programs: ['sh', 'printf'] })
+expectTypeOf(script.sh.inspect({ source: '' })).toEqualTypeOf<Promise<Shell.Inspection>>()
+expectTypeOf(script.sh.exec({ source: '' })).toEqualTypeOf<Promise<Shell.Result>>()
+// @ts-expect-error The shell cannot inherit a host environment.
+await full.sh.exec({ source: 'printf A', env: {} })
+// @ts-expect-error Each program can register only once.
+await Lite.create({ programs: [sh(), fs(), sh()] })
 expectTypeOf(Os.create({ programs: [fs()] })).toEqualTypeOf<Promise<Os.Os>>()
 expectTypeOf(Lite.create({ programs: [javascript(), fs()] })).toEqualTypeOf<Promise<Os.Os>>()
 expectTypeOf(both.js).toEqualTypeOf(os.js)
