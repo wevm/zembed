@@ -17,7 +17,23 @@
 
 ## Overview
 
-Zembed runs agent code inside an application, natively or in WebAssembly. The harness chooses the [machine's programs](specs/core/000-overview/), exposes tools and sets execution limits. The agent supplies code.
+Zembed is a mini OS for agent harnesses. The harness creates an `Os`, chooses its [programs](#programs), sets memory and execution limits, and exposes tools. The agent writes JavaScript that calls those tools.
+
+In **Code Mode**, the agent can call tools in parallel and filter the results before they reach the model. Here the harness exposes `Bash` and the agent writes this script:
+
+```js
+// Return only the changed TypeScript tests in each repository.
+async function changedTests(repo) {
+  const result = await tools.Bash({ command: `git -C ${repo} diff --name-only HEAD` })
+  if (result.exit_code !== 0) throw new Error(result.stderr)
+  const tests = result.stdout.split('\n').filter(path => path.endsWith('.test.ts'))
+  return { repo, tests }
+}
+
+text(await Promise.all([changedTests('api'), changedTests('web')]))
+```
+
+JavaScript is the only [program](specs/core/000-overview/) Zembed ships today. It runs natively or in WebAssembly. `Bash` comes from the harness, independent of Zembed’s proposed [shell](#shell).
 
 ## Quick Prompt
 
@@ -27,7 +43,7 @@ Read https://github.com/wevm/zembed#readme, then show me how to let an agent run
 
 ## Usage
 
-Use Zembed's JavaScript program for **Code Mode**. An agent writes a script that calls tools, combines their results and returns just the answer to the harness.
+This TypeScript harness registers one tool, `price`. The agent writes only the JavaScript in `source`.
 
 ```ts
 import { Os } from 'zembed'
