@@ -1,6 +1,6 @@
 # SH-009. Recovery boundary
 
-**A shell call returns a terminal result or an error, never a portable continuation.**
+**The internal driver resumes a pipeline from a portable head. SDK `exec` remains synchronous.**
 
 ## Motivation
 
@@ -15,9 +15,32 @@ preflight -> rejection                         no script effects
                       -> normal exit           byte streams and status
 ```
 
-The request owns variables, expanded arguments and output buffers. A pipeline also
-depends on driver state outside the kernel image, including utility results and pending
-file requests. The driver releases the job on return. No SDK shell operation restores it.
+`shell.advance` first admits the whole script without dispatch. Each later slice
+rechecks admission and advances one group by up to 4,096 child polls. It returns
+a checkpoint, a checkpoint with one file intent, or a terminal result.
+
+`ZSH00001` binds the source, tenant, workspace, job, ordered grants, access roots,
+fuel, memory and pipe width by SHA-256. The host supplies those inputs again.
+`ZJOB0002` cannot carry this payload. No SDK shell operation restores it.
+
+The driver rebuilds topology and expands the active group from its entry variables.
+It restores live bytes, status, fuel, stream cursors and pending replies. A slice
+uses at most 8 MiB of arena space and writes at most 4 MiB to a separate host buffer.
+
+```text
+admit -> publish head -> poll -> publish intent -> dispatch once
+                           ^                          |
+                           +---- durable receipt <----+
+                                 no receipt -> Uncertain
+```
+
+The store must fence each publication by generation and authenticate the current
+digest independently of checkpoint bytes. A digest alone cannot prevent rollback.
+Only the owner that wins publication can dispatch, under the bound access roots.
+
+The intent carries little-endian 32-bit slot, increasing request id, kind
+(read 0, write 1, append 2) and length-prefixed path and data. Paths fit 4,096 bytes.
+Data and read replies fit 65,536 bytes. A receipt names the digest, slot and id.
 
 ## Laws and invariants
 
@@ -27,6 +50,10 @@ file requests. The driver releases the job on return. No SDK shell operation res
   across calls, not shell variables or a delivery record.
 - **Loss.** A caller cannot infer a safe replay point from source and inspection alone.
   The shell offers no crash recovery guarantee for that volume.
+- **Resume.** A restored intent consumes its matching receipt or stops. It never
+  dispatches again. The host must commit a write and its receipt together to resolve loss.
+- **Pipes.** The head stores FIFO bytes and the unacknowledged write suffix.
+  Changing the poll budget preserves total charges and output for a fixed pipe width.
 
 ## Alternatives
 
@@ -35,8 +62,12 @@ control flow only by issuing effects again.
 
 ## Verification
 
-The [SDK probe](../../../tools/shell_probe.zig) prints `AA` after two appends. This
-illustrates why replay can duplicate data. It does not simulate a crash.
+`zig build test:shell` replaces owners across six pipe widths and six poll budgets.
+The [exchange](../../../tests/sim/shell_exchange.mjs) compares native and Wasm heads
+after each slice. A SQLite writer commits the append and receipt, then dies by SIGKILL.
+The test resumes with and without that receipt.
+
+The [SDK probe](../../../tools/shell_probe.zig) prints `AA` after two appends.
 
 ```sh
 # Repeat an append against the same private file.

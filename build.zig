@@ -546,6 +546,31 @@ pub fn build(b: *std.Build) void {
     examples.dependOn(test_utils);
     check.dependOn(&utility_example.step);
     const shell_tests = b.step("test:shell", "Run private shell transcripts");
+    const cuts = b.addExecutable(.{ .name = "shell-cuts", .root_module = b.createModule(.{
+        .root_source_file = b.path("tests/sim/shell.zig"),
+        .target = target,
+        .optimize = optimize,
+        .imports = &.{ .{ .name = "shell", .module = shell }, .{ .name = "files", .module = volume } },
+    }) });
+    shell_tests.dependOn(&parallel(b.addRunArtifact(cuts)).step);
+    check.dependOn(&cuts.step);
+    const exchange = parallel(b.addSystemCommand(&.{ "node", "--no-warnings" }));
+    exchange.addFileArg(b.path("tests/sim/shell_exchange.mjs"));
+    for ([_]bool{ false, true }) |bare| {
+        const owner = b.addExecutable(.{ .name = "shell-owner", .root_module = b.createModule(.{
+            .root_source_file = b.path("tests/sim/shell_owner.zig"),
+            .target = if (bare) b.resolveTargetQuery(.{ .cpu_arch = .wasm32, .os_tag = .freestanding }) else target,
+            .optimize = if (bare) .ReleaseSmall else optimize,
+            .imports = &.{.{ .name = "shell", .module = shellModule(b, b.createModule(.{ .root_source_file = b.path("src/files/volume.zig") })) }},
+        }) });
+        if (bare) {
+            owner.entry = .disabled;
+            owner.rdynamic = true;
+        }
+        exchange.addArtifactArg(owner);
+    }
+    shell_tests.dependOn(&exchange.step);
+    native_tests.dependOn(shell_tests);
     const probe = b.addExecutable(.{ .name = "shell-probe", .root_module = b.createModule(.{
         .root_source_file = b.path("tools/shell_probe.zig"),
         .target = target,
