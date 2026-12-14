@@ -44,7 +44,7 @@ print(data.groupby('k').sum().to_dict())";
             ..Default::default()
         })?;
         assert_eq!(refusal.stderr, "PermissionError\n");
-        assert!(refusal.stdout.is_empty());
+        assert_eq!(refusal.stdout, "");
     }
 
     let plot = || Exec {
@@ -64,6 +64,5 @@ plt.savefig('line.svg')",
     })?;
     assert_eq!(writer.py().exec(plot())?.code, 0);
     assert!(os.fs.read_file(b"line.svg", None)?.starts_with(b"<svg "));
-    print!("{}", result.stdout);
     Ok(())
 }
