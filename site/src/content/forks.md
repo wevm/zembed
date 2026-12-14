@@ -68,7 +68,11 @@ The branch retains neither [mount sessions](#mounts) nor [network grants](#netwo
 
 `indexedDb` from `zembed/stores` opens an explicit database for one trusted tenant. Supply a stable 32-byte key from outside IndexedDB. Keep the store and key away from guests. A database name cannot isolate untrusted scripts on the same origin.
 
-The host must authenticate its head and bind it to the machine, grants and ceilings before restore. Save immutable blocks by SHA-256 digest. Publish the head and final blocks with one `compareExchange` against the previous token. Only transaction completion acknowledges a write.
+For stored private files, pass the same `store` and machine `id` to `Os.create` and `Os.restore` from `zembed/lite`. Supply the programs, permissions and limits on each open. The Wasm codec authenticates the head. A successful restore fences the previous owner.
+
+An aborted publication returns `uncertain` to the caller. Close the owner and restore before retrying the original edit with its request identity. A read-only scope cannot claim a write receipt. Keep the request in durable host storage before submission. Chrome can lose a `localStorage` write on process death.
+
+For a host-defined record, authenticate the head and bind it to the machine, grants and ceilings. Save immutable blocks by SHA-256 digest. Publish the head and final blocks with one `compareExchange` against the previous token. Only transaction completion acknowledges a write.
 
 The adapter retains the last two winning proposals. An older retry can return `uncertain`. Reconcile the original operation rather than submitting a new one. An in-memory `apply` alone does not persist files. Browser eviction destroys local recovery data.
 
