@@ -7,6 +7,17 @@ const regs = @import("registers.zig");
 const vm_mod = @import("vm.zig");
 const invalid = std.math.maxInt(u32);
 
+// The verifier visits every instruction, even in functions the turn never calls.
+const effects = blk: {
+    const names = @typeInfo(bc.Op).@"enum".field_names;
+    var table: [names.len]bc.Effect = undefined;
+    for (names) |name| {
+        const op = @field(bc.Op, name);
+        table[@backingInt(op)] = bc.effect(op);
+    }
+    break :blk table;
+};
+
 // Bytecode's dispatch table requires dense tags. Reject unknown bytes before conversion.
 fn decode(tag: u8) ?bc.Op {
     if (tag >= @typeInfo(bc.Op).@"enum".field_names.len) return null;
@@ -71,7 +82,7 @@ const Program = struct {
     }
 
     fn edges(p: Program, pc: u32, op: bc.Op, next: u32, before: u32) bool {
-        const effect = bc.effect(op);
+        const effect = effects[@backingInt(op)];
         const count: u32 = if (!effect.dynamic) 0 else if (op == .make_array)
             bc.readU16(p.bytes, pc + 1)
         else
