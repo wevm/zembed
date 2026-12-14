@@ -55,6 +55,9 @@ const models = [_]struct { name: []const u8, dir: []const u8 }{
 };
 
 const packets = [_]Packet{
+    .{ .name = "cursor", .dir = "specs/shell/015-cursor", .labs = &.{
+        .{ .config = "cursor-lab", .args = &.{} },
+    }, .module = "src/utils/cursor.zig" },
     // The arguments are each config's `Budget` and `Slice`.
     .{ .name = "cellrun", .dir = "specs/javascript/018-cells", .labs = &.{
         .{ .config = "cellrun-lab", .args = &.{ "3", "1" } },
@@ -276,6 +279,24 @@ pub fn build(b: *std.Build) void {
 
     // Each program in examples/, built against the public modules and run.
     const examples = b.step("examples", "Build and run each example");
+    const utils = b.addModule("utils", .{
+        .root_source_file = b.path("src/utils/root.zig"),
+        .target = target,
+        .optimize = optimize,
+    });
+    const utility_example = b.addExecutable(.{
+        .name = "example-utils",
+        .root_module = b.createModule(.{
+            .root_source_file = b.path("examples/utils.zig"),
+            .target = target,
+            .optimize = optimize,
+            .imports = &.{.{ .name = "utils", .module = utils }},
+        }),
+    });
+    const test_utils = b.step("test-utils", "Exercise utility input and output limits");
+    test_utils.dependOn(&parallel(b.addRunArtifact(utility_example)).step);
+    examples.dependOn(test_utils);
+    check.dependOn(&utility_example.step);
     for ([_][]const u8{ "evaluate", "cell", "sdk", "os", "files", "hello" }) |name| {
         const exe = b.addExecutable(.{ .name = b.fmt("example-{s}", .{name}), .root_module = b.createModule(.{ .root_source_file = b.path(b.fmt("examples/{s}.zig", .{name})), .target = target, .optimize = optimize, .imports = &.{ .{ .name = "zembed", .module = zembed }, .{ .name = "cell", .module = cell }, .{ .name = "sdk", .module = sdk } } }) });
         check.dependOn(&exe.step);

@@ -1,9 +1,20 @@
 //! Literal utility dispatch. Registration supplies code only, never host resources.
 const std = @import("std");
 const c = @import("context.zig");
-const groups = .{@import("basic.zig")};
+const groups = .{
+    @import("archive.zig"),
+    @import("basic.zig"),
+    @import("binary.zig"),
+    @import("change.zig"),
+    @import("lines.zig"),
+    @import("scalars.zig"),
+    @import("select.zig"),
+    @import("view.zig"),
+};
 
 pub const Entry = c.Entry;
+pub const Target = c.Target;
+pub const Stream = @import("stream.zig").Stream;
 pub const Error = error{ Missing, Unsupported, Denied, Limit };
 pub const Options = struct {
     args: c.Args = &.{},
@@ -12,7 +23,11 @@ pub const Options = struct {
     stderr: []u8,
     scratch: []u8,
     files: []const Entry = &.{},
+    targets: []const Target = &.{},
     env: []const Entry = &.{},
+    entropy: []const u8 = "",
+    facts: []const Entry = &.{},
+    commands: c.Args = &.{},
 };
 pub const Result = struct { stdout: []const u8, stderr: []const u8, status: u8 };
 
@@ -52,7 +67,11 @@ pub fn run(name: []const u8, options: Options) Error!Result {
                 .out = &out,
                 .err = &err,
                 .files = options.files,
+                .targets = options.targets,
                 .env = options.env,
+                .entropy = options.entropy,
+                .facts = options.facts,
+                .commands = options.commands,
             }) catch |failure| switch (failure) {
                 error.WriteFailed, error.OutOfMemory, error.Limit => return error.Limit,
                 error.Denied => return error.Denied,

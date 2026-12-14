@@ -154,6 +154,12 @@ pub fn main(init: std.process.Init) !void {
                     .holds = "",
                     .runs = "sim",
                 }
+            else if (std.mem.eql(u8, kind, "example"))
+                .{
+                    .file = try arena.print("examples/{s}.zig", .{name}),
+                    .holds = "",
+                    .runs = try arena.print("test-{s}", .{name}),
+                }
             else if (std.mem.eql(u8, kind, "jsdiff"))
                 .{
                     .file = try arena.print(
@@ -170,7 +176,7 @@ pub fn main(init: std.process.Init) !void {
                     .runs = try arena.print("-Djsmod-case={s}", .{name}),
                 }
             else {
-                const kinds = "a sim, jsdiff, or jsmod test";
+                const kinds = "a sim, example, jsdiff, or jsmod test";
                 problems += say(law, "test {s} is not " ++ kinds, test_name);
                 continue;
             };

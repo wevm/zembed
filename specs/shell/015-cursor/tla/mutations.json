@@ -1,0 +1,26 @@
+{
+  "file": "src/utils/cursor.zig",
+  "code": [
+    {
+      "id": "whole",
+      "breaks": "W1",
+      "find": "const next = sent + count;",
+      "replace": "const next = total;",
+      "check": ["test-utils"]
+    },
+    {
+      "id": "restart",
+      "breaks": "W2",
+      "find": "const next = sent + count;\n    assert(next > sent);",
+      "replace": "const next = count;",
+      "check": ["test-utils"]
+    },
+    {
+      "id": "strict",
+      "breaks": "W3",
+      "find": "count > total - sent",
+      "replace": "count >= total - sent",
+      "check": ["test-utils"]
+    }
+  ]
+}
