@@ -167,7 +167,7 @@ fn arithmetic(op: []const u8, a: Value, b: Value) Error!Value {
     return .{ .int = std.math.cast(i64, result) orelse return error.OverflowError };
 }
 
-fn sequence(
+pub fn sequence(
     ctx: anytype,
     comptime T: type,
     x: []const T,
@@ -426,7 +426,7 @@ const Output = struct {
                 return self.put(ctx, ">");
             },
             .function => "<function>",
-            .method => "<bound method>",
+            .method, .dict_get => "<bound method>",
             .file => "<file>",
             else => return error.TypeError,
         };

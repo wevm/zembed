@@ -40,6 +40,7 @@ pub fn lookup(name: Bytes) Error!Value {
 pub fn invoke(ctx: anytype, target: Value, args: []const Value, keyword: Bytes) Error!void {
     if (keyword.len != 0 and (target != .builtin or !eq(target.builtin, "print"))) return error.TypeError;
     switch (target) {
+        .dict_get => |entries| return ctx.push(try ops.method(ctx, .{ .dict = entries }, "get", args)),
         .method => |bound| return method(ctx, bound.receiver, bound.name, args),
         .exception => return ctx.push(target),
         .builtin => {},

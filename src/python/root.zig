@@ -58,7 +58,7 @@ const Frame = struct {
     globals: u32,
     function: bool = false,
     targets: u32 = 0,
-    integer_index: bool = false,
+    projection: ?enum { str, repr } = null,
     builder: collect.Builder = .{},
     local: Names = .{},
 };
@@ -433,6 +433,7 @@ pub const Machine = struct {
                 if (cursor) |rest| return self.push(.{ .str = try stream.line(self, rest) });
                 const it = top.iterator;
                 switch (it.input) {
+                    .list => |items| try self.push(items[@intCast(it.pos)]),
                     .dict => |entries| try self.push(.{ .str = entries[@intCast(it.pos)].key }),
                     .str => |s| {
                         // Retain the UTF-8 suffix instead of rescanning all previous scalars.
@@ -451,7 +452,7 @@ pub const Machine = struct {
 
     // As in array_loop.zig, check the callable itself, not its source spelling. A pure
     // conversion cannot rebind the name or observe the intermediate target bindings.
-    fn integerIndex(self: *Machine) bool {
+    fn selectProjection(self: *Machine) bool {
         const code = self.code.instructions[0..self.code.len];
         const pc = self.pc + 1;
         if (pc + 2 > code.len or self.sp + 2 > self.stack.len) return false;
@@ -467,10 +468,17 @@ pub const Machine = struct {
             !collect.reads(code[body + 3], target)) return false;
         if (call.op != .call or call.arg != 1 or call.text.len != 0) return false;
         const convert = self.lookup(load) catch return false;
-        return convert == .builtin and (eq(convert.builtin, "str") or eq(convert.builtin, "repr"));
+        if (convert != .builtin) return false;
+        const frame = &self.frames[self.depth];
+        if (eq(convert.builtin, "str")) {
+            frame.projection = .str;
+        } else if (eq(convert.builtin, "repr")) {
+            frame.projection = .repr;
+        } else return false;
+        return true;
     }
 
-    fn indexIntegers(self: *Machine, it: *v.Iterator, floor: u64) Error!bool {
+    fn indexItems(self: *Machine, it: *v.Iterator, floor: u64) Error!bool {
         const builder = &self.frames[self.depth].builder;
         const initial = it.pos;
         // Next already cost one. Allow twenty decimal bytes before the final put,
@@ -481,7 +489,8 @@ pub const Machine = struct {
                 .list => |items| items[@intCast(it.pos)],
                 else => unreachable,
             };
-            if (item != .int) break;
+            // Only str returns a string unchanged. Repr must quote and escape it.
+            if (item != .int and !(item == .str and self.frames[self.depth].projection == .str)) break;
             self.fuel -= if (it.pos == initial) @as(u64, 7) else 8;
             const key = try ops.format(self, item, false);
             try builder.put(self, .{ .str = key }, item);
@@ -489,14 +498,80 @@ pub const Machine = struct {
         return it.pos != initial;
     }
 
+    // A list fold may append the item or a dictionary projection, then a literal.
+    // No guest call can observe the deferred stores. Keep both allocations in order.
+    fn appendText(self: *Machine, it: *v.Iterator, floor: u64) Error!bool {
+        const body = self.code.instructions[self.pc..self.code.len];
+        const frame = &self.frames[self.depth];
+        if (frame.function or self.sp + 5 > self.stack.len or body.len < 6) return false;
+        if (body[0].op != .store or body[1].op != .load or body[2].op != .load) return false;
+        const key = body[0].text;
+        const total = body[1].text;
+        const names = &self.modules[frame.globals].names;
+        if (eq(key, total) or names.len == names.items.len) return false;
+        const initial = names.get(total) orelse return false;
+        if (initial != .str) return false;
+        var dict: ?Value = null;
+        var add: u32 = 3;
+        if (body[3].op == .attribute) {
+            if (body.len < 10 or !eq(body[3].text, "get") or eq(body[2].text, key) or
+                body[4].op != .load or !eq(body[4].text, key) or body[5].op != .string or
+                body[6].op != .call or body[6].arg != 2 or body[6].text.len != 0) return false;
+            const source = names.get(body[2].text) orelse return false;
+            if (source != .dict) return false;
+            dict = source;
+            add = 7;
+        } else if (!eq(body[2].text, key)) return false;
+        if (body[add].op != .binary or !eq(body[add].text, "+") or
+            body[add + 1].op != .store or !eq(body[add + 1].text, total)) return false;
+        const tail = body[add + 2 ..];
+        const suffix = tail[0].op == .load;
+        if (suffix and (tail.len < 5 or !eq(tail[0].text, total) or tail[1].op != .string or
+            tail[2].op != .binary or !eq(tail[2].text, "+") or tail[3].op != .store or
+            !eq(tail[3].text, total))) return false;
+        const back = tail[if (suffix) @as(u32, 4) else 0];
+        if (back.op != .jump or back.arg != self.pc - 1) return false;
+
+        var text = initial.str;
+        const start_pos = it.pos;
+        const lookup_cost = if (dict) |d| d.dict.len else 0;
+        while (it.pos < it.len) : (it.pos += 1) {
+            // The dispatch loop already paid for the first next instruction.
+            const before = add + 1 + lookup_cost + @as(u32, @intFromBool(it.pos != start_pos));
+            if (self.fuel - floor < before) break;
+            const item = it.input.list[@intCast(it.pos)];
+            const part = if (dict) |d| ops.index(d, item) catch |err| switch (err) {
+                error.KeyError => Value{ .str = body[5].text },
+                else => break,
+            } else item;
+            if (part != .str) break;
+            const len = text.len + part.str.len;
+            const extra = if (suffix) 4 + len + tail[1].text.len else 0;
+            if (self.fuel - floor < before + len + extra + 2) break;
+            self.fuel -= before;
+            text = try ops.sequence(self, u8, text, part.str, 1);
+            if (suffix) {
+                self.fuel -= 4;
+                text = try ops.sequence(self, u8, text, tail[1].text, 1);
+            }
+            self.fuel -= 2;
+        }
+        if (it.pos == start_pos) return false;
+        try names.put(key, it.input.list[@intCast(it.pos - 1)]);
+        try names.put(total, .{ .str = text });
+        return true;
+    }
+
     // Fuse complete integer additions only. Fall back before the first overflowing add
     // so an exception observes the exact loop variable, stack and fuel of the slow path.
     fn accumulate(self: *Machine, top: Value, cursor: ?*Bytes, floor: u64) Error!bool {
         if (cursor == null and self.frames[self.depth].targets != 0) {
-            if (self.frames[self.depth].integer_index) return self.indexIntegers(top.iterator, floor);
+            if (self.frames[self.depth].projection != null) return self.indexItems(top.iterator, floor);
             return collect.batch(self, top.iterator, floor);
         }
         if (cursor == null and top.iterator.input != .range and top.iterator.input != .list) return false;
+        if (cursor == null and top.iterator.input == .list and self.pc + 3 < self.code.len and
+            self.code.instructions[self.pc + 3].op != .load) return self.appendText(top.iterator, floor);
         const convert = cursor != null or top.iterator.input == .list;
         const add: u32 = if (convert) 5 else 3;
         if (self.pc + add + 3 > self.code.len or self.sp + 4 > self.stack.len) return false;
@@ -600,9 +675,8 @@ pub const Machine = struct {
                 scope.targets = ins.arg;
                 const top = self.stack[scope.base];
                 if (top == .iterator and top.iterator.len != 0 and
-                    (top.iterator.input == .range or top.iterator.input == .list) and self.integerIndex())
+                    (top.iterator.input == .range or top.iterator.input == .list) and self.selectProjection())
                 {
-                    scope.integer_index = true;
                     if (top.iterator.input == .range) try scope.builder.reserveRange(self, top.iterator.len);
                 }
             },
@@ -703,6 +777,8 @@ pub const Machine = struct {
     }
 
     fn attribute(self: *Machine, receiver: Value, name: Bytes) Error!void {
+        // The dictionary slice fits in the value itself, including when the method escapes.
+        if (receiver == .dict and eq(name, "get")) return self.push(.{ .dict_get = receiver.dict });
         if (receiver == .module) {
             for (self.modules[1..self.count]) |*module| {
                 if (eq(receiver.module, module.name)) return self.push(module.names.get(name) orelse return error.AttributeError);

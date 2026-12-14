@@ -45,6 +45,7 @@ pub const Value = union(enum) {
     builtin: []const u8,
     function: u32,
     method: *const Method,
+    dict_get: []const Entry,
     file: *File,
     frame: *const Value,
     grouped: []const Value,
