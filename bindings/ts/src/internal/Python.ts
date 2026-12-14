@@ -9,7 +9,7 @@ const inputBytes = 256 << 10
 
 type Access = {
   allowed: boolean
-  files: Files | undefined
+  files: Pick<Files, 'appendFile' | 'readFile' | 'writeFile'> | undefined
   fuel: number
   memoryBytes: number
   signal: AbortSignal
@@ -84,7 +84,7 @@ function output(wasm: Exports, length: number): PythonResult | Request {
   throw new HostError('unsupported')
 }
 
-async function reply(files: Files | undefined, request: Request) {
+async function reply(files: Access['files'], request: Request) {
   const { data, id, kind, path } = request
   if (!files) return { id, status: 'denied', data: '' }
   try {

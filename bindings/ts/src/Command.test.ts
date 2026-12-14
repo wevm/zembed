@@ -1,4 +1,8 @@
 /** Drive real cooperative jobs through both public entrypoints. @module */
+import * as Child from 'node:child_process'
+import * as Fs from 'node:fs'
+import * as System from 'node:os'
+import * as Path from 'node:path'
 import * as Timers from 'node:timers/promises'
 import { Os } from 'zembed'
 import { Os as Lite } from 'zembed/lite'
@@ -60,6 +64,23 @@ describe('command', () => {
 })
 
 describe('spawn', () => {
+  test('runs the shell without the scheduler and retries direct admission after installation', () => {
+    using dir = Fs.mkdtempDisposableSync(Path.join(System.tmpdir(), 'jobs-'))
+    const root = Path.join(import.meta.dirname, '..')
+    const file = 'src/internal/zembed-jobs.wasm'
+    Fs.copyFileSync(Path.join(root, 'package.json'), Path.join(dir.path, 'package.json'))
+    Fs.cpSync(Path.join(root, 'src'), Path.join(dir.path, 'src'), {
+      filter: (path) => !path.endsWith('.wasm') || path.endsWith('zembed-sh.wasm'),
+      recursive: true,
+    })
+    Fs.copyFileSync(Path.join(root, 'test/Jobs.ts'), Path.join(dir.path, 'Jobs.ts'))
+    Child.execFileSync(
+      process.execPath,
+      ['--import', Path.join(root, 'scripts/resolve.ts'), 'Jobs.ts', Path.join(root, file)],
+      { cwd: dir.path, timeout: 10000 },
+    )
+  })
+
   test('closing an idle owner revokes its views without closing a peer', async () => {
     await using idle = await Lite.create({ programs: [cat] })
     await using peer = await Lite.create({ programs: [cat] })

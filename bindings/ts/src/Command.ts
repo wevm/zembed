@@ -13,7 +13,11 @@ export type Action =
 export type Commands = {
   /** Start and wait for one command. Admission errors reject with `Os.HostError`. */
   exec(options: Options): Promise<Result>
-  /** Admit a job or throw `Os.HostError`. The first wait starts dispatch. */
+  /**
+   * Admit a job or throw `Os.HostError`. The first wait starts dispatch.
+   * Local Node packages load the scheduler synchronously on first use. An unavailable image
+   * throws `unsupported`. An incompatible utility manifest throws `mismatch`.
+   */
   spawn(options: Options): Job
 }
 

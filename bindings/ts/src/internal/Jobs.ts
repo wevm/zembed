@@ -1,4 +1,5 @@
 /** Drive bounded jobs through the private scheduler ABI. @module */
+import type * as Fs from 'node:fs'
 import type {
   Action,
   Commands,
@@ -407,41 +408,74 @@ function utilities(wasm: Exports) {
   }
 }
 
-function instantiate(module: WebAssembly.Module) {
-  return new WebAssembly.Instance(module).exports as unknown as Exports
-}
+// Registration order comes from jobs_utilities. Check the image before dispatching any job.
+const manifest = Object.freeze(
+  `awk basename cat column cut dirname echo egrep expand expr false fgrep fmt fold gawk grep head jq
+mawk nawk nl paste printf rev rg sed seq sort sponge tac tail tee tr true unexpand uniq wc gtimeout
+sleep timeout xargs yes factor numfmt tsort base32 base64 b2sum cksum md5 md5sum sha1sum sha224sum
+sha256sum sha384sum sha512sum shasum strings xxd od hexdump dd gzip gunzip zcat cmp comm diff du
+find join ls stat tar unzip zip cp date env envsubst mv printenv realpath rm split touch truncate`.split(
+    /\s+/,
+  ),
+)
 
-async function load() {
-  const module = await Wasm.compile('./zembed-jobs.wasm')
-  return Object.freeze({ module, utilities: Object.freeze(utilities(instantiate(module))) })
-}
-
-// Retain only packaged code and its manifest, never a request's async context or instance.
+// Local packages can satisfy synchronous spawn on demand. Browsers must fetch before create returns.
 const image = (() => {
-  let ready: Awaited<ReturnType<typeof load>> | undefined
-  let pending: ReturnType<typeof load> | undefined
-  return async () => {
-    if (ready) return ready
-    if (pending) return pending
-    pending = load()
+  const name = './zembed-jobs.wasm'
+  const url = new URL(/* @vite-ignore */ name, import.meta.url)
+  const read =
+    url.protocol === 'file:'
+      ? (globalThis.process?.getBuiltinModule?.('node:fs') as typeof Fs | undefined)?.readFileSync
+      : undefined
+  let ready: WebAssembly.Module | undefined
+  let pending: Promise<WebAssembly.Module> | undefined
+  let checked = false
+
+  function instantiate() {
     try {
-      ready = await pending
-      return ready
-    } finally {
-      pending = undefined
+      ready ??= new WebAssembly.Module(read!(url))
+    } catch {
+      throw new HostError('unsupported')
     }
+    const wasm = new WebAssembly.Instance(ready).exports as unknown as Exports
+    if (!checked) {
+      const names = utilities(wasm)
+      if (names.length !== manifest.length || names.some((name, i) => name !== manifest[i]))
+        throw new HostError('mismatch')
+      checked = true
+    }
+    return wasm
+  }
+
+  return async () => {
+    if (!ready && typeof read !== 'function') {
+      pending ??= Wasm.compile(name)
+      try {
+        ready = await pending
+      } finally {
+        pending = undefined
+      }
+    }
+    return instantiate
   }
 })()
 
+function registrations(commands: Registry, shellIndex: number | undefined) {
+  if (shellIndex === undefined) return Object.freeze([...commands.keys()])
+  if (!commands.size) return manifest
+  const names = [...commands.keys()]
+  names.splice(shellIndex, 0, ...manifest)
+  if (new Set(names).size !== names.length) throw new HostError('unsupported')
+  return Object.freeze(names)
+}
+
 /** One scheduler per owner. Close drains outstanding jobs before releasing the instance. */
 export async function create(commands: Registry, shellIndex: number | undefined) {
-  const program = await image()
-  const active = new Set<Job>()
+  const names = registrations(commands, shellIndex)
+  const instantiate = await image()
+  let active: Set<Job> | undefined
   let wasm: Exports | undefined
   let closed = false
-  const names = [...commands.keys()]
-  if (shellIndex !== undefined) names.splice(shellIndex, 0, ...program.utilities)
-  if (new Set(names).size !== names.length) throw new HostError('unsupported')
 
   function view(policy: Grants): Commands {
     const { capabilities, limits, net } = policy
@@ -465,7 +499,7 @@ export async function create(commands: Registry, shellIndex: number | undefined)
         id: JSON.stringify([networkId, 'net']),
         net,
       }
-      wasm ??= instantiate(program.module)
+      wasm ??= instantiate()
       const handle = wasm.jobs_new(limits.fuel, limits.memoryBytes)
       if (!handle) throw new HostError('limit')
       const run: Run = {
@@ -481,6 +515,7 @@ export async function create(commands: Registry, shellIndex: number | undefined)
         run.wasm.jobs_free(handle)
         throw error
       }
+      active ??= new Set<Job>()
       return track(run, { active, commands })
     }
     return { exec: async (input) => spawn(input).wait(), spawn }
@@ -488,9 +523,9 @@ export async function create(commands: Registry, shellIndex: number | undefined)
 
   async function close() {
     closed = true
-    const pending = Array.from(active, (job) => job.cancel())
+    const pending = active && Array.from(active, (job) => job.cancel())
     wasm = undefined
-    await Promise.all(pending)
+    if (pending) await Promise.all(pending)
   }
-  return { close, names: Object.freeze(names), view }
+  return { close, names, view }
 }

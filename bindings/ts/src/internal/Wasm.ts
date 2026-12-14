@@ -68,16 +68,18 @@ export async function load(options: CellOptions, policies: Map<number, Sandbox>)
     options.module ??
     (await compile(`./zembed-cell${suffix}${options.typescript ? '-ts' : ''}.wasm`))
   let memory: WebAssembly.Memory
-  const encoder = new TextEncoder()
-  const decoder = new TextDecoder()
+  let encoder: TextEncoder | undefined
+  let decoder: TextDecoder | undefined
   function sync(cell: number, ptr: number, len: number, out: number, capacity: number) {
     const policy = policies.get(cell >>> 0)
     if (!policy) return 0
     try {
+      decoder ??= new TextDecoder()
       const json = decoder.decode(new Uint8Array(memory.buffer, ptr >>> 0, len))
       const reply = JSON.stringify(Policy.dispatch(policy, JSON.parse(json)))
       if (!reply || reply.length > capacity) return 0
       const bytes = new Uint8Array(memory.buffer, out >>> 0, capacity)
+      encoder ??= new TextEncoder()
       const { read, written } = encoder.encodeInto(reply, bytes)
       return read === reply.length ? written : 0
     } catch {

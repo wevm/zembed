@@ -416,9 +416,12 @@ function transport(machine: Machine, grants: Grants): Net.Net {
 function view(machine: Machine, grants: Grants): Installed {
   const net = transport(machine, grants)
   const allowed = grants.capabilities.languages.includes('py')
+  const files = grants.fs && grants.files?.fs
   const py = machine.python?.({
     allowed,
-    files: grants.fs && grants.files ? { ...grants.files.fs } : undefined,
+    files: files
+      ? { appendFile: files.appendFile, readFile: files.readFile, writeFile: files.writeFile }
+      : undefined,
     fuel: grants.limits.fuel,
     memoryBytes: grants.limits.memoryBytes,
     signal: machine.controller.signal,
