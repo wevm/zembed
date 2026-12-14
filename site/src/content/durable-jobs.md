@@ -31,6 +31,12 @@ The reader consumed `A` before release. Its next read returns `B`. `wait` return
 
 Grant `4` permits straight-line scalar Python with integer arithmetic, assignments and `print`. Grant `8` permits literal `echo`, single-pass `printf` or stdin `cat`, optionally piped to `cat`. Both accept at most 4,096 source bytes and no live input.
 
+TypeScript starts with `zembed-recovery.wasm` for `cat` and `pipe`, even with all grants. Serve `zembed-recovery-programs.wasm` alongside it for scripts. The SDK loads that image only after a script admission or restore passes the grant check.
+
+The program image checks the same request again before any store write. If the image fails to load, the store retains its prior head. A host can supply the full image through `module` to skip the base download.
+
+Use `Os.restoreStored` in Zig and TypeScript or `Os::restore_stored` in Rust for jobs. File stores and job stores have distinct contracts. A store supplies no grants. Each owner must authorize the program independently.
+
 **Example: hand off a calculation after one step.**
 
 ```ts

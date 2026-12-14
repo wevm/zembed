@@ -70,7 +70,9 @@ function compare(suffix: string, stdout: string) {
       if (offset === 177) head[176] = 15
       head[offset] = value
       crypto.createHash('sha256').update(head.subarray(32)).digest().copy(head)
-      run(host, suffix, head, true)
+      // Grant the forged decoder so a refusal must come from the mismatched frame.
+      const codec = offset === 177 && (value === 4 || value === 8)
+      run(host, codec ? (value === 4 ? '-python' : '-sh') : suffix, head, true)
     }
   }
   process.stdout.write(JSON.stringify({ stdout, pairs, rejected: hosts.length * unsupported.length }) + '\n')

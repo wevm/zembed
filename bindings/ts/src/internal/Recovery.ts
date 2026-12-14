@@ -49,6 +49,12 @@ type Transition = {
   policy?: Scope
 }
 
+async function reactor(module: WebAssembly.Module) {
+  const instance = await WebAssembly.instantiate(module, {})
+  const wasm = instance.exports as unknown as Exports
+  return { module, ptr: wasm.recovery_buffer() >>> 0, wasm }
+}
+
 /** Pin the machine identity. No imports grant access to ambient capabilities. */
 export async function load(options: StoredOptions) {
   const { fuel = 100000, grants = 0, id = 'default' } = options
@@ -56,12 +62,10 @@ export async function load(options: StoredOptions) {
   const initial = { fuel, grants }
   validate(initial)
 
-  const module = options.module ?? (await Wasm.compile('./zembed-recovery.wasm'))
-  const instance = await WebAssembly.instantiate(module, {})
-  const wasm = instance.exports as unknown as Exports
-  const ptr = wasm.recovery_buffer() >>> 0
+  let image = await reactor(options.module ?? (await Wasm.compile('./zembed-recovery.wasm')))
 
-  function run(head: Uint8Array, options: Transition) {
+  function propose(head: Uint8Array, options: Transition) {
+    const { ptr, wasm } = image
     const { input, job, op, policy = initial } = options
     if (policy !== initial) validate(policy)
     const size = input?.length ?? 0
@@ -75,13 +79,31 @@ export async function load(options: StoredOptions) {
     if (input) bytes.set(input, prefix + head.length)
 
     const status = wasm.recovery_run(ptr, op, head.length, size, policy.fuel, policy.grants)
+    if (status === 9) return null
     if (status !== 0) throw new RecoveryError(errors[status - 1] ?? 'invalid')
     const length = new DataView(wasm.memory.buffer, ptr).getUint32(0, true)
     if (length === 0 || length > capacity - prefix) throw new RecoveryError('invalid')
     return new Uint8Array(wasm.memory.buffer, ptr + 4, length).slice()
   }
 
+  function run(head: Uint8Array, options: Transition) {
+    const next = propose(head, options)
+    if (!next) throw new RecoveryError('not-checkpointable')
+    return next
+  }
+
+  // Only admission and claim can request another decoder. No step or store write runs twice.
+  async function admit(head: Uint8Array, options: Transition) {
+    const next = propose(head, options)
+    if (next) return next
+    const saved = new Uint8Array(head)
+    const request = options.input ? { ...options, input: new Uint8Array(options.input) } : options
+    image = await reactor(await Wasm.compile('./zembed-recovery-programs.wasm'))
+    return run(saved, request)
+  }
+
   return {
+    admit,
     fuel,
     id,
     inspect(head: Uint8Array, id: string): Job {
@@ -91,7 +113,9 @@ export async function load(options: StoredOptions) {
       const fuel = new DataView(bytes.buffer).getUint32(1, true)
       return { fuel, status, stdout: bytes.subarray(5) }
     },
-    module,
+    get module() {
+      return image.module
+    },
     run,
     spawn(head: Uint8Array, options: Spawn) {
       const { id, name, stdin } = options
@@ -107,7 +131,7 @@ export async function load(options: StoredOptions) {
         throw new RecoveryError('not-checkpointable')
       if (name !== 'python' && name !== 'sh') throw new RecoveryError('not-checkpointable')
       if (!(source instanceof Uint8Array)) throw new RecoveryError('invalid')
-      return run(head, { input: source, job: id, op: name === 'python' ? 12 : 13 })
+      return admit(head, { input: source, job: id, op: name === 'python' ? 12 : 13 })
     },
   }
 }

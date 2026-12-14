@@ -31,7 +31,7 @@ export type StoredOptions = {
   grants?: Scope['grants']
   /** One to 64 ASCII letters, digits, underscores or hyphens. @default 'default' */
   id?: string
-  /** Supply a trusted recovery image instead of the bundled wasm. */
+  /** Supply a trusted recovery image. A base image loads the program image on script demand. */
   module?: WebAssembly.Module
   /** The host owns the store and its lifetime. */
   store: Store
@@ -255,7 +255,7 @@ async function open(options: StoredOptions, op: 0 | 5 | 7): Promise<Owner> {
   const image = await Bridge.load(options)
   const initial = op === 0 ? { head: new Uint8Array(), token: null } : await read(store, image.id)
   if (!initial) throw new RecoveryError('not-found')
-  const head = image.run(initial.head, { op })
+  const head = await image.admit(initial.head, { op })
   return install(image, { expected: initial.token, head, store })
 }
 
@@ -340,7 +340,7 @@ async function install(bridge: Image, options: Proposal): Promise<Owner> {
       }),
     spawn: (options) => exclusive((bridge) => publish(bridge.spawn(current.head, options))),
     spawnScript: (options) =>
-      exclusive((bridge) => publish(bridge.spawnScript(current.head, options))),
+      exclusive(async (bridge) => publish(await bridge.spawnScript(current.head, options))),
     step: () => exclusive(step),
     suspend: () =>
       exclusive(async (bridge) => {

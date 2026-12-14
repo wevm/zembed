@@ -12,4 +12,6 @@
     .store_wasm_bytes = 39_000,
     // Shell machines share a single volume with their linked utilities.
     .sh_wasm_bytes = 285_000,
+    // Copy recovery must not pull in either interpreter.
+    .recovery_wasm_bytes = 20_000,
 }

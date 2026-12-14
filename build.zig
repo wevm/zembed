@@ -265,32 +265,39 @@ pub fn build(b: *std.Build) void {
     const wasm_kernel = b.createModule(.{ .root_source_file = b.path("src/kernel/root.zig") });
     const wasm_shell = shellModule(b, wasm_volume, wasm_kernel);
     const wasm_utilities = utilityModule(b, wasm_shell);
-    const durable = b.addExecutable(.{ .name = "zembed-recovery", .root_module = b.createModule(.{
-        .root_source_file = b.path("src/recovery/bridge.zig"),
-        .target = b.resolveTargetQuery(.{ .cpu_arch = .wasm32, .os_tag = .freestanding }),
-        .optimize = .ReleaseSmall,
-        .single_threaded = true,
-        .strip = true,
-        .unwind_tables = .none,
-    }) });
-    durable.root_module.addImport("kernel", wasm_kernel);
-    durable.root_module.addImport("shell", wasm_shell);
-    durable.root_module.addImport("python_vm", b.createModule(.{ .root_source_file = b.path("src/python/root.zig") }));
-    durable.root_module.addImport("utility_jobs", wasm_utilities);
-    durable.entry = .disabled;
-    durable.rdynamic = true;
-    durable.stack_size = 512 << 10;
-    const compress = b.addSystemCommand(&.{ wasm_opt, "-Oz", "--strip-debug", "--strip-producers", "--all-features", "--disable-custom-descriptors" });
-    compress.addArtifactArg(durable);
-    compress.addArg("-o");
-    const recovery_wasm = compress.addOutputFileArg("zembed-recovery.wasm");
     const recovery_step = b.step("wasm-recovery", "Build portable job recovery");
-    recovery_step.dependOn(&b.addInstallBinFile(recovery_wasm, "zembed-recovery.wasm").step);
     wasm_step.dependOn(recovery_step);
-    b.addNamedLazyPath("zembed-recovery.wasm", recovery_wasm);
+    var recovery_base: std.Build.LazyPath = undefined;
+    inline for (.{ false, true }) |programs| {
+        const name = if (programs) "zembed-recovery-programs" else "zembed-recovery";
+        const durable = b.addExecutable(.{ .name = name, .root_module = b.createModule(.{
+            .root_source_file = b.path(if (programs) "src/recovery/bridge.zig" else "src/recovery/base.zig"),
+            .target = b.resolveTargetQuery(.{ .cpu_arch = .wasm32, .os_tag = .freestanding }),
+            .optimize = .ReleaseSmall,
+            .single_threaded = true,
+            .strip = true,
+            .unwind_tables = .none,
+        }) });
+        durable.root_module.addImport("kernel", wasm_kernel);
+        if (programs) {
+            durable.root_module.addImport("shell", wasm_shell);
+            durable.root_module.addImport("python_vm", b.createModule(.{ .root_source_file = b.path("src/python/root.zig") }));
+        }
+        durable.root_module.addImport("utility_jobs", wasm_utilities);
+        durable.entry = .disabled;
+        durable.rdynamic = true;
+        durable.stack_size = if (programs) 512 << 10 else 128 << 10;
+        const compress = b.addSystemCommand(&.{ wasm_opt, "-Oz", "--strip-debug", "--strip-producers", "--all-features", "--disable-custom-descriptors" });
+        compress.addArtifactArg(durable);
+        compress.addArg("-o");
+        const recovery_wasm = compress.addOutputFileArg(name ++ ".wasm");
+        if (!programs) recovery_base = recovery_wasm;
+        recovery_step.dependOn(&b.addInstallBinFile(recovery_wasm, name ++ ".wasm").step);
+        b.addNamedLazyPath(name ++ ".wasm", recovery_wasm);
+    }
     const guard = b.addExecutable(.{ .name = "zembed-mount", .root_module = b.createModule(.{
         .root_source_file = b.path("src/mount/bridge.zig"),
-        .target = durable.root_module.resolved_target.?,
+        .target = b.resolveTargetQuery(.{ .cpu_arch = .wasm32, .os_tag = .freestanding }),
         .optimize = .ReleaseSmall,
         .single_threaded = true,
         .strip = true,
@@ -1211,6 +1218,8 @@ pub fn build(b: *std.Build) void {
     budget_run.addFileArg(volumes[1]);
     budget_run.addArg("store_wasm_bytes");
     budget_run.addFileArg(volumes[2]);
+    budget_run.addArg("recovery_wasm_bytes");
+    budget_run.addFileArg(recovery_base);
     const budget = b.step("budget", "Check the sizes of zembed-cell and zembed-cell.wasm against bench/budgets.zon");
     budget.dependOn(&budget_run.step);
 
