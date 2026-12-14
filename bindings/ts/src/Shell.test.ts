@@ -359,10 +359,34 @@ cat log`
     await expect(reader.sh.exec({ source: 'printf A >> /w/a' })).rejects.toThrow(denied)
     expect(db.prepare('SELECT epoch FROM owner').get()?.epoch).toBe(0)
     expect(db.prepare('SELECT * FROM journal').all()).toStrictEqual([])
-    await expect(os.sh.exec({ source: 'printf B > /w/a' })).rejects.toThrow(
-      new Mount.MountError('not-found'),
+    const result = await os.sh.exec({ source: 'printf B > /w/a; cat /w/a' })
+    expect(result.stdout).toStrictEqual(Uint8Array.of(66))
+  })
+
+  test('preserves a peer creation between a missing lookup and redirect', async () => {
+    using db = new DatabaseSync(':memory:')
+    const journal = worker(db)
+    const adapter: Mount.Worker = {
+      ...journal,
+      async execute(epoch, request) {
+        if (request.op === 'create')
+          await journal.execute(epoch, {
+            bytes: Uint8Array.of(66),
+            id: 'peer',
+            op: 'append',
+            path: request.path,
+          })
+        return journal.execute(epoch, request)
+      },
+    }
+    await using os = await Os.create({
+      mounts: { '/w': { binding, grants, worker: adapter } },
+      programs: [fs(), sh()],
+    })
+    await expect(os.sh.exec({ source: 'printf A > /w/a; printf C >> /w/a' })).rejects.toThrow(
+      new Mount.MountError('conflict'),
     )
-    expect(db.prepare('SELECT * FROM files').all()).toStrictEqual([])
+    expect((await os.sh.exec({ source: 'cat /w/a' })).stdout).toStrictEqual(Uint8Array.of(66))
   })
 
   test('drops the continuation on a lost reply without retry or later writes', async () => {

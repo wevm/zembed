@@ -1791,14 +1791,16 @@ pub const Os = struct {
                     shared.io.random(&key);
                     const lookup = std.fmt.bytesToHex(key, .lower);
                     request.id = &lookup;
-                    const reply = try session.execute(request, buffer);
-                    request.expected_revision = reply.revision;
+                    if (session.execute(request, buffer)) |reply| {
+                        request.expected_revision = reply.revision;
+                    } else |failure| if (failure != error.NotFound) return failure;
                 }
                 shared.io.random(&key);
                 const id = std.fmt.bytesToHex(key, .lower);
                 request.id = &id;
                 request.op = switch (file.op) {
                     .python => unreachable,
+                    .replace => if (request.expected_revision == null) .create else .replace,
                     inline else => |op| @field(@FieldType(Mount.Request, "op"), @tagName(op)),
                 };
                 request.bytes = file.bytes;

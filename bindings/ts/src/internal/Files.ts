@@ -702,14 +702,18 @@ async function deliver(session: Mount.Session, request: object) {
   const bytes = Checkpoint.stream(request.bytes)
   const empty = new Uint8Array()
   if (op === 'replace') {
-    const read = await session.execute({ bytes: empty, id: crypto.randomUUID(), op: 'read', path })
-    const receipt = await session.execute({
-      bytes,
-      expectedRevision: read.revision,
-      id: crypto.randomUUID(),
-      op,
-      path,
-    })
+    const read = await session
+      .execute({ bytes: empty, id: crypto.randomUUID(), op: 'read', path })
+      .catch((error: unknown) => {
+        if (error instanceof Mount.MountError && error.code === 'not-found') return undefined
+        throw error
+      })
+    const id = crypto.randomUUID()
+    const receipt = await session.execute(
+      read
+        ? { bytes, expectedRevision: read.revision, id, op, path }
+        : { bytes, id, op: 'create', path },
+    )
     if (receipt.bytes.length !== bytes.length || !bytes.every((b, i) => b === receipt.bytes[i]))
       throw new Mount.MountError('invalid')
     return empty

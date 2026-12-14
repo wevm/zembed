@@ -89,21 +89,24 @@ impl Effect {
             *sequence = sequence.checked_add(1).ok_or(mount::Error::Limit)?;
             Ok::<_, mount::Error>(format!("sh:{}:{sequence}", session.epoch))
         };
-        let expected_revision = if self.op == mount::Op::Replace {
-            let current = session.execute(&mount::Request {
+        let (op, expected_revision) = if self.op == mount::Op::Replace {
+            match session.execute(&mount::Request {
                 id: next_id()?,
                 op: mount::Op::Read,
                 path: self.path.clone(),
                 bytes: vec![],
                 expected_revision: None,
-            })?;
-            Some(current.revision)
+            }) {
+                Ok(current) => (self.op, Some(current.revision)),
+                Err(mount::Error::NotFound) => (mount::Op::Create, None),
+                Err(error) => return Err(error),
+            }
         } else {
-            None
+            (self.op, None)
         };
         let request = mount::Request {
             id: next_id()?,
-            op: self.op,
+            op,
             path: self.path,
             bytes: self.bytes,
             expected_revision,

@@ -100,9 +100,11 @@ and both read and write for `printf A >> /w/log`. Inspection and skipped branche
 never claim the worker. The first live request fences earlier claims.
 
 `>>` can create a file. `>` reads an existing revision and replaces it conditionally.
+If the lookup reports a missing file, `>` requires a worker that can create it atomically.
+If a peer creates the file first, the script stops with a conflict and preserves the peer's bytes.
 The worker cannot list or remove files through the shell. A lost reply stops the
 script without a retry, even when the worker already committed the write.
 
 > **Distinguish scripts from jobs.**
 >
-> `sh()` also registers 37 [direct utility names](#utilities). A [job](#jobs) can run one without permission to interpret scripts.
+> `sh()` also registers [direct utilities](#utilities). A [job](#jobs) can run one without permission to interpret scripts.

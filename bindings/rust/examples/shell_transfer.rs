@@ -61,6 +61,7 @@ impl Worker for Pipe {
     fn execute(&self, epoch: u32, request: &Request) -> Result<Reply, Error> {
         let op = match request.op {
             Op::Append => "append",
+            Op::Create => return Err(Error::Unsupported),
             Op::Read => "read",
             Op::Replace => "replace",
         };
