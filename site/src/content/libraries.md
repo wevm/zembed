@@ -1,4 +1,4 @@
-# Selecting a library
+# Libraries
 
 Choose the smallest library that covers the script when registering JavaScript. A library supplies APIs. Host grants determine which external resources those APIs may reach.
 
@@ -22,6 +22,24 @@ const encoded = await os.js.exec({
   source: `text(new TextEncoder().encode('A')[0])`,
 })
 console.log(encoded.output)
+```
+
+```zig
+// Build the SDK with -Dlib=web.
+var encoded = try os.js.exec(.{
+    .source = "text(new TextEncoder().encode('A')[0])",
+});
+defer encoded.deinit();
+std.debug.print("{s}\n", .{encoded.output[0].text});
+```
+
+```rust
+// Enable the web feature on the zembed dependency.
+let encoded = os.js.exec(os::Exec {
+    source: "text(new TextEncoder().encode('A')[0])",
+    ..Default::default()
+}).await?;
+assert_eq!(encoded.output, [zembed::Output::Text("65".into())]);
 ```
 
 The example prints `65`, the first byte of the UTF-8 encoding of `A`. The same guest code can run in a Node image. Do not assume every Node package or platform API exists there.

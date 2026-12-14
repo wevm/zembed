@@ -1,4 +1,4 @@
-# Using the line protocol
+# Cell process
 
 Run `zig build` from the source root, then start `zig-out/bin/zembed-cell`. Write one JSON object per line. A string ID selects the cell. A numeric ID selects a call within that cell.
 

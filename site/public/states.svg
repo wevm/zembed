@@ -1,0 +1,16 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 440 186" font-family="monospace" font-size="14" text-anchor="middle" fill="#22231f">
+  <defs><marker id="tip" orient="auto" markerWidth="8" markerHeight="8" refX="7" refY="4"><path d="M0 0 7 4 0 8" fill="none" stroke="#67645b"/></marker></defs>
+  <g fill="none" stroke="#67645b">
+    <rect x="147" y="5" width="146" height="32"/>
+    <path d="M220 37V58H60V82M220 58V82M220 58H380V82"/>
+    <rect x="1" y="82" width="118" height="62"/>
+    <rect x="143" y="82" width="154" height="62"/>
+    <rect x="321" y="82" width="118" height="62"/>
+    <path d="M60 144V170H308V21H293" marker-end="url(#tip)"/>
+    <path d="M220 144V170"/>
+  </g>
+  <text x="220" y="26">Inspect state</text>
+  <text x="60" y="106">paused</text><text x="220" y="106">waiting</text>
+  <text x="380" y="106">done / failed</text>
+  <g fill="#974424"><text x="60" y="129">proceed</text><text x="220" y="129">resolve / reject</text><text x="380" y="129">release</text></g>
+</svg>

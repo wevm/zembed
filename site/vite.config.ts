@@ -13,24 +13,31 @@ import * as Search from './src/Search.js'
 export default defineConfig(() => {
   const index = new MiniSearch<Search.Document>(Search.options)
   const chapters = Object.entries(contents).flatMap(([group, entries]) =>
-    Object.entries(entries).map(([id, label]) => {
+    entries.map((id) => {
       const source = fs.readFileSync(`src/content/${id}.md`, 'utf8')
       const match = /^# (.+)\n\n([\s\S]+)\n\n> (.+)\n>\n> (.+)\n?$/.exec(source)
       const [, title, body, heading, note] = match ?? []
       if (!title || !body || !heading || !note)
         throw new Error(`${id}.md needs a heading, body and final margin note.`)
-      const blocks = marked.lexer(body).flatMap((token) => {
-        if (token.type === 'space') return []
-        if (token.type === 'code') return [{ code: token.text, html: '' }]
-        return [{ code: '', html: marked.parser([token]) }]
-      })
+      const blocks: (string | { language: string; code: string }[])[] = []
+      for (const token of marked.lexer(body)) {
+        if (token.type === 'space') continue
+        if (token.type !== 'code') {
+          blocks.push(marked.parser([token]))
+          continue
+        }
+        const previous = blocks.at(-1)
+        const sample = { language: token.lang ?? '', code: token.text }
+        if (Array.isArray(previous)) previous.push(sample)
+        else blocks.push([sample])
+      }
       const margin = marked.parseInline(`${heading} ${note}`, { async: false })
       const text = `${body} ${note}`
         .replace(/```\w*|`/g, '')
         .replace(/\[([^\]]+)\]\([^)]+\)/g, '$1')
         .replace(/\s+/g, ' ')
-      index.add({ href: `#${id}`, text, title, titles: [group, label] })
-      return { blocks, group, id, label, margin, title }
+      index.add({ href: `#${id}`, text, title, titles: [group] })
+      return { blocks, group, id, margin, title }
     }),
   )
 

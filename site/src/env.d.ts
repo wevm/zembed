@@ -1,9 +1,8 @@
 /** Build-time data from the manual. @module */
 declare const __CHAPTERS__: readonly {
   group: string
-  blocks: readonly { code: string; html: string }[]
+  blocks: readonly (string | readonly { language: string; code: string }[])[]
   id: string
-  label: string
   margin: string
   title: string
 }[]

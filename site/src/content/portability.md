@@ -1,4 +1,4 @@
-# Moving between hosts
+# Portability
 
 zembed stores references as offsets from the base of the heap. This keeps references valid across native and WebAssembly hosts with different heap addresses.
 

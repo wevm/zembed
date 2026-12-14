@@ -1,4 +1,4 @@
-# The machine and its owner
+# Machine and owner
 
 The OS controls access, resource limits and shutdown. Each installed program defines how to run code. In `os.js.exec`, `os` owns the machine, `js` selects the JavaScript program and `exec` runs one module.
 
@@ -19,6 +19,31 @@ await using os = await Os.create({
 })
 const worker = os.scope({ limits: { fuel: 100_000 } })
 console.log(worker.capabilities)
+```
+
+```zig
+// Create a machine in main, as in Getting started.
+var os = try sdk.Os.create(init.gpa, init.io, .{
+    .programs = .{sdk.javascript(.{})},
+    .limits = .{ .memory_bytes = 8 << 20 },
+});
+defer os.deinit();
+const worker = try os.scope(.{ .limits = .{ .fuel = 100_000 } });
+std.debug.assert(worker.capabilities.host_tools.len == 0);
+std.debug.print("{s}\n", .{worker.capabilities.languages[0]});
+```
+
+```rust
+// Restrict the worker without changing the owner.
+let os = Os::create(os::Create {
+    limits: os::Limits { memory_bytes: Some(8 << 20), fuel: None },
+    ..Default::default()
+})?;
+let worker = os.scope(os::Scope {
+    limits: os::Limits { fuel: Some(100_000), memory_bytes: None },
+    ..Default::default()
+})?;
+assert!(worker.capabilities().host_tools.is_empty());
 ```
 
 The worker reports `languages: ['js']` and `hostTools: []`. Each run inherits the machine’s 8 MiB heap ceiling and the worker’s 100,000 fuel limit.

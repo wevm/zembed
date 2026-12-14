@@ -1,4 +1,4 @@
-# Sharing a starting environment
+# Realms
 
 A realm contains the built-in functions, prototypes and globals a cell starts with. The runtime can share an initial memory image while each cell keeps its own changes.
 

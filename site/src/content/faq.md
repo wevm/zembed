@@ -1,4 +1,4 @@
-# Frequently asked questions
+# FAQ
 
 **Does each agent need a process?** No. The SDK embeds the machine in the application. A view restricts access on that machine. Give separate owners to workloads that need independent shutdown or different host providers.
 

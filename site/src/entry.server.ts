@@ -16,7 +16,7 @@ function markdown(id: string, origin: string) {
   return files[`./content/${id}.md`]!.replace(
     /\]\(#([\w-]+)\)/g,
     `](${origin}/docs/$1.md)`,
-  ).replace('](/slice.svg)', `](${origin}/slice.svg)`)
+  ).replace(/\]\(\/(?=[\w-]+\.svg\))/g, `](${origin}/`)
 }
 
 function directory(origin: string) {
@@ -27,8 +27,11 @@ function directory(origin: string) {
       .map(
         ([title, entries]) =>
           `## ${title}\n\n` +
-          Object.entries(entries)
-            .map(([id, label]) => `- [${label}](${origin}/docs/${id}.md)`)
+          entries
+            .map((id) => {
+              const heading = files[`./content/${id}.md`]!.split('\n', 1)[0]!.slice(2)
+              return `- [${heading}](${origin}/docs/${id}.md)`
+            })
             .join('\n'),
       )
       .join('\n\n') +
@@ -59,7 +62,7 @@ export default {
       )
     if (pathname === '/llms.txt') return text(directory(origin))
     if (pathname === '/llms-full.txt' || pathname === '/manual.md') {
-      const chapters = Object.values(contents).flatMap((entries) => Object.keys(entries))
+      const chapters = Object.values(contents).flat()
       return text(
         intro + chapters.map((id) => markdown(id, origin)).join('\n---\n\n'),
         pathname.endsWith('.md') ? 'text/markdown' : 'text/plain',

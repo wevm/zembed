@@ -1,4 +1,4 @@
-# Reading receipts and errors
+# Receipts and errors
 
 A fresh run returns an `Os.Result` receipt. Check `status` before using the output. A guest can emit text and then throw an exception.
 
@@ -45,6 +45,26 @@ const failure = await os.js.exec({
 })
 if (failure.status === 'failed')
   console.log(failure.output, failure.reason)
+```
+
+```zig
+// The receipt owns partial output until deinit.
+var failure = try os.js.exec(.{
+    .source = "text('before'); throw Error('bad input')",
+});
+defer failure.deinit();
+std.debug.assert(failure.status.failed == .guest);
+std.debug.assert(std.mem.eql(u8, failure.output[0].text, "before"));
+```
+
+```rust
+// A guest exception still produces a receipt.
+let failure = os.js.exec(os::Exec {
+    source: "text('before'); throw Error('bad input')",
+    ..Default::default()
+}).await?;
+assert_eq!(failure.status, os::Outcome::Failed(os::Reason::Guest));
+assert_eq!(failure.output, [zembed::Output::Text("before".into())]);
 ```
 
 The output still contains `before`. The reason is `guest`.

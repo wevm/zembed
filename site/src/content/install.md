@@ -4,32 +4,58 @@ The application that runs an agent is its **harness**. The harness calls `Os.cre
 
 One machine can serve many tasks. The harness keeps the [owner](#os) and gives each task a [view](#permissions) of the machine. A view can remove tools or lower limits. It cannot grant access the owner withheld.
 
-**Example: limit one task.** This machine runs [JavaScript](#cells) without host tools. Each run can use up to 8 MiB of guest memory. One task gets a tenth of the usual computation budget.
+**Example: run JavaScript.** Install the SDK for Node.js 24 or later, or follow the [Zig](#zig) or [Rust](#rust) setup for a native host.
 
 ```sh
 # Install the TypeScript SDK with Node.js 24 or later.
 npm install zembed@0.7.4
 ```
 
-Save this example as `main.mjs` and run `node main.mjs`.
+Save the JavaScript example as `main.mjs` and run `node main.mjs`.
 
 ```js
-// Set the machine's policy, then narrow it for one task.
+// Run one module and read its output.
 import { Os } from 'zembed'
 import { javascript } from 'zembed/programs'
 
-await using os = await Os.create({
-  limits: { fuel: 1_000_000, memoryBytes: 8 << 20 },
-  programs: [javascript()],
-})
-const task = os.scope({ limits: { fuel: 100_000 } })
-const result = await task.js.exec({ source: 'text(6 * 7)' })
+await using os = await Os.create({ programs: [javascript()] })
+const result = await os.js.exec({ source: 'text(6 * 7)' })
 console.log(result.status, result.output)
 ```
 
-The OS measures computation in [fuel](#fuel). This task can spend 100,000 units per run. Other tasks retain the machine’s original budget. The run returns a [receipt](#errors) with status `exited` and one text item containing `42`.
+```zig
+// The host supplies the allocator and I/O.
+const std = @import("std");
+const sdk = @import("sdk");
 
-When the example ends, `await using` closes the machine and invalidates its views.
+pub fn main(init: std.process.Init) !void {
+    var os = try sdk.Os.create(init.gpa, init.io, .{
+        .programs = .{sdk.javascript(.{})},
+    });
+    defer os.deinit();
+    var result = try os.js.exec(.{ .source = "text(6 * 7)" });
+    defer result.deinit();
+    std.debug.print("{s} {s}\n", .{ @tagName(result.status), result.output[0].text });
+}
+```
+
+```rust
+// Await the run on the application's executor.
+use zembed::{Os, os};
+
+async fn run() -> Result<(), os::HostError> {
+    let os = Os::create(os::Create::default())?;
+    let result = os.js.exec(os::Exec {
+        source: "text(6 * 7)",
+        ..Default::default()
+    }).await?;
+    assert_eq!(result.status, os::Outcome::Exited(0));
+    assert_eq!(result.output, [zembed::Output::Text("42".into())]);
+    Ok(())
+}
+```
+
+The [receipt](#errors) reports `exited` with one text item, `42`. Each host releases the machine when the example ends.
 
 > **Host and program**
 >

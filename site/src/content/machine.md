@@ -1,4 +1,4 @@
-# The proposed machine design
+# Machine design
 
 Today the SDK installs JavaScript and the host coordinates everything outside a cell. The [OS proposal](https://github.com/wevm/zembed/tree/f602298/specs/core/000-overview) extends that boundary to jobs that combine several programs. The designs below describe research, not callable SDK methods.
 

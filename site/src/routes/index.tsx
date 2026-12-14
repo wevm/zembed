@@ -1,6 +1,6 @@
 /** The complete manual, with a fixed index on wide screens. @module */
 import { createFileRoute } from '@tanstack/react-router'
-import { useEffect, useState } from 'react'
+import { useEffect, useId, useState } from 'react'
 import * as Manual from '../Manual.js'
 import { SearchDialog } from '../SearchDialog.js'
 import { layout } from '../zyzz.config.js'
@@ -25,10 +25,10 @@ function Page() {
             {Object.entries(groups).map(([name, entries]) => (
               <div key={name}>
                 <small>{name}</small>
-                {entries?.map(({ id, label, number }) => (
+                {entries?.map(({ id, title, number }) => (
                   <a key={id} href={`#${id}`}>
                     <span>{number}</span>
-                    {label}
+                    {title}
                   </a>
                 ))}
               </div>
@@ -54,13 +54,13 @@ function Page() {
                 </div>
                 <h2>{title}</h2>
                 {blocks.map((block, i) =>
-                  block.code ? (
-                    <Example key={i} code={block.code} />
+                  typeof block !== 'string' ? (
+                    <Example key={i} samples={block} />
                   ) : (
                     <div
                       key={i}
                       className="prose"
-                      dangerouslySetInnerHTML={{ __html: block.html }}
+                      dangerouslySetInnerHTML={{ __html: block }}
                     />
                   ),
                 )}
@@ -82,11 +82,16 @@ function Page() {
   )
 }
 
-function Example(props: { code: string }) {
+const languages: Record<string, string> = { js: 'JavaScript', rust: 'Rust', zig: 'Zig' }
+
+function Example(props: { samples: readonly { language: string; code: string }[] }) {
+  const id = useId()
+  const [active, select] = useState(0)
+  const { samples } = props
   const [label, setLabel] = useState('Copy')
   async function copy() {
     try {
-      await navigator.clipboard.writeText(props.code)
+      await navigator.clipboard.writeText(samples[active]!.code)
       setLabel('Copied')
     } catch {
       setLabel('Copy failed')
@@ -97,9 +102,47 @@ function Example(props: { code: string }) {
       <button onClick={copy} onBlur={() => setLabel('Copy')} aria-live="polite">
         {label}
       </button>
-      <pre>
-        <code>{props.code}</code>
-      </pre>
+      {samples.length > 1 && (
+        <div role="tablist" aria-label="Host language">
+          {samples.map((sample, i) => (
+            <button
+              key={sample.language}
+              role="tab"
+              id={`${id}-${i}`}
+              aria-selected={active === i}
+              aria-controls={`${id}-code-${i}`}
+              tabIndex={active === i ? 0 : -1}
+              onClick={() => select(i)}
+              onKeyDown={(event) => {
+                const count = samples.length
+                const next = {
+                  ArrowLeft: (i + count - 1) % count,
+                  ArrowRight: (i + 1) % count,
+                  End: count - 1,
+                  Home: 0,
+                }[event.key]
+                if (typeof next !== 'number') return
+                event.preventDefault()
+                select(next)
+                document.getElementById(`${id}-${next}`)?.focus()
+              }}
+            >
+              {languages[sample.language]}
+            </button>
+          ))}
+        </div>
+      )}
+      {samples.map((sample, i) => (
+        <pre
+          key={sample.language}
+          hidden={active !== i}
+          id={`${id}-code-${i}`}
+          role={samples.length > 1 ? 'tabpanel' : undefined}
+          aria-labelledby={samples.length > 1 ? `${id}-${i}` : undefined}
+        >
+          <code>{sample.code}</code>
+        </pre>
+      ))}
     </div>
   )
 }

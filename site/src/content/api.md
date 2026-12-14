@@ -1,6 +1,26 @@
-# TypeScript SDK reference
+# SDK reference
 
-Import `Os` and `Errors` from `zembed` and `javascript` from `zembed/programs`. Methods with arguments take one options object. The owner includes every view method.
+The tabs name the host language. JavaScript examples use the TypeScript SDK. Native examples reuse the imports and owner from [Getting started](#install) unless they create a different machine.
+
+|Operation|JavaScript|Zig|Rust|
+|---|---|---|---|
+|[Register](#cells)|`javascript`|`sdk.javascript`|`os::javascript`|
+|[Create](#os)|`Os.create`|`sdk.Os.create`|`Os::create`|
+|[Inspect](#os)|`capabilities`|`capabilities`|`capabilities()`|
+|[Restrict](#permissions)|`scope`|`scope`|`scope`|
+|[Run](#errors)|`js.exec`|`js.exec`|`js.exec`|
+|[Start a cell](#states)|`js.spawn`|`js.spawn`|`js.spawn`|
+|[Resume](#restore)|`js.restore`|`js.restore`|`js.restore`|
+|[Session factory](#sessions)|`js.session`|`js.session`|`js.session()`|
+|[Active turn](#recovery)|`current`|`current()`|`current()`|
+|[Inspect stop](#states)|`state`|`state()`|`state()`|
+|[Save](#snapshots)|`snapshot()`|`snapshot(writer)`|`snapshot()`|
+|[Shutdown](#cancellation)|`await os.close()`|`os.close()`|`os.close()`|
+|Release|`close()`|`deinit()`|`drop`|
+
+Every session factory supports `create` and `restore`. A session supports `exec`, `spawn` and `snapshot`. A cell or manual turn supports `proceed`, `resolve`, `reject` and `snapshot`. Zig returns `void` on success. Read `state()` again after each step.
+
+**JavaScript and TypeScript.** Import `Os` and `Errors` from `zembed` and `javascript` from `zembed/programs`. Methods with arguments take one options object. The owner includes every view method.
 
 |Owner or view|Contract|
 |---|---|
@@ -29,6 +49,14 @@ On the owner, `javascript` accepts `tools`, `lib`, `typescript`, `module` or `im
 |`reject`|Supply tool `id` and `message`. Returns the next state.|
 |`snapshot()`|Copy a suspended computation into a `Uint8Array`. Sessions also support idle checkpoints.|
 |`close()`|Release a cell or session synchronously. Safe to repeat.|
+
+**Zig.** [The SDK module](https://github.com/wevm/zembed/blob/f602298/src/sdk/root.zig) takes `Os.Create`, `Os.Scope` and `Os.Exec` for machine operations. Check `Os.Receipt.status` for the outcome. Admission errors return through the error union.
+
+Use `Options` for a cell, `SessionOptions` for a realm and `TurnOptions` for one module. A turn can restrict the session’s `Host` callbacks. It cannot replace them. `Result` owns the turn’s output and writes.
+
+**Rust.** [The crate](https://github.com/wevm/zembed/tree/f602298/bindings/rust/src) separates `os::HostError` at admission from `os::Outcome` on a receipt. Cells and sessions return `zembed::Error`. Use `SpawnOptions` for a cell and `SessionOptions` for a realm.
+
+`TurnOptions` selects source, language and `TurnLimits`. For automatic turns, put it in `ExecOptions.spawn`. Add `allowed_tools`, `on_event` or `cancel` to narrow dispatch, observe events or interrupt execution. Read output, stored writes and guest errors from `ExecResult`.
 
 > **Declarations**
 >

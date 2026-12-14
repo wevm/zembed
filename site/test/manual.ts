@@ -16,6 +16,18 @@ test('the HTML, directory and full manual share every chapter in reading order',
   assert.match(full, /Os\.create\(/)
   assert.doesNotMatch(full, /Runtime\.create\(/)
   assert.equal(new Set(ids).size, ids.length)
+  const titles = [...html.matchAll(/<h2>([^<]+)<\/h2>/g)].map((match) => match[1])
+  const labels = [...html.matchAll(/<\/span>([^<]+)<\/a>/g)].map((match) => match[1])
+  assert.deepEqual(labels, titles)
+  assert.equal(titles.length, ids.length)
+  assert.deepEqual([...index.matchAll(/^- \[([^\]]+)\]/gm)].map((m) => m[1]), titles)
+  const groups = [...html.matchAll(/role="tablist"(.*?)<\/div>/gs)]
+  assert.equal(groups.length, full.match(/^```js$/gm)?.length)
+  for (const group of groups) {
+    assert.deepEqual([...group[1]!.matchAll(/>(\w+)<\/button>/g)].map((m) => m[1]), [
+      'JavaScript', 'Zig', 'Rust',
+    ])
+  }
   const paths = [...index.matchAll(/\]\(([^)]+\.md)\)/g)].map((match) => match[1]!)
   assert.deepEqual(
     paths,
@@ -42,7 +54,7 @@ test('browsers land at the section and agents receive Markdown', async () => {
   for (const agent of ['curl/8', 'ClaudeBot', 'GPTBot']) {
     const response = await fetch(url, { headers: { 'user-agent': agent } })
     assert.match(response.headers.get('vary')!, /Accept, User-Agent/i)
-    assert.match(await response.text(), /^# Answering the original call/)
+    assert.match(await response.text(), /^# Restore/)
   }
   const headers = { accept: 'text/plain;q=0.9,text/html;q=0.6' }
   const head = await fetch(url, { headers, method: 'HEAD' })

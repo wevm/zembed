@@ -1,4 +1,4 @@
-# Setting limits
+# Limits
 
 Set per-run ceilings on the machine. Lower either ceiling on a view or for one request. Fuel counts interpreter work, including setup. It does not measure elapsed time or charge for a slow host tool.
 
@@ -24,7 +24,25 @@ const result = await os.js.exec({
 if (result.status === 'limited') console.log(result.limit)
 ```
 
-The run stops at its own ceiling of 21,000 units and prints `fuel`.
+```zig
+// Lower the ceiling for this request only.
+var result = try os.js.exec(.{
+    .source = "for (;;) {}", .limits = .{ .fuel = 21_000 },
+});
+defer result.deinit();
+std.debug.assert(result.status.limited == .fuel);
+```
+
+```rust
+// Lower the ceiling for this request only.
+let result = os.js.exec(os::Exec {
+    limits: os::Limits { fuel: Some(21_000), memory_bytes: None },
+    source: "for (;;) {}", ..Default::default()
+}).await?;
+assert_eq!(result.status, os::Outcome::Limited(os::Limit::Fuel));
+```
+
+The run stops at its own ceiling of 21,000 units and reports `fuel`.
 
 > **Restore**
 >

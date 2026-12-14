@@ -10,7 +10,9 @@ pnpm dev
 
 ## Edit a section
 
-`src/contents.json` sets the order, labels and permanent section IDs. Each ID names one file in `src/content/`. Start with a title and finish with a blockquote: a bold label, a blank line and a margin note. Link sections with `#id`.
+`src/contents.json` sets the order and permanent section IDs. Each ID names one file in `src/content/`. Its heading labels the sidebar, search and agent directory. Finish with a blockquote: a bold label, a blank line and a margin note. Link sections with `#id`.
+
+Place adjacent `js`, `zig` and `rust` fences under one example to create host tabs. Keep shared output below the fences. Separate independent blocks with prose. The Markdown response includes all three languages.
 
 Explain the concept or API first. Keep scenarios inside examples that follow the explanation. Start each example with `**Example: short title.**` and keep its inputs, code and expected output together. The introduction describes the OS. Program details belong in the program guides.
 

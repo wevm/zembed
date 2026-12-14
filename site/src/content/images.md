@@ -1,4 +1,4 @@
-# Building a custom image
+# Custom images
 
 An image captures common JavaScript setup once for all cells. Pass one `-Dimage-script` per trusted script in execution order. Bundle imports first. Define shared names on `globalThis`. Keep setup synchronous and deterministic. The builder rejects queued jobs, clock reads and calls to `Math.random`.
 

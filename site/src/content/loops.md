@@ -1,4 +1,4 @@
-# How loops resume
+# Hot loops
 
 The native interpreter can build temporary register programs for loops that run often. It can keep fields in registers and avoid intermediate allocations when no other code can observe them.
 

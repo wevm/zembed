@@ -1,8 +1,12 @@
-# Embedding with Zig
+# Zig
 
 Use Zig 0.17.1 and expose the dependency’s `sdk` module to the host. Pass the application allocator and `Io` to `sdk.Os.create`. Register tool names with a callback and keep its context alive until shutdown.
 
 Release each result after reading its output. Use `defer os.deinit()` to release the owner. The SDK exchanges tool inputs and answers as JSON bytes.
+
+Add the dependency with `zig fetch --save git+https://github.com/wevm/zembed.git`. Import its `sdk` module into the executable. The Zig tabs run inside `main(init: std.process.Init)` with the imports from [Getting started](#install).
+
+`Os.JavaScriptOptions` sets `storage_bytes`, `max_report_bytes` and `restore_memory_bytes` on the program. Cell `Limits` also accept a `seed`. A registered seed takes precedence over a cell request. Keep a session at a stable address while a turn borrows it.
 
 **Example: restrict a native run to one tool.**
 

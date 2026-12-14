@@ -1,4 +1,4 @@
-# Returning a tool error
+# Rejection
 
 Use `reject` to send a deliberate error message to a waiting guest. The guest can catch the resulting exception just like a rejected JavaScript promise.
 
@@ -28,6 +28,26 @@ try {
 } finally {
   request.close()
 }
+```
+
+```zig
+// Send a public message to the guest.
+var cell = try os.js.spawn(.{
+    .source = "try { await tools.lookup('Ada') } catch (e) { text(e.message) }",
+});
+defer cell.deinit();
+try cell.reject(.{ .id = cell.state().pending[0].id, .message = "Unavailable" });
+std.debug.print("{s}\n", .{cell.state().events[0].output.text});
+```
+
+```rust
+// Reject only the outstanding call.
+let mut cell = os.js.spawn(zembed::SpawnOptions {
+    source: "try { await tools.lookup('Ada') } catch (e) { text(e.message) }",
+    ..Default::default()
+})?;
+let id = cell.state().pending.first().ok_or("Expected lookup")?.id();
+assert_eq!(cell.reject(id, "Unavailable")?.status, zembed::Status::Done);
 ```
 
 The guest catches the error, emits `Unavailable` and completes.

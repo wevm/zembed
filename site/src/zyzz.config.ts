@@ -61,12 +61,20 @@ global({
     scrollMarginTop: '3px',
   },
   '.prose:last-child p': { marginBottom: 0 },
-  '.example button': {
+  '.example > button': {
     float: 'right',
     font: '11px Mono',
     padding: '4px 0 4px 8px',
     color: '#66665e',
   },
+  '[role=tablist]': {
+    display: 'flex', gap: '20px', borderBottom: '1px solid #d2cfc4', marginTop: '20px',
+  },
+  '[role=tab]': {
+    font: '12px Mono', padding: '4px 0 9px', color: '#66665e', marginBottom: '-1px',
+  },
+  '[role=tab][aria-selected=true]': { color: '#974424', borderBottom: '2px solid' },
+  '[role=tabpanel]': { marginTop: '12px' },
   'section img': { display: 'block', width: '100%', margin: '22px 0 6px' },
   'section a:not(.line a)': {
     color: '#874223',
@@ -114,6 +122,9 @@ global({
   },
   'th:first-child': { width: '34%' },
   'td:first-child': { font: '13px/1.6 Mono' },
+  '.prose:has(th:nth-child(4))': { overflowX: 'auto' },
+  'table:has(th:nth-child(4))': { tableLayout: 'auto', whiteSpace: 'nowrap' },
+  'table:has(th:nth-child(4)) th:first-child': { width: 'auto' },
   ol: { paddingLeft: '1.3em' },
   li: { marginBottom: '12px' },
   'li::marker': { font: '13px Mono', color: '#974424' },

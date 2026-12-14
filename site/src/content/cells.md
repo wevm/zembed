@@ -28,6 +28,28 @@ const next = await os.js.exec({
 console.log(next.output)
 ```
 
+```zig
+// Each exec starts a fresh module.
+var first = try os.js.exec(.{ .source = "globalThis.count = 2" });
+defer first.deinit();
+var next = try os.js.exec(.{
+    .source = "text([typeof count, Date.now()])",
+});
+defer next.deinit();
+std.debug.print("{s}\n", .{next.output[0].text});
+```
+
+```rust
+// Each exec starts a fresh module.
+os.js.exec(os::Exec {
+    source: "globalThis.count = 2", ..Default::default()
+}).await?;
+let next = os.js.exec(os::Exec {
+    source: "text([typeof count, Date.now()])", ..Default::default()
+}).await?;
+assert_eq!(next.output, [zembed::Output::Text(r#"["undefined",0]"#.into())]);
+```
+
 The second module emits `["undefined",0]`. It cannot read the first module’s `count`.
 
 > **Ownership**

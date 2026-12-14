@@ -1,4 +1,4 @@
-# How snapshot size grows
+# Compression
 
 The encoder groups allocations by layout. For each group, it records differences from the preceding allocation with the same header.
 

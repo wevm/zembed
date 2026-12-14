@@ -1,4 +1,4 @@
-# How calls preserve local variables
+# Registers
 
 Each call occupies a frame on a shared stack. To find a variable, the interpreter adds its register number to the frame’s base. Register numbers are local to each frame.
 

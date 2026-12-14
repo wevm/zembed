@@ -1,54 +1,54 @@
 {
-  "Introduction": {
-    "install": "Getting started",
-    "why": "Why zembed",
-    "faq": "FAQ",
-    "benchmarks": "Benchmarks"
-  },
-  "OS": {
-    "os": "Machine and owner",
-    "permissions": "Scopes and grants",
-    "fuel": "Limits",
-    "cancellation": "Cancellation",
-    "errors": "Receipts and errors"
-  },
-  "Programs": {
-    "cells": "JavaScript",
-    "typescript": "TypeScript",
-    "tools": "Host tools",
-    "libraries": "Libraries"
-  },
-  "JavaScript sessions": {
-    "sessions": "Persistent sessions",
-    "storage": "Stored values",
-    "events": "Events",
-    "timers": "Timers"
-  },
-  "JavaScript cells": {
-    "states": "Cell states",
-    "slices": "Slices",
-    "snapshots": "Snapshots",
-    "restore": "Restore",
-    "rejection": "Rejection",
-    "recovery": "Recovery",
-    "portability": "Portability"
-  },
-  "JavaScript environment": {
-    "workspace": "Files and network",
-    "sources": "Clocks and data",
-    "realms": "Realms",
-    "images": "Custom images"
-  },
-  "Native hosts": {
-    "zig": "Zig",
-    "rust": "Rust",
-    "cli": "Cell process"
-  },
-  "Reference": {
-    "api": "SDK reference",
-    "machine": "Machine design",
-    "compression": "Compression",
-    "registers": "Registers",
-    "loops": "Hot loops"
-  }
+  "Introduction": [
+    "install",
+    "why",
+    "faq",
+    "benchmarks"
+  ],
+  "OS": [
+    "os",
+    "permissions",
+    "fuel",
+    "cancellation",
+    "errors"
+  ],
+  "Programs": [
+    "cells",
+    "typescript",
+    "tools",
+    "libraries"
+  ],
+  "JavaScript sessions": [
+    "sessions",
+    "storage",
+    "events",
+    "timers"
+  ],
+  "JavaScript cells": [
+    "states",
+    "slices",
+    "snapshots",
+    "restore",
+    "rejection",
+    "recovery",
+    "portability"
+  ],
+  "JavaScript environment": [
+    "workspace",
+    "sources",
+    "realms",
+    "images"
+  ],
+  "Native hosts": [
+    "zig",
+    "rust",
+    "cli"
+  ],
+  "Reference": [
+    "api",
+    "machine",
+    "compression",
+    "registers",
+    "loops"
+  ]
 }
