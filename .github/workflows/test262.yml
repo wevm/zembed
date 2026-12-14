@@ -18,11 +18,12 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     steps:
-      - uses: actions/checkout@v4
+      - name: Clone repository
+        uses: actions/checkout@v4
         with:
           persist-credentials: false
 
-      - name: Compare the pin with upstream
+      - name: Compare revisions
         id: upstream
         run: |
           current=$(awk '$1 == "test262" {print $3}' oracle.lock)
@@ -33,7 +34,8 @@ jobs:
             echo "revision=$latest" >> "$GITHUB_OUTPUT"
           fi
 
-      - uses: actions/checkout@v4
+      - name: Clone Test262
+        uses: actions/checkout@v4
         if: steps.upstream.outputs.revision
         with:
           path: vendor/test262
@@ -41,12 +43,13 @@ jobs:
           ref: ${{ steps.upstream.outputs.revision }}
           repository: tc39/test262
 
-      - uses: ./.github/actions/tools
+      - name: Install tools
+        uses: ./.github/actions/tools
         if: steps.upstream.outputs.revision
         with:
           cache: test262
 
-      - name: Record both selections and run the active suite
+      - name: Verify vectors
         id: pin
         if: steps.upstream.outputs.revision
         run: |
@@ -64,9 +67,10 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     steps:
-      - uses: actions/checkout@v4
+      - name: Clone repository
+        uses: actions/checkout@v4
 
-      - name: Update only the revision and path hashes
+      - name: Update pins
         env:
           ACTIVE: ${{ needs.check.outputs.active }}
           ALL: ${{ needs.check.outputs.all }}
@@ -76,7 +80,7 @@ jobs:
           sed -Ei "/^test262[[:space:]]/s/[0-9a-f]{40}/$REVISION/" oracle.lock
           printf '%s  active\n%s  all\n' "$ACTIVE" "$ALL" > tests/test262/selection.sha256
 
-      - name: Open or refresh the update PR
+      - name: Propose update
         uses: peter-evans/create-pull-request@271a8d0340265f705b14b6d32b9829c1cb33d45e # v7.0.8
         with:
           branch: automation/test262
