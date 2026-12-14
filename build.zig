@@ -501,7 +501,7 @@ pub fn build(b: *std.Build) void {
         .root_source_file = b.path("bench/os/native.zig"),
         .target = target,
         .optimize = optimize,
-        .strip = true,
+        .strip = strip,
         .imports = &.{ .{ .name = "sdk", .module = sdk }, .{ .name = "workload", .module = workload } },
     }) });
     b.step("bench-os", "Install the Linux SDK workload").dependOn(

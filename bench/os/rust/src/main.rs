@@ -1,24 +1,37 @@
 //! Run the programs example on the public Rust SDK.
-mod native;
-
-use native::{python, usage};
 use os::{
     HostError,
     files::{Commit, Mode, Permissions},
 };
-use serde_json::{Value, json};
+use serde_json::Value;
 use std::{
     env,
     io::{self, Write},
+    mem::MaybeUninit,
     time::Instant,
 };
 use zembed::{Call, Event, Os, Output, State, Status, os};
 
 type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
 
+fn usage() -> io::Result<(i64, i64)> {
+    let mut usage = MaybeUninit::uninit();
+    // SAFETY: The kernel writes one rusage to exclusive storage on success.
+    if unsafe { libc::getrusage(libc::RUSAGE_SELF, usage.as_mut_ptr()) } != 0 {
+        return Err(io::Error::last_os_error());
+    }
+    // SAFETY: The successful call initialized both counters and maxrss.
+    let usage = unsafe { usage.assume_init() };
+    let ns = |t: libc::timeval| t.tv_sec * 1_000_000_000 + t.tv_usec * 1000;
+    Ok((
+        ns(usage.ru_utime) + ns(usage.ru_stime),
+        usage.ru_maxrss * 1024,
+    ))
+}
+
 fn create() -> Result<Os> {
     Ok(Os::create_lite(os::Create {
-        programs: vec![os::javascript([].into()), os::fs(), os::sh()],
+        programs: vec![os::javascript([].into()), os::fs(), os::sh(), os::python()],
         files: vec![("/work/input.json".into(), b"[31,11]".to_vec())],
         ..Default::default()
     })?)
@@ -27,6 +40,7 @@ fn create() -> Result<Os> {
 fn reader(view: &os::View) -> Result<os::View> {
     Ok(view.scope(os::Scope {
         permissions: Some(Permissions {
+            net: vec![],
             read: vec!["/work".into()],
             write: vec![],
         }),
@@ -51,9 +65,12 @@ fn run(os: &Os) -> Result<(u128, u64)> {
         pending(cell.state(), "calculate")?;
         cell.snapshot()?
     };
-    // Python uses the worker's file grants because Rust has no py program.
     let worker = os.scope(os::Scope {
-        programs: Some(["fs", "sh", "jq", "sort", "cat"].map(String::from).into()),
+        programs: Some(
+            ["fs", "sh", "jq", "sort", "cat", "py"]
+                .map(String::from)
+                .into(),
+        ),
         ..Default::default()
     })?;
     let sorted = worker
@@ -63,13 +80,15 @@ fn run(os: &Os) -> Result<(u128, u64)> {
     assert_eq!(sorted.stdout, b"");
     assert_eq!(sorted.stderr, b"");
     assert_eq!(worker.fs.read_file(b"numbers", None)?, b"11\n31\n");
-    let result = python(
-        &worker.fs,
-        "total = sum(map(int, open('numbers').read().splitlines()))
+    let result = worker.py().exec(os::python::Exec {
+        source: "total = sum(map(int, open('numbers').read().splitlines()))
 with open('log', 'a') as f:
     f.write(str(total))",
-    )?;
-    assert_eq!(result, json!({"code":0, "stdout":"", "stderr":""}));
+        ..Default::default()
+    })?;
+    assert_eq!(result.code, 0);
+    assert_eq!(result.stdout, "");
+    assert_eq!(result.stderr, "");
     let reader = reader(&worker)?;
     let receipt = reader.sh.exec("cat log")?;
     assert_eq!(receipt.exit_code, 0);
@@ -103,13 +122,14 @@ fn check() -> Result<()> {
         reader.sh.exec("cat input.json >> log"),
         Err(HostError::Denied)
     );
-    let result = python(&reader.fs, "open('log', 'a').write('X')")?;
-    assert_ne!(result["code"], 0);
-    assert!(
-        result["stderr"]
-            .as_str()
-            .is_some_and(|s| s.contains("PermissionError"))
-    );
+    for source in ["open('log', 'a').write('X')", "open('/etc/hosts').read()"] {
+        let result = reader.py().exec(os::python::Exec {
+            source,
+            ..Default::default()
+        })?;
+        assert_ne!(result.code, 0);
+        assert!(result.stderr.contains("PermissionError"));
+    }
     assert_eq!(reader.fs.read_file(b"log", None)?, b"42B");
     writeln!(io::stdout(), "ok")?;
     Ok(())

@@ -4,39 +4,64 @@ The [Zig SDK worker](native.zig) runs [the example](../../examples/programs.zig)
 
 The cell stops at `calculate`. The host keeps the private volume and receipt in memory and restores the cell from bytes. This checks a lost cell, not process loss, persistent recovery or transfer between SDKs.
 
-## Rust led the serial passes, Nanocode led the 50-process burst
+## Rust led serial passes and bursts, Nanocode led restore
 
-[Raw samples](samples.csv) and [Uphill lines](metrics.txt) cover 20 rounds per stack and fleet size at [1d2aabe](https://github.com/wevm/zembed/commit/1d2aabe157975c57d6be819f8fb7c6a9be20b363). All 24,400 turns passed on Linux 6.1.190+, four Intel Xeon virtual CPUs at 2.60 GHz and 7.8 GiB RAM. The run took 356 seconds.
+[Raw samples](samples.csv) and [Uphill lines](metrics.txt) cover 20 rounds per stack and fleet size at [131477f](https://github.com/wevm/zembed/commit/131477f30ba2530ccbb8dbe411ccbdd69d8747f4). All 24,400 turns passed on Linux 6.1.190+, four Intel Xeon virtual CPUs at 2.60 GHz and 7.8 GiB RAM. The run took 246.60 seconds.
 
 Times below cover the whole fleet in milliseconds. Wall columns show p50 / p95. CPU, peak RSS in decimal MB, resume and concurrent burst show p50. The last column includes two turns per process.
 
 | Stack | Owners | Cold wall | Warm wall | Warm CPU | Peak MB | Warm resume | Burst |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| native | 1 | 5.96 / 6.83 | 5.01 / 5.82 | 5.01 | 11.60 | 1.17 | 11.67 |
-| rust | 1 | 4.30 / 5.16 | 3.32 / 4.36 | 3.32 | 11.02 | 1.10 | 9.08 |
-| wasm | 1 | 44.52 / 50.76 | 5.62 / 6.34 | 17.38 | 77.66 | 2.79 | 148.79 |
-| nano | 1 | 29.43 / 33.59 | 5.57 / 7.26 | 5.25 | 38.68 | 0.49 | 40.29 |
-| host | 1 | 21.65 / 25.25 | 19.92 / 25.64 | 22.92 | 52.32 | 0.04 | 80.50 |
-| native | 10 | 43.89 / 55.10 | 40.67 / 46.60 | 40.64 | 13.51 | 10.85 | 38.62 |
-| rust | 10 | 34.29 / 42.62 | 31.27 / 38.74 | 31.24 | 12.85 | 10.67 | 42.54 |
-| wasm | 10 | 124.68 / 155.38 | 44.58 / 58.27 | 69.55 | 107.87 | 23.09 | 537.04 |
-| nano | 10 | 245.24 / 287.00 | 49.90 / 58.82 | 47.82 | 81.22 | 4.80 | 117.11 |
-| host | 10 | 212.28 / 232.09 | 188.88 / 217.65 | 204.30 | 56.48 | 0.46 | 224.77 |
-| native | 50 | 226.40 / 234.36 | 213.48 / 226.93 | 213.09 | 21.98 | 56.24 | 1946.35 |
-| rust | 50 | 164.02 / 189.04 | 158.61 / 190.71 | 158.41 | 21.05 | 53.88 | 1862.89 |
-| wasm | 50 | 424.25 / 521.83 | 224.46 / 269.72 | 247.52 | 240.53 | 114.45 | 3156.40 |
-| nano | 50 | 1194.99 / 1334.70 | 258.42 / 358.70 | 247.92 | 257.27 | 23.91 | 1387.57 |
-| host | 50 | 1021.11 / 1286.30 | 966.33 / 1114.73 | 1033.03 | 67.61 | 2.30 | 1726.63 |
+| native | 1 | 4.62 / 5.81 | 3.73 / 4.93 | 3.71 | 7.63 | 1.50 | 9.13 |
+| rust | 1 | 3.32 / 4.61 | 2.31 / 2.94 | 2.31 | 7.12 | 1.41 | 6.85 |
+| wasm | 1 | 58.17 / 68.23 | 7.14 / 9.86 | 18.98 | 79.26 | 3.47 | 137.37 |
+| nano | 1 | 31.12 / 36.88 | 5.70 / 7.16 | 5.28 | 38.74 | 0.54 | 45.71 |
+| host | 1 | 23.00 / 28.22 | 21.65 / 26.14 | 23.24 | 52.33 | 0.04 | 91.54 |
+| native | 10 | 35.29 / 42.88 | 31.26 / 41.40 | 31.18 | 9.56 | 13.74 | 26.22 |
+| rust | 10 | 25.32 / 33.68 | 21.34 / 29.00 | 21.31 | 9.10 | 13.69 | 20.59 |
+| wasm | 10 | 166.93 / 200.94 | 61.06 / 68.69 | 99.82 | 104.05 | 32.52 | 482.24 |
+| nano | 10 | 272.21 / 304.31 | 54.26 / 71.31 | 52.31 | 81.10 | 5.38 | 115.27 |
+| host | 10 | 223.61 / 274.07 | 215.48 / 238.08 | 227.31 | 56.44 | 0.55 | 229.88 |
+| native | 50 | 164.50 / 190.83 | 157.48 / 174.16 | 157.08 | 18.12 | 69.45 | 135.34 |
+| rust | 50 | 118.02 / 142.54 | 104.88 / 129.38 | 104.49 | 17.86 | 66.00 | 110.81 |
+| wasm | 50 | 629.27 / 702.09 | 294.93 / 325.63 | 439.19 | 195.84 | 149.86 | 2318.88 |
+| nano | 50 | 1222.69 / 1392.23 | 279.79 / 309.03 | 265.42 | 257.31 | 27.41 | 522.33 |
+| host | 50 | 1083.92 / 1181.33 | 1023.34 / 1095.58 | 1098.11 | 67.68 | 2.52 | 1106.33 |
 
-Nanocode restored a 988-byte delta against a shared image. Zig serialized 14,822 bytes per session. Copying that many hot bytes took 90 ns at p50. Restoring the cell and finishing the read took 1.17 ms. Raw copy speed alone cannot explain that gap.
+Nanocode restored a 988-byte delta against a shared image. Zig serialized 14,838 bytes per session. Copying that many hot bytes took 106 ns at p50. Restoring the cell and finishing the read took 1.50 ms. Raw copy speed alone cannot explain that gap.
 
-The stripped workers measured 2,999,144 bytes for Zig, 3,820,648 for Rust and 100,768,184 for Nanocode. Nanocode built a 20,161,270-byte Python data blob. The optimized Wasm modules totalled 1,196,126 bytes: 778,911 for JavaScript, 245,231 for files and shell, and 171,984 for Python.
+The stripped workers measured 3,437,416 bytes for Zig, 4,150,552 for Rust and 100,768,184 for Nanocode. Nanocode built a 20,161,270-byte Python data blob. The optimized Wasm modules totalled 1,518,850 bytes: 863,836 for JavaScript, 253,413 for shell with files, 223,417 for jobs and 178,184 for Python.
 
-The filesystem module exceeds the 18,000-byte ceiling. A clean build of `562c4e0` produced identical bytes. `zig build verify` failed only this budget. No ceiling changed.
+## The driver distorted bursts, validation dominates native restore
+
+The old driver spent 69.55% of user CPU samples under `os_bench.run` in a native-only round. `SmpAllocator.alloc` and `SafeAllocator.alloc` alone took 34.56% and 17.65%. Each concurrent worker now uses 64 KiB of private scratch for pipes. The spawn pool uses the page allocator.
+
+With the same worker, the driver's `run` share fell to 0.63%. The two profiles collected 1,632 and 475 samples. The 50-process group took 405 and 141 ms respectively. These single runs diagnose the driver. Use the 20-round table for comparisons.
+
+Across 100 native turns, `perf` attributed 65.49% of 849 user CPU samples to `CellContext.thaw`. [Program.check](../../src/restore.zig#L46) took 44.52% of all samples and `gc.verifyHeap` took 13.19%. Inclusive shares overlap. These samples exclude kernel time.
+
+Both stacks restore from bytes, deliver the saved receipt, then read the live log. [Nanocode](https://github.com/nanocodexyz/nanocode/blob/3bd6e6f9e1b4343e962145e738f57ea18c12ac04/crates/patches/djs/crates/djs-embed/src/park.rs#L289) checks a fingerprint and restores a heap delta against a shared script image. Zig validates bytecode and register windows on restore. The host keeps its promise live, so exclude it from restore rankings.
+
+```sh
+# Profile separately from the timed run. Keep symbols only in the profile build.
+zig build bench-os -Doptimize=ReleaseSafe -Dstrip=false -p zig-out/profile
+perf record -o zig-out/thaw.data -e cpu-clock:u -F 4000 --call-graph dwarf,16384 \
+  zig-out/profile/bin/bench-os 50
+perf report -i zig-out/thaw.data --stdio --no-call-graph --percent-limit 2
+
+# Compare drivers on one native worker. The old driver uses the same native path.
+git show 1e53f6b:tools/os_bench.zig > zig-out/old.zig
+zig build-exe zig-out/old.zig -O ReleaseSafe -femit-bin=zig-out/bin/old
+for driver in old os-driver; do
+  perf record -o zig-out/$driver.data -F 1000 -e cpu-clock:u -g \
+    zig-out/bin/$driver 1 zig-out/$driver.csv native
+  perf report -i zig-out/$driver.data --stdio --no-call-graph --percent-limit 0.1
+done
+```
 
 ## Run from the repository root
 
-Use Linux x86-64, Zig 0.17.1, Binaryen 133, Rust 1.100.1, Node 26.13.1 and TypeScript 7.0.2. The native stack alone needs only Zig. The Wasm worker needs V8 custom descriptors for Binaryen's optimized volume.
+Use Linux x86-64, Zig 0.17.1, Binaryen 133, Rust 1.100.1, Node 26.13.1 and TypeScript 7.0.2. The native stack alone needs only Zig. The Wasm worker enables V8 custom descriptors.
 
 ```sh
 # Build the native worker and the standalone driver.
@@ -48,6 +73,7 @@ zig build wasm
 npx --yes --package typescript@7.0.2 tsc --ignoreConfig --noCheck \
   --module nodenext --target esnext --rootDir bindings/ts/src \
   --outDir bindings/ts/dist bindings/ts/src/lite/index.ts bindings/ts/src/programs/index.ts
+cp zig-out/bin/zembed-jobs.wasm bindings/ts/dist/internal/
 cargo build --manifest-path bench/os/rust/Cargo.toml --release --locked
 cp bench/os/rust/target/release/os-rust zig-out/bin/bench-os-rust
 
@@ -61,19 +87,17 @@ cp ../nano/target/zembed-os/programs zig-out/bin/bench-os-nano
 zig-out/bin/os-driver 20 zig-out/os.csv native rust wasm nano host > zig-out/os.txt
 ```
 
-The driver appends to `UPHILL_METRICS` if set. Otherwise it prints lines such as `native: os-1-cold-wall-p50 5962021ns`. A one-round smoke run checks all fleet sizes. Use at least 20 rounds for percentiles.
+The driver appends to `UPHILL_METRICS` if set. Otherwise it prints lines such as `native: os-1-cold-wall-p50 4617281ns`. A one-round smoke run checks all fleet sizes. Use at least 20 rounds for percentiles.
 
 ## What each stack runs
 
 | Stack | JavaScript | Files, shell and Python | Limits of the comparison |
 | --- | --- | --- | --- |
 | `native` | Zig SDK | `Os.createLite` with `fs`, `sh`, `python` | Default grants and limits, then a narrower worker and reader |
-| [rust](rust/src/main.rs) | Rust SDK | SDK files and shell, native Python ABI | One serial Python machine per process |
-| [wasm](wasm.mjs) | TypeScript SDK | SDK files and shell, Python Wasm ABI | One Python instance per owner, shared compiled modules |
+| [rust](rust/src/main.rs) | Rust SDK | `Os::create_lite` with `fs`, `sh`, `python` | Same worker program list and reader paths as Zig |
+| [wasm](wasm.mjs) | TypeScript SDK | `Os.create` with `fs`, `sh`, `python` | Shared compiled cell, shell and Python modules. SDK loads jobs during creation |
 | [nano](nano/programs.rs) | djs `park` and `parked` | Nanocode workspace worker, `WorkspaceFs` over `MemStore`, patched psh and embedded RustPython | Builds a shared script image on cold start. Uses `printf` for the peer append. No nested SDK read grant |
 | [host](host.mjs) | V8 context | Private directory, dash, jq, GNU sort and cat, isolated CPython | Fixed trusted scripts only. A live promise replaces snapshot and restore. No guest isolation claim |
-
-At [562c4e0](https://github.com/wevm/zembed/commit/562c4e05cd7c908aa8a5cb2c754d5f6ff1049789), Rust and TypeScript lack `py` registration. Their adapters drive [the interpreter bridge](../../src/python/bridge.zig) directly. Only scoped SDK files answer reads and appends. These rows cannot establish Python registration or fuel parity.
 
 Before timing, the driver runs each SDK's `check` mode. It requires the allowed answer, denial of a host path and read-only writes, and intact `42B`. Native Zig and Wasm also check unavailable JS host globals and a removed utility. Only `host` launches host utilities.
 
@@ -90,6 +114,6 @@ The [driver](../../tools/os_bench.zig) rotates stack order each round. It runs o
 - **Burst.** A separate concurrent run launches one process per session. It times the group from launch through both turns and exit, including Wasm compilation. The two rows repeat one burst sample. No barrier aligns warm turns.
 - **Copy.** The driver copies the cold fleet's snapshot byte count between hot contiguous buffers. It reports mean nanoseconds over 16 MiB of copies, bounded to 8–4,096 repetitions. Both rows repeat that control. It measures byte movement alone, not a bound on interpreter work.
 - **Ranks.** For each metric, sort the rounds and take the nearest rank, rounded up. With 20 rounds, p50 and p95 select samples 10 and 19. A percentile describes a fleet pass, not one session in that pass.
-- **Size.** `os-size` counts stripped native worker bytes or all three optimized Wasm modules before compression. It excludes Node, SDK JavaScript and shared libraries. These numbers describe artifacts, not installed footprints.
+- **Size.** `os-size` counts stripped native worker bytes or all four optimized Wasm modules before compression. It excludes Node, SDK JavaScript and shared libraries. These numbers describe artifacts, not installed footprints.
 
 The [systems plan](https://github.com/nanocodexyz/nanocode/blob/3bd6e6f9e1b4343e962145e738f57ea18c12ac04/docs/RELEASE-CHAIN.md#L71-L82) also covers live conversations and release comparisons. This workload has no model or network, durable store, 4 KiB edit, optional Python package imports, Nanocode Wasm row or release verdict.
