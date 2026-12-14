@@ -191,10 +191,56 @@ jobs:
             -Dtype-oracles="$RUNNER_TEMP" -Dtype-count=16384 -Dwasm-opt="$WASM_OPT"
           "$ZIG" build type-latency -Dwasm-opt="$WASM_OPT"
 
+  # Build both revisions on one CPU model. Uphill times them together on a second runner.
+  metric-tools:
+    name: Build metrics
+    needs: changes
+    if: needs.changes.outputs.changed == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      base: ${{ steps.build.outputs.base }}
+
+    steps:
+      - name: Clone repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Install tools
+        uses: ./.github/actions/tools
+        with:
+          cache: metric-tools
+
+      - name: Build programs
+        id: build
+        env:
+          BASE: ${{ github.event.pull_request.base.sha }}
+        run: |
+          build() {
+            "$ZIG" build metric-tools -j4 -Dwasm-opt="$WASM_OPT" \
+              -p "$RUNNER_TEMP/programs/$(git rev-parse HEAD)"
+          }
+          build
+          # Only compare revisions that implement the same benchmark protocol.
+          if [[ -n $BASE ]] && git cat-file -e "$BASE:bench/execution.mjs"; then
+            git worktree add --detach "$RUNNER_TEMP/base" "$BASE"
+            (cd "$RUNNER_TEMP/base" && build)
+            echo "base=$BASE" >> "$GITHUB_OUTPUT"
+          fi
+          tar -C "$RUNNER_TEMP/programs" -cf programs.tar .
+
+      - name: Upload programs
+        uses: actions/upload-artifact@v4
+        with:
+          name: metric-tools
+          path: programs.tar
+          retention-days: 1
+
   # Uphill publishes trends without blocking releases.
   metrics:
     name: Metrics
-    needs: changes
+    needs: [changes, metric-tools]
     if: needs.changes.outputs.changed == 'true'
     # One run per ref pushes notes and gh-pages at a time.
     concurrency:
@@ -207,7 +253,7 @@ jobs:
       pages: write
       pull-requests: write
     runs-on: ubuntu-24.04
-    timeout-minutes: 30
+    timeout-minutes: 5
 
     steps:
       # The report draws each metric's trend from main's earlier notes, so the clone takes the
@@ -233,8 +279,16 @@ jobs:
         with:
           bun-version: '1.4.4'
 
+      - name: Download programs
+        uses: actions/download-artifact@v4
+        with:
+          name: metric-tools
+          path: ${{ runner.temp }}
+
       - name: Prepare Uphill
         run: |
+          mkdir "$RUNNER_TEMP/programs"
+          tar -C "$RUNNER_TEMP/programs" -xf "$RUNNER_TEMP/programs.tar"
           # Cargo's build script invokes zig by name.
           echo "$(dirname "$ZIG")" >> "$GITHUB_PATH"
           git fetch origin 'refs/notes/uphill*:refs/notes/uphill*' || true
@@ -248,13 +302,19 @@ jobs:
 
       - name: Run Uphill
         uses: wevm/uphill@v0.0.14
+        env:
+          METRIC_TOOLS: ${{ runner.temp }}/programs
         with:
           args: ${{ github.event_name == 'push' && '--update --note' || '--update' }}
+          compare: ${{ needs.metric-tools.outputs.base }}
           publish: true
 
       - name: Push notes
         if: github.event_name == 'push'
         run: git push origin 'refs/notes/uphill*:refs/notes/uphill*'
+
+      - name: Check regressions
+        run: jq -e -f bench/regressions.jq .uphill/report.json
 
       - name: Upload baselines
         uses: actions/upload-artifact@v4

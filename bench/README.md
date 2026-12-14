@@ -127,3 +127,17 @@ PSS counts shared pages once. In a separate Wasm run with 512 cells, Node used 1
 | 32 comparisons, TypeScript / JavaScript compile time | 1.074× |
 
 [Runner output](measurements.txt) · [Fleet and compiler probes](METHOD.md#other-measurements)
+
+## Uphill compares each workload separately
+
+Cells keeps its 15 series, including native startup, seven CPU scripts, thaw and the gzip download. Benchmarks adds the remaining 35 native times and all 44 Wasm times. Wasm counts raw bytes after optimization for both shipped modules.
+
+Native scripts and snapshot writes include process startup. Sessions report child CPU. One Wasm instance per round times starts, resolutions, snapshot writes and thaws without Node startup or pipe waits. Both hosts check the same results. The three soak cases stay opt-in.
+
+Uphill compares each item in eight alternating pairs, even when the category score stays flat. The advisory CI check flags slower benchmarks at 20% or more with agreement in at least seven pairs. It flags any increase over a bundle baseline.
+
+```sh
+# Compare two revisions with the benchmark driver, then check the individual changes.
+npx --yes uphill@0.0.14 --compare HEAD
+jq -e -f bench/regressions.jq .uphill/report.json
+```

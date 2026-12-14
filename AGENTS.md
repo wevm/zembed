@@ -34,7 +34,8 @@ zig build unicode -Ducd=DIR        # src/unicode.bin from the Unicode 17.0.0 dat
 zig build cell-metrics -Dcell-metrics-djs=PATH -Dcell-metrics-ibex=PATH   # metric lines for Uphill and bench/README.md
 zig build cell-memory -Dcells=10000 # Linux fleet memory through host waits, bursts and recycle
 zig build verify -j8               # check, test, examples, jsdiff, sim, tidy, trace, wasm, budget
-uphill                             # cell-metrics 5 times and the packs, scored on .agents/uphill/uphill.yaml
+zig build bench-metrics            # one round of native and Wasm execution for Uphill
+uphill                             # Cells, Benchmarks, Wasm and the packs
 ```
 
 - `verify`, `spec`, `lab`, `mutate`, `proofs`, and `test262` fail, never skip, when a tool is missing. `tools/ci/install.sh <dir>` installs the pinned Zig, tla2tools.jar, Binaryen, and Lean with their sha256 checks and prints their paths.
@@ -324,6 +325,7 @@ node tests/sdk/parity.ts
 
 - `bench/budgets.zon` holds the byte budgets of `zembed-cell` and `zembed-cell.wasm`, measured on Linux x86_64. `zig build budget` checks them in `verify`.
 - `zig build cell-metrics` measures startup, CPU workloads, memory, nested calls, snapshots, and wasm size on the engine, djs, and ibex. Uphill scores it, and `bench/README.md` holds the latest table.
+- After `uphill --compare HEAD`, run `jq -e -f bench/regressions.jq .uphill/report.json`. A slowdown in one workload can pass `--require-targets` when the p90 stays below its target.
 - Raise a budget only for a change that has to grow, with the bench table and the cause (a per-function profile for wasm) in the commit body.
 - Benchmarks measure ReleaseSafe stripped builds, as shipped. Run baseline and candidate on the same machine, in alternating runs, with nothing else running. Orb timings vary by 20% or more.
 - Never claim a size or speed advantage over another engine without a matched row for both.
