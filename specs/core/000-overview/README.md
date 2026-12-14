@@ -100,10 +100,57 @@ zig build spec trace -Dpackets=kernel,volume,files,handoff,store -Dtla2tools="$T
 zig build proofs -Dlean="$LEAN"
 ```
 
+### Nanocode adoption gates
+
+Use [Nanocode at `3bd6e6f9`][nano] as a compatibility target. Keep its agent loop, tool
+schemas, approvals, routing and remote execution in the harness. Its store and journal remain
+authoritative for the live workspace. No SDK type depends on Nanocode.
+
+Replace one component at a time. Start new jobs on the candidate only for workloads that pass
+the corresponding gate. Keep each active job and its snapshots on the original implementation,
+including during rollback. Never compare two implementations by sending a live effect twice.
+
+| Order | Candidate | Required comparison with Nanocode |
+| --- | --- | --- |
+| 1 | [JavaScript](../../javascript/000-overview/README.md#code-mode) for Code Mode | Replace `djs-embed` behind the host. Match calls, timers, output and recovery in `cell_calls`. |
+| 2 | [Live volumes](../002-volume/README.md#live-workspaces) and job scheduling | Share one worker first. Replace its scheduling only after `workspace_stack` and `workspace_crash` preserve peer writes and cancellation. |
+| 3 | [Shell](../../shell/000-overview/README.md#script-inspection) and utilities | Match whole-script routes and file changes in `hand_router` and `workspace_stack`. Require `git_remote` for [network Git](../001-kernel/README.md#http-transport). |
+| 4 | [Python](../../python/000-overview/README.md#compatibility-levels) | Compare supported scripts with embedded RustPython, including imports and delayed writes in the same workspace. |
+| 5 | Optional packages | Match the required package workloads on each target before retiring the last interpreter that serves them. |
+
+Pin inputs, initial files, grants, replies and seeds. Run each [simulation][sim] through the
+candidate adapter as well as the reference. Compare native and Wasm transcripts, including
+errors, dispatch counts and reopened files. Record deliberate differences. Never count a skipped
+case, unsupported feature or run of the reference alone as agreement.
+
+**Recovery case.** Start with `[31,11]` in `input.json` and no log. From JavaScript, request
+one shell script. Run `jq -r '.[]' input.json | sort -n > numbers`, append the sum to `log`
+from Python, then return `cat log`. Require `11\n31\n` in `numbers`.
+
+Cut delivery after the journal saves `42`. Let a peer append `B`. Restore on the other target
+and emit the saved answer and a fresh read. Require `42/42B` and one script dispatch.
+Repeating the script produces `42B42/42B42`.
+
+Repeat the cut after the append but before the journal saves the result. Without a matching
+receipt, require `uncertain` and leave `42B` intact.
+
+**Performance gate.** Compare matched release builds on the same machine, one at a time.
+Follow [Nanocode's systems suite][systems] for cold start, warm calls and resume with 1, 10
+and 50 concurrent sessions. Record p50 and p95 latency, CPU, peak memory, errors and timeouts
+per workload and target. Compare paired samples with the suite's 95% bootstrap intervals.
+
+Measure native bytes, optimized Wasm bytes and separately loaded data for each program mix.
+Keep the [standalone budgets](../../../bench/budgets.zon). Block a switch on a missed budget,
+a repeatable regression or a missing comparison. A faster workload cannot offset a slower one.
+
 ## References
 
 - SDKs: [Zig](../../../src/sdk/root.zig), [Rust](../../../bindings/rust/src/os.rs) and [TypeScript](../../../bindings/ts/src/Os.ts)
 - Program contracts: [JavaScript](../../javascript/000-overview/README.md), [shell](../../shell/000-overview/README.md), [Python](../../python/000-overview/README.md) and [direct commands](../001-kernel/README.md#direct-commands)
+
+[nano]: https://github.com/nanocodexyz/nanocode/tree/3bd6e6f9e1b4343e962145e738f57ea18c12ac04
+[sim]: https://github.com/nanocodexyz/nanocode/tree/3bd6e6f9e1b4343e962145e738f57ea18c12ac04/bin/nanocode-sim/src
+[systems]: https://github.com/nanocodexyz/nanocode/blob/3bd6e6f9e1b4343e962145e738f57ea18c12ac04/docs/RELEASE-CHAIN.md#L71-L82
 
 ### Prior art
 

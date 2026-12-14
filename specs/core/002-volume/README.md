@@ -62,6 +62,23 @@ stale refusal, the worker may repeat lookup and append within the original dispa
 Charge each attempt against the operation limit. Never resubmit a completed or uncertain
 append. If a peer advances the revision during a guarded edit, return `conflict` instead.
 
+### Live workspaces
+
+Attach `os.fs`, JavaScript, shell utilities and Python to the same live provider. Preserve
+[its operations][ops]: create, replace, append, directory walks, metadata, links, rename,
+removal, transfers and ordered bulk writes. Keep file data as bytes. Verify transfer digests
+before publication. Never approximate an unsupported operation with weaker semantics.
+
+Each operation can [answer now or later][reply]. On a wait, save the request, instruction,
+open handle, offset and partial progress. Resume that operation once, including inside a
+synchronous guest API. Never restart a script, copy a workspace to discover missing paths or
+block the driver. Reject incompatible adapters [before admission](../001-kernel/README.md#program-admission).
+
+For Nanocode, attach the [shared worker][worker] at `/w`. Each [command][run] starts with
+its own directory, environment, stdin, deadline and cancellation signal. Other jobs can run
+while one waits. A replacement scheduler must preserve these boundaries and use the same
+provider and journal. It must never keep a second writable view.
+
 ### File surfaces
 
 Register `fs()` from `zembed/programs` to expose `os.fs` to the harness. Its
@@ -123,9 +140,9 @@ On [takeover](../004-handoff/README.md#planned-handoff-and-crash-takeover), the 
 reject new dispatches from the old owner. A manifest version checks file freshness alone.
 It cannot prevent a stale driver from submitting the first append at a still-current version.
 
-Nanocode owns `/w`, approvals, transfer streams, prefix writes, routing, Code Mode and replay.
-Keep its model schemas, read-first checks and matching rules. Its worker must carry the original
-version through the prepared edit. Its public handle alone lacks this guarantee.
+Nanocode owns the `/w` journal and the Code Mode replay policy. Keep its model schemas,
+read-first checks and matching rules. Its worker must carry the original version through the
+prepared edit. Its public handle alone lacks this guarantee.
 
 Keep three results distinct at this boundary. A [pipe write](../001-kernel/README.md) returns
 a byte count. Nanocode's [bulk write][bulk] returns a count of complete files plus the entries
@@ -218,6 +235,9 @@ node "$consumer/files.ts"
 | Lose a private edit reply, change the file twice, then retry | Return the original result. Deny a revoked caller. Reject the same identity with changed input. |
 | Pause the blob request before and after it obtains `A`. Commit `AB` before release. | A reload returns `AB` at the new revision. A held `A` retains the old revision. |
 | Repeat both schedules for append `C` | `ABC` via direct append and Zembed's shell `>>`, on native and Wasm. |
+| Append once, then delay a read in each program | A peer can write during the wait. The first append occurs once. No source restarts. |
+| Cancel one of two overlapping commands, then deliver its late reply | The peer keeps its own directory, environment and input. Only its own ticket can wake it. |
+| Transfer a binary file with one changed byte under the original digest | Reject the upload before commit. The previous file remains intact. |
 | Journal a one-file result for a three-file bulk write, then cut delivery | Resume at file two with the original creation records. No duplicate writes. |
 | Advance and revert the parent, or switch mounts at equal revisions | No write. The original version no longer applies. |
 | Fail hunk two, deny a move target or omit batch support | Neither file changes. No prefix reaches the store. |
@@ -231,6 +251,9 @@ node "$consumer/files.ts"
 - [Prepared edit](https://github.com/nanocodexyz/nanocode/blob/3bd6e6f9e1b4343e962145e738f57ea18c12ac04/crates/backends/claude/src/host_tools.rs#L134-L154)
 
 [slot]: ../005-store/README.md#private-edit-receipts
+[ops]: https://github.com/nanocodexyz/nanocode/blob/3bd6e6f9e1b4343e962145e738f57ea18c12ac04/crates/core/shell/src/fs.rs#L104-L185
+[reply]: https://github.com/nanocodexyz/nanocode/blob/3bd6e6f9e1b4343e962145e738f57ea18c12ac04/crates/core/shell/src/fs.rs#L4-L31
+[run]: https://github.com/nanocodexyz/nanocode/blob/3bd6e6f9e1b4343e962145e738f57ea18c12ac04/crates/runtime/workspace/src/worker.rs#L357-L415
 [worker]: https://github.com/nanocodexyz/nanocode/blob/3bd6e6f9e1b4343e962145e738f57ea18c12ac04/crates/runtime/workspace/src/worker.rs#L102-L162
 [host]: https://github.com/nanocodexyz/nanocode/blob/3bd6e6f9e1b4343e962145e738f57ea18c12ac04/crates/core/process/src/lib.rs#L268-L285
 [bulk]: https://github.com/nanocodexyz/nanocode/blob/3bd6e6f9e1b4343e962145e738f57ea18c12ac04/crates/core/shell/src/fs.rs#L95-L104

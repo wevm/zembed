@@ -80,11 +80,44 @@ The host supplies credentials outside the guest. Recheck authority after waits b
 Apply [sandbox restore rules](../../javascript/032-sandbox/README.md) to saved authority. A view cannot swap providers.
 
 `capabilities` reports effective direct commands, shell commands, languages, host tools, mounts
-and network access. An absent command may lack permission. Only the host can distinguish a
-missing pack from a denial and approve a different route for the whole script.
+and network access. Include aliases, supported modules and execution modes for this target.
+Account for [disabled commands][offers], optional Git and the available transport. Do not
+advertise a command merely because the build contains it.
 
-Nanocode's automatic router checks the whole script before dispatch. Never execute a local
-prefix, fall back after dispatch or reroute a denial. Check dynamic command names at use.
+An absent name alone cannot distinguish a missing program from a denial. The harness uses
+[script inspection](../../shell/000-overview/README.md#script-inspection) before choosing one
+executor. The kernel never selects an external executor, retries a prefix or reroutes a denial.
+
+### HTTP transport
+
+Start with bounded HTTPS GET for JavaScript, following the [standalone policy][get].
+`permissions.net` grants exact hostnames, with no access by default. Reject URL credentials,
+nonstandard ports and unlisted hosts. A scope can only remove hosts. Installing a library
+or supplying a transport grants no access.
+
+The driver can use an optional `host.fetch` for one hop. Disable automatic redirects and
+retries. Check the resolved URL before each hop, including a relative redirect. Require a
+transport that exposes the redirect or refuse that mode. Never expose raw sockets to a guest.
+
+Before replacing `curl`, `wget` or Git transport, match [Nanocode's request contract][http].
+Support explicit methods, including HEAD, POST and PUT, ordered header pairs and binary bodies.
+Preserve protocol, status, reason, headers, body bytes, final URL and redirect count.
+
+Report transport capabilities per target. A GET-only host cannot serve a Git fetch.
+Reject unsupported methods before dispatch. Never substitute a GET or enable new methods
+for guest JavaScript just because a utility can use them.
+
+Enforce finite request, response and redirect limits across the exchange. Apply the earlier of
+the request timeout and job deadline. Pass cancellation to the transport. Distinguish refusal,
+timeout, size, redirect and transport failures from HTTP responses, including non-2xx responses.
+
+The host alone selects credentials for an approved service and destination. A hostname grant
+does not authorize their use. Keep secrets out of guest state, logs and checkpoints. Never
+forward credentials across origins. Recheck policy before sending a redirected body.
+
+For durable work, journal [each hop](../004-handoff/README.md#automatic-checkpoints) under its
+own effect ID. Bind the request to the exact input and host binding. Save the response or
+failure before delivery. Resume from that outcome or return `uncertain`. Never resend a cut hop.
 
 ### Direct commands
 
@@ -107,7 +140,7 @@ Resolve names against that registry, never the host's `PATH`. Check each utility
 | --- | --- | --- |
 | [`javascript()`](../../javascript/000-overview/README.md) | `os.js`, `js -e <source>`, optional `ts` | Each cell uses the caller's files, budget and named guest tools. |
 | [`sh()`](../../shell/000-overview/README.md) | `os.sh`, `sh`, `cat`, `sort` and other declared utilities | Run Zembed's shell and utilities on kernel files and pipes. Builtins need not be direct commands. |
-| [`python()`](../../python/000-overview/README.md) | `os.py`, `python3` | Load Zembed's Python interpreter and modules separately. Advertise supported modules. |
+| [`python()`](../../python/000-overview/README.md) | `os.py`, `python3`, `python` | Load Zembed's Python interpreter and modules separately. Advertise supported modules. |
 | `command({ name, run })` | `os.command.exec({ name, args })` | A trusted handler receives scoped streams, files, arguments and a stop signal. |
 | [`fs()`](../002-volume/README.md#file-surfaces) | `os.fs` | Expose byte and text operations directly. Register no command and start no process. |
 
@@ -293,6 +326,10 @@ Require public end-to-end tests in all three SDKs on native and Wasm. No model r
 | Reuse a waiter, then deliver its old reply | No wake. Only the new reply completes the job. |
 | Run the [README example](../../../README.md#usage) | The fresh JavaScript cell exits with code zero and emits `42` as text. |
 | Allow `sh` but deny `sort` | Neither direct execution nor the shell utility runs `sort`. No host fallback. |
+| Redirect an allowed GET to an unlisted host | One transport call. The second host receives no request. |
+| Fetch [Git refs and a pack][git] over HTTPS | Match the GET, POST, content types and binary bytes. No credential enters the guest. |
+| Time out, cancel or exceed the byte cap mid-response | Stop the transport. No partial success or late wake. |
+| After the server accepts a POST, kill the driver before or after saving the reply | Return `uncertain` or the exact saved outcome respectively. The server observes one POST. |
 | Give piped stdin to a Python adapter that needs all input up front | Refuse before reading stdin. A finite byte input within the cap works. |
 | Run a synchronous-only adapter on a deferred mount | Refuse before executing source. Never rerun it to fetch a missing path. |
 | Offer `AB` to a one-byte pipe, drain `A` before the writer wakes | The next offer is `B`. The reader receives `AB` exactly once. |
@@ -312,6 +349,10 @@ including library data. Check the imports as well as the file size.
 - [Nanocode routing](https://github.com/nanocodexyz/nanocode/blob/3bd6e6f9e1b4343e962145e738f57ea18c12ac04/crates/runtime/hands/src/auto.rs#L93-L150)
 - [Nanocode shell registry](https://github.com/nanocodexyz/nanocode/blob/3bd6e6f9e1b4343e962145e738f57ea18c12ac04/crates/core/shell/src/shell.rs#L24-L59) and [psh host operations](https://github.com/earendil-works/psh/blob/234d9a999dd82bed91046b018feedb2a2016a123/crates/psh-engine/src/host.rs#L397-L441)
 
+[offers]: https://github.com/nanocodexyz/nanocode/blob/3bd6e6f9e1b4343e962145e738f57ea18c12ac04/crates/runtime/workspace/src/lib.rs#L78-L86
+[get]: ../../../bindings/ts/src/internal/Policy.ts#L121-L164
+[http]: https://github.com/nanocodexyz/nanocode/blob/3bd6e6f9e1b4343e962145e738f57ea18c12ac04/crates/core/shell/src/fetch.rs#L5-L55
+[git]: https://github.com/nanocodexyz/nanocode/blob/3bd6e6f9e1b4343e962145e738f57ea18c12ac04/crates/patches/psh/crates/psh-utils/src/git/remote.rs#L263-L344
 [lkl]: https://github.com/lkl/linux/blob/642b93a78e92460fa95bb9fab0c9ed9565f3173d/arch/lkl/kernel/setup.c#L79-L110
 [tock]: https://github.com/tock/tock/blob/3a7569fc41fe5ddb8138692faa035a1f46de517c/kernel/src/kernel.rs#L100-L113
 [sel4]: https://github.com/seL4/seL4/blob/6afa59fbcddffdb7029ab5559c10a0cad5caaa74/src/kernel/thread.c#L130-L166
