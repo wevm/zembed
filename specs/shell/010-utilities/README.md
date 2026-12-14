@@ -15,9 +15,8 @@ name + argv -> grammar -> host policy -> bounded call -> status and bytes
                          private paths    explicit grants
 ```
 
-The [dispatcher](../../../src/utils/root.zig) recognizes 91 of 97 names in the reference registry.
-It omits `install`, `yes`, `sleep`, `xargs`, `timeout` and `gtimeout`.
-The host must reject these names unless a separate program serves them.
+The [dispatcher](../../../src/utils/root.zig) covers 92 of 97 reference names, including zero sleep.
+Optional kernel stages cover the other five names and positive sleep. No SDK inherits these stages.
 Count aliases separately. No name implies full flag parity.
 
 Four extra builtins supply `echo [-n]`, `printf` with string conversions, `true` and `false`.
@@ -40,6 +39,30 @@ It borrows caller storage for disjoint inputs, targets, scratch and both outputs
 The [job adapter](../../../src/utils/jobs.zig) uses a 64 KiB process slot. `cat` streams stdin.
 Other filters buffer up to 16 KiB each of input and output, with 1024 diagnostic bytes.
 File requests cover one input or one `tee` or `sponge` destination. No timer or subprocess runs.
+
+### Optional stages
+
+Register [process](../../../src/utils/process.zig) with both `admit` and `poll`.
+Check every literal child against the scoped registry before dispatch and again at each spawn.
+Never resolve a child through the host search path.
+
+- **yes** repeats a line of at most 8192 bytes until cancellation, a broken pipe or a job limit.
+- **xargs** buffers 16 KiB and runs `echo`, `true` or `false` sequentially.
+  It accepts `-0`, `-r` and `-n N` with up to 128 arguments per child, including the prefix.
+  Plain input rejects quotes, escapes and NUL before the first child.
+- **sleep** sums decimal durations up to one day with suffixes `s`, `m`, `h` or `d`.
+- **timeout** and **gtimeout** wrap one `sleep`, `true` or `false` at the root.
+  Zero disables the deadline. Expiry returns 124. No signal or external process runs.
+
+Give each timed job a fresh [driver](../../../src/kernel/timer.zig) with a monotonic ceiling.
+Sample before each step. Wait until `wake_ns` only when no other work can run.
+Interrupt waits on cancellation. Discard the driver on exit. Reject portable timers.
+
+Register [install](../../../src/utils/install.zig) only on a dedicated nonportable root host.
+Grant the source read, exclusive destination creation and mode change separately before execution.
+Resolve both leaf names beneath a private directory without symlinks. Default to `0755` or use `-m OCTAL`.
+Apply permissions on the open file and return the observed bits as a little-endian `u16`.
+Clean up partial files on failure. A plain write cannot confirm success.
 
 ## Laws and invariants
 
@@ -70,6 +93,13 @@ Run the [job simulation](../../../tests/sim/utils.zig) in a checkout with the ke
 zig run --dep kernel --dep utility_jobs -Mroot=tests/sim/utils.zig \
   -Mkernel=src/kernel/root.zig --dep kernel --dep utils \
   -Mutility_jobs=src/utils/jobs.zig -Mutils=src/utils/root.zig
+
+# Exercise the optional stages with virtual and real clocks and a private file.
+zig run --dep kernel --dep jobs --dep timer --dep process --dep install \
+  -Mroot=tests/sim/utility_process.zig -Mkernel=src/kernel/root.zig \
+  --dep kernel --dep utils -Mjobs=src/utils/jobs.zig -Mtimer=src/kernel/timer.zig \
+  --dep kernel --dep timer --dep utils -Mprocess=src/utils/process.zig \
+  --dep kernel -Minstall=src/utils/install.zig -Mutils=src/utils/root.zig
 ```
 
 The [SDK examples](examples/) require the shell SDK. Each runs the same numeric sort and

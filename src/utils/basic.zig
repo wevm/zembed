@@ -2,7 +2,7 @@
 const std = @import("std");
 const c = @import("context.zig");
 const Bytes = []const u8;
-pub const names = [_]Bytes{ "cat", "echo", "env", "false", "printenv", "printf", "true" };
+pub const names = [_]Bytes{ "cat", "echo", "env", "false", "printenv", "printf", "sleep", "true" };
 
 fn eq(a: Bytes, b: Bytes) bool {
     return std.mem.eql(u8, a, b);
@@ -20,6 +20,8 @@ fn echoFlags(args: c.Args) ?u32 {
 }
 
 pub fn accepts(name: Bytes, args: c.Args) bool {
+    // Only a zero duration needs no clock. The kernel owns positive waits.
+    if (eq(name, "sleep")) return @import("duration.zig").parse(args) == 0;
     if (eq(name, "env")) return args.len == 0;
     if (eq(name, "printf")) {
         if (args.len == 0) return false;
@@ -79,7 +81,7 @@ fn lookup(entries: []const c.Entry, key: Bytes) c.Error!Bytes {
 
 pub fn run(name: Bytes, ctx: c.Context) c.Error!u8 {
     if (eq(name, "false")) return 1;
-    if (eq(name, "true")) return 0;
+    if (eq(name, "true") or eq(name, "sleep")) return 0;
     if (eq(name, "printf")) {
         try print(ctx);
     } else if (eq(name, "echo")) {
