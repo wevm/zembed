@@ -677,8 +677,16 @@ function shellStep(machine: Machine, input: Uint8Array) {
   const words = new Uint32Array(wasm.memory.buffer, reply, 9)
   if (words[0]) throw new HostError(errors[words[0]] ?? 'unsupported')
   try {
-    const json = decoder.decode(new Uint8Array(words.buffer, words[7]!, words[5]!))
-    return JSON.parse(json) as unknown
+    const data = new Uint8Array(words.buffer, words[7]!, words[5]!)
+    if (data[0] === 0) {
+      // Both streams must outlive the next command, even if it grows Wasm memory.
+      const split = 6 + new DataView(data.buffer, data.byteOffset, data.length).getUint32(2, true)
+      if (split > data.length) throw new HostError('unsupported')
+      return {
+        result: { exitCode: data[1]!, stderr: data.slice(split), stdout: data.slice(6, split) },
+      }
+    }
+    return { json: JSON.parse(decoder.decode(data)) as unknown }
   } catch {
     throw new HostError('unsupported')
   }
@@ -804,22 +812,27 @@ async function runShell(machine: Machine, request: shellCall.Request) {
       throw error
     }
   }
-  let reply = shellCall(machine, request)
+  let step = shellCall(machine, request)
   // Each yield consumes shell fuel and owns one token until resume or drop.
-  while (reply && typeof reply === 'object' && 'token' in reply) {
+  while (!step.result) {
+    const reply = step.json
+    if (!reply || typeof reply !== 'object' || !('token' in reply)) {
+      // A host can supply a compiled module that still returns JSON streams.
+      return Checkpoint.result(reply)
+    }
     const { token } = reply
     if (typeof token !== 'number' || !Number.isInteger(token) || token < 0 || token > max)
       throw new HostError('unsupported')
     try {
       if ('op' in reply && reply.op === 'python') {
         const data = await runPython(reply, { command: request.grants.python, mounted })
-        reply = shellStep(machine, frame(token, data))
+        step = shellStep(machine, frame(token, data))
         continue
       }
       if (!live) throw new HostError('denied')
       session ??= await live.claim()
       const data = await deliver(session, shellDelivery(reply))
-      reply = shellStep(machine, frame(token, data))
+      step = shellStep(machine, frame(token, data))
     } catch (error) {
       try {
         if (machine.wasm) shellStep(machine, frame(token))
@@ -829,7 +842,7 @@ async function runShell(machine: Machine, request: shellCall.Request) {
       throw error
     }
   }
-  return reply
+  return step.result
 }
 
 function inspection(value: unknown): Inspection {
@@ -955,21 +968,19 @@ function view(machine: Machine, access: Access): View {
           )
         },
         async exec(options) {
-          return Checkpoint.result(
-            await runShell(machine, { access, execute: true, grants, options }),
-          )
+          return runShell(machine, { access, execute: true, grants, options })
         },
         async inspect(options) {
-          return inspection(shellCall(machine, { access, execute: false, grants, options }))
+          return inspection(shellCall(machine, { access, execute: false, grants, options }).json)
         },
       }
     },
   }
 }
 
-async function open(module: WebAssembly.Module) {
+function open(module: WebAssembly.Module) {
   const binding = crypto.randomUUID() + ':'
-  const instance = await WebAssembly.instantiate(module, {
+  const instance = new WebAssembly.Instance(module, {
     zfs: {
       copy(dest: number, offset: number, length: number) {
         const source = machine.upload!
@@ -1065,7 +1076,7 @@ type Parent = {
 
 async function branch(parent: Parent, snapshot: Uint8Array) {
   const { access, binding, module } = parent
-  const machine = await open(module)
+  const machine = open(module)
   let base: Uint8Array | undefined = snapshot
   try {
     call(machine, { access, op: op.load, path: '', a: base })
@@ -1133,7 +1144,7 @@ export async function create(
     throw new HostError('unsupported')
   const image = options.store ? './zembed-store.wasm' : './zembed-fs.wasm'
   const module = options.module ?? (await Wasm.compile(options.shell ? './zembed-sh.wasm' : image))
-  const machine = await open(module)
+  const machine = open(module)
   const root = encoder.encode('/work')
   const initial = { cwd: root, read: root, write: root }
   try {

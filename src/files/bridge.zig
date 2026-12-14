@@ -169,6 +169,17 @@ const Waits = struct {
             return json;
         }
         defer call.deinit();
+        // The standalone host copies each stream as bytes. A NUL separates this frame
+        // from inspection and suspension JSON. Rust keeps its JSON wire format.
+        if (standalone) {
+            const frame = try gpa.alloc(u8, 6 + call.stdout.len + call.stderr.len);
+            frame[0] = 0;
+            frame[1] = call.exit_code;
+            std.mem.writeInt(u32, frame[2..6], @intCast(call.stdout.len), .little);
+            @memcpy(frame[6..][0..call.stdout.len], call.stdout);
+            @memcpy(frame[6 + call.stdout.len ..], call.stderr);
+            return frame;
+        }
         return std.json.Stringify.valueAlloc(gpa, .{
             .stdout = call.stdout,
             .stderr = call.stderr,
