@@ -22,9 +22,7 @@ Zembed runs agent code inside an application, natively or in WebAssembly. The ha
 ## Quick Prompt
 
 ```txt
-Read https://github.com/wevm/zembed#readme and check the installed SDK version.
-Show how to run agent-written JavaScript with one host tool and a fuel limit.
-Use only APIs the installed version exports.
+Read https://github.com/wevm/zembed#readme, then show me how to let an agent run code in my app.
 ```
 
 ## Usage
