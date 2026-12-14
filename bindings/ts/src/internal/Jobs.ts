@@ -407,20 +407,46 @@ function utilities(wasm: Exports) {
   }
 }
 
+function instantiate(module: WebAssembly.Module) {
+  return new WebAssembly.Instance(module).exports as unknown as Exports
+}
+
+async function load() {
+  const module = await Wasm.compile('./zembed-jobs.wasm')
+  return Object.freeze({ module, utilities: Object.freeze(utilities(instantiate(module))) })
+}
+
+// Retain only packaged code and its manifest, never a request's async context or instance.
+const image = (() => {
+  let ready: Awaited<ReturnType<typeof load>> | undefined
+  let pending: ReturnType<typeof load> | undefined
+  return async () => {
+    if (ready) return ready
+    if (pending) return pending
+    pending = load()
+    try {
+      ready = await pending
+      return ready
+    } finally {
+      pending = undefined
+    }
+  }
+})()
+
 /** One scheduler per owner. Close drains outstanding jobs before releasing the instance. */
 export async function create(commands: Registry, shellIndex: number | undefined) {
-  const module = await Wasm.compile('./zembed-jobs.wasm')
+  const program = await image()
   const active = new Set<Job>()
-  let wasm: Exports | undefined = (await WebAssembly.instantiate(module))
-    .exports as unknown as Exports
+  let wasm: Exports | undefined
+  let closed = false
   const names = [...commands.keys()]
-  if (shellIndex !== undefined) names.splice(shellIndex, 0, ...utilities(wasm))
+  if (shellIndex !== undefined) names.splice(shellIndex, 0, ...program.utilities)
   if (new Set(names).size !== names.length) throw new HostError('unsupported')
 
   function view(policy: Grants): Commands {
     const { capabilities, limits, net } = policy
     function spawn(input: Options): Job {
-      if (!wasm) throw new HostError('closed')
+      if (closed) throw new HostError('closed')
       if (
         !input ||
         typeof input !== 'object' ||
@@ -439,6 +465,7 @@ export async function create(commands: Registry, shellIndex: number | undefined)
         id: JSON.stringify([networkId, 'net']),
         net,
       }
+      wasm ??= instantiate(program.module)
       const handle = wasm.jobs_new(limits.fuel, limits.memoryBytes)
       if (!handle) throw new HostError('limit')
       const run: Run = {
@@ -460,6 +487,7 @@ export async function create(commands: Registry, shellIndex: number | undefined)
   }
 
   async function close() {
+    closed = true
     const pending = Array.from(active, (job) => job.cancel())
     wasm = undefined
     await Promise.all(pending)

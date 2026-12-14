@@ -60,6 +60,17 @@ describe('command', () => {
 })
 
 describe('spawn', () => {
+  test('closing an idle owner revokes its views without closing a peer', async () => {
+    await using idle = await Lite.create({ programs: [cat] })
+    await using peer = await Lite.create({ programs: [cat] })
+    const view = idle.scope({ programs: ['cat'] })
+    const input = { name: 'cat' }
+    const job = peer.command.spawn(input)
+    await idle.close()
+    expect(() => view.command.spawn(input)).toThrow(new Os.HostError('closed'))
+    expect(await job.wait()).toStrictEqual({ ...empty, code: 0, fuel: 2, status: 'exited' })
+  })
+
   test('narrows clock access and the timer ceiling independently', async () => {
     const denied = new Os.HostError('denied')
     const limit = new Os.HostError('limit')
