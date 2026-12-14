@@ -95,6 +95,7 @@ or [JavaScript](javascript/000-overview/research/). Each paper ends with the evi
 - [PY-008 · Outcomes](python/008-outcomes/README.md)
 - [PY-009 · A reply consumes one pending request](python/009-delivery/README.md)
 - [PY-010 · Python libraries](python/010-library/README.md)
+- [PY-011 · Portable Python checkpoints](python/011-continuations/README.md)
 
 ### Commands
 

@@ -625,6 +625,30 @@ pub fn build(b: *std.Build) void {
         },
     }) });
     test_jobs.dependOn(&parallel(b.addRunArtifact(py_jobs)).step);
+    const checkpoints = b.step("test:python:restore", "Resume Python file calls in fresh hosts");
+    for ([_][]const u8{ "portable", "receipts", "transfer" }) |name| {
+        const bare = std.mem.eql(u8, name, "transfer");
+        const codec = b.createModule(.{ .root_source_file = b.path("src/python/continuation.zig") });
+        const host = b.addExecutable(.{
+            .name = b.fmt("python-{s}", .{name}),
+            .root_module = b.createModule(.{
+                .root_source_file = b.path(b.fmt("tests/python/{s}.zig", .{name})),
+                .target = if (bare) py.root_module.resolved_target.? else b.graph.host,
+                .optimize = if (bare) .ReleaseSmall else optimize,
+                .imports = &.{.{ .name = "py", .module = codec }},
+            }),
+        });
+        if (bare) {
+            host.entry = .disabled;
+            host.rdynamic = true;
+            host.stack_size = 512 << 10;
+            const run = parallel(b.addSystemCommand(&.{"node"}));
+            run.addFileArg(b.path("tests/python/transfer.ts"));
+            run.addArtifactArg(host);
+            checkpoints.dependOn(&run.step);
+        } else checkpoints.dependOn(&parallel(b.addRunArtifact(host)).step);
+    }
+    native_tests.dependOn(checkpoints);
     examples.dependOn(test_jobs);
     const stored_host = b.addExecutable(.{ .name = "sdk-store", .root_module = b.createModule(.{
         .root_source_file = b.path("tests/sdk/store.zig"),
