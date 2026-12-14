@@ -16,7 +16,13 @@ type Response = {
   error?: { message: string }
   id?: number
   method?: string
-  result: { result: Script[]; sessionId: string; targetId: string }
+  params?: { targetId?: string }
+  result: {
+    processInfo: readonly { id: number; type: string }[]
+    result: Script[]
+    sessionId: string
+    targetId: string
+  }
 }
 
 // Chrome frames DevTools JSON with NUL on its private pipes. Commands run in order.
@@ -37,20 +43,34 @@ function connect(child: Child.ChildProcess) {
   const replies = messages(input)
   let id = 0
   let sessionId: string | undefined
-  return async (method: string, params: Record<string, unknown> = {}) => {
-    if (method.startsWith('Target.')) sessionId = undefined
+
+  const send = async (method: string, params: Record<string, unknown> = {}) => {
+    if (method.startsWith('Target.') || method.startsWith('SystemInfo.')) sessionId = undefined
     output.write(JSON.stringify({ id: ++id, method, params, sessionId }) + '\0')
     for (;;) {
       const { done, value } = await replies.next()
       if (done) throw new Error('Missing DevTools reply')
-      // Page.crash never replies. Wait for Chrome to confirm renderer death instead.
-      if (method === 'Page.crash' && value.method === 'Inspector.targetCrashed') return value.result
       if (value.id !== id) continue
       if (value.error) throw new Error(value.error.message)
       sessionId ??= value.result.sessionId
       return value.result
     }
   }
+
+  async function crash(targetId: string) {
+    // Page.crash can stall in the crash reporter. Kill only this test browser's renderers.
+    const { processInfo } = await send('SystemInfo.getProcessInfo')
+    for (const entry of processInfo) {
+      if (entry.type === 'renderer' && entry.id > 1) process.kill(entry.id, 'SIGKILL')
+    }
+    for (;;) {
+      const { done, value: event } = await replies.next()
+      if (done) throw new Error('Missing renderer crash')
+      if (event.method === 'Target.targetCrashed' && event.params?.targetId === targetId) return
+    }
+  }
+
+  return { crash, send }
 }
 
 type Run = { phases: readonly ('seed' | 'reload' | 'reopen' | 'restart')[]; server: Http.Server }
@@ -60,14 +80,14 @@ async function exercise(child: Child.ChildProcess, options: Run) {
   const address = server.address()
   if (!address || typeof address === 'string') throw new Error('missing-port')
   const url = `http://127.0.0.1:${address.port}/`
-  const send = connect(child)
+  const { crash, send } = connect(child)
+  await send('Target.setDiscoverTargets', { discover: true })
   let targetId: string | undefined
 
   for (const phase of phases) {
     if (phase !== 'reload') {
       if (targetId) {
-        await send('Inspector.enable')
-        await send('Page.crash')
+        await crash(targetId)
         await send('Target.closeTarget', { targetId })
       }
       const next = await send('Target.createTarget', { url: 'about:blank' })
@@ -163,15 +183,7 @@ async function runChrome(profile: string, options: Run) {
       : 'google-chrome')
   const child = Child.spawn(
     chrome,
-    [
-      '--headless',
-      '--no-first-run',
-      '--disable-breakpad',
-      '--disable-background-timer-throttling',
-      '--disable-renderer-backgrounding',
-      '--remote-debugging-pipe',
-      `--user-data-dir=${profile}`,
-    ],
+    ['--headless', '--no-first-run', '--remote-debugging-pipe', `--user-data-dir=${profile}`],
     { killSignal: 'SIGKILL', stdio: ['ignore', 'ignore', 'pipe', 'pipe', 'pipe'], timeout: 20000 },
   )
   let diagnostics = ''
