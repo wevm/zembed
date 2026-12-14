@@ -84,9 +84,10 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { name: SDKs, group: 'test:sdk' }
-          - { name: Rust, group: 'test:rust' }
-          - { name: TypeScript compiler, group: 'test:ts:conformance' }
+          # Leave slots for rustup and Cargo while both image builders and pnpm run.
+          - { name: SDKs, group: 'test:sdk', jobs: 8 }
+          - { name: Rust, group: 'test:rust', jobs: 4 }
+          - { name: TypeScript compiler, group: 'test:ts:conformance', jobs: 4 }
     timeout-minutes: 10
 
     steps:
@@ -112,7 +113,7 @@ jobs:
       - name: Run tests
         run: |
           export PATH="$(dirname "$ZIG"):$PATH"
-          zig build ${{ matrix.group }} -j4 -Dwasm-opt="$WASM_OPT" --error-style minimal
+          zig build ${{ matrix.group }} -j${{ matrix.jobs }} -Dwasm-opt="$WASM_OPT" --error-style minimal
 
   # Build both revisions for baseline x86-64. The timing runner can have a different CPU.
   metric-tools:
