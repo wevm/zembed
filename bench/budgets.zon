@@ -8,4 +8,6 @@
     .typed_wasm_bytes = 796_000,
     // Only a host that installs fs loads this module.
     .fs_wasm_bytes = 18_000,
+    // Shell machines share a single volume with their linked utilities.
+    .sh_wasm_bytes = 285_000,
 }

@@ -3,7 +3,13 @@
 const std = @import("std");
 const assert = std.debug.assert;
 
-const Budgets = struct { cell_bytes: u64, wasm_bytes: u64, typed_wasm_bytes: u64, fs_wasm_bytes: u64 };
+const Budgets = struct {
+    cell_bytes: u64,
+    wasm_bytes: u64,
+    typed_wasm_bytes: u64,
+    fs_wasm_bytes: u64,
+    sh_wasm_bytes: u64,
+};
 
 pub fn main(init: std.process.Init) !void {
     const io = init.io;
@@ -40,6 +46,8 @@ pub fn main(init: std.process.Init) !void {
             budgets.typed_wasm_bytes
         else if (std.mem.eql(u8, args[i], "fs_wasm_bytes"))
             budgets.fs_wasm_bytes
+        else if (std.mem.eql(u8, args[i], "sh_wasm_bytes"))
+            budgets.sh_wasm_bytes
         else
             return error.UnknownBudget;
         assert(limit > 0);

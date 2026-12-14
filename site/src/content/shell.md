@@ -4,6 +4,10 @@ Register `sh()` to run a shell script without starting a host process. Add `fs()
 share private files with direct file calls. The shell never searches the host's `PATH`
 or imports its environment.
 
+TypeScript loads `zembed-sh.wasm` for `sh()` and `zembed-fs.wasm` for files alone.
+When both programs share a machine, supply only `zembed-sh.wasm` to `fs({ module })`
+or omit the module to load the bundled image.
+
 ```js
 // Inspect the whole script before appending to a private file.
 import { Os } from 'zembed/lite'

@@ -4,7 +4,7 @@ import type { CellOptions, Tool } from '../Cell.js'
 
 /** The private filesystem requires no interpreter. */
 export type Filesystem = {
-  /** Optional precompiled zembed-fs.wasm. */
+  /** Optional precompiled zembed-fs.wasm, or zembed-sh.wasm when installing sh. */
   readonly module?: WebAssembly.Module
   /** Direct workspace namespace. */
   readonly name: 'fs'

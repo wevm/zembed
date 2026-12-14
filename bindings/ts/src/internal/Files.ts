@@ -541,7 +541,11 @@ function view(machine: Machine, access: Access): View {
 
 /** Load the independent filesystem module only for a machine that installs it. */
 export async function create(
-  options: Options & { files?: Readonly<Record<string, Bytes>>; module?: WebAssembly.Module },
+  options: Options & {
+    files?: Readonly<Record<string, Bytes>>
+    module?: WebAssembly.Module
+    shell: boolean
+  },
 ) {
   if (
     options.files !== undefined &&
@@ -550,7 +554,7 @@ export async function create(
     throw new HostError('unsupported')
   const binding = crypto.randomUUID() + ':'
   const instance = await WebAssembly.instantiate(
-    options.module ?? (await Wasm.compile('./zembed-fs.wasm')),
+    options.module ?? (await Wasm.compile(options.shell ? './zembed-sh.wasm' : './zembed-fs.wasm')),
     {
       zfs: {
         copy(dest: number, offset: number, length: number) {

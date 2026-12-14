@@ -357,7 +357,8 @@ async function install(options: create.Options, includeDefaults: boolean) {
   // Snapshot grants and seed bytes before any program can suspend creation.
   const input = (fs || sh) && structuredClone({ ...options, programs: undefined })
   if (js) machine.engine = await openEngine(machine, js, grants)
-  const volume = input && (await (await import('./internal/Files.js')).create({ ...input, ...fs }))
+  const volume =
+    input && (await (await import('./internal/Files.js')).create({ ...input, ...fs, shell: !!sh }))
   if (volume) grants.files = volume.view
   const root = view(machine, grants)
   async function close() {
