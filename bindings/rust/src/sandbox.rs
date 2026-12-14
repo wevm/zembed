@@ -10,7 +10,10 @@ use std::{
     future::{Future, poll_fn},
     ops::Deref,
     pin::{Pin, pin},
-    sync::{Arc, Mutex, MutexGuard, PoisonError},
+    sync::{
+        Arc, Mutex, MutexGuard, PoisonError,
+        atomic::{AtomicBool, Ordering},
+    },
     task::{Poll, Waker},
 };
 
@@ -23,7 +26,7 @@ type Handler = Box<dyn Fn(Invocation, Value) -> crate::run::ActionFuture + Send 
 pub struct Invocation {
     /// Call identifier from the interpreter or native dispatcher.
     pub id: u32,
-    /// A scoped view that shares the caller's limits and program grants.
+    /// A scoped view that expires when the handler returns or its future drops.
     pub sandbox: Arc<View>,
 }
 
@@ -127,7 +130,7 @@ pub fn javascript() -> Program {
 }
 
 /// Per-run ceilings. An omitted field inherits its parent ceiling.
-#[derive(Default, Clone, Copy)]
+#[derive(Default, Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Limits {
     /// Positive fuel units including setup. Defaults to ten billion. Manual cells and
     /// sessions need at least 20,000 and round down to multiples of 10,000.
@@ -348,6 +351,12 @@ impl std::error::Error for HostError {}
 /// The effective grants of one immutable view.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Capabilities {
+    /// Effective private directory, absent without the filesystem.
+    pub cwd: Option<String>,
+    /// Effective private roots, absent without the filesystem.
+    pub permissions: Option<files::Permissions>,
+    /// Effective ceilings, including inherited defaults.
+    pub limits: Limits,
     /// Allowed interpreters.
     pub languages: Vec<String>,
     /// Granted custom programs.
@@ -398,12 +407,29 @@ impl Grants {
     }
 }
 
+// A flat lineage keeps drops iterative and needs no owner registry of idle views.
+#[derive(Clone, Default)]
+struct Branch(Arc<[Arc<AtomicBool>]>);
+
+impl Branch {
+    fn child(&self) -> Self {
+        let mut lineage = self.0.to_vec();
+        lineage.push(Arc::default());
+        Self(lineage.into())
+    }
+
+    fn revoked(&self) -> bool {
+        self.0.iter().any(|flag| flag.load(Ordering::Acquire))
+    }
+}
+
 #[derive(Default)]
 struct Active {
     closed: bool,
+    handlers: u32,
     volume: Option<native::Volume>,
     next: u64,
-    waiting: BTreeMap<u64, Waker>,
+    waiting: BTreeMap<u64, (Branch, Waker)>,
 }
 
 pub(crate) struct Shared {
@@ -424,10 +450,11 @@ impl Shared {
         &self,
         work: impl Future<Output = Result<T, Error>>,
     ) -> Result<T, Error> {
-        let mut registration = Registration::start(self).map_err(|error| match error {
-            HostError::Limit => Error::Limit,
-            _ => Error::Closed,
-        })?;
+        let mut registration =
+            Registration::start(self, &Branch::default()).map_err(|error| match error {
+                HostError::Limit => Error::Limit,
+                _ => Error::Closed,
+            })?;
         let mut future = pin!(work);
         poll_fn(|cx| {
             if registration.closed(cx.waker()) {
@@ -550,7 +577,13 @@ impl Sandbox {
                     if !valid_name(&name)
                         || matches!(
                             name.as_str(),
-                            "js" | "fs" | "scope" | "close" | "capabilities" | "id" | "invoke"
+                            "js" | "fs"
+                                | "scope"
+                                | "close"
+                                | "capabilities"
+                                | "id"
+                                | "invoke"
+                                | "revoke"
                         )
                         || handlers.is_empty()
                         || custom.contains(&name)
@@ -594,6 +627,9 @@ impl Sandbox {
             budget: None,
             depth: 0,
             capabilities: Arc::new(Capabilities {
+                cwd: None,
+                permissions: None,
+                limits: Limits::default(),
                 languages,
                 programs: custom,
             }),
@@ -641,15 +677,7 @@ impl Sandbox {
 
     /// Invalidate every view and wake all pending runs. No executor runs under the lock.
     pub fn close(&self) {
-        let mut active = self.js.shared.lock();
-        active.closed = true;
-        let volume = active.volume.take();
-        let waiting = std::mem::take(&mut active.waiting);
-        drop(active);
-        drop(volume);
-        for waker in waiting.into_values() {
-            waker.wake();
-        }
+        self.js.view.revoke();
     }
 }
 
@@ -675,7 +703,17 @@ pub struct View {
 }
 
 impl View {
-    fn new(shared: Arc<Shared>, fs: files::Files, grants: Grants) -> Self {
+    fn new(shared: Arc<Shared>, fs: files::Files, mut grants: Grants) -> Self {
+        let caps = Arc::make_mut(&mut grants.capabilities);
+        caps.limits = Limits {
+            fuel: Some(grants.fuel),
+            memory_bytes: Some(grants.memory),
+        };
+        caps.cwd = fs.access.as_ref().map(|a| a.cwd.clone());
+        caps.permissions = fs.access.as_ref().map(|a| files::Permissions {
+            read: a.read.split_terminator('\0').map(str::to_owned).collect(),
+            write: a.write.split_terminator('\0').map(str::to_owned).collect(),
+        });
         Self {
             js: Scoped {
                 shared,
@@ -686,25 +724,58 @@ impl View {
         }
     }
 
+    /// Close this view and its descendants. Repeated calls have no effect.
+    /// Revoking the root closes the owner. Only affected operations receive a wakeup.
+    /// Active JavaScript runs return cancelled receipts. Pending native calls and new
+    /// operations return [`HostError::Closed`].
+    pub fn revoke(&self) {
+        let mut active = self.js.shared.lock();
+        let mut volume = None;
+        if let Some(flag) = self.js.fs.branch.0.last() {
+            if flag.swap(true, Ordering::AcqRel) {
+                return;
+            }
+        } else {
+            active.closed = true;
+            volume = active.volume.take();
+        }
+        let closed = active.closed;
+        let mut wake = Vec::new();
+        active.waiting.retain(|_, (branch, waker)| {
+            if closed || branch.revoked() {
+                wake.push(std::mem::replace(waker, Waker::noop().clone()));
+                return false;
+            }
+            true
+        });
+        drop(active);
+        drop(volume);
+        for waker in wake {
+            waker.wake();
+        }
+    }
+
     /// Invoke a qualified action such as `market.price` with this view's grants.
     /// Nested actions share 256 calls, 16 levels and 64 MiB of JSON inputs and replies.
+    /// The owner admits 256 simultaneous handlers until they settle or drop.
     ///
     /// # Errors
     /// Rejects missing programs, closed owners, exhausted budgets and failed actions.
     pub async fn invoke(&self, name: &str, input: Value) -> Result<Value, HostError> {
-        if self.js.shared.lock().closed {
-            return Err(HostError::Closed);
-        }
+        self.check()?;
         let run = self.js.run(self.js.grants.clone(), false);
         if !run.allows(name) {
             return Err(HostError::Denied);
         }
         let id = run.reserve(&input)?;
-        self.js
-            .shared
-            .drive_session(async { Ok(run.action(name, id, input).await) })
-            .await
-            .map_err(HostError::Driver)?
+        run.action(name, id, input).await
+    }
+
+    fn check(&self) -> Result<(), HostError> {
+        if self.js.shared.lock().closed || self.js.fs.branch.revoked() {
+            return Err(HostError::Closed);
+        }
+        Ok(())
     }
 
     /// Inspect effective grants without borrowing any handlers.
@@ -717,9 +788,7 @@ impl View {
     /// # Errors
     /// Rejects closed owners and any expansion of authority or limits.
     pub fn scope(&self, options: Scope) -> Result<Self, HostError> {
-        if self.js.shared.lock().closed {
-            return Err(HostError::Closed);
-        }
+        self.check()?;
         let Scope {
             cwd, permissions, ..
         } = options;
@@ -728,11 +797,9 @@ impl View {
             limits: options.limits,
             ..Scope::default()
         })?;
-        Ok(Self::new(
-            Arc::clone(&self.js.shared),
-            self.fs.scope(cwd, permissions, grants.files)?,
-            grants,
-        ))
+        let mut fs = self.js.fs.scope(cwd, permissions, grants.files)?;
+        fs.branch = self.js.fs.branch.child();
+        Ok(Self::new(Arc::clone(&self.js.shared), fs, grants))
     }
 }
 
@@ -744,13 +811,15 @@ pub struct Scoped {
 }
 
 impl Scoped {
-    /// Drive one module. Caller cancellation and close drop outstanding action futures.
+    /// Drive one module. Cancellation, revocation and close drop outstanding action futures
+    /// and return [`Outcome::Cancelled`] without output once a run starts.
     ///
     /// # Errors
-    /// Returns admission errors before dispatch and driver errors on host failure.
+    /// Returns [`HostError::Closed`] if the view expires before admission.
+    /// Returns other admission errors before dispatch and driver errors on host failure.
     pub async fn exec<'a>(&self, options: impl Into<Exec<'a>>) -> Result<Receipt, HostError> {
         let mut options = options.into();
-        let mut registration = Registration::start(&self.shared)?;
+        let mut registration = Registration::start(&self.shared, &self.fs.branch)?;
         let grants = self.grants.narrow(Scope {
             programs: options.programs,
             limits: options.limits,
@@ -761,18 +830,25 @@ impl Scoped {
         }
         let mut future = pin!(self.execute(grants, options.source));
         poll_fn(|cx| {
+            let cancelled = || {
+                Poll::Ready(Ok(Receipt {
+                    status: Outcome::Cancelled,
+                    output: vec![],
+                }))
+            };
             if registration.closed(cx.waker())
                 || options
                     .cancel
                     .as_mut()
                     .is_some_and(|c| c.as_mut().poll(cx).is_ready())
             {
-                return Poll::Ready(Ok(Receipt {
-                    status: Outcome::Cancelled,
-                    output: vec![],
-                }));
+                return cancelled();
             }
-            match future.as_mut().poll(cx) {
+            let result = future.as_mut().poll(cx);
+            if self.fs.branch.revoked() || self.shared.lock().closed {
+                return cancelled();
+            }
+            match result {
                 Poll::Ready(Err(Error::ReportLimit)) => Poll::Ready(Ok(Receipt {
                     status: Outcome::Limited(Limit::OutputBytes),
                     output: vec![],
@@ -800,11 +876,10 @@ impl Scoped {
     fn run(&self, mut grants: Grants, session: bool) -> Run {
         grants.depth += 1;
         let budget = grants.budget.get_or_insert_with(Arc::default).clone();
-        let fs = if grants.files {
-            self.fs.clone()
-        } else {
-            files::Files::disabled(Arc::clone(&self.shared))
-        };
+        let mut fs = self.fs.clone();
+        if !grants.files {
+            fs.access = None;
+        }
         Run {
             view: Arc::new(View::new(Arc::clone(&self.shared), fs, grants)),
             session,
@@ -965,11 +1040,7 @@ impl Run {
         let name = name.to_owned();
         async move {
             let value = if let Some(handler) = view.js.shared.actions.get(&name) {
-                let invocation = Invocation {
-                    id,
-                    sandbox: Arc::clone(&view),
-                };
-                match handler(invocation, input).await {
+                match Pending::call(&view, handler, id, input).await? {
                     Ok(value) => value,
                     Err(reason) => {
                         budget.charge(
@@ -1012,36 +1083,108 @@ impl Run {
     }
 }
 
+// Expire the invocation before dropping user code. Release its slot only after that drop.
+struct Pending<'a> {
+    view: Arc<View>,
+    future: Option<crate::run::ActionFuture>,
+    _slot: Slot<'a>,
+}
+
+struct Slot<'a>(&'a Shared);
+
+impl Drop for Slot<'_> {
+    fn drop(&mut self) {
+        self.0.lock().handlers -= 1;
+    }
+}
+
+impl Drop for Pending<'_> {
+    fn drop(&mut self) {
+        self.view.revoke();
+    }
+}
+
+impl Pending<'_> {
+    async fn call(
+        view: &View,
+        handler: &Handler,
+        id: u32,
+        input: Value,
+    ) -> Result<Result<Value, ActionError>, HostError> {
+        let child = Arc::new(view.scope(Scope::default())?);
+        let shared = &view.js.shared;
+        let slot = {
+            let mut active = shared.lock();
+            if active.closed || child.js.fs.branch.revoked() {
+                return Err(HostError::Closed);
+            }
+            if active.handlers == 256 {
+                return Err(HostError::Limit);
+            }
+            active.handlers += 1;
+            Slot(shared)
+        };
+        let mut pending = Pending {
+            view: child,
+            future: None,
+            _slot: slot,
+        };
+        let mut registration = Registration::start(shared, &pending.view.js.fs.branch)?;
+        pending.future = Some(handler(
+            Invocation {
+                id,
+                sandbox: Arc::clone(&pending.view),
+            },
+            input,
+        ));
+        let future = pending.future.as_mut().ok_or(HostError::Unsupported)?;
+        poll_fn(|cx| {
+            if registration.closed(cx.waker()) {
+                return Poll::Ready(Err(HostError::Closed));
+            }
+            let result = future.as_mut().poll(cx);
+            pending.view.check()?;
+            result.map(Ok)
+        })
+        .await
+    }
+}
+
 // A dropped future must not keep an executor task alive until owner close.
 struct Registration<'a> {
     shared: &'a Shared,
+    branch: Branch,
     id: u64,
 }
 
 impl<'a> Registration<'a> {
-    fn start(shared: &'a Shared) -> Result<Self, HostError> {
+    fn start(shared: &'a Shared, branch: &Branch) -> Result<Self, HostError> {
         let mut active = shared.lock();
-        if active.closed {
+        if active.closed || branch.revoked() {
             return Err(HostError::Closed);
         }
         active.next = active.next.checked_add(1).ok_or(HostError::Limit)?;
         Ok(Self {
             shared,
+            branch: branch.clone(),
             id: active.next,
         })
     }
 
     fn closed(&mut self, waker: &Waker) -> bool {
+        let next = waker.clone();
         let mut active = self.shared.lock();
-        if active.closed {
+        if active.closed || self.branch.revoked() {
             return true;
         }
         if !active
             .waiting
             .get(&self.id)
-            .is_some_and(|old| old.will_wake(waker))
+            .is_some_and(|(_, old)| old.will_wake(waker))
         {
-            active.waiting.insert(self.id, waker.clone());
+            let old = active.waiting.insert(self.id, (self.branch.clone(), next));
+            drop(active);
+            drop(old);
         }
         false
     }
@@ -1049,6 +1192,7 @@ impl<'a> Registration<'a> {
 
 impl Drop for Registration<'_> {
     fn drop(&mut self) {
-        self.shared.lock().waiting.remove(&self.id);
+        let removed = self.shared.lock().waiting.remove(&self.id);
+        drop(removed);
     }
 }

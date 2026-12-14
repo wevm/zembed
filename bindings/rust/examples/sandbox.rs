@@ -12,9 +12,12 @@ fn main() -> io::Result<()> {
         sandbox::program("market").action("price", |_, _| async { Ok(json!(21)) }),
     )
     .map_err(io::Error::other)?;
+    let view = sandbox
+        .scope(sandbox::Scope::default().programs(vec!["js".into(), "market".into()]))
+        .map_err(io::Error::other)?;
+    assert_eq!(view.capabilities().permissions, None);
     let mut run = pin!(
-        sandbox
-            .js
+        view.js
             .exec("const n: number = await sandbox.market.price(); text(2 * n)")
     );
     // This action resolves immediately. Applications await the run on their executor.
@@ -23,7 +26,11 @@ fn main() -> io::Result<()> {
             let result = result.map_err(io::Error::other)?;
             assert_eq!(result.status, sandbox::Outcome::Exited(0));
             assert_eq!(result.output, [Output::Text("42".into())]);
-            sandbox.close();
+            view.revoke();
+            assert_eq!(
+                view.fs.read_text("price", None),
+                Err(sandbox::HostError::Closed)
+            );
             return writeln!(io::stdout(), "{:?}", result.output);
         }
     }

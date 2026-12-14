@@ -122,7 +122,7 @@ export type Cell = {
 
 /** Cell limits from src/cell/cell.zig. */
 export type Limits = {
-  /** Each check adds 10,000 fuel to the first 10,000. The machine ceiling always applies. */
+  /** Each check adds 10,000 fuel to the first 10,000. The sandbox ceiling always applies. */
   maxChecks?: number
   /** Heap size in bytes. The engine reserves at least one MiB. @default 67108864 */
   memoryBytes?: number
@@ -174,7 +174,7 @@ export type Result = Stop<'done'> & {
 }
 
 /**
- * The machine owner can suspend and restore cells. Host failures throw `Errors.HostError`.
+ * The sandbox owner can suspend and restore cells. Host failures throw `Errors.HostError`.
  * The host limits each report to 16 MiB. A run permits 16 MiB of output and 256 pending calls.
  * The result counts UTF-8 payloads, at least one byte per chunk, not native object sizes.
  */

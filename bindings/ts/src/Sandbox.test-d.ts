@@ -49,6 +49,8 @@ await owner.market.sell(2)
 // @ts-expect-error Views restrict programs, not tools.
 os.scope({ tools: [] })
 const view = os.scope({ programs: ['js'] })
+expectTypeOf(view.revoke).toEqualTypeOf<() => void>()
+expectTypeOf(os).not.toHaveProperty('revoke')
 expectTypeOf<typeof import('zembed')>().not.toHaveProperty('Runtime')
 // @ts-expect-error Only the owner can restore or drive cells.
 view.js.session.create()

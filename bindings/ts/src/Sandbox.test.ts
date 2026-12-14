@@ -2,6 +2,10 @@
 import { Sandbox } from 'zembed'
 import { Sandbox as Lite } from 'zembed/lite'
 import { fs, javascript, program } from 'zembed/programs'
+import { memory } from 'zembed/stores'
+
+const limits = { fuel: 10_000_000_000, memoryBytes: 64 << 20 }
+const defaultFiles = { cwd: '/work', permissions: { read: ['/work'], write: ['/work'] }, limits }
 
 describe('create', () => {
   test('fills missing programs without granting guest tools or widening views', async () => {
@@ -9,7 +13,11 @@ describe('create', () => {
     await using defaults = await Sandbox.create({ programs: [] })
     await using disk = await Sandbox.create({ programs: [fs()] })
     for (const sandbox of [full, defaults, disk]) {
-      expect(sandbox.capabilities).toStrictEqual({ programs: [], languages: ['js'] })
+      expect(sandbox.capabilities).toStrictEqual({
+        ...defaultFiles,
+        programs: [],
+        languages: ['js'],
+      })
       await sandbox.fs.writeText({ path: 'x', text: 'private' })
       expect((await sandbox.fs.readText({ path: 'x' })).text).toBe('private')
       expect(await sandbox.js.exec({ source: 'text(typeof globalThis.fs)' })).toStrictEqual({
@@ -54,7 +62,11 @@ describe('create', () => {
     })
     try {
       await sandbox.fs.writeText({ path: 'price', text: '21' })
-      expect(sandbox.capabilities).toStrictEqual({ programs: ['market'], languages: ['js'] })
+      expect(sandbox.capabilities).toStrictEqual({
+        ...defaultFiles,
+        programs: ['market'],
+        languages: ['js'],
+      })
       expect(await sandbox.js.exec({ source: 'text(await sandbox.market.price())' })).toStrictEqual(
         {
           code: 0,
@@ -91,10 +103,80 @@ describe('create', () => {
     await expect(
       Sandbox.create({ programs: [program({ name: 'market', actions: { '': () => 1 } })] }),
     ).rejects.toThrow(new Sandbox.HostError('unsupported'))
+    await expect(
+      Sandbox.create({ programs: [program({ name: 'invoke', actions: { price: () => 1 } })] }),
+    ).rejects.toThrow(new Sandbox.HostError('unsupported'))
   })
 })
 
 describe('scope', () => {
+  test('revokes descendants during a wait without affecting a sibling', async () => {
+    const entered = Promise.withResolvers<AbortSignal>()
+    const release = Promise.withResolvers<void>()
+    const settled = Promise.withResolvers<string>()
+    const job = program({
+      name: 'job',
+      actions: {
+        async save(_, context) {
+          entered.resolve(context.signal)
+          await release.promise
+          const write = context.sandbox.fs.writeText({ path: 'n', text: 'stale' })
+          settled.resolve(
+            write.then(
+              (result) => result.status,
+              (error) => error.code,
+            ),
+          )
+          return null
+        },
+      },
+    })
+    await using owner = await Sandbox.create({ programs: [job] })
+    const parent = owner.scope({})
+    const child = parent.scope({})
+    const sibling = owner.scope({})
+    const run = child.js.exec({ source: 'await sandbox.job.save()' })
+    const signal = await entered.promise
+    parent.revoke()
+    parent.revoke()
+    release.resolve()
+    expect(signal.aborted).toBe(true)
+    expect(await run).toStrictEqual({ status: 'cancelled', output: [] })
+    expect(await settled.promise).toBe('closed')
+    expect(() => child.scope({})).toThrow(new Sandbox.HostError('closed'))
+    await expect(child.js.exec({ source: 'text(0)' })).rejects.toMatchObject({ code: 'closed' })
+    await sibling.fs.writeText({ path: 'n', text: 'fresh' })
+    expect((await owner.fs.readText({ path: 'n' })).text).toBe('fresh')
+  })
+
+  test('rechecks a queued private write before changing the stored volume', async () => {
+    await using owner = await Sandbox.create({ store: memory(), files: { '/work/n': 'A' } })
+    const branch = owner.scope({})
+    const pending = branch.scope({}).fs.appendFile({ path: 'n', data: 'B' })
+    branch.revoke()
+    await expect(pending).rejects.toMatchObject({ code: 'closed' })
+    expect((await owner.fs.readText({ path: 'n' })).text).toBe('A')
+  })
+
+  test('holds revoked action slots until each callback settles', async () => {
+    const release = Promise.withResolvers<number>()
+    await using owner = await Lite.create({
+      programs: [
+        program({
+          name: 'jobs',
+          actions: { wait: () => release.promise, ping: () => 42 },
+        }),
+      ],
+    })
+    const group = owner.scope({})
+    const pending = Array.from({ length: 256 }, () => group.jobs.wait())
+    group.revoke()
+    await expect(owner.jobs.ping()).rejects.toMatchObject({ code: 'limit' })
+    release.resolve(1)
+    for (const job of pending) await expect(job).rejects.toMatchObject({ code: 'closed' })
+    expect(await owner.jobs.ping()).toBe(42)
+  })
+
   test('passes the caller’s file grants only for the lifetime of the invocation', async () => {
     const saved = Promise.withResolvers<() => Promise<unknown>>()
     const report = program({
@@ -157,7 +239,7 @@ describe('scope', () => {
       const view = sandbox.scope({ programs: grants })
       grants.length = 0
       expect('close' in view).toBe(false)
-      expect(view.capabilities).toStrictEqual({ programs: ['market'], languages: ['js'] })
+      expect(view.capabilities).toStrictEqual({ limits, programs: ['market'], languages: ['js'] })
       expect(
         await view.js.exec({ source: 'text(2 * await sandbox.market.price())' }),
       ).toStrictEqual({
@@ -166,7 +248,7 @@ describe('scope', () => {
         status: 'exited',
       })
       const bare = view.scope({ programs: ['js'] })
-      expect(bare.capabilities).toStrictEqual({ programs: [], languages: ['js'] })
+      expect(bare.capabilities).toStrictEqual({ limits, programs: [], languages: ['js'] })
       expect(await bare.js.exec({ source: 'await sandbox.market.price()' })).toStrictEqual({
         output: [],
         reason: 'permission-denied',
@@ -191,7 +273,7 @@ describe('scope', () => {
         status: 'failed',
       })
       const disabled = view.scope({ programs: [] })
-      expect(disabled.capabilities).toStrictEqual({ programs: [], languages: [] })
+      expect(disabled.capabilities).toStrictEqual({ limits, programs: [], languages: [] })
       expect(() => disabled.scope({ programs: ['js'] })).toThrow(new Sandbox.HostError('denied'))
       expect(() => view.scope({ programs: ['js', 'js'] })).toThrow(
         new Sandbox.HostError('unsupported'),

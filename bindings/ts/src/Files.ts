@@ -1,4 +1,4 @@
-/** Private files owned by a single machine. @module */
+/** Private files owned by a single sandbox. @module */
 
 /** A string encodes as UTF-8. Byte operations preserve arbitrary bytes. */
 export type Bytes = string | Uint8Array
@@ -28,7 +28,7 @@ export type File = {
   readonly path: string
   /** First observed byte. */
   readonly startByte: number
-  /** Opaque machine and revision identity. */
+  /** Opaque sandbox and revision identity. */
   readonly version: string
 } & ({ readonly whole: false } | { readonly whole: true })
 

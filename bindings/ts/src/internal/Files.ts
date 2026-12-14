@@ -47,7 +47,7 @@ type Exports = {
   zfs_input(handle: number, size: number): number
   zfs_open(): number
 }
-type Access = { cwd: Uint8Array; read: Uint8Array; write: Uint8Array }
+type Access = { cwd: Uint8Array; read: Uint8Array; write: Uint8Array; revoked?: AbortSignal }
 type Request = {
   access: Access
   op: number
@@ -80,8 +80,14 @@ type Input = {
 }
 type Options = { cwd?: string; permissions?: Permissions }
 
-/** One restricted view of the machine's shared volume. */
-export type View = { fs: Files; scope(options: Options): View }
+/** One restricted view of the sandbox's shared volume. */
+export type View = {
+  cwd: string
+  permissions: Readonly<Required<Permissions>>
+  fs: Files
+  during(signal: AbortSignal): Files
+  scope(options: Options, revoked: AbortSignal): View
+}
 
 function text(input: string) {
   if (typeof input !== 'string' || !input.isWellFormed()) throw new HostError('invalid-text')
@@ -186,7 +192,8 @@ function call(machine: Machine, request: Request) {
       ? borrow(a)
       : undefined
   const { handle, wasm } = machine
-  if (!wasm) throw new HostError('closed')
+  // Stored operations may have waited for ownership since the caller queued them.
+  if (!wasm || access.revoked?.aborted) throw new HostError('closed')
   const size = (upload ? 0 : capacity(a)) + capacity(b) + (stream?.length ?? 0)
   const input = prepare(machine, { access, path, size, wasm })
   const { end: aAt, pathAt, readAt, slab, writeAt } = input
@@ -416,18 +423,27 @@ function narrow(access: Access, options: Options) {
 }
 
 function view(machine: Machine, access: Access): View {
-  const fs = bind(machine, access)
+  function files(grant: Access) {
+    const fs = bind(machine, grant)
+    return machine.stored ? machine.stored.wrap(fs) : fs
+  }
+  function paths(data: Uint8Array) {
+    return Object.freeze(data.length ? decoder.decode(data).split('\0') : [])
+  }
   return {
-    fs: machine.stored ? machine.stored.wrap(fs) : fs,
-    scope(options) {
+    cwd: decoder.decode(access.cwd),
+    permissions: Object.freeze({ read: paths(access.read), write: paths(access.write) }),
+    fs: files(access),
+    during: (revoked) => files({ ...access, revoked }),
+    scope(options, revoked) {
       const next = narrow(access, options)
       call(machine, { access, op: op.scope, path: next.cwd, a: next.read, b: next.write })
-      return view(machine, next)
+      return view(machine, { ...next, revoked })
     },
   }
 }
 
-/** Load the independent filesystem module only for a machine that installs it. */
+/** Load the independent filesystem module only for a sandbox that installs it. */
 export async function create(
   options: Options & {
     files?: Readonly<Record<string, Bytes>>
@@ -450,7 +466,7 @@ export async function create(
       zfs: {
         copy(dest: number, offset: number, length: number) {
           const source = machine.upload!
-          // Reservation can grow memory. Capture only the machine so close releases it.
+          // Reservation can grow memory. Capture only the sandbox so close releases it.
           new Uint8Array(machine.wasm!.memory.buffer, dest, length).set(
             source.subarray(offset, offset + length),
           )

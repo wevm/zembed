@@ -11,6 +11,12 @@ import type { Filesystem, Invocation, JavaScript, Program } from './programs/ind
 
 /** Effective grants for this view. */
 export type Capabilities = {
+  /** Private working directory, absent without the filesystem grant. */
+  readonly cwd?: string
+  /** Effective ceilings for a fresh run. */
+  readonly limits: Readonly<Required<Limits>>
+  /** Effective roots, absent without the filesystem grant. */
+  readonly permissions?: Readonly<Required<Permissions>>
   /** Custom namespaces available to this view. */
   readonly programs: readonly string[]
   /** Interpreters this view can run. */
@@ -37,16 +43,16 @@ export type Limits = {
   memoryBytes?: number
 }
 
-/** Only the owner can close the machine. */
-export type Sandbox<name extends Name = Name, custom extends Program = never> = View<
+/** Only the owner can close the sandbox. */
+export type Sandbox<name extends Name = Name, custom extends Program = never> = Surface<
   name,
   custom
 > & {
-  /** Close the machine when an `await using` declaration leaves scope. */
+  /** Close the sandbox when an `await using` declaration leaves scope. */
   [Symbol.asyncDispose](): Promise<void>
   /** Stop active runs and invalidate all views. Safe to call again. */
   close(): Promise<void>
-  /** The stored machine name, absent on a volatile machine. */
+  /** The stored sandbox name, absent on a volatile sandbox. */
   readonly id?: string
 } & Pick<{ readonly js: Cells }, Extract<name, 'js'>>
 
@@ -100,8 +106,16 @@ type Namespaces = {
   }
 }
 
-/** A view holds no owner operations. */
-export type View<name extends Name = Name, custom extends Program = never> = Bound<custom> &
+/** Revoking a view also revokes its descendants, without closing siblings. */
+export type View<name extends Name = Name, custom extends Program = never> = Surface<
+  name,
+  custom
+> & {
+  /** Cancel runs and refuse new work. Already dispatched effects may still settle. */
+  revoke(): void
+}
+
+type Surface<name extends Name, custom extends Program> = Bound<custom> &
   Pick<Namespaces, name> & {
     /** Effective authority, independent of mutable caller input. */
     readonly capabilities: Capabilities
@@ -110,12 +124,14 @@ export type View<name extends Name = Name, custom extends Program = never> = Bou
   }
 
 type Grants = {
-  capabilities: Capabilities
+  capabilities: Pick<Capabilities, 'languages' | 'programs'>
+  revoked?: AbortSignal
   files?: Volume.View
   fs: boolean
   limits: Required<Limits>
 }
 type Machine = {
+  active: number
   controller: AbortController
   engine: Awaited<ReturnType<typeof Engine.create>> | undefined
   programs: readonly Program[]
@@ -180,7 +196,7 @@ type Installed = Partial<Namespaces> & {
 
 function capture(programs: Programs) {
   const result: Program[] = []
-  const reserved = new Set(['capabilities', 'close', 'id', 'scope'])
+  const reserved = new Set(['capabilities', 'close', 'id', 'invoke', 'revoke', 'scope'])
   for (const item of programs) {
     if (!item || typeof item !== 'object') throw new HostError('unsupported')
     if (item.name === 'js' || item.name === 'fs') continue
@@ -223,17 +239,17 @@ function budget() {
 }
 
 function charge(caller: Caller, value: Json) {
-  caller.signal.throwIfAborted()
+  if (caller.signal.aborted) throw new HostError('closed')
   const bytes = encoder.encode(JSON.stringify(value)).length
   if (bytes > caller.budget.bytes) throw new HostError('limit')
   caller.budget.bytes -= bytes
 }
 
 function fileActions(grants: Grants): Program['actions'] {
-  const fs = grants.files?.fs
+  const files = grants.files
   return {
-    async readText(input) {
-      if (!fs || !grants.fs) throw new HostError('denied')
+    async readText(input, context) {
+      if (!files || !grants.fs) throw new HostError('denied')
       if (
         !input ||
         typeof input !== 'object' ||
@@ -241,11 +257,11 @@ function fileActions(grants: Grants): Program['actions'] {
         typeof input.path !== 'string'
       )
         throw new HostError('unsupported')
-      const { text, truncated } = await fs.readText({ path: input.path })
+      const { text, truncated } = await files.during(context.signal).readText({ path: input.path })
       return { text, truncated }
     },
-    async writeText(input) {
-      if (!fs || !grants.fs) throw new HostError('denied')
+    async writeText(input, context) {
+      if (!files || !grants.fs) throw new HostError('denied')
       if (
         !input ||
         typeof input !== 'object' ||
@@ -255,7 +271,9 @@ function fileActions(grants: Grants): Program['actions'] {
         typeof input.text !== 'string'
       )
         throw new HostError('unsupported')
-      const { status } = await fs.writeText({ path: input.path, text: input.text })
+      const { status } = await files
+        .during(context.signal)
+        .writeText({ path: input.path, text: input.text })
       return { status }
     },
   }
@@ -271,15 +289,22 @@ function bindAction(
   handler: Program['actions'][string],
 ) {
   return async (input: Json = null, parent?: Caller) => {
-    if (machine.controller.signal.aborted) throw new HostError('closed')
+    if (machine.controller.signal.aborted || grants.revoked?.aborted) throw new HostError('closed')
     if (name !== 'fs' && !grants.capabilities.programs.includes(name)) throw new HostError('denied')
     const shared = parent?.budget ?? budget()
     const depth = (parent?.depth ?? 0) + 1
     if (depth > 16 || shared.calls >= 256) throw new HostError('limit')
     const lifetime = new AbortController()
-    const signal = AbortSignal.any([parent?.signal ?? machine.controller.signal, lifetime.signal])
+    const signal = AbortSignal.any([
+      parent?.signal ?? machine.controller.signal,
+      lifetime.signal,
+      ...(grants.revoked ? [grants.revoked] : []),
+    ])
     const child = { budget: shared, depth, signal }
     charge(child, input)
+    // Cancellation cannot reclaim a slot from a callback that is still running.
+    if (machine.active >= 256) throw new HostError('limit')
+    machine.active++
     const id = ++shared.calls
     let scoped: Invocation['sandbox'] | undefined
     try {
@@ -293,6 +318,7 @@ function bindAction(
       charge(child, value)
       return value
     } finally {
+      machine.active--
       lifetime.abort()
     }
   }
@@ -334,14 +360,19 @@ function routes(machine: Machine, grants: Grants) {
 }
 
 function view(machine: Machine, grants: Grants): Installed {
+  const files = grants.fs && grants.files
   return {
     ...actions(machine, grants),
-    capabilities: grants.capabilities,
+    capabilities: Object.freeze({
+      ...grants.capabilities,
+      limits: Object.freeze(grants.limits),
+      ...(files && { cwd: files.cwd, permissions: files.permissions }),
+    }),
     ...(grants.files && { fs: grants.files.fs }),
     ...(machine.engine && {
       js: {
         exec: async (options: Exec) => {
-          if (!machine.engine) throw new HostError('closed')
+          if (!machine.engine || grants.revoked?.aborted) throw new HostError('closed')
           keys(options, ['limits', 'programs', 'signal', 'source'])
           if (typeof options.source !== 'string') throw new HostError('unsupported')
           return exec(machine, {
@@ -353,17 +384,22 @@ function view(machine: Machine, grants: Grants): Installed {
       },
     }),
     scope(options) {
-      if (machine.controller.signal.aborted) throw new HostError('closed')
+      if (machine.controller.signal.aborted || grants.revoked?.aborted)
+        throw new HostError('closed')
       keys(
         options,
         grants.files ? ['cwd', 'limits', 'permissions', 'programs'] : ['limits', 'programs'],
       )
       const next = restrict(grants, options)
+      const controller = new AbortController()
+      next.revoked = grants.revoked
+        ? AbortSignal.any([grants.revoked, controller.signal])
+        : controller.signal
       if (grants.files) {
-        const files = grants.files.scope(options)
-        next.files = next.fs ? files : files.scope({ permissions: {} })
+        const files = grants.files.scope(options, next.revoked)
+        next.files = next.fs ? files : files.scope({ permissions: {} }, next.revoked)
       }
-      return view(machine, next)
+      return { ...view(machine, next), revoke: () => controller.abort() }
     },
   }
 }
@@ -376,9 +412,11 @@ async function exec(
   const { capabilities, limits, source } = options
   if (!engine) throw new HostError('closed')
   if (!capabilities.languages.includes('js')) throw new HostError('denied')
-  const signal = options.signal
-    ? AbortSignal.any([controller.signal, options.signal])
-    : controller.signal
+  const signal = AbortSignal.any([
+    controller.signal,
+    ...(options.revoked ? [options.revoked] : []),
+    ...(options.signal ? [options.signal] : []),
+  ])
   let limit: Extract<Result, { status: 'limited' }>['limit'] | undefined
   function onLimit(value: NonNullable<typeof limit>) {
     limit = value
@@ -482,14 +520,14 @@ export function restore(options: restore.Options) {
   return install(options, true, true)
 }
 
-/** Restore never seeds files or creates a missing machine. */
+/** Restore never seeds files or creates a missing sandbox. */
 export declare namespace restore {
   /** Use the same grants and initial directory as at creation. */
   type Options<P extends Programs = Programs> = Omit<create.Options<P>, 'files'> & { store: Store }
 }
 
 /**
- * Claim an existing machine with an explicit filesystem registration.
+ * Claim an existing sandbox with an explicit filesystem registration.
  * @example
  * ```ts
  * import { Sandbox } from 'zembed/lite'
@@ -541,6 +579,7 @@ async function install(options: create.Options, includeDefaults: boolean, claim 
     options.limits === undefined ? {} : { limits: options.limits },
   )
   const machine: Machine = {
+    active: 0,
     controller: new AbortController(),
     engine: undefined,
     programs: custom,
@@ -580,7 +619,7 @@ async function openEngine(machine: Machine, js: JavaScript, grants: Grants) {
     signal: machine.controller.signal,
     routes: (programs) => routes(machine, programs ? restrict(grants, { programs }) : grants),
   })
-  // Cell.budget includes one extra interval. Never round a machine ceiling up.
+  // Cell.budget includes one extra interval. Never round a sandbox ceiling up.
   const checks = Math.max(0, Math.floor(grants.limits.fuel / 10_000) - 1)
   const limits = defaults.limits ?? {}
   defaults.limits = {
@@ -641,11 +680,11 @@ type FileOptions = {
   cwd?: string
   /** Seed absolute paths under /work, including their parent directories. */
   files?: Readonly<Record<string, Bytes>>
-  /** Select a stored machine by name. @default 'default' */
+  /** Select a stored sandbox by name. @default 'default' */
   id?: string
   /** File access defaults to private reads and writes. */
   permissions?: Permissions
-  /** Keep private files and edit receipts across owners. Omit for a volatile machine. */
+  /** Keep private files and edit receipts across owners. Omit for a volatile sandbox. */
   store?: Store
 }
 
@@ -653,7 +692,7 @@ type FileOptions = {
 export declare namespace create {
   /** Register each program at most once. */
   type Options<P extends Programs = Programs> = FileOptions & {
-    /** Set ceilings for every run on this machine. */
+    /** Set ceilings for every run on this sandbox. */
     limits?: Limits
     /** Replace matching defaults and grant registered host calls. @default [] */
     programs?: P & Valid<P>

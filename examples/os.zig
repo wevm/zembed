@@ -10,8 +10,12 @@ pub fn main(init: std.process.Init) !void {
     _ = try full.fs.writeFile(.{ .mode = .create, .path = "log", .data = "private" });
     var empty = try sdk.Sandbox.createLite(init.gpa, init.io, .{});
     defer empty.deinit();
+    try std.testing.expect(empty.capabilities.cwd == null);
+    try std.testing.expect(empty.capabilities.permissions == null);
     try std.testing.expectError(error.Denied, empty.scope(.{ .programs = &.{"fs"} }));
     try std.testing.expectError(error.CapabilityDenied, empty.js.session.create(.{}));
+    try checkPending(init);
+    try checkReuse(init);
 
     var started: std.Io.Event = .unset;
     var sandbox = try sdk.Sandbox.create(init.gpa, init.io, .{
@@ -60,26 +64,189 @@ pub fn main(init: std.process.Init) !void {
 
     try checkScope(view);
     try checkPrograms(init, sandbox, view);
-    var active = try init.io.concurrent(sdk.Sandbox.JavaScript.exec, .{
+    try checkRevocation(init.io, sandbox, &started);
+    started.reset();
+    try checkClose(init.io, sandbox, view, &started);
+}
+
+fn checkClose(
+    io: std.Io,
+    sandbox: sdk.Sandbox,
+    view: sdk.Sandbox.View,
+    started: *std.Io.Event,
+) !void {
+    var active = try io.concurrent(sdk.Sandbox.JavaScript.exec, .{
         sandbox.js, .{ .source = "await sandbox.jobs.hold()" },
     });
-    defer if (active.cancel(init.io)) |receipt| {
+    defer if (active.cancel(io)) |receipt| {
         var owned = receipt;
         owned.deinit();
     } else |_| {};
-    try started.waitTimeout(init.io, .{ .duration = .{
+    try started.waitTimeout(io, .{ .duration = .{
         .clock = .awake,
         .raw = .fromSeconds(5),
     } });
     sandbox.close();
-    const cancelled = try active.await(init.io);
+    const cancelled = try active.await(io);
     if (cancelled.status != .cancelled) return error.Unexpected;
     if (view.js.exec(.{ .source = "text(1)" })) |_| return error.Unexpected else |err| {
         if (err != error.Closed) return err;
     }
 }
 
+fn checkRevocation(io: std.Io, sandbox: sdk.Sandbox, started: *std.Io.Event) !void {
+    const expectError = std.testing.expectError;
+    const parent = try sandbox.scope(.{
+        .permissions = .{ .read = &.{ "/work/log", "/work/copy" } },
+        .limits = .{ .fuel = 1_000_000, .memory_bytes = 8 << 20 },
+    });
+    const child = try parent.scope(.{});
+    const sibling = try sandbox.scope(.{});
+    const grants = child.capabilities;
+    try std.testing.expectEqualStrings("/work", grants.cwd.?);
+    try std.testing.expectEqual(2, grants.permissions.?.read.len);
+    try std.testing.expectEqualStrings("/work/copy", grants.permissions.?.read[1]);
+    try std.testing.expect(grants.permissions.?.write.len == 0);
+    try std.testing.expectEqual(1_000_000, grants.limits.fuel);
+    try std.testing.expectEqual(8 << 20, grants.limits.memory_bytes);
+    var active = try io.concurrent(sdk.Sandbox.Scoped.exec, .{
+        child.js, .{ .source = "await sandbox.jobs.hold()" },
+    });
+    defer if (active.cancel(io)) |receipt| {
+        var owned = receipt;
+        owned.deinit();
+    } else |_| {};
+    try started.waitTimeout(io, .{ .duration = .{ .clock = .awake, .raw = .fromSeconds(5) } });
+    parent.revoke();
+    parent.revoke();
+    const cancelled = try active.await(io);
+    try std.testing.expect(cancelled.status == .cancelled);
+    try std.testing.expect(cancelled.output.len == 0);
+    try expectError(error.Closed, parent.scope(.{}));
+    try expectError(error.Closed, child.scope(.{}));
+    try expectError(error.Closed, child.js.exec(.{ .source = "text(1)" }));
+    try expectError(error.Closed, child.invoke(.{ .name = "market.price" }));
+    var buf: [8]u8 = undefined;
+    const read: sdk.Sandbox.Files.Read = .{ .path = "log", .buffer = &buf };
+    try expectError(error.Closed, child.fs.readFile(read));
+    try expectError(error.Closed, child.fs.appendFile(.{ .path = "log", .data = "bad" }));
+    try std.testing.expectEqualStrings("21", try sibling.fs.readFile(read));
+    const answer = try sibling.invoke(.{ .name = "market.price" });
+    try std.testing.expectEqualStrings("21", answer.value);
+}
+
+// Sixteen independent chains occupy the owner's 256 slots without 256 worker threads.
+const Pool = struct {
+    ready: std.Io.Event = .unset,
+    release: std.Io.Event = .unset,
+    waiting: std.atomic.Value(u32) = .init(0),
+    closed: std.atomic.Value(u32) = .init(0),
+    saved: ?sdk.Sandbox.View = null,
+
+    fn run(ctx: ?*anyopaque, io: std.Io, call: sdk.Invocation) std.Io.Cancelable!sdk.Answer {
+        const pool: *Pool = @ptrCast(@alignCast(ctx.?));
+        if (call.id == 0) {
+            pool.saved = call.sandbox.scope(.{}) catch |err| return .{ .message = @errorName(err) };
+            return .{ .value = "0" };
+        }
+        if (call.id < 16) {
+            const next: sdk.Sandbox.Invoke = .{ .name = call.name, .id = call.id + 1 };
+            return call.sandbox.invoke(next) catch |err| {
+                if (err == error.Canceled) return error.Canceled;
+                return .{ .message = @errorName(err) };
+            };
+        }
+        if (pool.waiting.fetchAdd(1, .monotonic) == 15) pool.ready.set(io);
+        try pool.release.wait(io);
+        return .{ .value = "1" };
+    }
+
+    fn start(pool: *Pool, view: sdk.Sandbox.View) std.Io.Cancelable!void {
+        _ = view.invoke(.{ .name = "pool.run" }) catch |err| {
+            if (err == error.Canceled) return error.Canceled;
+            if (err == error.Closed) _ = pool.closed.fetchAdd(1, .monotonic);
+        };
+    }
+};
+
+fn checkPending(init: std.process.Init) !void {
+    var pool: Pool = .{};
+    const actions = &[_]sdk.Sandbox.Action{.{ .name = "run", .run = Pool.run, .context = &pool }};
+    try std.testing.expectError(error.Unsupported, sdk.Sandbox.createLite(init.gpa, init.io, .{
+        .programs = &.{sdk.program(.{ .name = "revoke", .actions = actions })},
+    }));
+    var owner = try sdk.Sandbox.createLite(init.gpa, init.io, .{
+        .programs = &.{sdk.program(.{ .name = "pool", .actions = actions })},
+    });
+    defer owner.deinit();
+    const save: sdk.Sandbox.Invoke = .{ .name = "pool.run", .id = 0 };
+    _ = try owner.invoke(save);
+    try std.testing.expectError(error.Closed, pool.saved.?.invoke(save));
+    const branch = try owner.scope(.{});
+    var group: std.Io.Group = .init;
+    defer group.cancel(init.io);
+    for (0..16) |_| try group.concurrent(init.io, Pool.start, .{ &pool, branch });
+    try pool.ready.waitTimeout(init.io, .{ .duration = .{
+        .clock = .awake,
+        .raw = .fromSeconds(5),
+    } });
+    try std.testing.expectError(error.Limit, owner.invoke(save));
+    try std.testing.expectError(error.Closed, pool.saved.?.invoke(save));
+    branch.revoke();
+    try std.testing.expectError(error.Limit, owner.invoke(save));
+    pool.release.set(init.io);
+    try group.await(init.io);
+    try std.testing.expectEqual(16, pool.closed.load(.monotonic));
+    _ = try owner.invoke(save);
+}
+
+fn checkReuse(init: std.process.Init) !void {
+    const Saved = struct {
+        view: ?sdk.Sandbox.View = null,
+
+        fn run(ctx: ?*anyopaque, _: std.Io, call: sdk.Invocation) std.Io.Cancelable!sdk.Answer {
+            const saved: *@This() = @ptrCast(@alignCast(ctx.?));
+            if (saved.view) |old| {
+                // The slot is live again, but its earlier generation cannot revoke or use it.
+                old.revoke();
+                var buf: [1]u8 = undefined;
+                const read: sdk.Sandbox.Files.Read = .{ .path = "a", .buffer = &buf };
+                if (old.fs.readFile(read)) |_| return .{ .message = "Stale read" } else |err| {
+                    if (err != error.Closed) return .{ .message = @errorName(err) };
+                }
+                _ = call.sandbox.fs.readFile(read) catch |err|
+                    return .{ .message = @errorName(err) };
+            } else saved.view = call.sandbox;
+            return .{ .value = "1" };
+        }
+    };
+    var saved: Saved = .{};
+    var allocator = std.testing.FailingAllocator.init(init.gpa, .{});
+    var owner = try sdk.Sandbox.create(allocator.allocator(), init.io, .{
+        .files = &.{.{ .path = "/work/a", .data = "a" }},
+        .programs = &.{sdk.program(.{
+            .name = "test",
+            .actions = &.{.{ .name = "save", .run = Saved.run, .context = &saved }},
+        })},
+    });
+    defer owner.deinit();
+    const invoke: sdk.Sandbox.Invoke = .{ .name = "test.save" };
+    _ = try owner.invoke(invoke);
+    _ = try owner.invoke(invoke);
+    const retained = allocator.allocated_bytes - allocator.freed_bytes;
+    for (0..4096) |_| {
+        const answer = try owner.invoke(invoke);
+        try std.testing.expect(answer == .value);
+    }
+    try std.testing.expectEqual(retained, allocator.allocated_bytes - allocator.freed_bytes);
+    try std.testing.expectError(error.Closed, saved.view.?.invoke(invoke));
+    try std.testing.expectError(error.Closed, saved.view.?.scope(.{}));
+    try std.testing.expectError(error.Closed, saved.view.?.js.exec(.{ .source = "text(1)" }));
+}
+
 fn checkScope(view: sdk.Sandbox.View) !void {
+    try std.testing.expect(view.capabilities.cwd == null);
+    try std.testing.expect(view.capabilities.permissions == null);
     if (view.capabilities.programs.len != 1) return error.Unexpected;
     const disabled = try view.scope(.{ .programs = &.{} });
     if (disabled.capabilities.programs.len != 0) return error.Unexpected;
@@ -201,6 +368,10 @@ fn hold(ctx: ?*anyopaque, io: std.Io, _: sdk.Invocation) std.Io.Cancelable!sdk.A
     const started: *std.Io.Event = @ptrCast(@alignCast(ctx.?));
     started.set(io);
     var pending: std.Io.Event = .unset;
-    try pending.wait(io);
+    const timeout: std.Io.Timeout = .{ .duration = .{ .clock = .awake, .raw = .fromSeconds(5) } };
+    pending.waitTimeout(io, timeout) catch |err| switch (err) {
+        error.Canceled => return error.Canceled,
+        error.Timeout => return .{ .message = "Timeout" },
+    };
     unreachable;
 }

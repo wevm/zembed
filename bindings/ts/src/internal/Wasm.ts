@@ -54,7 +54,7 @@ export async function compile(name: string) {
   return WebAssembly.compile(await response.arrayBuffer())
 }
 
-/** Instantiate one WASI reactor per machine. */
+/** Instantiate one WASI reactor per sandbox. */
 export async function load(options: CellOptions, policies: Map<number, Sandbox>): Promise<Exports> {
   let lib = 0
   for (const name of options.lib ?? []) {

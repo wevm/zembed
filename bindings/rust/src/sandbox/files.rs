@@ -3,7 +3,7 @@ use super::{Create, HostError, Shared, native};
 use std::sync::{Arc, Weak};
 
 /// An explicit permission set grants only the listed absolute roots.
-#[derive(Default)]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Permissions {
     /// Readable paths and subtrees.
     pub read: Vec<String>,
@@ -145,7 +145,8 @@ pub(crate) struct Request<'a> {
 #[derive(Clone)]
 pub struct Files {
     shared: Arc<Shared>,
-    access: Option<Arc<Access>>,
+    pub(super) branch: super::Branch,
+    pub(super) access: Option<Arc<Access>>,
     incarnation: Option<[u8; 16]>,
 }
 
@@ -170,6 +171,7 @@ impl Files {
     pub(super) fn disabled(shared: Arc<Shared>) -> Self {
         Self {
             shared,
+            branch: super::Branch::default(),
             access: None,
             incarnation: None,
         }
@@ -183,6 +185,7 @@ impl Files {
         shared.lock().volume = Some(native::Volume::open()?);
         let mut root = Self {
             shared,
+            branch: super::Branch::default(),
             incarnation: None,
             access: Some(Arc::new(Access {
                 cwd: "/work".into(),
@@ -254,6 +257,7 @@ impl Files {
         }
         Ok(Self {
             shared: Arc::clone(&self.shared),
+            branch: self.branch.clone(),
             incarnation: self.incarnation,
             access: if enabled { access } else { None },
         })
@@ -261,7 +265,7 @@ impl Files {
 
     fn call(&self, r: Request<'_>) -> Result<native::Reply, HostError> {
         let mut active = self.shared.lock();
-        if active.closed {
+        if active.closed || self.branch.revoked() {
             return Err(HostError::Closed);
         }
         let access = self.access.as_ref().ok_or(HostError::Denied)?;

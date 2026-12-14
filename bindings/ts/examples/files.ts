@@ -7,6 +7,8 @@ await using sandbox = await Sandbox.create({
   programs: [fs()],
 })
 
-const { file } = await sandbox.fs.readText({ path: 'price.txt' })
+const reader = sandbox.scope({ permissions: { read: ['/work/price.txt'] } })
+const { file } = await reader.fs.readText({ path: 'price.txt' })
+reader.revoke()
 const result = await sandbox.fs.edit({ file, oldText: '19', newText: '21' })
 console.log(result.status)

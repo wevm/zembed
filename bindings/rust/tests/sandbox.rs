@@ -56,6 +56,8 @@ fn program_registration_rejects_ambiguous_routes() {
     for program in [
         sandbox::program("market"),
         sandbox::program("fs").action("echo", echo),
+        sandbox::program("invoke").action("echo", echo),
+        sandbox::program("revoke").action("echo", echo),
         sandbox::program("then").action("echo", echo),
         sandbox::program("market").action("a.b", echo),
         sandbox::program("market").action("constructor", echo),
@@ -524,6 +526,12 @@ fn machine_scopes_and_stops() -> Result<(), sandbox::HostError> {
     assert_eq!(
         bare.capabilities(),
         &sandbox::Capabilities {
+            cwd: None,
+            permissions: None,
+            limits: sandbox::Limits {
+                fuel: Some(10_000_000_000),
+                memory_bytes: Some(64 << 20)
+            },
             languages: vec!["js".into()],
             programs: vec![],
         }
@@ -621,6 +629,170 @@ fn machine_limits_differ_from_guest_errors() -> Result<(), sandbox::HostError> {
                 output: vec![]
             }
         );
+    }
+    Ok(())
+}
+
+#[test]
+fn revoke_only_wakes_the_selected_subtree() -> Result<(), sandbox::HostError> {
+    let (tx, rx) = std::sync::mpsc::sync_channel(1);
+    let owner = Sandbox::with_program(
+        sandbox::program("market")
+            .action("hold", move |_, _| {
+                assert!(tx.try_send(()).is_ok());
+                pending()
+            })
+            .action("price", |_, _| async { Ok(json!(21)) }),
+    )?;
+    let parent = owner.scope(sandbox::Scope {
+        permissions: Some(sandbox::files::Permissions {
+            read: vec!["/work".into()],
+            write: vec![],
+        }),
+        ..sandbox::Scope::default().fuel(100_000)
+    })?;
+    let child = parent.scope(sandbox::Scope::default())?;
+    let sibling = owner.scope(sandbox::Scope::default())?;
+    assert_eq!(
+        child.capabilities(),
+        &sandbox::Capabilities {
+            cwd: Some("/work".into()),
+            permissions: Some(sandbox::files::Permissions {
+                read: vec!["/work".into()],
+                write: vec![]
+            }),
+            limits: sandbox::Limits {
+                fuel: Some(100_000),
+                memory_bytes: Some(64 << 20)
+            },
+            languages: vec!["js".into()],
+            programs: vec!["market".into()],
+        }
+    );
+    let delayed = child.invoke("market.price", json!(null));
+    let files = child.fs.clone();
+    thread::scope(|scope| {
+        scope.spawn(|| {
+            assert_eq!(
+                wait(child.js.exec("await sandbox.market.hold()")),
+                Ok(sandbox::Receipt {
+                    status: sandbox::Outcome::Cancelled,
+                    output: vec![]
+                })
+            );
+        });
+        assert_eq!(rx.recv_timeout(Duration::from_secs(5)), Ok(()));
+        parent.revoke();
+        parent.revoke();
+    });
+    assert_eq!(wait(delayed), Err(sandbox::HostError::Closed));
+    assert_eq!(
+        wait(child.js.exec("text(1)")),
+        Err(sandbox::HostError::Closed)
+    );
+    assert_eq!(
+        files.read_text("price", None),
+        Err(sandbox::HostError::Closed)
+    );
+    assert!(matches!(
+        child.scope(sandbox::Scope::default()),
+        Err(sandbox::HostError::Closed)
+    ));
+    assert_eq!(
+        wait(sibling.invoke("market.price", json!(null)))?,
+        json!(21)
+    );
+    assert_eq!(
+        wait(sibling.js.exec("text(await sandbox.market.price())"))?.output,
+        [Output::Text("21".into())]
+    );
+    Ok(())
+}
+
+#[test]
+fn invocation_expires_on_return_and_drop() -> Result<(), Box<dyn std::error::Error>> {
+    let (tx, rx) = std::sync::mpsc::sync_channel(1);
+    let owner = Sandbox::with_program(sandbox::program("market").action(
+        "retain",
+        move |call, hold| {
+            assert!(tx.try_send(call.sandbox).is_ok());
+            async move {
+                if hold == true {
+                    pending::<()>().await;
+                }
+                Ok(json!(21))
+            }
+        },
+    ))?;
+    assert_eq!(
+        wait(owner.js.exec("text(await sandbox.market.retain(false))"))?.output,
+        [Output::Text("21".into())]
+    );
+    let returned = rx.try_recv()?;
+    assert_eq!(
+        wait(returned.invoke("market.retain", json!(false))),
+        Err(sandbox::HostError::Closed)
+    );
+    let mut task = Box::pin(owner.invoke("market.retain", json!(true)));
+    assert_eq!(
+        task.as_mut().poll(&mut Context::from_waker(Waker::noop())),
+        Poll::Pending
+    );
+    let retained = rx.try_recv()?;
+    let child = retained.scope(sandbox::Scope::default())?;
+    let delayed = child.js.exec("text(1)");
+    let mut nested = Box::pin(child.invoke("market.retain", json!(true)));
+    assert_eq!(
+        nested
+            .as_mut()
+            .poll(&mut Context::from_waker(Waker::noop())),
+        Poll::Pending
+    );
+    let nested_view = rx.try_recv()?;
+    drop(task);
+    assert_eq!(wait(nested), Err(sandbox::HostError::Closed));
+    assert_eq!(wait(delayed), Err(sandbox::HostError::Closed));
+    for files in [&retained.fs, &child.fs, &nested_view.fs] {
+        assert_eq!(
+            files.append_file(b"log", b"late"),
+            Err(sandbox::HostError::Closed)
+        );
+    }
+    assert_eq!(
+        owner.fs.read_text("log", None),
+        Err(sandbox::HostError::NotFound)
+    );
+    Ok(())
+}
+
+#[test]
+fn pending_handlers_hold_owner_slots_until_drop() -> Result<(), sandbox::HostError> {
+    let owner = Sandbox::with_program(
+        sandbox::program("market")
+            .action("hold", |_, _| pending())
+            .action("price", |_, _| async { Ok(json!(21)) }),
+    )?;
+    let view = owner.scope(sandbox::Scope::default())?;
+    let mut tasks = Vec::new();
+    for _ in 0..256 {
+        let mut task = Box::pin(view.invoke("market.hold", json!(null)));
+        assert_eq!(
+            task.as_mut().poll(&mut Context::from_waker(Waker::noop())),
+            Poll::Pending
+        );
+        tasks.push(task);
+    }
+    view.revoke();
+    assert_eq!(
+        wait(owner.invoke("market.price", json!(null))),
+        Err(sandbox::HostError::Limit)
+    );
+    drop(tasks.pop());
+    for _ in 0..2 {
+        assert_eq!(wait(owner.invoke("market.price", json!(null)))?, json!(21));
+    }
+    for task in tasks {
+        assert_eq!(wait(task), Err(sandbox::HostError::Closed));
     }
     Ok(())
 }

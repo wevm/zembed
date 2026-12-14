@@ -603,7 +603,7 @@ pub const Session = struct {
         const host = try self.cell.runtime.scope(options.host);
         var scratch = Arena.init(shared.allocator);
         defer scratch.deinit();
-        const policy = try shared.js.scoped.policy().narrow(scratch.allocator(), .{
+        const policy = try shared.js.scoped.link.snapshot(scratch.allocator(), .{
             .programs = options.programs,
         });
         if (policy.grants.languages.len == 0) return error.Denied;
@@ -978,7 +978,8 @@ const Report = struct {
 /// `run` returns, or borrows the call's input, which stays valid through settlement.
 pub const Answer = union(enum) { value: []const u8, message: []const u8 };
 
-/// An action borrows the caller's view, its descendants and JSON input until it returns.
+/// An action borrows its input and capability slices until return. Its view and descendants
+/// expire at return. Copy the handle, not a pointer to the callback's stack.
 pub const Invocation = struct {
     sandbox: Sandbox.View,
     id: u32,
@@ -1133,7 +1134,7 @@ const Driver = struct {
         while (true) {
             // Reset before reading the queue. A worker that races the read sets it again.
             driver.wake.reset();
-            if (run.shared.closed.isSet()) return;
+            if (run.policy.closed()) return;
             var ready: [1]Completion = undefined;
             const n = driver.answers.get(driver.io, &ready, 0) catch |err| switch (err) {
                 error.Canceled => return error.Canceled,
@@ -1176,7 +1177,7 @@ pub const Sandbox = struct {
     owner: *Shared,
     id: ?[]const u8,
     js: *const JavaScript,
-    fs: *const Files,
+    fs: Files,
     capabilities: Capabilities,
 
     const Names = []const []const u8;
@@ -1196,6 +1197,34 @@ pub const Sandbox = struct {
         mutex: Io.Mutex = .init,
         closed: Io.Event = .unset,
         active: std.DoublyLinkedList = .{},
+        pending: u32 = 0,
+        slots: [max_pending]?*Branch = @splat(null),
+
+        // The same lock orders file commits, handler admission and revocation.
+        fn acquire(self: *Shared, policy: *const Policy) error{ Closed, Limit }!void {
+            self.mutex.lockUncancelable(self.io);
+            defer self.mutex.unlock(self.io);
+            if (policy.closedLocked()) return error.Closed;
+            if (self.pending == max_pending) return error.Limit;
+            self.pending += 1;
+            assert(self.pending <= max_pending);
+        }
+
+        fn release(self: *Shared) void {
+            self.mutex.lockUncancelable(self.io);
+            defer self.mutex.unlock(self.io);
+            assert(self.pending > 0);
+            self.pending -= 1;
+        }
+
+        fn wakeClosed(self: *Shared) void {
+            var node = self.active.first;
+            while (node) |n| : (node = n.next) {
+                const run: *Run = @fieldParentPtr("node", n);
+                assert(run.shared == self);
+                if (run.policy.closedLocked()) run.wake.set(self.io);
+            }
+        }
     };
 
     pub const Program = union(enum) { js: JavaScriptOptions, fs, custom: Custom };
@@ -1228,6 +1257,10 @@ pub const Sandbox = struct {
         on_event: ?*const fn (?*anyopaque, Event) Io.Cancelable!void = null,
     };
     pub const Capabilities = struct {
+        /// File grants borrow the owner's storage. Both fields are null without fs.
+        cwd: ?[]const u8 = null,
+        permissions: ?Permissions = null,
+        limits: struct { fuel: u64 = 10_000_000_000, memory_bytes: u32 = 64 << 20 } = .{},
         languages: Names,
         /// Custom program names in registration order.
         programs: Names,
@@ -1322,7 +1355,7 @@ pub const Sandbox = struct {
             if (entry != .custom) continue;
             const spec = entry.custom;
             if (!validName(spec.name) or spec.actions.len == 0 or contains(&.{
-                "js", "fs", "scope", "close", "capabilities", "id", "invoke",
+                "js", "fs", "scope", "close", "capabilities", "id", "invoke", "revoke",
             }, spec.name) or contains(names.items, spec.name)) return error.Unsupported;
             const name = try gpa.dupe(u8, spec.name);
             const actions = try gpa.dupe(Action, spec.actions);
@@ -1403,6 +1436,8 @@ pub const Sandbox = struct {
             .shared = shared,
             .files = files,
             .grants = .{
+                .cwd = if (files) "/work" else null,
+                .permissions = if (files) .{ .read = &.{"/work"}, .write = &.{"/work"} } else null,
                 .languages = if (js != null) &.{"js"} else &.{},
                 .programs = names,
             },
@@ -1423,14 +1458,15 @@ pub const Sandbox = struct {
         };
     }
 
-    fn configure(scoped: *const Scoped, javascript_options: JavaScriptOptions) JavaScript {
-        const policy = scoped.policy();
+    fn configure(scoped: Scoped, javascript_options: JavaScriptOptions) JavaScript {
+        const policy = scoped.link.branch().policy.?;
         const shared = policy.shared;
         // Cell.budget adds an interval. Zero means unbounded, so reject it on cell entry.
-        const checks = (policy.fuel / 10_000) -| 1;
+        const checks = (policy.grants.limits.fuel / 10_000) -| 1;
         var limits = javascript_options.limits;
         limits.max_checks = @min(checks, Limits.cap(limits.max_checks orelse 0, checks));
-        limits.memory_bytes = @min(policy.memory, limits.memory_bytes orelse policy.memory);
+        const memory = policy.grants.limits.memory_bytes;
+        limits.memory_bytes = @min(memory, limits.memory_bytes orelse memory);
         return .{
             .scoped = scoped,
             .session = .{ .runtime = .{
@@ -1452,14 +1488,14 @@ pub const Sandbox = struct {
         };
     }
 
-    /// The owner retains each view's grants until deinit. Views have no close operation.
+    /// The owner retains each view's grants until deinit. A view can revoke its own subtree.
     pub fn scope(self: Sandbox, options: Scope) Admission!View {
-        return self.js.scoped.policy().view(options);
+        return self.js.scoped.link.scope(options);
     }
 
     /// Invoke a custom action. Its reply borrows the input or the provider's bytes.
     pub fn invoke(self: Sandbox, options: Invoke) (Admission || Io.Cancelable)!Answer {
-        return self.js.scoped.policy().borrow().invoke(options);
+        return self.js.scoped.link.branch().policy.?.borrow().invoke(options);
     }
 
     pub fn close(self: Sandbox) void {
@@ -1468,12 +1504,7 @@ pub const Sandbox = struct {
         defer shared.mutex.unlock(shared.io);
         if (shared.closed.isSet()) return;
         shared.closed.set(shared.io);
-        var node = shared.active.first;
-        while (node) |n| : (node = n.next) {
-            const run: *Run = @fieldParentPtr("node", n);
-            assert(run.shared == shared);
-            run.wake.set(shared.io);
-        }
+        shared.wakeClosed();
     }
 
     pub fn deinit(self: *Sandbox) void {
@@ -1481,6 +1512,7 @@ pub const Sandbox = struct {
         self.close();
         assert(shared.active.first == null);
         assert(shared.active.last == null);
+        assert(shared.pending == 0);
         if (shared.stored) |store| store.deinit();
         if (shared.tree) |*tree| tree.deinit();
         shared.arena.deinit();
@@ -1489,18 +1521,24 @@ pub const Sandbox = struct {
     }
 
     pub const View = struct {
-        fs: *const Files,
-        js: *const Scoped,
+        fs: Files,
+        js: Scoped,
         capabilities: Capabilities,
 
         pub fn scope(self: View, options: Scope) Admission!View {
-            return self.js.policy().view(options);
+            return self.js.link.scope(options);
+        }
+
+        /// Close this view and its descendants, leaving siblings and the owner live.
+        pub fn revoke(self: View) void {
+            self.js.link.revoke();
         }
 
         /// Invoke a custom action under this view's grants and any enclosing call's budget.
         pub fn invoke(self: View, options: Invoke) (Admission || Io.Cancelable)!Answer {
-            const policy = self.js.policy();
-            if (policy.shared.closed.isSet()) return error.Closed;
+            var scratch = Arena.init(self.js.link.branch().shared.allocator);
+            defer scratch.deinit();
+            const policy = try self.js.link.snapshot(scratch.allocator(), .{});
             try policy.shared.io.checkCancel();
             const call: Call = .{
                 .id = options.id,
@@ -1508,28 +1546,104 @@ pub const Sandbox = struct {
                 .input = options.input orelse "null",
                 .omitted = options.input == null,
             };
-            var run: Run = .{ .shared = policy.shared, .policy = policy };
+            var run: Run = .{ .shared = policy.shared, .policy = &policy };
             const route = run.action(call) orelse return error.Denied;
             if (route != .custom) return error.Denied;
-            if (!run.charge(call.input.len, true)) return error.Limit;
+            if (!run.charge(call.input.len, true)) {
+                if (policy.closed()) return error.Closed;
+                return error.Limit;
+            }
             if (!try std.json.validate(policy.shared.allocator, call.input))
                 return error.InvalidJson;
             return run.custom(route.custom, call);
         }
     };
 
+    // Explicit scopes keep one branch until deinit. Invocation branches reuse at most
+    // max_pending slots. Validate each generation under the owner lock before following it.
+    const Branch = struct {
+        shared: *Shared,
+        generation: u64 = 0,
+        parent: ?Link = null,
+        revoked: bool = false,
+        policy: ?*const Policy = null,
+
+        fn bind(self: *Branch, policy: *Policy) void {
+            assert(self.policy == null);
+            self.parent = policy.branch;
+            self.policy = policy;
+            self.revoked = false;
+            policy.branch = .{ .ptr = self, .generation = self.generation };
+        }
+    };
+
+    const Link = struct {
+        ptr: *anyopaque,
+        generation: u64,
+
+        fn branch(self: Link) *Branch {
+            return @ptrCast(@alignCast(self.ptr));
+        }
+
+        fn valid(self: Link) bool {
+            const b = self.branch();
+            return b.generation == self.generation and !b.revoked and b.policy != null;
+        }
+
+        fn snapshot(self: Link, gpa: Allocator, options: Scope) Admission!Policy {
+            const b = self.branch();
+            b.shared.mutex.lockUncancelable(b.shared.io);
+            defer b.shared.mutex.unlock(b.shared.io);
+            if (!self.valid()) return error.Closed;
+            return b.policy.?.narrow(gpa, options);
+        }
+
+        fn scope(self: Link, options: Scope) Admission!View {
+            const b = self.branch();
+            b.shared.mutex.lockUncancelable(b.shared.io);
+            defer b.shared.mutex.unlock(b.shared.io);
+            if (!self.valid()) return error.Closed;
+            return b.policy.?.view(options);
+        }
+
+        fn revoke(self: Link) void {
+            const b = self.branch();
+            b.shared.mutex.lockUncancelable(b.shared.io);
+            defer b.shared.mutex.unlock(b.shared.io);
+            if (!self.valid()) return;
+            b.revoked = true;
+            b.shared.wakeClosed();
+        }
+    };
+
     const Policy = struct {
         shared: *Shared,
+        branch: ?Link = null,
+        temporary_programs: bool = false,
         meter: ?*Meter = null,
         depth: u8 = 0,
         grants: Capabilities,
         files: bool,
         access: volume.Access = .{},
-        fuel: u64 = 10_000_000_000,
-        memory: u32 = 64 << 20,
+
+        fn closedLocked(self: *const Policy) bool {
+            if (self.shared.closed.isSet()) return true;
+            var next = self.branch;
+            while (next) |link| : (next = link.branch().parent) {
+                if (!link.valid()) return true;
+            }
+            return false;
+        }
+
+        fn closed(self: *const Policy) bool {
+            const shared = self.shared;
+            shared.mutex.lockUncancelable(shared.io);
+            defer shared.mutex.unlock(shared.io);
+            return self.closedLocked();
+        }
 
         fn narrow(self: Policy, gpa: Allocator, options: Scope) Admission!Policy {
-            if (self.shared.closed.isSet()) return error.Closed;
+            if (self.closedLocked()) return error.Closed;
             var child = self;
             if (options.programs) |names| {
                 try validate(names);
@@ -1543,22 +1657,31 @@ pub const Sandbox = struct {
                     if (contains(names, name)) try kept.append(gpa, name);
                 }
                 child.grants.programs = kept.items;
+                child.temporary_programs = true;
                 child.files = contains(names, "fs");
+                if (!child.files) {
+                    child.grants.cwd = null;
+                    child.grants.permissions = null;
+                }
                 if (!contains(names, "js")) child.grants.languages = &.{};
+            } else if (self.temporary_programs) {
+                // A nested run may outlive the caller's scratch after cancellation.
+                child.grants.programs = try gpa.dupe([]const u8, self.grants.programs);
             }
-            child.fuel = options.limits.fuel orelse self.fuel;
-            child.memory = options.limits.memory_bytes orelse self.memory;
-            if (child.fuel == 0 or child.fuel > self.fuel) return error.Limit;
+            const base = self.grants.limits;
+            const fuel = options.limits.fuel orelse base.fuel;
+            const memory = options.limits.memory_bytes orelse base.memory_bytes;
+            if (fuel == 0 or fuel > base.fuel) return error.Limit;
             // The Node image and the collector's reserve exceed 1 MiB before guest code runs.
-            if (child.memory < 2 << 20 or child.memory > self.memory) return error.Limit;
+            if (memory < 2 << 20 or memory > base.memory_bytes) return error.Limit;
+            child.grants.limits = .{ .fuel = fuel, .memory_bytes = memory };
             return child;
         }
 
         fn view(self: Policy, options: Scope) Admission!View {
-            self.shared.mutex.lockUncancelable(self.shared.io);
-            defer self.shared.mutex.unlock(self.shared.io);
             const gpa = self.shared.arena.allocator();
             var narrowed = try self.narrow(gpa, options);
+            narrowed.temporary_programs = false;
             if (options.cwd != null or options.permissions != null) {
                 const tree = if (self.shared.tree) |*t| t else return error.Unsupported;
                 if (!self.files) return error.Denied;
@@ -1575,18 +1698,37 @@ pub const Sandbox = struct {
                 const path = options.cwd orelse self.access.cwd;
                 _ = try tree.apply(self.access, .{ .op = .scope, .path = path, .a = a, .b = b });
                 if (options.cwd != null) narrowed.access.cwd = try gpa.dupe(u8, path);
+                if (narrowed.files) narrowed.grants.cwd = narrowed.access.cwd;
                 if (options.permissions != null) {
                     narrowed.access.read = try gpa.dupe(u8, a);
                     narrowed.access.write = try gpa.dupe(u8, b);
+                    if (narrowed.files) narrowed.grants.permissions = .{
+                        .read = try paths(gpa, narrowed.access.read),
+                        .write = try paths(gpa, narrowed.access.write),
+                    };
                 }
             }
             const child = try gpa.create(Policy);
             child.* = narrowed;
+            const branch = try gpa.create(Branch);
+            branch.* = .{ .shared = self.shared };
+            branch.bind(child);
             return child.borrow();
         }
 
+        fn paths(gpa: Allocator, encoded: []const u8) Admission!Names {
+            var result: std.ArrayList([]const u8) = .empty;
+            var it = std.mem.tokenizeScalar(u8, encoded, 0);
+            while (it.next()) |path| try result.append(gpa, path);
+            return result.items;
+        }
+
         fn borrow(child: *const Policy) View {
-            return .{ .js = @ptrCast(child), .fs = @ptrCast(child), .capabilities = child.grants };
+            return .{
+                .js = .{ .link = child.branch.? },
+                .fs = .{ .link = child.branch.? },
+                .capabilities = child.grants,
+            };
         }
 
         fn roots(buf: []u8, names: Names) Admission![]const u8 {
@@ -1602,7 +1744,8 @@ pub const Sandbox = struct {
     };
 
     /// Paths borrow from the owner until deinit. Read bytes borrow from the caller's buffer.
-    pub const Files = opaque {
+    pub const Files = struct {
+        link: Link,
         pub const Version = struct { machine: [16]u8, revision: u32 };
         pub const File = struct {
             path: []const u8,
@@ -1648,16 +1791,14 @@ pub const Sandbox = struct {
             replace_all: bool = false,
         };
 
-        fn policy(self: *const Files) *const Policy {
-            return @ptrCast(@alignCast(self));
-        }
-
         fn call(self: *const Files, request: volume.Request, retry: ?volume.storage.Request) Admission!volume.Reply {
-            const p = self.policy();
-            const owner = p.shared;
+            const b = self.link.branch();
+            const owner = b.shared;
             owner.mutex.lockUncancelable(owner.io);
             defer owner.mutex.unlock(owner.io);
-            if (owner.closed.isSet()) return error.Closed;
+            if (!self.link.valid()) return error.Closed;
+            const p = b.policy.?;
+            if (p.closedLocked()) return error.Closed;
             if (!p.files) return error.Denied;
             if (owner.stored) |store| return store.apply(&owner.tree.?, p.access, request, retry);
             if (retry != null) return error.Unsupported;
@@ -1689,7 +1830,7 @@ pub const Sandbox = struct {
                 .file = .{
                     .path = reply.path,
                     .version = .{
-                        .machine = self.policy().shared.identity,
+                        .machine = self.link.branch().shared.identity,
                         .revision = reply.revision,
                     },
                     .start_byte = reply.start,
@@ -1703,7 +1844,7 @@ pub const Sandbox = struct {
         }
 
         fn change(self: *const Files, input: volume.Request, file: ?File, retry: ?volume.storage.Request) Admission!Commit {
-            const identity = self.policy().shared.identity;
+            const identity = self.link.branch().shared.identity;
             var request = input;
             if (file) |f| {
                 if (std.mem.eql(u8, &identity, &f.version.machine))
@@ -1762,7 +1903,7 @@ pub const Sandbox = struct {
     };
 
     pub const JavaScript = struct {
-        scoped: *const Scoped,
+        scoped: Scoped,
         session: Sessions,
 
         /// Run a fresh module without the session's providers or mutable globals.
@@ -1803,23 +1944,22 @@ pub const Sandbox = struct {
     };
 
     /// A view cannot edit the grant or retrieve the owner's dispatch function.
-    pub const Scoped = opaque {
-        fn policy(self: *const Scoped) *const Policy {
-            return @ptrCast(@alignCast(self));
-        }
+    pub const Scoped = struct {
+        link: Link,
 
         /// The caller owns the receipt. Caller cancellation propagates through std.Io.
-        pub fn exec(self: *const Scoped, options: Exec) (Admission || Io.Cancelable)!Receipt {
-            const shared = self.policy().shared;
+        pub fn exec(self: Scoped, options: Exec) (Admission || Io.Cancelable)!Receipt {
+            const shared = self.link.branch().shared;
             var scratch = Arena.init(shared.allocator);
             defer scratch.deinit();
-            const child = try self.policy().narrow(scratch.allocator(), .{
+            const child = try self.link.snapshot(scratch.allocator(), .{
                 .programs = options.programs,
                 .limits = options.limits,
             });
             if (child.grants.languages.len == 0) return error.Denied;
             try shared.io.checkCancel();
-            const raw = try backend.Cell.openIsolated(child.memory, child.fuel);
+            const limits = child.grants.limits;
+            const raw = try backend.Cell.openIsolated(limits.memory_bytes, limits.fuel);
             var cell = try Cell.init(.{
                 .allocator = shared.allocator,
                 .shared = shared,
@@ -1849,7 +1989,6 @@ pub const Sandbox = struct {
     };
 
     const Meter = struct {
-        mutex: Io.Mutex = .init,
         calls: u32 = 0,
         bytes: u64 = 0,
     };
@@ -1895,9 +2034,11 @@ pub const Sandbox = struct {
         const Route = union(enum) { read, write, custom: Action };
 
         fn charge(self: *Run, bytes: u64, request: bool) bool {
+            // A retained view must observe expiry before touching its caller's stack meter.
+            self.shared.mutex.lockUncancelable(self.shared.io);
+            defer self.shared.mutex.unlock(self.shared.io);
+            if (self.policy.closedLocked()) return false;
             const meter = self.policy.meter orelse &self.meter;
-            meter.mutex.lockUncancelable(self.shared.io);
-            defer meter.mutex.unlock(self.shared.io);
             if (request and (self.policy.depth >= 16 or meter.calls == max_pending)) return false;
             if (bytes > (64 << 20) - meter.bytes) return false;
             meter.calls += @intFromBool(request);
@@ -1924,11 +2065,46 @@ pub const Sandbox = struct {
             return null;
         }
 
-        fn custom(self: *Run, handler: Action, call: Call) Io.Cancelable!Answer {
+        fn invocation(self: *Run, child: *Policy) Admission!void {
+            const shared = self.shared;
+            shared.mutex.lockUncancelable(shared.io);
+            defer shared.mutex.unlock(shared.io);
+            if (self.policy.closedLocked()) return error.Closed;
             assert(self.policy.depth < 16);
-            var child = self.policy.*;
+            child.* = self.policy.*;
             child.meter = self.policy.meter orelse &self.meter;
             child.depth += 1;
+            for (&shared.slots) |*slot| {
+                if (slot.* == null) {
+                    const b = try shared.arena.allocator().create(Branch);
+                    b.* = .{ .shared = shared };
+                    slot.* = b;
+                }
+                const b = slot.*.?;
+                if (b.policy != null or b.generation == std.math.maxInt(u64)) continue;
+                b.generation += 1;
+                return b.bind(child);
+            }
+            return error.Limit;
+        }
+
+        fn expire(self: *Run, link: Link) void {
+            const shared = self.shared;
+            shared.mutex.lockUncancelable(shared.io);
+            defer shared.mutex.unlock(shared.io);
+            const b = link.branch();
+            assert(b.generation == link.generation);
+            assert(b.policy != null);
+            b.policy = null;
+            shared.wakeClosed();
+        }
+
+        fn custom(self: *Run, handler: Action, call: Call) (Admission || Io.Cancelable)!Answer {
+            try self.shared.acquire(self.policy);
+            defer self.shared.release();
+            var child: Policy = undefined;
+            try self.invocation(&child);
+            defer self.expire(child.branch.?);
             const answer = try handler.run(handler.context, self.shared.io, .{
                 .sandbox = child.borrow(),
                 .id = call.id,
@@ -1939,13 +2115,21 @@ pub const Sandbox = struct {
             const size = switch (answer) {
                 inline else => |data| data.len,
             };
-            if (!self.charge(size, false)) return .{ .message = "Limit" };
+            if (!self.charge(size, false)) {
+                if (self.policy.closed()) return error.Closed;
+                return .{ .message = "Limit" };
+            }
             return answer;
         }
 
         fn dispatch(self: *Run, call: Call, owned: *?[]const u8) Io.Cancelable!Answer {
             const route = self.action(call).?;
-            if (route == .custom) return self.custom(route.custom, call);
+            if (route == .custom) return self.custom(route.custom, call) catch |err| switch (err) {
+                error.Canceled => return error.Canceled,
+                else => return .{ .message = @errorName(err) },
+            };
+            self.shared.acquire(self.policy) catch |err| return .{ .message = @errorName(err) };
+            defer self.shared.release();
             // Bound the read buffer even when the guest queues a full batch.
             try self.nested.lock(self.shared.io);
             defer self.nested.unlock(self.shared.io);
@@ -1964,13 +2148,13 @@ pub const Sandbox = struct {
             var arena = Arena.init(gpa);
             defer arena.deinit();
             const scratch = arena.allocator();
-            const files: *const Files = @ptrCast(self.policy);
+            const files: Files = .{ .link = self.policy.branch.? };
             const parse = std.json.parseFromSliceLeaky;
             switch (route) {
                 .read => {
                     const Path = struct { path: []const u8 };
                     const request = try parse(Path, scratch, input, .{});
-                    const size = @min(volume.max_file, self.policy.memory);
+                    const size = @min(volume.max_file, self.policy.grants.limits.memory_bytes);
                     const result = try files.readText(.{
                         .path = request.path,
                         .buffer = try scratch.alloc(u8, size),
@@ -1994,7 +2178,7 @@ pub const Sandbox = struct {
         }
 
         fn admit(self: *Run, events: []const Event) bool {
-            if (self.shared.closed.isSet()) {
+            if (self.policy.closed()) {
                 self.status = .cancelled;
                 return false;
             }
