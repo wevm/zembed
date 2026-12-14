@@ -13,9 +13,11 @@ import { fs } from 'zembed/programs'
 
 await using os = await Os.create({ files: { '/work/log': 'A' }, programs: [fs()] })
 await using branch = await os.fork()
+
 await branch.fs.writeFile({ path: 'log', data: 'X', mode: 'replace' })
 const changes = await branch.diff()
 await branch.fs.writeFile({ path: 'log', data: 'Y', mode: 'replace' })
+
 console.log(changes.entries)
 console.log(await os.apply({ changes }))
 console.log((await os.fs.readText({ path: 'log' })).text)
@@ -30,10 +32,12 @@ var os = try sdk.Os.createLite(init.gpa, init.io, .{
 defer os.deinit();
 var branch = try os.fork();
 defer branch.deinit();
+
 _ = try branch.fs.writeFile(.{ .path = "log", .data = "X", .mode = .replace });
 var changes = try branch.diff();
 defer changes.deinit();
 _ = try branch.fs.writeFile(.{ .path = "log", .data = "Y", .mode = .replace });
+
 try std.testing.expect(try os.apply(.{ .changes = changes }) == .committed);
 ```
 
@@ -45,9 +49,11 @@ use zembed::{Os, os};
 let os = Os::create_lite(os::Create::default().programs(vec![os::fs()]))?;
 os.fs.write_file(b"log", b"A", Mode::Create)?;
 let branch = os.fork()?;
+
 branch.fs.write_file(b"log", b"X", Mode::Replace)?;
 let changes = branch.diff()?;
 branch.fs.write_file(b"log", b"Y", Mode::Replace)?;
+
 assert!(matches!(os.apply(&changes)?, Apply::Committed { .. }));
 assert_eq!(os.fs.read_file(b"log", None)?, b"X");
 ```
@@ -76,10 +82,12 @@ import { memory } from 'zembed/stores'
 const store = memory()
 await using os = await Os.create({ store })
 await using branch = await os.fork()
+
 await branch.fs.writeText({ path: 'log', text: 'X' })
 const changes = await branch.diff()
 const publication = { changes, request: { sequence: 1, stream: 'publish' } }
 await os.apply(publication)
+
 await using next = await Os.restore({ store })
 await next.apply(publication)
 ```

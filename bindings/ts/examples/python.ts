@@ -8,12 +8,15 @@ await using os = await Os.create({
 })
 
 const view = os.scope({ permissions: { read: ['/work/price'] } })
+
 const result = await view.py.exec({
   source: `import sys
+
 price = int(open('price').readline())
 print(sum([price * int(q) for q in sys.stdin if q.strip()]))`,
   stdin: '1\n\n1\n',
 })
+
 console.log(result.stdout.trim())
 
 const echo = await os.py.command({ argv: ['python3', '-c', 'print(input())'], stdin: 'hello\n' })

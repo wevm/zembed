@@ -14,8 +14,10 @@ import { Os, Recovery } from 'zembed'
 const db = new DatabaseSync(':memory:')
 const store = Recovery.sqlite(db)
 const os = await Os.createStored({ grants: 3, store })
+
 await os.spawn({ id: 'copy', name: 'pipe', stdin: Uint8Array.of(65, 66) })
 for (let i = 0; i < 5; i++) await os.step()
+
 const decoder = new TextDecoder()
 console.log(decoder.decode((await os.getJob('copy')).stdout)) // A
 await os.suspend()
@@ -45,10 +47,12 @@ import { Os, Recovery } from 'zembed'
 
 const store = Recovery.memory()
 const os = await Os.createStored({ grants: 4, store })
+
 const source = new TextEncoder().encode('x = 40\nprint(x + 2)')
 await os.spawnScript({ id: 'sum', name: 'python', source })
 await os.step()
 await os.suspend()
+
 const next = await Os.restoreStored({ grants: 4, store })
 console.log(new TextDecoder().decode((await next.wait('sum')).stdout)) // 42
 ```
@@ -66,23 +70,34 @@ The host assigns a nonzero 32-byte binding to one invocation. Keep its associati
 import { Os, Recovery } from 'zembed'
 
 const owner = await Os.createStored({ grants: 20, store: Recovery.memory() })
-const id = 'copy'
 const binding = crypto.getRandomValues(new Uint8Array(32))
+const id = 'copy'
 const source = "print(open('log').read())"
-await owner.spawnPythonFiles({ id, binding, read: true, write: false, source })
+
+await owner.spawnPythonFiles({ binding, id, read: true, source, write: false })
 while ((await owner.getJob(id)).status === 'running') {
   const file = await owner.getPythonFile(id)
   if (!file) {
     await owner.step()
     continue
   }
+
   const { call, data, kind, path, phase } = file
-  if (phase !== 'intent' || !binding.every((byte, i) => byte === file.binding[i]) ||
-      kind !== 'read' || path !== 'log' || data.length !== 0) throw new Error('Denied')
-  await owner.acceptPythonFile({ id, binding, call, data, kind, path })
+  if (
+    phase !== 'intent' ||
+    !binding.every((byte, i) => byte === file.binding[i]) ||
+    kind !== 'read' ||
+    path !== 'log' ||
+    data.length !== 0
+  ) {
+    throw new Error('Denied')
+  }
+
+  await owner.acceptPythonFile({ binding, call, data, id, kind, path })
   const reply = new TextEncoder().encode('AB')
-  await owner.recordPythonFile({ id, binding, call, status: 'ok', data: reply })
+  await owner.recordPythonFile({ binding, call, data: reply, id, status: 'ok' })
 }
+
 console.log(new TextDecoder().decode((await owner.getJob(id)).stdout)) // AB
 ```
 
@@ -105,11 +120,14 @@ import { Os, Recovery } from 'zembed'
 const store = Recovery.memory()
 const parent = await Os.createStored({ grants: 3, store })
 await parent.scope({ fuel: 12, grants: 3 })
+
 await parent.spawn({ id: 'copy', name: 'pipe', stdin: Uint8Array.of(65, 66) })
 for (let i = 0; i < 5; i++) await parent.step()
-const child = await parent.fork({ id: 'branch', fuel: 6, grants: 3 })
+
+const child = await parent.fork({ fuel: 6, grants: 3, id: 'branch' })
 await child.suspend()
-const next = await Os.restoreStored({ id: 'branch', grants: 3, store })
+
+const next = await Os.restoreStored({ grants: 3, id: 'branch', store })
 console.log(await next.wait('copy')) // Limited at six units with A.
 console.log(await parent.wait('copy')) // Exited at twelve units with AB.
 ```
@@ -130,17 +148,29 @@ import { javascript } from 'zembed/programs'
 const store = Recovery.memory()
 const owner = await Os.createStored({ grants: 16, store })
 await using vm = await Os.create({ programs: [javascript()] })
+
 const cell = vm.js.spawn({ source: `text(await tools.append('B'))` })
 const [call] = cell.state.pending
-if (cell.state.pending.length !== 1 || call?.type !== 'tool' ||
-    call.name !== 'append' || call.input !== 'B') throw new Error('Denied')
+if (
+  cell.state.pending.length !== 1 ||
+  call?.type !== 'tool' ||
+  call.name !== 'append' ||
+  call.input !== 'B'
+) {
+  throw new Error('Denied')
+}
+
 const encode = new TextEncoder()
 const request = {
   arguments: encode.encode(JSON.stringify(call.input)),
-  call: call.id, id: 'copy', snapshot: cell.snapshot(), tool: call.name,
+  call: call.id,
+  id: 'copy',
+  snapshot: cell.snapshot(),
+  tool: call.name,
 }
 cell.close()
 await owner.checkpointCell(request)
+
 let log = 'A'
 await owner.acceptEffect(request)
 log += call.input
@@ -153,10 +183,16 @@ if (saved.phase === 'recorded') {
   const resumed = vm.js.restore({ snapshot: saved.snapshot })
   try {
     const [pending] = resumed.state.pending
-    if (resumed.state.pending.length !== 1 || pending?.type !== 'tool' ||
-        pending.id !== saved.call || pending.name !== saved.tool ||
-        JSON.stringify(pending.input) !== new TextDecoder().decode(saved.arguments))
+    if (
+      resumed.state.pending.length !== 1 ||
+      pending?.type !== 'tool' ||
+      pending.id !== saved.call ||
+      pending.name !== saved.tool ||
+      JSON.stringify(pending.input) !== new TextDecoder().decode(saved.arguments)
+    ) {
       throw new Error('Wrong request')
+    }
+
     const value = new TextDecoder().decode(saved.reply)
     console.log(resumed.resolve({ id: saved.call, value }).events) // AB
   } finally {
@@ -185,40 +221,56 @@ import { javascript } from 'zembed/programs'
 const store = Recovery.memory()
 const owner = await Os.createStored({ grants: 16, store })
 await using vm = await Os.create({ programs: [javascript()] })
+
 const source = `const tasks = [tools.next(0), tools.next(0)]
   const winner = await Promise.race(tasks)
   await tools.edit(winner + '/' + (await Promise.all(tasks)).join(''))`
 const cell = vm.js.spawn({ source })
-const id = 'race'
+
 const encode = new TextEncoder()
 const calls = cell.state.pending.map((wait, index) => {
-  if (wait.type !== 'tool' || wait.name !== 'next' || wait.input !== 0 || wait.id !== index + 1)
+  if (wait.type !== 'tool' || wait.name !== 'next' || wait.input !== 0 || wait.id !== index + 1) {
     throw new Error('Denied')
-  return { call: wait.id, tool: wait.name, arguments: encode.encode('0') }
+  }
+
+  return { arguments: encode.encode('0'), call: wait.id, tool: wait.name }
 })
 if (calls.length !== 2) throw new Error('Expected two waits')
-const request = { id, calls, snapshot: cell.snapshot() }
+
+const id = 'race'
+const request = { calls, id, snapshot: cell.snapshot() }
 await owner.checkpointBatch(request)
 await owner.acceptBatch(request)
-await owner.recordReply({ id, call: 2, reply: encode.encode('B') })
-await owner.recordReply({ id, call: 1, reply: encode.encode('A') })
+await owner.recordReply({ call: 2, id, reply: encode.encode('B') })
+await owner.recordReply({ call: 1, id, reply: encode.encode('A') })
+
 cell.resolve({ id: 2, value: 'B' })
-await owner.advanceBatch({ id, call: 2, snapshot: cell.snapshot() })
+await owner.advanceBatch({ call: 2, id, snapshot: cell.snapshot() })
 cell.close()
 
 // After authorized takeover, check the remaining waiter before delivery.
 const next = await Os.restoreStored({ grants: 16, store, takeover: true })
 const saved = await next.getBatch(id)
 if (saved.phase !== 'recorded') throw new Error('Stop and reconcile')
+
 const resumed = vm.js.restore({ snapshot: saved.snapshot })
 try {
   for (const { call, reply } of saved.replies.slice(saved.cursor)) {
     const [wait] = resumed.state.pending
-    if (resumed.state.pending.length !== 1 || wait?.type !== 'tool' || wait.id !== call ||
-        wait.name !== 'next' || wait.input !== 0) throw new Error('Wrong wait')
+    if (
+      resumed.state.pending.length !== 1 ||
+      wait?.type !== 'tool' ||
+      wait.id !== call ||
+      wait.name !== 'next' ||
+      wait.input !== 0
+    ) {
+      throw new Error('Wrong wait')
+    }
+
     resumed.resolve({ id: call, value: new TextDecoder().decode(reply) })
-    await next.advanceBatch({ id, call, snapshot: resumed.snapshot() })
+    await next.advanceBatch({ call, id, snapshot: resumed.snapshot() })
   }
+
   console.log(resumed.state.pending) // Proposed edit B/AB. Never dispatch it here.
 } finally {
   resumed.close()

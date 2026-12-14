@@ -22,9 +22,11 @@ const report = command({
 
 await using os = await Os.create({ programs: [report] })
 const view = os.scope({ limits: { fuel: 3 }, programs: ['report'] })
+
 const job = view.command.spawn({ args: ['a | b'], name: 'report' })
 const result = await job.wait()
 if (result.status !== 'exited') throw new Error(result.status)
+
 const note = new TextDecoder().decode(result.stderr)
 console.log(`${result.stdout.length} bytes, stderr: ${note}, exit: ${result.code}`)
 ```
@@ -39,14 +41,17 @@ const Report = struct {
         return .{ .exit = 7 };
     }
 };
+
 var os = try sdk.Os.createLite(init.gpa, init.io, .{
     .programs = &.{sdk.command(.{ .name = "report", .run = Report.run })},
 });
 defer os.deinit();
 const view = try os.scope(.{ .limits = .{ .fuel = 3 }, .programs = &.{"report"} });
+
 const job = try view.command.spawn(.{ .name = "report", .args = &.{"a | b"} });
 defer job.deinit();
 const result = job.wait();
+
 std.debug.print("{d} bytes, stderr: {s}, exit: {d}\n", .{
     result.stdout.len, result.stderr, result.code orelse return error.Unexpected,
 });
@@ -66,16 +71,23 @@ let report = os::command("report", |ctx| {
         Action::Exit(7)
     }
 });
+
 let os = Os::create_lite(os::Create::default().programs(vec![report]))?;
 let view = os.scope(os::Scope {
     programs: Some(vec!["report".into()]),
     ..os::Scope::default().fuel(3)
 })?;
+
 let mut job = view.command.spawn(Options {
-    name: "report", args: &["a | b"], ..Options::default()
+    name: "report",
+    args: &["a | b"],
+    ..Options::default()
 })?;
 let result = job.wait()?;
-let Status::Exited(code) = result.status else { return Err("command failed".into()); };
+let Status::Exited(code) = result.status else {
+    return Err("command failed".into());
+};
+
 let note = String::from_utf8_lossy(&result.stderr);
 println!("{} bytes, stderr: {note}, exit: {code}", result.stdout.len());
 ```
@@ -97,6 +109,7 @@ import { sh } from 'zembed/programs'
 
 await using os = await Os.create({ files: { '/work/list': 'b\na\n' }, programs: [sh()] })
 const reader = os.scope({ permissions: { read: ['/work/list'] }, programs: ['cat', 'sort'] })
+
 const input = await reader.command.exec({ args: ['list'], name: 'cat' })
 const sorted = await reader.command.exec({ name: 'sort', stdin: input.stdout })
 if (new TextDecoder().decode(sorted.stdout) !== 'a\nb\n') throw new Error('unexpected order')
@@ -113,6 +126,7 @@ const reader = try os.scope(.{
     .permissions = .{ .read = &.{"/work/list"} },
     .programs = &.{ "cat", "sort" },
 });
+
 var input = try reader.command.exec(.{ .name = "cat", .args = &.{"list"} });
 defer input.deinit();
 var sorted = try reader.command.exec(.{ .name = "sort", .stdin = input.stdout });
@@ -134,11 +148,16 @@ let reader = os.scope(os::Scope {
     programs: Some(vec!["cat".into(), "sort".into()]),
     ..os::Scope::default()
 })?;
+
 let input = reader.command.exec(Options {
-    name: "cat", args: &["list"], ..Options::default()
+    name: "cat",
+    args: &["list"],
+    ..Options::default()
 })?;
 let sorted = reader.command.exec(Options {
-    name: "sort", stdin: &input.stdout, ..Options::default()
+    name: "sort",
+    stdin: &input.stdout,
+    ..Options::default()
 })?;
 assert_eq!(sorted.stdout, b"a\nb\n");
 ```
@@ -190,8 +209,11 @@ import { Os } from 'zembed/lite'
 import { sh } from 'zembed/programs'
 
 await using os = await Os.create({
-  limits: { timerMs: 1000 }, permissions: { clock: true }, programs: [sh()],
+  limits: { timerMs: 1000 },
+  permissions: { clock: true },
+  programs: [sh()],
 })
+
 const result = await os.command.exec({ args: ['.001', 'sleep', '1'], name: 'timeout' })
 if (result.status !== 'exited' || result.code !== 124) throw new Error('expected timeout')
 ```
@@ -204,6 +226,7 @@ var os = try sdk.Os.createLite(init.gpa, init.io, .{
     .limits = .{ .timer_ms = 1000 },
 });
 defer os.deinit();
+
 var expired = try os.command.exec(.{ .name = "timeout", .args = &.{ ".001", "sleep", "1" } });
 defer expired.deinit();
 try std.testing.expect(expired.code == 124);
@@ -219,8 +242,11 @@ let os = Os::create_lite(os::Create {
     limits: os::Limits { timer_ms: Some(1000), ..os::Limits::default() },
     ..os::Create::default()
 })?;
+
 let expired = os.command.exec(Options {
-    name: "timeout", args: &[".001", "sleep", "1"], ..Options::default()
+    name: "timeout",
+    args: &[".001", "sleep", "1"],
+    ..Options::default()
 })?;
 assert_eq!(expired.status, Status::Exited(124));
 ```

@@ -14,10 +14,13 @@ await using os = await Os.create({
   permissions: { read: ['/work/src'], write: ['/work/src'] },
   programs: [fs()],
 })
+
 const reader = os.scope({ permissions: { read: ['/work/src'] } })
 const { matches, truncated } = await reader.fs.grep({ path: 'src', text: '19' })
-if (truncated || matches.length !== 1) throw Error('Expected one price.')
-const { file } = await reader.fs.readText({ path: matches[0].path })
+const [match] = matches
+if (truncated || !match || matches.length !== 1) throw new Error('Expected one price.')
+
+const { file } = await reader.fs.readText({ path: match.path })
 const handle = await reader.fs.open({ path: file.path })
 try {
   const result = await os.fs.applyPatch({
@@ -25,8 +28,10 @@ try {
     patch: '--- a/price.txt\n+++ b/price.txt\n@@ -1 +1 @@\n-19\n+21\n',
     path: 'src',
   })
-  if (result.status !== 'committed') throw Error(result.status)
+  if (result.status !== 'committed') throw new Error(result.status)
+
   await os.fs.rm({ path: file.path })
+
   const buffer = new Uint8Array(2)
   const count = await handle.readInto({ buffer })
   console.log(new TextDecoder().decode(buffer.subarray(0, count))) // 21

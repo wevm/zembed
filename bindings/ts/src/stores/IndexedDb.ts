@@ -20,11 +20,20 @@ type Row = Head & { witnesses: readonly string[] }
  *
  * @example
  * ```ts
+ * // Create a private volume in a new browser database.
+ * import { Os } from 'zembed'
  * import { indexedDb } from 'zembed/stores'
- * const key = crypto.getRandomValues(new Uint8Array(32))
- * const store = await indexedDb({ key, name: 'agent' })
+ *
+ * const store = await indexedDb({
+ *   key: crypto.getRandomValues(new Uint8Array(32)),
+ *   name: 'agent',
+ * })
+ *
  * try {
- *   await store.load('session')
+ *   await using os = await Os.create({ store })
+ *
+ *   await os.fs.writeText({ path: 'log', text: 'ready' })
+ *   console.log((await os.fs.readText({ path: 'log' })).text)
  * } finally {
  *   store.close()
  * }

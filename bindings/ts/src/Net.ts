@@ -180,8 +180,22 @@ function decode(bytes: Uint8Array): Outcome {
  * Reopen the same trusted database after a crash. Never replace a missing journal.
  * @example
  * ```ts
+ * // Record a cancelled hop and check its receipt.
  * import { Net } from 'zembed'
- * using journal = Net.sqlite({ path: 'net.db', owner: 'project', create: 100 })
+ *
+ * using journal = Net.sqlite({ create: 100, owner: 'project', path: 'net.db' })
+ * const effect = {
+ *   binding: 'catalog',
+ *   ceiling: 100,
+ *   hop: 0,
+ *   id: 'lookup',
+ *   plan: JSON.stringify({ method: 'GET', url: 'https://example.org/items' }),
+ * }
+ *
+ * const claim = await journal.claim(effect)
+ * if (claim.status === 'fresh') await journal.finish(effect, { error: 'cancelled' })
+ *
+ * console.log((await journal.claim(effect)).status)
  * ```
  */
 export function sqlite(options: SqliteOptions): Journal {

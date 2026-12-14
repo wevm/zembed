@@ -263,9 +263,13 @@ export type Store = {
  * ```ts
  * // Start a portable copy.
  * import { Os, Recovery } from 'zembed'
+ *
  * const os = await Os.createStored({ grants: 1, store: Recovery.memory() })
- * await os.spawn({ id: 'copy', name: 'cat', stdin: Uint8Array.of(65) })
- * await os.wait('copy')
+ *
+ * await os.spawn({ id: 'copy', name: 'cat', stdin: new TextEncoder().encode('hello') })
+ * const job = await os.wait('copy')
+ *
+ * console.log(new TextDecoder().decode(job.stdout))
  * ```
  */
 export function createStored(options: StoredOptions): Promise<Owner> {
@@ -277,8 +281,15 @@ export function createStored(options: StoredOptions): Promise<Owner> {
  * @example
  * ```ts
  * // Hold checkpoints in memory.
- * import { Recovery } from 'zembed'
+ * import { Os, Recovery } from 'zembed'
+ *
  * const store = Recovery.memory()
+ * const os = await Os.createStored({ grants: 1, id: 'session', store })
+ *
+ * await os.spawn({ id: 'copy', name: 'cat', stdin: new TextEncoder().encode('hello') })
+ * await os.suspend()
+ *
+ * console.log((await store.load('session')) !== null)
  * ```
  */
 export function memory(): Store {
@@ -305,12 +316,17 @@ export function memory(): Store {
  * ```ts
  * // Resume after a clean release.
  * import { Os, Recovery } from 'zembed'
+ *
  * const store = Recovery.memory()
  * const os = await Os.createStored({ grants: 1, store })
- * await os.spawn({ id: 'copy', name: 'cat', stdin: Uint8Array.of(65) })
+ *
+ * await os.spawn({ id: 'copy', name: 'cat', stdin: new TextEncoder().encode('hello') })
  * await os.suspend()
+ *
  * const next = await Os.restoreStored({ grants: 1, store })
- * await next.wait('copy')
+ * const job = await next.wait('copy')
+ *
+ * console.log(new TextDecoder().decode(job.stdout))
  * ```
  */
 export async function restoreStored(options: restoreStored.Options): Promise<Owner> {
@@ -334,10 +350,16 @@ export declare namespace restoreStored {
  * ```ts
  * // Keep a durable machine in a local file.
  * import * as Sqlite from 'node:sqlite'
- * import { Recovery } from 'zembed'
- * const db = new Sqlite.DatabaseSync('machines.sqlite')
+ * import { Os, Recovery } from 'zembed'
+ *
+ * using db = new Sqlite.DatabaseSync('machines.sqlite')
  * const store = Recovery.sqlite(db)
- * db.close()
+ * const os = await Os.createStored({ grants: 1, id: 'session', store })
+ *
+ * await os.spawn({ id: 'copy', name: 'cat', stdin: new TextEncoder().encode('hello') })
+ * await os.suspend()
+ *
+ * console.log((await store.load('session')) !== null)
  * ```
  */
 export function sqlite(db: sqlite.Database): Store {

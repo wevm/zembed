@@ -18,9 +18,13 @@ export type Command = {
  * // Exit without any host services.
  * import { Os } from 'zembed/lite'
  * import { command } from 'zembed/programs'
- * const ok = command({ name: 'ok', run: () => ({ type: 'exit', code: 0 }) })
- * await using os = await Os.create({ programs: [ok] })
- * await os.command.exec({ name: 'ok' })
+ *
+ * await using os = await Os.create({
+ *   programs: [command({ name: 'ok', run: () => ({ code: 0, type: 'exit' }) })],
+ * })
+ *
+ * const result = await os.command.exec({ name: 'ok' })
+ * console.log(result.status)
  * ```
  */
 export function command(options: Command): Command {
@@ -44,10 +48,14 @@ export type Filesystem = {
  * Expose private files to the harness. Guest code receives no new callbacks.
  * @example
  * ```ts
+ * // Read back a private file.
  * import { Os } from 'zembed/lite'
  * import { fs } from 'zembed/programs'
+ *
  * await using os = await Os.create({ programs: [fs()] })
+ *
  * await os.fs.writeText({ path: 'log', text: 'ready' })
+ * console.log((await os.fs.readText({ path: 'log' })).text)
  * ```
  */
 export function fs(options: fs.Options = {}): Filesystem {
@@ -86,7 +94,9 @@ export type JavaScript = {
  * import { javascript } from 'zembed/programs'
  *
  * await using os = await Os.create({ programs: [javascript()] })
- * await os.js.exec({ source: 'text(6 * 7)' })
+ *
+ * const result = await os.js.exec({ source: 'text(6 * 7)' })
+ * console.log(result.output)
  * ```
  */
 export function javascript(options: javascript.Options = {}): JavaScript {
@@ -130,7 +140,10 @@ export type Network = {
  * // Register curl without granting network access.
  * import { Os } from 'zembed/lite'
  * import { network } from 'zembed/programs'
+ *
  * await using os = await Os.create({ programs: [network('curl')] })
+ *
+ * console.log(os.capabilities.commands, os.capabilities.net.hosts)
  * ```
  */
 export function network(name: Network['name']): Network {
@@ -154,8 +167,11 @@ export type Python = {
  * // Run without a filesystem.
  * import { Os } from 'zembed/lite'
  * import { python } from 'zembed/programs'
+ *
  * await using os = await Os.create({ programs: [python()] })
- * await os.py.exec({ source: 'print(6 * 7)' })
+ *
+ * const result = await os.py.exec({ source: 'print(6 * 7)' })
+ * console.log(result.stdout.trim())
  * ```
  */
 export function python(options: python.Options = {}): Python {
@@ -187,11 +203,16 @@ export type Shell = {
  * Utilities share a private workspace even without `fs()`. Unsupported options throw `Os.HostError`.
  * @example
  * ```ts
+ * // Pass shell output to a utility as bytes.
  * import { Os } from 'zembed/lite'
  * import { sh } from 'zembed/programs'
+ *
  * await using os = await Os.create({ programs: [sh()] })
- * await os.sh.exec({ source: 'printf A' })
- * await os.command.exec({ name: 'sort', stdin: new TextEncoder().encode('b\na\n') })
+ *
+ * const lines = await os.sh.exec({ source: 'echo b; echo a' })
+ * const sorted = await os.command.exec({ name: 'sort', stdin: lines.stdout })
+ *
+ * console.log(new TextDecoder().decode(sorted.stdout).trimEnd())
  * ```
  */
 export function sh(): Shell {

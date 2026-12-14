@@ -13,9 +13,11 @@ import { fs, python } from 'zembed/programs'
 
 await using os = await Os.create({ programs: [python(), fs()] })
 const compute = os.scope({ limits: { fuel: 100_000 }, programs: ['py'] })
+
 const source = `import numpy as np
 print(np.dot([2, 5], [6, 6]))`
 const result = await compute.py.exec({ packages: ['numpy'], source })
+
 console.log(result.stdout.trim())
 ```
 
@@ -30,9 +32,10 @@ Run this on the same owner. The compute view rejects `savefig` with `PermissionE
 const plot = {
   packages: ['matplotlib'],
   source: `import matplotlib.pyplot as plt
-plt.plot([0,1,2], [2,5,3])
+plt.plot([0, 1, 2], [2, 5, 3])
 plt.savefig('line.svg')`,
 } as const
+
 const writer = os.scope({ permissions: { write: ['/work/line.svg'] } })
 const saved = await writer.py.exec(plot)
 if (saved.code === 0) console.log((await os.fs.readText({ path: 'line.svg' })).text)

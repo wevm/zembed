@@ -6,9 +6,15 @@ await using os = await Os.create({
   files: { '/work/price.txt': '19' },
   programs: [fs()],
 })
+
 await using branch = await os.fork()
-await branch.fs.writeFile({ path: 'price.txt', data: '21', mode: 'replace' })
+await branch.fs.writeFile({ data: '21', mode: 'replace', path: 'price.txt' })
 const changes = await branch.diff()
-await branch.fs.writeFile({ path: 'price.txt', data: '23', mode: 'replace' })
+
+// The review still contains 21 after the branch moves on to 23.
+await branch.fs.writeFile({ data: '23', mode: 'replace', path: 'price.txt' })
+
 const result = await os.apply({ changes })
-console.log(result.status, (await os.fs.readText({ path: 'price.txt' })).text)
+const published = await os.fs.readText({ path: 'price.txt' })
+
+console.log(result.status, published.text) // committed 21

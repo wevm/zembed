@@ -25,11 +25,14 @@ await using os = await Os.create({
   programs: [fs(), sh()],
 })
 const view = os.scope({ programs: ['fs', 'sh', 'cat', 'printf'] })
+
 const store = Recovery.sqlite(db)
 const source = 'printf AB >> /w/log; cat /w/log | cat'
+
 for (let step = 0; step < 16; step++) {
   const result = await view.sh.advance({ job: 'report-1', source, store })
   if (!result) continue
+
   console.log(result.exitCode, new TextDecoder().decode(result.stdout))
   break
 }
@@ -38,6 +41,7 @@ for (let step = 0; step < 16; step++) {
 ```zig
 // Supply the original worker and store on each handoff.
 const view = try os.scope(.{ .programs = &.{ "sh", "fs", "printf", "cat" } });
+
 for (0..16) |_| {
     var result = try view.sh.advance(.{
         .job = "report-1",
@@ -45,6 +49,7 @@ for (0..16) |_| {
         .source = "printf AB >> /w/log; cat /w/log | cat",
     }) orelse continue;
     defer result.deinit();
+
     std.debug.print("{d} {s}\n", .{ result.exit_code, result.stdout });
     break;
 }
@@ -53,6 +58,7 @@ for (0..16) |_| {
 ```rust
 // Supply the same scoped programs and limits.
 let source = "printf AB >> /w/log; cat /w/log | cat";
+
 for _ in 0..16 {
     if let Some(result) = scope.sh.advance("report-1", source, &store)? {
         writeln!(out, "{} {}", result.exit_code, String::from_utf8_lossy(&result.stdout))?;

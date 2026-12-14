@@ -584,7 +584,9 @@ async function exec(
  * await using os = await Os.create({
  *   programs: [javascript({ tools: { price: () => 21 } })],
  * })
- * await os.js.exec({ source: 'text(2 * await tools.price())' })
+ *
+ * const result = await os.js.exec({ source: 'text(2 * await tools.price())' })
+ * console.log(result.output)
  * ```
  */
 export function create<const P extends Programs = readonly []>(
@@ -601,7 +603,11 @@ export function create(options: create.Options = {}) {
  * // Open a private volume without loading JavaScript.
  * import { Os } from 'zembed/lite'
  * import { fs } from 'zembed/programs'
+ *
  * await using os = await Os.create({ programs: [fs()] })
+ *
+ * await os.fs.writeText({ path: 'log', text: 'ready' })
+ * console.log((await os.fs.readText({ path: 'log' })).text)
  * ```
  */
 export function createLite(options?: createLite.Options<readonly []>): Promise<Os<never>>
@@ -675,12 +681,17 @@ function registry(programs: Programs, includeDefaults: boolean) {
  * Verify and claim private files and edit receipts. JavaScript starts fresh.
  * @example
  * ```ts
+ * // Read a file from a previous machine.
  * import { Os } from 'zembed'
  * import { memory } from 'zembed/stores'
+ *
  * const store = memory()
- * await using os = await Os.create({ files: { '/work/log': 'A' }, store })
+ * await using os = await Os.create({ store })
+ *
+ * await os.fs.writeText({ path: 'log', text: 'ready' })
+ *
  * await using next = await Os.restore({ store })
- * await next.fs.readText({ path: 'log' })
+ * console.log((await next.fs.readText({ path: 'log' })).text)
  * ```
  */
 export async function restore(options: restore.Options): Promise<Os> {
@@ -700,12 +711,18 @@ export declare namespace restore {
  * Claim an existing machine with an explicit filesystem registration.
  * @example
  * ```ts
+ * // Restore a private volume without an interpreter.
  * import { Os } from 'zembed/lite'
  * import { fs } from 'zembed/programs'
  * import { memory } from 'zembed/stores'
+ *
  * const store = memory()
  * await using os = await Os.create({ programs: [fs()], store })
+ *
+ * await os.fs.writeText({ path: 'log', text: 'ready' })
+ *
  * await using next = await Os.restore({ programs: [fs()], store })
+ * console.log((await next.fs.readText({ path: 'log' })).text)
  * ```
  */
 export function restoreLite<

@@ -15,8 +15,10 @@ await using os = await Os.create({
   programs: [fs(), python()],
 })
 const view = os.scope({ permissions: { read: ['/work/price'] } })
+
 const result = await view.py.exec({ source: "print(2 * int(open('price').read()))" })
 if (result.code !== 0) throw new Error(result.stderr)
+
 console.log(result.stdout.trim())
 ```
 
@@ -43,6 +45,7 @@ Classes, generators and native extensions fall outside the subset. Select option
 ```python
 # Skip blank input lines and sum the remaining values.
 import sys
+
 print(sum([int(line) for line in sys.stdin if line.strip()]))
 ```
 

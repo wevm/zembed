@@ -35,14 +35,22 @@ The harness registers a `price` tool. The script calls it and emits the total fo
 
 ```ts
 import { Os } from 'zembed'
+import { Os as Lite } from 'zembed/lite'
 import { javascript } from 'zembed/programs'
 
-await using os = await Os.create({
+await using os = await Os.create()
+
+const result = await os.js.exec({ source: 'text(6 * 7)' })
+
+console.log(result.output)
+
+await using selected = await Lite.create({
   programs: [javascript({ tools: { price: () => 21 } })],
 })
 
-const result = await os.js.exec({ source: 'text(2 * await tools.price())' })
-console.log(result.output)
+const total = await selected.js.exec({ source: 'text(2 * await tools.price())' })
+
+console.log(total.output)
 ```
 
 **[Zig](examples/hello.zig)**
@@ -114,12 +122,17 @@ To install only the listed programs, use [`zembed/lite`](bindings/ts/examples/fi
 In [Code Mode](#usage), JavaScript calls the tools the harness registers. Each `os.js.exec` starts a fresh [cell](specs/javascript/018-cells/). [`os.js.session.create()`](bindings/ts/examples/basic.ts) keeps variables across turns, while `os.js.spawn` and `os.js.restore` let the harness drive a cell manually.
 
 ```ts
-// Run with the default programs and no host tools.
 import { Os } from 'zembed'
+import { javascript } from 'zembed/programs'
 
-await using os = await Os.create()
-const result = await os.js.exec({ source: 'text(6 * 7)' })
-console.log(result.output)
+await using os = await Os.create({
+  limits: { fuel: 10_000_000 },
+  programs: [javascript({ tools: { greet: (name) => `Hello, ${name}!` }, typescript: true })],
+})
+
+const result = await os.js.exec({ source: `text(await tools.greet('Ada'))` })
+
+console.log(result.output) // [{ type: 'text', text: 'Hello, Ada!' }]
 ```
 
 Within [one cell](examples/os.zig), views of a `SharedArrayBuffer` share bytes.
@@ -138,8 +151,10 @@ In TypeScript, `on` and `addEventListener` return an unsubscribe function. Alter
 import { Os } from 'zembed'
 
 await using os = await Os.create()
+
 const session = os.js.session.create()
 const unsubscribe = session.on('text', (event) => console.log(event.text))
+
 try {
   await session.exec({ source: 'store("n", 41)' })
   await session.exec({ source: 'text(load("n") + 1)' })
@@ -165,12 +180,16 @@ import { Os } from 'zembed/lite'
 import { fs, sh } from 'zembed/programs'
 
 await using os = await Os.create({ programs: [fs(), sh()] })
+
 const source = 'printf A >> log; cat log'
 const inspection = await os.sh.inspect({ source })
+
 if (inspection.supported) {
   const result = await os.sh.exec({ source })
   console.log(result.exitCode, new TextDecoder().decode(result.stdout))
-} else console.log(inspection.reasons)
+} else {
+  console.log(inspection.reasons)
+}
 ```
 
 Register `sh()` and `python()` together to run standalone `python` or `python3` commands
@@ -183,8 +202,10 @@ import { Os } from 'zembed/lite'
 import { python, sh } from 'zembed/programs'
 
 await using os = await Os.create({ programs: [sh(), python()] })
+
 const view = os.scope({ programs: ['sh', 'py'] })
 const result = await view.sh.exec({ source: `python -c 'print(6)' && python3 -c 'print(7)'` })
+
 console.log(new TextDecoder().decode(result.stdout).trim())
 ```
 
@@ -215,12 +236,15 @@ await using os = await Os.create({
 })
 
 const view = os.scope({ permissions: { read: ['/work/price'] } })
+
 const result = await view.py.exec({
   source: `import sys
+
 price = int(open('price').readline())
 print(sum([price * int(q) for q in sys.stdin if q.strip()]))`,
   stdin: '1\n\n1\n',
 })
+
 console.log(result.stdout.trim())
 
 const echo = await os.py.command({ argv: ['python3', '-c', 'print(input())'], stdin: 'hello\n' })
@@ -255,9 +279,11 @@ const report = command({
 
 await using os = await Os.create({ programs: [report] })
 const view = os.scope({ limits: { fuel: 3 }, programs: ['report'] })
+
 const job = view.command.spawn({ args: ['a | b'], name: 'report' })
 const result = await job.wait()
 if (result.status !== 'exited') throw new Error(result.status)
+
 const note = new TextDecoder().decode(result.stderr)
 console.log(`${result.stdout.length} bytes, stderr: ${note}, exit: ${result.code}`)
 ```
@@ -310,12 +336,17 @@ import { Os, Recovery } from 'zembed'
 
 const store = Recovery.memory()
 const os = await Os.createStored({ grants: 8, store })
+
 const source = new TextEncoder().encode('printf hi | cat')
 await os.spawnScript({ id: 'copy', name: 'sh', source })
 await os.step()
 await os.suspend()
+
 const next = await Os.restoreStored({ grants: 8, store })
-console.log(new TextDecoder().decode((await next.wait('copy')).stdout)) // hi
+const job = await next.wait('copy')
+if (job.status !== 'exited') throw new Error(job.status)
+
+console.log(new TextDecoder().decode(job.stdout)) // hi
 ```
 
 The [TypeScript](bindings/ts/examples/recovery.ts), [Zig](examples/recovery.zig) and [Rust](bindings/rust/examples/recovery.rs) examples exchange the same checkpoint.
@@ -340,7 +371,8 @@ await using os = await Os.create({
 })
 
 const { file } = await os.fs.readText({ path: 'price.txt' })
-const result = await os.fs.edit({ file, oldText: '19', newText: '21' })
+const result = await os.fs.edit({ file, newText: '21', oldText: '19' })
+
 console.log(result.status)
 ```
 
@@ -377,12 +409,17 @@ await using os = await Os.create({
   files: { '/work/price.txt': '19' },
   programs: [fs()],
 })
+
 await using branch = await os.fork()
-await branch.fs.writeFile({ path: 'price.txt', data: '21', mode: 'replace' })
+await branch.fs.writeFile({ data: '21', mode: 'replace', path: 'price.txt' })
 const changes = await branch.diff()
-await branch.fs.writeFile({ path: 'price.txt', data: '23', mode: 'replace' })
+
+await branch.fs.writeFile({ data: '23', mode: 'replace', path: 'price.txt' })
+
 const result = await os.apply({ changes })
-console.log(result.status, (await os.fs.readText({ path: 'price.txt' })).text)
+const published = await os.fs.readText({ path: 'price.txt' })
+
+console.log(result.status, published.text) // committed 21
 ```
 
 ### Private file stores
@@ -396,12 +433,15 @@ import { memory } from 'zembed/stores'
 
 const store = memory()
 await using os = await Os.create({ files: { '/work/log': 'A' }, store })
+
 const { file } = await os.fs.readText({ path: 'log' })
 const request = { sequence: 1, stream: 'review' }
 const first = await os.fs.edit({ file, newText: 'B', oldText: 'A', request })
 
 await using next = await Os.restore({ store })
 await next.fs.appendFile({ data: 'C', path: 'log' })
+
+// Reuse the receipt without replacing the later append.
 const retry = await next.fs.edit({ file, newText: 'B', oldText: 'A', request })
 assert.deepEqual(retry, first)
 assert.equal((await next.fs.readText({ path: 'log' })).text, 'BC')

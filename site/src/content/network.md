@@ -10,15 +10,19 @@ The TypeScript example prints `200 ok`. Its guest receives `[111,107]`, the two 
 
 ```ts
 // Bind one host and use a distinct identity for each operation.
-const os = await Os.create({
+await using os = await Os.create({
   host: local(db, port),
   permissions: { net: ['local.test'] },
 })
+
 const reply = await os.net.request({ id: 'read', method: 'GET', url: 'https://local.test/' })
+console.log(reply.status, new TextDecoder().decode(reply.body))
+
 const run = await os.js.exec({
   networkId: 'run',
   source: `text((await tools.fetch('https://local.test/')).body)`,
 })
+console.log(run)
 ```
 
 ### Limit the guest
@@ -50,6 +54,7 @@ Provision one SQLite owner per tenant and machine. Set its lifetime ceiling once
 ```ts
 // Provision once on Node. Never use create as a fallback after a failed reopen.
 import { Net } from 'zembed'
+
 const options = { owner: 'project', path: 'net.db' }
 Net.sqlite({ ...options, create: 100 }).close()
 

@@ -8,5 +8,6 @@ await using os = await Os.create({
 })
 
 const { file } = await os.fs.readText({ path: 'price.txt' })
-const result = await os.fs.edit({ file, oldText: '19', newText: '21' })
+const result = await os.fs.edit({ file, newText: '21', oldText: '19' })
+
 console.log(result.status)

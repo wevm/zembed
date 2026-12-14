@@ -47,11 +47,17 @@ function exchange(
  * Retain a private volume across owners in this process only. Each call starts empty.
  * @example
  * ```ts
+ * // Share a file across machines in one process.
  * import { Os } from 'zembed'
  * import { memory } from 'zembed/stores'
+ *
  * const store = memory()
  * await using os = await Os.create({ store })
+ *
+ * await os.fs.writeText({ path: 'log', text: 'ready' })
+ *
  * await using next = await Os.restore({ store })
+ * console.log((await next.fs.readText({ path: 'log' })).text)
  * ```
  */
 export function memory(): Store {
@@ -111,13 +117,21 @@ export function memory(): Store {
  * Keep the authentication key outside the file. Storage errors never fall back to memory.
  * @example
  * ```ts
- * import { DatabaseSync } from 'node:sqlite'
+ * // Store a private file with a host key.
+ * import * as Sqlite from 'node:sqlite'
  * import { Os } from 'zembed'
  * import { sqlite } from 'zembed/stores'
- * using db = new DatabaseSync('project.db')
- * const store = sqlite(db, { key: Buffer.from(process.env.STORE_KEY!, 'hex') })
- * await using os = await Os.create({ store })
- * await os.fs.writeText({ path: 'log', text: 'A' })
+ *
+ * const key = process.env.STORE_KEY
+ * if (!key) throw new Error('Set STORE_KEY to a 32-byte key in hex.')
+ *
+ * using db = new Sqlite.DatabaseSync('project.db')
+ * await using os = await Os.create({
+ *   store: sqlite(db, { key: Buffer.from(key, 'hex') }),
+ * })
+ *
+ * await os.fs.writeText({ path: 'log', text: 'ready' })
+ * console.log((await os.fs.readText({ path: 'log' })).text)
  * ```
  */
 export function sqlite(db: sqlite.Database, options: sqlite.Options): Store {
