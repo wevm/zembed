@@ -417,7 +417,10 @@ pub fn build(b: *std.Build) void {
     const native_options = b.addOptions();
     native_options.addOption(bool, "sqlite", b.option(bool, "sqlite", "Link the Rust SQLite adapter") orelse false);
     bridge.addOptions("config", native_options);
-    bridge.addImport("sdk", sdk);
+    bridge.addImport("stores", b.createModule(.{
+        .root_source_file = b.path("src/sdk/stores.zig"),
+        .imports = &.{.{ .name = "files", .module = volume }},
+    }));
     bridge.addImport("files", volume);
     bridge.addImport("shell", shell);
     const jobs_bridge = b.createModule(.{ .root_source_file = b.path("src/kernel/bridge.zig") });

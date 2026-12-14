@@ -5,7 +5,7 @@ const std = @import("std");
 const files = @import("files");
 const shell = @import("shell");
 const storage = files.storage;
-const stores = @import("sdk").stores;
+const stores = @import("stores");
 const wasm = @import("builtin").cpu.arch.isWasm();
 const gpa = if (wasm) std.heap.wasm_allocator else std.heap.smp_allocator;
 // The Rust library also targets Wasm. Only the standalone module imports a byte copy.
