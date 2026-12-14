@@ -8,7 +8,9 @@ TypeScript loads `zembed-sh.wasm` for `sh()` and `zembed-fs.wasm` for files alon
 When both programs share a machine, supply only `zembed-sh.wasm` to `fs({ module })`
 or omit the module to load the bundled image.
 
-```js
+**Example: inspect an append before execution.**
+
+```ts
 // Inspect the whole script before appending to a private file.
 import { Os } from 'zembed/lite'
 import { fs, sh } from 'zembed/programs'
@@ -26,7 +28,7 @@ This prints `0 A`. `inspect` lists literal `commands`, distinct `missing` names 
 `reasons` with UTF-8 byte offsets. It checks even branches that execution skips, without
 expanding arguments or opening files.
 
-## Script syntax
+### Script syntax
 
 Separate commands with newlines or `;`. Use `&&` for success, `||` for failure and `|`
 to pipe stdout into the next command. The last stage sets pipeline status.
@@ -35,7 +37,7 @@ Standalone assignments set local variables. `$name`, `${name}` and `$?` expand i
 double-quoted `printf` values. Use literal command names and redirect paths. Globs,
 command substitution and background jobs lack support.
 
-## Scope and results
+### Scope and results
 
 For this script, `os.scope({ programs: ['sh', 'fs', 'printf', 'cat'] })` retains the
 interpreter, file access and both commands. The view's directory and path grants still
@@ -47,3 +49,7 @@ stream have separate 64 KiB ceilings.
 
 Each call starts with fresh variables. A runtime error can leave earlier writes in the
 private volume. The shell has no resume operation, and repeating an append can duplicate data.
+
+> **Distinguish scripts from jobs.**
+>
+> `sh()` also registers 37 [direct utility names](#utilities). A [job](#jobs) can run one without permission to interpret scripts.

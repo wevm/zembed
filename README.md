@@ -106,6 +106,7 @@ To install only the listed programs, use [`zembed/lite`](bindings/ts/examples/fi
 | [Shell](#shell) | `sh` | An opt-in shell with pipes, redirection and a subset of Unix utilities. | ✅ |
 | [Python](#python) | `python` | An embedded interpreter for a subset of Python and its standard library. | ✅ |
 | [Commands](#commands) | `command` | Host functions with command names, arguments, standard streams and exit codes. | ✅ |
+| [Network](#network) | `network` | HTTPS jobs for subsets of `curl`, `wget` and `git`. | ✅ |
 | [Filesystem](#filesystem) | `fs` | A private in-memory filesystem with byte ranges and versioned text edits. | ✅ |
 
 ### JavaScript
@@ -219,6 +220,46 @@ const note = new TextDecoder().decode(result.stderr)
 console.log(`${result.stdout.length} bytes, stderr: ${note}, exit: ${result.code}`)
 ```
 
+### Network
+
+Network jobs require a live transport, an exact host grant and a host journal for each request and redirect. The [TypeScript](bindings/ts/examples/network.ts), [Zig](examples/network.zig) and [Rust](bindings/rust/examples/network.rs) examples bind `local.test` without contacting a public service.
+
+```zig
+    var os = try sdk.Os.createLite(init.gpa, init.io, .{
+        .net = host,
+        .programs = &.{sdk.network("curl")},
+        .permissions = .{ .net = &.{"local.test"} },
+    });
+    defer os.deinit();
+    const request: sdk.Os.Command.Request = .{
+        .name = "curl",
+        .network_id = "cancel",
+        .args = &.{"https://local.test/hold"},
+    };
+    const job = try os.command.spawn(request);
+    defer job.deinit();
+```
+
+### Durable jobs
+
+Portable job checkpoints support only `cat` on finite stdin and `pipe` with two `cat` stages. The [TypeScript](bindings/ts/examples/recovery.ts), [Zig](examples/recovery.zig) and [Rust](bindings/rust/examples/recovery.rs) examples suspend after `A` and restore the pipe to return `AB`.
+
+```zig
+    var os = try sdk.Os.createStored(init.gpa, init.io, .{
+        .store = store,
+        .grants = 3,
+    });
+    defer os.deinit();
+    try os.spawn(.{ .id = "copy", .name = "pipe", .stdin = "AB" });
+    for (0..5) |_| try os.step();
+    var output: [2]u8 = undefined;
+    const job = try os.getJob(.{ .id = "copy", .buffer = &output });
+    try expect(job.status == .running);
+    try expect(job.fuel == 5);
+    try equal("A", job.stdout);
+    try os.@"suspend"();
+```
+
 ### Filesystem
 
 The [filesystem program](specs/core/002-volume/README.md#file-surfaces) exposes a private `/work` to the harness without an interpreter. Views share files until the owner closes. The tree never touches host files or enters JavaScript snapshots.
@@ -242,9 +283,23 @@ console.log(result.status)
 
 The [patch example](bindings/ts/examples/patch.ts) finds a price with `grep` and guards `applyPatch` with the file version. A failed hunk leaves all files unchanged. An open handle keeps its bytes across rename and unlink.
 
+### Live mounts
+
+`os.mount()` claims a live `/w` workspace through a worker with its own grants and journal. A new claim fences the previous session. The [TypeScript](bindings/ts/examples/mount.ts), [Zig](examples/mounts.zig) and [Rust](bindings/rust/examples/mounts.rs) examples recover an append receipt after a peer writes.
+
+```zig
+        var worker = Worker{};
+        var os = try sdk.Os.createLite(init.gpa, init.io, .{
+            .programs = &.{sdk.fs()},
+            .mount = .{ .binding = original, .worker = worker.adapter(), .grants = writer },
+        });
+        defer os.deinit();
+        const first = try os.mount();
+```
+
 ### Private branches
 
-`fork` copies the private files and their access rules. `diff` freezes the review, and `apply` rejects a parent that changed even if its bytes match again. The [TypeScript](bindings/ts/examples/fork.ts), [Zig](examples/forks.zig) and [Rust](bindings/rust/examples/fork.rs) examples publish the earlier edit.
+`fork` copies private files and their access rules, not live mounts or network grants. `diff` freezes the review, and `apply` rejects a parent that changed even if its bytes match again. The [TypeScript](bindings/ts/examples/fork.ts), [Zig](examples/forks.zig) and [Rust](bindings/rust/examples/fork.rs) examples publish the earlier edit.
 
 ```ts
 // Publish 21 even though the branch now contains 23.

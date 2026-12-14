@@ -2,7 +2,7 @@
 
 Fork the owner's private `/work` tree to try an edit without changing the original. The branch copies the working directory, file grants and ceilings. It has no interpreter, host tools, mounts, credentials, jobs or pending calls.
 
-**Publish the reviewed edit.**
+**Example: publish the reviewed edit.**
 
 Call `diff` once for each review. Inspect the byte paths and before and after bytes. A missing file differs from an empty file. Later writes and branch closure leave the review intact.
 
@@ -62,7 +62,7 @@ Each base and review must fit in 16 MiB, including paths and framing. A larger r
 
 Only the host owns the parent. Pass a scope to a caller that needs fewer rights. A scope cannot fork or publish. Limit concurrent branches and release reviews after use. Each branch holds a private copy of the named files.
 
-Installation grants no host directory, network, environment variable or external operation. Grant each resource explicitly in the host. Validate resolved paths and redirect targets, bound work and output, and bind external calls to a durable journal. A private review cannot approve an external effect.
+The branch retains neither [mount sessions](#mounts) nor [network grants](#network). A private review cannot approve an external effect. A [stored job fork](#durable-jobs) copies a checkpoint instead of files.
 
 **Recover browser records.**
 
@@ -72,6 +72,6 @@ The host must authenticate its head and bind it to the machine, grants and ceili
 
 The adapter retains the last two winning proposals. An older retry can return `uncertain`. Reconcile the original operation rather than submitting a new one. An in-memory `apply` alone does not persist files. Browser eviction destroys local recovery data.
 
-> Parent revisions matter.
+> **Parent revisions matter.**
 >
 > A write followed by a revert still invalidates a review. Fork the new revision before another attempt.

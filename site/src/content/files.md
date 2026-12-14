@@ -4,7 +4,7 @@ Install `fs()` alone to work in a private `/work` tree. The host supplies every 
 
 **Example: change a price and keep the original file open.** A search locates the price. A fresh read supplies the volume version that guards the patch.
 
-```js
+```ts
 // The private tree and its handles live only as long as the owner.
 import { Os } from 'zembed/lite'
 import { fs } from 'zembed/programs'
@@ -39,4 +39,8 @@ try {
 
 Keep the owner and broader handles out of restricted callbacks. Each handle retains its original read grant across `rename` and `rm`. `dup` shares the next byte position. Pass `offset` for a positional read. Close each duplicate separately.
 
-Use explicit [workspace grants](#workspace) for host resources. A private version cannot authorize a host operation or survive owner loss.
+Use a [private branch](#forks) to review edits or a [live mount](#mounts) to reach a host workspace. A private version cannot authorize a host operation or survive owner loss.
+
+> **Separate file spaces.**
+>
+> Private paths start at `/work`. A [job](#jobs) keeps scratch files under `/tmp`, and only a mount session can reach `/w`.

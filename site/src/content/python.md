@@ -1,11 +1,9 @@
 # Embedded Python
 
-## Overview
-
 Register Python on a machine to run short scripts without a host interpreter or shell.
 Each invocation starts with fresh globals and streams. Only the private workspace persists across calls.
 
-## Walkthrough
+**Example: read a private price.**
 
 ```ts
 // Grant the script read access to one private file.
@@ -30,7 +28,7 @@ The script prints `42`. Remove `fs()` to deny file requests. Keep the owner aliv
 | Zig | `sdk.python()` | `os.py().exec` | `os.py().command` |
 | Rust | `os::python()` | `os.py().exec` | `os.py().command` |
 
-## Use cases
+### Use cases
 
 Use `exec` for inline calculations. Use `command` for `python` or `python3` with `-c`, `-m`, a private script path or stdin.
 Supply finite text input. Inspect the exit code and both streams before accepting the result.
@@ -38,7 +36,7 @@ Supply finite text input. Inspect the exit code and both streams before acceptin
 The language subset supports functions, loops, exceptions and text files. Integers fit signed 64 bits.
 Classes, comprehensions and native extensions fall outside the subset. Select optional embedded packages per call.
 
-## Next steps
+### Next steps
 
 Reserve at least 5 MiB per SDK invocation. Limit each source module and each output stream to 64 KiB.
 An interrupted invocation cannot resume after process loss. Inspect earlier writes before deciding whether to start another call.
@@ -46,3 +44,7 @@ An interrupted invocation cannot resume after process loss. Inspect earlier writ
 Run the [TypeScript](https://github.com/wevm/zembed/blob/main/bindings/ts/examples/python.ts),
 [Zig](https://github.com/wevm/zembed/blob/main/examples/python.zig) or
 [Rust](https://github.com/wevm/zembed/blob/main/bindings/rust/examples/python.rs) example.
+
+> **Choose packages per call.**
+>
+> [Python libraries](#python-libraries) add operations, not access to [private files](#files) or host resources.
