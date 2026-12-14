@@ -408,6 +408,8 @@ Apply its writing rules, not its dictionary.
 
 ## Learned facts
 
+- **Node and Vitest assign different offsets to TypeScript.** Send `NODE_V8_COVERAGE` for crash workers to their own temporary directory, as `Recovery.test.ts` does. Mixing the maps cut line coverage from 95.98% to 79.89% on the same 151 tests. Keep Chrome coverage in the Vitest directory for the store suite.
+
 - **Binaryen 133 can emit experimental instructions with `--all-features`.** Node 26.13.1 rejected the shell image with `invalid heap type 'exact'`. The volume builds name the features they use instead.
 
 - **ReleaseSafe fills undefined stack buffers.** Zig 0.17.1 wrote 4 KiB of `0xaa` on every `Volume.apply`, even for absolute paths. Check the generated code before putting a large scratch array on a hot path.

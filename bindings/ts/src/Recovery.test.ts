@@ -7,6 +7,10 @@ import { Os, Recovery } from 'zembed'
 
 const cat = { id: 'copy', name: 'cat', stdin: Uint8Array.of(65, 66) } as const
 const pipe = { ...cat, name: 'pipe' } as const
+const scripts = [
+  { grants: 4, name: 'python', source: 'x = 40\nprint(x + 2)', stdout: '42\n' },
+  { grants: 8, name: 'sh', source: 'printf hi | cat', stdout: 'hi' },
+] as const
 
 describe('createStored', () => {
   test('denies ambient programs and requires both grants for a pipeline', async () => {
@@ -66,6 +70,64 @@ describe('createStored', () => {
   })
 })
 
+describe('spawnScript', () => {
+  test('retains a failed interpreter receipt after integer overflow', async () => {
+    const store = Recovery.memory()
+    const os = await Os.createStored({ grants: 4, store })
+    const source = new TextEncoder().encode('print(1)\nprint(9223372036854775807 + 1)')
+    await os.spawnScript({ id: 'sum', name: 'python', source })
+    const result = await os.wait('sum')
+    expect(result.status).toBe('failed')
+    expect(result.stdout).toStrictEqual(Uint8Array.of(49, 10))
+    const next = await Os.restoreStored({ grants: 4, store })
+    expect(await next.wait('sum')).toStrictEqual(result)
+  })
+
+  test.each(scripts)('cannot recover a removed $name grant', async (script) => {
+    const store = Recovery.memory()
+    const os = await Os.createStored({ grants: 15, store })
+    const grants = script.name === 'python' ? 11 : 7
+    await os.scope({ fuel: 100, grants })
+    const next = await Os.restoreStored({ grants: 15, store, takeover: true })
+    const child = await next.fork({ fuel: 100, grants: 15, id: 'child' })
+    const source = new TextEncoder().encode(script.source)
+    for (const owner of [next, child]) {
+      await expect(
+        owner.spawnScript({ id: 'copy', name: script.name, source }),
+      ).rejects.toMatchObject({
+        code: 'permission-denied',
+      })
+      await owner.spawn(cat)
+    }
+  })
+
+  test('rejects extra capabilities and nonportable source without publishing', async () => {
+    const store = Recovery.memory()
+    const os = await Os.createStored({ grants: 15, store })
+    const before = await store.load('default')
+    const source = new TextEncoder().encode('import os'.padEnd(4096))
+    const python = { id: 'copy', name: 'python', source } as const
+    const unsupported = { code: 'not-checkpointable' }
+    await expect(os.spawnScript(python)).rejects.toMatchObject(unsupported)
+    for (const line of ['cat /work/input', 'printf hi > out', 'echo $HOME', 'curl example.org']) {
+      const source = new TextEncoder().encode(line)
+      await expect(os.spawnScript({ id: 'copy', name: 'sh', source })).rejects.toMatchObject(
+        unsupported,
+      )
+    }
+    const shell = new TextEncoder().encode('printf hi | cat')
+    await expect(
+      // @ts-expect-error The portable shell accepts no stdin.
+      os.spawnScript({ id: 'copy', name: 'sh', source: shell, stdin: cat.stdin }),
+    ).rejects.toMatchObject(unsupported)
+    // @ts-expect-error No ambient interpreter.
+    await expect(os.spawnScript({ ...python, name: 'bash' })).rejects.toMatchObject(unsupported)
+    const oversized = { ...python, source: new Uint8Array(4097) }
+    await expect(os.spawnScript(oversized)).rejects.toMatchObject({ code: 'invalid' })
+    expect(await store.load('default')).toStrictEqual(before)
+  })
+})
+
 describe('fork', () => {
   test('keeps the parent independent after the child exhausts its inherited budget', async () => {
     using db = new Sqlite.DatabaseSync(':memory:')
@@ -82,14 +144,14 @@ describe('fork', () => {
     expect(await child.wait('copy')).toStrictEqual(limited)
     expect(await store.load('default')).toStrictEqual(before)
     expect(await os.wait('copy')).toMatchObject({ status: 'exited', stdout: pipe.stdin })
-    const restored = await Os.restore({ grants: 3, id: options.id, store })
+    const restored = await Os.restoreStored({ grants: 3, id: options.id, store })
     expect(await restored.wait('copy')).toStrictEqual(limited)
   })
 
   test('rejects a stale source without creating a child', async () => {
     const store = Recovery.memory()
     const os = await Os.createStored({ grants: 1, store })
-    await Os.restore({ grants: 1, store, takeover: true })
+    await Os.restoreStored({ grants: 1, store, takeover: true })
     await expect(os.fork({ fuel: 10, grants: 1, id: 'child' })).rejects.toMatchObject({
       code: 'ownership-lost',
     })
@@ -112,7 +174,7 @@ describe('scope', () => {
   test('cannot overwrite a takeover with a stale policy', async () => {
     const store = Recovery.memory()
     const os = await Os.createStored({ grants: 3, store })
-    const next = await Os.restore({ grants: 3, store, takeover: true })
+    const next = await Os.restoreStored({ grants: 3, store, takeover: true })
     await expect(os.scope({ fuel: 1, grants: 0 })).rejects.toMatchObject({
       code: 'ownership-lost',
     })
@@ -131,8 +193,8 @@ describe('scope', () => {
     await os.spawn(cat)
     await os.scope({ fuel: 1, grants: 1 })
     await os.suspend()
-    await expect(Os.restore({ store })).rejects.toMatchObject({ code: 'permission-denied' })
-    const next = await Os.restore({ grants: 3, store })
+    await expect(Os.restoreStored({ store })).rejects.toMatchObject({ code: 'permission-denied' })
+    const next = await Os.restoreStored({ grants: 3, store })
     expect(await next.wait('copy')).toMatchObject({ fuel: 1, status: 'limited' })
     await child.spawn(cat)
     expect(await child.wait('copy')).toMatchObject({ fuel: 2, status: 'limited' })
@@ -170,7 +232,7 @@ describe('scope', () => {
       { grants: 1 },
       { fuel: 0, grants: 1 },
       { fuel: 1000001, grants: 1 },
-      { fuel: 1, grants: 4 },
+      { fuel: 1, grants: 16 },
       { fuel: 1, grants: 1.5 },
     ] as const) {
       // @ts-expect-error Reject incomplete and out-of-range policies from JavaScript.
@@ -189,22 +251,34 @@ describe('scope', () => {
   })
 })
 
-describe('restore', () => {
+describe('restoreStored', () => {
+  test.each([16256, 16257])(
+    'rejects a malformed %i-byte head without publication',
+    async (size) => {
+      const store = Recovery.memory()
+      const head = new Uint8Array(size)
+      await store.compareExchange({ expected: null, head, id: 'default' })
+      const before = await store.load('default')
+      await expect(Os.restoreStored({ store })).rejects.toMatchObject({ code: 'storage' })
+      expect(await store.load('default')).toStrictEqual(before)
+    },
+  )
+
   test('demands fresh grants and narrows fuel after a clean release', async () => {
     const store = Recovery.memory()
     const options = { grants: 3, id: 'test-1', store } as const
-    await expect(Os.restore(options)).rejects.toMatchObject({ code: 'not-found' })
+    await expect(Os.restoreStored(options)).rejects.toMatchObject({ code: 'not-found' })
     const os = await Os.createStored(options)
     await os.spawn(pipe)
     await os.step()
     await os.suspend()
     await expect(os.step()).rejects.toMatchObject({ code: 'ownership-lost' })
     const released = await store.load(options.id)
-    await expect(Os.restore({ ...options, grants: 1 })).rejects.toMatchObject({
+    await expect(Os.restoreStored({ ...options, grants: 1 })).rejects.toMatchObject({
       code: 'permission-denied',
     })
     expect(await store.load(options.id)).toStrictEqual(released)
-    const next = await Os.restore({ ...options, fuel: 1 })
+    const next = await Os.restoreStored({ ...options, fuel: 1 })
     expect(await next.wait('copy')).toMatchObject({ fuel: 1, status: 'limited' })
   })
 
@@ -228,8 +302,8 @@ describe('restore', () => {
       },
     }
     const claims = await Promise.allSettled([
-      Os.restore({ grants: 3, store: race }),
-      Os.restore({ grants: 3, store: race }),
+      Os.restoreStored({ grants: 3, store: race }),
+      Os.restoreStored({ grants: 3, store: race }),
     ])
     const winners = claims.filter((result) => result.status === 'fulfilled')
     expect(winners).toHaveLength(1)
@@ -247,14 +321,14 @@ describe('restore', () => {
     const options = { grants: 3, store: Recovery.sqlite(db) } as const
     const os = await Os.createStored(options)
     await os.spawn(pipe)
-    await expect(Os.restore(options)).rejects.toMatchObject({ code: 'busy' })
-    const next = await Os.restore({ ...options, takeover: true })
+    await expect(Os.restoreStored(options)).rejects.toMatchObject({ code: 'busy' })
+    const next = await Os.restoreStored({ ...options, takeover: true })
     await next.step()
     await expect(os.step()).rejects.toMatchObject({ code: 'ownership-lost' })
     await expect(os.getJob('copy')).rejects.toMatchObject({ code: 'ownership-lost' })
     const receipt = await next.wait('copy')
     expect(receipt).toMatchObject({ status: 'exited', stdout: pipe.stdin })
-    const retained = await Os.restore(options)
+    const retained = await Os.restoreStored(options)
     expect(await retained.wait('copy')).toStrictEqual(receipt)
   })
 
@@ -263,7 +337,7 @@ describe('restore', () => {
     const os = await Os.createStored(options)
     await os.spawn(cat)
     const result = await os.wait('copy')
-    const next = await Os.restore(options)
+    const next = await Os.restoreStored(options)
     await expect(os[action]('copy')).rejects.toMatchObject({ code: 'ownership-lost' })
     expect(await next.getJob('copy')).toStrictEqual(result)
   })
@@ -296,35 +370,67 @@ describe('restore', () => {
     await expect(os.spawn(cat)).rejects.toMatchObject({ code: 'ownership-lost' })
   })
 
-  test.each(['output', 'reservation'])('recovers unacknowledged %s after SIGKILL', async (cut) => {
-    const dir = Fs.mkdtempSync(Path.join(import.meta.dirname, 'recovery-'))
-    try {
-      const path = Path.join(dir, 'owner.sqlite')
-      const child = Child.spawnSync(
-        process.execPath,
-        ['--import', './scripts/resolve.ts', 'test/RecoveryKill.ts', path, cut],
-        { encoding: 'utf8', timeout: 5000 },
-      )
-      expect(child.signal, child.stderr).toBe('SIGKILL')
-      using db = new Sqlite.DatabaseSync(path)
-      const options = { grants: 3, store: Recovery.sqlite(db) } as const
-      await expect(Os.restore(options)).rejects.toMatchObject({ code: 'busy' })
-      const next = await Os.restore({ ...options, takeover: true })
-      expect(await next.getJob('copy')).toStrictEqual({
-        fuel: cut === 'output' ? 5 : 6,
-        status: 'running',
-        stdout: Uint8Array.of(65),
-      })
-      const control = await Os.createStored({ ...options, id: 'control' })
-      await control.spawn(pipe)
-      const baseline = await control.wait('copy')
-      expect(await next.wait('copy')).toStrictEqual({
-        fuel: baseline.fuel + Number(cut === 'reservation'),
-        status: 'exited',
-        stdout: pipe.stdin,
-      })
-    } finally {
-      Fs.rmSync(dir, { force: true, recursive: true })
-    }
-  })
+  test.each(['output', 'reservation', 'python', 'sh'])(
+    'recovers unacknowledged %s after SIGKILL',
+    async (cut) => {
+      const dir = Fs.mkdtempSync(Path.join(import.meta.dirname, 'recovery-'))
+      try {
+        const path = Path.join(dir, 'owner.sqlite')
+        const child = Child.spawnSync(
+          process.execPath,
+          ['--import', './scripts/resolve.ts', 'test/RecoveryKill.ts', path, cut],
+          {
+            encoding: 'utf8',
+            // Node and Vitest assign different offsets to the same TypeScript sources.
+            env: { NODE_V8_COVERAGE: process.env.NODE_V8_COVERAGE ? dir : '' },
+            timeout: 5000,
+          },
+        )
+        expect(child.signal, child.stderr).toBe('SIGKILL')
+        using db = new Sqlite.DatabaseSync(path)
+        const store = Recovery.sqlite(db)
+        const script = scripts.find((item) => item.name === cut)
+        const options = { grants: script?.grants ?? 3, store } as const
+        await expect(Os.restoreStored(options)).rejects.toMatchObject({ code: 'busy' })
+        if (script)
+          await expect(
+            Os.restoreStored({ grants: 3, store, takeover: true }),
+          ).rejects.toMatchObject({
+            code: 'permission-denied',
+          })
+        const next = await Os.restoreStored({ ...options, takeover: true })
+        const control = await Os.createStored({ ...options, id: 'control' })
+        if (script) {
+          expect(await next.getJob('copy')).toStrictEqual({
+            fuel: 1,
+            status: 'running',
+            stdout: new Uint8Array(),
+          })
+          const source = new TextEncoder().encode(script.source)
+          await control.spawnScript({ id: 'copy', name: script.name, source })
+          const baseline = await control.wait('copy')
+          expect(await next.wait('copy')).toStrictEqual({
+            fuel: baseline.fuel,
+            status: 'exited',
+            stdout: new TextEncoder().encode(script.stdout),
+          })
+          return
+        }
+        expect(await next.getJob('copy')).toStrictEqual({
+          fuel: cut === 'output' ? 5 : 6,
+          status: 'running',
+          stdout: Uint8Array.of(65),
+        })
+        await control.spawn(pipe)
+        const baseline = await control.wait('copy')
+        expect(await next.wait('copy')).toStrictEqual({
+          fuel: baseline.fuel + Number(cut === 'reservation'),
+          status: 'exited',
+          stdout: pipe.stdin,
+        })
+      } finally {
+        Fs.rmSync(dir, { force: true, recursive: true })
+      }
+    },
+  )
 })

@@ -20,3 +20,15 @@ must fit in 256 KiB of JSON. Fuel defaults to 10,000,000 units or the lower view
 Use `os.scope` to narrow file permissions or lower the fuel ceiling. A program list of
 `Some(vec!["py".into()])` keeps Python but denies all files. Rust serializes Python runs across
 owners because the interpreter shares its buffers.
+
+## Portable jobs
+
+`Os::create_stored` and `Os::restore_stored` use a `Store` for checkpoints, not permissions.
+Set `Options::grants` separately on both calls. `Machine::spawn_script` accepts up to 4096 source
+bytes without stdin or host access. Portable `python` requires grant 4 and `sh` requires grant 8.
+
+```sh
+# Transfer a checkpoint after one step and print the resumed job's stdout.
+cargo run --example recovery -- create-python | cargo run --example recovery -- resume-python
+cargo run --example recovery -- create-sh | cargo run --example recovery -- resume-sh
+```

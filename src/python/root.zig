@@ -1,4 +1,4 @@
-//! A bounded Python machine. Frames survive slices and host waits, never process loss.
+//! A bounded Python machine. Only the closed PY-011 subset admits portable checkpoints.
 //! The supported subset uses signed 64-bit integers and finite text streams.
 const std = @import("std");
 const v = @import("value.zig");
@@ -7,6 +7,7 @@ const compiler = @import("compiler.zig");
 const ops = @import("ops.zig");
 const calls = @import("calls.zig");
 const delivery = @import("delivery.zig");
+pub const continuation = @import("continuation.zig");
 const Value = v.Value;
 const Bytes = []const u8;
 pub const Error = v.Error;

@@ -16,6 +16,35 @@ const assert = std.debug.assert;
 
 pub const Error = runtime.Error || error{Syntax};
 pub const Options = runtime.Options;
+pub const local = @import("local.zig");
+const portable = @import("portable.zig");
+pub const Slice = portable.Request;
+pub const Step = portable.Step;
+pub const max_head = portable.max_head;
+
+/// Keep output separate from inputs. Intent access borrows options, other spans borrow output.
+pub fn advance(allocator: Allocator, request: Slice, output: []u8) portable.Error!Step {
+    const options = request.options;
+    if (options.source.len >= options.fuel) return error.Limit;
+    const list = options.programs orelse return error.Denied;
+    if (list.len > 256) return error.Limit;
+    for (list) |name| if (name.len > 256) return error.Limit;
+    if (!contains(list, "sh")) return error.Denied;
+    const size = @min(options.memory, 8 << 20);
+    if (size == 0) return error.Limit;
+    const ptr = allocator.rawAlloc(size, .@"8", @returnAddress()) orelse return error.OutOfMemory;
+    defer allocator.rawFree(ptr[0..size], .@"8", @returnAddress());
+    var fixed = std.heap.FixedBufferAllocator.init(ptr[0..size]);
+    const gpa = fixed.allocator();
+    const commands = try grammar.parse(gpa, options.source);
+    var scan: Scan = .{ .gpa = gpa, .programs = options.programs };
+    return switch (try scan.decide(commands, true)) {
+        .deny => error.Denied,
+        .reject => error.Unsupported,
+        .dispatch => portable.advance(gpa, commands, request, output),
+        .inspect => unreachable,
+    };
+}
 
 const Storage = struct {
     allocator: Allocator,
@@ -86,9 +115,7 @@ pub fn run(allocator: Allocator, options: Options, comptime execute: bool) Error
     const gpa = fixed.allocator();
     const commands = try grammar.parse(gpa, options.source);
     var scan: Scan = .{ .gpa = gpa, .programs = options.programs };
-    try scan.walk(commands);
-    const supported = scan.reasons.items.len == 0;
-    switch (admission.decide(supported, scan.denied, execute)) {
+    switch (try scan.decide(commands, execute)) {
         .deny => return error.Denied,
         .reject => return error.Unsupported,
         .inspect => {
@@ -97,7 +124,7 @@ pub fn run(allocator: Allocator, options: Options, comptime execute: bool) Error
                 .commands = scan.names.items,
                 .missing = scan.missing.items,
                 .reasons = scan.reasons.items,
-                .supported = supported,
+                .supported = scan.reasons.items.len == 0,
                 .storage = storage,
             };
         },
@@ -122,6 +149,11 @@ const Scan = struct {
     reasons: std.ArrayList(Reason) = .empty,
     functions: std.ArrayList(Bytes) = .empty,
     denied: bool = false,
+
+    inline fn decide(scan: *Scan, commands: []const Command, comptime execute: bool) Error!admission.Decision {
+        try scan.walk(commands);
+        return admission.decide(scan.reasons.items.len == 0, scan.denied, execute);
+    }
 
     fn reason(self: *Scan, code: Bytes, offset: u32) Error!void {
         if (equal(code, "denied")) self.denied = true;

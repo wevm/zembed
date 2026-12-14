@@ -6,7 +6,7 @@ const expect = std.testing.expect;
 
 const Host = struct {
     buf: []u8,
-    head: [8192]u8 = undefined,
+    head: [recovery.capacity]u8 = undefined,
     len: u32 = 0,
 
     fn call(self: *Host, op: u32, input: []const u8, expected: u32) ![]const u8 {
@@ -16,7 +16,7 @@ const Host = struct {
         buf[64] = 'j';
         @memcpy(buf[128..][0..self.len], self.head[0..self.len]);
         @memcpy(buf[128 + self.len ..][0..input.len], input);
-        const status = recovery.recovery_run(buf.ptr, op, self.len, @intCast(input.len), 64, 3);
+        const status = recovery.recovery_run(buf.ptr, op, self.len, @intCast(input.len), 64, 15);
         try std.testing.expectEqual(expected, status);
         if (status != 0) return "";
         const n = std.mem.readInt(u32, buf[0..4], .little);
@@ -31,21 +31,27 @@ const Host = struct {
 
 fn drive(buf: []u8, op: u32, input: []const u8, cut: u32) !u32 {
     var host: Host = .{ .buf = buf };
+    const output = switch (op) {
+        12 => "42\n",
+        13 => "hi",
+        else => input,
+    };
     _ = try host.call(0, "", 0);
     _ = try host.call(op, input, 0);
     _ = try host.call(op, input, 3);
     var lost: u32 = 0;
     for (0..32) |i| {
-        // The wire image contains only the header, three fixed frames with cursors and stdin.
-        try expect(host.len == 180 + 37 + input.len);
-        try std.testing.expectEqualSlices(u8, input, host.head[217..host.len]);
+        if (op < 12) {
+            try expect(host.len == 180 + 37 + input.len);
+            try std.testing.expectEqualSlices(u8, input, host.head[217..host.len]);
+        }
         const receipt = try host.call(6, "", 0);
         const used = std.mem.readInt(u32, receipt[1..5], .little);
         try expect(used == i + lost);
-        try expect(std.mem.startsWith(u8, input, receipt[5..]));
+        try expect(std.mem.startsWith(u8, output, receipt[5..]));
         if (receipt[0] != 0) {
             try expect(receipt[0] == 1);
-            try std.testing.expectEqualSlices(u8, input, receipt[5..]);
+            try std.testing.expectEqualSlices(u8, output, receipt[5..]);
             const saved = host.head;
             _ = try host.call(5, "", 0);
             try std.testing.expectEqualSlices(u8, saved[0..host.len], host.head[0..host.len]);
@@ -113,6 +119,14 @@ pub fn main(init: std.process.Init) !void {
                 try expect(steps == try drive(buf, op, bytes, @intCast(cut)));
                 schedules += 1;
             }
+        }
+    }
+    for ([_]u32{ 12, 13 }, [_][]const u8{ "x = 40\nprint(x + 2)", "printf hi | cat" }) |op, source| {
+        const steps = try drive(buf, op, source, 99);
+        try expect(steps > 1);
+        for (0..2 * steps) |cut| {
+            try expect(steps == try drive(buf, op, source, @intCast(cut)));
+            schedules += 1;
         }
     }
     std.debug.print("recovery: {d} checkpoint and reservation cuts\n", .{schedules});

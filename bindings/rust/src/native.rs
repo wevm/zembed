@@ -267,7 +267,7 @@ pub(crate) fn recover<'a>(
     options: crate::recovery::Options<'_>,
 ) -> Result<&'a [u8], crate::recovery::Error> {
     use crate::recovery::{CAPACITY, Error, MAX_HEAD};
-    if buffer.len() != CAPACITY as usize || head_len > MAX_HEAD {
+    if buffer.len() != CAPACITY as usize || head_len.saturating_add(input_len) > MAX_HEAD {
         return Err(Error::Storage);
     }
     // SAFETY: The bridge borrows this exclusive 16 KiB buffer only until return. It validates

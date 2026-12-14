@@ -219,6 +219,26 @@ const note = new TextDecoder().decode(result.stderr)
 console.log(`${result.stdout.length} bytes, stderr: ${note}, exit: ${result.code}`)
 ```
 
+### Durable jobs
+
+`Os.restoreStored` resumes one [stored job](specs/core/009-recovery/README.md) from a checkpoint. The store supplies bytes, not grants. Grant `4` permits scalar Python and `8` permits a restricted shell pipeline. Neither permits host access.
+
+```ts
+// Release after one poll and pass only the store to the next owner.
+import { Os, Recovery } from 'zembed'
+
+const store = Recovery.memory()
+const os = await Os.createStored({ grants: 8, store })
+const source = new TextEncoder().encode('printf hi | cat')
+await os.spawnScript({ id: 'copy', name: 'sh', source })
+await os.step()
+await os.suspend()
+const next = await Os.restoreStored({ grants: 8, store })
+console.log(new TextDecoder().decode((await next.wait('copy')).stdout)) // hi
+```
+
+The [TypeScript](bindings/ts/examples/recovery.ts), [Zig](examples/recovery.zig) and [Rust](bindings/rust/examples/recovery.rs) examples exchange the same checkpoint.
+
 ### Filesystem
 
 The [filesystem program](specs/core/002-volume/README.md#file-surfaces) exposes a private `/work` to the harness without an interpreter. Views share files until the owner closes. The tree never touches host files or enters JavaScript snapshots.

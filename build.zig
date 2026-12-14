@@ -210,6 +210,7 @@ pub fn build(b: *std.Build) void {
         .optimize = optimize,
     });
     const shell = shellModule(b, volume, kernel);
+    const python_vm = b.createModule(.{ .root_source_file = b.path("src/python/root.zig") });
     const utility_jobs = utilityModule(b, shell);
     const recovery = b.createModule(.{
         .root_source_file = b.path("src/recovery/bridge.zig"),
@@ -217,6 +218,8 @@ pub fn build(b: *std.Build) void {
         .optimize = optimize,
     });
     recovery.addImport("kernel", kernel);
+    recovery.addImport("shell", shell);
+    recovery.addImport("python_vm", python_vm);
     recovery.addImport("utility_jobs", utility_jobs);
     const net_kernel = b.createModule(.{ .root_source_file = b.path("src/net/kernel.zig") });
     const sdk = b.addModule("sdk", .{
@@ -226,7 +229,7 @@ pub fn build(b: *std.Build) void {
         .imports = &.{
             .{ .name = "backend", .module = cell },
             .{ .name = "files", .module = volume },
-            .{ .name = "python_vm", .module = b.createModule(.{ .root_source_file = b.path("src/python/root.zig") }) },
+            .{ .name = "python_vm", .module = python_vm },
             .{ .name = "shell", .module = shell },
             .{ .name = "utility_jobs", .module = utility_jobs },
             .{ .name = "mount", .module = b.createModule(.{ .root_source_file = b.path("src/mount/root.zig") }) },
@@ -271,10 +274,12 @@ pub fn build(b: *std.Build) void {
         .unwind_tables = .none,
     }) });
     durable.root_module.addImport("kernel", wasm_kernel);
+    durable.root_module.addImport("shell", wasm_shell);
+    durable.root_module.addImport("python_vm", b.createModule(.{ .root_source_file = b.path("src/python/root.zig") }));
     durable.root_module.addImport("utility_jobs", wasm_utilities);
     durable.entry = .disabled;
     durable.rdynamic = true;
-    durable.stack_size = 128 << 10;
+    durable.stack_size = 512 << 10;
     const compress = b.addSystemCommand(&.{ wasm_opt, "-Oz", "--strip-debug", "--strip-producers", "--all-features", "--disable-custom-descriptors" });
     compress.addArtifactArg(durable);
     compress.addArg("-o");

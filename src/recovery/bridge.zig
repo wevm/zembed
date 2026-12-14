@@ -3,14 +3,71 @@
 const std = @import("std");
 const protocol = @import("protocol.zig");
 const program = @import("program.zig");
+const python = @import("python_vm").continuation;
+const shell = @import("shell").local;
 const Sha = std.crypto.hash.sha2.Sha256;
 pub const capacity = 16 << 10;
 const prefix = 128;
 const max_input = 4096;
 const magic = "ZJOB0002";
 const Id = [64]u8;
-const Op = enum(u32) { create, cat, reserve, advance, suspend_job, restore, inspect, takeover, cancel, pipe, scope, fork };
+const Op = enum(u32) { create, cat, reserve, advance, suspend_job, restore, inspect, takeover, cancel, pipe, scope, fork, python, sh };
 const Error = error{ Invalid, NotFound, Busy, Lost, Nonportable, Denied, Storage, Limited };
+
+// The grant requirement pins the decoder. No failed decode falls back to source execution.
+const Kind = enum(u8) {
+    cat = 1,
+    pipe = 3,
+    python = 4,
+    sh = 8,
+
+    fn codec(comptime kind: Kind) type {
+        return if (kind == .python) python else shell;
+    }
+
+    fn check(kind: Kind, body: []const u8, charge: u32, status: u8) bool {
+        const exited = status == 1 or status == 4;
+        if (status == 4 and kind != .python) return false;
+        if (kind == .python and exited) {
+            const result = python.result(body) orelse return false;
+            if ((result.code != 0) != (status == 4)) return false;
+        }
+        return switch (kind) {
+            .cat, .pipe => program.valid(body, kind == .pipe, charge, exited),
+            inline .python, .sh => |k| k.codec().valid(body, charge, exited),
+        };
+    }
+
+    fn start(kind: Kind, body: []u8, input: []const u8) Error!u32 {
+        return switch (kind) {
+            .cat, .pipe => program.start(body, input, kind == .pipe) orelse error.Limited,
+            inline .python, .sh => |k| k.codec().start(body, input) orelse error.Nonportable,
+        };
+    }
+
+    fn advance(kind: Kind, body: []u8, len: u32) Error!program.Progress {
+        switch (kind) {
+            .cat, .pipe => return program.advance(body, len, kind == .pipe) orelse error.Storage,
+            inline .python, .sh => |k| {
+                const step = k.codec().advance(body, len) orelse return error.Nonportable;
+                if (k == .python and step.exited) {
+                    const result = python.result(body[0..step.len]) orelse return error.Nonportable;
+                    if (result.code != 0) return .{ .length = step.len, .status = 4 };
+                }
+                return .{ .length = step.len, .status = @intFromBool(step.exited) };
+            },
+        }
+    }
+
+    fn output(kind: Kind, body: []const u8) ?[]const u8 {
+        return switch (kind) {
+            .cat, .pipe => program.output(body),
+            .python => python.output(body),
+            // The validated shell frame exposes stdout only after its final poll.
+            .sh => shell.output(body) orelse "",
+        };
+    }
+};
 
 // Keep all offsets independent of the host ABI. Never dump native padding or addresses.
 const Header = extern struct {
@@ -39,19 +96,19 @@ const Header = extern struct {
         const state = std.enums.fromInt(protocol.State, self.phase) orelse return error.Storage;
         const ceiling = read(&self.ceiling);
         if (ceiling == 0 or ceiling > 1_000_000 or read(&self.charge) > ceiling or
-            self.grants > 3 or self.status > 3 or (self.status != 0) != (state == .terminal))
+            self.grants > 15 or self.status > 4 or (self.status != 0) != (state == .terminal))
             return error.Storage;
         if (state == .idle) {
             if (bytes.len != @sizeOf(Header) or self.required != 0 or read(&self.charge) != 0 or
                 !std.mem.allEqual(u8, &self.job, 0)) return error.Storage;
             return;
         }
-        if (!valid(self.job) or (self.required != 1 and self.required != 3) or
-            self.required & self.grants != self.required) return error.Storage;
+        const kind = std.enums.fromInt(Kind, self.required) orelse return error.Storage;
+        if (!valid(self.job) or self.required & self.grants != self.required) return error.Storage;
         const paid = read(&self.charge);
         if (state == .reserved and paid == 0) return error.Storage;
         const completed = paid - @as(u32, @intFromBool(state == .reserved));
-        if (!program.valid(bytes[@sizeOf(Header)..], self.required == 3, completed, self.status == 1))
+        if (!kind.check(bytes[@sizeOf(Header)..], completed, self.status))
             return error.Storage;
     }
 
@@ -105,18 +162,20 @@ fn valid(id: Id) bool {
 
 fn mutate(h: *Header, op: Op, body: []u8, len: u32, id: Id, stdin: []const u8) Error!u32 {
     switch (op) {
-        .cat, .pipe => {
+        inline .cat, .pipe, .python, .sh => |action| {
             if (!valid(id)) return error.Invalid;
             try h.transition(.spawn);
-            h.required = if (op == .pipe) 3 else 1;
+            const kind = @field(Kind, @tagName(action));
+            h.required = @backingInt(kind);
             if (h.grants & h.required != h.required) return error.Denied;
             h.job = id;
-            return program.start(body, stdin, op == .pipe) orelse error.Limited;
+            return kind.start(body, stdin);
         },
         .reserve => try h.reserve(),
         .advance => {
             if (h.phase != @backingInt(protocol.State.reserved)) return error.Lost;
-            const progress = program.advance(body, len, h.required == 3) orelse return error.Storage;
+            const kind: Kind = @fromBackingInt(h.required);
+            const progress = try kind.advance(body, len);
             h.status = progress.status;
             if (h.status == 0 and read(&h.charge) == read(&h.ceiling)) h.status = 2;
             try h.transition(if (h.status == 0) .checkpoint else .finish);
@@ -136,9 +195,9 @@ fn mutate(h: *Header, op: Op, body: []u8, len: u32, id: Id, stdin: []const u8) E
 fn propose(buf: []u8, op: Op, size: u32, input: u32, fuel: u32, grants: u8) Error!void {
     const machine = buf[0..64].*;
     const id = buf[64..128].*;
-    if (!valid(machine) or fuel == 0 or fuel > 1_000_000 or grants > 3) return error.Invalid;
-    if (input != 0 and op != .cat and op != .pipe) return error.Invalid;
-    const head = buf[prefix .. capacity - max_input];
+    if (!valid(machine) or fuel == 0 or fuel > 1_000_000) return error.Invalid;
+    if (input != 0 and op != .cat and op != .pipe and op != .python and op != .sh) return error.Invalid;
+    const head = buf[prefix..];
     const h: *Header = @ptrCast(head.ptr);
     const fixed = @sizeOf(Header);
     var length = size;
@@ -166,7 +225,8 @@ fn propose(buf: []u8, op: Op, size: u32, input: u32, fuel: u32, grants: u8) Erro
             },
             .inspect => {
                 if (!valid(id) or !std.mem.eql(u8, &id, &h.job)) return error.NotFound;
-                const stdout = program.output(body[0 .. size - fixed]) orelse return error.Storage;
+                const kind: Kind = @fromBackingInt(h.required);
+                const stdout = kind.output(body[0 .. size - fixed]) orelse return error.Storage;
                 buf[4] = h.status;
                 buf[5..9].* = h.charge;
                 @memmove(buf[9..][0..stdout.len], stdout);
@@ -175,9 +235,9 @@ fn propose(buf: []u8, op: Op, size: u32, input: u32, fuel: u32, grants: u8) Erro
             },
             .create => unreachable,
             else => {
-                const stdin = buf[capacity - max_input ..][0..input];
-                if (input != 0) @memmove(stdin, buf[prefix + size ..][0..input]);
-                length = fixed + try mutate(h, op, body, size - fixed, id, stdin);
+                var scratch: [max_input]u8 = undefined;
+                @memcpy(scratch[0..input], head[size..][0..input]);
+                length = fixed + try mutate(h, op, body, size - fixed, id, scratch[0..input]);
             },
         }
     }
@@ -195,7 +255,7 @@ pub export fn recovery_run(
     fuel: u32,
     grants: u32,
 ) callconv(.c) u32 {
-    if (head_len > capacity - prefix - max_input or input_len > max_input or grants > 3) return 1;
+    if (input_len > max_input or head_len > capacity - prefix - input_len or grants > 15) return 1;
     const action = std.enums.fromInt(Op, op) orelse return 1;
     propose(buffer[0..capacity], action, head_len, input_len, fuel, @intCast(grants)) catch |err| {
         return switch (err) {

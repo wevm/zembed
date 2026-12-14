@@ -25,7 +25,7 @@ import type {
 } from './programs/index.js'
 import type { Shell } from './Shell.js'
 
-export { createStored, restore } from './Recovery.js'
+export { createStored, restoreStored } from './Recovery.js'
 
 /** Effective grants for this view. */
 export type Capabilities = {

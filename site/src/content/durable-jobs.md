@@ -1,6 +1,6 @@
 # Durable jobs
 
-A stored machine runs one finite byte copy or a pipeline of two copies. Each step saves its cost before work and its output before return. A replacement owner resumes the pipe without starting the command again.
+A stored machine runs one finite copy, pipeline or restricted script. Each step saves its cost before work and its output before return. A replacement owner resumes the saved computation without starting the command again.
 
 ## Release a job after one byte
 
@@ -19,12 +19,34 @@ for (let i = 0; i < 5; i++) await os.step()
 console.log((await os.getJob('copy')).stdout) // A
 await os.suspend()
 
-const next = await Os.restore({ grants: 3, store })
+const next = await Os.restoreStored({ grants: 3, store })
 console.log((await next.wait('copy')).stdout) // AB
 db.close()
 ```
 
 The reader consumed `A` before release. Its next read returns `B`. `wait` returns the complete output, including the saved prefix. Treat a receipt as a snapshot, not another chunk to append.
+
+## Resume a script
+
+Use `Os.restoreStored` in Zig and TypeScript or `Os::restore_stored` in Rust for jobs. File stores and job stores have distinct contracts. A store supplies no grants. Each owner must authorize the program independently.
+
+```js
+// Grant only the scalar Python interpreter.
+import { Os, Recovery } from 'zembed'
+
+const store = Recovery.memory()
+const os = await Os.createStored({ grants: 4, store })
+const source = new TextEncoder().encode('x = 40\nprint(x + 2)')
+await os.spawnScript({ id: 'sum', name: 'python', source })
+await os.step()
+await os.suspend()
+const next = await Os.restoreStored({ grants: 4, store })
+console.log(new TextDecoder().decode((await next.wait('sum')).stdout)) // 42
+```
+
+Grant `8` permits a restricted `sh` pipeline such as `printf hi | cat`. Both interpreters accept at most 4,096 source bytes and no live input. A fuel unit pays for one continuation step, not a fixed duration. Bound admissions and total wall time separately.
+
+The shell accepts literal `echo`, single-pass `printf` or stdin `cat`, optionally piped to `cat`. It exposes stdout only at exit. Python supports straight-line scalar assignments, integer arithmetic and `print`. A Python runtime error preserves earlier output with status `failed`.
 
 ## Restrict a machine or branch from its checkpoint
 
@@ -41,7 +63,7 @@ await parent.spawn({ id: 'copy', name: 'pipe', stdin: Uint8Array.of(65, 66) })
 for (let i = 0; i < 5; i++) await parent.step()
 const child = await parent.fork({ id: 'branch', fuel: 6, grants: 3 })
 await child.suspend()
-const next = await Os.restore({ id: 'branch', grants: 3, store })
+const next = await Os.restoreStored({ id: 'branch', grants: 3, store })
 console.log(await next.wait('copy')) // Limited at six units with A.
 console.log(await parent.wait('copy')) // Exited at twelve units with AB.
 ```
@@ -52,7 +74,7 @@ The host must authorize both machine IDs and cap the number of branches. Each br
 
 Use a persistent SQLite file instead of `:memory:`. Reserve the connection for the adapter. Keep the same tenant and machine ID across restarts. The machine ID defaults to `default`.
 
-After a crash, authorize replacement separately before passing `takeover: true` to `Os.restore`. A lost reservation still costs one fuel unit. A lower ceiling never refunds work. If an admission reply disappears, call `getJob` with the original job ID instead of repeating `spawn`.
+After a crash, authorize replacement separately before passing `takeover: true` to `Os.restoreStored`. A lost reservation still costs one fuel unit. A lower ceiling never refunds work. If an admission reply disappears, call `getJob` with the original job ID instead of repeating admission.
 
 Discard the old owner after release, a failed publication or `ownership-lost`. Never restore a backup over a live store. A custom store must authenticate its tenant, protect checkpoint integrity and atomically compare and replace one head with a fresh token.
 
@@ -60,6 +82,6 @@ Discard the old owner after release, a failed publication or `ownership-lost`. N
 
 Installing programs grants no host authority. Stored jobs cannot open host files, read the environment, contact the network or dispatch callbacks. The store itself belongs to the host. Never pass the store or takeover policy to guest code.
 
-Do not substitute a shell, private fork, mounted workspace or JavaScript cell for this registry. These require separate continuations and explicit resource grants. An existing cell still needs its own effect journal.
+Never fall back to a host interpreter. A mounted workspace or JavaScript cell needs separate continuations and explicit resource grants. An existing cell still needs its own effect journal. Never resend an uncertain effect.
 
-The [Zig](https://github.com/wevm/zembed/blob/os/recovery-integrated/examples/recovery.zig), [Rust](https://github.com/wevm/zembed/blob/os/recovery-integrated/bindings/rust/examples/recovery.rs) and [TypeScript](https://github.com/wevm/zembed/blob/os/recovery-integrated/bindings/ts/examples/recovery.ts) examples exchange the same checkpoint. `create` writes the released head to stdout. `resume` reads it from stdin and prints `AB`.
+The [Zig](https://github.com/wevm/zembed/blob/os/recovery-programs/examples/recovery.zig), [Rust](https://github.com/wevm/zembed/blob/os/recovery-programs/bindings/rust/examples/recovery.rs) and [TypeScript](https://github.com/wevm/zembed/blob/os/recovery-programs/bindings/ts/examples/recovery.ts) examples exchange the same checkpoint. `create` writes the released head to stdout. `resume` reads it from stdin and prints `AB`. Append `-python` or `-sh` to both commands for scripts.
