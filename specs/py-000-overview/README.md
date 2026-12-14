@@ -10,7 +10,7 @@ could repeat an earlier effect.
 
 ## Design
 
-`python()` registers the interpreter. `os.python.exec` and `python3` select the same program.
+`python()` registers the interpreter. `os.py.exec` and `python3` select the same program.
 Build the parser, compiler, virtual machine and builtins from scratch in Zig. Native and Wasm
 hosts run the same interpreter. Neither target needs a host Python installation.
 

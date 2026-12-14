@@ -95,7 +95,7 @@ Reject duplicate registrations, empty command names and missing top-level progra
 ### Program admission
 
 Each installed interpreter exposes its own namespace. Pass source to `os.js.exec`,
-`os.sh.exec` or `os.python.exec`. Use `os.command` for both host commands and names that
+`os.sh.exec` or `os.py.exec`. Use `os.command` for both host commands and names that
 interpreters register. Check the same program identity for source and command aliases.
 Registration determines which methods exist. A scope can restrict their use.
 
@@ -107,7 +107,7 @@ Resolve names against that registry, never the host's `PATH`. Check each utility
 | --- | --- | --- |
 | [`javascript()`](../js-000-overview/README.md) | `os.js`, `js -e <source>`, optional `ts` | Each cell uses the caller's files, budget and named guest tools. |
 | [`sh()`](../sh-000-overview/README.md) | `os.sh`, `sh`, `cat`, `sort` and other declared utilities | Run Zembed's shell and utilities on kernel files and pipes. Builtins need not be direct commands. |
-| [`python()`](../py-000-overview/README.md) | `os.python`, `python3` | Load Zembed's Python interpreter and modules separately. Advertise supported modules. |
+| [`python()`](../py-000-overview/README.md) | `os.py`, `python3` | Load Zembed's Python interpreter and modules separately. Advertise supported modules. |
 | `command({ name, run })` | `os.command.exec({ name, args })` | A trusted handler receives scoped streams, files, arguments and a stop signal. |
 | [`fs()`](../os-002-volume/README.md#file-surfaces) | `os.fs` | Expose byte and text operations directly. Register no command and start no process. |
 

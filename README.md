@@ -32,7 +32,6 @@ Use only APIs the installed version exports.
 Use Zembed’s JavaScript engine for **Code Mode**. An agent writes a script that calls tools, combines their results and returns just the answer to the harness.
 
 ```ts
-/** Give a fresh JavaScript module access to one host call. @module */
 import { Os } from 'zembed'
 import { javascript } from 'zembed/programs'
 
@@ -68,21 +67,19 @@ Releases through v0.6.6 use the [standalone `Runtime`](bindings/ts/examples/basi
 
 ## Programs
 
-Register programs in `Os.create`, then call their methods on the machine. **Coming soon** marks [proposed APIs](specs/os-001-kernel/README.md#program-admission).
+Register [programs](specs/os-001-kernel/README.md#program-admission) in `Os.create`, then call their methods on the machine.
 
 | Program | Register | Call | Status |
-| :--- | :--- | :--- | :--- |
-| [JavaScript](#javascript) | `javascript()` | `os.js.exec({ source })` | Implemented |
-| [Shell](#shell) | `sh()` | `os.sh.exec({ source })` | Coming soon |
-| [Python](#python) | `python()` | `os.python.exec({ source })` | Coming soon |
-| [Commands](#commands) | `command({ name, run })` | `os.command.exec({ name, args })` | Coming soon |
-| [Filesystem](#filesystem) | `fs()` | `os.fs.readFile({ path })` | Coming soon |
-
-Use `tools` inside `javascript()` to expose [host callbacks](#usage) such as `tools.price()` to agent code. Installing another program does not expose its methods to JavaScript.
+| :--- | :--- | :--- | :---: |
+| [JavaScript](#javascript) | `javascript()` | `os.js.exec({ source })` | ✅ |
+| [Shell](#shell) | `sh()` | `os.sh.exec({ source })` | 🔜 |
+| [Python](#python) | `python()` | `os.py.exec({ source })` | 🔜 |
+| [Commands](#commands) | `command({ name, run })` | `os.command.exec({ name, args })` | 🔜 |
+| [Filesystem](#filesystem) | `fs()` | `os.fs.readFile({ path })` | 🔜 |
 
 ### JavaScript
 
-Run JavaScript in an isolated [cell](specs/js-018-cells/). Use `text()` to send a result back to the harness.
+Run JavaScript in an isolated [cell](specs/js-018-cells/).
 
 ```ts
 // Return 42 as text.
@@ -127,7 +124,7 @@ import { python } from 'zembed/programs'
 
 const os = await Os.create({ programs: [python()] })
 try {
-  const result = await os.python.exec({ source: 'print(sum([19, 23]))' })
+  const result = await os.py.exec({ source: 'print(sum([19, 23]))' })
   console.log(result.stdout)
 } finally {
   await os.close()
