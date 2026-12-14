@@ -1,6 +1,6 @@
 # Private file stores
 
-A store keeps the machine’s private `/work` directory and the results of guarded edits. Without a store, closing the owner discards the files. A store never grants guest JavaScript access to files on the host.
+A store keeps the machine’s private `/work` directory and the results of guarded edits and [fork publications](#forks). Without a store, closing the owner discards the files. A store never grants guest JavaScript access to files on the host.
 
 |Storage|What survives|When to use it|
 |---|---|---|
@@ -85,6 +85,12 @@ The retry returns `committed` at the original version. The file still contains `
 |`mismatch`, `gap` or `retired`|Check the input and sequence. A changed, skipped or retired request cannot recover the old result.|
 |`corrupt`|Check the key and database. Restore refuses a damaged file even if the next operation reads a different one.|
 
+**Custom stores.** TypeScript adapters must replace `compareExchange` with `compareExchangeHead({ blocks, expected, expectedHead, head, id })`. `Os.create` and `Os.restore` reject legacy adapters with `unsupported` before the first store read. For creation, both `expected` and `expectedHead` must be `null` and the record must not exist.
+
+For updates and restore claims, `expected` holds the previous token string and `expectedHead` holds the exact previous `Uint8Array`. Compare both in the transaction that installs the final blocks, head and witness. If a replacement reuses the token with different bytes, return `conflict` without publishing.
+
+Zig adapters keep `Store.VTable.compareExchange` but take `Store.Head` instead of a token. Creation expects token zero and empty bytes. Rust uses the native adapters.
+
 **SQLite.** Dedicate one local database and one random 32-byte key to each tenant. Keep the key outside the database. It authenticates the contents but does not encrypt them or detect a rollback to a valid older copy. Keep the database open until all owners close.
 
 |Host|Open the store|
@@ -144,4 +150,4 @@ Both stores retain old blocks. Monitor disk usage for long-lived SQLite machines
 
 > **What restore covers**
 >
-> JavaScript starts fresh. Save [session snapshots](#snapshots) separately. Follow [recovery](#recovery) for external calls. A file receipt records only a private edit.
+> JavaScript starts fresh. Save [session snapshots](#snapshots) separately. Follow [recovery](#recovery) for external calls. A file receipt covers only private edits and publications.

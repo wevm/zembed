@@ -804,7 +804,27 @@ function record(reply: Uint32Array) {
   return new Uint8Array(new Uint8Array(reply.buffer, reply[7]!, length))
 }
 
-function review(data: Uint8Array): Changes {
+// A review outlives both Wasm instances. Keep the wire bytes off the public object graph.
+class Review {
+  readonly #binding: string
+  readonly #data: Uint8Array
+  readonly entries: readonly Entry[]
+
+  constructor(binding: string, data: Uint8Array) {
+    this.#binding = binding
+    this.#data = data
+    this.entries = entriesOf(data)
+    // Keep the plain review shape and hide the constructor that issues the private brand.
+    Object.setPrototypeOf(this, Object.prototype)
+  }
+
+  static unwrap(changes: Changes, binding: string) {
+    if (!changes || typeof changes !== 'object' || !(#binding in changes)) return
+    if (changes.#binding === binding) return changes.#data
+  }
+}
+
+function entriesOf(data: Uint8Array) {
   const wire = new DataView(data.buffer, data.byteOffset, data.length)
   // The base revision belongs to the engine. Only decode the entries for review.
   let offset = 4
@@ -834,17 +854,17 @@ function review(data: Uint8Array): Changes {
     entries.push(Object.freeze({ after, before, path }))
   }
   if (offset !== data.length) throw new HostError('unsupported')
-  return Object.freeze({ entries: Object.freeze(entries) }) as Changes
+  return Object.freeze(entries)
 }
 
 type Parent = {
   access: Access
+  binding: string
   module: WebAssembly.Module
-  reviews: WeakMap<Changes, Uint8Array>
 }
 
 async function branch(parent: Parent, snapshot: Uint8Array) {
-  const { access, module, reviews } = parent
+  const { access, binding, module } = parent
   const machine = await open(module)
   let base: Uint8Array | undefined = snapshot
   try {
@@ -858,14 +878,40 @@ async function branch(parent: Parent, snapshot: Uint8Array) {
       async diff() {
         if (!base) throw new HostError('closed')
         const data = record(call(machine, { access, op: op.diff, path: '', a: base }))
-        const changes = review(data)
-        reviews.set(changes, data)
-        return changes
+        return Object.freeze(new Review(binding, data)) as Changes
       },
     }
   } catch (error) {
     close(machine)
     throw error
+  }
+}
+
+function forks(machine: Machine, options: { access: Access; module: WebAssembly.Module }) {
+  const { binding, stored } = machine
+  const { access, module } = options
+  function snapshot() {
+    return record(call(machine, { access, op: op.snapshot, path: '' }))
+  }
+  const apply: Owner['apply'] = async (options) => {
+    const data = Review.unwrap(options?.changes, binding)
+    function publish(retry: Request['retry']) {
+      if (!machine.wasm) throw new HostError('closed')
+      if (!data) return { status: 'conflict' } as const
+      const reply = call(machine, { access, op: op.apply, path: '', a: data, retry })
+      if (reply[0] === 1) return { status: 'conflict' } as const
+      if (reply[0] !== 0) throw new HostError('unsupported')
+      return { status: 'committed' } as const
+    }
+    return stored ? stored.run(publish, options?.request) : publish(options?.request)
+  }
+  return {
+    apply,
+    async fork() {
+      const base = stored ? await stored.run(snapshot, undefined) : snapshot()
+      const image = stored ? await Wasm.compile('./zembed-fs.wasm') : module
+      return branch({ access, binding, module: image }, base)
+    },
   }
 }
 
@@ -915,29 +961,11 @@ export async function create(
       b: access.write,
     })
     if (machine.stored) await machine.stored.publish()
-    const reviews = new WeakMap<Changes, Uint8Array>()
-    function snapshot() {
-      return record(call(machine, { access, op: op.snapshot, path: '' }))
-    }
-    const apply: Owner['apply'] = async (options) => {
-      if (machine.stored) throw new HostError('unsupported')
-      const data = reviews.get(options?.changes)
-      if (!machine.wasm) throw new HostError('closed')
-      if (!data) return { status: 'conflict' }
-      const reply = call(machine, { access, op: op.apply, path: '', a: data })
-      if (reply[0] === 1) return { status: 'conflict' }
-      if (reply[0] !== 0) throw new HostError('unsupported')
-      return { status: 'committed' }
-    }
     return {
-      apply,
+      ...forks(machine, { access, module }),
       async close() {
         if (machine.stored) await machine.stored.close()
         close(machine)
-      },
-      async fork() {
-        if (machine.stored) throw new HostError('unsupported')
-        return branch({ access, module, reviews }, snapshot())
       },
       view: view(machine, access),
     }

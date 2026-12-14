@@ -35,6 +35,20 @@ On success, stage the recorded changes and publish the whole tree once. A nonemp
 advances the revision once. An empty change leaves it alone. Never wrap a revision or publish
 a partial record when a limit stops the operation.
 
+### Stored publication
+
+The [store](../005-store/README.md) binds a review to the machine incarnation across owner changes.
+Revalidate current rights before any receipt lookup. Hash the incarnation, operation and frozen
+record with length prefixes. A matching retry returns the saved answer before the revision gate.
+
+Stage immutable blocks in batches of 256. Compare the predecessor token and authenticated head
+inside the final transaction. Install the catalog root, revision and optional receipt together.
+Only acceptance reopens the owner. A failed proposal requires a fresh claim.
+
+The catalog retains empty directories in a `DIR2` prefix. Readers also accept `DIR1` catalogs.
+Restore counts file names separately from revisions. One publication can add many names.
+The fork model checks the decision gate. SQLite process cuts and browser aborts exercise the store boundary.
+
 ## Laws and invariants
 
 Status: pending jxom approval. R names review safety laws for one valid nonempty record.

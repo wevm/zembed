@@ -36,7 +36,8 @@ fn exercise(_: void, smith: *testing.Smith) anyerror!void { // tidy: vtable
     const ctx = store.context;
     const head = (try v.load(ctx, gpa, "default")).?;
     defer gpa.free(head.bytes);
-    const bytes = @constCast(head.bytes);
+    const bytes = try gpa.dupe(u8, head.bytes);
+    defer gpa.free(bytes);
     const dir = try v.readBlock(ctx, gpa, "default", bytes[72..104].*);
     defer gpa.free(dir);
     const leaf = try v.readBlock(ctx, gpa, "default", dir[21..53].*);
@@ -55,7 +56,7 @@ fn exercise(_: void, smith: *testing.Smith) anyerror!void { // tidy: vtable
     const data = if (level == 0) damage(body, change) else body;
     Mac.create(bytes[data.len..][0..32], data, &store.key);
     if (level == 3) bytes[data.len] ^= 1;
-    const installed = try v.compareExchange(ctx, "default", head.token, bytes[0 .. data.len + 32], &.{
+    const installed = try v.compareExchange(ctx, "default", head, bytes[0 .. data.len + 32], &.{
         .{ .data = index, .digest = index_key },
         .{ .data = catalog, .digest = catalog_key },
     });

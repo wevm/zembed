@@ -760,6 +760,131 @@ fn fork_checks_owner_and_revision_even_after_a_revert() -> Result<(), os::HostEr
 }
 
 #[test]
+fn stored_apply_memory() -> Result<(), os::HostError> {
+    let store = os::Store::memory()?;
+    stored_apply(|| Ok(store.clone()))
+}
+
+#[cfg(feature = "sqlite")]
+#[test]
+fn stored_apply_sqlite() -> Result<(), os::HostError> {
+    let path = format!(
+        "{}/review-{}.db",
+        env!("CARGO_TARGET_TMPDIR"),
+        std::process::id()
+    );
+    let result = stored_apply(|| os::Store::sqlite(&path, &[7; 32]));
+    let cleanup = std::fs::remove_file(path);
+    result?;
+    assert!(cleanup.is_ok(), "{cleanup:?}");
+    Ok(())
+}
+
+fn stored_apply(open: impl Fn() -> Result<os::Store, os::HostError>) -> Result<(), os::HostError> {
+    use os::files::{Apply, EditRequest, Mode};
+    use os::{Create, HostError};
+    let options = || {
+        Ok::<_, HostError>(Create {
+            store: Some(open()?),
+            ..Create::default()
+        })
+    };
+    let owner = Os::create(options()?)?;
+    owner.fs.write_file(b"log", b"A", Mode::Create)?;
+    let branch = owner.fork()?;
+    branch.fs.write_file(b"log", b"X", Mode::Replace)?;
+    let review = branch.diff()?;
+    branch.fs.write_file(b"log", b"Y", Mode::Replace)?;
+    let later = branch.diff()?;
+    branch.close();
+    drop(owner);
+
+    let other = Os::create(Create {
+        id: Some("other".into()),
+        ..options()?
+    })?;
+    other.fs.write_file(b"log", b"A", Mode::Create)?;
+    assert_eq!(other.apply(&review)?, Apply::Conflict);
+    assert_eq!(other.fs.read_file(b"log", None)?, b"A");
+    let successor = Os::restore(Create {
+        id: Some("other".into()),
+        ..options()?
+    })?;
+    assert_eq!(other.apply(&review), Err(HostError::OwnershipLost));
+    drop(successor);
+    drop(other);
+
+    let owner = Os::restore(options()?)?;
+    let request = Some(EditRequest {
+        stream: "review",
+        sequence: 1,
+    });
+    let receipt = owner.apply_with_request(&review, request)?;
+    let current = owner.fs.read_text("log", None)?;
+    assert_eq!(current.text, "X");
+    assert_eq!(
+        receipt,
+        Apply::Committed {
+            version: current.file.version
+        }
+    );
+    owner.fs.write_file(b"log", b"A", Mode::Replace)?;
+    drop(owner);
+
+    let owner = Os::restore(options()?)?;
+    assert_eq!(owner.apply_with_request(&review, request)?, receipt);
+    assert_eq!(
+        owner.apply_with_request(&later, request),
+        Err(HostError::Mismatch)
+    );
+    assert_eq!(owner.apply(&later)?, Apply::Conflict);
+    assert_eq!(owner.fs.read_file(b"log", None)?, b"A");
+
+    stored_recreate(owner, options)
+}
+
+fn stored_recreate(
+    owner: Os,
+    options: impl Fn() -> Result<os::Create, os::HostError>,
+) -> Result<(), os::HostError> {
+    use os::HostError;
+    use os::files::{Apply, Mode};
+    let original = owner.fs.read_text("log", None)?.file;
+    let request = Some(os::files::EditRequest {
+        stream: "edit",
+        sequence: 1,
+    });
+    let receipt = owner
+        .fs
+        .edit_with_request(&original, "A", "B", false, request)?;
+    let deletion = owner.fork()?;
+    deletion.fs.rm(b"log")?;
+    assert!(matches!(
+        owner.apply(&deletion.diff()?)?,
+        Apply::Committed { .. }
+    ));
+    drop(owner);
+    let owner = Os::restore(options()?)?;
+    assert_eq!(owner.fs.read_file(b"log", None), Err(HostError::NotFound));
+    assert_eq!(
+        owner
+            .fs
+            .edit_with_request(&original, "A", "B", false, request)?,
+        receipt
+    );
+    let creation = owner.fork()?;
+    creation.fs.write_file(b"log", b"new", Mode::Create)?;
+    assert!(matches!(
+        owner.apply(&creation.diff()?)?,
+        Apply::Committed { .. }
+    ));
+    drop(owner);
+    let owner = Os::restore(options()?)?;
+    assert_eq!(owner.fs.read_file(b"log", None)?, b"new");
+    Ok(())
+}
+
+#[test]
 fn fork_rejects_an_oversized_record_without_truncation() -> Result<(), os::HostError> {
     let os = Os::new()?;
     let branch = os.fork()?;

@@ -23,6 +23,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     assert_eq!(revision, 3);
     file.version = Version::from_stored(machine, 2);
     os.fs.append_file(b"log", b"C")?;
+    if std::env::args().nth(2).as_deref() == Some("apply") {
+        assert_eq!(os.fs.read_text("second", None)?.text, "X");
+        return Ok(());
+    }
     assert_eq!(
         os.fs.edit_with_request(
             &file,

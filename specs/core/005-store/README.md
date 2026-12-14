@@ -2,8 +2,8 @@
 
 **`Os.Store` persists immutable blocks and atomically selects one machine head.**
 
-The SDK restores private files and guarded edit receipts. Jobs, live mounts, browser persistence
-and external effects remain proposals. JavaScript starts fresh after `Os.restore`.
+The SDK restores private files and guarded edit and review receipts. The file store excludes
+jobs, live mounts and external effects. JavaScript starts fresh after `Os.restore`.
 
 ## Motivation
 
@@ -66,7 +66,7 @@ The lifetime of the backing data determines which failures a machine can survive
 | --- | --- | --- |
 | `memory()` | A new owner with the same store object, never process loss | Copy bytes and replace the head and witness together without a yield. Each factory call starts empty. |
 | `sqlite(db, { key })` | A replacement process with the same local database and key | Lock with `BEGIN IMMEDIATE`, compare and update the head and witness, then acknowledge after `COMMIT`. Use WAL and `synchronous=FULL`. |
-| Proposed `await indexedDb({ name: 'agent' })` | A reload in the same origin and storage partition while the browser retains the database | Use one [read-write transaction][idb] for the head and witness. Request strict durability. Wait for `complete`, never a request's `success`. |
+| `await indexedDb({ key, name: 'agent' })` | A reload in the same origin and storage partition while the browser retains the database | Use one [read-write transaction][idb] for the head and witness. Request strict durability. Wait for `complete`, never a request's `success`. |
 
 The host dedicates one database and one random 32-byte key to each tenant. Keep the key
 outside the database. The MAC authenticates the head but cannot encrypt data or detect
@@ -107,7 +107,7 @@ in Zig, Rust and TypeScript.
 | `load(id)` | Return the latest consistent `{ head, token }` pair. Only absence returns `null`. |
 | `writeBlocks({ id, blocks })` | Persist the bounded batch under the driver's digests before acknowledgment. An identical put succeeds. Never overwrite different bytes. |
 | `readBlock({ id, digest })` | Return owned bytes or reject a missing block. The driver verifies every digest before use. |
-| `compareExchange({ id, expected, head, blocks })` | Install the exact head if the token matches. Include an optional final batch. Explicit `null` requires absence. Return an `Exchange` below. |
+| `compareExchangeHead({ id, expected, expectedHead, head, blocks })` | Compare the token and predecessor bytes inside the transaction. Two nulls require absence. Install the new head and final batch together. |
 
 Scope every lookup to the tenant and instance. Never recycle an instance ID or reset tokens.
 Serialize reads and swaps of one head in real time. Return owned copies. Callers keep input
@@ -169,6 +169,9 @@ Do not reconstruct a lost proposal from the latest head. A witness proves a stor
 A job receipt proves a terminal result. Only exact effect evidence can settle an external call.
 
 ### Private edit receipts
+
+[Fork publication](../007-forks/README.md) shares the edit streams. The input digest binds the
+machine, `apply` and the complete review. Removing a file cannot retire another stream's edit receipt.
 
 A [direct edit][edit] on `/work` can outlive the comparison witness for its head change.
 Keep its answer in the machine head, separate from job receipts. The driver implements this
@@ -266,8 +269,12 @@ two witnesses. Six faults violate their respective laws.
 Three witnesses require replay and conflict at the same final head, then uncertainty after eviction.
 
 [Store.lean](lean/Store.lean) proves fresh token issuance and original-winner lookup for
-arbitrary finite histories and retention boundaries. It also proves that the latest token and
-bytes alone cannot classify every retry. The proofs assume exact byte comparison and no wrap.
+arbitrary finite histories and retention boundaries. The latest token and bytes alone cannot
+classify every retry. The proofs assume exact byte comparison and no wrap.
+
+`guardedFresh` requires both the previous token and exact predecessor for a new publication.
+The proof covers a replacement with the same token and different bytes. It assumes an atomic
+comparison and excludes rollback to an identical predecessor.
 
 ```sh
 # Check the model and proofs with the pinned tools.

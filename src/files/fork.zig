@@ -9,6 +9,11 @@ const Bytes = []const u8;
 const Allocator = std.mem.Allocator;
 const absent = std.math.maxInt(u32);
 const limit = 16 << 20;
+const host = @import("root");
+const call = if (@hasDecl(host, "zembed_store_only") and host.zembed_store_only)
+    Volume.applyStored
+else
+    Volume.apply;
 
 const Record = struct {
     gpa: Allocator,
@@ -70,6 +75,16 @@ pub const Iterator = struct {
         return .{ .cursor = cursor, .left = count, .revision = revision };
     }
 
+    pub fn permitted(self: Iterator, access: files.Access) Error!bool {
+        var check = self;
+        var allowed = true;
+        while (try check.next()) |entry| {
+            if (!files.allows(access.read, entry.path) or !files.allows(access.write, entry.path))
+                allowed = false;
+        }
+        return allowed;
+    }
+
     pub fn next(self: *Iterator) Error!?Entry {
         if (self.left == 0) {
             if (self.cursor.rest.len != 0) return error.InvalidRange;
@@ -100,7 +115,7 @@ fn checkpoint(data: Bytes, stage: ?*Volume) Error!Iterator {
 }
 
 fn read(tree: *Volume, path: Bytes) Error!Bytes {
-    return (try tree.apply(.{}, .{ .op = .read, .path = path, .end = files.max_file })).data;
+    return (try call(tree, .{}, .{ .op = .read, .path = path, .end = files.max_file })).data;
 }
 
 /// Null base selects a private checkpoint. The caller owns the resulting bytes.
@@ -160,7 +175,7 @@ pub fn load(tree: *Volume, data: Bytes) Error!void {
     var it = try checkpoint(data, &stage);
     while (try it.next()) |entry| {
         if (entry.before != null) return error.InvalidRange;
-        _ = try stage.apply(.{}, .{ .op = .seed, .path = entry.path, .a = entry.after.? });
+        _ = try call(&stage, .{}, .{ .op = .seed, .path = entry.path, .a = entry.after.? });
     }
     stage.revision = it.revision;
     tree.deinit();
@@ -170,13 +185,7 @@ pub fn load(tree: *Volume, data: Bytes) Error!void {
 /// Recheck the parent under its owner lock. Never consult the mutable branch here.
 pub fn apply(tree: *Volume, access: files.Access, data: Bytes) Error!files.Reply {
     var it = try Iterator.init(data);
-    var check = it;
-    var allowed = true;
-    while (try check.next()) |entry| {
-        if (!files.allows(access.read, entry.path) or !files.allows(access.write, entry.path))
-            allowed = false;
-    }
-    switch (plan.decide(it.revision, tree.revision, allowed)) {
+    switch (plan.decide(it.revision, tree.revision, try it.permitted(access))) {
         .denied => return error.Denied,
         .conflict => return .{ .status = .conflict },
         .publish => {},
@@ -224,8 +233,8 @@ fn write(tree: *Volume, access: files.Access, entry: Entry) Error!files.Reply {
     if (entry.before) |bytes| {
         if (!std.mem.eql(u8, bytes, try read(tree, entry.path))) return .{ .status = .conflict };
     }
-    const after = entry.after orelse return tree.apply(access, .{ .op = .rm, .path = entry.path });
-    return tree.apply(access, .{
+    const after = entry.after orelse return tree.removeReviewed(access, entry.path);
+    return call(tree, access, .{
         .op = if (entry.before == null) .put else .overwrite,
         .path = entry.path,
         .a = after,

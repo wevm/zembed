@@ -342,7 +342,7 @@ console.log(result.status, (await os.fs.readText({ path: 'price.txt' })).text)
 
 ### Private file stores
 
-Pass a [store](site/src/content/stores.md) to keep `/work` and edit receipts across owners. `memory()` lasts for one process. `sqlite(db, { key })` survives a restart with the same local database and key. JavaScript starts fresh.
+Pass a [store](site/src/content/stores.md) to keep `/work`, edit receipts and [review results](site/src/content/forks.md) across owners. `memory()` lasts for one process. `sqlite(db, { key })` survives a restart with the same local database and key. JavaScript starts fresh.
 
 ```ts
 import * as assert from 'node:assert/strict'

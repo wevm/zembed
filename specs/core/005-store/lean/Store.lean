@@ -25,6 +25,21 @@ theorem fresh (log : List Bytes) (floor parent next : Nat) (value : Bytes) :
   · simp_all [eq_comm]
   · split <;> cases log[parent]? <;> simp_all <;> split <;> simp
 
+/- A recreated database can reuse a numeric token. Compare its predecessor under the lock. -/
+def guarded (log : List Bytes) (floor parent : Nat) (prior : Option Bytes) (value : Bytes) : Exchange :=
+  if parent = log.length ∧ prior ≠ log.getLast? then .conflict
+  else exchange log floor parent value
+
+theorem guardedFresh (log : List Bytes) (floor parent next : Nat) (prior : Option Bytes)
+    (value : Bytes) :
+    guarded log floor parent prior value = .stored next ↔
+      parent = log.length ∧ prior = log.getLast? ∧ next = parent + 1 := by
+  unfold guarded
+  split
+  · simp_all
+  · rw [fresh]
+    grind
+
 theorem original (earlier later : List Bytes) (winner value : Bytes) (floor : Nat) :
     exchange (earlier ++ winner :: later) floor earlier.length value =
       if earlier.length < floor then .uncertain

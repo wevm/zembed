@@ -1632,7 +1632,7 @@ pub const Os = struct {
         defer shared.mutex.unlock(shared.io);
         if (shared.closed.isSet()) return error.Closed;
         if (!policy.files) return error.Denied;
-        if (shared.stored != null) return error.Unsupported;
+        if (shared.stored) |store| try store.current();
         const base = try volume.forks.encode(&shared.tree.?, policy.access, null);
         errdefer gpa.free(base);
         var machine = try createLite(gpa, shared.io, .{
@@ -1659,15 +1659,19 @@ pub const Os = struct {
     }
 
     /// Publish one frozen review or return conflict without changing the parent.
-    pub fn apply(self: Os, options: struct { changes: Changes }) Admission!forks.Status {
+    pub fn apply(self: Os, options: struct {
+        changes: Changes,
+        /// Retry the same stored review with the same stream and sequence.
+        request: ?volume.storage.Request = null,
+    }) Admission!forks.Status {
         const shared = self.owner;
         shared.mutex.lockUncancelable(shared.io);
         defer shared.mutex.unlock(shared.io);
         if (shared.closed.isSet()) return error.Closed;
         const policy = self.fs.policy();
         if (!policy.files) return error.Denied;
-        if (shared.stored != null or shared.active.first != null) return error.Unsupported;
-        return forks.publish(&shared.tree.?, policy.access, shared.identity, options.changes);
+        if (shared.active.first != null) return error.Unsupported;
+        return forks.publish(&shared.tree.?, policy.access, shared.identity, options.changes, shared.stored, options.request);
     }
 
     pub fn close(self: Os) void {
@@ -2344,7 +2348,7 @@ pub const Os = struct {
             if (owner.closed.isSet()) return error.Closed;
             if (!p.files) return error.Denied;
             assert(owner.tree != null);
-            // The authenticated catalog covers only single-file commits, never live handles.
+            // Tree changes require a frozen review. Live handles never enter a stored owner.
             if (owner.stored) |store| switch (request.op) {
                 .read, .text, .append, .create, .replace, .edit, .all, .put, .overwrite => {
                     return store.apply(&owner.tree.?, p.access, request, retry);

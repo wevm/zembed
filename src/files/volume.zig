@@ -214,37 +214,49 @@ pub const Volume = struct {
         self.vacant += 1;
     }
 
+    pub fn removeReviewed(self: *Volume, access: Access, path: Bytes) Error!Reply {
+        assert(!self.hasOpenHandles());
+        try authorizeEdit(access, path);
+        const name = try self.editName(path);
+        return self.remove(.{ .name = name, .slot = self.names.get(name).? });
+    }
+
+    fn remove(self: *Volume, source: Entry) Error!Reply {
+        assert(self.revision < std.math.maxInt(u32));
+        try self.retired.ensureUnusedCapacity(self.space.gpa, 1);
+        self.unlink(source.name);
+        self.reap(source.slot);
+        self.revision += 1;
+        return .{ .revision = self.revision };
+    }
+
     fn move(self: *Volume, access: Access, source: Entry, r: Request) Error!Reply {
+        if (r.op == .rm) return self.remove(source);
         const gpa = self.space.gpa;
         try self.retired.ensureUnusedCapacity(gpa, 2);
-        if (r.op == .rm) {
-            self.unlink(source.name);
-            self.reap(source.slot);
-        } else {
-            if (r.a.len == 0) return error.InvalidPath;
-            var buf: [max_path]u8 = undefined;
-            const dest = if (r.a[0] == '/') r.a else try join(&buf, access.cwd, r.a);
-            try canonical(dest);
-            // F5. Check the destination before looking up any of its entries.
-            if (!allows(access.write, dest)) return error.Denied;
-            if (self.isDir(dest)) return error.InvalidPath;
-            if (std.mem.eql(u8, dest, source.name)) return .{ .revision = self.revision };
-            if (!self.isDir(dest[0..std.mem.findScalarLast(u8, dest, '/').?]))
-                return error.NotFound;
-            const target = self.names.get(dest);
-            const name = if (target != null) self.names.getKey(dest).? else new: {
-                if (dest.len > (4 << 20) - self.name_bytes) return error.Limit;
-                const owned = try gpa.dupe(u8, dest);
-                self.name_bytes += @intCast(owned.len);
-                break :new owned;
-            };
-            self.unlink(source.name);
-            if (target) |slot| {
-                self.names.getPtr(name).?.* = source.slot;
-                self.ordered.items[search.lower(self.ordered.items, name)].slot = source.slot;
-                self.reap(slot);
-            } else self.link(name, source.slot);
-        }
+        if (r.a.len == 0) return error.InvalidPath;
+        var buf: [max_path]u8 = undefined;
+        const dest = if (r.a[0] == '/') r.a else try join(&buf, access.cwd, r.a);
+        try canonical(dest);
+        // F5. Check the destination before looking up any of its entries.
+        if (!allows(access.write, dest)) return error.Denied;
+        if (self.isDir(dest)) return error.InvalidPath;
+        if (std.mem.eql(u8, dest, source.name)) return .{ .revision = self.revision };
+        if (!self.isDir(dest[0..std.mem.findScalarLast(u8, dest, '/').?]))
+            return error.NotFound;
+        const target = self.names.get(dest);
+        const name = if (target != null) self.names.getKey(dest).? else new: {
+            if (dest.len > (4 << 20) - self.name_bytes) return error.Limit;
+            const owned = try gpa.dupe(u8, dest);
+            self.name_bytes += @intCast(owned.len);
+            break :new owned;
+        };
+        self.unlink(source.name);
+        if (target) |slot| {
+            self.names.getPtr(name).?.* = source.slot;
+            self.ordered.items[search.lower(self.ordered.items, name)].slot = source.slot;
+            self.reap(slot);
+        } else self.link(name, source.slot);
         self.revision += 1;
         return .{ .revision = self.revision };
     }
@@ -533,9 +545,24 @@ pub const Volume = struct {
     }
 
     // A receipt is not a grant. Check both rights even when the reference is stale.
-    pub fn authorizeEdit(self: *Volume, access: Access, path: Bytes) Error!Bytes {
+    pub fn authorizeEdit(access: Access, path: Bytes) Error!void {
         try canonical(path);
         if (!allows(access.read, path) or !allows(access.write, path)) return error.Denied;
+    }
+
+    // A saved edit can outlive its path. Zig callers borrow names until owner teardown.
+    pub fn receiptName(self: *Volume, path: Bytes) Error!Bytes {
+        if (self.names.getKey(path)) |name| return name;
+        for (self.retired.items) |name| if (std.mem.eql(u8, name, path)) return name;
+        if (path.len > (4 << 20) - self.name_bytes) return error.Limit;
+        try self.retired.ensureUnusedCapacity(self.space.gpa, 1);
+        const name = try self.space.gpa.dupe(u8, path);
+        self.name_bytes += @intCast(name.len);
+        self.retired.appendAssumeCapacity(name);
+        return name;
+    }
+
+    pub fn editName(self: *Volume, path: Bytes) Error!Bytes {
         const entry = self.names.getEntry(path) orelse return error.NotFound;
         if (entry.value_ptr.* == directory) return error.InvalidPath;
         return entry.key_ptr.*;

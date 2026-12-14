@@ -916,13 +916,16 @@ export type Block = {
 
 /** One trusted tenant. Never pass this capability to a guest. */
 export type Store = {
-  /** Atomically publish the final batch, head and witness only from the expected token. */
-  compareExchange(options: {
-    blocks: readonly Block[]
-    expected: string | null
-    head: Uint8Array
-    id: string
-  }): Promise<
+  /**
+   * Compare the token and exact head bytes in the transaction that installs the final batch,
+   * head and witness. Two nulls require absence. A reused token with different bytes conflicts.
+   */
+  compareExchangeHead(
+    options: { blocks: readonly Block[]; head: Uint8Array; id: string } & (
+      | { expected: null; expectedHead: null }
+      | { expected: string; expectedHead: Uint8Array }
+    ),
+  ): Promise<
     { status: 'stored'; token: string } | { status: 'conflict' | 'replayed' | 'uncertain' }
   >
   /** Host-managed 32-byte authentication key. Keep it outside the database. */

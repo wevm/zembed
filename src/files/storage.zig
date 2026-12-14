@@ -100,6 +100,7 @@ pub const Image = struct {
     used: u32 = 0,
     indexes: std.ArrayList(Index) = .empty,
     catalog: std.ArrayList(u8) = .empty,
+    prefix: u32 = 0,
     leaves: std.ArrayList(u8) = .empty,
     batch: std.ArrayList(Block) = .empty,
     envelope: [max_head]u8 = undefined,
@@ -133,16 +134,31 @@ pub const Image = struct {
     }
 
     pub fn create(self: *Image, tree: *fs.Volume) Error!void {
+        // A review can replace the page pool and leave holes in the slot array.
+        for (self.indexes.items) |*index| index.deinit(self.gpa);
+        self.indexes.clearRetainingCapacity();
         try self.indexes.resize(self.gpa, tree.files.items.len);
         for (self.indexes.items) |*index| index.* = .{ .path = "" };
+        const dirs = tree.names.count() - @as(u32, @intCast(tree.ordered.items.len));
+        self.catalog.clearRetainingCapacity();
+        try self.catalog.appendSlice(self.gpa, if (dirs == 0) "DIR1" else "DIR2");
+        if (dirs != 0) try self.catalog.appendSlice(self.gpa, &le(dirs));
         var it = tree.names.iterator();
         while (it.next()) |entry| {
             const slot = entry.value_ptr.*;
-            if (slot < self.indexes.items.len) self.indexes.items[slot].path = entry.key_ptr.*;
+            const path = entry.key_ptr.*;
+            if (slot < self.indexes.items.len) {
+                self.indexes.items[slot].path = path;
+            } else {
+                try self.catalog.appendSlice(self.gpa, &le(@intCast(path.len)));
+                try self.catalog.appendSlice(self.gpa, path);
+            }
         }
+        self.prefix = @intCast(self.catalog.items.len);
         // Reserve before borrowing slices of the leaf buffer in the proposal.
         try self.leaves.ensureTotalCapacity(self.gpa, tree.space.live * (4 + @sizeOf(Ref)));
         for (self.indexes.items, tree.files.items) |*index, file| {
+            if (file.vacant) continue;
             assert(index.path.len > 0);
             try self.encode(index, file, .seed);
         }
@@ -159,9 +175,9 @@ pub const Image = struct {
 
     fn directory(self: *Image) Error!void {
         const buf = &self.catalog;
-        buf.clearRetainingCapacity();
-        try buf.appendSlice(self.gpa, "DIR1");
+        buf.items.len = self.prefix;
         for (self.indexes.items) |index| {
+            if (index.path.len == 0) continue;
             try buf.appendSlice(self.gpa, &le(@intCast(index.path.len)));
             try buf.appendSlice(self.gpa, index.path);
             try buf.appendSlice(self.gpa, &le(@intCast(index.leaves.items.len)));
@@ -300,10 +316,19 @@ pub const Image = struct {
 
     fn readCatalog(self: *Image, tree: *fs.Volume, data: Bytes) Error!void {
         var r: Reader = .{ .rest = data };
-        if (!std.mem.eql(u8, &try r.read(4), "DIR1")) return error.Corrupt;
+        const tag = try r.read(4);
+        if (std.mem.eql(u8, &tag, "DIR2")) {
+            const count = try r.int();
+            if (count > fs.max_entries) return error.Corrupt;
+            for (0..count) |_| try tree.seedDirectory(try r.take(try r.int()));
+        } else if (!std.mem.eql(u8, &tag, "DIR1")) return error.Corrupt;
+        self.prefix = @intCast(data.len - r.rest.len);
+        try self.catalog.appendSlice(self.gpa, data[0..self.prefix]);
         var total: u32 = 0;
         while (r.rest.len > 0) {
             const name = try r.take(try r.int());
+            // A single review can add multiple names at one revision.
+            tree.revision = 1;
             const reply = try tree.applyStored(.{}, .{ .op = .seed, .path = name });
             try self.indexes.append(self.gpa, .{ .path = reply.path });
             const index = &self.indexes.items[self.indexes.items.len - 1];
@@ -384,45 +409,82 @@ pub const Image = struct {
         return self.used;
     }
 
+    const Reservation = struct { pos: u32, slot: Slot };
+
+    fn reserve(self: *Image, req: Request, input: Digest, receipt: *?Reservation) Error!?Slot {
+        if (!validId(req.stream) or req.sequence == 0) return error.Unsupported;
+        const stream = digest(req.stream);
+        const pos = self.find(stream);
+        if (pos == self.slots.len) return error.Limit;
+        const last = if (pos < self.used) self.slots[pos].sequence else 0;
+        if (req.sequence == last) {
+            const slot = self.slots[pos];
+            if (!std.mem.eql(u8, &input, &slot.input)) return error.Mismatch;
+            return slot;
+        }
+        if (req.sequence < last) return error.Retired;
+        if (req.sequence - last != 1) return error.Gap;
+        receipt.* = .{ .pos = pos, .slot = .{
+            .stream = stream,
+            .input = input,
+            .sequence = req.sequence,
+            .status = undefined,
+            .revision = undefined,
+        } };
+        return null;
+    }
+
+    // Fence the private proposal before any allocation. Only accept can reopen the owner.
+    fn propose(self: *Image, receipt: ?Reservation, status: fs.Status, revision: u32) void {
+        self.pending = 1;
+        if (receipt) |entry| {
+            self.slots[entry.pos] = entry.slot;
+            self.slots[entry.pos].status = status;
+            self.slots[entry.pos].revision = revision;
+            self.used = @max(self.used, entry.pos + 1);
+        }
+    }
+
+    pub fn review(self: *Image, tree: *fs.Volume, access: fs.Access, data: Bytes, request: ?Request) Error!fs.Reply {
+        if (self.pending != 0 or self.need != null) return error.OwnershipLost;
+        var receipt: ?Reservation = null;
+        if (request) |req| {
+            const entries = try fs.forks.Iterator.init(data);
+            if (!try entries.permitted(access)) return error.Denied;
+            const input = hashParts(&.{ &self.machine, "apply", data });
+            if (try self.reserve(req, input, &receipt)) |slot|
+                return .{ .status = slot.status, .revision = slot.revision };
+        }
+        const before = tree.revision;
+        const result = try fs.forks.apply(tree, access, data);
+        if (before == tree.revision and receipt == null) return result;
+        self.propose(receipt, result.status, tree.revision);
+        if (before == tree.revision) self.seal(before) else try self.create(tree);
+        return result;
+    }
+
     pub fn apply(self: *Image, tree: *fs.Volume, access: fs.Access, r: fs.Request, request: ?Request) Error!fs.Reply {
         if (self.pending != 0 or self.need != null) return error.OwnershipLost;
         if (r.op == .scope or r.op == .read or r.op == .text) return tree.applyStored(access, r);
         if (r.a.len > fs.max_file or r.b.len > fs.max_file) return error.Limit;
         const edit = r.op == .edit or r.op == .all;
-        const name = if (edit) try tree.authorizeEdit(access, r.path) else "";
-        var receipt: ?Slot = null;
-        var pos: u32 = 0;
+        if (edit) try fs.Volume.authorizeEdit(access, r.path);
+        var receipt: ?Reservation = null;
         if (request) |req| {
-            if (!edit or !validId(req.stream) or req.sequence == 0) return error.Unsupported;
+            if (!edit) return error.Unsupported;
             if (r.revision == 0) return error.Mismatch;
-            const stream = digest(req.stream);
-            const input = hashParts(&.{ &self.machine, name, &le(r.revision), &le(r.start), &le(r.end), &le(@intFromBool(r.whole)), &le(@backingInt(r.op)), r.a, r.b });
-            pos = self.find(stream);
-            if (pos == self.slots.len) return error.Limit;
-            const last = if (pos < self.used) self.slots[pos].sequence else 0;
-            if (req.sequence == last) {
-                const slot = self.slots[pos];
-                if (!std.mem.eql(u8, &input, &slot.input)) return error.Mismatch;
-                return .{ .status = slot.status, .path = name, .revision = slot.revision };
-            }
-            if (req.sequence < last) return error.Retired;
-            if (req.sequence - last != 1) return error.Gap;
-            receipt = .{ .stream = stream, .input = input, .sequence = req.sequence, .status = undefined, .revision = undefined };
+            const input = hashParts(&.{ &self.machine, r.path, &le(r.revision), &le(r.start), &le(r.end), &le(@intFromBool(r.whole)), &le(@backingInt(r.op)), r.a, r.b });
+            if (try self.reserve(req, input, &receipt)) |slot|
+                return .{ .status = slot.status, .path = try tree.receiptName(r.path), .revision = slot.revision };
         }
+        const name = if (edit) try tree.editName(r.path) else "";
         const result = if (edit) try tree.editStored(name, r) else try tree.applyStored(access, r);
         if (result.status != .ok and receipt == null) return result;
-        // Beyond this point the cache is a private proposal. Even an encoding failure
-        // fences the owner until a new claim rebuilds it from the committed root.
-        self.pending = 1;
-        if (receipt) |slot| {
-            self.slots[pos] = slot;
-            self.slots[pos].status = result.status;
-            self.slots[pos].revision = tree.revision;
-            self.used = @max(self.used, pos + 1);
-        }
+        self.propose(receipt, result.status, tree.revision);
         if (result.status == .ok) {
             const slot = tree.names.get(result.path).?;
             if (slot == self.indexes.items.len) try self.indexes.append(self.gpa, .{ .path = result.path });
+            self.indexes.items[slot].path = result.path;
             const file = tree.files.items[slot];
             try self.leaves.ensureTotalCapacity(self.gpa, file.live().len * (4 + @sizeOf(Ref)));
             try self.encode(&self.indexes.items[slot], file, r.op);

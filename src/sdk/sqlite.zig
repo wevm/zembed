@@ -150,7 +150,8 @@ fn write(ctx: *anyopaque, id: Bytes, blocks: []const Block) Error!void {
     try exec(db, "COMMIT");
 }
 
-fn swap(ctx: *anyopaque, id: Bytes, expected: u64, head: Bytes, blocks: []const Block) Error!Store.Exchange {
+fn swap(ctx: *anyopaque, id: Bytes, prior: Store.Head, head: Bytes, blocks: []const Block) Error!Store.Exchange {
+    const expected = prior.token;
     const db: *Db = @ptrCast(ctx);
     try exec(db, "BEGIN IMMEDIATE");
     var committed = false;
@@ -163,7 +164,11 @@ fn swap(ctx: *anyopaque, id: Bytes, expected: u64, head: Bytes, blocks: []const 
             const old = try blob(current, @intCast(n - expected), storage.max_head);
             return if (std.mem.eql(u8, head, old)) .replayed else .conflict;
         }
-    } else if (expected != 0) return .uncertain;
+        if (!std.mem.eql(u8, prior.bytes, try blob(current, 1, storage.max_head))) return .conflict;
+    } else {
+        if (expected != 0) return .uncertain;
+        if (prior.bytes.len != 0) return .conflict;
+    }
     if (expected == std.math.maxInt(u53)) return error.Limit;
     try insert(db, id, blocks);
     const stmt = try prepare(db,

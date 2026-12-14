@@ -2,6 +2,12 @@
   "file": "specs/core/005-store/lean/Store.lean",
   "code": [
     {
+      "id": "reuse",
+      "breaks": "a reused token cannot replace a different predecessor",
+      "find": "parent = log.length ∧ prior ≠ log.getLast?",
+      "replace": "parent = log.length ∧ prior ≠ prior"
+    },
+    {
       "id": "grant",
       "breaks": "a replay carries no token",
       "find": "| some winner => if value = winner then .replayed",
