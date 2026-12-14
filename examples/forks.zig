@@ -50,15 +50,19 @@ fn checkGrants(init: std.process.Init, changes: sdk.Os.Changes) !void {
         .programs = &.{sdk.fs()},
         .permissions = .{ .write = &.{"/work/log"} },
         .files = &.{.{ .path = "/work/log", .data = "A" }},
-        .limits = .{ .fuel = 25000 },
+        .limits = .{ .fuel = 25000, .pipe_bytes = 32, .output_bytes = 64, .io_bytes = 128 },
     });
     defer other.deinit();
     try expect(try other.apply(.{ .changes = changes }) == .conflict);
     var branch = try other.fork();
     defer branch.deinit();
     try denied(error.Limit, branch.scope(.{ .limits = .{ .fuel = 25001 } }));
+    try denied(error.Limit, branch.scope(.{ .limits = .{ .pipe_bytes = 33 } }));
+    try denied(error.Limit, branch.scope(.{ .limits = .{ .output_bytes = 65 } }));
+    try denied(error.Limit, branch.scope(.{ .limits = .{ .io_bytes = 129 } }));
     try denied(error.Denied, branch.scope(.{ .permissions = .{ .read = &.{"/work"} } }));
     const view = try branch.scope(.{});
+    try expect(view.capabilities.commands.len == 0);
     try expect(view.capabilities.host_tools.len == 0);
     try expect(view.capabilities.languages.len == 0);
     try denied(error.Denied, view.fs.appendFile(.{ .path = "/etc/log", .data = "X" }));

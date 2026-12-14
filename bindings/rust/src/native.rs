@@ -30,6 +30,7 @@ unsafe extern "C" {
     fn jobs_next(handle: *mut c_void) -> u32;
     fn jobs_state(handle: *mut c_void) -> *mut u8;
     fn jobs_reply(handle: *mut c_void, len: u32);
+    fn jobs_complete(handle: *mut c_void, slot: u32, id: u32, tag: u32, len: u32) -> u32;
     fn jobs_cancel(handle: *mut c_void);
     fn jobs_free(handle: *mut c_void);
 }
@@ -105,7 +106,25 @@ impl Job {
 
     pub(crate) fn next(&mut self) -> Result<Frame<'_>, HostError> {
         // SAFETY: Exclusive access prevents a frame from surviving the next poll.
-        match unsafe { jobs_next(self.0) } {
+        let mut status = unsafe { jobs_next(self.0) };
+        if status == 3 {
+            // The kernel handles scratch. Like Job.wait, deny external files without a provider.
+            let Some((slot, rest)) = self.buffer().split_first_chunk() else {
+                return Err(HostError::Driver(Error::InvalidReport));
+            };
+            let Some((id, _)) = rest.split_first_chunk() else {
+                return Err(HostError::Driver(Error::InvalidReport));
+            };
+            let slot = u32::from_le_bytes(*slot);
+            let id = u32::from_le_bytes(*id);
+            // SAFETY: The exclusive job owns this request. Denial borrows no payload.
+            if unsafe { jobs_complete(self.0, slot, id, 3, 0) } != 0 {
+                return Err(HostError::Driver(Error::InvalidReport));
+            }
+            // SAFETY: Completion released the only pending frame from the last callback.
+            status = unsafe { jobs_next(self.0) };
+        }
+        match status {
             0 => Ok(Frame::Terminal(self.buffer())),
             1 => {
                 // SAFETY: The job has an active poll and no other borrowed frame.

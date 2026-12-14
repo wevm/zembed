@@ -7,6 +7,20 @@ const denied = new Os.HostError('denied')
 const encoder = new TextEncoder()
 
 describe('fork', () => {
+  test('retains each job ceiling without granting commands', async () => {
+    const limits = { ioBytes: 128, outputBytes: 64, pipeBytes: 32 }
+    await using os = await Os.create({ limits, programs: [fs()] })
+    await using branch = await os.fork()
+    const view = branch.scope({})
+    view.scope({ limits })
+    expect('command' in view).toBe(false)
+    for (const [field, value] of Object.entries(limits)) {
+      expect(() => view.scope({ limits: { [field]: value + 1 } })).toThrow(
+        new Os.HostError('limit'),
+      )
+    }
+  })
+
   test('inherits private grants and cwd without inheriting host tools', async () => {
     const read = ['/work/src']
     await using os = await Os.create({

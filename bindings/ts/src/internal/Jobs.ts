@@ -16,6 +16,7 @@ import * as Wasm from './Wasm.js'
 type Exports = {
   jobs_buffer(handle: number): number
   jobs_cancel(handle: number): void
+  jobs_complete(handle: number, slot: number, id: number, tag: number, length: number): number
   jobs_free(handle: number): void
   jobs_limits(
     handle: number,
@@ -249,10 +250,15 @@ async function drive(run: Run, commands: Registry) {
   while (!run.cancelled) {
     const status = wasm.jobs_next(handle)
     if (status === 0) return receipt(run)
-    if (status !== 1) throw new HostError('unsupported')
-    const length = poll(run, commands)
-    if (run.cancelled) break
-    wasm.jobs_reply(handle, length)
+    if (status === 3) {
+      // The kernel owns scratch. No provider grants this job access to other files.
+      const { word } = reader(run)
+      if (wasm.jobs_complete(handle, word(), word(), 3, 0)) throw new HostError('unsupported')
+    } else if (status === 1) {
+      const length = poll(run, commands)
+      if (run.cancelled) break
+      wasm.jobs_reply(handle, length)
+    } else if (status !== 4) throw new HostError('unsupported')
     if (performance.now() >= nextYield) {
       await new Promise<void>((resolve) => setTimeout(resolve, 0))
       nextYield = performance.now() + 8
