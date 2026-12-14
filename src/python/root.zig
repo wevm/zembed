@@ -4,6 +4,7 @@ const std = @import("std");
 const v = @import("value.zig");
 const bc = @import("code.zig");
 const compiler = @import("compiler.zig");
+const collect = @import("collect.zig");
 const ops = @import("ops.zig");
 const calls = @import("calls.zig");
 const stream = @import("stream.zig");
@@ -56,6 +57,8 @@ const Frame = struct {
     files: u32,
     globals: u32,
     function: bool = false,
+    targets: u32 = 0,
+    builder: collect.Builder = .{},
     local: Names = .{},
 };
 const Handler = struct { pc: u32, depth: u32, sp: u32, files: u32 };
@@ -327,6 +330,18 @@ pub const Machine = struct {
             }
             return;
         }
+        if (sum.input == .list and sum.total == .int) {
+            const initial = sum.pos;
+            while (sum.pos < sum.len) {
+                const item = sum.input.list[@intCast(sum.pos)];
+                if (item != .int) break;
+                if (sum.pos != initial) self.fuel -= 1;
+                sum.total.int = std.math.add(i64, sum.total.int, item.int) catch return error.OverflowError;
+                sum.pos += 1;
+                if (self.fuel == floor) break;
+            }
+            if (sum.pos != initial) return;
+        }
         const item = try ops.index(sum.input, .{ .int = sum.pos });
         sum.total = try ops.binary(self, "+", sum.total, item);
         sum.pos += 1;
@@ -366,15 +381,17 @@ pub const Machine = struct {
                 try self.push(top);
                 try self.push(top);
             },
-            .list => try self.push(.{ .list = try self.alloc.dupe(Value, try self.take(arg)) }),
+            .list => {
+                const values = try self.alloc.alloc(Value, @max(1, arg));
+                @memcpy(values[0..arg], try self.take(arg));
+                try self.push(.{ .list = values[0..arg] });
+            },
             .dict => {
                 const items = try self.take(arg * 2);
-                const entries = try self.alloc.alloc(v.Entry, arg);
-                for (entries, 0..) |*entry, i| {
-                    if (items[i * 2] != .str) return error.TypeError;
-                    entry.* = .{ .key = items[i * 2].str, .value = items[i * 2 + 1] };
-                }
-                try self.push(.{ .dict = entries });
+                var builder: collect.Builder = .{};
+                try builder.entries.ensureTotalCapacityPrecise(self.alloc, arg);
+                for (0..arg) |i| try builder.put(self, items[i * 2], items[i * 2 + 1]);
+                try self.push(try builder.finish(self.alloc, true));
             },
             .binary => {
                 const b = try self.pop();
@@ -414,7 +431,17 @@ pub const Machine = struct {
                 try self.push(top);
                 if (cursor) |rest| return self.push(.{ .str = try stream.line(self, rest) });
                 const it = top.iterator;
-                try self.push(try ops.index(it.input, .{ .int = it.pos }));
+                switch (it.input) {
+                    .dict => |entries| try self.push(.{ .str = entries[@intCast(it.pos)].key }),
+                    .str => |s| {
+                        // Retain the UTF-8 suffix instead of rescanning all previous scalars.
+                        var chars = std.unicode.Utf8View.initUnchecked(s).iterator();
+                        const char = chars.nextCodepointSlice().?;
+                        try self.push(.{ .str = char });
+                        it.input.str = s[char.len..];
+                    },
+                    else => try self.push(try ops.index(it.input, .{ .int = it.pos })),
+                }
                 it.pos += 1;
             },
             else => try self.control(ins),
@@ -424,6 +451,8 @@ pub const Machine = struct {
     // Fuse complete integer additions only. Fall back before the first overflowing add
     // so an exception observes the exact loop variable, stack and fuel of the slow path.
     fn accumulate(self: *Machine, top: Value, cursor: ?*Bytes, floor: u64) Error!bool {
+        if (cursor == null and self.frames[self.depth].targets != 0)
+            return collect.batch(self, top.iterator, floor);
         if (cursor == null and top.iterator.input != .range and top.iterator.input != .list) return false;
         const convert = cursor != null or top.iterator.input == .list;
         const add: u32 = if (convert) 5 else 3;
@@ -489,6 +518,30 @@ pub const Machine = struct {
         return true;
     }
 
+    // Only comprehension frames inherit locals. A called function starts a new scope.
+    fn lookup(self: *Machine, ins: bc.Instruction) Error!Value {
+        var depth = self.depth;
+        while (true) {
+            const frame = &self.frames[depth];
+            if (frame.local.get(ins.text)) |value| return value;
+            if (frame.targets == 0) {
+                if (ins.op == .load_local) return error.UnboundLocalError;
+                const globals = &self.modules[frame.globals].names;
+                return globals.get(ins.text) orelse try calls.lookup(ins.text);
+            }
+            // A later clause shadows the enclosing binding even before its first item.
+            var target = frame.targets;
+            while (target != 0) {
+                const bind = self.code.instructions[target];
+                std.debug.assert(bind.arg < target);
+                if (eq(bind.text, ins.text)) return error.UnboundLocalError;
+                target = bind.arg;
+            }
+            std.debug.assert(depth > 0);
+            depth -= 1;
+        }
+    }
+
     fn control(self: *Machine, ins: bc.Instruction) Error!void {
         const frame = &self.frames[self.depth];
         const globals = &self.modules[frame.globals].names;
@@ -496,8 +549,27 @@ pub const Machine = struct {
         const text = ins.text;
         switch (ins.op) {
             .store => try names.put(text, try self.pop()),
-            .load_local => try self.push(names.get(text) orelse return error.UnboundLocalError),
-            .load => try self.push(names.get(text) orelse globals.get(text) orelse try calls.lookup(text)),
+            .load_local, .load => try self.push(try self.lookup(ins)),
+            .begin_comp => {
+                try self.enter(frame.globals);
+                const scope = &self.frames[self.depth];
+                scope.base -= 1;
+                scope.targets = ins.arg;
+            },
+            .bind_comp => try frame.local.put(text, try self.pop()),
+            .collect_list, .collect_dict => {
+                const value = try self.pop();
+                if (ins.op == .collect_list) {
+                    try frame.builder.append(self, value);
+                } else try frame.builder.put(self, try self.pop(), value);
+                self.pc = ins.arg;
+            },
+            .end_comp => {
+                std.debug.assert(self.sp == frame.base);
+                std.debug.assert(frame.targets != 0);
+                self.depth -= 1;
+                try self.push(try frame.builder.finish(self.alloc, ins.arg != 0));
+            },
             .attribute => try self.attribute(try self.pop(), text),
             .function => {
                 try self.push(.{ .function = self.pc });
@@ -536,6 +608,7 @@ pub const Machine = struct {
                 const ex = try self.pop();
                 if (ex != .exception) return error.TypeError;
                 try self.push(ex);
+                if (ex.exception == error.UnboundLocalError and eq(text, "NameError")) return;
                 if (!eq(text, "Exception") and !eq(text, @errorName(ex.exception))) self.pc = ins.arg;
             },
             .raise => {

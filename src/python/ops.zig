@@ -436,6 +436,12 @@ const Output = struct {
 
 pub fn format(ctx: anytype, a: Value, repr: bool) Error![]const u8 {
     if (a == .str and !repr) return a.str;
+    if (a == .int) {
+        var buf: [20]u8 = undefined;
+        const text = std.fmt.bufPrint(&buf, "{d}", .{a.int}) catch unreachable;
+        try ctx.charge(text.len);
+        return ctx.alloc.dupe(u8, text);
+    }
     const Frame = struct { value: Value, next: u32 = 0 };
     var stack: [32]Frame = undefined;
     var depth: u32 = 0;

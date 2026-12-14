@@ -56,6 +56,7 @@ test "fuzz: Python rejects invalid modules before the first effect" {
         seed("if a: pass\nelif b: pass\nelse:\n  while i: i -= 1"),
         seed("x = [1.2e-3, .5, -2**-3, {'x': 'π\\n'}['x'], # comment\r\n]"),
         seed("x = not y or z is not None and z not in [1, 2]"),
+        seed("a = {str(x): [x or y for y in range(x)] for x in xs if x} if b else {}"),
         seed("def f(x, x): pass"),
         seed("if True:\n  pass\n pass"),
         seed("x = 'unfinished\\"),

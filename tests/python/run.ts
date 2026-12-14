@@ -180,6 +180,157 @@ f.close()`,
   },
   { name: 'command lines', args: ['-c', lines], stdin: text, code: 0, rustpython: true },
   {
+    name: 'list comprehension reads the outer iterable and hides new names',
+    args: [
+      '-c',
+      `x = [2, 3]
+def outer():
+    return x
+print([[x * x, outer()] for x in x], x)
+print([n for n in x])
+try:
+    print(n)
+except NameError:
+    print('local')`,
+    ],
+    code: 0,
+    rustpython: true,
+  },
+  {
+    name: 'dict comprehension in a function keeps parameters and replaces duplicate keys',
+    args: [
+      '-c',
+      `def index(x, offset):
+    result = {str(x % 2): x + offset for x in x}
+    print(x)
+    return result
+print(index([3, 2, 5], 10), index([], 20))`,
+    ],
+    code: 0,
+    rustpython: true,
+  },
+  {
+    name: 'list comprehension filters guard the next clause and the element',
+    args: [
+      '-c',
+      `print([10 * x + 6 // y for x in [0, 2, 3] if x for y in range(6 // x) if y if y < x])
+print([1 // x for x in [0] if x])`,
+    ],
+    code: 0,
+    rustpython: true,
+  },
+  {
+    name: 'nested comprehensions restore the outer target after each inner list',
+    args: [
+      '-c',
+      `x = 42
+print({str(x): [[x for x in range(x)], x] for x in range(3)})
+print(x)`,
+    ],
+    code: 0,
+    rustpython: true,
+  },
+  {
+    name: 'comprehension exception unwinds both targets and resumes the enclosing loop',
+    args: [
+      '-c',
+      `x = 8
+y = 9
+for n in [0, 2]:
+    try:
+        print({str(x + y): 6 // y for x in [1, 2] for y in [1, n]})
+    except ZeroDivisionError:
+        print('caught', x, y)
+    print(n, x, y)`,
+    ],
+    code: 0,
+    rustpython: true,
+  },
+  {
+    name: 'comprehensions suspend in the iterable, filter, key and value in order',
+    args: [
+      '-c',
+      `names = [line.strip() for line in open('names') if int(open(line.strip()).read())]
+print({open(p + 'key').read(): open(p + 'value').read() for p in names})`,
+    ],
+    files: {
+      a: '1',
+      akey: 'x',
+      avalue: '11',
+      b: '0',
+      c: '1',
+      ckey: 'y',
+      cvalue: '31',
+      names: 'a\nb\nc',
+    },
+    requests: [
+      'read names',
+      'read a',
+      'read b',
+      'read c',
+      'read akey',
+      'read avalue',
+      'read ckey',
+      'read cvalue',
+    ],
+    code: 0,
+    rustpython: true,
+  },
+  {
+    name: 'a later target shadows a global before its first binding',
+    args: ['-c', 'y=3\nprint([y for x in [1] for y in range(y)])'],
+    code: 1,
+    exception: 'UnboundLocalError',
+    rustpython: true,
+  },
+  {
+    name: 'conditional comprehension preserves key order and Unicode scalars',
+    args: [
+      '-c',
+      `d = {c: c or 'empty' for c in 'πaπβ'} if True else {}
+print([[k,d[k]] for k in d], sum([x*x for x in range(-5,8)]))`,
+    ],
+    code: 0,
+    rustpython: true,
+  },
+  {
+    name: 'empty displays keep their identity and repeated keys keep their position',
+    args: [
+      '-c',
+      `a = [x for x in []]
+print(a is a, a is [x for x in []], [] is [], {} is {})
+d = {'a':1, 'b':2, 'a':3}
+print([d[k] for k in d])
+try:
+    print([x for x in [1] if y for y in [2]])
+except NameError:
+    print('unbound')`,
+    ],
+    code: 0,
+    rustpython: true,
+  },
+  {
+    name: 'invalid comprehension target before effects',
+    args: ['-c', "print('bad')\nprint([1 for __debug__ in [2]])"],
+    code: 1,
+    exception: 'SyntaxError',
+    rustpython: true,
+  },
+  {
+    name: 'invalid list comprehension before effects',
+    args: ['-c', "open('log', 'w').write('bad')\n[x for x in [1] if]"],
+    code: 1,
+    exception: 'SyntaxError',
+    rustpython: true,
+  },
+  {
+    name: 'invalid dict comprehension before effects',
+    args: ['-c', "print('bad')\n{str(x): y for x in [1] for y in}"],
+    code: 1,
+    exception: 'SyntaxError',
+    rustpython: true,
+  },
+  {
     name: 'JSON lines',
     args: [
       '-c',

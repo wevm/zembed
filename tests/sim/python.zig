@@ -5,6 +5,13 @@ const equal = std.testing.expectEqual;
 const same = std.testing.expectEqualStrings;
 
 const scripts = [_][]const u8{
+    "print([x*x for x in range(-10,40)])",
+    "print(sum([i for i in list(range(-31,40)) if i%3]))",
+    "print(sum([x+2 for x in [1,3,-5,2.5]]))",
+    "try:\n    print([x*x for x in [1,3037000500]])\nexcept OverflowError: print(42)",
+    "print({str(i%9):i for i in range(35) if i})",
+    "print([[x+y for y in range(x) if y] for x in range(5)])",
+    "print([int(open('value').read()) for i in range(3) if i==1])",
     "import sys\ns=3\nfor line in sys.stdin:\n    s+=int(line)\nprint(s,line)",
     "import sys\nfor line in sys.stdin:\n    print(line,sys.stdin.read(1))",
     "import sys\ns=9223372036854775790\ntry:\n    for line in sys.stdin:\n        s+=int(line)\nexcept OverflowError:\n    print(s,line,input())",

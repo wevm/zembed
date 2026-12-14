@@ -34,7 +34,14 @@ Use `exec` for inline calculations. Use `command` for `python` or `python3` with
 Supply finite text input. Inspect the exit code and both streams before accepting the result.
 
 The language subset supports functions, loops, exceptions and text files. Integers fit signed 64 bits.
-Classes, comprehensions and native extensions fall outside the subset. Select optional embedded packages per call.
+List and dictionary comprehensions accept single names as targets and strings as dictionary keys.
+Classes, generators and native extensions fall outside the subset. Select optional embedded packages per call.
+
+```python
+# Skip blank input lines and sum the remaining values.
+import sys
+print(sum([int(line) for line in sys.stdin if line.strip()]))
+```
 
 ### Next steps
 
