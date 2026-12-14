@@ -1,7 +1,7 @@
 /** Check command installation, poll types and receipt narrowing. @module */
 import { type Command, Os } from 'zembed'
 import { Os as Lite } from 'zembed/lite'
-import { command, fs, javascript, sh } from 'zembed/programs'
+import { command, fs, javascript, network, sh } from 'zembed/programs'
 
 const ok = command({
   name: 'ok',
@@ -12,6 +12,11 @@ const ok = command({
 })
 await using empty = await Os.create()
 expectTypeOf(empty).not.toHaveProperty('command')
+await using utility = await Lite.create({ programs: [network('curl')] })
+expectTypeOf(utility.scope({}).command).toEqualTypeOf<Command.Commands>()
+expectTypeOf(utility).not.toHaveProperty('fs')
+// @ts-expect-error Only explicit HTTPS utilities can use this adapter.
+network('sh')
 await using os = await Lite.create({ programs: [ok] })
 expectTypeOf(os).not.toHaveProperty('fs')
 expectTypeOf(os).not.toHaveProperty('js')

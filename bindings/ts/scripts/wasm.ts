@@ -10,6 +10,7 @@ for (const name of [
   'zembed-fs.wasm',
   'zembed-jobs.wasm',
   'zembed-mount.wasm',
+  'zembed-net.wasm',
   'zembed-python.wasm',
   'zembed-recovery.wasm',
   'zembed-sh.wasm',

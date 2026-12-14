@@ -1,12 +1,17 @@
 //! Direct commands use the kernel scheduler. Polls borrow a slot only until the handler returns.
-use super::{Grants, HostError, Shared, files};
+use super::{Grants, HostError, Shared, files, net};
 use crate::{Error, native};
-use std::{io::Write, sync::Arc};
+use std::{
+    io::Write,
+    pin::pin,
+    sync::Arc,
+    task::{self, Poll, Waker},
+    time::Duration,
+};
 
-pub(super) type Handler = Box<dyn Fn(Context<'_>) -> Action + Send + Sync>;
-
-pub(super) enum Command {
-    Host(Handler),
+pub(super) enum Dispatch {
+    Handler(Box<dyn Fn(Context<'_>) -> Action + Send + Sync>),
+    Network,
     Utility,
 }
 
@@ -29,6 +34,8 @@ pub struct Options<'a> {
     pub args: &'a [&'a str],
     /// Initial input, empty by default.
     pub stdin: &'a [u8],
+    /// Host identity for one network exchange. Use 1 to 240 printable ASCII bytes except `"` and `\`.
+    pub network_id: Option<&'a str>,
 }
 
 /// A pipeline stage reads from its inherited input.
@@ -173,11 +180,23 @@ impl Commands {
         if options.name.is_empty() {
             return Err(HostError::Unsupported);
         }
-        if !self.shared.commands.contains_key(options.name) {
-            return Err(HostError::NotFound);
-        }
+        let dispatch = self
+            .shared
+            .commands
+            .get(options.name)
+            .ok_or(HostError::NotFound)?;
         let names = &self.grants.capabilities.commands;
         if !names.iter().any(|name| name == options.name) {
+            return Err(HostError::Denied);
+        }
+        let exchange = options
+            .network_id
+            .filter(|id| !self.grants.capabilities.net.methods.is_empty() && net::valid_id(id))
+            .and_then(|id| {
+                let until = net::after(Duration::from_secs(10)).ok()?;
+                Some((serde_json::to_string(&(id, "net")).ok()?, until))
+            });
+        if matches!(dispatch, Dispatch::Network) && exchange.is_none() {
             return Err(HostError::Denied);
         }
         let handle = native::Job::start(
@@ -188,8 +207,11 @@ impl Commands {
                 let mut writer = Writer::new(buf);
                 writer.word(u32::try_from(names.len()).map_err(|_overflow| HostError::Limit)?)?;
                 for name in names {
-                    let command = self.shared.commands.get(name).ok_or(INVALID)?;
-                    writer.word(u32::from(matches!(command, Command::Utility)))?;
+                    writer.word(match self.shared.commands.get(name).ok_or(INVALID)? {
+                        Dispatch::Handler(_) => 0,
+                        Dispatch::Utility => 1,
+                        Dispatch::Network => 4,
+                    })?;
                     writer.bytes(name.as_bytes())?;
                 }
                 writer.bytes(options.name.as_bytes())?;
@@ -200,12 +222,13 @@ impl Commands {
         )?;
         Ok(Job {
             commands: self,
+            exchange,
             handle: Some(handle),
             receipt: None,
         })
     }
 
-    /// Spawn and wait synchronously.
+    /// Spawn and wait synchronously. Network stages fail without a dispatch.
     ///
     /// # Errors
     /// Returns admission or bridge errors. Command failures return receipts.
@@ -231,23 +254,43 @@ impl Commands {
         }
         Ok(reply.data)
     }
+
+    /// Spawn and wait with support for one scoped network exchange across all stages.
+    ///
+    /// # Errors
+    /// Returns admission or bridge errors. Command failures return receipts.
+    pub async fn exec_async(&self, options: Options<'_>) -> Result<Receipt, HostError> {
+        self.spawn(options)?.drive_async(true).await
+    }
 }
 
 /// One cooperative job. Wait and cancel borrow the same terminal receipt.
 pub struct Job<'a> {
     commands: &'a Commands,
+    exchange: Option<(String, net::Deadline)>,
     handle: Option<native::Job>,
     receipt: Option<Receipt>,
 }
 
 impl Job<'_> {
-    /// Run the job until completion. Owner close requests cancellation between polls.
+    /// Run synchronously. Network stages fail without a dispatch.
     ///
     /// # Errors
     /// Returns a driver error for malformed frames. Oversized actions fail the command.
     pub fn wait(&mut self) -> Result<&Receipt, HostError> {
         if self.receipt.is_none() {
             self.receipt = Some(self.drive()?);
+        }
+        self.receipt.as_ref().ok_or(INVALID)
+    }
+
+    /// Run with network support. Dropping a pending wait drops the job to prevent replay.
+    ///
+    /// # Errors
+    /// Returns the same bridge errors as [`Self::wait`].
+    pub async fn wait_async(&mut self) -> Result<&Receipt, HostError> {
+        if self.receipt.is_none() {
+            self.receipt = Some(self.drive_async(true).await?);
         }
         self.receipt.as_ref().ok_or(INVALID)
     }
@@ -264,13 +307,21 @@ impl Job<'_> {
     }
 
     fn drive(&mut self) -> Result<Receipt, HostError> {
+        // Only the network branch can suspend. Synchronous calls never enter it.
+        match pin!(self.drive_async(false)).poll(&mut task::Context::from_waker(Waker::noop())) {
+            Poll::Ready(result) => result,
+            Poll::Pending => Err(INVALID),
+        }
+    }
+
+    async fn drive_async(&mut self, network: bool) -> Result<Receipt, HostError> {
         // Never replay a poll if the callback unwinds or a reply fails to encode.
         let mut handle = self.handle.take().ok_or(INVALID)?;
         loop {
             if self.commands.shared.lock().closed {
                 handle.cancel();
             }
-            let action = match handle.next()? {
+            let len = match handle.next()? {
                 native::Frame::Terminal(bytes) => return Reader(bytes).receipt(),
                 native::Frame::Yield => continue,
                 native::Frame::File(bytes) => {
@@ -290,16 +341,24 @@ impl Job<'_> {
                 }
                 native::Frame::Poll(bytes, state) => {
                     let ctx = Reader(bytes).context(state)?;
-                    let Some(Command::Host(run)) = self.commands.shared.commands.get(ctx.name)
+                    let Some(Dispatch::Handler(run)) = self.commands.shared.commands.get(ctx.name)
                     else {
                         return Err(INVALID);
                     };
-                    run(ctx)
+                    let action = run(ctx);
+                    Writer::new(handle.buffer()).reply(&action)
                 }
-            };
-            let len = Writer::new(handle.buffer())
-                .reply(&action)
-                .or_else(|_oversize| Writer::new(handle.buffer()).reply(&Action::Fail))?;
+                native::Frame::Network(bytes) => {
+                    let outcome = match self.exchange.take() {
+                        Some((id, deadline)) if network => {
+                            Reader(bytes).exchange(self.commands, &id, deadline).await?
+                        }
+                        _ => Err(net::Error::Denied),
+                    };
+                    Writer::new(handle.buffer()).network(outcome)
+                }
+            }
+            .or_else(|_oversize| Writer::new(handle.buffer()).reply(&Action::Fail))?;
             handle.reply(len)?;
         }
     }
@@ -338,6 +397,20 @@ impl<'a> Writer<'a> {
             self.bytes(text.as_ref().as_bytes())?;
         }
         Ok(())
+    }
+
+    fn network(mut self, result: Result<net::Response, net::Error>) -> Result<u32, HostError> {
+        match result {
+            Ok(response) => {
+                self.word(8)?;
+                self.word(u32::from(response.reply.status))?;
+                self.bytes(&response.reply.body)?;
+            }
+            Err(net::Error::Limit) => self.word(9)?,
+            Err(net::Error::Uncertain) => self.word(10)?,
+            Err(_) => self.word(1)?,
+        }
+        Ok(self.len)
     }
 
     fn reply(mut self, action: &Action) -> Result<u32, HostError> {
@@ -424,6 +497,38 @@ impl<'a> Reader<'a> {
             end: 65537,
             ..files::Request::default()
         })
+    }
+
+    async fn exchange(
+        mut self,
+        commands: &Commands,
+        id: &str,
+        deadline: net::Deadline,
+    ) -> Result<Result<net::Response, net::Error>, HostError> {
+        let cap = self.word()?;
+        let name = self.text()?;
+        if !matches!(commands.shared.commands.get(name), Some(Dispatch::Network))
+            || !commands
+                .grants
+                .capabilities
+                .commands
+                .iter()
+                .any(|n| n == name)
+        {
+            return Err(INVALID);
+        }
+        let mut argv = vec![name.to_owned()];
+        for _ in 0..self.word()? {
+            argv.push(self.text()?.to_owned());
+        }
+        let options = net::Options {
+            deadline: Some(deadline),
+            max_request_bytes: cap,
+            max_response_bytes: cap,
+            ..net::Options::new(id)
+        };
+        let net = net::Net::new(&commands.shared, &commands.grants);
+        Ok(net.command(&argv, self.bytes()?, options).await)
     }
 
     fn context(mut self, state: &'a mut [u8]) -> Result<Context<'a>, HostError> {

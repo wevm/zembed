@@ -258,10 +258,11 @@ describe('create', () => {
       { type: 'text', text: 'invalid number' },
       { type: 'text', text: 'invalid bytes' },
     ])
-    const source = `text(await fetch('https://example.org').then(()=>true,()=>false))`
+    // The legacy grant must not install a handler, even one that refuses this host.
+    const source = `text(await fetch('https://example.org').then(()=>true,e=>e.message))`
     expect(
       (await turn(os, { source, sandbox: { net: { allow: ['other.example.org'] } } })).output,
-    ).toStrictEqual([{ type: 'text', text: 'false' }])
+    ).toStrictEqual([{ type: 'text', text: 'Unknown tool: __zembedFetch' }])
     await expect(Os.create({ programs: [javascript({ image, module: image })] })).rejects.toThrow(
       'policy',
     )

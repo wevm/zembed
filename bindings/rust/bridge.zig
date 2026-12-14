@@ -8,6 +8,7 @@ comptime {
     _ = @import("fs_bridge");
     _ = @import("jobs_bridge");
     _ = @import("mount_bridge");
+    _ = @import("net_bridge");
     _ = @import("recovery");
 }
 

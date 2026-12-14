@@ -56,6 +56,13 @@ const models = [_]Model{
     .{ .name = "store", .dir = "specs/core/005-store" },
 };
 
+const network = Packet{
+    .name = "network",
+    .dir = "specs/core/010-network",
+    .labs = &.{.{ .config = "network", .args = &.{} }},
+    .module = "src/net/journal.zig",
+};
+
 const packets = [_]Packet{
     .{ .name = "cursor", .dir = "specs/shell/015-cursor", .labs = &.{
         .{ .config = "cursor-lab", .args = &.{} },
@@ -80,6 +87,7 @@ const packets = [_]Packet{
     .{ .name = file_model.name, .dir = file_model.dir, .labs = &.{
         .{ .config = "files", .args = &.{} },
     }, .module = "src/files/volume.zig" },
+    network,
     // The arguments are each config's `Budget` and `Slice`.
     .{ .name = "cellrun", .dir = "specs/javascript/018-cells", .labs = &.{
         .{ .config = "cellrun-lab", .args = &.{ "3", "1" } },
@@ -210,6 +218,7 @@ pub fn build(b: *std.Build) void {
     });
     recovery.addImport("kernel", kernel);
     recovery.addImport("utility_jobs", utility_jobs);
+    const net_kernel = b.createModule(.{ .root_source_file = b.path("src/net/kernel.zig") });
     const sdk = b.addModule("sdk", .{
         .root_source_file = b.path("src/sdk/root.zig"),
         .target = target,
@@ -223,6 +232,8 @@ pub fn build(b: *std.Build) void {
             .{ .name = "mount", .module = b.createModule(.{ .root_source_file = b.path("src/mount/root.zig") }) },
             .{ .name = "kernel", .module = kernel },
             .{ .name = "recovery", .module = recovery },
+            .{ .name = "net_kernel", .module = net_kernel },
+            .{ .name = "network", .module = b.createModule(.{ .root_source_file = b.path("src/net/root.zig") }) },
         },
     });
     const zembed_cell = b.addExecutable(.{ .name = "zembed-cell", .root_module = b.createModule(.{ .root_source_file = b.path("src/cell/main.zig"), .target = target, .optimize = optimize, .imports = &.{.{ .name = "backend", .module = cell }} }) });
@@ -304,6 +315,14 @@ pub fn build(b: *std.Build) void {
         .strip = true,
         .unwind_tables = .none,
     }) });
+    const net = b.addExecutable(.{ .name = "zembed-net", .root_module = b.createModule(.{
+        .root_source_file = b.path("src/net/bridge.zig"),
+        .target = b.resolveTargetQuery(.{ .cpu_arch = .wasm32, .os_tag = .freestanding }),
+        .optimize = .ReleaseSmall,
+        .single_threaded = true,
+        .strip = true,
+        .unwind_tables = .none,
+    }) });
     const jobs = b.addExecutable(.{ .name = "zembed-jobs", .root_module = b.createModule(.{
         .root_source_file = b.path("src/kernel/bridge.zig"),
         .target = b.resolveTargetQuery(.{ .cpu_arch = .wasm32, .os_tag = .freestanding }),
@@ -326,6 +345,8 @@ pub fn build(b: *std.Build) void {
     b.addNamedLazyPath("zembed-python.wasm", py_wasm);
     jobs.root_module.addImport("kernel", wasm_kernel);
     jobs.root_module.addImport("utility_jobs", wasm_utilities);
+    const wasm_net_kernel = b.createModule(.{ .root_source_file = b.path("src/net/kernel.zig") });
+    jobs.root_module.addImport("net_kernel", wasm_net_kernel);
     jobs.entry = .disabled;
     jobs.rdynamic = true;
     jobs.stack_size = 128 << 10;
@@ -373,6 +394,17 @@ pub fn build(b: *std.Build) void {
         fs_step.dependOn(&b.addInstallBinFile(image.*, filename).step);
         b.addNamedLazyPath(filename, image.*);
     }
+    net.entry = .disabled;
+    net.rdynamic = true;
+    net.stack_size = 128 << 10;
+    const minimize = b.addSystemCommand(&.{ wasm_opt, "-Oz", "--strip-debug", "--strip-producers", "--all-features", "--disable-custom-descriptors" });
+    minimize.addArtifactArg(net);
+    minimize.addArg("-o");
+    const net_wasm = minimize.addOutputFileArg("zembed-net.wasm");
+    const net_step = b.step("wasm-net", "Build the standalone HTTP planner");
+    net_step.dependOn(&b.addInstallBinFile(net_wasm, "zembed-net.wasm").step);
+    wasm_step.dependOn(net_step);
+    b.addNamedLazyPath("zembed-net.wasm", net_wasm);
     // A consumer installs the module under its own name: `dependency.namedLazyPath("zembed-cell.wasm")`.
     b.addNamedLazyPath("zembed-cell.wasm", cell_wasm);
 
@@ -386,6 +418,7 @@ pub fn build(b: *std.Build) void {
     const jobs_bridge = b.createModule(.{ .root_source_file = b.path("src/kernel/bridge.zig") });
     jobs_bridge.addImport("kernel", kernel);
     jobs_bridge.addImport("utility_jobs", utility_jobs);
+    jobs_bridge.addImport("net_kernel", net_kernel);
     const rust = b.addLibrary(.{
         .name = "zembed",
         .root_module = b.createModule(.{
@@ -402,6 +435,7 @@ pub fn build(b: *std.Build) void {
                 .{ .name = "mount_bridge", .module = b.createModule(.{
                     .root_source_file = b.path("src/mount/bridge.zig"),
                 }) },
+                .{ .name = "net_bridge", .module = b.createModule(.{ .root_source_file = b.path("src/net/bridge.zig") }) },
             },
         }),
     });
@@ -544,7 +578,7 @@ pub fn build(b: *std.Build) void {
     }) });
     test_jobs.dependOn(&parallel(b.addRunArtifact(py_jobs)).step);
     examples.dependOn(test_jobs);
-    for ([_][]const u8{ "evaluate", "cell", "sdk", "os", "files", "forks", "hello", "python", "pylib", "shell", "programs", "jobs", "recovery", "mounts" }) |name| {
+    for ([_][]const u8{ "evaluate", "cell", "sdk", "os", "files", "forks", "hello", "python", "pylib", "shell", "programs", "jobs", "recovery", "mounts", "network" }) |name| {
         const exe = b.addExecutable(.{ .name = b.fmt("example-{s}", .{name}), .root_module = b.createModule(.{ .root_source_file = b.path(b.fmt("examples/{s}.zig", .{name})), .target = target, .optimize = optimize, .imports = &.{ .{ .name = "zembed", .module = zembed }, .{ .name = "cell", .module = cell }, .{ .name = "sdk", .module = sdk } } }) });
         check.dependOn(&exe.step);
         const run = parallel(b.addRunArtifact(exe));
@@ -736,6 +770,29 @@ pub fn build(b: *std.Build) void {
     }) });
     b.step("fuzz-python", "Fuzz Python module admission before execution").dependOn(&b.addRunArtifact(py_fuzz).step);
     native_tests.dependOn(&b.addRunArtifact(py_fuzz).step);
+    const net_tests = b.addTest(.{ .root_module = b.createModule(.{
+        .root_source_file = b.path("tests/net_kernel.zig"),
+        .target = target,
+        .optimize = optimize,
+        .imports = &.{
+            .{ .name = "sdk", .module = sdk },
+            .{ .name = "kernel", .module = kernel },
+            .{ .name = "net_kernel", .module = net_kernel },
+        },
+    }) });
+    native_tests.dependOn(&b.addRunArtifact(net_tests).step);
+
+    const net_fuzz = b.addTest(.{ .root_module = b.createModule(.{
+        .root_source_file = b.path("tests/network/redirect.zig"),
+        .target = b.graph.host,
+        .optimize = .ReleaseSafe,
+        .imports = &.{.{ .name = "network", .module = b.createModule(.{
+            .root_source_file = b.path("src/net/root.zig"),
+        }) }},
+    }) });
+    const net_corpus = b.addRunArtifact(net_fuzz);
+    b.step("fuzz-network", "Fuzz HTTP redirect admission").dependOn(&net_corpus.step);
+    native_tests.dependOn(&net_corpus.step);
 
     const type_fuzz = b.addTest(.{ .root_module = b.createModule(.{
         .root_source_file = b.path("tests/typescript.zig"),
@@ -854,7 +911,14 @@ pub fn build(b: *std.Build) void {
     // with the Zig core (tests/labs/fuel_lab.zig).
     const proofs = b.step("proofs", "Check the Lean proofs, require each planted bug to break one, and compare the model with the core");
     if (b.option([]const u8, "lean", "Lean 4 for the proofs step")) |lean_exe| {
-        for (models ++ [_]Model{ file_model, recovery_model, .{ .name = "forks", .dir = "specs/core/007-forks" } }) |model| {
+        // Forks and network have Zig labs, so their TLC rows belong to packets instead of models.
+        const core_proofs = models ++ [_]Model{
+            file_model,
+            recovery_model,
+            .{ .name = "forks", .dir = "specs/core/007-forks" },
+            .{ .name = network.name, .dir = network.dir },
+        };
+        for (core_proofs) |model| {
             const file = b.fmt("{s}/lean/{s}.lean", .{ model.dir, capitalized(b, model.name) });
             _ = plantAll(b, .{
                 .step = proofs,
@@ -939,6 +1003,20 @@ pub fn build(b: *std.Build) void {
     // ReleaseSafe, as shipped, with every safety check: 400 seeds took 79 s with the build on 4
     // cores, where a Debug build took 4 minutes to run them.
     const sim_mode: std.builtin.OptimizeMode = .ReleaseSafe;
+    if (selected(only_packets, network.name)) {
+        const exe = b.addExecutable(.{ .name = "network_sim", .root_module = b.createModule(.{
+            .root_source_file = b.path(network.dir ++ "/dst/run.zig"),
+            .target = b.graph.host,
+            .optimize = sim_mode,
+            .imports = &.{.{ .name = "journal", .module = b.createModule(.{
+                .root_source_file = b.path(network.module),
+                .target = b.graph.host,
+                .optimize = sim_mode,
+            }) }},
+        }) });
+        check.dependOn(&exe.step);
+        sim_step.dependOn(&parallel(b.addRunArtifact(exe)).step);
+    }
     // Each seed runs one cell five times or so, about 50 ms in Debug. Odd seeds walk the cases of
     // tests/js, so 200 seeds reach the first 100. `mutate_seeds` covers each planted bug's first
     // failing seed about twice over.
@@ -980,7 +1058,8 @@ pub fn build(b: *std.Build) void {
                 run.addArg("--trace");
                 run.has_side_effects = true;
             } else _ = parallel(run);
-            sim_step.dependOn(&run.step);
+            // The network packet's integration mutants need only the hop schedules.
+            if (!std.mem.eql(u8, only_packets orelse "", network.name)) sim_step.dependOn(&run.step);
             start += size;
         }
         tests.simulation(b, exe, sim_step);

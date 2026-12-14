@@ -13,6 +13,7 @@ describe('create', () => {
       commands: ['printf'],
       hostTools: [],
       languages: ['sh'],
+      net: { hosts: [], methods: [] },
     })
     await expect(view.sh.exec({ source: 'printf A > log' })).rejects.toThrow(denied)
     await owner.close()

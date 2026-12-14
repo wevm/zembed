@@ -115,6 +115,30 @@ export declare namespace javascript {
   }
 }
 
+/** An explicit HTTPS utility, never a host process. */
+export type Network = {
+  /** Route through the scheduler and the owner's HTTPS planner. */
+  readonly kind: 'network'
+  /** Command name and argument grammar. */
+  readonly name: 'curl' | 'git' | 'wget'
+}
+
+/**
+ * Register one utility. Execution requires a host, a network grant and a job identity.
+ * @example
+ * ```ts
+ * // Register curl without granting network access.
+ * import { Os } from 'zembed/lite'
+ * import { network } from 'zembed/programs'
+ * await using os = await Os.create({ programs: [network('curl')] })
+ * ```
+ */
+export function network(name: Network['name']): Network {
+  if (arguments.length !== 1 || !['curl', 'git', 'wget'].includes(name))
+    throw new HostError('unsupported')
+  return Object.freeze({ kind: 'network', name })
+}
+
 /** The standalone Python interpreter has no host callbacks. */
 export type Python = {
   /** Optional precompiled zembed-python.wasm. */

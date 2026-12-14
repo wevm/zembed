@@ -211,6 +211,7 @@ fn shell(owner: &Os, out: &mut impl Write) -> Result<()> {
         permissions: Some(Permissions {
             read: vec!["/work/a".into()],
             write: vec!["/work/a/log".into()],
+            net: vec![],
         }),
         ..Default::default()
     })?;

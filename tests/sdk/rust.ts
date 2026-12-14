@@ -2,7 +2,7 @@
 import * as assert from 'node:assert/strict'
 import * as fs from 'node:fs'
 
-for (const name of ['cell', 'files', 'fork', 'jobs', 'mounts', 'recovery']) {
+for (const name of ['cell', 'files', 'fork', 'jobs', 'mounts', 'network', 'recovery']) {
   const bytes = fs.readFileSync(`target/wasm32-unknown-unknown/release/examples/${name}.wasm`)
   const { instance } = await WebAssembly.instantiate(bytes)
   const main = instance.exports.main

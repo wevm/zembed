@@ -60,6 +60,7 @@ impl Os {
                 pipe_bytes: Some(self.js.grants.jobs.pipe),
                 output_bytes: Some(self.js.grants.jobs.output),
                 io_bytes: Some(u64::from(self.js.grants.jobs.io)),
+                network_requests: Some(0),
             },
             ..Create::default()
         })?;

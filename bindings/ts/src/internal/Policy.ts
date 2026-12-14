@@ -10,6 +10,16 @@ export type Defaults = CellOptions & {
   tools: Readonly<Record<string, Tool>>
 }
 
+/** Both guest and job keys fit the journal's 256-byte limit without escaping. */
+export function networkId(value: unknown): value is string {
+  return (
+    typeof value === 'string' &&
+    value.length > 0 &&
+    value.length <= 240 &&
+    !/[^\x20-\x7e]|["\\]/.test(value)
+  )
+}
+
 function deny(): never {
   throw new Errors.HostError('invalid-policy', 'Invalid or expanded runtime policy.')
 }
@@ -128,53 +138,7 @@ export function resolve(base: Defaults, input: exec.Options): exec.Options {
   if (sandbox) options.sandbox = sandbox
   const tools = input.tools ? registry(input.tools, base.tools) : base.tools
   if (tools) options.tools = tools
-  if (sandbox?.net) options.tools = { ...tools, __zembedFetch: network(sandbox.net.allow) }
   return options
-}
-
-function network(allow: readonly string[]): Tool {
-  return async (input, options) => {
-    if (!input || typeof input !== 'object' || !('url' in input) || typeof input.url !== 'string')
-      deny()
-    let url = new URL(input.url)
-    for (let i = 0; i < 6; i++) {
-      if (
-        url.protocol !== 'https:' ||
-        url.port ||
-        url.username ||
-        url.password ||
-        !allow.includes(url.hostname)
-      )
-        deny()
-      const response = await fetch(url, {
-        credentials: 'omit',
-        redirect: 'manual',
-        signal: options.signal,
-      })
-      const location = response.headers.get('location')
-      if (location && [301, 302, 303, 307, 308].includes(response.status)) {
-        await response.body?.cancel()
-        url = new URL(location, url)
-        continue
-      }
-      const reader = response.body?.getReader()
-      const decoder = new TextDecoder()
-      let body = ''
-      let left = 1 << 20
-      while (reader) {
-        const chunk = await reader.read()
-        if (chunk.done) break
-        left -= chunk.value.length
-        if (left < 0) {
-          await reader.cancel()
-          deny()
-        }
-        body += decoder.decode(chunk.value, { stream: true })
-      }
-      return { body: body + decoder.decode(), status: response.status }
-    }
-    return deny()
-  }
 }
 
 function file(fs: NonNullable<Sandbox['fs']>, input: unknown): Json {

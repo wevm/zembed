@@ -11,6 +11,10 @@ const utility_jobs = @import("utility_jobs");
 const forks = @import("forks.zig");
 pub const Mount = @import("mount.zig");
 pub const kernel = @import("kernel");
+const planner = @import("network");
+const wire = @import("net_kernel");
+const NetworkJob = wire.Driver(kernel, *const Os.Network);
+pub const Net = @import("net.zig");
 const assert = std.debug.assert;
 const Allocator = std.mem.Allocator;
 const Io = std.Io;
@@ -1044,7 +1048,7 @@ const Driver = struct {
     timers: std.ArrayList(Timer) = .empty,
 
     const Timer = struct { id: u32, deadline: Io.Clock.Timestamp };
-    const Completion = struct { id: u32, answer: Io.Cancelable!Answer };
+    const Completion = struct { id: u32, answer: Io.Cancelable!Answer, owned: ?[]const u8 };
 
     fn init(runtime: CellContext, io: Io, host: Host) Error!Driver {
         const buffer = try runtime.allocator.alloc(Completion, max_pending);
@@ -1059,17 +1063,25 @@ const Driver = struct {
 
     fn deinit(driver: *Driver) void {
         driver.workers.cancel(driver.io);
+        var pending: [1]Completion = undefined;
+        while ((driver.answers.getUncancelable(driver.io, &pending, 0) catch unreachable) != 0) {
+            if (pending[0].owned) |bytes| driver.gpa.free(bytes);
+        }
         driver.gpa.free(driver.buffer);
         driver.timers.deinit(driver.gpa);
     }
 
-    fn invoke(driver: *Driver, call: Call) Io.Cancelable!void {
+    fn invoke(driver: *Driver, run: *Os.Run, call: Call) Io.Cancelable!void {
         assert(call.timer_ms == null);
-        const tool = driver.host.tool.?;
-        const answer = tool(driver.host.context, driver.io, call);
+        var owned: ?[]const u8 = null;
+        const answer = if (run.fetch(call))
+            run.get(call, &owned)
+        else
+            driver.host.tool.?(driver.host.context, driver.io, call);
         driver.answers.putOneUncancelable(driver.io, .{
             .id = call.id,
             .answer = answer,
+            .owned = owned,
         }) catch unreachable;
         driver.wake.set(driver.io);
     }
@@ -1095,16 +1107,14 @@ const Driver = struct {
                         .raw = .fromMilliseconds(delay),
                     }),
                 });
-            } else if (driver.host.tool != null and
-                (!cell.raw.session or Os.contains(run.tools, call.tool)))
-            {
-                driver.workers.async(driver.io, invoke, .{ driver, call });
+            } else if (run.fetch(call) or (driver.host.tool != null and run.callback(call))) {
+                driver.workers.async(driver.io, invoke, .{ driver, run, call });
             }
         }
         if (cell.raw.session) {
             for (cell.current.pending) |call| {
                 if (call.timer_ms != null) continue;
-                if (driver.host.tool != null and Os.contains(run.tools, call.tool)) continue;
+                if (driver.host.tool != null and run.callback(call)) continue;
                 const message = try driver.gpa.print("Unknown tool: {s}", .{call.tool});
                 defer driver.gpa.free(message);
                 return cell.reject(.{ .id = call.id, .message = message });
@@ -1126,6 +1136,7 @@ const Driver = struct {
             };
             if (n != 0) {
                 const id = ready[0].id;
+                defer if (ready[0].owned) |bytes| driver.gpa.free(bytes);
                 return switch (try ready[0].answer) {
                     .value => |value| cell.resolve(.{ .id = id, .value = value }),
                     .message => |message| cell.reject(.{ .id = id, .message = message }),
@@ -1164,6 +1175,11 @@ pub fn command(program: kernel.Program) Os.Program {
     return .{ .command = program };
 }
 
+/// Register a network utility without granting a host, a method or an effect identity.
+pub fn network(name: []const u8) Os.Program {
+    return .{ .command = .{ .name = name, .run = NetworkJob.run } };
+}
+
 /// A machine owns its programs. Only the owner can create sessions and restore snapshots.
 /// Close requests cancellation. Await active calls before deinit, which invalidates all borrows.
 pub const Os = struct {
@@ -1172,6 +1188,7 @@ pub const Os = struct {
     fs: *const Files,
     sh: *const Shell,
     command: *const Command,
+    net: *const Network,
     capabilities: Capabilities,
 
     pub const Store = recovery.Store;
@@ -1204,6 +1221,8 @@ pub const Os = struct {
         arena: Arena,
         io: Io,
         host: Host,
+        transport: ?Net.Host,
+        requests: std.atomic.Value(u32) = .init(0),
         js: JavaScript,
         has_js: bool,
         commands: []const kernel.Program,
@@ -1215,7 +1234,7 @@ pub const Os = struct {
     };
 
     pub const Program = union(enum) { js: JavaScriptOptions, fs, py, sh, command: kernel.Program };
-    pub const Permissions = struct { read: Names = &.{}, write: Names = &.{} };
+    pub const Permissions = struct { read: Names = &.{}, write: Names = &.{}, net: Names = &.{} };
     pub const Seed = struct { path: []const u8, data: []const u8 };
 
     /// One Zig dispatch function serves the named tools. The machine borrows provider data.
@@ -1231,13 +1250,20 @@ pub const Os = struct {
         restore_memory_bytes: ?u64 = null,
         on_event: ?*const fn (?*anyopaque, Event) Io.Cancelable!void = null,
     };
-    pub const Capabilities = struct { languages: Names, host_tools: Names, commands: Names };
+    pub const Capabilities = struct {
+        languages: Names,
+        host_tools: Names,
+        commands: Names,
+        net: Net.Capabilities = .{},
+    };
     pub const Budget = struct {
         fuel: ?u64 = null,
         memory_bytes: ?u32 = null,
         pipe_bytes: ?u32 = null,
         output_bytes: ?u32 = null,
         io_bytes: ?u64 = null,
+        /// Absolute ceiling on fresh hops across this owner's views and jobs.
+        network_requests: ?u32 = null,
     };
     /// Each omitted list inherits its parent. An empty list disables that category.
     pub const Scope = struct {
@@ -1251,6 +1277,7 @@ pub const Os = struct {
     pub const Create = struct {
         mount: ?Mount.Options = null,
         programs: []const Program = &.{},
+        net: ?Net.Host = null,
         files: []const Seed = &.{},
         cwd: ?[]const u8 = null,
         permissions: ?Permissions = null,
@@ -1258,6 +1285,7 @@ pub const Os = struct {
     };
     pub const Exec = struct {
         source: []const u8,
+        network_id: ?[]const u8 = null,
         programs: ?Names = null,
         tools: ?Names = null,
         limits: Budget = .{},
@@ -1326,6 +1354,8 @@ pub const Os = struct {
             }
             if (entry != .command) continue;
             const name = entry.command.name;
+            if (entry.command.run == NetworkJob.run and (!wire.supports(name) or entry.command.portable))
+                return error.Unsupported;
             // A scope name must never grant both a utility and a trusted command.
             if (contains(&.{ "js", "fs", "py", "sh" }, name)) return error.Unsupported;
             if (has_shell and shell.registered(name)) return error.Unsupported;
@@ -1378,6 +1408,7 @@ pub const Os = struct {
             .arena = .init(gpa),
             .io = io,
             .host = .{ .tool = program.tool, .context = program.context },
+            .transport = options.net,
             .js = undefined,
             .has_js = js != null,
             .commands = &.{},
@@ -1393,14 +1424,33 @@ pub const Os = struct {
                 .a = seed.data,
             });
         }
+        const arena = shared.arena.allocator();
+        const hosts = if (options.permissions) |p| p.net else &.{};
+        if (hosts.len > 256) return error.Limit;
+        try validate(hosts);
+        for (hosts) |name| if (!planner.validHost(name)) return error.Unsupported;
+        var methods: Names = &.{};
+        var tools = try copy(arena, program.tools);
+        if (shared.transport) |*host| {
+            if (host.binding.len == 0 or contains(tools, "fetch")) return error.Unsupported;
+            host.binding = try arena.dupe(u8, host.binding);
+            const verbs = try Policy.subset(&.{ "GET", "HEAD", "POST", "PUT" }, host.methods);
+            host.methods = try copy(arena, verbs);
+            if (hosts.len != 0) methods = host.methods;
+            if (js != null and contains(methods, "GET")) {
+                tools = try std.mem.concat(arena, []const u8, &.{ tools, &.{"fetch"} });
+            }
+        }
         const ceiling: Policy = .{
             .shared = shared,
+            .network_requests = options.limits.network_requests orelse 1024,
             .files = files,
             .live = if (options.mount) |m| try m.owned(shared.arena.allocator()) else null,
             .grants = .{
                 .commands = try freeze(shared, options.programs, has_shell),
                 .languages = languages(js != null, has_py, has_shell),
-                .host_tools = try copy(shared.arena.allocator(), program.tools),
+                .host_tools = tools,
+                .net = .{ .hosts = hosts, .methods = methods },
             },
         };
         const root = try ceiling.view(.{
@@ -1414,6 +1464,7 @@ pub const Os = struct {
             .fs = root.fs,
             .sh = root.sh,
             .command = root.command,
+            .net = root.net,
             .capabilities = root.capabilities,
             .owner = shared,
         };
@@ -1524,6 +1575,7 @@ pub const Os = struct {
         const child = try arena.create(Policy);
         child.* = machine.fs.policy().*;
         child.limits = policy.limits;
+        child.network_requests = 0;
         child.access = .{
             .cwd = try arena.dupe(u8, policy.access.cwd),
             .read = try arena.dupe(u8, policy.access.read),
@@ -1556,7 +1608,7 @@ pub const Os = struct {
         shared.closed.set(shared.io);
         var node = shared.active.first;
         while (node) |n| : (node = n.next) {
-            const run: *Run = @fieldParentPtr("node", n);
+            const run: *Run = @alignCast(@fieldParentPtr("node", n));
             assert(run.shared == shared);
             run.wake.set(shared.io);
         }
@@ -1575,6 +1627,7 @@ pub const Os = struct {
 
     pub const View = struct {
         fs: *const Files,
+        net: *const Network,
         js: *const Scoped,
         sh: *const Shell,
         command: *const Command,
@@ -1642,6 +1695,7 @@ pub const Os = struct {
 
     const Policy = struct {
         shared: *Shared,
+        network_requests: u32,
         grants: Capabilities,
         files: bool,
         programs: ?Names = null,
@@ -1698,7 +1752,10 @@ pub const Os = struct {
                 live.grants = try live.grants.narrow(requested);
             }
             child.grants.host_tools = try subset(self.grants.host_tools, options.tools);
+            child.network_requests = options.limits.network_requests orelse self.network_requests;
+            if (child.network_requests > self.network_requests) return error.Limit;
             inline for (@typeInfo(Budget).@"struct".field_names) |name| {
+                if (comptime std.mem.eql(u8, name, "network_requests")) continue;
                 if (@field(options.limits, name)) |value| {
                     if (value > @field(self.limits, name)) return error.Limit;
                     @field(child.limits, name) = value;
@@ -1731,6 +1788,11 @@ pub const Os = struct {
                 }
                 narrowed.grants.commands = commands[0..count];
             }
+            if (options.permissions) |p| {
+                if (p.net.len > 256) return error.Limit;
+                narrowed.grants.net.hosts = try copy(gpa, try subset(self.grants.net.hosts, p.net));
+                if (p.net.len == 0) narrowed.grants.net.methods = &.{};
+            }
             if (options.cwd != null or options.permissions != null) {
                 var read: [volume.max_roots]u8 = undefined;
                 var write: [volume.max_roots]u8 = undefined;
@@ -1760,6 +1822,16 @@ pub const Os = struct {
             const child = try gpa.create(Policy);
             child.* = narrowed;
             if (options.tools) |names| child.grants.host_tools = try copy(gpa, names);
+            if (self.shared.transport != null and child.grants.net.methods.len == 0) {
+                const names = child.grants.host_tools;
+                if (contains(names, "fetch")) {
+                    var keep: std.ArrayList([]const u8) = .empty;
+                    for (names) |name| {
+                        if (!std.mem.eql(u8, name, "fetch")) try keep.append(gpa, name);
+                    }
+                    child.grants.host_tools = keep.items;
+                }
+            }
             if (options.programs) |names| child.programs = try copy(gpa, names);
             assert(child.grants.commands.len <= self.grants.commands.len);
             assert(child.grants.host_tools.len <= self.grants.host_tools.len);
@@ -1773,6 +1845,7 @@ pub const Os = struct {
                 .fs = @ptrCast(child),
                 .sh = @ptrCast(child),
                 .command = @ptrCast(child),
+                .net = @ptrCast(child),
                 .capabilities = child.grants,
             };
         }
@@ -1790,11 +1863,19 @@ pub const Os = struct {
         }
     };
 
+    fn validId(id: []const u8) bool {
+        if (id.len == 0 or id.len > 240) return false;
+        for (id) |c| if (c < 32 or c > 126 or c == '"' or c == '\\') return false;
+        return true;
+    }
+
     pub const Command = opaque {
         pub const Request = struct {
             name: []const u8,
             args: Names = &.{},
             stdin: []const u8 = "",
+            /// One live exchange shared by all descendants. No ID means no network.
+            network_id: ?[]const u8 = null,
         };
 
         /// The job borrows the owner until Job.deinit. Admission checks arguments without a poll.
@@ -1813,16 +1894,21 @@ pub const Os = struct {
                 return error.NotFound;
             }
             // K1: give descendants only the handlers admitted for this run.
+            const id = request.network_id orelse "";
+            const enabled = validId(id) and child.grants.net.methods.len != 0;
             const programs = try gpa.alloc(kernel.Program, child.grants.commands.len);
             var count: u32 = 0;
             for (shared.commands) |entry| {
                 if (!contains(child.grants.commands, entry.name)) continue;
+                if (entry.run == NetworkJob.run and !enabled and std.mem.eql(u8, request.name, entry.name))
+                    return error.Denied;
                 programs[count] = entry;
                 count += 1;
             }
             assert(count > 0);
             assert(programs.len == count);
             const state = try gpa.create(Job.State);
+            const key = if (enabled) try gpa.print("[\"{s}\",\"net\"]", .{id}) else null;
             const raw = kernel.Job.init(shared.allocator, programs, .{
                 .name = request.name,
                 .args = request.args,
@@ -1831,7 +1917,16 @@ pub const Os = struct {
                 error.Invalid => return error.Unsupported,
                 else => return err,
             };
-            state.* = .{ .arena = arena, .raw = raw, .policy = child };
+            state.* = .{
+                .arena = arena,
+                .raw = raw,
+                .policy = child,
+                .key = key,
+                .deadline = if (enabled) .fromNow(shared.io, .{
+                    .clock = .boot,
+                    .raw = .fromSeconds(10),
+                }) else null,
+            };
             return @ptrCast(state);
         }
 
@@ -1878,6 +1973,10 @@ pub const Os = struct {
             raw: *kernel.Job,
             policy: *const Policy,
             mutex: Io.Mutex = .init,
+            key: ?[]const u8,
+            deadline: ?Io.Clock.Timestamp,
+            used: bool = false,
+            cancelled: Io.Event = .unset,
 
             // Only the utility adapter binds the volume. The kernel serves /tmp independently.
             fn fileRequest(s: *Job.State, slot: u32, file: kernel.File) volume.Error!kernel.Reply {
@@ -1918,8 +2017,30 @@ pub const Os = struct {
             while (true) {
                 s.mutex.lockUncancelable(shared.io);
                 defer s.mutex.unlock(shared.io);
-                if (shared.closed.isSet()) return s.raw.cancel();
-                if (!s.raw.step()) return s.raw.wait();
+                if (shared.closed.isSet() or s.cancelled.isSet()) return s.raw.cancel();
+                var ctx = s.raw.next() orelse return s.raw.wait();
+                const program = s.raw.programs[s.raw.image.processes[ctx.slot].program];
+                if (program.run == NetworkJob.run) {
+                    const key = s.key orelse {
+                        s.raw.submit(.fail, ctx.used);
+                        continue;
+                    };
+                    var scratch = Arena.init(shared.allocator);
+                    defer scratch.deinit();
+                    NetworkJob.submit(s.raw, &ctx, .{
+                        .net = @ptrCast(s.policy),
+                        .arena = scratch.allocator(),
+                        .id = key,
+                        .deadline = s.deadline.?,
+                        .used = &s.used,
+                        .cancel = &s.cancelled,
+                    }) catch |err| {
+                        if (err == error.Canceled and !s.cancelled.isSet()) shared.io.recancel();
+                    };
+                    continue;
+                }
+                const action = program.run(&ctx);
+                s.raw.submit(action, ctx.used);
                 // Keep the volume locked until complete copies the borrowed bytes.
                 for (0..s.raw.image.processes.len) |i| {
                     const slot: u32 = @intCast(i);
@@ -1940,6 +2061,7 @@ pub const Os = struct {
 
         pub fn cancel(self: *Job) kernel.Result {
             const s = self.state();
+            s.cancelled.set(s.policy.shared.io);
             s.mutex.lockUncancelable(s.policy.shared.io);
             defer s.mutex.unlock(s.policy.shared.io);
             return s.raw.cancel();
@@ -1952,6 +2074,31 @@ pub const Os = struct {
             s.raw.deinit();
             var arena = s.arena;
             arena.deinit();
+        }
+    };
+
+    pub const Network = opaque {
+        /// Results borrow from the request, host and caller's arena until its reset.
+        pub fn request(self: *const Network, arena: Allocator, options: Net.Request) Net.Error!Net.Response {
+            const policy: *const Policy = @ptrCast(@alignCast(self));
+            const shared = policy.shared;
+            if (shared.closed.isSet()) return error.Closed;
+            if (policy.grants.net.hosts.len == 0) return error.Denied;
+            if (policy.network_requests == 0 or policy.limits.io_bytes == 0) return error.Limit;
+            const driver: Net.Driver = .{
+                .host = shared.transport orelse return error.Unsupported,
+                .caps = policy.grants.net,
+                .io = shared.io,
+                .closed = &shared.closed,
+                .cancel = options.cancel,
+                .requests = &shared.requests,
+                .ceiling = policy.network_requests,
+            };
+            try options.limits.validate();
+            var bounded = options;
+            bounded.limits.request = @intCast(@min(options.limits.request, policy.limits.io_bytes));
+            bounded.limits.response = @intCast(@min(options.limits.response, policy.limits.io_bytes));
+            return driver.request(arena, bounded);
         }
     };
 
@@ -2521,7 +2668,16 @@ pub const Os = struct {
                 .shared = shared,
             }, raw, .{});
             defer cell.deinit();
-            var run: Run = .{ .shared = shared, .tools = tools };
+            var run: Run = .{
+                .shared = shared,
+                .tools = tools,
+                .network_id = options.network_id,
+                .network_deadline = if (options.network_id != null) .fromNow(shared.io, .{
+                    .clock = .boot,
+                    .raw = .fromSeconds(10),
+                }) else null,
+                .net = @ptrCast(&child),
+            };
             const result = run.execute(&cell, options.source) catch |err| switch (err) {
                 error.Closed => return .{ .status = .cancelled, .arena = .init(shared.allocator) },
                 error.ReportLimit => return .{
@@ -2549,6 +2705,10 @@ pub const Os = struct {
         shared: *Shared,
         session: ?*Session = null,
         tools: Names,
+        network_id: ?[]const u8 = null,
+        network_deadline: ?Io.Clock.Timestamp = null,
+        first_fetch: ?u32 = null,
+        net: ?*const Network = null,
         status: ?Outcome = null,
         node: std.DoublyLinkedList.Node = .{},
         wake: *Io.Event = undefined,
@@ -2577,6 +2737,56 @@ pub const Os = struct {
             assert(shared.active.first != &self.node);
         }
 
+        fn callback(self: *Run, call: Call) bool {
+            if (self.shared.transport != null and std.mem.eql(u8, call.tool, "fetch")) return false;
+            return contains(self.tools, call.tool);
+        }
+
+        fn fetch(self: *Run, call: Call) bool {
+            const id = self.network_id orelse return false;
+            return validId(id) and self.shared.transport != null and
+                std.mem.eql(u8, call.tool, "fetch") and contains(self.tools, call.tool);
+        }
+
+        fn get(self: *Run, call: Call, owned: *?[]const u8) Io.Cancelable!Answer {
+            if (self.first_fetch != call.id) return .{ .message = "limit" };
+            var arena = Arena.init(self.shared.allocator);
+            defer arena.deinit();
+            const gpa = arena.allocator();
+            if (call.input.len > 49154 or call.input.len == 0 or call.input[0] != '"')
+                return .{ .message = "invalid" };
+            const url = std.json.parseFromSliceLeaky([]const u8, gpa, call.input, .{}) catch
+                return .{ .message = "invalid" };
+            const id = std.json.Stringify.valueAlloc(gpa, .{ self.network_id.?, call.id }, .{}) catch
+                return .{ .message = "limit" };
+            const response = self.net.?.request(gpa, .{
+                .id = id,
+                .deadline = self.network_deadline,
+                .input = .{ .http = .{
+                    .method = "GET",
+                    .url = url,
+                    .body = "",
+                    .headers = &.{},
+                    .follow = true,
+                } },
+            }) catch |err| switch (err) {
+                error.Canceled => return error.Canceled,
+                else => return .{ .message = @errorName(err) },
+            };
+            const r = response.reply;
+            owned.* = self.shared.allocator.print("{{\"body\":{f},\"headers\":{f},\"protocol\":{f}," ++
+                "\"reason\":{f},\"status\":{d},\"redirects\":{d},\"url\":{f}}}", .{
+                std.json.fmt(r.body, .{ .emit_strings_as_arrays = true }),
+                std.json.fmt(r.headers, .{}),
+                std.json.fmt(r.protocol, .{}),
+                std.json.fmt(r.reason, .{}),
+                r.status,
+                response.redirects,
+                std.json.fmt(response.url, .{}),
+            }) catch return .{ .message = "limit" };
+            return .{ .value = owned.*.? };
+        }
+
         fn admit(self: *Run, events: []const Event) bool {
             if (self.shared.closed.isSet()) {
                 self.status = .cancelled;
@@ -2584,7 +2794,9 @@ pub const Os = struct {
             }
             for (events) |event| {
                 if (event != .call) continue;
-                if (event.call.timer_ms != null or !contains(self.tools, event.call.tool)) {
+                // Reserve the sole exchange in guest order, before any worker starts.
+                if (self.first_fetch == null and self.fetch(event.call)) self.first_fetch = event.call.id;
+                if (event.call.timer_ms != null or (!self.callback(event.call) and !self.fetch(event.call))) {
                     self.status = .{ .failed = .permission_denied };
                     return false;
                 }

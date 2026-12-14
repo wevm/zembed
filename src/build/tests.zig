@@ -73,7 +73,7 @@ fn rust(b: *Build, toolchain: *Step) void {
     const build = command(b, &.{
         "cargo", "build", "--locked", "--release", "--target", target,
     });
-    for ([_][]const u8{ "cell", "files", "fork", "jobs", "mounts" }) |name| {
+    for ([_][]const u8{ "cell", "files", "fork", "jobs", "mounts", "network" }) |name| {
         native.dependOn(&command(b, &.{ "cargo", "run", "--locked", "--example", name }).step);
         build.addArgs(&.{ "--example", name });
     }
@@ -82,7 +82,7 @@ fn rust(b: *Build, toolchain: *Step) void {
     build.step.dependOn(&install.step);
     const wasm = command(b, &.{ "node", "tests/sdk/rust.ts" });
     wasm.step.dependOn(&build.step);
-    b.step("test:rust:wasm", "Run Rust cells, files and mounts on Wasm").dependOn(&wasm.step);
+    b.step("test:rust:wasm", "Run the Rust examples on Wasm").dependOn(&wasm.step);
 }
 
 fn hosts(b: *Build, wasm_opt: []const u8, toolchain: *Step) void {
@@ -204,6 +204,9 @@ fn hosts(b: *Build, wasm_opt: []const u8, toolchain: *Step) void {
     transfer.step.dependOn(&rust_transfer.step);
     b.step("test:sdk:transfer", "Recover pending calls across SDKs").dependOn(&transfer.step);
     crashes.dependOn(&transfer.step);
+    const network = command(b, &.{ "node", "--import", "./bindings/ts/scripts/resolve.ts", "tests/network/crash.ts" });
+    network.step.dependOn(&build.step);
+    crashes.dependOn(&network.step);
 
     const sim = b.step("test:sdk:simulation", "Simulate volumes, handoff and storage");
     const types = b.addSystemCommand(&.{ ts ++ "/node_modules/.bin/tsc", "-p", store });

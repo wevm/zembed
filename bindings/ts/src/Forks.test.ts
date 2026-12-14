@@ -31,7 +31,11 @@ describe('fork', () => {
     })
     read[0] = '/work'
     await using branch = await os.fork()
-    expect(branch.capabilities).toStrictEqual({ hostTools: [], languages: [] })
+    expect(branch.capabilities).toStrictEqual({
+      hostTools: [],
+      languages: [],
+      net: { hosts: [], methods: [] },
+    })
     expect('js' in branch).toBe(false)
     expect(() => branch.scope({ tools: ['price'] })).toThrow(denied)
     expect(() => branch.scope({ permissions: { read: ['/work'] } })).toThrow(denied)

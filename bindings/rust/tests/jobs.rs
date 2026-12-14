@@ -90,6 +90,7 @@ fn utilities_share_only_scoped_files_at_use() -> Result<(), HostError> {
         permissions: Some(Permissions {
             read: vec!["/work/src/log".into()],
             write: vec![],
+            net: vec![],
         }),
         ..Default::default()
     })?;
@@ -104,6 +105,7 @@ fn utilities_share_only_scoped_files_at_use() -> Result<(), HostError> {
         permissions: Some(Permissions {
             read: vec![],
             write: vec!["/work/src/log".into()],
+            net: vec![],
         }),
         ..Default::default()
     })?;
@@ -111,6 +113,7 @@ fn utilities_share_only_scoped_files_at_use() -> Result<(), HostError> {
         name: "tee",
         args: &["-a", "log"],
         stdin: b"A",
+        network_id: None,
     };
     assert_eq!(
         writer.command.exec(tee)?,
@@ -173,11 +176,13 @@ fn cancelled_and_limited_utilities_do_not_write() -> Result<(), HostError> {
         name: "tee",
         args: &["log"],
         stdin: b"X",
+        network_id: None,
     };
     let reader = os.scope(os::Scope {
         permissions: Some(Permissions {
             read: vec!["/work".into()],
             write: vec![],
+            net: vec![],
         }),
         ..Default::default()
     })?;
@@ -237,6 +242,7 @@ fn bytes_and_continuation() -> Result<(), HostError> {
         name: "copy",
         args: &["$HOME", "a b", "λ"],
         stdin: &[255, 0, 10],
+        network_id: None,
     })?;
     let expected = Receipt {
         status: Status::Exited(127),
@@ -540,6 +546,7 @@ fn scratch_is_private_to_one_job() -> Result<(), HostError> {
         permissions: Some(Permissions {
             read: vec!["/tmp".into()],
             write: vec![],
+            net: vec![],
         }),
         ..os::Scope::default()
     })?;
@@ -560,7 +567,8 @@ fn scratch_is_private_to_one_job() -> Result<(), HostError> {
         bare.scope(os::Scope {
             permissions: Some(Permissions {
                 read: vec!["/tmp".into()],
-                write: vec![]
+                write: vec![],
+                net: vec![],
             }),
             ..os::Scope::default()
         }),

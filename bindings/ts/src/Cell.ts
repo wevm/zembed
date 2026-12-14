@@ -153,7 +153,11 @@ export type Sandbox = {
     /** Absolute guest paths. */
     write?: readonly string[]
   }
-  /** Exact hostnames for simple HTTPS GET. */
+  /**
+   * Legacy metadata only. Manual cells and restored sessions never dispatch HTTPS.
+   * @deprecated Set `host` and `permissions.net` on `Os.create` instead.
+   * Pass `networkId` to `os.js.exec` and call `tools.fetch(url)` in fresh JavaScript.
+   */
   net?: { allow: readonly string[] }
   /** Keep cryptographic draws separate from Math.random. */
   random?: { bytes: (length: number) => Uint8Array; number: () => number }

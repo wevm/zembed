@@ -43,7 +43,12 @@ describe('command', () => {
     const owner = Os.create({ programs })
     programs[0] = pipe
     await using os = await owner
-    expect(os.capabilities).toStrictEqual({ commands: ['cat'], hostTools: [], languages: ['js'] })
+    expect(os.capabilities).toStrictEqual({
+      commands: ['cat'],
+      hostTools: [],
+      languages: ['js'],
+      net: { hosts: [], methods: [] },
+    })
     expect(await os.js.exec({ source: 'await tools.cat()' })).toStrictEqual({
       output: [],
       reason: 'permission-denied',
@@ -58,7 +63,12 @@ describe('spawn', () => {
   test('checks utility names and argument modes before dispatch', async () => {
     await using os = await Lite.create({ programs: [sh()] })
     const reader = os.scope({ programs: ['cat'] })
-    expect(reader.capabilities).toStrictEqual({ commands: ['cat'], hostTools: [], languages: [] })
+    expect(reader.capabilities).toStrictEqual({
+      commands: ['cat'],
+      hostTools: [],
+      languages: [],
+      net: { hosts: [], methods: [] },
+    })
     const denied = new Os.HostError('denied')
     expect(() => reader.scope({ programs: ['tee'] })).toThrow(denied)
     expect(() => reader.command.spawn({ name: 'sort' })).toThrow(denied)

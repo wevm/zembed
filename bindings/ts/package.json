@@ -54,6 +54,7 @@
     "./zembed-fs.wasm": "./src/internal/zembed-fs.wasm",
     "./zembed-jobs.wasm": "./src/internal/zembed-jobs.wasm",
     "./zembed-mount.wasm": "./src/internal/zembed-mount.wasm",
+    "./zembed-net.wasm": "./src/internal/zembed-net.wasm",
     "./zembed-python.wasm": "./src/internal/zembed-python.wasm",
     "./zembed-recovery.wasm": "./src/internal/zembed-recovery.wasm",
     "./zembed-sh.wasm": "./src/internal/zembed-sh.wasm"

@@ -5,6 +5,7 @@ export type {
   Exec,
   Limits,
   Os,
+  Permissions,
   PythonInput,
   PythonResult,
   Result,
