@@ -60,6 +60,53 @@ describe('command', () => {
 })
 
 describe('spawn', () => {
+  test('narrows clock access and the timer ceiling independently', async () => {
+    const denied = new Os.HostError('denied')
+    const limit = new Os.HostError('limit')
+    const sleep = { args: ['0.001'], name: 'sleep' }
+    await using bare = await Lite.create({ programs: [sh()] })
+    expect(() => bare.command.spawn(sleep)).toThrow(denied)
+    expect(() => bare.scope({ permissions: { clock: true } })).toThrow(denied)
+    for (const timerMs of [-1, 0.5, 86_400_001])
+      await expect(Lite.create({ limits: { timerMs }, programs: [sh()] })).rejects.toThrow(limit)
+    await expect(
+      // @ts-expect-error Reject truthy non-booleans from untyped callers.
+      Lite.create({ permissions: { clock: 1 }, programs: [sh()] }),
+    ).rejects.toThrow(new Os.HostError('unsupported'))
+
+    await using os = await Os.create({ permissions: { clock: true }, programs: [sh()] })
+    const narrow = os.scope({ limits: { timerMs: 1 }, programs: ['sleep'] }).scope({})
+    // A positive sleep yields once and exits on the next poll. Zero exits immediately.
+    const exited = { ...empty, code: 0, status: 'exited' }
+    expect(await narrow.command.exec(sleep)).toStrictEqual({ ...exited, fuel: 2 })
+    const zero = narrow.scope({ limits: { timerMs: 0 } })
+    expect(await zero.command.exec({ args: ['0'], name: 'sleep' })).toStrictEqual({
+      ...exited,
+      fuel: 1,
+    })
+    expect(() => zero.command.spawn(sleep)).toThrow(limit)
+    expect(() => zero.scope({ limits: { timerMs: 1 } })).toThrow(limit)
+    for (const permissions of [{}, { clock: false }, { net: [] }]) {
+      const restricted = narrow.scope({ permissions })
+      expect(() => restricted.command.spawn(sleep)).toThrow(denied)
+      expect(() => restricted.scope({ permissions: { clock: true } })).toThrow(denied)
+    }
+  })
+
+  test('interrupts a pending timer on cancellation or owner close', async () => {
+    await using os = await Lite.create({ permissions: { clock: true }, programs: [sh()] })
+    const sleep = { args: ['1d'], name: 'sleep' }
+    const job = os.command.spawn(sleep)
+    const waiting = job.wait()
+    const other = os.command.exec(sleep)
+    await Timers.scheduler.yield()
+    const cancelled = { ...empty, fuel: 1, status: 'cancelled' }
+    expect(await job.cancel()).toStrictEqual(cancelled)
+    expect(await waiting).toStrictEqual(cancelled)
+    await os.close()
+    expect(await other).toStrictEqual(cancelled)
+  })
+
   test('checks utility names and argument modes before dispatch', async () => {
     await using os = await Lite.create({ programs: [sh()] })
     const reader = os.scope({ programs: ['cat'] })
@@ -73,7 +120,7 @@ describe('spawn', () => {
     expect(() => reader.scope({ programs: ['tee'] })).toThrow(denied)
     expect(() => reader.command.spawn({ name: 'sort' })).toThrow(denied)
     await expect(reader.sh.exec({ source: 'cat data' })).rejects.toThrow(denied)
-    for (const name of ['sh', 'exit', '/bin/cat'])
+    for (const name of ['sh', 'exit', '/bin/cat', 'install'])
       expect(() => os.command.spawn({ name })).toThrow(new Os.HostError('not-found'))
     for (const input of [
       { args: ['-n'], name: 'cat' },
@@ -174,6 +221,44 @@ describe('spawn', () => {
 })
 
 describe('exec', () => {
+  test('runs process utilities with bounded output, literal children and deadlines', async () => {
+    await using os = await Lite.create({ permissions: { clock: true }, programs: [sh()] })
+    const short = os.scope({ limits: { fuel: 3, outputBytes: 4 }, permissions: {} })
+    const repeated = await short.command.exec({ args: ['A'], name: 'yes' })
+    expect(repeated.status).toBe('limited')
+    expect(repeated.stdout).toStrictEqual(Uint8Array.of(65, 10, 65, 10))
+
+    const stdin = new TextEncoder().encode('a b\0c\0')
+    const batch = { args: ['-0', '-n', '1', 'echo', 'item'], name: 'xargs', stdin }
+    const result = await os.command.exec(batch)
+    expect(result.status).toBe('exited')
+    expect(new TextDecoder().decode(result.stdout)).toBe('item a b\nitem c\n')
+    const restricted = os.scope({ programs: ['xargs', 'timeout'] })
+    expect(() => restricted.command.spawn(batch)).toThrow(new Os.HostError('denied'))
+    expect(() => restricted.command.spawn({ args: ['1', 'true'], name: 'timeout' })).toThrow(
+      new Os.HostError('denied'),
+    )
+
+    for (const name of ['timeout', 'gtimeout']) {
+      const capped = os.scope({ limits: { timerMs: 1 } })
+      for (const args of [
+        ['0', 'sleep', '.002'],
+        ['.002', 'true'],
+      ])
+        expect(() => capped.command.spawn({ args, name })).toThrow(new Os.HostError('limit'))
+      const expired = await os.command.exec({ args: ['0.001', 'sleep', '1'], name })
+      expect(expired).toMatchObject({ code: 124, status: 'exited' })
+      const early = await os.command.exec({ args: ['1', 'false'], name })
+      expect(early).toMatchObject({ code: 1, status: 'exited' })
+    }
+    for (const input of [
+      { args: ['-n', '0'], name: 'xargs' },
+      { args: ['-1'], name: 'sleep' },
+      { args: ['1', 'cat'], name: 'timeout' },
+    ])
+      expect(() => os.command.spawn(input)).toThrow(new Os.HostError('unsupported'))
+  })
+
   test('reads the current workspace through direct utilities without an fs namespace', async () => {
     const path = '/work/data/list'
     await using os = await Lite.create({ files: { [path]: 'b\n' }, programs: [sh()] })

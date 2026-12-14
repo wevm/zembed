@@ -512,6 +512,19 @@ pub fn build(b: *std.Build) void {
         },
     }) });
     test_utils.dependOn(&parallel(b.addRunArtifact(utility_sim)).step);
+    const install_stage = b.createModule(.{ .root_source_file = b.path("src/utils/install.zig") });
+    install_stage.addImport("kernel", kernel);
+    const process_sim = b.addExecutable(.{ .name = "utility-process", .root_module = b.createModule(.{
+        .root_source_file = b.path("tests/sim/utility_process.zig"),
+        .target = target,
+        .optimize = optimize,
+        .imports = &.{
+            .{ .name = "kernel", .module = kernel },
+            .{ .name = "jobs", .module = utility_jobs },
+            .{ .name = "install", .module = install_stage },
+        },
+    }) });
+    test_utils.dependOn(&parallel(b.addRunArtifact(process_sim)).step);
     test_utils.dependOn(&parallel(b.addRunArtifact(utility_example)).step);
     const transfer = b.addSystemCommand(&.{"node"});
     transfer.addFileArg(b.path("tests/sim/utility_cut.ts"));

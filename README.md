@@ -196,6 +196,9 @@ console.log(echo.stdout.trim())
 
 The [TypeScript](bindings/ts/examples/jobs.ts), [Zig](examples/jobs.zig) and [Rust](bindings/rust/examples/jobs.rs) examples separate binary output, diagnostics and exit status.
 
+`sh()` also registers `yes`, `xargs`, `sleep`, `timeout` and `gtimeout` as direct commands.
+Positive sleeps and both timeout wrappers require `permissions.clock`. The [jobs guide](site/src/content/jobs.md) covers timer limits and child grants.
+
 ```ts
 import { Os } from 'zembed/lite'
 import { command } from 'zembed/programs'

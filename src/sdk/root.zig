@@ -1234,7 +1234,13 @@ pub const Os = struct {
     };
 
     pub const Program = union(enum) { js: JavaScriptOptions, fs, py, sh, command: kernel.Program };
-    pub const Permissions = struct { read: Names = &.{}, write: Names = &.{}, net: Names = &.{} };
+    pub const Permissions = struct {
+        read: Names = &.{},
+        write: Names = &.{},
+        net: Names = &.{},
+        /// Lend each command job its own monotonic timer.
+        clock: bool = false,
+    };
     pub const Seed = struct { path: []const u8, data: []const u8 };
 
     /// One Zig dispatch function serves the named tools. The machine borrows provider data.
@@ -1264,6 +1270,8 @@ pub const Os = struct {
         io_bytes: ?u64 = null,
         /// Absolute ceiling on fresh hops across this owner's views and jobs.
         network_requests: ?u32 = null,
+        /// Total delay per job in milliseconds. The default and maximum are one day.
+        timer_ms: ?u32 = null,
     };
     /// Each omitted list inherits its parent. An empty list disables that category.
     pub const Scope = struct {
@@ -1444,6 +1452,7 @@ pub const Os = struct {
         const ceiling: Policy = .{
             .shared = shared,
             .network_requests = options.limits.network_requests orelse 1024,
+            .clock = if (options.permissions) |p| p.clock else false,
             .files = files,
             .live = if (options.mount) |m| try m.owned(shared.arena.allocator()) else null,
             .grants = .{
@@ -1575,6 +1584,7 @@ pub const Os = struct {
         const child = try arena.create(Policy);
         child.* = machine.fs.policy().*;
         child.limits = policy.limits;
+        child.timer_ms = policy.timer_ms;
         child.network_requests = 0;
         child.access = .{
             .cwd = try arena.dupe(u8, policy.access.cwd),
@@ -1696,6 +1706,8 @@ pub const Os = struct {
     const Policy = struct {
         shared: *Shared,
         network_requests: u32,
+        clock: bool,
+        timer_ms: u32 = 86_400_000,
         grants: Capabilities,
         files: bool,
         programs: ?Names = null,
@@ -1754,8 +1766,10 @@ pub const Os = struct {
             child.grants.host_tools = try subset(self.grants.host_tools, options.tools);
             child.network_requests = options.limits.network_requests orelse self.network_requests;
             if (child.network_requests > self.network_requests) return error.Limit;
+            child.timer_ms = options.limits.timer_ms orelse self.timer_ms;
+            if (child.timer_ms > self.timer_ms) return error.Limit;
             inline for (@typeInfo(Budget).@"struct".field_names) |name| {
-                if (comptime std.mem.eql(u8, name, "network_requests")) continue;
+                if (comptime @hasField(Policy, name)) continue;
                 if (@field(options.limits, name)) |value| {
                     if (value > @field(self.limits, name)) return error.Limit;
                     @field(child.limits, name) = value;
@@ -1766,6 +1780,8 @@ pub const Os = struct {
             if (child.limits.memory_bytes < 2 << 20 and child.grants.languages.len > 0)
                 return error.Limit;
             if (options.permissions) |p| {
+                if (p.clock and !self.clock) return error.Denied;
+                child.clock = p.clock;
                 child.limits.scratch_read = contains(p.read, "/tmp");
                 child.limits.scratch_write = contains(p.write, "/tmp");
                 if (child.limits.scratch_read and !self.limits.scratch_read) return error.Denied;
@@ -1909,23 +1925,29 @@ pub const Os = struct {
             assert(programs.len == count);
             const state = try gpa.create(Job.State);
             const key = if (enabled) try gpa.print("[\"{s}\",\"net\"]", .{id}) else null;
-            const raw = kernel.Job.init(shared.allocator, programs, .{
-                .name = request.name,
-                .args = request.args,
-                .stdin = request.stdin,
-            }, child.limits) catch |err| switch (err) {
-                error.Invalid => return error.Unsupported,
-                else => return err,
-            };
             state.* = .{
                 .arena = arena,
-                .raw = raw,
+                .raw = undefined,
                 .policy = child,
+                .timer = .{
+                    .now_ns = 0,
+                    .ceiling_ns = @as(u64, child.timer_ms) * std.time.ns_per_ms,
+                },
                 .key = key,
                 .deadline = if (enabled) .fromNow(shared.io, .{
                     .clock = .boot,
                     .raw = .fromSeconds(10),
                 }) else null,
+            };
+            // Admission checks the timer ceiling before the first poll.
+            state.raw = kernel.Job.init(shared.allocator, programs, .{
+                .name = request.name,
+                .args = request.args,
+                .stdin = request.stdin,
+                .clock = if (child.clock) &state.timer else null,
+            }, child.limits) catch |err| switch (err) {
+                error.Invalid => return error.Unsupported,
+                else => return err,
             };
             return @ptrCast(state);
         }
@@ -1972,11 +1994,45 @@ pub const Os = struct {
             arena: Arena,
             raw: *kernel.Job,
             policy: *const Policy,
+            timer: kernel.Timer,
             mutex: Io.Mutex = .init,
             key: ?[]const u8,
             deadline: ?Io.Clock.Timestamp,
             used: bool = false,
             cancelled: Io.Event = .unset,
+
+            // Race both stop signals against one deadline. Scheduler delays never spend guest time.
+            fn waitTimer(s: *Job.State, wake: u64) error{ConcurrencyUnavailable}!bool {
+                const shared = s.policy.shared;
+                const io = shared.io;
+                assert(s.policy.clock);
+                assert(wake > s.timer.now_ns);
+                const deadline = Io.Clock.Timestamp.fromNow(io, .{
+                    .clock = .boot,
+                    .raw = .fromNanoseconds(wake - s.timer.now_ns),
+                });
+                const Stop = union(enum) { stop: Io.Event.WaitTimeoutError!void };
+                var storage: [2]Stop = undefined;
+                var race: Io.Select(Stop) = .init(io, &storage);
+                defer race.cancelDiscard();
+                for ([_]*Io.Event{ &shared.closed, &s.cancelled }) |event| {
+                    try race.concurrent(.stop, Io.Event.waitTimeout, .{
+                        event, io, .{ .deadline = deadline },
+                    });
+                }
+                const result = race.await() catch {
+                    io.recancel();
+                    return false;
+                };
+                result.stop catch |err| switch (err) {
+                    error.Canceled => return false,
+                    error.Timeout => {
+                        s.timer.advance(wake) catch unreachable;
+                        return true;
+                    },
+                };
+                return false;
+            }
 
             // Only the utility adapter binds the volume. The kernel serves /tmp independently.
             fn fileRequest(s: *Job.State, slot: u32, file: kernel.File) volume.Error!kernel.Reply {
@@ -2018,7 +2074,17 @@ pub const Os = struct {
                 s.mutex.lockUncancelable(shared.io);
                 defer s.mutex.unlock(shared.io);
                 if (shared.closed.isSet() or s.cancelled.isSet()) return s.raw.cancel();
-                var ctx = s.raw.next() orelse return s.raw.wait();
+                var ctx = s.raw.next() orelse {
+                    if (s.timer.wake_ns) |wake| {
+                        const elapsed = s.waitTimer(wake) catch {
+                            s.raw.stop(.failed);
+                            return s.raw.wait();
+                        };
+                        if (!elapsed) return s.raw.cancel();
+                        continue;
+                    }
+                    return s.raw.wait();
+                };
                 const program = s.raw.programs[s.raw.image.processes[ctx.slot].program];
                 if (program.run == NetworkJob.run) {
                     const key = s.key orelse {

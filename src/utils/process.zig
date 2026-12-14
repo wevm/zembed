@@ -1,7 +1,6 @@
 //! Optional kernel stages. The host registers only admitted children and lends the clock per job.
 const std = @import("std");
 const kernel = @import("kernel");
-const timer = @import("timer");
 const duration = @import("utils").duration;
 const Bytes = []const u8;
 const Args = []const Bytes;
@@ -48,7 +47,8 @@ fn spawn(ctx: *Context, name: Bytes, args: Args) Action {
 }
 
 fn timed(ctx: *Context, state: *State) Action {
-    const clock: *timer.Driver = @ptrCast(@alignCast(ctx.clock orelse return .fail));
+    if (eq(ctx.name, "sleep") and duration.parse(ctx.args) == 0) return .{ .exit = 0 };
+    const clock = ctx.clock orelse return .fail;
     if (timeout(ctx.name)) {
         // A single-child root has no sibling whose clock could inherit this deadline.
         if (ctx.slot != 0) return .fail;
@@ -125,6 +125,42 @@ fn parseXargs(args: Args) ?Xargs {
         }
     }
     return options;
+}
+
+/// Admission precedes all effects, including input reads by `xargs -r`.
+pub fn authorize(
+    stage: kernel.Stage,
+    registry: []const kernel.Program,
+    timer: ?*const kernel.Timer,
+    root: bool,
+    utility: *const fn (*Context) Action,
+) kernel.Error!void {
+    const args = stage.args;
+    if (eq(stage.name, "yes")) return;
+    if (eq(stage.name, "sleep")) {
+        const delay = duration.parse(args) orelse return error.Invalid;
+        if (delay == 0) return;
+        const clock = timer orelse return error.Denied;
+        const cutoff = clock.child_end_ns orelse std.math.maxInt(u64);
+        _ = try clock.deadline(@min(delay, cutoff -| clock.now_ns));
+        return;
+    }
+    const wrapper = timeout(stage.name);
+    if (wrapper and !root) return error.Denied;
+    const child = if (wrapper) args[1] else (parseXargs(args) orelse return error.Invalid).child;
+    // Match the embedded implementation as well as its name. A callback is not a timer child.
+    const expected = if (eq(child, "sleep")) &poll else utility;
+    for (registry) |entry| {
+        if (!eq(entry.name, child)) continue;
+        if (entry.run != expected) return error.Denied;
+        if (!wrapper) return;
+        const clock = timer orelse return error.Denied;
+        const limit = duration.parse(args[0..1]) orelse return error.Invalid;
+        if (limit != 0) _ = try clock.deadline(limit);
+        if (limit == 0 and eq(child, "sleep")) _ = try clock.deadline(duration.parse(args[2..]).?);
+        return;
+    }
+    return error.Denied;
 }
 
 fn xargs(ctx: *Context, state: *State) Action {

@@ -19,6 +19,7 @@ import * as Wasm from './Wasm.js'
 type Exports = {
   jobs_buffer(handle: number): number
   jobs_cancel(handle: number): void
+  jobs_clock(handle: number, granted: number, timerMs: number): number
   jobs_complete(handle: number, slot: number, id: number, tag: number, length: number): number
   jobs_free(handle: number): void
   jobs_limits(
@@ -35,10 +36,12 @@ type Exports = {
   jobs_start(handle: number, length: number): number
   jobs_state(handle: number): number
   jobs_utilities(handle: number): void
+  jobs_wake(handle: number): void
   memory: WebAssembly.Memory
 }
 type Grants = {
   capabilities: Capabilities
+  clock: boolean
   files?: View
   limits: Required<Limits>
   net: Net
@@ -231,7 +234,7 @@ function poll(run: Run, commands: Registry) {
 function start(run: Run, options: start.Options) {
   const { commands, input, policy, stdin } = options
   const allowed = policy.capabilities.commands ?? []
-  const { ioBytes, outputBytes, pipeBytes } = policy.limits
+  const { ioBytes, outputBytes, pipeBytes, timerMs } = policy.limits
   if (
     run.wasm.jobs_limits(
       run.handle,
@@ -240,7 +243,8 @@ function start(run: Run, options: start.Options) {
       ioBytes,
       Number(policy.readTmp),
       Number(policy.writeTmp),
-    ) !== 0
+    ) !== 0 ||
+    run.wasm.jobs_clock(run.handle, Number(policy.clock), timerMs) !== 0
   )
     throw new HostError('limit')
   const out = writer(run)
@@ -256,6 +260,7 @@ function start(run: Run, options: start.Options) {
   const status = run.wasm.jobs_start(run.handle, out.length())
   if (status === 2) throw new HostError('not-found')
   if (status === 3) throw new HostError('limit')
+  if (status === 4) throw new HostError('denied')
   if (status !== 0) throw new HostError('unsupported')
 }
 
@@ -319,6 +324,20 @@ async function exchange(run: Run) {
   }
 }
 
+function delay(run: Run) {
+  const { signal } = run.controller
+  const ms = reader(run).word()
+  return new Promise<void>((resolve) => {
+    const timer = setTimeout(finish, ms)
+    function finish() {
+      clearTimeout(timer)
+      signal.removeEventListener('abort', finish)
+      resolve()
+    }
+    signal.addEventListener('abort', finish)
+  })
+}
+
 async function drive(run: Run, commands: Registry) {
   const { handle, wasm } = run
   // Let the caller cancel before the first callback, then yield between bounded slices.
@@ -332,7 +351,12 @@ async function drive(run: Run, commands: Registry) {
       if (run.controller.signal.aborted) break
       wasm.jobs_reply(handle, length)
     } else if (status === 3) complete(run)
-    else if (status !== 4) throw new HostError('unsupported')
+    else if (status === 6) {
+      await delay(run)
+      if (run.controller.signal.aborted) break
+      wasm.jobs_wake(handle)
+      nextYield = performance.now() + 8
+    } else if (status !== 4) throw new HostError('unsupported')
     if (status === 4 || performance.now() >= nextYield) {
       await new Promise<void>((resolve) => setTimeout(resolve, 0))
       nextYield = performance.now() + 8

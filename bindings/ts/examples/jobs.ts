@@ -1,4 +1,5 @@
 /** Run direct utilities and a trusted byte command under separate grants. @module */
+import * as Assert from 'node:assert/strict'
 import { Os } from 'zembed/lite'
 import { command, sh } from 'zembed/programs'
 
@@ -12,11 +13,50 @@ const report = command({
   },
 })
 
-await using os = await Os.create({ files: { '/work/list': 'b\na\n' }, programs: [report, sh()] })
+await using os = await Os.create({
+  files: { '/work/list': 'b\na\n' },
+  permissions: { clock: true, read: ['/work/list'] },
+  programs: [report, sh()],
+})
 const reader = os.scope({ permissions: { read: ['/work/list'] }, programs: ['cat', 'sort'] })
 const input = await reader.command.exec({ args: ['list'], name: 'cat' })
 const sorted = await reader.command.exec({ name: 'sort', stdin: input.stdout })
 if (new TextDecoder().decode(sorted.stdout) !== 'a\nb\n') throw new Error('unexpected order')
+
+const tools = os.scope({ limits: { ioBytes: 4096, outputBytes: 4, timerMs: 1000 } })
+const yes = await tools.command.exec({ name: 'yes' })
+Assert.equal(yes.status, 'limited')
+Assert.equal(yes.truncated, true)
+Assert.equal(new TextDecoder().decode(yes.stdout), 'y\ny\n')
+
+const lines = await tools.command.exec({
+  args: ['-n', '1', 'echo'],
+  name: 'xargs',
+  stdin: new TextEncoder().encode('a b'),
+})
+Assert.equal(lines.status, 'exited')
+Assert.equal(lines.code, 0)
+Assert.equal(new TextDecoder().decode(lines.stdout), 'a\nb\n')
+
+// Even empty input cannot bypass admission of the implicit echo child.
+const restricted = tools.scope({ programs: ['xargs'] })
+Assert.throws(
+  () => restricted.command.spawn({ args: ['-r'], name: 'xargs' }),
+  (error: unknown) => error instanceof Os.HostError && error.code === 'denied',
+)
+
+for (const request of [
+  { args: ['0'], code: 0, name: 'sleep' },
+  { args: ['.001', 'sleep', '1'], code: 124, name: 'timeout' },
+  { args: ['0', 'true'], code: 0, name: 'gtimeout' },
+]) {
+  const { args, code, name } = request
+  const timed = await tools.command.exec({ args, name })
+  Assert.equal(timed.status, 'exited')
+  Assert.equal(timed.code, code)
+}
+process.stdout.write(yes.stdout)
+process.stdout.write(lines.stdout)
 
 const view = os.scope({ limits: { fuel: 3 }, programs: ['report'] })
 const job = view.command.spawn({ args: ['a | b'], name: 'report' })

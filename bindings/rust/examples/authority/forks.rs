@@ -12,6 +12,7 @@ fn limits(fuel: u64, bytes: u32) -> Limits {
         output_bytes: Some(3),
         pipe_bytes: Some(4),
         network_requests: Some(0),
+        timer_ms: Some(0),
     }
 }
 
@@ -43,7 +44,7 @@ fn check_grants(branch: &os::View) -> Result<(), HostError> {
         permissions: Some(Permissions {
             read: vec!["/work/a".into()],
             write: vec![],
-            net: vec![],
+            ..Default::default()
         }),
         ..Default::default()
     })?;
@@ -71,7 +72,7 @@ fn check_grants(branch: &os::View) -> Result<(), HostError> {
             permissions: Some(Permissions {
                 read: vec![],
                 write: vec!["/work/a".into()],
-                net: vec![],
+                ..Default::default()
             }),
             ..Default::default()
         }),
@@ -97,7 +98,7 @@ fn check_forks() -> Result<(), HostError> {
         permissions: Some(Permissions {
             read: vec!["/work/a".into(), "/work/b".into()],
             write: vec!["/work/a".into()],
-            net: vec![],
+            ..Default::default()
         }),
         programs: vec![os::fs()],
         ..Default::default()
@@ -118,7 +119,7 @@ fn check_forks() -> Result<(), HostError> {
         permissions: Some(Permissions {
             read: vec!["/work/a".into()],
             write: vec!["/work/b".into()],
-            net: vec![],
+            ..Default::default()
         }),
         programs: vec![os::fs()],
         ..Default::default()

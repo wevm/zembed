@@ -8,6 +8,7 @@ const equal = std.testing.expectEqualStrings;
 
 pub fn main(init: std.process.Init) !void {
     try utilities(init);
+    try processes(init);
     var receipt = try run(init);
     defer receipt.deinit();
     // The owner and its jobs no longer exist. The receipt still owns both streams.
@@ -18,6 +19,45 @@ pub fn main(init: std.process.Init) !void {
     try equal("note", receipt.stderr);
     try expect(!receipt.truncated);
     try std.Io.File.stdout().writeStreamingAll(init.io, "3 bytes, stderr: note, exit: 7\n");
+}
+
+fn processes(init: std.process.Init) !void {
+    var os = try sdk.Os.createLite(init.gpa, init.io, .{
+        .programs = &.{sdk.sh()},
+        .permissions = .{ .clock = true },
+        .limits = .{ .io_bytes = 4096, .output_bytes = 4, .timer_ms = 1000 },
+    });
+    defer os.deinit();
+    var yes = try os.command.exec(.{ .name = "yes" });
+    defer yes.deinit();
+    try expect(yes.status == .limited);
+    try expect(yes.truncated);
+    try equal("y\ny\n", yes.stdout);
+    var lines = try os.command.exec(.{
+        .name = "xargs",
+        .args = &.{ "-n", "1", "echo" },
+        .stdin = "a b",
+    });
+    defer lines.deinit();
+    try expect(lines.code == 0);
+    try equal("a\nb\n", lines.stdout);
+    // Even empty input cannot bypass admission of the implicit echo child.
+    const restricted = try os.scope(.{ .programs = &.{"xargs"} });
+    try expectError(error.Denied, restricted.command.spawn(.{
+        .name = "xargs",
+        .args = &.{"-r"},
+    }));
+    var pause = try os.command.exec(.{ .name = "sleep", .args = &.{"0"} });
+    defer pause.deinit();
+    try expect(pause.code == 0);
+    var expired = try os.command.exec(.{ .name = "timeout", .args = &.{ ".001", "sleep", "1" } });
+    defer expired.deinit();
+    try expect(expired.code == 124);
+    var disabled = try os.command.exec(.{ .name = "gtimeout", .args = &.{ "0", "true" } });
+    defer disabled.deinit();
+    try expect(disabled.code == 0);
+    try std.Io.File.stdout().writeStreamingAll(init.io, yes.stdout);
+    try std.Io.File.stdout().writeStreamingAll(init.io, lines.stdout);
 }
 
 fn utilities(init: std.process.Init) !void {

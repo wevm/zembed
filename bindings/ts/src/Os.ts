@@ -72,6 +72,8 @@ export type Limits = {
   outputBytes?: number
   /** Capacity of each pipe in a job, in bytes. @default 4096 */
   pipeBytes?: number
+  /** Job timer ceiling in milliseconds, from zero through one day. @default 86400000 */
+  timerMs?: number
 }
 
 /** Only the owner can close the machine. */
@@ -85,6 +87,8 @@ export type Os<name extends Name = Defaults> = View<name> & {
 
 /** Omitted fields in an explicit object grant nothing. */
 export type Permissions = FilePermissions & {
+  /** Allow command jobs to wait on timers. @default false */
+  clock?: boolean
   /** Exact lowercase HTTPS hostnames. @default [] */
   net?: readonly string[]
 }
@@ -128,7 +132,7 @@ export type Scope = {
   limits?: Limits
   /** Replace live grants without expanding them or changing the worker. */
   mount?: Mount.Grants
-  /** Replace file and network grants. An empty object denies both. */
+  /** Replace clock, file and network grants. An empty object denies all three. */
   permissions?: Permissions
   /** Keep only these programs, including shell utilities. Omit to inherit or pass `[]` for none. */
   programs?: readonly string[]
@@ -196,6 +200,7 @@ export type View<name extends Name = Defaults> = Pick<Namespaces, name> &
 
 type Grants = {
   capabilities: Capabilities
+  clock: boolean
   files?: Volume.View
   fs: boolean
   limits: Required<Limits>
@@ -240,7 +245,7 @@ function names<T extends string>(input: readonly T[], allowed: (name: T) => bool
 // A command's /tmp belongs to its job, never to the workspace volume.
 function workspace<T extends { permissions?: Permissions }>(options: T, grants: Grants): T {
   if (options.permissions === undefined) return options
-  keys(options.permissions, ['read', 'write', 'net'])
+  keys(options.permissions, ['clock', 'net', 'read', 'write'])
   const { read = [], write = [] } = options.permissions
   if (!Array.isArray(read) || !Array.isArray(write)) throw new HostError('unsupported')
   const readTmp = read.includes('/tmp')
@@ -274,13 +279,22 @@ function network(hosts: readonly string[], methods: readonly Net.Method[]): Net.
   return Object.freeze({ hosts, methods: hosts.length ? methods : Object.freeze([]) })
 }
 
+function clock(permissions: Permissions | undefined) {
+  const { clock = false } = permissions ?? {}
+  if (typeof clock !== 'boolean') throw new HostError('unsupported')
+  return clock
+}
+
 function restrict(base: Grants, options: Scope): Grants {
   const { limits, permissions, programs, tools } = options
   const next = { ...base }
   if (programs !== undefined || tools !== undefined || permissions !== undefined) {
     const { commands, hostTools, languages, net } = base.capabilities
-    if (permissions !== undefined)
-      keys(permissions, base.fs || commands ? ['read', 'write', 'net'] : ['net'])
+    if (permissions !== undefined) {
+      keys(permissions, base.fs || commands ? ['clock', 'net', 'read', 'write'] : ['clock', 'net'])
+      next.clock = clock(permissions)
+      if (next.clock && !base.clock) throw new HostError('denied')
+    }
     const hosts =
       permissions === undefined
         ? net.hosts
@@ -328,6 +342,7 @@ function restrict(base: Grants, options: Scope): Grants {
     'networkRequests',
     'outputBytes',
     'pipeBytes',
+    'timerMs',
   ] as const
   keys(limits, fields)
   next.limits = { ...base.limits }
@@ -401,6 +416,7 @@ function view(machine: Machine, grants: Grants): Installed {
     ...(machine.jobs && {
       command: machine.jobs.view({
         capabilities: grants.capabilities,
+        clock: grants.clock,
         ...(grants.files && { files: grants.files }),
         limits: grants.limits,
         net,
@@ -576,7 +592,7 @@ export declare namespace createLite {
     ('fs' extends Namespace<P[number]> ? FileOptions : {}) &
     ('sh' extends Namespace<P[number]> ? Omit<FileOptions, 'mounts'> : {}) &
     (Extract<Namespace<P[number]>, 'command' | 'fs'> extends never
-      ? { permissions?: Pick<Permissions, 'net'> }
+      ? { permissions?: Pick<Permissions, 'clock' | 'net'> }
       : Pick<FileOptions, 'permissions'>)
 }
 
@@ -637,7 +653,8 @@ async function install(options: create.Options, includeDefaults: boolean) {
   if (fs) keys(fs, ['module', 'name'])
   else if (!sh) {
     keys(options, ['host', 'limits', 'permissions', 'programs'])
-    if (!commands.size && options.permissions !== undefined) keys(options.permissions, ['net'])
+    if (!commands.size && options.permissions !== undefined)
+      keys(options.permissions, ['clock', 'net'])
   }
   const hosts = options.permissions?.net === undefined ? [] : options.permissions.net
   const host = options.host && {
@@ -667,6 +684,7 @@ async function install(options: create.Options, includeDefaults: boolean) {
         languages: Object.freeze(languages),
         net,
       }),
+      clock: clock(options.permissions),
       fs: !!fs,
       limits: {
         fuel: 10_000_000_000,
@@ -675,6 +693,7 @@ async function install(options: create.Options, includeDefaults: boolean) {
         networkRequests: options.limits?.networkRequests === undefined ? 1024 : 0xffffffff,
         outputBytes: 65536,
         pipeBytes: 4096,
+        timerMs: 86_400_000,
       },
       readTmp: true,
       ...(sh && { shell: null }),
@@ -749,6 +768,7 @@ function forks(volume: Awaited<ReturnType<typeof Volume.create>>, limits: Requir
             languages: Object.freeze([]),
             net: network(Object.freeze([]), []),
           }),
+          clock: false,
           files: branch.view,
           fs: true,
           limits: { ...limits, networkRequests: 0 },

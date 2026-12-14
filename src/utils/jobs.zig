@@ -3,16 +3,17 @@
 const std = @import("std");
 const kernel = @import("kernel");
 const utils = @import("utils");
+const process = @import("process.zig");
 
 const Bytes = []const u8;
 
 // Direct jobs supply finite input, one optional file and no host environment or metadata.
 pub const names = [_]Bytes{
-    "awk",  "basename", "cat",   "column", "cut",    "dirname", "echo", "egrep",    "expand",
-    "expr", "false",    "fgrep", "fmt",    "fold",   "gawk",    "grep", "head",     "jq",
-    "mawk", "nawk",     "nl",    "paste",  "printf", "rev",     "rg",   "sed",      "seq",
-    "sort", "sponge",   "tac",   "tail",   "tee",    "tr",      "true", "unexpand", "uniq",
-    "wc",
+    "awk",  "basename", "cat",   "column",  "cut",    "dirname", "echo", "egrep",    "expand",
+    "expr", "false",    "fgrep", "fmt",     "fold",   "gawk",    "grep", "head",     "jq",
+    "mawk", "nawk",     "nl",    "paste",   "printf", "rev",     "rg",   "sed",      "seq",
+    "sort", "sponge",   "tac",   "tail",    "tee",    "tr",      "true", "unexpand", "uniq",
+    "wc",   "gtimeout", "sleep", "timeout", "xargs",  "yes",
 };
 
 pub fn supports(name: Bytes) bool {
@@ -32,7 +33,24 @@ pub fn admit(name: Bytes, args: []const Bytes) bool {
 
 /// The registry owns the name for the life of the job.
 pub fn program(name: Bytes) kernel.Program {
+    const timed = eq(name, "sleep") or eq(name, "timeout") or eq(name, "gtimeout");
+    if (timed or eq(name, "xargs") or eq(name, "yes")) return .{
+        .name = name,
+        .run = process.poll,
+        .admit = process.admit,
+        .authorize = authorize,
+        .portable = !timed,
+    };
     return .{ .name = name, .run = poll, .admit = admit, .portable = true };
+}
+
+fn authorize(
+    stage: kernel.Stage,
+    registry: []const kernel.Program,
+    timer: ?*const kernel.Timer,
+    root: bool,
+) kernel.Error!void {
+    return process.authorize(stage, registry, timer, root, poll);
 }
 
 const State = extern struct {

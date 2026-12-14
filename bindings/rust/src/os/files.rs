@@ -5,9 +5,11 @@ pub use branch::{Apply, Branch, Changes, Entry};
 use std::num::NonZeroU32;
 use std::sync::{Arc, Weak};
 
-/// An explicit permission set grants only the listed roots and hosts.
+/// An explicit permission set grants only the listed capabilities.
 #[derive(Clone, Default)]
 pub struct Permissions {
+    /// Allow direct commands to wait on the host clock. Defaults to false.
+    pub clock: bool,
     /// Exact HTTPS hostnames. No network by default.
     pub net: Vec<String>,
     /// Readable paths and subtrees.

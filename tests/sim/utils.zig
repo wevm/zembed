@@ -42,7 +42,7 @@ fn admission(gpa: std.mem.Allocator) !void {
     const refused = invalid.wait();
     try expect(refused.status == .failed);
     try expect(refused.fuel == 1);
-    var clock: u64 = 0;
+    var clock: kernel.Timer = .{ .now_ns = 0, .ceiling_ns = 1 };
     const request: kernel.Request = .{
         .name = "parent",
         .clock = &clock,

@@ -19,6 +19,161 @@ fn receipt(status: Status, stdout: &[u8], fuel: u64) -> Receipt {
 }
 
 #[test]
+fn process_utilities_inherit_only_registered_children() -> Result<(), HostError> {
+    let os = Os::create_lite(os::Create::default().programs(vec![os::sh()]))?;
+    let batch = Options {
+        name: "xargs",
+        args: &["-0"],
+        stdin: b"a\0b\0",
+        ..Options::default()
+    };
+    // Two reads, spawn and exit, plus two polls and two argument bytes for echo.
+    assert_eq!(
+        os.command.exec(batch)?,
+        receipt(Status::Exited(0), b"a b\n", 8)
+    );
+    let view = os.scope(os::Scope {
+        programs: Some(vec!["yes".into(), "xargs".into()]),
+        limits: os::Limits {
+            fuel: Some(1),
+            output_bytes: Some(4),
+            ..Default::default()
+        },
+        ..Default::default()
+    })?;
+    assert_eq!(view.command.exec(batch), Err(HostError::Denied));
+    assert_eq!(
+        view.command.exec(Options {
+            name: "yes",
+            ..Default::default()
+        })?,
+        Receipt {
+            truncated: true,
+            ..receipt(Status::Limited, b"y\ny\n", 1)
+        }
+    );
+    Ok(())
+}
+
+#[test]
+fn timers_require_clock_and_inherit_the_lower_ceiling() -> Result<(), HostError> {
+    let sleep = Options {
+        name: "sleep",
+        args: &["0.002"],
+        ..Default::default()
+    };
+    let clock = || {
+        Some(Permissions {
+            clock: true,
+            ..Default::default()
+        })
+    };
+    let limit = |ms| os::Limits {
+        timer_ms: Some(ms),
+        ..Default::default()
+    };
+    let bare = Os::create_lite(os::Create::default().programs(vec![os::sh()]))?;
+    assert_eq!(bare.command.exec(sleep), Err(HostError::Denied));
+    assert!(matches!(
+        Os::create_lite(os::Create {
+            limits: limit(86_400_001),
+            ..Default::default()
+        }),
+        Err(HostError::Limit)
+    ));
+
+    let os = Os::create_lite(os::Create {
+        programs: vec![os::sh()],
+        permissions: clock(),
+        ..Default::default()
+    })?;
+    let mut day = os.command.spawn(Options {
+        args: &["1d"],
+        ..sleep
+    })?;
+    assert_eq!(day.cancel()?, &receipt(Status::Cancelled, b"", 0));
+    let scoped = os.scope(os::Scope {
+        limits: limit(2),
+        ..Default::default()
+    })?;
+    let zero = scoped.scope(os::Scope {
+        limits: limit(0),
+        ..Default::default()
+    })?;
+    assert_eq!(zero.command.exec(sleep), Err(HostError::Limit));
+    assert_eq!(
+        zero.command.exec(Options {
+            args: &["0"],
+            ..sleep
+        })?,
+        receipt(Status::Exited(0), b"", 1)
+    );
+    assert!(matches!(
+        zero.scope(os::Scope {
+            limits: limit(1),
+            ..Default::default()
+        }),
+        Err(HostError::Limit)
+    ));
+    let denied = scoped.scope(os::Scope {
+        permissions: Some(Permissions::default()),
+        ..Default::default()
+    })?;
+    assert_eq!(denied.command.exec(sleep), Err(HostError::Denied));
+    assert!(matches!(
+        denied.scope(os::Scope {
+            permissions: clock(),
+            ..Default::default()
+        }),
+        Err(HostError::Denied)
+    ));
+    Ok(())
+}
+
+#[test]
+fn timeout_bounds_a_granted_child_sleep() -> Result<(), HostError> {
+    let os = Os::create_lite(os::Create {
+        programs: vec![os::sh()],
+        permissions: Some(Permissions {
+            clock: true,
+            ..Default::default()
+        }),
+        limits: os::Limits {
+            timer_ms: Some(2),
+            ..Default::default()
+        },
+        ..Default::default()
+    })?;
+    let start = std::time::Instant::now();
+    assert_eq!(
+        os.command.exec(Options {
+            name: "sleep",
+            args: &["0.002"],
+            ..Default::default()
+        })?,
+        receipt(Status::Exited(0), b"", 2)
+    );
+    assert!(start.elapsed() >= std::time::Duration::from_millis(2));
+    for name in ["timeout", "gtimeout"] {
+        let timed = Options {
+            name,
+            args: &["0.002", "sleep", "1"],
+            ..Default::default()
+        };
+        assert_eq!(
+            os.command.exec(timed)?,
+            receipt(Status::Exited(124), b"", 4)
+        );
+        let wrapper = os.scope(os::Scope {
+            programs: Some(vec![name.into()]),
+            ..Default::default()
+        })?;
+        assert_eq!(wrapper.command.exec(timed), Err(HostError::Denied));
+    }
+    Ok(())
+}
+
+#[test]
 fn utility_registration_and_admission() -> Result<(), HostError> {
     let callback = || os::command("cat", |_| Action::Exit(9));
     let host = Os::create_lite(os::Create::default().programs(vec![callback()]))?;
@@ -90,7 +245,7 @@ fn utilities_share_only_scoped_files_at_use() -> Result<(), HostError> {
         permissions: Some(Permissions {
             read: vec!["/work/src/log".into()],
             write: vec![],
-            net: vec![],
+            ..Default::default()
         }),
         ..Default::default()
     })?;
@@ -105,7 +260,7 @@ fn utilities_share_only_scoped_files_at_use() -> Result<(), HostError> {
         permissions: Some(Permissions {
             read: vec![],
             write: vec!["/work/src/log".into()],
-            net: vec![],
+            ..Default::default()
         }),
         ..Default::default()
     })?;
@@ -182,7 +337,7 @@ fn cancelled_and_limited_utilities_do_not_write() -> Result<(), HostError> {
         permissions: Some(Permissions {
             read: vec!["/work".into()],
             write: vec![],
-            net: vec![],
+            ..Default::default()
         }),
         ..Default::default()
     })?;
@@ -546,7 +701,7 @@ fn scratch_is_private_to_one_job() -> Result<(), HostError> {
         permissions: Some(Permissions {
             read: vec!["/tmp".into()],
             write: vec![],
-            net: vec![],
+            ..Default::default()
         }),
         ..os::Scope::default()
     })?;
@@ -568,7 +723,7 @@ fn scratch_is_private_to_one_job() -> Result<(), HostError> {
             permissions: Some(Permissions {
                 read: vec!["/tmp".into()],
                 write: vec![],
-                net: vec![],
+                ..Default::default()
             }),
             ..os::Scope::default()
         }),

@@ -307,14 +307,14 @@ impl Job<'_> {
     }
 
     fn drive(&mut self) -> Result<Receipt, HostError> {
-        // Only the network branch can suspend. Synchronous calls never enter it.
+        // Synchronous waits block on owner close or expiry and never dispatch network work.
         match pin!(self.drive_async(false)).poll(&mut task::Context::from_waker(Waker::noop())) {
             Poll::Ready(result) => result,
             Poll::Pending => Err(INVALID),
         }
     }
 
-    async fn drive_async(&mut self, network: bool) -> Result<Receipt, HostError> {
+    async fn drive_async(&mut self, asynchronous: bool) -> Result<Receipt, HostError> {
         // Never replay a poll if the callback unwinds or a reply fails to encode.
         let mut handle = self.handle.take().ok_or(INVALID)?;
         loop {
@@ -324,6 +324,16 @@ impl Job<'_> {
             let len = match handle.next()? {
                 native::Frame::Terminal(bytes) => return Reader(bytes).receipt(),
                 native::Frame::Yield => continue,
+                native::Frame::Timer(bytes) => {
+                    let delay = Reader(bytes).word()?;
+                    let shared = &self.commands.shared;
+                    if timer(shared, delay, asynchronous).await? {
+                        handle.wake();
+                    } else {
+                        handle.cancel();
+                    }
+                    continue;
+                }
                 native::Frame::File(bytes) => {
                     let mut reader = Reader(bytes);
                     let slot = reader.word()?;
@@ -350,7 +360,7 @@ impl Job<'_> {
                 }
                 native::Frame::Network(bytes) => {
                     let outcome = match self.exchange.take() {
-                        Some((id, deadline)) if network => {
+                        Some((id, deadline)) if asynchronous => {
                             Reader(bytes).exchange(self.commands, &id, deadline).await?
                         }
                         _ => Err(net::Error::Denied),
@@ -362,6 +372,47 @@ impl Job<'_> {
             handle.reply(len)?;
         }
     }
+}
+
+// Return false when owner close interrupts the wait. Bare Wasm never grants the clock.
+async fn timer(shared: &Shared, delay: u32, asynchronous: bool) -> Result<bool, HostError> {
+    if cfg!(all(target_arch = "wasm32", target_os = "unknown")) {
+        return Err(HostError::Unsupported);
+    }
+    let duration = Duration::from_millis(u64::from(delay));
+    if !asynchronous {
+        let (active, _) = shared
+            .closed
+            .wait_timeout_while(shared.lock(), duration, |active| !active.closed)
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        return Ok(!active.closed);
+    }
+
+    let due = std::time::Instant::now() + duration;
+    let mut registration = match super::Registration::start(shared) {
+        Ok(value) => value,
+        Err(HostError::Closed) => return Ok(false),
+        Err(error) => return Err(error),
+    };
+    let mut alarm = None;
+    std::future::poll_fn(|cx| {
+        if registration.closed(cx.waker()) {
+            return Poll::Ready(Ok(false));
+        }
+        if std::time::Instant::now() >= due {
+            return Poll::Ready(Ok(true));
+        }
+        // Dropping the sender interrupts the sleeper on cancellation or executor changes.
+        if !matches!(&alarm, Some((waker, _)) if Waker::will_wake(waker, cx.waker())) {
+            let sender = crate::run::alarm().map_err(|_| HostError::Driver(Error::Timer))?;
+            sender
+                .try_send((due, cx.waker().clone()))
+                .map_err(|_| HostError::Driver(Error::Timer))?;
+            alarm = Some((cx.waker().clone(), sender));
+        }
+        Poll::Pending
+    })
+    .await
 }
 
 struct Writer<'a> {

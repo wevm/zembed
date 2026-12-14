@@ -1,8 +1,6 @@
 //! Drive optional stages with a scoped registry, a bounded clock and an exclusive output file.
 const std = @import("std");
 const kernel = @import("kernel");
-const process = @import("process");
-const timer = @import("timer");
 const install = @import("install");
 const jobs = @import("jobs");
 const expect = std.testing.expect;
@@ -19,18 +17,37 @@ fn reject(expected: anytype, result: anytype) !void {
 pub fn exercise(gpa: Allocator) !void {
     try simulation(gpa);
     try children(gpa);
+    try siblings(gpa);
 }
 
 const programs = [_]kernel.Program{
-    .{ .name = "xargs", .run = process.poll, .admit = process.admit, .portable = true },
-    .{ .name = "yes", .run = process.poll, .admit = process.admit, .portable = true },
-    .{ .name = "sleep", .run = process.poll, .admit = process.admit },
-    .{ .name = "timeout", .run = process.poll, .admit = process.admit },
-    .{ .name = "gtimeout", .run = process.poll, .admit = process.admit },
-    .{ .name = "false", .run = jobs.poll, .portable = true },
-    .{ .name = "true", .run = jobs.poll, .portable = true },
-    .{ .name = "echo", .run = jobs.poll, .portable = true },
+    jobs.program("xargs"),    jobs.program("yes"),   jobs.program("sleep"), jobs.program("timeout"),
+    jobs.program("gtimeout"), jobs.program("false"), jobs.program("true"),  jobs.program("echo"),
 };
+
+fn pair(ctx: *kernel.Context) kernel.Action {
+    if (!ctx.initial) return .{ .exit = ctx.code };
+    return .{ .pipeline = &.{
+        .{ .name = "sleep", .args = &.{".003"} },
+        .{ .name = "sleep", .args = &.{".001"} },
+    } };
+}
+
+fn siblings(gpa: Allocator) !void {
+    var clock: kernel.Timer = .{ .now_ns = 0, .ceiling_ns = 3_000_000 };
+    const registry = [_]kernel.Program{ jobs.program("sleep"), .{ .name = "pair", .run = pair } };
+    const job = try kernel.Job.init(gpa, &registry, .{ .name = "pair", .clock = &clock }, .{});
+    defer job.deinit();
+    for ([_]u64{ 1_000_000, 3_000_000 }) |wake| {
+        for (0..5) |_| {
+            if (!job.step()) break;
+        } else return error.Stalled;
+        try expect(clock.wake_ns == wake);
+        try clock.advance(wake);
+    }
+    try expect(job.wait().code == 0);
+    try expect(job.wait().fuel == 6);
+}
 
 pub fn main(init: std.process.Init) !void {
     try exercise(init.gpa);
@@ -47,16 +64,22 @@ pub fn main(init: std.process.Init) !void {
 }
 
 fn simulation(gpa: Allocator) !void {
-    var clock = timer.Driver{ .now_ns = 10, .ceiling_ns = 100_000_010 };
+    var clock = kernel.Timer{ .now_ns = 10, .ceiling_ns = 100_000_010 };
     const req: kernel.Request = .{ .name = "sleep", .args = &.{".001s"}, .clock = &clock };
     try reject(error.Denied, kernel.Job.init(gpa, &programs, req, .{ .portable = true }));
+    const exhausted = try kernel.Job.init(gpa, &programs, req, .{ .fuel = 1 });
+    defer exhausted.deinit();
+    try expect(exhausted.step());
+    try expect(!exhausted.step());
+    try expect(clock.wake_ns == null);
+    try expect(exhausted.wait().status == .limited);
     const job = try kernel.Job.init(gpa, &programs, req, .{});
     defer job.deinit();
     try expect(job.step());
     try expect(clock.wake_ns == 1_000_010);
     try reject(error.InvalidClock, clock.advance(9));
     try clock.advance(1_000_009);
-    try expect(job.step());
+    try expect(!job.step());
     try expect(clock.wake_ns == 1_000_010);
     try clock.advance(1_000_010);
     try expect(job.wait().code == 0);
@@ -64,16 +87,14 @@ fn simulation(gpa: Allocator) !void {
     defer cancel.deinit();
     try expect(cancel.step());
     try expect(cancel.cancel().status == .cancelled);
-    const denied = try kernel.Job.init(gpa, &programs, .{ .name = "sleep", .args = &.{"1"} }, .{});
-    defer denied.deinit();
-    try expect(denied.wait().status == .failed);
-    const bounded = try kernel.Job.init(gpa, &programs, .{
+    const sleep: kernel.Request = .{ .name = "sleep", .args = &.{"1"} };
+    try reject(error.Denied, kernel.Job.init(gpa, &programs, sleep, .{}));
+    try reject(error.Denied, kernel.Job.init(gpa, &programs, sleep, .{ .portable = true }));
+    try reject(error.Limit, kernel.Job.init(gpa, &programs, .{
         .name = "sleep",
         .args = &.{"1"},
         .clock = &clock,
-    }, .{});
-    defer bounded.deinit();
-    try expect(bounded.wait().status == .failed);
+    }, .{}));
     for ([_][]const u8{ "timeout", "gtimeout" }) |name| {
         for ([_][]const u8{ "0", ".001", ".003" }, [_]u8{ 0, 124, 0 }) |limit, code| {
             clock = .{ .now_ns = 0, .ceiling_ns = 5_000_000 };
@@ -99,7 +120,7 @@ fn now(io: std.Io) u64 {
 fn realClock(gpa: Allocator, io: std.Io) !void {
     for ([_]bool{ false, true }) |wrapped| {
         const start = now(io);
-        var clock = timer.Driver{ .now_ns = start, .ceiling_ns = start + 2_000_000_000 };
+        var clock = kernel.Timer{ .now_ns = start, .ceiling_ns = start + 2_000_000_000 };
         const job = try kernel.Job.init(gpa, &programs, .{
             .name = if (wrapped) "timeout" else "sleep",
             .args = if (wrapped) &.{ ".002", "sleep", "1" } else &.{".002"},
@@ -125,10 +146,10 @@ fn children(gpa: Allocator) !void {
     const allowed = try kernel.Job.init(gpa, &programs, req, .{ .portable = true });
     defer allowed.deinit();
     try equal("id a b c\nid d\n", allowed.wait().stdout);
-    const denied = try kernel.Job.init(gpa, programs[0..7], req, .{ .portable = true });
-    defer denied.deinit();
-    try expect(denied.wait().status == .failed);
-    try equal("", denied.wait().stdout);
+    try reject(error.Denied, kernel.Job.init(gpa, programs[0..7], req, .{ .portable = true }));
+    var shadow = programs;
+    shadow[7].run = pair;
+    try reject(error.Denied, kernel.Job.init(gpa, &shadow, req, .{}));
     const failed = try kernel.Job.init(gpa, &programs, .{
         .name = "xargs",
         .args = &.{"false"},
