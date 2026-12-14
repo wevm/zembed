@@ -14,6 +14,9 @@ or [JavaScript](javascript/000-overview/research/). Each paper ends with the evi
 - [005 · Durable store](core/005-store/README.md)
 - [006 · Jobs and pipes](core/006-jobs/README.md)
 - [007 · Frozen fork reviews](core/007-forks/README.md)
+- [008 · Live mounts](core/008-mounts/README.md)
+- [009 · Job recovery](core/009-recovery/README.md)
+- [010 · Network dispatch and replay](core/010-network/README.md)
 
 ## Programs
 
@@ -96,6 +99,7 @@ or [JavaScript](javascript/000-overview/research/). Each paper ends with the evi
 ### Commands
 
 - [Direct commands](core/001-kernel/README.md#direct-commands)
+- [Network commands](core/010-network/programs.md)
 
 ### Filesystem
 
