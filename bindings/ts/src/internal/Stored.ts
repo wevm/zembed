@@ -197,6 +197,13 @@ function drive(
     const store = owner
     if (closed || !store) throw new HostError('closed')
     const input = structuredClone(arg)
+    // Structured clone preserves shared backing stores. Snapshot byte paths and data too.
+    if (input && typeof input === 'object') {
+      for (const [key, value] of Object.entries(input)) {
+        if (value instanceof Uint8Array && !(value.buffer instanceof ArrayBuffer))
+          Reflect.set(input, key, new Uint8Array(value))
+      }
+    }
     const result = tail.then(async () => {
       // Even a foreign review that skips Wasm must never publish a failed proposal.
       if (!codec || codec.inspect().data.length) throw new HostError('ownership-lost')
@@ -232,20 +239,17 @@ function drive(
     publish,
     run,
     wrap(fs) {
-      async function unsupported(): Promise<never> {
-        throw new HostError('unsupported')
-      }
       return {
         appendFile: (input) => run(fs.appendFile, input),
-        applyPatch: unsupported,
+        applyPatch: (input) => run(fs.applyPatch, input),
         edit: (input) => run(fs.edit, input),
-        glob: unsupported,
-        grep: unsupported,
-        open: unsupported,
+        glob: (input) => run(fs.glob, input),
+        grep: (input) => run(fs.grep, input),
+        open: (input) => run(fs.open, input),
         readFile: (input) => run(fs.readFile, input),
         readText: (input) => run(fs.readText, input),
-        rename: unsupported,
-        rm: unsupported,
+        rename: (input) => run(fs.rename, input),
+        rm: (input) => run(fs.rm, input),
         writeFile: (input) => run(fs.writeFile, input),
         writeText: (input) => run(fs.writeText, input),
       }

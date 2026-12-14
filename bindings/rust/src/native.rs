@@ -627,7 +627,7 @@ impl Volume {
         mut output: Output<'_>,
     ) -> Result<&RawReply, HostError> {
         // Stored owners snapshot and publish. Only private branches import and diff.
-        if self.1.is_some() && !matches!(r.op, 0 | 2..=10 | 40 | 43 | 44) {
+        if self.1.is_some() && !matches!(r.op, 0 | 2..=10 | 16..=24 | 40 | 43 | 44) {
             return Err(HostError::Unsupported);
         }
         let len = |s: &[u8]| u32::try_from(s.len()).map_err(|_overflow| HostError::Limit);

@@ -2348,13 +2348,8 @@ pub const Os = struct {
             if (owner.closed.isSet()) return error.Closed;
             if (!p.files) return error.Denied;
             assert(owner.tree != null);
-            // Tree changes require a frozen review. Live handles never enter a stored owner.
-            if (owner.stored) |store| switch (request.op) {
-                .read, .text, .append, .create, .replace, .edit, .all, .put, .overwrite => {
-                    return store.apply(&owner.tree.?, p.access, request, retry);
-                },
-                else => return error.Unsupported,
-            };
+            if (owner.stored) |store|
+                return store.apply(&owner.tree.?, p.access, request, retry);
             if (retry != null) return error.Unsupported;
             return owner.tree.?.apply(p.access, request);
         }

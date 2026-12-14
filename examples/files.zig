@@ -13,7 +13,10 @@ pub fn main(init: std.process.Init) !void {
     try transcript(init);
     for (0..64) |seed| {
         errdefer std.debug.print("files seed {d}\n", .{seed});
-        try simulate(init, seed);
+        try simulate(init, seed, null);
+        var store = try sdk.stores.memory(init.gpa, init.io);
+        defer store.deinit();
+        try simulate(init, seed, &store);
     }
     try std.Io.File.stdout().writeStreamingAll(init.io, "A -> AB -> XB -> A, lines: A / X\n");
 }
@@ -216,13 +219,14 @@ fn checkPatch(
 }
 
 // Each open starts an independent cursor. Dup aliases it, even after name replacement.
-fn simulate(init: std.process.Init, seed: u64) !void {
+fn simulate(init: std.process.Init, seed: u64, store: ?*sdk.stores.Store) !void {
     var prng: std.Random.DefaultPrng = .init(seed);
     const rng = prng.random();
     const original = "abcdefghijklmnopqrstuvwxyz";
     const rewritten = "ABCDEFGHIJKLMNOPQRSTUVWXYZ";
     const replacement = "0123456789";
     var os = try sdk.Os.createLite(init.gpa, init.io, .{
+        .store = store,
         .programs = &.{sdk.fs()},
         .files = &.{.{ .path = "/work/a", .data = original }},
     });
@@ -277,6 +281,18 @@ fn simulate(init: std.process.Init, seed: u64) !void {
     try fresh.close();
     try equal("ABCDEFGH", try alias.read(.{ .buffer = &buf, .offset = 0 }));
     for (handles[1..]) |handle| try handle.close();
+    if (store) |s| {
+        // Reuse the reclaimed slot before takeover. Only the two live names survive.
+        _ = try os.fs.appendFile(.{ .path = "c", .data = "new" });
+        const live = try reader.fs.open(.{ .path = "a" });
+        try expectError(error.Denied, reader.fs.open(.{ .path = "c" }));
+        var next = try sdk.Os.restoreLite(init.gpa, init.io, .{ .store = s, .programs = &.{sdk.fs()} });
+        defer next.deinit();
+        try expectError(error.OwnershipLost, live.dup());
+        try equal("23456789", try next.fs.readFile(.{ .path = "a", .offset = 2, .buffer = &buf }));
+        try equal("new", try next.fs.readFile(.{ .path = "c", .buffer = &buf }));
+        try expectError(error.NotFound, next.fs.open(.{ .path = "b" }));
+    }
 }
 
 // Refuse every new allocation after seeding. A crossing range must go straight into

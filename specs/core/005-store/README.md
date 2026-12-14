@@ -121,6 +121,18 @@ Limit a head to 4 KiB and a batch to 256 blocks. A `DIR1` catalog maps names to 
 Each leaf references up to 32 pieces. Verify every block, byte length and newline count before
 claiming ownership. No older root can substitute for missing data.
 
+`DIR2` also preserves empty directories. Rename and removal rewrite only the catalog.
+A patch encodes the changed files, then publishes one catalog and revision for all targets.
+Scans, handle operations, failed patches and same-name renames leave the head unchanged.
+
+`zig build wasm-fs` produces a 60,313-byte store with file operations (26,931 bytes at gzip
+level 9). A lazy load of the separate file image would start at 48,740 bytes and add 40,949
+bytes on demand, for 89,689 bytes total (40,544 compressed).
+
+Both standalone modules export their own memory. The split would need another protocol to
+share live cursors, detached pages and pending proposals. The combined image keeps one owner
+and saves 29,376 bytes once a host uses both features.
+
 The [proposed job checkpoint](../004-handoff/README.md#the-durable-head) must also bind
 program images, limits, charges, deadline, journal and job receipts.
 

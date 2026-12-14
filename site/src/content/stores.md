@@ -7,6 +7,7 @@ A store keeps the machine’s private `/work` directory and the results of guard
 |Omit `store`|Nothing after the owner closes|Throwaway work|
 |`memory()`|A new owner with the same store object|Hand off files within one process|
 |`sqlite(db, { key })`|A new process with the same local database and key|Recover files after a restart|
+|`await indexedDb({ name, key })`|A new page on the same origin with the same database and key|Recover private files in a browser|
 
 `Os.create` creates a new machine. `Os.restore` verifies its files and claims ownership. Both use `id: 'default'` unless the host supplies a name. Restore with the original ID, working directory and file permissions. Only creation accepts seed files.
 
@@ -146,7 +147,9 @@ let machine = if create {
 println!("{}", machine.fs.read_text("status", None)?.text);
 ```
 
-Both stores retain old blocks. Monitor disk usage for long-lived SQLite machines. Use a dedicated connection and run synchronous database calls off the main event loop.
+Stores retain old blocks. Monitor disk usage for long-lived SQLite machines. Use a dedicated connection and run synchronous database calls off the main event loop.
+
+`applyPatch` publishes all targets together. Scans and handle reads check ownership without changing the head. After a lost reply to append, patch, rename or removal, restore and inspect the files before another attempt. These operations do not record retry receipts.
 
 > **What restore covers**
 >

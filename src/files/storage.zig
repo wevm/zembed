@@ -158,7 +158,7 @@ pub const Image = struct {
         // Reserve before borrowing slices of the leaf buffer in the proposal.
         try self.leaves.ensureTotalCapacity(self.gpa, tree.space.live * (4 + @sizeOf(Ref)));
         for (self.indexes.items, tree.files.items) |*index, file| {
-            if (file.vacant) continue;
+            if (file.vacant or file.orphan) continue;
             assert(index.path.len > 0);
             try self.encode(index, file, .seed);
         }
@@ -465,7 +465,6 @@ pub const Image = struct {
 
     pub fn apply(self: *Image, tree: *fs.Volume, access: fs.Access, r: fs.Request, request: ?Request) Error!fs.Reply {
         if (self.pending != 0 or self.need != null) return error.OwnershipLost;
-        if (r.op == .scope or r.op == .read or r.op == .text) return tree.applyStored(access, r);
         if (r.a.len > fs.max_file or r.b.len > fs.max_file) return error.Limit;
         const edit = r.op == .edit or r.op == .all;
         if (edit) try fs.Volume.authorizeEdit(access, r.path);
@@ -477,20 +476,42 @@ pub const Image = struct {
             if (try self.reserve(req, input, &receipt)) |slot|
                 return .{ .status = slot.status, .path = try tree.receiptName(r.path), .revision = slot.revision };
         }
-        const name = if (edit) try tree.editName(r.path) else "";
-        const result = if (edit) try tree.editStored(name, r) else try tree.applyStored(access, r);
-        if (result.status != .ok and receipt == null) return result;
+        const before = tree.revision;
+        const result = try tree.applyStored(access, r);
+        if (tree.revision == before and receipt == null) return result;
         self.propose(receipt, result.status, tree.revision);
-        if (result.status == .ok) {
+        if (tree.revision != before) {
+            try self.update(tree, r.op, result);
+            try self.directory();
+        }
+        self.seal(tree.revision);
+        return result;
+    }
+
+    fn update(self: *Image, tree: *fs.Volume, op: fs.Operation, result: fs.Reply) Error!void {
+        assert(result.status == .ok);
+        if (op == .rename or op == .rm) {
+            // A detached slot can outlive its name. Drop its page cache before reuse.
+            for (self.indexes.items, tree.files.items) |*index, file| {
+                if (!file.vacant and !file.orphan) continue;
+                index.deinit(self.gpa);
+                index.* = .{ .path = "" };
+            }
+            for (tree.ordered.items) |entry| self.indexes.items[entry.slot].path = entry.name;
+        } else if (op == .patch) {
+            // The batch borrows leaf slices until the single head exchange.
+            try self.leaves.ensureTotalCapacity(self.gpa, tree.space.live * (4 + @sizeOf(Ref)));
+            for (result.paths) |path| {
+                const slot = tree.names.get(path).?;
+                try self.encode(&self.indexes.items[slot], tree.files.items[slot], op);
+            }
+        } else {
             const slot = tree.names.get(result.path).?;
             if (slot == self.indexes.items.len) try self.indexes.append(self.gpa, .{ .path = result.path });
             self.indexes.items[slot].path = result.path;
             const file = tree.files.items[slot];
             try self.leaves.ensureTotalCapacity(self.gpa, file.live().len * (4 + @sizeOf(Ref)));
-            try self.encode(&self.indexes.items[slot], file, r.op);
-            try self.directory();
+            try self.encode(&self.indexes.items[slot], file, op);
         }
-        self.seal(tree.revision);
-        return result;
     }
 };

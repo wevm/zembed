@@ -143,6 +143,15 @@ async function replay(store: indexedDb.Store) {
   const result = await os.apply({ changes, request: { sequence: 2, stream: 'apply' } })
   if (result.status !== 'conflict') throw new Error('accepted stale review after ABA')
   await published(os)
+
+  const old = await os.fs.open({ path: second })
+  await refused(() => denied.fs.rename({ path: first, to: second }), 'denied')
+  await os.fs.rename({ path: first, to: second })
+  if ((await old.read({ length: 1 }))[0] !== 66) throw new Error('lost displaced file')
+  await using next = await Os.restore({ limits, permissions, programs: [fs()], store })
+  await refused(() => old.dup(), 'ownership-lost')
+  await refused(() => next.fs.open({ path: first }), 'not-found')
+  if ((await next.fs.readText({ path: second })).text !== 'X') throw new Error('lost rename')
 }
 
 const navigation = performance.getEntriesByType('navigation')[0]

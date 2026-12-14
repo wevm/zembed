@@ -227,7 +227,8 @@ pub struct Files {
     pub(super) enabled: bool,
 }
 
-/// A read-only descriptor borrows its issuing view. Explicit close consumes the descriptor.
+/// A read-only descriptor follows the file across rename and removal, not its name.
+/// Restoration claims a new owner and invalidates the previous owner's descriptors.
 pub struct Handle<'a> {
     files: &'a Files,
     id: Option<NonZeroU32>,
@@ -500,7 +501,7 @@ impl Files {
         Handle::new(self, reply.count)
     }
 
-    /// Rename a private file. Both names require write permission.
+    /// Rename a private file. The source requires read and write, the destination requires write.
     /// # Errors
     /// Rejects denied, invalid or missing paths and closed owners.
     pub fn rename(&self, path: &[u8], to: &[u8]) -> Result<(), HostError> {

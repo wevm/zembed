@@ -39,6 +39,19 @@ fn main() -> Result<(), HostError> {
         sequence: 1,
     });
     let receipt = os.apply_with_request(&review, publish)?;
+    let reader = os.scope(zembed::os::Scope {
+        permissions: Some(zembed::os::files::Permissions {
+            read: vec!["/work/note".into()],
+            ..Default::default()
+        }),
+        ..Default::default()
+    })?;
+    let handle = reader.fs.open(b"note")?;
+    assert_eq!(reader.fs.rm(b"note"), Err(HostError::Denied));
+    os.fs.rename(b"note", b"old")?;
+    os.fs.rm(b"old")?;
+    os.fs.append_file(b"note", b"new")?;
+    assert_eq!(handle.read(1, None)?, b"X");
     let next = Os::restore(Create {
         store: Some(store),
         ..Create::default()
@@ -51,6 +64,7 @@ fn main() -> Result<(), HostError> {
     );
     assert_eq!(next.fs.read_file(b"log", None)?, b"BC");
     assert_eq!(next.apply_with_request(&review, publish)?, receipt);
-    assert_eq!(next.fs.read_file(b"note", None)?, b"X");
+    assert_eq!(handle.close(), Err(HostError::OwnershipLost));
+    assert_eq!(next.fs.read_file(b"note", None)?, b"new");
     Ok(())
 }
