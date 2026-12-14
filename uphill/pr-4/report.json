@@ -16,7 +16,7 @@
           "description": "Start a cell process at once. Restore the realm from its image and touch no memory a cell does not use.",
           "kind": "time",
           "unit": "ns",
-          "value": 899000,
+          "value": 914500,
           "item": null,
           "score": 100,
           "target": 2000000,
@@ -50,9 +50,9 @@
           "description": "Hand a nested call to the host and resume on its answer without delay.",
           "kind": "time",
           "unit": "ns",
-          "value": 21600,
+          "value": 29400,
           "item": null,
-          "score": 100,
+          "score": 99,
           "target": 50000,
           "default": 50000,
           "note": null,
@@ -67,7 +67,7 @@
           "description": "Run a numeric loop at the speed of the best engine. Keep dispatch and number arithmetic off the slow path.",
           "kind": "time",
           "unit": "ns",
-          "value": 764000,
+          "value": 781500,
           "item": null,
           "score": 100,
           "target": 250000000,
@@ -84,7 +84,7 @@
           "description": "Call a function at the speed of the best engine. Keep frames in the host's buffers and allocate none per call.",
           "kind": "time",
           "unit": "ns",
-          "value": 5008500,
+          "value": 4972000,
           "item": null,
           "score": 100,
           "target": 11000000,
@@ -101,7 +101,7 @@
           "description": "Parse and stringify JSON at the speed of the best engine.",
           "kind": "time",
           "unit": "ns",
-          "value": 18447500,
+          "value": 18376500,
           "item": null,
           "score": 100,
           "target": 45000000,
@@ -118,7 +118,7 @@
           "description": "Match and replace at the speed of the best engine. Build each result string once, never by repeated concatenation.",
           "kind": "time",
           "unit": "ns",
-          "value": 7733000,
+          "value": 7725500,
           "item": null,
           "score": 98,
           "target": 12000000,
@@ -135,7 +135,7 @@
           "description": "Join, split, and search strings at the speed of the best engine. Build each result string once.",
           "kind": "time",
           "unit": "ns",
-          "value": 11989000,
+          "value": 11920000,
           "item": null,
           "score": 99,
           "target": 21000000,
@@ -152,7 +152,7 @@
           "description": "Fill a Map and sort its objects at the speed of the best engine. Find a key by its hash, never by a scan.",
           "kind": "time",
           "unit": "ns",
-          "value": 134530000,
+          "value": 135209500,
           "item": null,
           "score": 100,
           "target": 370000000,
@@ -169,7 +169,7 @@
           "description": "Settle and await promises at the speed of the best engine.",
           "kind": "time",
           "unit": "ns",
-          "value": 6241500,
+          "value": 6213500,
           "item": null,
           "score": 100,
           "target": 15000000,
@@ -237,7 +237,7 @@
           "description": "Thaw a snapshot and continue the cell at once.",
           "kind": "time",
           "unit": "ns",
-          "value": 3236000,
+          "value": 3356500,
           "item": null,
           "score": 100,
           "target": 8000000,
@@ -3118,12 +3118,6 @@
               "note": "25 assertions in 6 functions: schedule (1, line 29), native (1, line 38), interrupt (2, line 82)"
             },
             {
-              "name": "specs/037-store/dst/cells.ts",
-              "value": 4.666666666666667,
-              "target": null,
-              "note": "28 assertions in 6 functions: bytes (0, line 73), native (1, line 18), capture (3, line 28)"
-            },
-            {
               "name": "specs/036-handoff/dst/head.ts",
               "value": 5,
               "target": null,
@@ -3134,6 +3128,12 @@
               "value": 5,
               "target": null,
               "note": "25 assertions in 5 functions: results (0, line 89), checkpoint (3, line 93), check (5, line 109)"
+            },
+            {
+              "name": "specs/037-store/dst/cells.ts",
+              "value": 5.571428571428571,
+              "target": null,
+              "note": "39 assertions in 7 functions: bytes (0, line 88), native (1, line 26), capture (3, line 36)"
             },
             {
               "name": "specs/037-store/dst/edit.ts",
@@ -11628,13 +11628,13 @@
               "name": "specs/033-kernel/README.md",
               "value": false,
               "target": null,
-              "note": "line 92: 59 words (limit 50): \"An adapter without handoff support may run in memory. A persistent owner needs …\""
+              "note": "line 127: 59 words (limit 50): \"An adapter without handoff support may run in memory. A persistent owner needs …\""
             },
             {
               "name": "specs/036-handoff/README.md",
               "value": false,
               "target": null,
-              "note": "line 76: 52 words (limit 50): \"The driver saves checkpoints even without a call to  … . The host sets a finite…\" (and 2 more)"
+              "note": "line 86: 52 words (limit 50): \"The driver saves checkpoints even without a call to  … . The host sets a finite…\" (and 2 more)"
             },
             {
               "name": "README.md",
@@ -11916,7 +11916,7 @@
               "name": "specs/033-kernel/README.md",
               "value": false,
               "target": null,
-              "note": "line 141: 7 sentences (limit 6): \"Streamed events do not certify publication.\""
+              "note": "line 176: 7 sentences (limit 6): \"Streamed events do not certify publication.\""
             },
             {
               "name": "specs/035-files/README.md",
@@ -11928,7 +11928,7 @@
               "name": "specs/036-handoff/README.md",
               "value": false,
               "target": null,
-              "note": "line 129: 7 sentences (limit 6): \"A compatible host can still claim it.\""
+              "note": "line 158: 7 sentences (limit 6): \"A compatible host can still claim it.\""
             },
             {
               "name": "README.md",
@@ -12732,13 +12732,13 @@
               "name": "specs/033-kernel/README.md",
               "value": false,
               "target": null,
-              "note": "line 85: \"Requirement\" is wordy or unneeded (and 2 more)"
+              "note": "line 120: \"Requirement\" is wordy or unneeded (and 2 more)"
             },
             {
               "name": "specs/034-volume/README.md",
               "value": false,
               "target": null,
-              "note": "line 66: \"multiple\" is wordy or unneeded (and 3 more)"
+              "note": "line 77: \"multiple\" is wordy or unneeded (and 3 more)"
             },
             {
               "name": "specs/035-files/README.md",
@@ -12750,13 +12750,13 @@
               "name": "specs/036-handoff/README.md",
               "value": false,
               "target": null,
-              "note": "line 45: \"Retain\" is wordy or unneeded (and 4 more)"
+              "note": "line 47: \"Retain\" is wordy or unneeded (and 4 more)"
             },
             {
               "name": "specs/037-store/README.md",
               "value": false,
               "target": null,
-              "note": "line 9: \"authorize\" is wordy or unneeded (and 3 more)"
+              "note": "line 9: \"authorize\" is wordy or unneeded (and 4 more)"
             },
             {
               "name": "tests/lib/README.md",
@@ -12924,7 +12924,7 @@
               "name": "specs/036-handoff/README.md",
               "value": false,
               "target": null,
-              "note": "line 40: \"many\" is a weasel word"
+              "note": "line 42: \"many\" is a weasel word"
             },
             {
               "name": "README.md",
@@ -13524,13 +13524,13 @@
               "name": "specs/033-kernel/README.md",
               "value": false,
               "target": null,
-              "note": "line 232: Conversational verb: \"Give\""
+              "note": "line 269: Conversational verb: \"Give\""
             },
             {
               "name": "specs/037-store/README.md",
               "value": false,
               "target": null,
-              "note": "line 108: Conversational verb: \"sees\""
+              "note": "line 125: Conversational verb: \"sees\""
             },
             {
               "name": "src/lib/README.md",
@@ -13806,13 +13806,13 @@
               "name": "specs/036-handoff/README.md",
               "value": false,
               "target": null,
-              "note": "line 92: Possible perfect: \"have drained\""
+              "note": "line 102: Possible perfect: \"have drained\""
             },
             {
               "name": "specs/037-store/README.md",
               "value": false,
               "target": null,
-              "note": "line 86: Possible perfect: \"have committed\" (and 1 more)"
+              "note": "line 104: Possible perfect: \"have committed\" (and 1 more)"
             },
             {
               "name": "README.md",
@@ -16782,6 +16782,12 @@
               "note": "type must be one of [build, chore, ci, docs, feat, fix, perf, refactor, revert, style, test]: bench: print each engine ratio beside its measurement"
             },
             {
+              "name": "7680909",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
               "name": "89aa3fb",
               "value": true,
               "target": null,
@@ -17065,12 +17071,6 @@
             },
             {
               "name": "6d47cdd",
-              "value": true,
-              "target": null,
-              "note": null
-            },
-            {
-              "name": "97352cf",
               "value": true,
               "target": null,
               "note": null
@@ -17094,6 +17094,12 @@
           "rollup": null,
           "items": [
             {
+              "name": "7680909",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
               "name": "89aa3fb",
               "value": true,
               "target": null,
@@ -17383,12 +17389,6 @@
             },
             {
               "name": "6d47cdd",
-              "value": true,
-              "target": null,
-              "note": null
-            },
-            {
-              "name": "97352cf",
               "value": true,
               "target": null,
               "note": null
@@ -17412,6 +17412,12 @@
           "rollup": null,
           "items": [
             {
+              "name": "7680909",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
               "name": "89aa3fb",
               "value": true,
               "target": null,
@@ -17701,12 +17707,6 @@
             },
             {
               "name": "6d47cdd",
-              "value": true,
-              "target": null,
-              "note": null
-            },
-            {
-              "name": "97352cf",
               "value": true,
               "target": null,
               "note": null
@@ -17730,6 +17730,12 @@
           "rollup": null,
           "items": [
             {
+              "name": "7680909",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
               "name": "89aa3fb",
               "value": true,
               "target": null,
@@ -18022,12 +18028,6 @@
               "value": true,
               "target": null,
               "note": null
-            },
-            {
-              "name": "97352cf",
-              "value": true,
-              "target": null,
-              "note": null
             }
           ]
         },
@@ -18047,6 +18047,12 @@
           "weight": 1,
           "rollup": null,
           "items": [
+            {
+              "name": "7680909",
+              "value": false,
+              "target": null,
+              "note": "footer must have leading blank line: docs(spec): separate Os recovery from live mount ownership"
+            },
             {
               "name": "89aa3fb",
               "value": false,
@@ -18330,12 +18336,6 @@
               "note": "footer must have leading blank line: docs(bench): refresh Code Mode and snapshot measurements"
             },
             {
-              "name": "97352cf",
-              "value": false,
-              "target": null,
-              "note": "footer must have leading blank line: perf(engine): batch snapshot hash links in groups of eight"
-            },
-            {
               "name": "e86e503",
               "value": true,
               "target": null,
@@ -18365,6 +18365,12 @@
           "weight": 1,
           "rollup": null,
           "items": [
+            {
+              "name": "7680909",
+              "value": true,
+              "target": null,
+              "note": null
+            },
             {
               "name": "89aa3fb",
               "value": true,
@@ -18658,12 +18664,6 @@
               "value": true,
               "target": null,
               "note": null
-            },
-            {
-              "name": "97352cf",
-              "value": true,
-              "target": null,
-              "note": null
             }
           ]
         },
@@ -18683,6 +18683,12 @@
           "weight": 1,
           "rollup": null,
           "items": [
+            {
+              "name": "7680909",
+              "value": true,
+              "target": null,
+              "note": null
+            },
             {
               "name": "89aa3fb",
               "value": true,
@@ -18973,12 +18979,6 @@
             },
             {
               "name": "314f46d",
-              "value": null,
-              "target": null,
-              "note": "no known verb form for the opening word: batch"
-            },
-            {
-              "name": "97352cf",
               "value": null,
               "target": null,
               "note": "no known verb form for the opening word: batch"
@@ -19595,7 +19595,7 @@
               "name": "specs/037-store/dst/cells.ts",
               "value": null,
               "target": null,
-              "note": "TypeScript source program: unresolved module ../../../bindings/ts/dist/index.js at specs/037-store/dst/cells.ts:8"
+              "note": "TypeScript source program: unresolved module ../../../bindings/ts/dist/index.js at specs/037-store/dst/cells.ts:9"
             },
             {
               "name": "specs/037-store/dst/order.ts",
@@ -19922,12 +19922,6 @@
               "note": "TypeScript source program"
             },
             {
-              "name": "specs/037-store/dst/edit.ts",
-              "value": true,
-              "target": null,
-              "note": "TypeScript source program"
-            },
-            {
               "name": "specs/037-store/dst/run.ts",
               "value": true,
               "target": null,
@@ -20159,7 +20153,13 @@
               "name": "specs/037-store/dst/cells.ts",
               "value": null,
               "target": null,
-              "note": "TypeScript source program: unresolved module ../../../bindings/ts/dist/index.js at specs/037-store/dst/cells.ts:8"
+              "note": "TypeScript source program: ambiguous type name Head"
+            },
+            {
+              "name": "specs/037-store/dst/edit.ts",
+              "value": null,
+              "target": null,
+              "note": "TypeScript source program: ambiguous type name Head"
             },
             {
               "name": "specs/037-store/dst/order.ts",
@@ -20618,12 +20618,6 @@
               "note": "TypeScript source program"
             },
             {
-              "name": "specs/037-store/dst/edit.ts",
-              "value": true,
-              "target": null,
-              "note": "TypeScript source program"
-            },
-            {
               "name": "specs/037-store/dst/run.ts",
               "value": true,
               "target": null,
@@ -20861,7 +20855,13 @@
               "name": "specs/037-store/dst/cells.ts",
               "value": null,
               "target": null,
-              "note": "TypeScript source program: unresolved module ../../../bindings/ts/dist/index.js at specs/037-store/dst/cells.ts:8"
+              "note": "TypeScript source program: ambiguous type name Head"
+            },
+            {
+              "name": "specs/037-store/dst/edit.ts",
+              "value": null,
+              "target": null,
+              "note": "TypeScript source program: ambiguous type name Head"
             },
             {
               "name": "specs/037-store/dst/order.ts",
@@ -21815,7 +21815,7 @@
               "name": "specs/037-store/dst/cells.ts",
               "value": null,
               "target": null,
-              "note": "TypeScript source program: unresolved module ../../../bindings/ts/dist/index.js at specs/037-store/dst/cells.ts:8"
+              "note": "TypeScript source program: unresolved module ../../../bindings/ts/dist/index.js at specs/037-store/dst/cells.ts:9"
             },
             {
               "name": "specs/037-store/dst/order.ts",
@@ -25425,7 +25425,7 @@
         "item": "specs/037-store/dst/cells.ts",
         "change": "new",
         "before": null,
-        "after": 4.666666666666667
+        "after": 5.571428571428571
       },
       {
         "category": "correctness",
@@ -28359,7 +28359,7 @@
         "item": "specs/037-store/dst/edit.ts",
         "change": "new",
         "before": null,
-        "after": true
+        "after": null
       },
       {
         "category": "architecture",
@@ -28422,7 +28422,7 @@
         "item": "specs/037-store/dst/edit.ts",
         "change": "new",
         "before": null,
-        "after": true
+        "after": null
       },
       {
         "category": "architecture",
@@ -29440,10 +29440,10 @@
         "metric": "cell-start",
         "item": null,
         "change": "within noise",
-        "before": 894000,
-        "after": 899000,
+        "before": 896500,
+        "after": 914500,
         "pairs": 8,
-        "agree": 3
+        "agree": 6
       },
       {
         "category": "cells",
@@ -29451,10 +29451,10 @@
         "metric": "idle-rss",
         "item": null,
         "change": "within noise",
-        "before": 1892352,
+        "before": 1990656,
         "after": 1892352,
         "pairs": 8,
-        "agree": 1
+        "agree": 7
       },
       {
         "category": "cells",
@@ -29462,8 +29462,8 @@
         "metric": "cpu-loop",
         "item": null,
         "change": "within noise",
-        "before": 751000,
-        "after": 764000,
+        "before": 747500,
+        "after": 781500,
         "pairs": 8,
         "agree": 5
       },
@@ -29473,10 +29473,10 @@
         "metric": "cpu-calls",
         "item": null,
         "change": "within noise",
-        "before": 5026500,
-        "after": 5008500,
+        "before": 4986000,
+        "after": 4972000,
         "pairs": 8,
-        "agree": 6
+        "agree": 3
       },
       {
         "category": "cells",
@@ -29484,10 +29484,10 @@
         "metric": "cpu-json",
         "item": null,
         "change": "within noise",
-        "before": 18520000,
-        "after": 18447500,
+        "before": 18418000,
+        "after": 18376500,
         "pairs": 8,
-        "agree": 5
+        "agree": 6
       },
       {
         "category": "cells",
@@ -29495,10 +29495,10 @@
         "metric": "cpu-regexp",
         "item": null,
         "change": "within noise",
-        "before": 7752000,
-        "after": 7733000,
+        "before": 7805500,
+        "after": 7725500,
         "pairs": 8,
-        "agree": 3
+        "agree": 5
       },
       {
         "category": "cells",
@@ -29506,10 +29506,10 @@
         "metric": "cpu-strings",
         "item": null,
         "change": "within noise",
-        "before": 11950500,
-        "after": 11989000,
+        "before": 12015500,
+        "after": 11920000,
         "pairs": 8,
-        "agree": 5
+        "agree": 6
       },
       {
         "category": "cells",
@@ -29517,10 +29517,10 @@
         "metric": "cpu-objects",
         "item": null,
         "change": "within noise",
-        "before": 134304500,
-        "after": 134530000,
+        "before": 134771000,
+        "after": 135209500,
         "pairs": 8,
-        "agree": 4
+        "agree": 7
       },
       {
         "category": "cells",
@@ -29528,10 +29528,10 @@
         "metric": "work-rss",
         "item": null,
         "change": "within noise",
-        "before": 23912448,
+        "before": 23867392,
         "after": 23912448,
         "pairs": 8,
-        "agree": 0
+        "agree": 8
       },
       {
         "category": "cells",
@@ -29539,10 +29539,10 @@
         "metric": "cpu-promises",
         "item": null,
         "change": "within noise",
-        "before": 6236500,
-        "after": 6241500,
+        "before": 6227000,
+        "after": 6213500,
         "pairs": 8,
-        "agree": 6
+        "agree": 3
       },
       {
         "category": "cells",
@@ -29553,7 +29553,7 @@
         "before": 38000,
         "after": 38000,
         "pairs": 8,
-        "agree": 1
+        "agree": 0
       },
       {
         "category": "cells",
@@ -29561,8 +29561,8 @@
         "metric": "tool-call",
         "item": null,
         "change": "within noise",
-        "before": 15200,
-        "after": 21600,
+        "before": 30450,
+        "after": 29400,
         "pairs": 8,
         "agree": 5
       },
@@ -29572,8 +29572,8 @@
         "metric": "thaw",
         "item": null,
         "change": "within noise",
-        "before": 3289000,
-        "after": 3236000,
+        "before": 3316500,
+        "after": 3356500,
         "pairs": 8,
         "agree": 5
       }
