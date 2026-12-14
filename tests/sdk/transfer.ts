@@ -203,16 +203,20 @@ async function authority() {
     status: 'exited',
   })
 
-  // Each half fits 100,000 fuel alone. A refill at restore would let both finish.
-  const loop = 'for(let i=0;i<24000;i++){}'
+  // Each loop spends 60,000 of 100,000 fuel on snapshot 13. A refill would let both finish.
+  const loop = 'for(let i=0;i<30000;i++){}'
   for (const host of hosts)
-    for (const before of ['', loop]) {
-      const program = `${before};await tools.calculate();await Promise.resolve();${loop};text(1)`
+    for (const [before, after] of [
+      [loop, ''],
+      ['', loop],
+      [loop, loop],
+    ] as const) {
+      const program = `${before};await tools.calculate();await Promise.resolve();${after};text(1)`
       const snapshot = run(host, { args: ['start', program], input: new Uint8Array() })
       const cell = owner.js.restore({ snapshot })
       try {
         const result = cell.resolve({ id: 1, value: '42' })
-        if (before)
+        if (before && after)
           assert.deepEqual(result, {
             error: { message: 'the cell ran past its step budget' },
             events: [],
