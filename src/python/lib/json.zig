@@ -97,10 +97,12 @@ fn loads(ctx: anytype, input: []const u8) Error!Value {
     }
 }
 
-const Cursor = struct {
+/// The bridge shares the guest lexer but requires UTF-8 rather than WTF-8.
+pub const Cursor = struct {
     rest: []const u8,
+    compact_strings: bool = false,
 
-    fn space(self: *Cursor) void {
+    pub fn space(self: *Cursor) void {
         while (self.rest.len != 0) switch (self.rest[0]) {
             ' ', '\r', '\n', '\t' => self.rest = self.rest[1..],
             else => break,
@@ -111,7 +113,7 @@ const Cursor = struct {
         return if (self.rest.len == 0) 0 else self.rest[0];
     }
 
-    fn take(self: *Cursor, token: []const u8) bool {
+    pub fn take(self: *Cursor, token: []const u8) bool {
         if (token.len == 1) {
             if (self.peek() != token[0]) return false;
         } else if (!std.mem.startsWith(u8, self.rest, token)) return false;
@@ -193,7 +195,7 @@ const Cursor = struct {
         return 0x10000 + ((high - 0xd800) << 10) + (low - 0xdc00);
     }
 
-    fn string(self: *Cursor, alloc: std.mem.Allocator) Error![]const u8 {
+    pub fn string(self: *Cursor, alloc: std.mem.Allocator) Error![]const u8 {
         if (!self.take("\"")) return error.ValueError;
         var out: Bytes = .empty;
         while (self.rest.len != 0) {
@@ -205,7 +207,10 @@ const Cursor = struct {
                 // Unescaped strings borrow the validated job input until the next reset.
                 if (byte == '"' and out.items.len == 0) return start[0..i];
                 try out.appendSlice(alloc, start[0..i]);
-                if (byte == '"') return out.items;
+                if (byte == '"') {
+                    if (self.compact_strings) return out.toOwnedSlice(alloc);
+                    return out.items;
+                }
                 break;
             } else return error.ValueError;
             if (self.take("u")) {

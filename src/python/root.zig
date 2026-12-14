@@ -364,10 +364,33 @@ pub const Machine = struct {
         return (try self.take(1))[0];
     }
 
+    // V8 tiers whole functions, including unvisited branches. Keep opcode handlers
+    // behind a wasm table so a short script compiles only the operations it uses.
+    const wasm = @import("builtin").cpu.arch.isWasm();
+    const dispatch = blk: {
+        const names = @typeInfo(bc.Op).@"enum".field_names;
+        var table: [names.len]*const fn (*Machine, bc.Instruction, u64) Error!void = undefined;
+        for (names, 0..) |name, i| {
+            table[i] = struct {
+                fn handle(self: *Machine, ins: bc.Instruction, floor: u64) Error!void {
+                    var known = ins;
+                    known.op = @field(bc.Op, name);
+                    return @call(.always_inline, execute, .{ self, known, floor });
+                }
+            }.handle;
+        }
+        break :blk table;
+    };
+
     fn step(self: *Machine, floor: u64) Error!void {
         if (self.pc >= self.code.len) return error.RuntimeError;
         const ins = self.code.instructions[self.pc];
         self.pc += 1;
+        if (wasm) return dispatch[@backingInt(ins.op)](self, ins, floor);
+        return self.execute(ins, floor);
+    }
+
+    fn execute(self: *Machine, ins: bc.Instruction, floor: u64) Error!void {
         const arg = ins.arg;
         const text = ins.text;
         switch (ins.op) {
@@ -446,7 +469,7 @@ pub const Machine = struct {
                 }
                 it.pos += 1;
             },
-            else => try self.control(ins),
+            else => try @call(if (wasm) .always_inline else .auto, control, .{ self, ins }),
         }
     }
 

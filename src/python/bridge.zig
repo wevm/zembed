@@ -6,63 +6,103 @@ const python = @import("root.zig");
 
 pub const capacity = 256 << 10;
 const slice = 10_000;
-const Scanner = std.json.Scanner;
-const ParseError = std.json.ParseError(Scanner);
-const Options = std.json.ParseOptions;
+const Cursor = @import("lib/json.zig").Cursor;
 const Allocator = std.mem.Allocator;
 const Bytes = []const u8;
 
-// SDKs send counters as unsigned JSON integers. The generic integer decoder also
-// coerces floats through f128, which links a second float parser into both hosts.
-const Counter = struct {
-    value: u64,
+// The two flat envelopes share the guest JSON cursor. Unlike Python strings,
+// bridge strings cannot carry lone surrogates. Validate after unescaping.
+fn text(c: *Cursor, alloc: Allocator) python.Error!Bytes {
+    const s = try c.string(alloc);
+    if (!std.unicode.utf8ValidateSlice(s)) return error.ValueError;
+    return s;
+}
 
-    pub fn jsonParse(_: Allocator, source: *Scanner, _: Options) ParseError!Counter {
-        const token = try source.next();
-        if (token != .number) return error.UnexpectedToken;
-        return .{ .value = try std.fmt.parseInt(u64, token.number, 10) };
-    }
-};
-
-// Parsing []const u8 directly also accepts arrays of numbers through the same decoder.
-const Text = struct {
-    bytes: Bytes = "",
-
-    pub fn jsonParse(alloc: Allocator, source: *Scanner, _: Options) ParseError!Text {
-        return switch (try source.nextAllocMax(alloc, .alloc_if_needed, capacity)) {
-            inline .string, .allocated_string => |s| .{ .bytes = s },
-            else => error.UnexpectedToken,
-        };
-    }
-};
-
-const Strings = struct {
-    items: []const Bytes = &.{},
-
-    pub fn jsonParse(alloc: Allocator, source: *Scanner, options: Options) ParseError!Strings {
-        if (try source.next() != .array_begin) return error.UnexpectedToken;
-        var list: std.ArrayList(Bytes) = .empty;
-        while (try source.peekNextTokenType() != .array_end) {
-            const text = try Text.jsonParse(alloc, source, options);
-            try list.append(alloc, text.bytes);
+fn strings(c: *Cursor, alloc: Allocator) python.Error![]const Bytes {
+    if (!c.take("[")) return error.ValueError;
+    c.space();
+    var list: std.ArrayList(Bytes) = .empty;
+    while (!c.take("]")) {
+        if (list.items.len != 0) {
+            if (!c.take(",")) return error.ValueError;
+            c.space();
         }
-        _ = try source.next();
-        return .{ .items = list.items };
+        try list.append(alloc, try text(c, alloc));
+        c.space();
     }
+    return list.items;
+}
+
+fn counter(c: *Cursor) python.Error!u64 {
+    if (c.take("-0") or c.take("0")) return 0;
+    const digits = c.rest;
+    while (c.rest.len != 0 and std.ascii.isDigit(c.rest[0])) c.rest = c.rest[1..];
+    return std.fmt.parseInt(u64, digits[0 .. digits.len - c.rest.len], 10) catch error.ValueError;
+}
+
+const Status = enum { ok, missing, denied, uncertain };
+const Frame = struct {
+    options: python.Options = .{ .argv = &.{} },
+    id: u32 = 0,
+    status: Status = .ok,
+    data: Bytes = "",
 };
 
-const Start = struct {
-    argv: Strings,
-    stdin: Text = .{},
-    fuel: Counter = .{ .value = (python.Options{ .argv = &.{} }).fuel },
-    packages: Strings = .{},
-};
+// Match std.json's enum names and ordinals. Its enum parser excludes negative zero.
+fn status(c: *Cursor, alloc: Allocator) python.Error!Status {
+    if (std.mem.startsWith(u8, c.rest, "\"")) {
+        const name = try text(c, alloc);
+        if (std.meta.stringToEnum(Status, name)) |tag| return tag;
+        if (std.mem.eql(u8, name, "-0")) return error.ValueError;
+        return @fromBackingInt(std.fmt.parseInt(u2, name, 10) catch return error.ValueError);
+    }
+    if (std.mem.startsWith(u8, c.rest, "-")) return error.ValueError;
+    return @fromBackingInt(std.math.cast(u2, try counter(c)) orelse return error.ValueError);
+}
 
-const Resume = struct {
-    id: Counter,
-    status: enum { ok, missing, denied, uncertain },
-    data: Text = .{},
-};
+// Decode only the expected envelope. A malformed reply must leave the wait intact.
+fn decode(bytes: Bytes, reply: bool) python.Error!Frame {
+    const Field = enum { argv, stdin, fuel, packages, id, status, data };
+    var seen: std.EnumSet(Field) = .empty;
+    var scratch = std.heap.FixedBufferAllocator.init(&output);
+    const alloc = scratch.allocator();
+    // Match the scanner's exact allocations for arrays of short escaped strings.
+    var c = Cursor{ .rest = bytes, .compact_strings = true };
+    var frame: Frame = .{};
+    c.space();
+    if (!c.take("{")) return error.ValueError;
+    while (true) {
+        c.space();
+        const field = std.meta.stringToEnum(Field, try text(&c, alloc)) orelse return error.ValueError;
+        const reply_field = switch (field) {
+            .id, .data, .status => true,
+            .argv, .stdin, .fuel, .packages => false,
+        };
+        if (seen.contains(field) or reply != reply_field) return error.ValueError;
+        seen.insert(field);
+        c.space();
+        if (!c.take(":")) return error.ValueError;
+        c.space();
+        switch (field) {
+            .argv => frame.options.argv = try strings(&c, alloc),
+            .stdin => frame.options.stdin = try text(&c, alloc),
+            .fuel => frame.options.fuel = try counter(&c),
+            .packages => frame.options.packages = try strings(&c, alloc),
+            .id => frame.id = std.math.cast(u32, try counter(&c)) orelse return error.ValueError,
+            .data => frame.data = try text(&c, alloc),
+            .status => frame.status = try status(&c, alloc),
+        }
+        c.space();
+        if (c.take("}")) break;
+        if (!c.take(",")) return error.ValueError;
+    }
+    c.space();
+    if (c.rest.len != 0) return error.ValueError;
+    if (reply) {
+        if (!seen.contains(.id) or !seen.contains(.status)) return error.ValueError;
+    } else if (!seen.contains(.argv)) return error.ValueError;
+    return frame;
+}
 
 var machine: python.Machine = undefined;
 var waiting = false;
@@ -102,26 +142,17 @@ pub fn exchange(line: []const u8) []const u8 {
 }
 
 fn start(bytes: []const u8) u32 {
-    var scratch = std.heap.FixedBufferAllocator.init(&output);
-    const frame = std.json.parseFromSliceLeaky(Start, scratch.allocator(), bytes, .{}) catch return 0;
+    const frame = decode(bytes, false) catch return 0;
     waiting = false;
-    machine.init(.{
-        .argv = frame.argv.items,
-        .stdin = frame.stdin.bytes,
-        .fuel = frame.fuel.value,
-        .packages = frame.packages.items,
-    }) catch return 0;
+    machine.init(frame.options) catch return 0;
     return drive();
 }
 
 fn settle(bytes: []const u8) u32 {
     if (!waiting) return 0;
-    var scratch = std.heap.FixedBufferAllocator.init(&output);
-    const frame = std.json.parseFromSliceLeaky(Resume, scratch.allocator(), bytes, .{}) catch
-        return 0;
-    const id = std.math.cast(u32, frame.id.value) orelse return 0;
-    machine.@"resume"(id, switch (frame.status) {
-        .ok => .{ .ok = frame.data.bytes },
+    const frame = decode(bytes, true) catch return 0;
+    machine.@"resume"(frame.id, switch (frame.status) {
+        .ok => .{ .ok = frame.data },
         .missing => .missing,
         .denied => .denied,
         .uncertain => .uncertain,
