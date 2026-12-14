@@ -21,6 +21,19 @@ Use `os.scope` to narrow file permissions or lower the fuel ceiling. A program l
 `Some(vec!["py".into()])` keeps Python but denies all files. Rust serializes Python runs across
 owners because the interpreter shares its buffers.
 
+## Live shell files
+
+The [live shell example](examples/live.rs) registers `os::fs()`, `os::sh()` and a mount.
+`os.sh.exec` claims the worker once on the first live request, which fences earlier sessions.
+Worker errors stop the script without a retry or rollback.
+
+```rust
+    // Append creates the file. Replacement requires an existing revision.
+    let source = "printf A >> /w/a; cat /w/a; printf B > /w/a; cat /w/a";
+    let result = os.sh.exec(source)?;
+    assert_eq!(result.stdout, b"AB");
+```
+
 ## Direct jobs
 
 The [jobs example](examples/jobs.rs) registers `os::sh()` for `yes`, `xargs`, `sleep`, `timeout`

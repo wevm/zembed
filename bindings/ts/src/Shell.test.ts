@@ -1,8 +1,11 @@
 /** Exercise the embedded shell through owners and views of the private machine. @module */
-import { Os } from 'zembed/lite'
+import { DatabaseSync } from 'node:sqlite'
+import { Mount, Os } from 'zembed/lite'
 import { fs, sh } from 'zembed/programs'
+import { binding, worker } from '../examples/worker.js'
 
 const denied = new Os.HostError('denied')
+const grants = { maxBytes: 32, read: true, write: true }
 const unsupported = new Os.HostError('unsupported')
 
 describe('create', () => {
@@ -96,6 +99,112 @@ describe('scope', () => {
 })
 
 describe('exec', () => {
+  test('resumes the original script on one claim after a deferred worker reply', async () => {
+    using db = new DatabaseSync(':memory:')
+    const journal = worker(db)
+    const published = Promise.withResolvers<void>()
+    const release = Promise.withResolvers<void>()
+    const adapter: Mount.Worker = {
+      ...journal,
+      async execute(epoch, request) {
+        const reply = await journal.execute(epoch, request)
+        if (request.op === 'append') {
+          published.resolve()
+          await release.promise
+        }
+        return reply
+      },
+    }
+    await using os = await Os.create({
+      mounts: { '/w': { binding, grants, worker: adapter } },
+      programs: [fs(), sh()],
+    })
+    const options = { source: 'printf A >> /w/a; cat /w/a; printf B > /w/a; cat /w/a' }
+    await os.sh.inspect(options)
+    await os.sh.exec({ source: 'printf private' })
+    expect(db.prepare('SELECT epoch FROM owner').get()?.epoch).toBe(0)
+
+    const pending = os.sh.exec(options)
+    options.source = 'printf wrong >> /w/a'
+    try {
+      expect(await Promise.race([published.promise, pending])).toBeUndefined()
+      expect(db.prepare('SELECT revision FROM files').get()?.revision).toBe(1)
+    } finally {
+      release.resolve()
+    }
+    expect(await pending).toStrictEqual({
+      exitCode: 0,
+      stderr: new Uint8Array(),
+      stdout: Uint8Array.of(65, 66),
+    })
+    expect(db.prepare('SELECT epoch FROM owner').get()?.epoch).toBe(1)
+    expect(db.prepare('SELECT count(*) AS n FROM journal').get()?.n).toBe(5)
+  })
+
+  test('retains assignments across redirects and stops on a contradictory receipt', async () => {
+    using db = new DatabaseSync(':memory:')
+    const journal = worker(db)
+    const adapter: Mount.Worker = {
+      ...journal,
+      async execute(epoch, request) {
+        const reply = await journal.execute(epoch, request)
+        if (request.op === 'replace') return { ...reply, bytes: new Uint8Array() }
+        return reply
+      },
+    }
+    await using os = await Os.create({
+      mounts: { '/w': { binding, grants, worker: adapter } },
+      programs: [fs(), sh()],
+    })
+    const source = 'x=A >> /w/a; '.repeat(24) + 'printf %s "$x" >> /w/a; cat /w/a'
+    expect((await os.sh.exec({ source })).stdout).toStrictEqual(Uint8Array.of(65))
+    await expect(os.sh.exec({ source: 'printf B > /w/a; printf C >> /w/a' })).rejects.toThrow(
+      new Mount.MountError('invalid'),
+    )
+    expect((await os.sh.exec({ source: 'cat /w/a' })).stdout).toStrictEqual(Uint8Array.of(66))
+  })
+
+  test('denies a read-only write before a claim or a worker effect', async () => {
+    using db = new DatabaseSync(':memory:')
+    await using os = await Os.create({
+      mounts: { '/w': { binding, grants, worker: worker(db) } },
+      programs: [fs(), sh()],
+    })
+    const reader = os.scope({ mount: { maxBytes: 32, read: true } })
+    await expect(reader.sh.exec({ source: 'printf A >> /w/a' })).rejects.toThrow(denied)
+    expect(db.prepare('SELECT epoch FROM owner').get()?.epoch).toBe(0)
+    expect(db.prepare('SELECT * FROM journal').all()).toStrictEqual([])
+    await expect(os.sh.exec({ source: 'printf B > /w/a' })).rejects.toThrow(
+      new Mount.MountError('not-found'),
+    )
+    expect(db.prepare('SELECT * FROM files').all()).toStrictEqual([])
+  })
+
+  test('drops the continuation on a lost reply without retry or later writes', async () => {
+    using db = new DatabaseSync(':memory:')
+    const lost = new Mount.MountError('unavailable')
+    let deliveries = 0
+    const journal = worker(db, (point) => {
+      if (point === 'before') deliveries++
+      if (point === 'published' && deliveries === 1) throw lost
+    })
+    await using os = await Os.create({
+      mounts: { '/w': { binding, grants, worker: journal } },
+      programs: [fs(), sh()],
+    })
+    const source = 'printf A >> /w/a; printf B >> /w/a'
+    await expect(os.sh.exec({ source })).rejects.toBe(lost)
+    expect(deliveries).toBe(1)
+
+    const reader = os.scope({ mount: { maxBytes: 32, read: true } })
+    expect(await reader.sh.exec({ source: 'cat /w/a' })).toStrictEqual({
+      exitCode: 0,
+      stderr: new Uint8Array(),
+      stdout: Uint8Array.of(65),
+    })
+    expect(db.prepare('SELECT writable FROM owner').get()?.writable).toBe(0)
+  })
+
   test('checks file grants before dispatch and shares private names with filters', async () => {
     await using os = await Os.create({ files: { '/work/data': '31\n2\n' }, programs: [fs(), sh()] })
     const programs = ['sh', 'sort', 'ls', 'rm', 'cat']

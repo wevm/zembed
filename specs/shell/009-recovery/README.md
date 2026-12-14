@@ -1,6 +1,6 @@
 # SH-009. Recovery boundary
 
-**The internal driver resumes a pipeline from a portable head. SDK `exec` remains synchronous.**
+**A live SDK wait retains the original call. Only the internal driver restores a portable head.**
 
 ## Motivation
 
@@ -41,6 +41,20 @@ Only the owner that wins publication can dispatch, under the bound access roots.
 The intent carries little-endian 32-bit slot, increasing request id, kind
 (read 0, write 1, append 2) and length-prefixed path and data. Paths fit 4,096 bytes.
 Data and read replies fit 65,536 bytes. A receipt names the digest, slot and id.
+
+### Live waits retain one call
+
+The [driver](../../../src/shell/live.zig) retains the job and pending slot in the
+call's 8 MiB arena. The first live request claims one epoch. The host releases
+the owner lock before worker calls. Each bridge handle retains up to eight waits.
+
+The bridge consumes a token once on reply or abandonment. Each request uses a fresh
+effect id. A worker failure ends the call without retry, rollback or fallback.
+The host cannot restore this wait after a crash.
+
+Unlike Nanocode, a simple stdout redirect can publish the final bytes in one mutation.
+Other redirects and file operands can observe an earlier open. Those opens remain
+separate effects. Append can create a file. Replace requires a prior read and matching revision.
 
 ### Local jobs have no effects
 

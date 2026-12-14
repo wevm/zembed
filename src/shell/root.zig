@@ -5,6 +5,8 @@ const utils = @import("utils");
 const grammar = @import("parse.zig");
 const admission = @import("admission.zig");
 const runtime = @import("execute.zig");
+const live = @import("live.zig");
+const mount = @import("mount");
 const assignment = runtime.assignment;
 const contains = runtime.contains;
 const Bytes = []const u8;
@@ -74,6 +76,31 @@ pub const Execution = struct {
     stderr: Bytes,
     exit_code: u8,
     storage: Storage,
+    suspended: ?*live.Run = null,
+
+    /// The request borrows the suspended job until resume or deinit.
+    pub fn pending(self: Execution) ?live.Request {
+        const job = self.suspended orelse return null;
+        return job.request;
+    }
+
+    /// Consume this reply once. On any error the host must discard the call.
+    pub fn proceed(self: *Execution, bytes: Bytes) Error!void {
+        const job = self.suspended orelse return error.Unsupported;
+        self.suspended = null;
+        try job.complete(bytes);
+        try self.drive(job);
+    }
+
+    fn drive(self: *Execution, job: *live.Run) Error!void {
+        if (try job.next()) {
+            self.suspended = job;
+            return;
+        }
+        self.stdout = job.state.out.buffered();
+        self.stderr = job.state.err.buffered();
+        self.exit_code = job.state.status;
+    }
 
     pub fn deinit(self: *Execution) void {
         self.storage.release();
@@ -114,9 +141,11 @@ pub fn run(allocator: Allocator, options: Options, comptime execute: bool) Error
     errdefer storage.release();
     var fixed = std.heap.FixedBufferAllocator.init(storage.bytes);
     const gpa = fixed.allocator();
-    const commands = try grammar.parse(gpa, options.source);
+    const source = if (execute and options.rights != 0) try gpa.dupe(u8, options.source) else options.source;
+    const commands = try grammar.parse(gpa, source);
     var scan: Scan = .{
         .gpa = gpa,
+        .rights = options.rights,
         .programs = options.programs,
         .files = options.file_grant orelse if (options.programs) |p| contains(p, "fs") else options.tree != null,
     };
@@ -135,6 +164,13 @@ pub fn run(allocator: Allocator, options: Options, comptime execute: bool) Error
         },
         .dispatch => {
             if (!execute) return error.Unsupported;
+            if (scan.mounted) {
+                var result: Execution = .{ .storage = storage, .stdout = "", .stderr = "", .exit_code = 0 };
+                var owned = options;
+                owned.source = source;
+                try result.drive(try live.Run.start(&fixed, commands, owned));
+                return result;
+            }
             const output = try runtime.execute(gpa, commands, options);
             return .{
                 .stdout = output.stdout,
@@ -150,6 +186,8 @@ const Scan = struct {
     gpa: Allocator,
     programs: ?Names,
     files: bool,
+    rights: u8 = 0,
+    mounted: bool = false,
     names: std.ArrayList(Bytes) = .empty,
     missing: std.ArrayList(Bytes) = .empty,
     reasons: std.ArrayList(Reason) = .empty,
@@ -213,6 +251,18 @@ const Scan = struct {
         start: u32 = 0,
     };
 
+    fn path(self: *Scan, word: Word, base: u32, write: bool, namespace: bool) Error!void {
+        const pos = base + word.offset;
+        if (!self.files) return self.reason("denied", pos);
+        if (!live.mounted(word.text)) return;
+        self.mounted = true;
+        const rights: u32 = if (write) 3 else 1;
+        if (self.rights & rights != rights) return self.reason("denied", pos);
+        if (namespace) return self.reason("unsupported-option", pos);
+        if (mount.check(word.text, @intFromBool(write), self.rights, 0, mount.max_bytes, 0) != 0)
+            try self.reason("denied", pos);
+    }
+
     fn walk(self: *Scan, commands: []const Command) Error!void {
         var frames: [34]Frame = undefined;
         frames[0] = .{ .rest = commands, .base = 0, .functions = 0 };
@@ -261,8 +311,7 @@ const Scan = struct {
             for (cmd.redirects) |r| {
                 if (r.target.unsupported or r.target.dynamic)
                     try self.reason("unsupported-syntax", base + r.target.offset);
-                if (r.op != .merge and !self.files)
-                    try self.reason("denied", base + r.target.offset);
+                if (r.op != .merge) try self.path(r.target, base, r.op != .read, cmd.words.len != 0 and runtime.workspace(cmd.words[0].text));
             }
             for (cmd.words) |w| if (w.unsupported) try self.reason("unsupported-syntax", base + w.offset);
             frame.literal = try self.command(cmd, base, frame.visible);
@@ -391,15 +440,13 @@ const Scan = struct {
                     if (w.dynamic and !w.unsupported and !(equal(name, "printf") and i > 0))
                         try self.reason("unknown", base + w.offset);
                 }
-                if (!self.files) {
-                    if (runtime.workspace(name) or utils.inputFile(name, args) != null)
-                        try self.reason("denied", pos);
-                    if (equal(name, "cat")) for (args) |arg| {
-                        if (equal(arg, "-")) continue;
-                        try self.reason("denied", pos);
-                        break;
-                    };
-                }
+                if (runtime.workspace(name))
+                    try self.path(words[words.len - 1], base, equal(name, "rm"), true);
+                if (utils.inputFile(name, args) != null)
+                    try self.path(words[words.len - 1], base, false, false);
+                if (equal(name, "cat")) for (words[1..]) |arg| {
+                    if (!equal(arg.text, "-")) try self.path(arg, base, false, false);
+                };
                 if (!runtime.accepts(name, args)) try self.reason("unsupported-option", pos);
             }
             return null;

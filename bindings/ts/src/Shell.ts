@@ -32,7 +32,10 @@ export type Result = {
 
 /** Operations reject invalid source, denied requests and exhausted limits with `Os.HostError`. */
 export type Shell = {
-  /** Execute a script on the private machine, never through a host shell. */
+  /**
+   * Execute the original source without a host shell. The first live operation claims `/w`
+   * for this script under the current fs and mount grants. Worker errors propagate without retry.
+   */
   exec(options: { source: string }): Promise<Result>
   /** Inspect the entire script without executing commands or opening files. */
   inspect(options: { source: string }): Promise<Inspection>

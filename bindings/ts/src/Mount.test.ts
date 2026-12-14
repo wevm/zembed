@@ -49,7 +49,7 @@ describe('mount', () => {
     expect(db.prepare('SELECT epoch FROM owner').get()?.epoch).toBe(0)
   })
 
-  test('keeps forks, jobs and shell paths private on a mounted owner', async () => {
+  test('keeps forks, jobs and shells without fs off the live mount', async () => {
     using db = new DatabaseSync(':memory:')
     const probe = command({
       name: 'probe',
@@ -71,7 +71,8 @@ describe('mount', () => {
     await expect(branch.mount()).rejects.toThrow(denied)
     expect(() => branch.scope({ mount: grants })).toThrow(forbidden)
     await expect(branch.fs.readFile({ path: a.path })).rejects.toThrow(forbidden)
-    await expect(os.sh.exec({ source: 'cat /w/a' })).rejects.toThrow(forbidden)
+    const shell = os.scope({ programs: ['sh', 'cat'] })
+    await expect(shell.sh.exec({ source: 'cat /w/a' })).rejects.toThrow(forbidden)
     expect(await os.command.exec({ name: 'probe' })).toStrictEqual({
       code: 0,
       fuel: 2,

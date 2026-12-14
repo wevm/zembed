@@ -18,6 +18,7 @@ pub const Options = struct {
     tree: ?*files.Volume = null,
     // SDKs pass the file grant separately from utility names, even during inspection.
     file_grant: ?bool = null,
+    rights: u8 = 0,
     access: files.Access = .{},
     programs: ?[]const Bytes = null,
     fuel: u64,
@@ -122,6 +123,14 @@ pub const State = struct {
         return out.items;
     }
 
+    pub fn assign(self: *State, words: []const Word) Error!void {
+        for (words) |w| {
+            const key = assignment(w) orelse return error.Unsupported;
+            const value = try self.expand(w);
+            try self.variables.put(self.gpa, key, value[key.len + 1 ..]);
+        }
+    }
+
     pub fn stage(self: *State, cmd: Command, piped: bool) Error!pipeline.Stage {
         try self.charge(1);
         const redirects = try self.gpa.alloc(pipeline.Redirect, cmd.redirects.len);
@@ -133,11 +142,7 @@ pub const State = struct {
         const words = cmd.words;
         if (words.len == 0 or assignment(words[0]) != null) {
             if (piped) return error.Unsupported;
-            for (words) |w| {
-                const key = assignment(w) orelse return error.Unsupported;
-                const value = try self.expand(w);
-                try self.variables.put(self.gpa, key, value[key.len + 1 ..]);
-            }
+            try self.assign(words);
             return .{ .name = ":", .args = &.{}, .redirects = redirects };
         }
         const name = words[0].text;
@@ -208,7 +213,7 @@ pub const State = struct {
         try self.send(out, w.buffered());
     }
 
-    fn single(self: *State, call: pipeline.Stage) Error!void {
+    pub fn single(self: *State, call: pipeline.Stage) Error!void {
         var input: Bytes = "";
         var out: Destination = .stdout;
         var err: Destination = .stderr;
@@ -258,8 +263,8 @@ pub const State = struct {
     }
 };
 
-pub fn execute(gpa: Allocator, commands: []const Command, options: Options) Error!pipeline.Result {
-    var state: State = .{
+pub fn init(gpa: Allocator, options: Options) Error!State {
+    return .{
         .gpa = gpa,
         .options = options,
         .fuel = options.fuel - options.source.len,
@@ -269,6 +274,10 @@ pub fn execute(gpa: Allocator, commands: []const Command, options: Options) Erro
         .stderr = try buffer(gpa),
         .scratch = try buffer(gpa),
     };
+}
+
+pub fn execute(gpa: Allocator, commands: []const Command, options: Options) Error!pipeline.Result {
+    var state = try init(gpa, options);
     var enabled = true;
     var first: u32 = 0;
     for (commands, 0..) |cmd, i| {

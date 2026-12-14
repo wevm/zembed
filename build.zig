@@ -232,7 +232,7 @@ pub fn build(b: *std.Build) void {
             .{ .name = "python_vm", .module = python_vm },
             .{ .name = "shell", .module = shell },
             .{ .name = "utility_jobs", .module = utility_jobs },
-            .{ .name = "mount", .module = b.createModule(.{ .root_source_file = b.path("src/mount/root.zig") }) },
+            .{ .name = "mount", .module = shell.import_table.get("mount").? },
             .{ .name = "kernel", .module = kernel },
             .{ .name = "recovery", .module = recovery },
             .{ .name = "net_kernel", .module = net_kernel },
@@ -299,6 +299,7 @@ pub fn build(b: *std.Build) void {
     }
     const guard = b.addExecutable(.{ .name = "zembed-mount", .root_module = b.createModule(.{
         .root_source_file = b.path("src/mount/bridge.zig"),
+        .imports = &.{.{ .name = "mount", .module = wasm_shell.import_table.get("mount").? }},
         .target = b.resolveTargetQuery(.{ .cpu_arch = .wasm32, .os_tag = .freestanding }),
         .optimize = .ReleaseSmall,
         .single_threaded = true,
@@ -456,6 +457,7 @@ pub fn build(b: *std.Build) void {
                 .{ .name = "recovery", .module = recovery },
                 .{ .name = "mount_bridge", .module = b.createModule(.{
                     .root_source_file = b.path("src/mount/bridge.zig"),
+                    .imports = &.{.{ .name = "mount", .module = shell.import_table.get("mount").? }},
                 }) },
                 .{ .name = "net_bridge", .module = b.createModule(.{ .root_source_file = b.path("src/net/bridge.zig") }) },
             },
@@ -1382,6 +1384,7 @@ fn utilityModule(b: *std.Build, shell: *std.Build.Module) *std.Build.Module {
 
 fn shellModule(b: *std.Build, volume: *std.Build.Module, kernel: *std.Build.Module) *std.Build.Module {
     const module = b.createModule(.{ .root_source_file = b.path("src/shell/root.zig") });
+    module.addImport("mount", b.createModule(.{ .root_source_file = b.path("src/mount/root.zig") }));
     module.addImport("files", volume);
     module.addImport("kernel", kernel);
     module.addImport("utils", b.createModule(.{ .root_source_file = b.path("src/utils/root.zig") }));

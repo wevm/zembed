@@ -1,5 +1,5 @@
 //! Rust borrows the path directly. Only standalone Wasm needs a transfer slab.
-const mount = @import("root.zig");
+const mount = @import("mount");
 
 comptime {
     if (@import("root") == @This()) @export(&input, .{ .name = "zfs_mount_input" });

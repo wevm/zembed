@@ -413,6 +413,16 @@ function transport(machine: Machine, grants: Grants): Net.Net {
 
 function view(machine: Machine, grants: Grants): Installed {
   const net = transport(machine, grants)
+
+  async function mount() {
+    if (machine.controller.signal.aborted) throw new Mount.MountError('closed')
+    if (!grants.mount || !machine.guard) throw new Mount.MountError('denied')
+    return Live.claim(grants.mount, {
+      check: machine.guard.check,
+      signal: machine.controller.signal,
+    })
+  }
+
   return {
     capabilities: grants.capabilities,
     ...(machine.jobs && {
@@ -429,12 +439,7 @@ function view(machine: Machine, grants: Grants): Installed {
     ...(machine.fs &&
       grants.files && {
         fs: grants.fs ? grants.files.fs : grants.files.scope({ permissions: {} }).fs,
-        async mount() {
-          if (machine.controller.signal.aborted) throw new Mount.MountError('closed')
-          if (!grants.mount || !machine.guard) throw new Mount.MountError('denied')
-          const { check } = machine.guard
-          return Live.claim(grants.mount, { check, signal: machine.controller.signal })
-        },
+        mount,
       }),
     net,
     ...(machine.engine && {
@@ -469,7 +474,12 @@ function view(machine: Machine, grants: Grants): Installed {
     }),
     ...(grants.files &&
       grants.shell !== undefined && {
-        sh: grants.files.shell({ files: grants.fs, limits: grants.limits, programs: grants.shell }),
+        sh: grants.files.shell({
+          files: grants.fs,
+          limits: grants.limits,
+          ...(grants.fs && grants.mount && { live: { claim: mount, grants: grants.mount.grants } }),
+          programs: grants.shell,
+        }),
       }),
     scope(options) {
       if (machine.controller.signal.aborted) throw new HostError('closed')

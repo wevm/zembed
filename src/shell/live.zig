@@ -1,0 +1,156 @@
+//! SH-009. Retain the kernel job, its pending slot and the original script across
+//! a mount wait. The host owns the claim and must abandon the job on delivery loss.
+const std = @import("std");
+const kernel = @import("kernel");
+const grammar = @import("parse.zig");
+const runtime = @import("execute.zig");
+const pipe = @import("pipeline.zig");
+const portable = @import("portable.zig");
+const assert = std.debug.assert;
+const Bytes = []const u8;
+const Error = runtime.Error;
+const Fixed = std.heap.FixedBufferAllocator;
+
+pub fn mounted(path: Bytes) bool {
+    return std.mem.eql(u8, path, "/w") or std.mem.startsWith(u8, path, "/w/");
+}
+
+pub const Request = struct {
+    op: enum { read, append, replace },
+    path: Bytes,
+    bytes: Bytes,
+};
+
+pub const Run = struct {
+    fixed: Fixed,
+    state: runtime.State,
+    commands: []const grammar.Command,
+    enabled: bool = true,
+    end: u32 = 0,
+    mark: u32 = 0,
+    host: pipe.Host = undefined,
+    job: ?*kernel.Job = null,
+    request: Request = undefined,
+
+    // The bridge drops its JSON arena before the first worker call. Keep no borrowed
+    // strings except parsed words, which already live in this reservation.
+    pub fn start(fixed: *Fixed, commands: []const grammar.Command, options: runtime.Options) Error!*Run {
+        const self = try fixed.allocator().create(Run);
+        self.* = .{ .fixed = fixed.*, .state = undefined, .commands = commands };
+        const gpa = self.fixed.allocator();
+        var owned = options;
+        inline for (.{ "cwd", "read", "write" }) |field|
+            @field(owned.access, field) = try gpa.dupe(u8, @field(options.access, field));
+        if (options.programs) |names| {
+            const list = try gpa.alloc(Bytes, names.len);
+            for (list, names) |*dest, name| dest.* = try gpa.dupe(u8, name);
+            owned.programs = list;
+        }
+        self.state = try runtime.init(gpa, owned);
+        return self;
+    }
+
+    pub fn complete(self: *Run, bytes: Bytes) Error!void {
+        const job = self.job.?;
+        const slot = self.host.pending.?;
+        const file = job.pending(slot).?;
+        assert(mounted(file.path));
+        assert(self.host.id == file.id + 1);
+        if (bytes.len > 65536 or (file.kind != .read and bytes.len != 0)) return error.Limit;
+        self.host.pending = null;
+        if (!job.complete(slot, file.id, .{ .ok = bytes })) return error.Limit;
+    }
+
+    fn launch(self: *Run, group: []const grammar.Command) Error!void {
+        assert(self.job == null);
+        assert(group.len > 0);
+        if (group.len >= 16) return error.Limit;
+        self.mark = @intCast(self.fixed.end_index);
+        self.job = portable.launch(&self.state, &self.host, group, 4096) catch |err| switch (err) {
+            error.InvalidHead, error.Uncertain, error.Syntax => return error.Limit,
+            else => |failure| return failure,
+        };
+        // Publish one result, not an empty open followed by another mutation. Keep
+        // explicit opens when another redirect or file operand can observe the open.
+        for (self.host.processes) |*p| {
+            const stage = p.stage;
+            if (stage.redirects.len != 1) continue;
+            const r = stage.redirects[0];
+            if (!mounted(r.path) or (r.op != .write and r.op != .append)) continue;
+            if (runtime.contains(&.{ ":", "exit" }, stage.name)) continue;
+            if (std.mem.eql(u8, stage.name, "cat") and stage.args.len != 0) continue;
+            p.publish = r;
+            p.next = 1;
+        }
+    }
+
+    fn poll(self: *Run) Error!bool {
+        const job = self.job.?;
+        while (job.step()) {
+            if (self.host.failure) |err| return err;
+            const slot = self.host.pending orelse continue;
+            const file = job.pending(slot) orelse return error.Limit;
+            if (mounted(file.path)) {
+                self.request = .{
+                    .op = switch (file.kind) {
+                        .read => .read,
+                        .append => .append,
+                        .write => .replace,
+                    },
+                    .path = file.path,
+                    .bytes = file.data,
+                };
+                return true;
+            }
+            self.host.pending = null;
+            const tree = self.state.options.tree orelse return error.Denied;
+            const reply = try pipe.apply(tree, self.state.options.access, file);
+            if (!job.complete(slot, file.id, reply)) return error.Limit;
+        }
+        const result = job.wait();
+        if (result.truncated or result.status != .exited) return error.Limit;
+        self.state.out.writeAll(result.stdout) catch return error.Limit;
+        self.state.err.writeAll(result.stderr) catch return error.Limit;
+        self.state.fuel -= result.fuel;
+        const words = self.commands[0].words;
+        self.state.stop = self.end == 1 and words.len != 0 and std.mem.eql(u8, words[0].text, "exit");
+        if (!self.state.stop or words.len > 1) self.state.status = result.code.?;
+        job.deinit();
+        self.job = null;
+        self.fixed.end_index = self.mark;
+        return false;
+    }
+
+    pub fn next(self: *Run) Error!bool {
+        while (self.commands.len != 0) {
+            if (self.job == null) {
+                self.end = 1;
+                while (self.commands[self.end - 1].next == .pipe) self.end += 1;
+                var cmd = self.commands[0];
+                if (self.enabled) {
+                    if (cmd.words.len != 0 and runtime.assignment(cmd.words[0]) != null) {
+                        // Keep variables below the job mark, even for a redirected assignment.
+                        assert(self.end == 1);
+                        try self.state.assign(cmd.words);
+                        cmd.words = &.{};
+                        if (cmd.redirects.len == 0) {
+                            try self.state.single(try self.state.stage(cmd, false));
+                        } else try self.launch(&.{cmd});
+                    } else if (cmd.words.len != 0 and runtime.workspace(cmd.words[0].text)) {
+                        try self.state.single(try self.state.stage(cmd, false));
+                    } else try self.launch(self.commands[0..self.end]);
+                }
+            }
+            if (self.job != null and try self.poll()) return true;
+            if (self.state.stop) break;
+            self.enabled = switch (self.commands[self.end - 1].next) {
+                .and_if => self.state.status == 0,
+                .or_if => self.state.status != 0,
+                .seq, .end => true,
+                .pipe => unreachable,
+            };
+            self.commands = self.commands[self.end..];
+        }
+        return false;
+    }
+};

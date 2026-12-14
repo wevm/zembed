@@ -23,6 +23,7 @@ const Handle = struct {
     input: std.ArrayList(u8) = .empty,
     record: []u8 = &.{},
     output: if (with_shell) []const u8 else void = if (with_shell) "" else {},
+    waits: if (with_shell) Waits else void = if (with_shell) .{} else {},
     reply: Result = .{ .status = 9 },
 
     fn branch(h: *Handle, op: u32, access: files.Access, data: []const u8, retry: ?storage.Request) storage.Error!files.Reply {
@@ -86,7 +87,10 @@ export fn zfs_close(handle: *Handle) void {
     handle.volume.deinit();
     gpa.free(handle.record);
     handle.input.deinit(gpa);
-    if (with_shell) gpa.free(handle.output);
+    if (with_shell) {
+        gpa.free(handle.output);
+        for (&handle.waits.slots) |*slot| if (slot.token != 0) slot.call.deinit();
+    }
     gpa.destroy(handle);
 }
 
@@ -108,13 +112,70 @@ const Script = struct {
     read: []const u8,
     write: []const u8,
     files: bool,
+    rights: u8 = 0,
     programs: ?[]const []const u8,
     fuel: u64,
     memory: u32,
 };
 
+// Each outstanding mount request owns one reservation. Never reuse a token, even
+// if a worker reports an old reply after another script occupies the same slot.
+const Waits = struct {
+    const Slot = struct { token: u32 = 0, call: shell.Execution = undefined };
+    slots: [8]Slot = @splat(.{}),
+    last: u32 = 0,
+
+    fn vacant(self: *Waits) shell.Error!*Slot {
+        if (self.last == std.math.maxInt(u32)) return error.Limit;
+        for (&self.slots) |*slot| if (slot.token == 0) return slot;
+        return error.Limit;
+    }
+
+    fn deliver(self: *Waits, input: []const u8) shell.Error![]const u8 {
+        if (input.len < 5) return error.InvalidText;
+        const token = std.mem.readInt(u32, input[1..5], .little);
+        if (token == 0) return error.Denied;
+        for (&self.slots) |*slot| {
+            if (slot.token != token) continue;
+            slot.token = 0;
+            if (input[0] == 1) {
+                slot.call.deinit();
+                return gpa.dupe(u8, "{}");
+            }
+            slot.call.proceed(input[5..]) catch |err| {
+                slot.call.deinit();
+                return err;
+            };
+            return self.answer(slot.call);
+        }
+        return error.Denied;
+    }
+
+    fn answer(self: *Waits, result: shell.Execution) shell.Error![]const u8 {
+        var call = result;
+        if (call.pending()) |request| {
+            errdefer call.deinit();
+            const slot = try self.vacant();
+            self.last += 1;
+            const json = try gpa.print(
+                "{{\"token\":{d},\"path\":{f},\"op\":\"{s}\",\"bytes\":{f}}}",
+                .{ self.last, std.json.fmt(request.path, .{}), @tagName(request.op), std.json.fmt(request.bytes, .{ .emit_strings_as_arrays = true }) },
+            );
+            slot.* = .{ .token = self.last, .call = call };
+            return json;
+        }
+        defer call.deinit();
+        return std.json.Stringify.valueAlloc(gpa, .{
+            .stdout = call.stdout,
+            .stderr = call.stderr,
+            .exitCode = call.exit_code,
+        }, .{ .emit_strings_as_arrays = true });
+    }
+};
+
 fn script(handle: *Handle, input: []const u8) shell.Error![]const u8 {
     if (input.len > 512 << 10) return error.Limit;
+    if (input.len != 0 and input[0] <= 1) return handle.waits.deliver(input);
     const parsed = std.json.parseFromSlice(Script, gpa, input, .{}) catch |err| switch (err) {
         error.OutOfMemory => return error.OutOfMemory,
         else => return error.InvalidText,
@@ -125,6 +186,7 @@ fn script(handle: *Handle, input: []const u8) shell.Error![]const u8 {
     if (!standalone and handle.owner != null and s.files and s.execute) return error.Unsupported;
     const options: shell.Options = .{
         .source = s.source,
+        .rights = s.rights,
         .file_grant = s.files,
         .tree = if (s.files and s.execute) &handle.volume else null,
         .access = .{ .cwd = s.cwd, .read = s.read, .write = s.write },
@@ -133,13 +195,8 @@ fn script(handle: *Handle, input: []const u8) shell.Error![]const u8 {
         .programs = s.programs,
     };
     if (s.execute) {
-        var result = try shell.run(gpa, options, true);
-        defer result.deinit();
-        return std.json.Stringify.valueAlloc(gpa, .{
-            .stdout = result.stdout,
-            .stderr = result.stderr,
-            .exitCode = result.exit_code,
-        }, .{ .emit_strings_as_arrays = true });
+        if (s.rights != 0) _ = try handle.waits.vacant();
+        return handle.waits.answer(try shell.run(gpa, options, true));
     }
     var report = try shell.run(gpa, options, false);
     defer report.deinit();

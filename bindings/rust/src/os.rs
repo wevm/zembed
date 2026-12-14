@@ -343,6 +343,8 @@ pub enum HostError {
     InvalidRange,
     /// Invalid UTF-8 or an empty edit pattern.
     InvalidText,
+    /// A live shell operation failed at the workspace worker or its guard.
+    Mount(mount::Error),
     /// A command, file or parent directory does not exist.
     NotFound,
     /// Zero, too small or expanded resource limit.
@@ -920,7 +922,7 @@ pub struct View {
     pub js: Scoped,
     /// Scoped shell interpreter. Requires explicit [`sh`] registration.
     pub sh: shell::Shell,
-    // Keep the live worker out of the grants that commands and interpreters clone.
+    // Only the shell and explicit mount sessions receive the live worker.
     mount: Option<Arc<mount::Mount>>,
     owner: Arc<Shared>,
 }
@@ -936,7 +938,7 @@ impl View {
         Self {
             command: jobs::Commands::new(&fs, &js.grants),
             net: net::Net::new(&js.shared, &js.grants),
-            sh: shell::Shell::new(&js, &fs),
+            sh: shell::Shell::new(&js, &fs, mount.clone()),
             owner: Arc::clone(&js.shared),
             mount,
             fs,

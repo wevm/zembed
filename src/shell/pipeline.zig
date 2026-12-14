@@ -19,6 +19,7 @@ pub const Result = struct { stdout: Bytes, stderr: Bytes, status: u8 };
 const Destination = union(enum) { stdout, stderr, file: Bytes };
 pub const Process = struct {
     stage: Stage,
+    publish: ?Redirect = null,
     next: u32 = 0,
     input: ?Bytes = null,
     used: u32 = 0,
@@ -142,6 +143,17 @@ pub const Process = struct {
 
     fn emit(self: *Process, ctx: *kernel.Context, id: u32) kernel.Action {
         const result = &self.result.?;
+        if (self.publish) |r| {
+            self.publish = null;
+            const bytes = result.stdout;
+            result.stdout = "";
+            return .{ .file = .{
+                .id = id,
+                .kind = if (r.op == .append) .append else .write,
+                .path = r.path,
+                .data = bytes,
+            } };
+        }
         if (ctx.broken) return .{ .exit = 141 };
         if (self.writing) {
             const bytes = if (self.diagnostic) &result.stderr else &result.stdout;

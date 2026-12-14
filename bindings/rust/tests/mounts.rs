@@ -27,6 +27,7 @@ enum Fault {
     Rebind,
     Oversize,
     Disconnect,
+    Close(std::sync::Weak<Os>),
 }
 
 impl Worker for Link {
@@ -56,6 +57,7 @@ impl Worker for Link {
             Some(Fault::Rebind) => self.rebound.store(true, SeqCst),
             Some(Fault::Oversize) => reply.bytes.push(0),
             Some(Fault::Disconnect) => return Err(Error::Unavailable),
+            Some(Fault::Close(owner)) => owner.upgrade().ok_or(Error::Closed)?.close(),
             None => {}
         }
         Ok(reply)
@@ -221,7 +223,7 @@ fn private_programs_do_not_inherit_the_worker() -> ResultTest {
     assert_eq!(branch.fs.read_file(b"log", None)?, b"private");
     assert!(matches!(branch.mount(), Err(Error::Denied)));
     assert_eq!(os.sh.exec("cat log")?.stdout, b"private");
-    assert_eq!(os.sh.exec("cat /w/log"), Err(os::HostError::Denied));
+    assert_eq!(branch.sh.exec("cat /w/log"), Err(os::HostError::Denied));
     let commands = os.scope(os::Scope::default())?.command;
     let mut job = commands.spawn(Options {
         name: "probe",
@@ -250,6 +252,97 @@ fn private_programs_do_not_inherit_the_worker() -> ResultTest {
         restored.resolve(1, zembed::json!("manual"))?.events,
         [zembed::Event::Output(zembed::Output::Text("manual".into()))]
     );
+    Ok(())
+}
+
+#[test]
+fn shell_claims_once_and_resumes_across_effects() -> ResultTest {
+    let link = Arc::new(Link::default());
+    let mut config = options(link.clone());
+    config.programs.push(os::sh());
+    let grants = config.mount.as_ref().ok_or(Error::Invalid)?.grants;
+    let os = Os::create_lite(config)?;
+    let source = "printf A >> /w/a; cat /w/a; printf B > /w/a; cat /w/a";
+    assert!(os.sh.inspect(source)?.supported);
+    assert_eq!(os.sh.exec("cat log")?.stdout, b"private");
+    let read_only = Grants {
+        read: true,
+        ..Grants::new(2)
+    };
+    let reader = os.scope(os::Scope {
+        mount: Some(read_only),
+        ..Default::default()
+    })?;
+    assert_eq!(
+        reader.sh.exec("printf X >> /w/a"),
+        Err(os::HostError::Denied)
+    );
+    let bare = os.scope(os::Scope {
+        programs: Some(vec!["sh".into(), "cat".into()]),
+        ..Default::default()
+    })?;
+    assert_eq!(bare.sh.exec("cat /w/a"), Err(os::HostError::Denied));
+    assert!(
+        link.claims
+            .lock()
+            .map_err(|_| Error::Unavailable)?
+            .is_empty()
+    );
+    assert_eq!(
+        os.sh.exec(source)?,
+        os::shell::Output {
+            stdout: b"AB".to_vec(),
+            stderr: vec![],
+            exit_code: 0,
+        }
+    );
+    assert_eq!(reader.sh.exec("cat /w/a")?.stdout, b"B");
+    assert_eq!(
+        *link.claims.lock().map_err(|_| Error::Unavailable)?,
+        [grants, read_only]
+    );
+    assert_eq!(
+        link.workspace
+            .0
+            .lock()
+            .map_err(|_| Error::Unavailable)?
+            .journal
+            .len(),
+        6
+    );
+    Ok(())
+}
+
+#[test]
+fn shell_drops_failed_effects_without_retry_or_fallback() -> ResultTest {
+    let link = Arc::new(Link::default());
+    let mut config = options(link.clone());
+    config.programs.push(os::sh());
+    let os = Arc::new(Os::create_lite(config)?);
+    // A leaked continuation exhausts all eight native slots before the next script.
+    for _ in 0..8 {
+        assert_eq!(
+            os.sh.exec("printf X > /w/log"),
+            Err(os::HostError::Mount(Error::NotFound))
+        );
+    }
+    *link.fault.lock().map_err(|_| Error::Unavailable)? = Some(Fault::Disconnect);
+    assert_eq!(
+        os.sh.exec("printf A >> /w/log; printf B >> /w/log"),
+        Err(os::HostError::Mount(Error::Unavailable))
+    );
+    assert_eq!(
+        link.delivered.lock().map_err(|_| Error::Unavailable)?.len(),
+        9
+    );
+    assert_eq!(os.sh.exec("cat /w/log; cat log")?.stdout, b"Aprivate");
+    // The worker must be able to close the owner before returning a receipt.
+    *link.fault.lock().map_err(|_| Error::Unavailable)? = Some(Fault::Close(Arc::downgrade(&os)));
+    assert_eq!(
+        os.sh.exec("cat /w/log"),
+        Err(os::HostError::Mount(Error::Closed))
+    );
+    assert_eq!(os.sh.exec("cat log"), Err(os::HostError::Closed));
     Ok(())
 }
 

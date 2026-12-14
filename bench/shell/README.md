@@ -4,6 +4,36 @@ Run from the zembed root on Linux with Zig 0.17.1, GCC 14.2.0, static libc and P
 The [probe](../../tools/shell_probe.zig) runs the SDK shell with its private filesystem.
 The driver builds both C measurement parents before sampling.
 
+## Live Nanocode workspace
+
+```sh
+# Compare nine scripts offline with Rust 1.100.1 and a clean ../nano at the pin below.
+python3 bench/shell/live.py
+```
+
+The [driver](live.rs) uses script templates from `bin/nanocode-sim/src/workspacestack.rs`
+at `3bd6e6f9e1b4343e962145e738f57ea18c12ac04`. Nanocode's `Shell` and the [Zig SDK](live.zig)
+use separate `WorkspaceFs` instances over fresh `MemStore` stores. Both use `/w` without remaps.
+
+Five scripts matched on exit, output and file bytes. The late `cargo build` also matched on
+local effects. The driver checks literal commands with `psh-classify` and `nanocode_shell::has`.
+It runs neither a Hand nor the full router. Zig returned `Unsupported` before any worker call.
+
+| Script | Zig worker calls | Nanocode commits | Zig commits |
+| --- | --- | ---: | ---: |
+| Two reads | 2 reads | 0 | 0 |
+| Input redirection through a pipe | 1 read | 0 | 0 |
+| Append and read, existing or absent | 1 append, 1 read each | 2 each | 1 each |
+| Two overwrites and a read | 3 reads, 2 replacements | 4 | 2 |
+| Late unsupported command | None | 0 | 0 |
+| Create with `>` | 1 read, `NotFound` | 2 | 0 |
+| `ls /w` then `cat /w/.keep` | None, `Unsupported` | 0 | 0 |
+| `rm -f /w/a.txt` | None, `Unsupported` | 1 | 0 |
+
+The last three rows count as gaps. The check rejects unexpected differences and mutations on
+refusal. Each worker checks the manifest revision before replacement under exclusive ownership.
+Commit counts exclude setup. The pipe measures outcomes, not speed, journal replay or durability.
+
 ## Check the candidate
 
 ```sh

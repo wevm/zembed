@@ -52,7 +52,8 @@ impl Grants {
 }
 
 /// Operation codes match the shared Zig guard.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Deserialize)]
+#[serde(rename_all = "lowercase")]
 #[repr(u32)]
 pub enum Op {
     /// Observe a file and its revision.
@@ -66,7 +67,7 @@ pub enum Op {
 /// One immutable effect. Resume with all fields unchanged.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Request {
-    /// Stable per-file effect identifier within the binding.
+    /// Stable per-file effect identifier within the binding. The shell reserves `sh:`.
     pub id: String,
     /// Canonical absolute file name below /w.
     pub path: String,
@@ -202,22 +203,7 @@ impl View {
     /// # Errors
     /// Reject closed views, missing authority, changed bindings and failed claims.
     pub fn mount(&self) -> Result<Session<'_>, Error> {
-        let shared = &self.owner;
-        if shared.lock().closed {
-            return Err(Error::Closed);
-        }
-        let mount = self.mount.as_deref().ok_or(Error::Denied)?;
-        mount.check(shared)?;
-        let epoch = mount.worker.claim(&mount.binding, mount.grants)?;
-        mount.check(shared)?;
-        if epoch == 0 {
-            return Err(Error::Invalid);
-        }
-        Ok(Session {
-            mount,
-            shared,
-            epoch,
-        })
+        Session::claim(self.mount.as_deref(), &self.owner)
     }
 }
 
@@ -225,10 +211,28 @@ impl View {
 pub struct Session<'a> {
     mount: &'a Mount,
     shared: &'a Shared,
-    epoch: u32,
+    pub(super) epoch: u32,
 }
 
-impl Session<'_> {
+impl<'a> Session<'a> {
+    pub(super) fn claim(mount: Option<&'a Mount>, shared: &'a Shared) -> Result<Self, Error> {
+        if shared.lock().closed {
+            return Err(Error::Closed);
+        }
+        let mount = mount.ok_or(Error::Denied)?;
+        mount.check(shared)?;
+        let epoch = mount.worker.claim(&mount.binding, mount.grants)?;
+        mount.check(shared)?;
+        if epoch == 0 {
+            return Err(Error::Invalid);
+        }
+        Ok(Self {
+            mount,
+            shared,
+            epoch,
+        })
+    }
+
     /// Execute one effect without automatic retries or a private-volume fallback.
     ///
     /// # Errors

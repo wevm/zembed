@@ -1731,10 +1731,10 @@ pub const Os = struct {
         return if (has_py) &.{"py"} else &.{};
     }
 
-    /// The owner serializes a script and all its private file operations under one lock.
+    /// The owner serializes private operations and releases its lock across live waits.
     pub const Shell = opaque {
         pub const Script = struct { source: []const u8 };
-        const ShellError = shell.Error || error{Closed};
+        const ShellError = shell.Error || Mount.Error;
 
         /// The caller owns the report until deinit. Inspection never borrows the tree.
         pub fn inspect(self: *const Shell, script: Script) ShellError!shell.Inspection {
@@ -1743,7 +1743,47 @@ pub const Os = struct {
 
         /// The caller owns both byte streams until deinit.
         pub fn exec(self: *const Shell, script: Script) ShellError!shell.Execution {
-            return self.call(script, true);
+            var result = try self.call(script, true);
+            errdefer result.deinit();
+            if (result.pending() == null) return result;
+            const policy: *const Policy = @ptrCast(@alignCast(self));
+            const shared = policy.shared;
+            var claim: Mount.Claim = .{
+                .options = policy.live orelse return error.Denied,
+                .closed = &shared.closed,
+                .io = shared.io,
+                .epoch = 0,
+            };
+            const size = @min(claim.options.grants.max_bytes, policy.limits.memory_bytes);
+            const buffer = try shared.allocator.alloc(u8, size);
+            defer shared.allocator.free(buffer);
+            const session = try claim.open();
+            while (result.pending()) |file| {
+                var request: Mount.Request = .{ .id = "", .op = .read, .path = file.path };
+                var key: [16]u8 = undefined;
+                if (file.op == .replace) {
+                    shared.io.random(&key);
+                    const lookup = std.fmt.bytesToHex(key, .lower);
+                    request.id = &lookup;
+                    const reply = try session.execute(request, buffer);
+                    request.expected_revision = reply.revision;
+                }
+                shared.io.random(&key);
+                const id = std.fmt.bytesToHex(key, .lower);
+                request.id = &id;
+                request.op = switch (file.op) {
+                    inline else => |op| @field(@FieldType(Mount.Request, "op"), @tagName(op)),
+                };
+                request.bytes = file.bytes;
+                const reply = try session.execute(request, buffer);
+                if (file.op == .replace and !std.mem.eql(u8, reply.bytes, file.bytes)) return error.Invalid;
+                if (file.op == .append and !std.mem.endsWith(u8, reply.bytes, file.bytes)) return error.Invalid;
+                shared.mutex.lockUncancelable(shared.io);
+                defer shared.mutex.unlock(shared.io);
+                if (shared.closed.isSet()) return error.Closed;
+                try result.proceed(if (file.op == .read) reply.bytes else "");
+            }
+            return result;
         }
 
         fn call(
@@ -1759,6 +1799,8 @@ pub const Os = struct {
             if (!contains(policy.grants.languages, "sh")) return error.Denied;
             return shell.run(shared.allocator, .{
                 .source = script.source,
+                .rights = if (policy.live) |m| @as(u8, @intFromBool(m.grants.read)) |
+                    (@as(u8, @intFromBool(m.grants.write)) << 1) else 0,
                 .file_grant = policy.files,
                 .programs = policy.programs,
                 .fuel = policy.limits.fuel,

@@ -12,6 +12,7 @@ import type {
   Scan,
 } from '../Files.js'
 import type { Changes, Entry, Owner } from '../Forks.js'
+import * as Mount from '../Mount.js'
 import { HostError, type Limits, type Store } from '../Os.js'
 import type { Inspection, Reason, Shell } from '../Shell.js'
 import type * as Stored from './Stored.js'
@@ -112,6 +113,7 @@ type Options = { cwd?: string; permissions?: Permissions }
 type ShellGrants = {
   files: boolean
   limits: Required<Limits>
+  live?: { claim(): Promise<Mount.Session>; grants: Mount.Grants }
   programs: readonly string[] | null
 }
 
@@ -611,7 +613,7 @@ function shellInput(machine: Machine, input: Uint8Array) {
 
 function shellCall(machine: Machine, request: shellCall.Request) {
   const { access, execute, grants, options } = request
-  const { files, limits, programs } = grants
+  const { files, limits, live, programs } = grants
   if (!machine.wasm) throw new HostError('closed')
   if (programs && !programs.includes('sh')) throw new HostError('denied')
   if (
@@ -632,12 +634,16 @@ function shellCall(machine: Machine, request: shellCall.Request) {
       read: decoder.decode(access.read),
       write: decoder.decode(access.write),
       files,
+      rights: live?.grants.read ? 1 | (Number(!!live.grants.write) << 1) : undefined,
       programs,
       fuel: limits.fuel,
       memory: limits.memoryBytes,
     }),
   )
+  return shellStep(machine, input)
+}
 
+function shellStep(machine: Machine, input: Uint8Array) {
   const { handle, ptr, wasm } = shellInput(machine, input)
   if (!wasm.zsh_call) throw new HostError('unsupported')
   const reply = wasm.zsh_call(handle, ptr, input.length) >>> 0
@@ -664,6 +670,70 @@ function stream(data: unknown) {
   if (!Array.isArray(data) || !data.every((n) => Number.isInteger(n) && n >= 0 && n <= 255))
     throw new HostError('unsupported')
   return new Uint8Array(data)
+}
+
+function frame(token: number, data?: Uint8Array) {
+  // Only a drop omits data. Successful writes resume with an empty payload.
+  const input = new Uint8Array(5 + (data?.length ?? 0))
+  new DataView(input.buffer).setUint32(1, token, true)
+  if (data) input.set(data, 5)
+  else input[0] = 1
+  return input
+}
+
+async function deliver(session: Mount.Session, request: object) {
+  if (!('op' in request && 'path' in request && 'bytes' in request))
+    throw new HostError('unsupported')
+  const { op, path } = request
+  if (typeof path !== 'string' || (op !== 'append' && op !== 'read' && op !== 'replace'))
+    throw new HostError('unsupported')
+
+  const bytes = stream(request.bytes)
+  const empty = new Uint8Array()
+  if (op === 'replace') {
+    const read = await session.execute({ bytes: empty, id: crypto.randomUUID(), op: 'read', path })
+    const receipt = await session.execute({
+      bytes,
+      expectedRevision: read.revision,
+      id: crypto.randomUUID(),
+      op,
+      path,
+    })
+    if (receipt.bytes.length !== bytes.length || !bytes.every((b, i) => b === receipt.bytes[i]))
+      throw new Mount.MountError('invalid')
+    return empty
+  }
+  const result = await session.execute({ bytes, id: crypto.randomUUID(), op, path })
+  if (op === 'read') return result.bytes
+  const start = result.bytes.length - bytes.length
+  if (!bytes.every((b, i) => b === result.bytes[start + i])) throw new Mount.MountError('invalid')
+  return empty
+}
+
+async function runShell(machine: Machine, request: shellCall.Request) {
+  const { live } = request.grants
+  let session: Mount.Session | undefined
+  let reply = shellCall(machine, request)
+  // Each yield consumes shell fuel and owns one token until resume or drop.
+  while (reply && typeof reply === 'object' && 'token' in reply) {
+    const { token } = reply
+    if (typeof token !== 'number' || !Number.isInteger(token) || token < 0 || token > max)
+      throw new HostError('unsupported')
+    try {
+      if (!live) throw new HostError('denied')
+      session ??= await live.claim()
+      const data = await deliver(session, reply)
+      reply = shellStep(machine, frame(token, data))
+    } catch (error) {
+      try {
+        if (machine.wasm) shellStep(machine, frame(token))
+      } catch {
+        // A failed resume can consume its token. Keep the original failure.
+      }
+      throw error
+    }
+  }
+  return reply
 }
 
 function inspection(value: unknown): Inspection {
@@ -758,7 +828,7 @@ function view(machine: Machine, access: Access): View {
       if (machine.stored) throw new HostError('unsupported')
       return {
         async exec(options) {
-          const reply = shellCall(machine, { access, execute: true, grants, options })
+          const reply = await runShell(machine, { access, execute: true, grants, options })
           if (
             !reply ||
             typeof reply !== 'object' ||

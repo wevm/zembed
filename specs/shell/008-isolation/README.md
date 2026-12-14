@@ -1,6 +1,6 @@
 # SH-008. Host isolation
 
-**A script can use only the view's embedded programs and private file access.**
+**A script can use only the view's embedded programs and explicit file grants.**
 
 ## Motivation
 
@@ -13,11 +13,16 @@ working directory or open files.
 owner -> scoped view -> sh -> inspect -> names and reasons
                            -> exec    -> utility buffers
                                       -> fs grant -> private volume
+                                                  -> mount grants -> /w worker
 ```
 
 `sh()` installs the interpreter and its commands. A program allowlist must retain `sh`
 and each explicit command it permits. Retain `fs` separately for file operations.
 The view supplies the private working directory and read and write grants.
+
+For literal `/w` paths, admission also checks the [mount](../../core/008-mounts/)
+guard and the view's mount rights. Read needs one right. Append and replace need
+both since the worker returns file bytes. Neither `ls` nor `rm` can use this mount.
 
 Inspection requires shell access but receives no volume. Execution uses the same volume
 as direct file calls. The pipeline driver denies `/tmp/` prefixes rather than use the

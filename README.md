@@ -153,6 +153,8 @@ try {
 
 [Zembed’s shell](specs/shell/000-overview/) inspects the whole script before it runs a command. The [TypeScript](bindings/ts/examples/shell.ts) and [Zig](examples/shell.zig) examples share private files with the shell without starting host executables.
 
+With `fs()` and a [live mount](specs/core/008-mounts/), `printf A >> /w/log; cat /w/log` uses one worker claim. The [TypeScript](bindings/ts/examples/live.ts), [Zig](examples/mounts.zig) and [Rust](bindings/rust/examples/live.rs) examples grant read and write separately from `sh()`.
+
 ```ts
 import { Os } from 'zembed/lite'
 import { fs, sh } from 'zembed/programs'

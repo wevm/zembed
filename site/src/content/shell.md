@@ -62,6 +62,16 @@ stream have separate 64 KiB ceilings.
 Each call starts with fresh variables. A runtime error can leave earlier writes in the
 private volume. The shell has no resume operation, and repeating an append can duplicate data.
 
+### Live files
+
+Register `fs()` and a worker for `/w` alongside `sh()`. Grant read for `cat /w/log`
+and both read and write for `printf A >> /w/log`. Inspection and skipped branches
+never claim the worker. The first live request fences earlier claims.
+
+`>>` can create a file. `>` reads an existing revision and replaces it conditionally.
+The worker cannot list or remove files through the shell. A lost reply stops the
+script without a retry, even when the worker already committed the write.
+
 > **Distinguish scripts from jobs.**
 >
 > `sh()` also registers 37 [direct utility names](#utilities). A [job](#jobs) can run one without permission to interpret scripts.

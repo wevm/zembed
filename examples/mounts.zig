@@ -1,4 +1,4 @@
-//! One serialized in-memory worker. Requests here borrow static literals for the whole run.
+//! One serialized in-memory worker. The journal owns its request ids and payloads.
 const std = @import("std");
 const sdk = @import("sdk");
 const M = sdk.Mount;
@@ -73,6 +73,7 @@ pub fn main(init: std.process.Init) !void {
     worker.transaction_binding = true;
     try restrictions(os);
     try schedules(init);
+    try liveShell(init);
     os.close();
     try fails(error.Closed, current.execute(read, &out));
     var line: [80]u8 = undefined;
@@ -80,6 +81,32 @@ pub fn main(init: std.process.Init) !void {
         saved.bytes, fresh.bytes,
     });
     try std.Io.File.stdout().writeStreamingAll(init.io, text);
+}
+
+fn liveShell(init: std.process.Init) !void {
+    var worker = Worker{};
+    var os = try sdk.Os.createLite(init.gpa, init.io, .{
+        .programs = &.{ sdk.fs(), sdk.sh() },
+        .mount = .{ .binding = original, .worker = worker.adapter(), .grants = writer },
+    });
+    defer os.deinit();
+    const reader = try os.scope(.{ .mount = .{ .read = true, .max_bytes = 16 } });
+    try fails(error.Denied, reader.sh.exec(.{ .source = "cat /w/log; printf X >> /w/log" }));
+    var skipped = try os.sh.exec(.{ .source = "false && cat /w/log" });
+    defer skipped.deinit();
+    try expect(worker.epoch == 0);
+    worker.view = os;
+    var result = try os.sh.exec(.{
+        .source = "printf P >> p; x=B; printf %s \"$x\" | cat >> /w/log; cat /w/log p",
+    });
+    defer result.deinit();
+    try equal("ABP", result.stdout);
+    try expect(worker.epoch == 1);
+    try expect(worker.used == 2);
+    worker.lose = true;
+    try fails(error.Unavailable, os.sh.exec(.{ .source = "printf C >> /w/log; printf D >> /w/log" }));
+    try equal("ABC", worker.file.slice());
+    try expect(worker.used == 3);
 }
 
 fn probe(ctx: *sdk.kernel.Context) sdk.kernel.Action {
@@ -173,8 +200,16 @@ const File = struct {
     }
 };
 
-const Entry = struct { request: M.Request, result: File, saved: bool = true };
+const Entry = struct {
+    request: M.Request,
+    id: [64]u8 = undefined,
+    bytes: [16]u8 = undefined,
+    result: File,
+    saved: bool = true,
+};
 const Worker = struct {
+    view: ?sdk.Os = null,
+    lose: bool = false,
     actual: M.Binding = original,
     transaction_binding: bool = true,
     rebind_on_return: bool = false,
@@ -214,6 +249,12 @@ const Worker = struct {
         const self: *Worker = @ptrCast(@alignCast(ctx));
         if (!self.grants.read or (r.op != .read and !self.grants.write)) return error.Denied;
         if (!std.mem.eql(u8, r.path, "/w/log")) return error.NotFound;
+        if (self.view) |os| {
+            // A worker may enter the same owner while the shell waits.
+            var buf: [16]u8 = undefined;
+            const p = os.fs.readFile(.{ .path = "p", .buffer = &buf }) catch return error.Invalid;
+            if (!std.mem.eql(u8, p, "P")) return error.Invalid;
+        }
         for (0..2) |_| {
             const observed = self.file;
             if (self.delayed) {
@@ -261,9 +302,17 @@ const Worker = struct {
             @memcpy(next.data[next.len..][0..r.bytes.len], r.bytes);
             next.len += @intCast(r.bytes.len);
             if (r.op != .read) next.revision += 1;
+            const entry = &self.journal[self.used];
+            if (r.id.len > entry.id.len) return error.Limit;
+            entry.* = .{ .request = r, .result = next };
+            @memcpy(entry.id[0..r.id.len], r.id);
+            @memcpy(entry.bytes[0..r.bytes.len], r.bytes);
+            entry.request.id = entry.id[0..r.id.len];
+            entry.request.bytes = entry.bytes[0..r.bytes.len];
+            entry.request.path = "/w/log";
             self.file = next;
-            self.journal[self.used] = .{ .request = r, .result = next };
             self.used += 1;
+            if (self.lose) return error.Unavailable;
             return next.deliver(out);
         }
         return error.Conflict;
