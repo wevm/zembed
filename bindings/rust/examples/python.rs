@@ -8,7 +8,7 @@ fn main() -> Result<(), os::HostError> {
             .files(vec![("/work/double.py".into(), b"print(2 * 21)".to_vec())]),
     )?;
     let result = os.py().exec(os::python::Exec {
-        source: "import sys\nprint(sys.argv[1], input())",
+        source: "import sys\nfor line in sys.stdin:\n    print(sys.argv[1], line.strip())",
         args: &["answer:"],
         stdin: "42\n",
         ..Default::default()

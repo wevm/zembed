@@ -14,6 +14,7 @@ const Case = struct {
     expected: Text,
     extra: u32,
     input: Text = "",
+    stream_batch: ?Text = null,
     files: bool = false,
 };
 
@@ -38,6 +39,30 @@ const cases = [_]Case{
         .input = pairs(),
         .expected = "10752\n",
         .extra = 32,
+    },
+    .{
+        .name = "lines",
+        .setup = "import sys\ns = 0\n",
+        .body = "for line in sys.stdin:\n    s += int(line)\nprint(s)",
+        .input = pairs(),
+        .expected = "10752\n",
+        .extra = 32,
+        // Each block holds 256 pairs of 11 and 31. The batch has 33 blocks.
+        .stream_batch = "354816\n",
+    },
+    .{
+        .name = "jsonl",
+        .setup = "import sys\nimport json\ns = 0\n",
+        .body =
+        \\for line in sys.stdin:
+        \\    if line.strip():
+        \\        s += json.loads(line)['n']
+        \\print(s)
+        ,
+        .input = jsonLines(),
+        .expected = "1344\n",
+        .extra = 8,
+        .stream_batch = "12096\n",
     },
     .{
         .name = "pin",
@@ -105,6 +130,12 @@ fn pairs() Text {
     return input;
 }
 
+fn jsonLines() Text {
+    comptime var input: Text = "";
+    inline for (0..32) |_| input = input ++ "{\"n\":11}\r\n\n{\"n\":31}\n";
+    return input;
+}
+
 const Sample = struct { ok: bool, cpu_us: i64, wall_ns: i64, rss: u64 };
 const Context = struct { io: Io, raw: *Io.Writer, metrics: *Io.Writer, dir: Text };
 
@@ -115,9 +146,16 @@ fn run(ctx: Context, path: Text, case: Case, count: u32) !Sample {
     assert(case.expected.len * count < 16384);
     var buf: [2048]u8 = undefined;
     var source = Io.Writer.fixed(&buf);
-    try source.print("{s}for repeat in range({d}):\n", .{ case.setup, count });
-    var lines = std.mem.splitScalar(u8, case.body, '\n');
-    while (lines.next()) |line| try source.print("    {s}\n", .{line});
+    const stream = case.stream_batch != null;
+    const expected = if (count == 1) case.expected else case.stream_batch orelse case.expected;
+    if (stream) {
+        // A pipe has one cursor. Scale the number of records, not the number of passes.
+        try source.print("{s}{s}", .{ case.setup, case.body });
+    } else {
+        try source.print("{s}for repeat in range({d}):\n", .{ case.setup, count });
+        var lines = std.mem.splitScalar(u8, case.body, '\n');
+        while (lines.next()) |line| try source.print("    {s}\n", .{line});
+    }
 
     const start = Io.Timestamp.now(ctx.io, .awake);
     var child = try std.process.spawn(ctx.io, .{
@@ -129,7 +167,7 @@ fn run(ctx: Context, path: Text, case: Case, count: u32) !Sample {
         .request_resource_usage_statistics = true,
     });
     defer child.kill(ctx.io);
-    try child.stdin.?.writeStreamingAll(ctx.io, case.input);
+    for (0..if (stream) count else 1) |_| try child.stdin.?.writeStreamingAll(ctx.io, case.input);
     child.stdin.?.close(ctx.io);
     child.stdin = null;
     var output: [16384]u8 = undefined;
@@ -141,9 +179,10 @@ fn run(ctx: Context, path: Text, case: Case, count: u32) !Sample {
     const usage = child.resource_usage_statistics.rusage orelse return error.MissingUsage;
     const user = usage.utime;
     const system = usage.stime;
-    var ok = term == .exited and term.exited == 0 and len == case.expected.len * count;
-    var chunks = std.mem.window(u8, output[0..len], case.expected.len, case.expected.len);
-    while (chunks.next()) |line| ok = ok and std.mem.eql(u8, line, case.expected);
+    const repeats = if (stream) 1 else count;
+    var ok = term == .exited and term.exited == 0 and len == expected.len * repeats;
+    var chunks = std.mem.window(u8, output[0..len], expected.len, expected.len);
+    while (chunks.next()) |line| ok = ok and std.mem.eql(u8, line, expected);
     if (!ok) std.debug.print("{s} {s}: {any}, stdout={s}\n", .{
         path, case.name, term, output[0..len],
     });

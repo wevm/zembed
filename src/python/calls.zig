@@ -3,6 +3,7 @@
 const std = @import("std");
 const v = @import("value.zig");
 const ops = @import("ops.zig");
+const stream = @import("stream.zig");
 const lib = @import("lib/root.zig");
 const Value = v.Value;
 const Error = v.Error;
@@ -26,8 +27,9 @@ pub fn available(ctx: anytype, name: Bytes) Error!bool {
 
 pub fn lookup(name: Bytes) Error!Value {
     const names = [_]Bytes{
-        "abs", "all", "any", "bool", "dict", "float", "input", "int",  "len", "list",
-        "map", "max", "min", "open", "pow",  "print", "range", "repr", "str", "sum",
+        "abs", "all", "any", "bool", "dict", "float", "input", "int",   "len",  "list",
+        "map", "max", "min", "next", "open", "pow",   "print", "range", "repr", "str",
+        "sum",
     };
     for (names) |key| if (eq(key, name)) return .{ .builtin = name };
     const errors = [_]Error{ error.ValueError, error.TypeError, error.RuntimeError, error.IndexError, error.KeyError, error.FileNotFoundError, error.PermissionError, error.AssertionError, error.ZeroDivisionError, error.ImportError, error.NameError, error.OverflowError };
@@ -59,12 +61,26 @@ pub fn invoke(ctx: anytype, target: Value, args: []const Value, keyword: Bytes) 
         return ctx.push(.none);
     }
     if (eq(name, "open")) return open(ctx, args);
+    if (eq(name, "next")) {
+        if (args.len < 1 or args.len > 2) return error.TypeError;
+        const line = try stream.line(ctx, try stream.cursor(ctx, args[0]));
+        if (line.len != 0) return ctx.push(.{ .str = line });
+        if (args.len == 2) return ctx.push(args[1]);
+        return error.StopIteration;
+    }
+    if (eq(name, "list") and args.len == 1 and (args[0] == .file or args[0] == .stream)) {
+        return ctx.push(try stream.read(ctx, try stream.cursor(ctx, args[0]), "readlines", &.{}));
+    }
     if (eq(name, "input")) {
-        if (args.len != 0) return error.TypeError;
-        if (ctx.stdin.len == 0) return error.EOFError;
-        const line = std.mem.sliceTo(ctx.stdin, '\n');
-        ctx.stdin = ctx.stdin[@min(ctx.stdin.len, line.len + 1)..];
-        return ctx.push(.{ .str = std.mem.trimEnd(u8, line, "\r") });
+        if (args.len > 1) return error.TypeError;
+        if (args.len == 1) {
+            const prompt = try ops.format(ctx, args[0], false);
+            try ctx.charge(prompt.len);
+            try ctx.stdout.write(prompt);
+        }
+        const line = try stream.line(ctx, &ctx.stdin);
+        if (line.len == 0) return error.EOFError;
+        return ctx.push(.{ .str = std.mem.trimEnd(u8, line, "\n") });
     }
     if (eq(name, "sum")) {
         if (args.len == 0 or args.len > 2) return error.TypeError;
@@ -104,25 +120,17 @@ fn method(ctx: anytype, a: Value, name: Bytes, args: []const Value) Error!void {
                 file.closed = true;
                 return ctx.push(.none);
             }
-            if (eq(name, "read") and args.len == 0 and eq(file.mode, "r")) {
-                try ctx.push(.{ .str = file.data });
-                file.data = "";
-                return;
-            }
-            if (!eq(name, "write") or eq(file.mode, "r")) return error.OSError;
+            if (eq(file.mode, "r")) return ctx.push(try stream.read(ctx, &file.data, name, args));
+            if (!eq(name, "write")) return error.OSError;
             if (args.len != 1 or args[0] != .str) return error.TypeError;
             const result = Value{ .int = try ops.len(args[0]) };
             return ctx.issue(.append, file.path, args[0].str, .{ .result = result });
         },
-        .stream => |stream| {
-            if (eq(stream, "stdin") and eq(name, "read") and args.len == 0) {
-                try ctx.push(.{ .str = ctx.stdin });
-                ctx.stdin = "";
-                return;
-            }
-            if (eq(stream, "stdin") or !eq(name, "write")) return error.OSError;
+        .stream => |channel| {
+            if (eq(channel, "stdin")) return ctx.push(try stream.read(ctx, &ctx.stdin, name, args));
+            if (!eq(name, "write")) return error.OSError;
             if (args.len != 1 or args[0] != .str) return error.TypeError;
-            const out = if (eq(stream, "stderr")) &ctx.stderr else &ctx.stdout;
+            const out = if (eq(channel, "stderr")) &ctx.stderr else &ctx.stdout;
             try out.write(args[0].str);
             return ctx.push(.{ .int = try ops.len(args[0]) });
         },

@@ -18,6 +18,7 @@ pub const Error = error{
     OSError,
     RuntimeError,
     EOFError,
+    StopIteration,
     AssertionError,
     Busy,
     Stale,

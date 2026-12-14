@@ -1,0 +1,15 @@
+engine,case,round,count,cpu_us,wall_ns,rss_bytes,ok
+zembed,lines,1,1,358,457978,765952,true
+zembed,lines,1,33,2805,2895756,819200,true
+zembed,lines,2,33,3026,3150039,815104,true
+zembed,lines,2,1,262,350651,765952,true
+zembed,lines,3,1,278,375008,765952,true
+zembed,lines,3,33,2780,2919973,815104,true
+zembed,lines,4,33,2952,3072847,819200,true
+zembed,lines,4,1,299,389460,765952,true
+zembed,lines,5,1,318,419903,765952,true
+zembed,lines,5,33,2949,3057114,815104,true
+zembed,lines,6,33,2881,3001037,815104,true
+zembed,lines,6,1,263,342999,765952,true
+zembed,lines,7,1,313,409725,765952,true
+zembed,lines,7,33,2857,2958161,815104,true

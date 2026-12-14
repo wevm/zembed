@@ -32,6 +32,7 @@ type Case = {
   files?: Record<string, string>
   name: string
   requests?: readonly string[]
+  rustpython?: boolean
   stdin?: string
 }
 
@@ -66,18 +67,22 @@ function worker(target: Target) {
   }
 }
 
-function reference(item: Case) {
+function reference(item: Case, embedded?: string) {
   const cwd = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'python-diff-')))
   try {
     for (const [name, data] of Object.entries(item.files ?? {})) {
       fs.writeFileSync(path.join(cwd, name), data)
     }
-    const run = child.spawnSync(python, [...flags, ...item.args], {
-      cwd,
-      encoding: 'utf8',
-      input: item.stdin ?? '',
-      timeout: 10_000,
-    })
+    const run = child.spawnSync(
+      embedded ?? python,
+      embedded ? item.args : [...flags, ...item.args],
+      {
+        cwd,
+        encoding: 'utf8',
+        input: item.stdin ?? '',
+        timeout: 10_000,
+      },
+    )
     assert.ifError(run.error)
     assert.equal(run.signal, null)
     assert.equal(run.status, item.code, run.stderr)
@@ -102,6 +107,19 @@ sys.exit(7)`
 const script = `import sys
 print(__name__, __file__, sys.argv[0], sys.argv[1])
 sys.stdout.write(sys.stdin.read())`
+const lines = `import sys
+stream = sys.stdin
+print(stream.read(0), sys.stdin.readline(0))
+print(stream.read(1), sys.stdin.readline(2), input('rest: '))
+for line in stream:
+    print('line:', line)
+    print('next:', sys.stdin.readline(20))
+print(stream.read(), len(stream.readlines()))
+try:
+    input('end: ')
+except EOFError:
+    print('eof')`
+const text = 'λaβcd\n\nsecond\nlast'
 const delayed = `open('log', 'a').write('start')
 import cold
 import cold
@@ -114,32 +132,161 @@ const cases: readonly Case[] = [
   { name: 'command', args: ['-c', command, 'two words'], stdin: 'hello\n', code: 7 },
   {
     name: 'conditional file summary',
-    args: ['-c', `import os
+    args: [
+      '-c',
+      `import os
 s = ''
 for p in ['a', 'missing', 'b']:
     s += open(p).read() if os.path.exists(p) else ''
     s += '|'
-open('summary', 'w').write(s)`],
+open('summary', 'w').write(s)`,
+    ],
     files: { a: '11', b: '31' },
-    requests: ['read a', 'read a', 'read missing', 'read b', 'read b', 'write summary', 'append summary'],
+    requests: [
+      'read a',
+      'read a',
+      'read missing',
+      'read b',
+      'read b',
+      'write summary',
+      'append summary',
+    ],
     code: 0,
   },
   {
     name: 'flushed appends',
-    args: ['-c', `f = open('log', 'a')
+    args: [
+      '-c',
+      `f = open('log', 'a')
 for s in ['11', '|', '31']:
     f.write(s)
     f.flush()
-f.close()`],
+f.close()`,
+    ],
     requests: ['append log', 'append log', 'append log', 'append log'],
     code: 0,
   },
-  { name: 'implicit stdin', args: [], stdin: 'import sys\nprint(sys.argv[0])', code: 0 },
+  {
+    name: 'implicit stdin',
+    args: [],
+    code: 0,
+    stdin: 'import sys\nprint(sys.argv[0], sys.stdin.read())',
+  },
   {
     name: 'explicit stdin',
     args: ['-', 'arg'],
     code: 0,
-    stdin: 'import sys\nprint(sys.argv[0], sys.argv[1])',
+    stdin: 'import sys\nprint(sys.argv[0], sys.argv[1], sys.stdin.readline())',
+  },
+  { name: 'command lines', args: ['-c', lines], stdin: text, code: 0, rustpython: true },
+  {
+    name: 'JSON lines',
+    args: [
+      '-c',
+      `import sys
+import json
+s = 0
+for line in sys.stdin:
+    if line.strip():
+        s += json.loads(line)['n']
+print(s)`,
+    ],
+    stdin: '{"n":11}\r\n\n{"n":31}',
+    code: 0,
+    rustpython: true,
+  },
+  {
+    name: 'text handles and exhausted iterators',
+    args: [
+      '-c',
+      `import sys
+f = open('data')
+print(next(f), next(sys.stdin))
+print(f.readlines(2), sys.stdin.readlines(4))
+print(list(f), list(sys.stdin))
+print(next(f, 'done'))
+try:
+    next(sys.stdin)
+except StopIteration:
+    print('end')`,
+    ],
+    files: { data: 'a\r\nλ\rb\nlast' },
+    stdin: 'a\r\nλ\rb\nlast',
+    requests: ['read data'],
+    code: 0,
+    rustpython: true,
+  },
+  {
+    name: 'bad row preserves following input',
+    args: [
+      '-c',
+      `import sys
+s = 0
+try:
+    for line in sys.stdin:
+        s += int(line)
+except ValueError:
+    print(s, line, input())`,
+    ],
+    stdin: '11\n-4\nbad\n31',
+    code: 0,
+    rustpython: true,
+  },
+  {
+    name: 'script lines',
+    args: ['lines.py'],
+    files: { 'lines.py': lines },
+    requests: ['read lines.py'],
+    stdin: text,
+    code: 0,
+  },
+  {
+    name: 'module lines',
+    args: ['-m', 'lines'],
+    files: { 'lines.py': lines },
+    requests: ['read lines.py'],
+    stdin: text,
+    code: 0,
+  },
+  {
+    name: 'prompt at eof',
+    args: ['-c', "print(input('first: '))\ninput('again: ')"],
+    stdin: 'no newline',
+    code: 1,
+    exception: 'EOFError',
+  },
+  {
+    name: 'stdin remaining lines',
+    args: [
+      '-c',
+      `import sys
+print(input())
+for line in sys.stdin.readlines():
+    print('line:', line)
+print(sys.stdin.read(1))`,
+    ],
+    stdin: text,
+    code: 0,
+  },
+  {
+    name: 'file cursors',
+    rustpython: true,
+    args: [
+      '-c',
+      `f = open('data')
+print(f.readline(0), f.read(0), f.readline(1), f.read(2))
+g = open('data')
+print(g.readline(), f.readline(20))
+for line in f:
+    print('line:', line)
+    print('next:', f.read(2))
+for line in g.readlines():
+    print('remaining:', line)
+print(f.read(-1), g.readline(), len(f.readlines()))`,
+    ],
+    files: { data: text },
+    requests: ['read data', 'read data'],
+    code: 0,
   },
   {
     name: 'script',
@@ -233,6 +380,8 @@ print('after')`,
 
 async function compare(host: ReturnType<typeof worker>, item: Case) {
   const expected = reference(item)
+  if (item.rustpython && process.env.RUSTPYTHON)
+    assert.deepEqual(reference(item, process.env.RUSTPYTHON), expected)
   for (const alias of ['python', 'python3']) {
     const files = { ...item.files }
     let event = await host.send({ argv: [alias, ...item.args], stdin: item.stdin ?? '' })

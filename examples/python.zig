@@ -16,11 +16,12 @@ pub fn main(init: std.process.Init) !void {
         \\with open('log', 'w') as f:
         \\    f.write(sys.argv[1])
         \\with open('log', 'a') as f:
-        \\    f.write(input())
+        \\    for line in sys.stdin:
+        \\        f.write(line.strip())
         \\print(open('log').read())
         ,
         .args = &.{"4"},
-        .stdin = "2\n",
+        .stdin = "\n2",
     });
     defer result.deinit();
     try expect(result.code == 0);
