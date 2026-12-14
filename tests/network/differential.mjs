@@ -179,6 +179,9 @@ async function run() {
     [{ request: { ...request, url: 'https://other.test/' } }, 0, 'denied'],
     [{ request: { ...request, headers: [['Host', 'other.test']] } }, 0, 'denied'],
     [{ argv: ['curl', 'http://local.test/end'] }, 0, 'denied'],
+    [{ ...post, stdin: '00f' }, 0, 'invalid'],
+    [{ ...post, stdin: '0g' }, 0, 'invalid'],
+    [{ ...post, stdin: 'G0' }, 0, 'invalid'],
     [{ ...post, methods: ['GET'] }, 0, 'unsupported'],
     [{ ...post, maxRequestBytes: 5 }, 0, 'limit'],
     [{ argv: ['wget', '-qO-', `${origin}/blocked`] }, 1, 'denied'],
@@ -191,6 +194,9 @@ async function run() {
   for (const [options, count, expected] of cases) {
     assert.deepEqual((await compare(options, count)).value, expected)
   }
+  // The complete plan identifies a journal entry, even when the input uses upper case.
+  const upper = await compare({ ...post, stdin: post.stdin.toUpperCase() }, 2)
+  for (const raw of upper.plans) assert.equal(JSON.parse(raw).body, post.stdin)
   await oracle(post, 2)
   await oracle({
     argv: ['curl', '-sS', '-T', '-', end], methods: ['PUT'], stdin: binary.toString('hex'),
@@ -227,7 +233,7 @@ async function run() {
   }, 1)
   assert.equal(result.requests[0].type, 'application/x-git-receive-pack-request')
   assert.ok(result.value.includes('ok refs/tags/pushed\n'))
-  process.stdout.write(`${cases.length + 7} cases passed: native, Wasm, curl, wget, Git v0.\n`)
+  process.stdout.write(`${cases.length + 8} cases passed: native, Wasm, curl, wget, Git v0.\n`)
 }
 
 try {

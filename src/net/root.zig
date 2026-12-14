@@ -141,10 +141,18 @@ pub const Exchange = struct {
     /// Keep the same journal identity across the native and Wasm hosts.
     pub fn write(self: Exchange, out: *std.Io.Writer) std.Io.Writer.Error!void {
         const r = self.request;
-        try out.print("{{\"url\":{f},\"method\":{f},\"headers\":{f},\"body\":\"{x}\"," ++
-            "\"follow\":{},\"maxResponseBytes\":{d}}}", .{
+        try out.print("{{\"url\":{f},\"method\":{f},\"headers\":{f},\"body\":\"", .{
             std.json.fmt(r.url, .{}), std.json.fmt(r.method, .{}), std.json.fmt(r.headers, .{}),
-            r.body,                   r.follow,                    self.remaining.response,
+        });
+        // Admission bounds the body to 1 MiB. Reserve once instead of writing each digit.
+        const digits = "0123456789abcdef";
+        const hex = try out.writableSlice(2 * r.body.len);
+        for (r.body, 0..) |byte, i| {
+            hex[2 * i] = digits[byte >> 4];
+            hex[2 * i + 1] = digits[byte & 15];
+        }
+        try out.print("\",\"follow\":{},\"maxResponseBytes\":{d}}}", .{
+            r.follow, self.remaining.response,
         });
     }
 

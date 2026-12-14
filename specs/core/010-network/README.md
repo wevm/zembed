@@ -84,6 +84,33 @@ The owner charges each fresh dispatch against one counter across jobs, scopes an
 zig build test-native examples
 ```
 
+### Compare a live host with a pinned shell
+
+The [loopback comparison](../../../bench/network/matched.md) runs a reference shell and
+`Os.net.request` against local fixtures. The SDK host grants only `local.test` and uses SQLite.
+Both transports map the logical HTTPS origin to loopback without DNS or credentials.
+
+The [hop test](../../../tests/network/hops.ts) checks HEAD metadata, a wget header and binary PUT.
+The SDK also follows a 307, charges both bodies, refuses short budgets and times out a withheld reply.
+Reopening the journal preserves eight reservations and sends nothing.
+
+The [remote test](../../../tests/network/remote.mjs) captures four exchanges from a clone and push.
+The SDK sends the same packets to a second Git repository. Both repositories publish the same ref.
+The reference shell owns negotiation and checkout. The SDK owns only the HTTP exchanges.
+
+The [cancellation test](../../../tests/network/cancel.ts) uses TLS. It aborts after the server accepts
+a binary POST or publishes a Git tag. Each socket closes before the owner exits. A new owner reports
+`uncertain` without a second send, even with one unused reservation.
+
+```sh
+# Prepare the sibling checkout and reference binary as in bench/network/matched.md.
+zig build wasm-net
+python3 bench/network/build.py
+node --import ./bindings/ts/scripts/resolve.ts tests/network/hops.ts
+node --import ./bindings/ts/scripts/resolve.ts tests/network/remote.mjs
+node --import ./bindings/ts/scripts/resolve.ts tests/network/cancel.ts
+```
+
 ### Reopen the same SQLite file in three hosts
 
 The Zig program leaves a binary response, a timeout and a pending claim. Rust and

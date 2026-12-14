@@ -28,7 +28,21 @@ const Input = struct {
 
 fn decode(gpa: std.mem.Allocator, hex: []const u8) ![]const u8 {
     if (hex.len > 2 << 20) return error.Limit;
-    return std.fmt.hexToBytes(try gpa.alloc(u8, hex.len / 2), hex);
+    if (hex.len % 2 != 0) return error.Invalid;
+    const digits = comptime blk: {
+        @setEvalBranchQuota(3000);
+        var table: [256]u8 = undefined;
+        for (&table, 0..) |*value, c| value.* = std.fmt.charToDigit(@intCast(c), 16) catch 255;
+        break :blk table;
+    };
+    const body = try gpa.alloc(u8, hex.len / 2);
+    for (body, 0..) |*byte, i| {
+        const high = digits[hex[2 * i]];
+        const low = digits[hex[2 * i + 1]];
+        if (high | low > 15) return error.Invalid;
+        byte.* = high << 4 | low;
+    }
+    return body;
 }
 
 fn plan(gpa: std.mem.Allocator, bytes: []const u8, out: *std.Io.Writer) !void {
