@@ -1,0 +1,29 @@
+{
+  "file": "specs/core/009-recovery/lean/Recovery.lean",
+  "code": [
+    {
+      "id": "retain_checkpoint",
+      "breaks": "R1",
+      "find": ".reserved, .checkpoint => some .ready",
+      "replace": ".reserved, .checkpoint => some .reserved"
+    },
+    {
+      "id": "claim_owned",
+      "breaks": "R2",
+      "find": ".released, .claim => some .ready",
+      "replace": ".ready, .claim => some .ready"
+    },
+    {
+      "id": "free_takeover",
+      "breaks": "R3",
+      "find": "e = .finish ∨ e = .takeover",
+      "replace": "e = .finish"
+    },
+    {
+      "id": "reopen",
+      "breaks": "R4",
+      "find": "| _, _ => none",
+      "replace": "| .terminal, .spawn => some .ready\n  | _, _ => none"
+    }
+  ]
+}

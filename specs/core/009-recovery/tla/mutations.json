@@ -1,0 +1,33 @@
+{
+  "file": "src/recovery/protocol.zig",
+  "code": [
+    {
+      "id": "drop_checkpoint",
+      "breaks": "R1",
+      "find": ".checkpoint => if (state == .reserved) .ready else return null,",
+      "replace": ".checkpoint => return null,",
+      "check": ["sim", "-Dseeds=1"]
+    },
+    {
+      "id": "drop_claim",
+      "breaks": "R2",
+      "find": ".claim => if (state == .released) .ready else return null,",
+      "replace": ".claim => return null,",
+      "check": ["sim", "-Dseeds=1"]
+    },
+    {
+      "id": "drop_takeover",
+      "breaks": "R3",
+      "find": "state == .ready or state == .reserved",
+      "replace": "state == .ready",
+      "check": ["sim", "-Dseeds=1"]
+    },
+    {
+      "id": "drop_finish",
+      "breaks": "R4",
+      "find": ".finish => if (state == .reserved) .terminal else return null,",
+      "replace": ".finish => return null,",
+      "check": ["sim", "-Dseeds=1"]
+    }
+  ]
+}

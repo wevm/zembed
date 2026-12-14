@@ -13,6 +13,8 @@ import * as Policy from './internal/Policy.js'
 import type { Command, Filesystem, JavaScript, Shell as ShellProgram } from './programs/index.js'
 import type { Shell } from './Shell.js'
 
+export { createStored, restore } from './Recovery.js'
+
 /** Effective grants for this view. */
 export type Capabilities = {
   /** Installed command names, absent on machines without commands. */

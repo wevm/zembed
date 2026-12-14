@@ -3,6 +3,7 @@
 //! Command views enforce kernel K1 at admission and request K5 cancellation between polls.
 const std = @import("std");
 const backend = @import("backend");
+const recovery = @import("recovery.zig");
 const volume = @import("files");
 const python_vm = @import("python_vm");
 const shell = @import("shell");
@@ -1160,6 +1161,29 @@ pub const Os = struct {
     sh: *const Shell,
     command: *const Command,
     capabilities: Capabilities,
+
+    pub const Store = recovery.Store;
+    pub const MemoryStore = recovery.MemoryStore;
+    pub const StoredOwner = recovery.Owner;
+
+    /// Create a new stored machine. The store must outlive the owner.
+    pub fn createStored(
+        gpa: Allocator,
+        io: Io,
+        options: StoredOwner.Create,
+    ) recovery.Error!StoredOwner {
+        return StoredOwner.open(gpa, io, options, null);
+    }
+
+    /// Claim a stored machine under current grants. Only explicit takeover replaces a live owner.
+    pub fn restore(gpa: Allocator, io: Io, options: StoredOwner.Restore) recovery.Error!StoredOwner {
+        return StoredOwner.open(gpa, io, .{
+            .store = options.store,
+            .id = options.id,
+            .grants = options.grants,
+            .fuel = options.fuel,
+        }, options.takeover);
+    }
 
     const Names = []const []const u8;
     const Admission = Error || volume.Error || kernel.Error;

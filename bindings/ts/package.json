@@ -52,7 +52,8 @@
     "./zembed-cell-web.wasm": "./src/internal/zembed-cell-web.wasm",
     "./zembed-cell-web-ts.wasm": "./src/internal/zembed-cell-web-ts.wasm",
     "./zembed-fs.wasm": "./src/internal/zembed-fs.wasm",
-    "./zembed-jobs.wasm": "./src/internal/zembed-jobs.wasm"
+    "./zembed-jobs.wasm": "./src/internal/zembed-jobs.wasm",
+    "./zembed-recovery.wasm": "./src/internal/zembed-recovery.wasm"
   },
   "engines": {
     "node": ">=23.6"

@@ -63,10 +63,21 @@ fn emit(state: *State) kernel.Action {
 
 /// Offers borrow the kernel's process image until the next poll of this stage.
 pub fn poll(ctx: *kernel.Context) kernel.Action {
+    return pollUtility(ctx, false);
+}
+
+/// The stored registry links only the argument-free tag 1 cat continuation.
+pub fn pollCat(ctx: *kernel.Context) kernel.Action {
+    if (!eq(ctx.name, "cat") or ctx.args.len != 0 or ctx.host != null) return .fail;
+    return pollUtility(ctx, true);
+}
+
+fn pollUtility(ctx: *kernel.Context, comptime cat_only: bool) kernel.Action {
     if (ctx.state.len < @sizeOf(State) or ctx.broken) return .fail;
     const state: *State = @ptrCast(ctx.state.ptr);
-    const cat = eq(ctx.name, "cat");
+    const cat = cat_only or eq(ctx.name, "cat");
     if (ctx.initial) {
+        if (cat_only) return .{ .read = state.input.len };
         if (!utils.supportsOptions(ctx.name, ctx.args)) return .fail;
         if (cat) for (ctx.args) |arg| {
             if (!eq(arg, "-")) return .fail;
@@ -100,4 +111,30 @@ pub fn poll(ctx: *kernel.Context) kernel.Action {
         2 => return if (ctx.count == state.errors) .{ .exit = state.status } else .fail,
         else => return .fail,
     }
+}
+
+/// A finite cat offers its entire last read to a sink that accepts the full chunk.
+/// No other utility, partial acknowledgment or diagnostic has this continuation.
+pub fn catStage(bytes: []align(8) const u8, input: []const u8) ?u8 {
+    const state: *const State = @ptrCast(bytes.ptr);
+    if (state.size != 0 or state.errors != 0 or state.status != 0 or state.output.sent != 0)
+        return null;
+    if (state.stage == 0 and state.output.total == 0) return 0;
+    if (state.stage != 1 or state.output.total != input.len or input.len == 0) return null;
+    if (!std.mem.eql(u8, state.output.bytes[0..input.len], input)) return null;
+    return 1;
+}
+
+/// Rebuild the live tag 1 cat fields. Never persist scratch or unused buffer tails.
+pub fn resumeCat(bytes: []align(8) u8, stage: u8, input: []const u8) void {
+    const state: *State = @ptrCast(bytes.ptr);
+    std.debug.assert(stage <= 1);
+    std.debug.assert(input.len <= state.output.bytes.len);
+    state.stage = stage;
+    state.size = 0;
+    state.status = 0;
+    state.errors = 0;
+    state.output.sent = 0;
+    state.output.total = if (stage == 1) @intCast(input.len) else 0;
+    if (stage == 1) @memcpy(state.output.bytes[0..input.len], input);
 }

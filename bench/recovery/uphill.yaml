@@ -1,0 +1,24 @@
+# Category fragment for .agents/uphill/uphill.yaml. Compare subjects within one host.
+recovery:
+  title: "Durable recovery"
+  description: "Resume serial batches from SQLite in a fresh process and check every output byte."
+  run: |
+    set -e
+    make -C bench/recovery
+    (cd bench/recovery && taskset -c "${RECOVERY_CPU:-2}" node run.mjs 20)
+  recovery-size: { title: "Stripped engine", description: "Keep the recovery module small." }
+  recovery-1-p50: { title: "One, median", description: "Resume one job promptly." }
+  recovery-1-p95: { title: "One, p95", description: "Bound slow resumes for one job." }
+  recovery-1-cpu: { title: "One, CPU", description: "Use little CPU to resume one job." }
+  recovery-1-rss: { title: "One, RSS", description: "Keep peak resident memory small for one job." }
+  recovery-1-retained: { title: "One, head", description: "Keep one terminal head compact." }
+  recovery-10-p50: { title: "Ten, median", description: "Resume ten jobs promptly." }
+  recovery-10-p95: { title: "Ten, p95", description: "Bound slow resumes for ten jobs." }
+  recovery-10-cpu: { title: "Ten, CPU", description: "Use little CPU to resume ten jobs." }
+  recovery-10-rss: { title: "Ten, RSS", description: "Limit resident memory for ten jobs." }
+  recovery-10-retained: { title: "Ten, heads", description: "Keep ten terminal heads compact." }
+  recovery-50-p50: { title: "Fifty, median", description: "Resume fifty jobs promptly." }
+  recovery-50-p95: { title: "Fifty, p95", description: "Bound slow resumes for fifty jobs." }
+  recovery-50-cpu: { title: "Fifty, CPU", description: "Use little CPU to resume fifty jobs." }
+  recovery-50-rss: { title: "Fifty, RSS", description: "Limit resident memory for fifty jobs." }
+  recovery-50-retained: { title: "Fifty, heads", description: "Keep fifty terminal heads compact." }

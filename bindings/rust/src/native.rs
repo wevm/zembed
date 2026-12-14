@@ -137,6 +137,63 @@ impl Job {
     }
 }
 
+// SAFETY: The fixed-width arguments match src/recovery/bridge.zig.
+unsafe extern "C" {
+    fn recovery_run(
+        buffer: *mut u8,
+        op: u32,
+        head_len: u32,
+        input_len: u32,
+        fuel: u32,
+        grants: u32,
+    ) -> u32;
+}
+
+pub(crate) fn recover<'a>(
+    buffer: &'a mut [u8],
+    op: u32,
+    head_len: u32,
+    input_len: u32,
+    options: crate::recovery::Options<'_>,
+) -> Result<&'a [u8], crate::recovery::Error> {
+    use crate::recovery::{CAPACITY, Error, MAX_HEAD};
+    if buffer.len() != CAPACITY as usize || head_len > MAX_HEAD {
+        return Err(Error::Storage);
+    }
+    // SAFETY: The bridge borrows this exclusive 16 KiB buffer only until return. It validates
+    // both lengths before indexing. The checked output slice cannot outlive the borrow.
+    let status = unsafe {
+        recovery_run(
+            buffer.as_mut_ptr(),
+            op,
+            head_len,
+            input_len,
+            options.fuel,
+            options.grants,
+        )
+    };
+    match status {
+        0 => {
+            let Some((size, bytes)) = buffer.split_first_chunk::<4>() else {
+                return Err(Error::Storage);
+            };
+            let len = u32::from_le_bytes(*size);
+            if !(1..=MAX_HEAD).contains(&len) {
+                return Err(Error::Storage);
+            }
+            bytes.get(..len as usize).ok_or(Error::Storage)
+        }
+        1 => Err(Error::Invalid),
+        2 => Err(Error::NotFound),
+        3 => Err(Error::Busy),
+        4 => Err(Error::OwnershipLost),
+        5 => Err(Error::NotCheckpointable),
+        6 => Err(Error::PermissionDenied),
+        8 => Err(Error::Limited),
+        _ => Err(Error::Storage),
+    }
+}
+
 #[repr(C)]
 struct RawReply {
     status: u32,
