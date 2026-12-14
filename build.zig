@@ -403,6 +403,8 @@ pub fn build(b: *std.Build) void {
             "--enable-bulk-memory-opt",          "--enable-call-indirect-overlong", "--enable-extended-const", "--enable-multivalue", "--enable-mutable-globals",
             "--enable-nontrapping-float-to-int", "--enable-sign-ext",               "--enable-simd",
         });
+        // Rebuild control flow after inlining the shell and its stream utilities.
+        if (index == 1) shrink.addArgs(&.{ "--flatten", "--rereloop", "-Oz", "--reorder-functions" });
         shrink.addArtifactArg(files);
         shrink.addArg("-o");
         const filename = b.fmt("{s}.wasm", .{name});

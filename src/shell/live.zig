@@ -38,6 +38,10 @@ pub const Run = struct {
         const self = try fixed.allocator().create(Run);
         self.* = .{ .fixed = fixed.*, .state = undefined, .commands = commands };
         const gpa = self.fixed.allocator();
+        if (options.rights == 0) {
+            self.state = try runtime.init(gpa, options);
+            return self;
+        }
         var owned = options;
         inline for (.{ "cwd", "read", "write" }) |field|
             @field(owned.access, field) = try gpa.dupe(u8, @field(options.access, field));
@@ -91,6 +95,7 @@ pub const Run = struct {
             const slot = self.host.pending orelse continue;
             const file = job.pending(slot) orelse return error.Limit;
             if (mounted(file.path)) {
+                if (self.state.options.rights == 0) return error.Denied;
                 self.request = .{
                     .op = switch (file.kind) {
                         .read => .read,
@@ -109,9 +114,15 @@ pub const Run = struct {
         }
         const result = job.wait();
         if (result.truncated or result.status != .exited) return error.Limit;
-        self.state.out.writeAll(result.stdout) catch return error.Limit;
-        self.state.err.writeAll(result.stderr) catch return error.Limit;
+        assert(result.fuel <= self.state.fuel);
         self.state.fuel -= result.fuel;
+        if (self.state.options.rights == 0) {
+            try self.state.send(.stdout, result.stdout);
+            try self.state.send(.stderr, result.stderr);
+        } else {
+            self.state.out.writeAll(result.stdout) catch return error.Limit;
+            self.state.err.writeAll(result.stderr) catch return error.Limit;
+        }
         const words = self.commands[0].words;
         self.state.stop = self.end == 1 and words.len != 0 and std.mem.eql(u8, words[0].text, "exit");
         if (!self.state.stop or words.len > 1) self.state.status = result.code.?;
@@ -128,7 +139,9 @@ pub const Run = struct {
                 while (self.commands[self.end - 1].next == .pipe) self.end += 1;
                 var cmd = self.commands[0];
                 if (self.enabled) {
-                    if (cmd.words.len != 0 and runtime.assignment(cmd.words[0]) != null) {
+                    if (self.end == 1 and self.state.options.rights == 0) {
+                        try self.state.single(try self.state.stage(cmd, false));
+                    } else if (cmd.words.len != 0 and runtime.assignment(cmd.words[0]) != null) {
                         // Keep variables below the job mark, even for a redirected assignment.
                         assert(self.end == 1);
                         try self.state.assign(cmd.words);

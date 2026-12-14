@@ -114,16 +114,7 @@ pub fn Result(comptime execute: bool) type {
 
 pub fn registered(name: Bytes) bool {
     // Utility registration alone does not supply targets, snapshots, facts or entropy.
-    return contains(&.{
-        ":",        "exit",     "cat",     "echo",      "env",       "false",     "printenv",  "printf", "true",
-        "basename", "dirname",  "expr",    "factor",    "numfmt",    "seq",       "jq",        "sed",    "awk",
-        "gawk",     "mawk",     "nawk",    "grep",      "egrep",     "fgrep",     "rg",        "sort",   "uniq",
-        "wc",       "head",     "tail",    "cut",       "tr",        "rev",       "tac",       "nl",     "paste",
-        "expand",   "unexpand", "fold",    "column",    "fmt",       "base32",    "base64",    "b2sum",  "cksum",
-        "md5",      "md5sum",   "sha1sum", "sha224sum", "sha256sum", "sha384sum", "sha512sum", "shasum", "strings",
-        "xxd",      "od",       "hexdump", "dd",        "gzip",      "gunzip",    "zcat",      "sleep",  "ls",
-        "rm",
-    }, name);
+    return contains(&.{ ":", "exit", "ls", "rm" }, name) or utils.stream(name);
 }
 
 fn equal(a: Bytes, b: Bytes) bool {
@@ -164,20 +155,12 @@ pub fn run(allocator: Allocator, options: Options, comptime execute: bool) Error
         },
         .dispatch => {
             if (!execute) return error.Unsupported;
-            if (scan.mounted) {
-                var result: Execution = .{ .storage = storage, .stdout = "", .stderr = "", .exit_code = 0 };
-                var owned = options;
-                owned.source = source;
-                try result.drive(try live.Run.start(&fixed, commands, owned));
-                return result;
-            }
-            const output = try runtime.execute(gpa, commands, options);
-            return .{
-                .stdout = output.stdout,
-                .stderr = output.stderr,
-                .exit_code = output.status,
-                .storage = storage,
-            };
+            var result: Execution = .{ .storage = storage, .stdout = "", .stderr = "", .exit_code = 0 };
+            var owned = options;
+            owned.source = source;
+            if (!scan.mounted) owned.rights = 0;
+            try result.drive(try live.Run.start(&fixed, commands, owned));
+            return result;
         },
     }
 }

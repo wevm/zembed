@@ -53,6 +53,13 @@ pub fn supports(name: []const u8) bool {
     return false;
 }
 
+pub fn stream(name: []const u8) bool {
+    inline for (stream_groups) |group| {
+        for (group.names) |key| if (std.mem.eql(u8, key, name)) return true;
+    }
+    return false;
+}
+
 fn bounded(args: c.Args) bool {
     if (args.len > 4096) return false;
     for (args) |arg| if (arg.len > 1 << 20) return false;

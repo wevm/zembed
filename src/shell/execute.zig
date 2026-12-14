@@ -11,7 +11,6 @@ const Word = grammar.Word;
 const Command = grammar.Command;
 const Allocator = std.mem.Allocator;
 const capacity = 65536;
-const assert = std.debug.assert;
 
 pub const Options = struct {
     source: Bytes,
@@ -177,7 +176,7 @@ pub const State = struct {
         return self.gpa.dupe(u8, reply.data);
     }
 
-    fn send(self: *State, target: Destination, bytes: Bytes) Error!void {
+    pub fn send(self: *State, target: Destination, bytes: Bytes) Error!void {
         if (bytes.len == 0) return;
         try self.charge(bytes.len);
         switch (target) {
@@ -274,35 +273,4 @@ pub fn init(gpa: Allocator, options: Options) Error!State {
         .stderr = try buffer(gpa),
         .scratch = try buffer(gpa),
     };
-}
-
-pub fn execute(gpa: Allocator, commands: []const Command, options: Options) Error!pipeline.Result {
-    var state = try init(gpa, options);
-    var enabled = true;
-    var first: u32 = 0;
-    for (commands, 0..) |cmd, i| {
-        if (cmd.next == .pipe) continue;
-        assert(first <= i);
-        if (enabled) {
-            if (first == i) {
-                try state.single(try state.stage(cmd, false));
-            } else {
-                const stages = try gpa.alloc(pipeline.Stage, i + 1 - first);
-                for (commands[first .. i + 1], stages) |stage, *call| call.* = try state.stage(stage, true);
-                const result = try pipeline.run(gpa, stages, options.tree, options.access, &state.fuel);
-                try state.send(.stdout, result.stdout);
-                try state.send(.stderr, result.stderr);
-                state.status = result.status;
-            }
-            if (state.stop) break;
-        }
-        enabled = switch (cmd.next) {
-            .and_if => state.status == 0,
-            .or_if => state.status != 0,
-            .seq, .end => true,
-            .pipe => unreachable,
-        };
-        first = @intCast(i + 1);
-    }
-    return .{ .stdout = state.out.buffered(), .stderr = state.err.buffered(), .status = state.status };
 }
