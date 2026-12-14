@@ -1,290 +1,154 @@
-# Zembed benchmarks
+# Benchmarks
 
-[OS programs](#os-programs) · [Code Mode](#code-mode-benchmarks) · [Private filesystem](#private-filesystem) ·
-[CI checks](#uphill-compares-each-workload-separately)
+[JavaScript](#javascript) · [Shell](#shell) · [Python](#python) · [Commands](#commands) · [Network](#network) · [Filesystem](#filesystem)
 
-## OS programs
+Each row compares medians on Linux x86-64. **Zembed vs best** divides the lowest competing median by zembed’s before rounding. Above 1× favors zembed. N/A means no comparable result.
 
-The [shell](shell/programs.md), [Python CLI](python/programs.md) and [library](pylib/programs.md)
-tables compare median CPU, elapsed time and peak RSS for each program on one core.
-Native led all three measures on 30 shell, 20 Python CLI and 18 library workloads.
-Dash was smaller. CPython beat Node/Wasm on all six JSON workloads.
+## JavaScript
 
-The [reproduction guide](python/reproduce.md) lists the commands and data sources.
-The [historical tables](programs.md) include private files against Node.
-The quick CI check below measures the candidate alone.
+One core, 16 runs per case at `0a8d8d0` plus the strided byte reduction. The separate [29-script suite](results.md) includes two rotations where Ibex leads.
 
-The [utility tables](utils/results.md) compare 87 jobs with host commands and 66 with BusyBox.
-Zembed used less CPU than all 87 host commands. BusyBox used less CPU in 20 cases and less
-peak memory in five. One CPU median tied. Each [sample](utils/programs.csv) includes startup.
-
-| Workload | Alternatives | Result |
-| --- | --- | --- |
-| [Publish a reviewed fork](forks/results.md) | SQLite in memory | Zembed led all six CPU and wall medians. |
-| [Mounted files](mounts/nanocode/results.md) | Direct Nanocode | Direct access skipped receipt sync and led all 12 CPU and wall medians. |
-| [Two cat jobs](jobs/pairs.md) | BusyBox, dash with GNU cat | BusyBox used less peak memory at all three sizes. |
-| [Resume a pipeline](recovery/pairs.md) | Node with V8 serialization and SQLite | Node won CPU and wall for 50 machines. |
-| [Loopback downloads and Git](network/programs.md) | curl, Wget, Git | Native clients won every cold comparison with the Node SDK. |
-| [Native network jobs](network/native.md) | curl, Wget, Git | Zig won CPU and peak RSS on POST and Git heads but lost elapsed time. |
-
-The [mixed workload](os/README.md) compares Zig, Rust and Wasm with Nanocode and Linux.
-It measures cold and warm passes, resume and concurrent bursts separately.
-
-The older controls below use `ff7c136` on a shared four-vCPU Linux x86-64 orb with a 2.60 GHz Xeon.
-Each section pins its subjects to one CPU. Other cores ran builds and measurements.
-The links include commands, controls, losses and raw data. Each row compares medians within one workload.
-
-| Program | Workload | Zembed | Control | Loss or limit |
-| --- | --- | ---: | ---: | --- |
-| [File tools](files-tools.md) | One owner, literal grep | 256 µs | Node 1,052 µs | Setup took 13.02 vs 1.50 ms. Node used less peak RSS at every width. |
-| [Jobs](jobs/README.md) | Warm 50-session batch, 64 KiB each | 2.349 ms | Pipe 0.700 ms, copy 0.241 ms | Both controls used less CPU and live RSS in all 246 comparisons. |
-| [Shell](shell/README.md) | One numeric pipeline, spawn to exit | 0.490 ms | psh 2.223 ms | Dash was smaller and cheaper per extra command list. |
-| [Python libraries](pylib/README.md) | Cold JSON CPU | Native 1.582 ms, Node/Wasm 90.804 ms | CPython 25.226 ms, Nanocode CLI 74.071 ms | Node/Wasm also lost on JSON and dot RSS. |
-
-[Python CLI and SDK files](python/README.md) have separate historical runs. The shell and Python
-references use the pinned Nanocode CLIs, not embedded adapters. The plot comparison omits labels
-and storage on the candidate. No row establishes durable recovery, concurrent throughput or full compatibility.
-
-### Run the combined checks
-
-Use Linux x86-64, Zig 0.17.1, Binaryen 133, Node 26.13.1, pnpm 12.18.0, Python 3.13,
-GCC with static libc, Debian's `libsqlite3-dev` and `jq`. The quick run needs no reference
-checkout, Python wheels or Cargo. It uses the lowest CPU in the allowed affinity mask.
-
-```sh
-# Rebuild after each change. Keep the prebuilt setting local to this invocation.
-set -eu
-pnpm --dir bindings/ts install --frozen-lockfile
-sh bench/os-build.sh
-OS_METRICS_BUILT=1 npx --yes uphill@0.0.14 --compact os
-jq -e -f bench/os-coverage.jq .uphill/report.json
-```
-
-For one sample, run `OS_METRICS_BUILT=1 python3 -I bench/os.py` after the build.
-Each pass writes new raw files and metrics under `zig-out/os/samples-*/`. The driver selects
-candidate rows by subject, operation and width. It never reads committed measurements.
-
-Uphill tracks 82 wall, 82 CPU, 58 RSS and five size items. Each pass runs one round for
-files, shell and Python, 21 fork pairs and 41 job rounds. The job reports live RSS.
-The shell fleet reports its largest child peak. The other rows report process peaks.
-
-CI checks coverage on the current revision separately from the eight-pair JavaScript and file gates.
-The OS series has no timing targets yet. On old main the OS programs have no samples.
-Do not use `OS_METRICS_BUILT` for comparisons that need a fresh worktree build.
-
-## Code Mode benchmarks
-
-| Lowest median across 29 scripts | zembed `780eaa2` | djs `21eda41a` | Ibex `97a44c3` | QuickJS `1febd3c` |
-| :--- | ---: | ---: | ---: | ---: |
-| CPU time | **27** | 0 | 2 | 0 |
-| Elapsed time | **27** | 0 | 2 | 0 |
-| Peak resident memory | **28** | 0 | 0 | 1 |
-
-All 1,392 script runs matched the expected output. Each engine ran each script 12 times on the same Linux x86-64 core. The counts rank medians, including close results like map churn (13.265 vs 13.271 ms elapsed).
-
-[All medians](results.md) · [Eight heap limits](heaps.md) · [Method and builds](METHOD.md) · [Raw samples](samples.csv)
-
-### CPU time: zembed leads on 27 scripts, Ibex on both rotations
-
-![CPU time by live object count](charts/memory-live-cpu_ms.png)
-
-| Process CPU (ms) | zembed | djs | Ibex | QuickJS |
-| :--- | ---: | ---: | ---: | ---: |
-| Start and print 1 | **0.361** | 1.418 | 6.868 | 1.290 |
-| 3 million loop iterations | **0.507** | 173.221 | 54.934 | 80.871 |
-| 40,000 JSON rows | **17.406** | 34.177 | 23.547 | 61.578 |
-| 50,000 promise waits | **5.864** | 11.619 | 15.462 | 21.606 |
-| Sort 100,000 objects | **130.994** | 323.286 | 204.276 | 182.564 |
-| Search a log line 1,000 times | **4.740** | 21.738 | 63.613 | 136.014 |
-| Insert 100,000 map entries, keep 1,000 | **12.896** | 33.793 | 15.299 | 13.159 |
-| Rotate 160 batches of 5,000 objects | 131.764 | 227.174 | **70.567** | 156.229 |
-| Cycle through 64 buffers | 81.444 | 107.790 | **38.629** | 54.925 |
-
-### Peak RSS: zembed leads on 28 scripts, QuickJS on object rotation
-
-![Peak resident memory by buffer size](charts/memory-u8-peak_mib.png)
-
-| Peak RSS (MiB) | zembed | djs | Ibex | QuickJS |
-| :--- | ---: | ---: | ---: | ---: |
-| Start and print 1 | **2.141** | 4.928 | 10.945 | 3.916 |
-| Sort 100,000 objects | **23.434** | 28.162 | 30.543 | 24.840 |
-| Rotate 160 batches of 5,000 objects | 9.707 | 9.660 | 34.004 | **7.383** |
-| Touch one 16 MiB buffer | **18.301** | 21.328 | 27.023 | 19.740 |
-| Cycle through 64 buffers of 1 to 8 MiB | **17.252** | 26.436 | 36.982 | 21.920 |
-
-### Memory after 51.2 million objects or 9,216 buffers
-
-| Median RSS during 1 s idle (MiB) | zembed | djs | Ibex | QuickJS |
-| :--- | ---: | ---: | ---: | ---: |
-| Object rotation | 10.45 | 9.83 | 34.23 | **7.21** |
-| Buffer rotation | 17.30 | 26.68 | 37.01 | **3.94** |
-
-![Resident memory over elapsed time during buffer rotation](charts/pages.png)
-
-![Resident memory over elapsed time during object rotation](charts/batches.png)
-
-Each line ends after one idle second, before shutdown.
-
-[Buffer CPU](charts/pages-cpu.png) · [Object CPU](charts/batches-cpu.png) · [Trace data](trace.csv) · [Method](METHOD.md#reproduce-the-memory-traces)
-
-### 20 MiB was the smallest tested heap that ran all 45 workloads
-
-| zembed heap limit (MiB) | 4 | 8 | 16 | 20 | 24 | 32 | 64 (default) | 128 |
-| :--- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| Passed out of 45 | 40 | 41 | 43 | 45 | 45 | 45 | 45 | 45 |
-| Buffer rotation peak RSS (MiB) | OOM | OOM | 17.25 | 17.25 | 17.25 | 17.25 | 17.25 | 17.25 |
-| Object rotation peak RSS (MiB) | 5.58 | 9.58 | 9.70 | 9.70 | 9.70 | 9.71 | 9.70 | 9.71 |
-
-All 16 sessions passed at 4 MiB. At 16 MiB, the object sort and the 16 MiB array still ran out of heap.
-
-[Rotation CPU](charts/heap-cpu_ms.png) · [Rotation peak RSS](charts/heap-peak_mib.png) · [All 2,880 runs](heaps.md)
-
-### Long sessions on zembed
-
-| Work in one process | Cells | Total CPU (ms) | Peak RSS (MiB) |
-| :--- | ---: | ---: | ---: |
-| 50,000 increments of one stored counter | 50,000 | 441.946 | 2.34 |
-| 10 million labeled objects | 1,000 | 1,330.095 | 3.65 |
-| 128,000 sequential tool calls | 1,000 | 335.011 | 2.42 |
-
-Only zembed runs the persistent cell protocol here. The other three commands start a new process per script. [Long-session samples](soak.csv)
-
-Extended traces: 400,000 counter cells, 3,000 object cells and 10,000 tool cells. [CPU over time](charts/sessions-cpu.png) · [RSS over time](charts/sessions-rss.png)
-
-### All 13 standard sessions on zembed
-
-| Session | Cells | Work per cell | Total CPU (ms) | Peak RSS (MiB) |
-| :--- | ---: | :--- | ---: | ---: |
-| Cold | 1 | Store 42 | 0.275 | 2.20 |
-| Warm | 100 | Store 42 | 1.072 | 2.34 |
-| Numeric | 1 | Sum 500,000 integers | 0.279 | 2.20 |
-| Loops | 20 | Sum 500,000 integers | 0.527 | 2.34 |
-| Heap | 1 | Build and read 10,000 objects | 1.858 | 3.51 |
-| Objects | 20 | Build and read 10,000 objects | 27.464 | 3.65 |
-| Sequential | 1 | Await 128 echoes | 0.682 | 2.28 |
-| Tools | 20 | Await 128 echoes | 7.150 | 2.42 |
-| Parallel | 1 | Settle 64 calls in reverse | 0.755 | 2.33 |
-| Yield | 1 | Emit text before and after yield | 0.292 | 2.21 |
-| Store | 100 | Increment one counter | 1.223 | 2.34 |
-| Store-long | 1,000 | Increment one counter | 9.507 | 2.34 |
-| Journal | 2 | Record 128 answers, then replay | 1.112 | 2.42 |
-
-### Snapshots with 20,000 live objects
-
-| Operation | zembed | djs |
-| :--- | ---: | ---: |
-| Start, build objects and write (ms elapsed) | **13.333** | 16.914 |
-| Snapshot size (bytes) | **298,415** | 603,178 |
-| Restore and finish in a fresh process (ms elapsed) | **3.358** | 26.000 |
-
-Both engines paused on a tool call. All 24 restores returned `20001`. [Write by run](charts/snapshot-write.png) · [Restore by run](charts/snapshot-thaw.png)
-
-### Memory across live cells
-
-| Native cells | Waiting PSS (MiB) | After recycle PSS (MiB) |
-| ---: | ---: | ---: |
-| 1 | 2.45 | 2.54 |
-| 100 | 8.79 | 8.85 |
-| 1,000 | 65.40 | 65.47 |
-| 10,000 | 631.61 | 631.68 |
-
-PSS counts shared pages once. In a separate Wasm run with 512 cells, Node used 164.16 MiB RSS after the second recycle.
-
-### Cell and compiler costs
-
-| zembed operation | Result |
-| :--- | ---: |
-| Warm cell, median of 20 | 11 µs |
-| Host call, 200 sequential calls per cell | 6.4 µs per call |
-| JavaScript Wasm module, gzip level 9 | 401,948 bytes |
-| Typed filter, TypeScript / JavaScript compile time | 1.233× |
-| 32 comparisons, TypeScript / JavaScript compile time | 1.074× |
-
-[Runner output](measurements.txt) · [Fleet and compiler probes](METHOD.md#other-measurements)
-
-## Private filesystem
-
-The benchmark uses one writer and a warm in-memory file at `/work/log` with zembed `6161d51`.
-Each call uses a path. The timings exclude disk I/O, durable commits and startup.
-
-Trials rotate the order of fresh processes on one Linux x86-64 Xeon core.
-Each process discards one warm-up batch and reports the median of seven batch means.
-The [README](../README.md#filesystem-performance) divides each alternative’s median across
-trials by zembed’s before rounding.
-
-[Method and builds](METHOD.md#measure-private-files) ·
-[Storage study](../specs/core/003-files/research/evidence/native-storage.md) ·
-[Raw samples](../specs/core/003-files/research/evidence/replacement-paths.csv)
-
-### Native reads, appends and replacements
-
-Compare each SDK with the library alongside it. [Zig](storage/workload.zig) reuses a caller
-buffer for reads (36 trials per backend). [Rust](storage/files.rs) returns a new vector per
-read (42 trials per backend).
-
-| Operation | File | zembed (Zig) | LatticeDB MemoryVfs | zembed (Rust) | Wasmer `virtual-fs` |
+| Workload | zembed | djs | Ibex | QuickJS | Zembed vs best |
 | :--- | ---: | ---: | ---: | ---: | ---: |
-| Read 64 B | 8 MiB | **78 ns** | 200 ns | **134 ns** | 300 ns |
-| Read 64 KiB | 8 MiB | **2.836 µs** | 3.390 µs | **2.858 µs** | 2.967 µs |
-| Read 64 KiB, offset by 1 B | 8 MiB | **2.900 µs** | 3.524 µs | **2.949 µs** | 2.986 µs |
-| Append 64 B | 8 MiB | **80 ns** | 409 ns | **152 ns** | 252 ns |
-| Replace file | 64 KiB | **1.440 µs** | 2.253 µs | **1.559 µs** | 1.632 µs |
-| Replace file | 8 MiB | **553 µs** | 956 µs | **619 µs** | 896 µs |
+| Cell startup | 0.96 ms | 2.03 ms | 9.83 ms | 1.95 ms | 2.03× |
+| Numeric loop | 1.33 ms | 269.22 ms | 79.92 ms | 121.00 ms | 59.87× |
+| Function calls | 7.53 ms | 13.35 ms | 14.93 ms | 8.03 ms | 1.07× |
+| JSON | 25.97 ms | 50.22 ms | 37.07 ms | 92.24 ms | 1.43× |
+| Schema validation | 11.43 ms | 44.69 ms | 17.22 ms | 26.35 ms | 1.51× |
+| Generators | 2.29 ms | 43.92 ms | 22.95 ms | 9.71 ms | 4.24× |
+| Array pipeline | 10.72 ms | 21.70 ms | 32.28 ms | 16.89 ms | 1.58× |
+| Map churn | 19.04 ms | 49.16 ms | 22.59 ms | 19.39 ms | 1.02× |
+| 16 MiB buffer | 6.34 ms | 11.10 ms | 15.68 ms | 8.86 ms | 1.40× |
+| Empty cell memory | 2.12 MiB | 4.95 MiB | 11.08 MiB | 3.91 MiB | 1.84× |
+| Map churn memory | 3.54 MiB | 5.61 MiB | 16.31 MiB | 4.11 MiB | 1.16× |
+| 100,000 live objects | 11.43 MiB | 12.71 MiB | 18.33 MiB | 13.77 MiB | 1.11× |
 
-A direct 64 KiB copy at the same aligned offsets took 2.575 µs in Zig and 2.606 µs in Rust.
-The control keeps each SDK’s buffer ownership and skips the filesystem.
+The [snapshot](cell_snap.zig) holds 20,000 live objects. A fresh process restores it and finishes the call.
 
-### TypeScript replacements on Wasm
-
-Native trials alternate the original bytes and their reverse. Node.js and Bun alternate
-ASCII lines and `0xfe` bytes over seven trials per backend. Both hosts await each write
-and check the entire file after each batch.
-
-| Host | File | zembed | Node VFS | memfs 4.80.1 |
-| :--- | ---: | ---: | ---: | ---: |
-| Node.js 26.13.1 | 64 KiB | **3.04 µs** | 14.82 µs | 20.18 µs |
-| Node.js 26.13.1 | 8 MiB | **686 µs** | 2,816 µs | 4,020 µs |
-| Bun 1.4.4 | 64 KiB | **5.43 µs** | N/A | 18.46 µs |
-| Bun 1.4.4 | 8 MiB | **899 µs** | N/A | 1,449 µs |
-
-### Text reads and edits
-
-On an 8 MiB file with a warm line index, [Zig](files.zig) read the penultimate line in 172 ns.
-A read and a versioned one-byte edit on that line took 317 ns together.
-A read and a one-byte change in the first line’s length took 699 ns.
-
-A byte write can defer indexing until the first text read. This separate workload changes
-one buffer, replaces the file and reads the penultimate line. The
-[TypeScript results](../bindings/ts/scripts/files.ts) cover 21 trials per host.
-
-| Replace 8 MiB and read one line | Zig | Node.js (Wasm) | Bun (Wasm) |
+| Operation | zembed | djs | Zembed vs best |
 | :--- | ---: | ---: | ---: |
-| ASCII | 489 µs | 1,265 µs | 1,184 µs |
-| One four-byte UTF-8 character per line | 1,297 µs | 3,438 µs | 3,013 µs |
+| Snapshot size | 298,415 bytes | 603,178 bytes | 2.02× |
+| Restore and finish | 4.50 ms | 34.92 ms | 7.75× |
 
-## Uphill compares each workload separately
+## Shell
 
-Cells keeps its 15 series, including native startup, seven CPU scripts, thaw and the gzip download. Benchmarks adds the remaining 35 native times and all 44 Wasm times. Wasm counts raw bytes after optimization for both shipped modules.
+[31 runs per script](shell/programs.md). CPU time includes process startup and external commands.
 
-Native execution covers elapsed time for scripts and snapshot writes, and child CPU for sessions. Wasm execution times starts, resolutions, snapshot writes and thaws without Node startup or pipe waits. Both hosts check the same results. The three soak cases stay opt-in.
+| Workload | zembed | dash | bash | Nanocode psh | Zembed vs best |
+| :--- | ---: | ---: | ---: | ---: | ---: |
+| `echo` | 344 µs | 662 µs | 1,035 µs | 1,872 µs | 1.92× |
+| `printf` | 379 µs | 669 µs | 1,085 µs | 2,019 µs | 1.77× |
+| Command list | 365 µs | 678 µs | 1,049 µs | 2,030 µs | 1.86× |
+| Numeric sort pipeline | 426 µs | 1,597 µs | 2,138 µs | 2,178 µs | 3.75× |
+| Write, append and read | 442 µs | 1,334 µs | 1,648 µs | 2,178 µs | 3.02× |
+| Executable size | 1,201,744 B | 129,736 B | 1,298,416 B | 13,220,224 B | 0.11× |
 
-Each host reports wall time from spawn to exit and peak RSS for all 44 workloads. Each workload runs in a fresh process, including separate processes for snapshot write and thaw. Both Wasm process metrics include Node. The separate Wasm execution series retains one shared reactor per round.
+## Python
 
-Each workload has [wall time and peak RSS targets](../.agents/uphill/uphill.baseline.yaml) for both hosts. Uphill scores all four metrics but excludes them from the category average to avoid counting elapsed time twice.
+[Seven runs per script](python/programs.md). CPU time includes interpreter startup, which dominates short scripts.
 
-Uphill compares each item in eight alternating pairs. CI flags time or RSS increases of at least 20% with agreement in seven pairs, missing measurements or process targets and any bundle growth.
+| Workload | zembed | CPython | Nanocode RustPython | Zembed vs best |
+| :--- | ---: | ---: | ---: | ---: |
+| `print(42)` | 0.223 ms | 11.791 ms | 27.007 ms | 52.87× |
+| Loop over 10,000 integers | 0.260 ms | 12.010 ms | 27.826 ms | 46.19× |
+| `sum(range(100000))` | 0.341 ms | 12.623 ms | 32.075 ms | 37.02× |
+| Sum integers from stdin | 0.304 ms | 11.465 ms | 27.034 ms | 37.71× |
+| Parse JSON lines | 0.322 ms | 19.587 ms | 62.640 ms | 60.83× |
+| Index 512 dictionary keys | 0.285 ms | 11.526 ms | 26.177 ms | 40.44× |
 
-Private filesystem tracks 25 medians from [the Zig SDK driver](files.zig) at 64 KiB and 8 MiB.
-Each median covers seven warm batches. The copy controls use the same offsets and destination
-as aligned 64 KiB reads. Run `npx --yes uphill@0.0.14 --compare HEAD files` for this category alone.
+The [library comparison](pylib/programs.md) covers four cold runs per case. Native led on JSON, but Wasm on Node lost to CPython.
 
-The PR comment covers Cells, Benchmarks, Private filesystem and Wasm. Source metrics compares
-the source packs. OS program metrics uploads its own report and samples outside the main note.
+| Workload | zembed | CPython | Nanocode | Zembed vs best |
+| :--- | ---: | ---: | ---: | ---: |
+| JSON, native | 1.5875 ms | 24.7175 ms | 77.1645 ms | 15.57× |
+| JSON, Wasm on Node | 37.001 ms | 24.7175 ms | 77.1645 ms | 0.67× |
+| NumPy dot product, native | 1.664 ms | 83.756 ms | 285.289 ms | 50.33× |
+| pandas grouping, native | 1.5835 ms | 333.489 ms | 1,050.372 ms | 210.60× |
 
-CI runs isolated Wasm processes on a separate runner. It alternates revisions in Uphill's order and appends one sample per revision per round. Both revisions use the same benchmark driver and their own engines.
+## Commands
 
-```sh
-# Compare two revisions with the benchmark driver, then check the individual changes.
-npx --yes uphill@0.0.14 --compare HEAD
-jq -e -f bench/regressions.jq .uphill/report.json
-```
+[12 fresh processes per command](utils/results.md). Across 66 shared commands, zembed beat BusyBox on CPU 45 times, lost 20 and tied once.
+
+| Workload | zembed | Host command | BusyBox | Zembed vs best |
+| :--- | ---: | ---: | ---: | ---: |
+| `cat` | 101.5 µs | 608.5 µs | 102.5 µs | 1.01× |
+| `head` | 121.5 µs | 591 µs | 96 µs | 0.79× |
+| `grep` | 143 µs | 790 µs | 388.5 µs | 2.72× |
+| `sed` | 151 µs | 978.5 µs | 516.5 µs | 3.42× |
+| `sort` | 165.5 µs | 697.5 µs | 730.5 µs | 4.21× |
+| `sha256sum` | 123.5 µs | 1,457 µs | 169 µs | 1.37× |
+| `wc` | 125.5 µs | 905 µs | 111 µs | 0.88× |
+
+### Pipelines
+
+[30 runs of two `cat` stages](jobs/pairs.md). Zembed runs a fixed plan. The shells also parse the command.
+
+| Workload | zembed | dash + GNU cat | BusyBox | Zembed vs best |
+| :--- | ---: | ---: | ---: | ---: |
+| Copy 1 B | 231 µs | 1,868.5 µs | 434.5 µs | 1.88× |
+| Copy 4 KiB | 240.5 µs | 1,859 µs | 418.5 µs | 1.74× |
+| Copy 64 KiB | 281 µs | 1,946.5 µs | 454 µs | 1.62× |
+| Peak memory, 64 KiB | 844 KiB | 1,848 KiB | 708 KiB | 0.84× |
+
+### Durable jobs
+
+[12 runs per fleet](recovery/pairs.md). Both hosts save the pipeline to SQLite and resume after restart. CPU time excludes startup.
+
+| Workload | zembed native | Node.js + SQLite | Zembed vs best |
+| :--- | ---: | ---: | ---: |
+| Save 1 machine | 2.102 ms | 2.828 ms | 1.35× |
+| Resume 1 machine | 6.548 ms | 8.041 ms | 1.23× |
+| Resume 10 machines | 46.990 ms | 57.472 ms | 1.22× |
+| Resume 50 machines | 187.375 ms | 145.965 ms | 0.78× |
+
+## Network
+
+[24 cold runs over loopback HTTP](network/native.md). Only the Zig SDK writes a SQLite journal. Native commands finished sooner on every request despite two CPU wins for zembed.
+
+| Workload | zembed | curl | Wget | Git | Zembed vs best |
+| :--- | ---: | ---: | ---: | ---: | ---: |
+| `curl` GET 32 KiB | 4.209 ms | 5.843 ms | 2.473 ms | N/A | 0.59× |
+| `wget` GET 32 KiB | 4.172 ms | 5.843 ms | 2.473 ms | N/A | 0.59× |
+| `curl` POST | 4.908 ms | 5.920 ms | N/A | N/A | 1.21× |
+| List Git heads | 3.634 ms | N/A | N/A | 8.348 ms | 2.30× |
+
+## Filesystem
+
+[Warm path operations](measurements.md#private-filesystem) exclude disk I/O and startup. Reads and appends start with an 8 MiB file.
+
+### Zig
+
+Zig reuses a caller buffer for reads. Each filesystem ran 36 trials.
+
+| Workload | zembed | LatticeDB MemoryVfs | Zembed vs best |
+| :--- | ---: | ---: | ---: |
+| Read 64 B | 78 ns | 200 ns | 2.57× |
+| Read 64 KiB | 2.836 µs | 3.390 µs | 1.20× |
+| Append 64 B | 80 ns | 409 ns | 5.11× |
+| Replace 64 KiB file | 1.440 µs | 2.253 µs | 1.57× |
+| Replace 8 MiB file | 553 µs | 956 µs | 1.73× |
+
+### Rust
+
+Rust returns a new vector for each read. Each filesystem ran 42 trials.
+
+| Workload | zembed | Wasmer `virtual-fs` | Zembed vs best |
+| :--- | ---: | ---: | ---: |
+| Read 64 B | 134 ns | 300 ns | 2.23× |
+| Read 64 KiB | 2.858 µs | 2.967 µs | 1.04× |
+| Append 64 B | 152 ns | 252 ns | 1.66× |
+| Replace 64 KiB file | 1.559 µs | 1.632 µs | 1.05× |
+| Replace 8 MiB file | 619 µs | 896 µs | 1.45× |
+
+### TypeScript (Wasm)
+
+Node.js and Bun each ran seven trials per filesystem and awaited each file replacement.
+
+| Workload | zembed | Node VFS | memfs | Zembed vs best |
+| :--- | ---: | ---: | ---: | ---: |
+| Replace 64 KiB file on Node.js | 3.04 µs | 14.82 µs | 20.18 µs | 4.88× |
+| Replace 8 MiB file on Node.js | 686 µs | 2,816 µs | 4,020 µs | 4.10× |
+| Replace 64 KiB file on Bun | 5.43 µs | N/A | 18.46 µs | 3.40× |
+| Replace 8 MiB file on Bun | 899 µs | N/A | 1,449 µs | 1.61× |
+
+[Detailed measurements](measurements.md) · [Reproduction](METHOD.md) · [Mixed workloads](os/README.md)

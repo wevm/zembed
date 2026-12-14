@@ -12,7 +12,7 @@
 </p>
 
 <p align="center">
-  <a href="#overview">Overview</a> · <a href="#quick-prompt">Quick Prompt</a> · <a href="#usage">Usage</a> · <a href="#installation">Installation</a> · <a href="#programs">Programs</a> · <a href="#comparison">Comparison</a>
+  <a href="#overview">Overview</a> · <a href="#quick-prompt">Quick Prompt</a> · <a href="#usage">Usage</a> · <a href="#installation">Installation</a> · <a href="#programs">Programs</a> · <a href="#comparison">Comparison</a> · <a href="bench/README.md">Benchmarks</a>
 </p>
 
 ## Overview
@@ -451,6 +451,8 @@ assert.equal((await next.fs.readText({ path: 'log' })).text, 'BC')
 
 ## Comparison
 
+For speed and memory comparisons by program, see [Benchmarks](bench/README.md).
+
 ### JavaScript engine
 
 #### Execution and persistence
@@ -476,76 +478,6 @@ assert.equal((await next.fs.readText({ path: 'log' })).text, 'BC')
 | Execution limits | Pause or fail | Return to host | Pause | Throw on interrupt |
 
 Each instruction names its operands through a fixed window in its frame. Native and Wasm use the same windows, including across a pause. The [collector](src/liveness.zig) drops references in locals that no continuation reads.
-
-#### Performance
-
-The tables show medians from 16 runs on one Linux x86-64 core. The last column divides the lowest competing median by zembed’s before rounding.
-
-| Workload | zembed | djs | Ibex | QuickJS | Zembed vs best |
-| :--- | ---: | ---: | ---: | ---: | ---: |
-| Cell startup | 0.96 ms | 2.03 ms | 9.83 ms | 1.95 ms | 2.03× |
-| Numeric loop | 1.33 ms | 269.22 ms | 79.92 ms | 121.00 ms | 59.87× |
-| Function calls | 7.53 ms | 13.35 ms | 14.93 ms | 8.03 ms | 1.07× |
-| JSON | 25.97 ms | 50.22 ms | 37.07 ms | 92.24 ms | 1.43× |
-| Schema validation | 11.43 ms | 44.69 ms | 17.22 ms | 26.35 ms | 1.51× |
-| Generators | 2.29 ms | 43.92 ms | 22.95 ms | 9.71 ms | 4.24× |
-| Array pipeline | 10.72 ms | 21.70 ms | 32.28 ms | 16.89 ms | 1.58× |
-| Map churn | 19.04 ms | 49.16 ms | 22.59 ms | 19.39 ms | 1.02× |
-| 16 MiB buffer | 6.34 ms | 11.10 ms | 15.68 ms | 8.86 ms | 1.40× |
-| Empty cell memory | 2.12 MiB | 4.95 MiB | 11.08 MiB | 3.91 MiB | 1.84× |
-| Map churn memory | 3.54 MiB | 5.61 MiB | 16.31 MiB | 4.11 MiB | 1.16× |
-| 100,000 live objects | 11.43 MiB | 12.71 MiB | 18.33 MiB | 13.77 MiB | 1.11× |
-
-The [snapshot benchmark](bench/cell_snap.zig) keeps 20,000 objects live while a cell waits on a call. A fresh process restores the snapshot, settles the call and finishes the run.
-
-| Operation | zembed | djs | Zembed vs best |
-| :--- | ---: | ---: | ---: |
-| Snapshot size | 298415 bytes | 603178 bytes | 2.02× |
-| Restore and finish | 4.50 ms | 34.92 ms | 7.75× |
-
-These results use `0a8d8d0` plus the strided byte reduction. The [29-script comparison](bench/README.md) uses `780eaa2` and includes buffer rotation, object rotation and log search.
-
-### Filesystem performance
-
-The [benchmarks](bench/README.md#private-filesystem) measure operations by path on a warm in-memory file.
-Reads and appends start with an 8 MiB file. Each table shows median times on one Linux x86-64 core.
-The last column divides the lowest competing median in each row by zembed’s before rounding.
-
-#### Zig
-
-Zig reuses a caller buffer for reads. Each filesystem ran 36 trials.
-
-| Workload | zembed | LatticeDB MemoryVfs | Zembed vs best |
-| :--- | ---: | ---: | ---: |
-| Read 64 B | 78 ns | 200 ns | 2.57× |
-| Read 64 KiB | 2.836 µs | 3.390 µs | 1.20× |
-| Append 64 B | 80 ns | 409 ns | 5.11× |
-| Replace 64 KiB file | 1.440 µs | 2.253 µs | 1.57× |
-| Replace 8 MiB file | 553 µs | 956 µs | 1.73× |
-
-#### Rust
-
-Rust returns a new vector for each read. Each filesystem ran 42 trials.
-
-| Workload | zembed | Wasmer `virtual-fs` | Zembed vs best |
-| :--- | ---: | ---: | ---: |
-| Read 64 B | 134 ns | 300 ns | 2.23× |
-| Read 64 KiB | 2.858 µs | 2.967 µs | 1.04× |
-| Append 64 B | 152 ns | 252 ns | 1.66× |
-| Replace 64 KiB file | 1.559 µs | 1.632 µs | 1.05× |
-| Replace 8 MiB file | 619 µs | 896 µs | 1.45× |
-
-#### TypeScript (Wasm)
-
-Node.js and Bun each ran seven trials per filesystem and awaited each file replacement.
-N/A means the benchmark has no comparable result for that host.
-
-| Workload | zembed | Node VFS | memfs | Zembed vs best |
-| :--- | ---: | ---: | ---: | ---: |
-| Replace 64 KiB file on Node.js | 3.04 µs | 14.82 µs | 20.18 µs | 4.88× |
-| Replace 8 MiB file on Node.js | 686 µs | 2,816 µs | 4,020 µs | 4.10× |
-| Replace 64 KiB file on Bun | 5.43 µs | N/A | 18.46 µs | 3.40× |
-| Replace 8 MiB file on Bun | 899 µs | N/A | 1,449 µs | 1.61× |
 
 ## Tests
 
