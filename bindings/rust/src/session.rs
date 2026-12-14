@@ -78,6 +78,7 @@ impl<'r> Sessions<'r> {
             runtime: self.0,
             limits,
             cell: Cell::new(handle, Some(self.0.shared.clone())),
+            listeners: crate::listeners::Listeners::default(),
             phase: Phase::Idle,
         })
     }
@@ -128,6 +129,7 @@ impl<'r> Sessions<'r> {
             runtime: self.0,
             limits: limits.restricted(self.0.limits)?,
             cell,
+            listeners: crate::listeners::Listeners::default(),
             phase,
         })
     }
@@ -144,10 +146,21 @@ pub struct Session<'r> {
     runtime: &'r JavaScript,
     limits: Limits,
     cell: Cell,
+    listeners: crate::listeners::Listeners,
     phase: Phase,
 }
 
 impl Session<'_> {
+    /// Observe exec events in registration order before the turn hook and tools.
+    /// Drop the guard to detach. Snapshots omit listeners and the session owns their captures.
+    pub fn on(
+        &mut self,
+        kind: crate::EventKind,
+        listener: impl FnMut(&Event) + Send + 'static,
+    ) -> crate::Subscription {
+        self.listeners.add(kind, Box::new(listener))
+    }
+
     /// Drive one turn with the runtime's tools. `stored` contains only this turn's writes.
     ///
     /// # Errors
@@ -163,7 +176,12 @@ impl Session<'_> {
             self.begin(options.spawn)?;
             let shared = &self.runtime.shared;
             let result = shared
-                .drive_session(shared.drive(&mut self.cell, options, None))
+                .drive_session(shared.drive(
+                    &mut self.cell,
+                    options,
+                    None,
+                    Some(&mut self.listeners),
+                ))
                 .await?;
             if result.status == self.cell.state.status && self.cell.handle.idle() {
                 self.phase = Phase::Idle;

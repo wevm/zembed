@@ -5,7 +5,15 @@
 import * as Sync from 'node:fs'
 import * as Fs from 'node:fs/promises'
 import * as Host from 'node:os'
-import { type Cell, type FileRequest, type Json, Os, type Sandbox, type Session } from 'zembed'
+import {
+  type Cell,
+  type CellEvent,
+  type FileRequest,
+  type Json,
+  Os,
+  type Sandbox,
+  type Session,
+} from 'zembed'
 import { javascript } from 'zembed/programs'
 
 // Each case owns its realm, even when several cases share an image and host policy.
@@ -571,6 +579,74 @@ describe('exec', () => {
 })
 
 describe('sessions', () => {
+  test('delivers effects before tools and detaches each registration independently', async () => {
+    const log: string[] = []
+    await using os = await Os.create({
+      programs: [
+        javascript({
+          tools: {
+            echo(input) {
+              log.push('dispatch')
+              return input
+            },
+          },
+        }),
+      ],
+    })
+    const session = os.js.session.create()
+    const first = (event: CellEvent) => log.push(`first:${event.type}`)
+    const second = (event: CellEvent) => {
+      log.push(`second:${event.type}`)
+      session.off('event', second)
+      session.on('event', (next) => log.push(`late:${next.type}`))
+    }
+    const stop = session.on('event', first)
+    const stopText = session.on('text', (event) => log.push(`text:${event.text}`))
+    session.addEventListener('event', first)
+    session.addEventListener('event', second)
+    session.addEventListener('tool', (event) => log.push(`tool:${event.name}`))
+    try {
+      expect(
+        await session.exec({
+          onEvent: (event) => log.push(`turn:${event.type}`),
+          source: 'text(await tools.echo(42))',
+        }),
+      ).toStrictEqual({ output: [{ text: '42', type: 'text' }], status: 'done', stored: {} })
+      session.removeEventListener('event', first)
+      const detach = session.addEventListener('event', first)
+      stop()
+      await session.exec({ source: 'store("x", 1)' })
+      detach()
+      detach()
+      stopText()
+      await session.exec({ source: 'text(2)' })
+      const restored = os.js.session.restore({ snapshot: session.snapshot() })
+      try {
+        await restored.exec({ source: 'text(1)' })
+      } finally {
+        restored.close()
+      }
+      expect(log).toStrictEqual([
+        'first:tool',
+        'second:tool',
+        'tool:echo',
+        'turn:tool',
+        'dispatch',
+        'first:text',
+        'text:42',
+        'late:text',
+        'turn:text',
+        'late:store',
+        'first:store',
+        'late:text',
+      ])
+    } finally {
+      session.close()
+    }
+    session.removeEventListener('event', second)
+    expect(() => session.on('text', first)).toThrow('closed')
+  })
+
   test('keeps a closure and storage across languages, waits and idle checkpoints', async () => {
     await using os = await Os.create({
       programs: [javascript({ typescript: true, tools: { add: (n) => Number(n) + 1 } })],

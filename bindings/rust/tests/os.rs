@@ -541,6 +541,53 @@ fn turn(source: &str) -> TurnOptions<'_> {
 }
 
 #[test]
+fn session_listeners_detach_and_release_captures() -> Result<(), Box<dyn std::error::Error>> {
+    let os = Os::create(os::Create::default())?;
+    let mut session = os.js.session().create(SessionOptions::default())?;
+    let (send, recv) = std::sync::mpsc::sync_channel(6);
+    let observe = |tag| {
+        let send = send.clone();
+        move |event: &Event| {
+            assert!(
+                send.try_send((tag, matches!(event, Event::Output(_))))
+                    .is_ok()
+            );
+        }
+    };
+    let first = session.on(zembed::EventKind::Text, observe('a'));
+    let second = session.on(zembed::EventKind::All, observe('b'));
+    wait(session.exec(ExecOptions {
+        spawn: turn("store('x', 1); text(2)"),
+        on_event: Some(Box::new(observe('c'))),
+        ..Default::default()
+    }))?;
+    drop(first);
+    wait(session.exec(ExecOptions {
+        spawn: turn("text(3)"),
+        ..Default::default()
+    }))?;
+    drop(send);
+    drop(session);
+    assert_eq!(
+        recv.try_iter().collect::<Vec<_>>(),
+        [
+            ('b', false),
+            ('c', false),
+            ('a', true),
+            ('b', true),
+            ('c', true),
+            ('b', true),
+        ]
+    );
+    assert_eq!(
+        recv.try_recv(),
+        Err(std::sync::mpsc::TryRecvError::Disconnected)
+    );
+    drop(second);
+    Ok(())
+}
+
+#[test]
 fn session_exec_preserves_bindings_and_reports_only_turn_writes()
 -> Result<(), Box<dyn std::error::Error>> {
     let echo: Tool<'static> = Box::new(|_, input| Box::pin(async move { Ok(input) }));

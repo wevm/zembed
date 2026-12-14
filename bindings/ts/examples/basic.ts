@@ -32,9 +32,11 @@ try {
 
 // Keep a TypeScript closure alive for the next JavaScript turn.
 const session = os.js.session.create()
+const unsubscribe = session.on('text', (event) => console.log(event.text))
 try {
   await session.exec({ language: 'ts', source: 'let n: number = 41; globalThis.next = () => ++n' })
   console.log((await session.exec({ source: 'text(next())' })).output)
 } finally {
+  unsubscribe()
   session.close()
 }

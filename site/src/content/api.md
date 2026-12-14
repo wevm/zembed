@@ -12,6 +12,8 @@ The tabs name the host language. JavaScript examples use the TypeScript SDK. Nat
 |[Start a cell](#states)|`js.spawn`|`js.spawn`|`js.spawn`|
 |[Resume](#restore)|`js.restore`|`js.restore`|`js.restore`|
 |[Session factory](#sessions)|`js.session`|`js.session`|`js.session()`|
+|[Observe turns](#events)|`session.on(name, fn)`|`session.on(kind, context, fn)`|`session.on(kind, f)`|
+|[Detach](#events)|`unsubscribe()` or `session.off(name, fn)`|`session.off(id)`|`drop(subscription)`|
 |[Active turn](#recovery)|`current`|`current()`|`current()`|
 |[Inspect stop](#states)|`state`|`state()`|`state()`|
 |[Save](#snapshots)|`snapshot()`|`snapshot(writer)`|`snapshot()`|
@@ -20,7 +22,7 @@ The tabs name the host language. JavaScript examples use the TypeScript SDK. Nat
 
 Every session factory supports `create` and `restore`. A session supports `exec`, `spawn` and `snapshot`. A cell or manual turn supports `proceed`, `resolve`, `reject` and `snapshot`. Zig returns `void` on success. Read `state()` again after each step.
 
-**JavaScript and TypeScript.** Import `Os` and `Errors` from `zembed` and `javascript` from `zembed/programs`. Methods with arguments take one options object. The owner includes every view method.
+**JavaScript and TypeScript.** Import `Os` and `Errors` from `zembed` and `javascript` from `zembed/programs`. `addEventListener` and `removeEventListener` alias `on` and `off`. Other methods with arguments take one options object. The owner includes every view method.
 
 |Owner or view|Contract|
 |---|---|
