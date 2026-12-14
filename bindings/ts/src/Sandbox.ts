@@ -228,21 +228,29 @@ function capture(programs: Programs) {
 }
 
 type Caller = {
-  budget: { bytes: number; calls: number }
+  budget: ReturnType<typeof budget>
   depth: number
+  reserved?: boolean
   signal: AbortSignal
 }
 
 const encoder = new TextEncoder()
 function budget() {
-  return { bytes: 64 << 20, calls: 0 }
+  return { bytes: 64 << 20, calls: 256, id: 0 }
 }
 
-function charge(caller: Caller, value: Json) {
-  if (caller.signal.aborted) throw new HostError('closed')
-  const bytes = encoder.encode(JSON.stringify(value)).length
-  if (bytes > caller.budget.bytes) throw new HostError('limit')
-  caller.budget.bytes -= bytes
+function charge(shared: Caller['budget'], value: Json) {
+  const json = JSON.stringify(value)
+  const bytes = /\P{ASCII}/u.test(json) ? encoder.encode(json).length : json.length
+  if (bytes > shared.bytes) return false
+  shared.bytes -= bytes
+  return true
+}
+
+function reserve(shared: Caller['budget'], input: Json) {
+  if (!shared.calls || !charge(shared, input)) return false
+  shared.calls--
+  return true
 }
 
 function fileActions(grants: Grants): Program['actions'] {
@@ -291,35 +299,51 @@ function bindAction(
   return async (input: Json = null, parent?: Caller) => {
     if (machine.controller.signal.aborted || grants.revoked?.aborted) throw new HostError('closed')
     if (name !== 'fs' && !grants.capabilities.programs.includes(name)) throw new HostError('denied')
-    const shared = parent?.budget ?? budget()
-    const depth = (parent?.depth ?? 0) + 1
-    if (depth > 16 || shared.calls >= 256) throw new HostError('limit')
-    const lifetime = new AbortController()
-    const signal = AbortSignal.any([
-      parent?.signal ?? machine.controller.signal,
-      lifetime.signal,
-      ...(grants.revoked ? [grants.revoked] : []),
-    ])
-    const child = { budget: shared, depth, signal }
-    charge(child, input)
+    const caller: Caller = parent ?? {
+      budget: budget(),
+      depth: 0,
+      signal: machine.controller.signal,
+    }
+    if (caller.signal.aborted) throw new HostError('closed')
+    const shared = caller.budget
+    const depth = caller.depth + 1
+    if (depth > 16 || (!caller.reserved && !reserve(shared, input))) throw new HostError('limit')
     // Cancellation cannot reclaim a slot from a callback that is still running.
     if (machine.active >= 256) throw new HostError('limit')
     machine.active++
-    const id = ++shared.calls
+    const id = ++shared.id
+    // Only an observed signal or a delegated handle needs its own cancellation source.
+    let lifetime: AbortController | undefined
+    let signal: AbortSignal | undefined
+    let expired = false
+    function childSignal() {
+      if (signal) return signal
+      if (expired) return (signal = AbortSignal.abort())
+      lifetime = new AbortController()
+      const sources = [caller.signal, lifetime.signal]
+      if (grants.revoked) sources.push(grants.revoked)
+      return (signal = AbortSignal.any(sources))
+    }
     let scoped: Invocation['sandbox'] | undefined
     try {
       const value = await handler(input, {
         id,
-        signal,
+        get signal() {
+          return childSignal()
+        },
         get sandbox() {
-          return (scoped ??= actions(machine, grants, child) as Invocation['sandbox'])
+          if (scoped) return scoped
+          const child = { budget: shared, depth, signal: childSignal() }
+          return (scoped = actions(machine, grants, child) as Invocation['sandbox'])
         },
       })
-      charge(child, value)
+      if (caller.signal.aborted || grants.revoked?.aborted) throw new HostError('closed')
+      if (!charge(shared, value)) throw new HostError('limit')
       return value
     } finally {
       machine.active--
-      lifetime.abort()
+      expired = true
+      lifetime?.abort()
     }
   }
 }
@@ -340,9 +364,9 @@ function actions(machine: Machine, grants: Grants, parent?: Caller) {
   return result
 }
 
-function routes(machine: Machine, grants: Grants) {
+function routes(machine: Machine, grants: Grants, admitted?: Caller['budget']) {
   const tools: Record<string, Tool> = {}
-  const shared = budget()
+  const shared = admitted ?? budget()
   for (const { name, actions: handlers } of [
     ...machine.programs,
     { name: 'fs', actions: fileActions(grants) },
@@ -351,8 +375,12 @@ function routes(machine: Machine, grants: Grants) {
     for (const [key, handler] of Object.entries(handlers)) {
       const invoke = bindAction(machine, grants, name, handler)
       tools[`${name}.${key}`] = (input, context) => {
-        const root = { budget: shared, depth: 0, signal: context.signal }
-        return invoke(input, root)
+        return invoke(input, {
+          budget: shared,
+          depth: 0,
+          reserved: !!admitted,
+          signal: context.signal,
+        })
       }
     }
   }
@@ -412,27 +440,23 @@ async function exec(
   const { capabilities, limits, source } = options
   if (!engine) throw new HostError('closed')
   if (!capabilities.languages.includes('js')) throw new HostError('denied')
-  const signal = AbortSignal.any([
-    controller.signal,
-    ...(options.revoked ? [options.revoked] : []),
-    ...(options.signal ? [options.signal] : []),
-  ])
+  const owner = controller.signal
+  const scope = options.revoked ? AbortSignal.any([owner, options.revoked]) : owner
+  const signal = options.signal ? AbortSignal.any([scope, options.signal]) : scope
   let limit: Extract<Result, { status: 'limited' }>['limit'] | undefined
   function onLimit(value: NonNullable<typeof limit>) {
     limit = value
   }
   try {
-    const tools = routes(machine, options)
+    const shared = budget()
+    const tools = routes(machine, options, shared)
     const { output, status } = await Driver.run(
       () => engine.isolated({ ...limits, onLimit, source }),
       {
-        onEvent(event) {
-          // Check the whole batch before the driver dispatches even its first call.
-          if (
-            event.type === 'timer' ||
-            (event.type === 'tool' && !Object.hasOwn(tools, event.name))
-          )
+        admit(call) {
+          if (call.type === 'timer' || !Object.hasOwn(tools, call.name))
             throw new HostError('denied')
+          return reserve(shared, call.input)
         },
         onLimit,
         signal,

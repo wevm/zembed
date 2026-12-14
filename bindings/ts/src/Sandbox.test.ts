@@ -177,6 +177,24 @@ describe('scope', () => {
     expect(await owner.jobs.ping()).toBe(42)
   })
 
+  test('expires a context even when the first access follows settlement', async () => {
+    const saved = Promise.withResolvers<() => AbortSignal>()
+    const job = program({
+      name: 'job',
+      actions: {
+        save(_, context) {
+          saved.resolve(() => context.signal)
+          return null
+        },
+      },
+    })
+    await using owner = await Lite.create({ programs: [job] })
+    await owner.job.save(null)
+    const signal = await saved.promise
+    expect(signal().aborted).toBe(true)
+    expect(signal()).toBe(signal())
+  })
+
   test('passes the caller’s file grants only for the lifetime of the invocation', async () => {
     const saved = Promise.withResolvers<() => Promise<unknown>>()
     const report = program({
@@ -294,6 +312,32 @@ describe('scope', () => {
 })
 
 describe('exec', () => {
+  test('stops at the cumulative action limit before dispatching a partial batch', async () => {
+    let count = 0
+    await using sandbox = await Sandbox.create({
+      programs: [program({ name: 'counter', actions: { next: () => ++count } })],
+    })
+    for (const n of [256, 255]) {
+      count = 0
+      const result = await sandbox.js.exec({
+        source: `
+          for (let i = 0; i < ${n}; i++) await sandbox.counter.next()
+          text('before')
+          try {
+            await Promise.all(Array.from({ length: ${257 - n} }, () => sandbox.counter.next()))
+          } catch {}
+          text('after')
+        `,
+      })
+      expect(result).toStrictEqual({
+        limit: 'operations',
+        output: [{ text: 'before', type: 'text' }],
+        status: 'limited',
+      })
+      expect(count).toBe(n)
+    }
+  })
+
   test('checks pending calls before dispatch and keeps prior output', async () => {
     let count = 0
     const sandbox = await Sandbox.create({

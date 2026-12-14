@@ -6,6 +6,7 @@ import type { Call, Cells, exec as automatic, Json, Output, Result, State, Tool 
 
 type Reply = { id: number; value: Json } | { id: number; message: string }
 type Run = automatic.Options & {
+  admit?: (call: Call) => boolean
   onLimit?: (limit: 'operations' | 'outputBytes') => void
   tools: Readonly<Record<string, Tool>>
 }
@@ -52,6 +53,7 @@ function queue(options: Run) {
   const controller = new AbortController()
   const timers = new Map<number, () => void>()
   const replies: Reply[] = []
+  let active = 0
   let wake: (() => void) | undefined
 
   function abort() {
@@ -66,12 +68,18 @@ function queue(options: Run) {
     wake?.()
   }
 
+  function finish(reply: Reply) {
+    active--
+    push(reply)
+  }
+
   function dispatch(state: State) {
     for (const call of state.events) {
       signal?.throwIfAborted()
       if (call.type === 'tool') {
         // Delivery runs independently of the other calls in this batch.
-        void invoke(call, { signal: controller.signal, tools }).then(push)
+        active++
+        void invoke(call, { signal: controller.signal, tools }).then(finish)
       } else if (call.type === 'timer') {
         const { id, delayMs } = call
         if (state.pending.some((item) => item.id === id))
@@ -90,7 +98,7 @@ function queue(options: Run) {
     close() {
       signal?.removeEventListener('abort', abort)
       for (const cancel of timers.values()) cancel()
-      controller.abort()
+      if (active) controller.abort()
     },
     async next(state: State) {
       dispatch(state)
@@ -126,12 +134,15 @@ export async function run(spawn: Cells['spawn'], options: Run): Promise<Result> 
   }
   const slice = limits?.slice ?? 0
   const cell = spawn({ ...options, limits: { ...limits, slice: slice === 0 ? 10_000 : slice } })
-  const work = queue(options)
+  let work: ReturnType<typeof queue> | undefined
   let nextYield = performance.now() + 4
   try {
     for (;;) {
       const { error, events, pending, status } = cell.state
       for (const event of events) {
+        // Reserve the entire batch before dispatch. The guest cannot catch a host limit.
+        if ((event.type === 'tool' || event.type === 'timer') && options.admit?.(event) === false)
+          return fail('operations', 'Action budget exhausted.')
         options.onEvent?.(event)
         if (event.type === 'text' || event.type === 'image') {
           const value = event.type === 'text' ? event.text : event.dataUrl
@@ -151,6 +162,7 @@ export async function run(spawn: Cells['spawn'], options: Run): Promise<Result> 
       signal?.throwIfAborted()
       if (status === 'paused') cell.proceed()
       else {
+        work ??= queue(options)
         const reply = await work.next(cell.state)
         signal?.throwIfAborted()
         if ('message' in reply) cell.reject(reply)
@@ -158,7 +170,7 @@ export async function run(spawn: Cells['spawn'], options: Run): Promise<Result> 
       }
     }
   } finally {
-    work.close()
+    work?.close()
     cell.close()
   }
 }

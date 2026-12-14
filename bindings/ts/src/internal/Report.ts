@@ -49,7 +49,11 @@ function events(report: Report): CellEvent[] {
     t: (report.cleared ?? []).map((id): CellEvent => ({ id, type: 'timer-cleared' })),
     y: report.yield ? [{ type: 'yield' } as const] : [],
   }
-  if (report.order === undefined) return Object.values(groups).flat()
+  if (report.order === undefined) {
+    if (!groups.o.length && !groups.s.length && !groups.t.length && !groups.y.length)
+      return groups.c
+    return Object.values(groups).flat()
+  }
 
   const indices = { c: 0, o: 0, s: 0, t: 0, y: 0 }
   const result: CellEvent[] = []
