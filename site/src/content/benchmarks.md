@@ -50,28 +50,28 @@ The [mount driver](https://github.com/wevm/zembed/blob/dac6b80/bench/mounts/nano
 
 ### Shell
 
-The [shell driver](https://github.com/wevm/zembed/blob/7c616a0/bench/shell/README.md) ran each script in a fresh process for 31 rounds after warmup. The pipeline prints two numbers and sorts them. The file script writes, appends and reads a file.
+The [shell comparison](https://github.com/wevm/zembed/blob/4ece128/bench/shell/programs.md) covers 31 rounds in fresh processes. The pipeline prints two numbers and sorts them. The file script writes, appends and reads a file.
 
 |CPU (ms)|Echo|Pipeline|File script|
 |---|---:|---:|---:|
-|zembed|0.287|0.436|0.391|
-|psh|1.844|2.100|2.116|
-|dash|0.662|1.640|1.313|
-|bash|1.021|2.113|1.637|
+|zembed|0.344|0.426|0.442|
+|psh|1.872|2.178|2.178|
+|dash|0.662|1.597|1.334|
+|bash|1.035|2.138|1.648|
 
-Dash had the smallest executable at 129,736 bytes against 677,584 for zembed. Those sizes exclude external utilities.
+Dash had the smallest executable at 129,736 bytes against 1,201,744 for zembed. Those sizes exclude external utilities.
 
 ### Standalone utilities
 
-Each utility ran in a fresh process for 12 rounds. Zembed used less CPU than the corresponding host command on all 87 direct jobs. BusyBox beat zembed on CPU for 48 of 66 shared commands and on peak memory for 65.
+Each utility ran in a fresh process for 12 rounds. Zembed used less CPU than all 87 host commands. Against BusyBox, zembed won 45 CPU comparisons, lost 20 and tied one. BusyBox used less peak memory on five commands.
 
 |CPU (ms)|cat|sort|sed|sha256sum|
 |---|---:|---:|---:|---:|
-|zembed|0.3245|0.3545|0.3770|0.3290|
-|Host command|0.6130|0.7215|0.9370|1.4950|
-|BusyBox|0.1540|0.7475|0.5520|0.1970|
+|zembed|0.1015|0.1655|0.1510|0.1235|
+|Host command|0.6085|0.6975|0.9785|1.4570|
+|BusyBox|0.1025|0.7305|0.5165|0.1690|
 
-The [utility tables](https://github.com/wevm/zembed/blob/53a3aca/bench/utils/results.md) report each command separately. The measurements include startup and exclude fixture setup.
+The [utility tables](https://github.com/wevm/zembed/blob/a9b3192/bench/utils/results.md) report each command separately. The measurements include startup and exclude fixture setup.
 
 ### Pipes
 
@@ -111,24 +111,24 @@ The [Zig SDK run](https://github.com/wevm/zembed/blob/4288c4c/bench/network/nati
 
 ### Python
 
-The [Python driver](https://github.com/wevm/zembed/blob/7c616a0/bench/python/README.md) checked stdout and exit status across seven rounds. Each process runs the script once here, so startup accounts for much of the difference.
+The [Python comparison](https://github.com/wevm/zembed/blob/4ece128/bench/python/programs.md) checks stdout and exit status across seven rounds. Each process runs the script once here, so startup accounts for much of the difference.
 
 |CPU (ms)|Start|Loop|Standard input|
 |---|---:|---:|---:|
-|zembed|0.184|0.176|0.236|
-|CPython|9.050|9.294|10.678|
-|RustPython|19.993|20.460|23.859|
+|zembed|0.223|0.260|0.260|
+|CPython|11.791|12.010|11.607|
+|Nanocode RustPython|27.007|27.826|27.721|
 
 ### Python libraries
 
-The [library driver](https://github.com/wevm/zembed/blob/7c616a0/bench/pylib/README.md) measured five cold runs per workload. The native program led all three. On Node, the Wasm program took more CPU for JSON than both CPython and Nanocode.
+The [library comparison](https://github.com/wevm/zembed/blob/4ece128/bench/pylib/programs.md) covers four cold runs per workload. The native program led all three. On Node, the Wasm program lost to CPython on JSON and used more peak memory on all six NumPy workloads.
 
 |CPU (ms)|JSON|NumPy dot|pandas group|
 |---|---:|---:|---:|
-|zembed native|1.582|1.610|1.641|
-|zembed on Node|90.804|82.937|86.465|
-|CPython|25.226|86.258|326.296|
-|Nanocode|74.071|310.401|999.779|
+|zembed native|1.587|1.664|1.583|
+|zembed on Node|37.001|34.877|34.769|
+|CPython|24.718|83.756|333.489|
+|Nanocode|77.165|285.289|1050.372|
 
 These inputs contain two integers, two products and three rows respectively. They measure short jobs. They do not predict throughput on large arrays or tables.
 
