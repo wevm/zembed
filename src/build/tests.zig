@@ -73,7 +73,7 @@ fn rust(b: *Build, toolchain: *Step) void {
     const build = command(b, &.{
         "cargo", "build", "--locked", "--release", "--target", target,
     });
-    for ([_][]const u8{ "cell", "files", "fork", "jobs" }) |name| {
+    for ([_][]const u8{ "cell", "files", "fork", "jobs", "mounts" }) |name| {
         native.dependOn(&command(b, &.{ "cargo", "run", "--locked", "--example", name }).step);
         build.addArgs(&.{ "--example", name });
     }
@@ -82,7 +82,7 @@ fn rust(b: *Build, toolchain: *Step) void {
     build.step.dependOn(&install.step);
     const wasm = command(b, &.{ "node", "tests/sdk/rust.ts" });
     wasm.step.dependOn(&build.step);
-    b.step("test:rust:wasm", "Run the Rust cell and private files on Wasm").dependOn(&wasm.step);
+    b.step("test:rust:wasm", "Run Rust cells, files and mounts on Wasm").dependOn(&wasm.step);
 }
 
 fn hosts(b: *Build, wasm_opt: []const u8, toolchain: *Step) void {
@@ -122,7 +122,7 @@ fn hosts(b: *Build, wasm_opt: []const u8, toolchain: *Step) void {
     parity.step.dependOn(&build.step);
     parity.step.dependOn(&b.top_level_steps.get("sdk-parity").?.step);
     const driver = command(b, &.{ "cargo", "build", "--locked", "--example", "parity", "--example", "files", "--example", "fork", "--example", "jobs" });
-    driver.addArgs(&.{ "--example", "recovery" });
+    driver.addArgs(&.{ "--example", "recovery", "--example", "mounts", "--example", "mount_transfer" });
     const durable = command(b, &.{ "node", "specs/core/009-recovery/dst/transfer.ts" });
     durable.step.dependOn(&build.step);
     durable.step.dependOn(&driver.step);
@@ -165,6 +165,16 @@ fn hosts(b: *Build, wasm_opt: []const u8, toolchain: *Step) void {
     authority.step.dependOn(&rust_host.step);
     b.step("test:sdk:authority", "Check scope and restore grants").dependOn(&authority.step);
     conformance.dependOn(&authority.step);
+    const mounts = command(b, &.{ "node", "tests/sdk/mounts.ts" });
+    mounts.step.dependOn(&build.step);
+    mounts.step.dependOn(&driver.step);
+    mounts.step.dependOn(&b.top_level_steps.get("mounts").?.step);
+    const takeover = command(b, &.{
+        "node", "--import", "./bindings/ts/scripts/resolve.ts", "tests/sdk/mount-transfer.ts",
+    });
+    takeover.step.dependOn(&mounts.step);
+    takeover.step.dependOn(&b.top_level_steps.get("mount-transfer").?.step);
+    conformance.dependOn(&takeover.step);
     const crash = command(b, &.{ "node", "tests/sdk/crash.ts" });
     crash.step.dependOn(&build.step);
     const crashes = b.step("test:crash", "Check Code Mode recovery and private file isolation");

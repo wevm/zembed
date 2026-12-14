@@ -7,6 +7,7 @@ const pages = if (@import("builtin").cpu.arch.isWasm()) std.heap.wasm_allocator 
 comptime {
     _ = @import("fs_bridge");
     _ = @import("jobs_bridge");
+    _ = @import("mount_bridge");
     _ = @import("recovery");
 }
 

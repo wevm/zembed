@@ -9,6 +9,7 @@ const python_vm = @import("python_vm");
 const shell = @import("shell");
 const utility_jobs = @import("utility_jobs");
 const forks = @import("forks.zig");
+pub const Mount = @import("mount.zig");
 pub const kernel = @import("kernel");
 const assert = std.debug.assert;
 const Allocator = std.mem.Allocator;
@@ -1240,6 +1241,7 @@ pub const Os = struct {
     };
     /// Each omitted list inherits its parent. An empty list disables that category.
     pub const Scope = struct {
+        mount: ?Mount.Grants = null,
         cwd: ?[]const u8 = null,
         permissions: ?Permissions = null,
         programs: ?Names = null,
@@ -1247,6 +1249,7 @@ pub const Os = struct {
         limits: Budget = .{},
     };
     pub const Create = struct {
+        mount: ?Mount.Options = null,
         programs: []const Program = &.{},
         files: []const Seed = &.{},
         cwd: ?[]const u8 = null,
@@ -1364,6 +1367,7 @@ pub const Os = struct {
         }
         const workspace = files or has_shell;
         if (!workspace and options.files.len != 0) return error.Unsupported;
+        if (!files and options.mount != null) return error.Unsupported;
         const program = js orelse JavaScriptOptions{};
         try validate(program.tools);
         if (program.tools.len != 0 and program.tool == null) return error.Unsupported;
@@ -1392,6 +1396,7 @@ pub const Os = struct {
         const ceiling: Policy = .{
             .shared = shared,
             .files = files,
+            .live = if (options.mount) |m| try m.owned(shared.arena.allocator()) else null,
             .grants = .{
                 .commands = try freeze(shared, options.programs, has_shell),
                 .languages = languages(js != null, has_py, has_shell),
@@ -1445,6 +1450,11 @@ pub const Os = struct {
     /// The owner retains each view's grants until deinit. Views have no close operation.
     pub fn scope(self: Os, options: Scope) Admission!View {
         return self.js.scoped.policy().view(options);
+    }
+
+    /// Claim a fresh epoch on the configured worker. Installation alone never calls it.
+    pub fn mount(self: Os) Mount.Error!*const Mount.Session {
+        return self.js.scoped.policy().claim();
     }
 
     /// The interpreter borrows this owner's policy until deinit.
@@ -1574,6 +1584,10 @@ pub const Os = struct {
             return self.js.policy().view(options);
         }
 
+        pub fn mount(self: View) Mount.Error!*const Mount.Session {
+            return self.js.policy().claim();
+        }
+
         /// The interpreter borrows this view's policy until the owner calls deinit.
         pub fn py(self: View) *const Python {
             return @ptrCast(self.js);
@@ -1631,8 +1645,24 @@ pub const Os = struct {
         grants: Capabilities,
         files: bool,
         programs: ?Names = null,
+        live: ?Mount.Options = null,
         access: volume.Access = .{},
         limits: kernel.Limits = .{ .fuel = 10_000_000_000, .memory_bytes = 64 << 20 },
+
+        fn claim(self: Policy) Mount.Error!*const Mount.Session {
+            const shared = self.shared;
+            if (shared.closed.isSet()) return error.Closed;
+            const live = self.live orelse return error.Denied;
+            if (!live.grants.read) return error.Denied;
+            std.debug.assert(self.files);
+            const handle = blk: {
+                shared.mutex.lockUncancelable(shared.io);
+                defer shared.mutex.unlock(shared.io);
+                break :blk try shared.arena.allocator().create(Mount.Claim);
+            };
+            handle.* = .{ .options = live, .closed = &shared.closed, .io = shared.io, .epoch = 0 };
+            return handle.open();
+        }
 
         fn subset(allowed: Names, requested: ?Names) Admission!Names {
             const names = requested orelse return allowed;
@@ -1661,6 +1691,11 @@ pub const Os = struct {
                     contains(names, "py"),
                     contains(names, "sh"),
                 );
+            }
+            if (!child.files) child.live = null;
+            if (options.mount) |requested| {
+                const live = if (child.live) |*m| m else return error.Denied;
+                live.grants = try live.grants.narrow(requested);
             }
             child.grants.host_tools = try subset(self.grants.host_tools, options.tools);
             inline for (@typeInfo(Budget).@"struct".field_names) |name| {

@@ -1,0 +1,259 @@
+//! One private, local journal per binding. Hold the directory lock through dispatch and sync.
+//! Nanocode's cell journal publishes pages in memory, not durable file-effect receipts.
+
+mod gates;
+
+use nanocode_gatelog::GateStore;
+use nanocode_workspace_fs::Digest;
+use serde::{Deserialize, Serialize};
+use std::fs::{self, File};
+use std::io::{self, Read, Seek, Write};
+use std::path::Path;
+use zembed::os::mount::{Binding, Error, Grants, Reply, Request};
+
+use crate::unavailable;
+
+#[derive(Serialize, Deserialize)]
+struct Claim {
+    identity: [String; 4],
+    epoch: u32,
+    write: bool,
+    limit: u32,
+    remaining: u64,
+    inflight: Option<String>,
+    gates: Option<gates::Position>,
+}
+
+fn identity(binding: &Binding) -> [String; 4] {
+    [
+        binding.tenant.clone(),
+        binding.provider.clone(),
+        binding.workspace.clone(),
+        binding.incarnation.clone(),
+    ]
+}
+
+pub(super) fn provision(
+    dir: &Path,
+    binding: &Binding,
+    budget: u64,
+    store: Option<&dyn GateStore>,
+) -> io::Result<()> {
+    let lock = File::open(dir)?;
+    lock.lock()?;
+    if fs::read_dir(dir)?.next().transpose()?.is_some() {
+        return Err(io::ErrorKind::AlreadyExists.into());
+    }
+    let identity = identity(binding);
+    let gates = store
+        .map(|store| gates::Position::provision(store, &identity))
+        .transpose()?;
+    let claim = Claim {
+        identity,
+        epoch: 0,
+        write: false,
+        limit: 0,
+        remaining: budget,
+        inflight: None,
+        gates,
+    };
+    let file = File::create_new(dir.join("claim"))?;
+    serde_json::to_writer(&file, &claim)?;
+    file.sync_all()?;
+    lock.sync_all()
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(remote = "Error")]
+enum Code {
+    Binding,
+    Closed,
+    Denied,
+    Invalid,
+    Limit,
+    Unsupported,
+    Conflict,
+    Fenced,
+    Uncertain,
+    NotFound,
+    Unavailable,
+}
+
+#[derive(Serialize, Deserialize)]
+enum Outcome {
+    Reply { bytes: Vec<u8>, revision: u32 },
+    Failed(#[serde(with = "Code")] Error),
+}
+
+pub(super) struct Locked<'a> {
+    dir: &'a Path,
+    lock: File,
+    claim: Claim,
+    store: Option<&'a dyn GateStore>,
+}
+
+impl<'a> Locked<'a> {
+    pub(super) fn open(
+        dir: &'a Path,
+        binding: &Binding,
+        store: Option<&'a dyn GateStore>,
+    ) -> Result<Self, Error> {
+        let lock = File::open(dir).map_err(unavailable)?;
+        lock.lock().map_err(unavailable)?;
+        let file = File::open(dir.join("claim")).map_err(unavailable)?;
+        let claim: Claim = serde_json::from_reader(file).map_err(unavailable)?;
+        if claim.identity != identity(binding) {
+            return Err(Error::Binding);
+        }
+        match (&claim.gates, store) {
+            (Some(position), Some(store)) => position.check(store, &claim)?,
+            (None, None) => (),
+            _ => return Err(Error::Binding),
+        }
+        Ok(Self {
+            dir,
+            lock,
+            claim,
+            store,
+        })
+    }
+
+    fn publish(&self, name: &str, bytes: &[u8]) -> io::Result<()> {
+        let temp = self.dir.join("pending");
+        let mut file = File::create(&temp)?;
+        file.write_all(bytes)?;
+        file.sync_all()?;
+        fs::rename(temp, self.dir.join(name))?;
+        self.lock.sync_all()
+    }
+
+    pub(super) fn claim(mut self, grants: Grants) -> Result<u32, Error> {
+        self.claim.epoch = self.claim.epoch.checked_add(1).ok_or(Error::Limit)?;
+        self.claim.write = grants.write;
+        self.claim.limit = grants.max_bytes;
+        self.persist()?;
+        Ok(self.claim.epoch)
+    }
+
+    fn persist(&self) -> Result<(), Error> {
+        self.publish(
+            "claim",
+            &serde_json::to_vec(&self.claim).map_err(unavailable)?,
+        )
+        .map_err(unavailable)
+    }
+
+    pub(super) fn grants(&self, epoch: u32) -> Result<Grants, Error> {
+        if epoch == 0 || epoch != self.claim.epoch {
+            return Err(Error::Fenced);
+        }
+        Ok(Grants {
+            read: true,
+            write: self.claim.write,
+            max_bytes: self.claim.limit,
+        })
+    }
+
+    pub(super) fn run(
+        mut self,
+        request: &Request,
+        limit: u32,
+        dispatch: impl FnOnce(&Self) -> Result<Reply, Error>,
+    ) -> Result<Reply, Error> {
+        if let Some(store) = self.store {
+            return self.run_gated(store, request, limit, dispatch);
+        }
+        let key = Digest::of(request.id.as_bytes()).hex();
+        let receipt = format!("{key}.result");
+        let mut input = serde_json::to_vec(&(
+            &request.id,
+            &request.path,
+            request.op as u32,
+            request.expected_revision,
+        ))
+        .map_err(unavailable)?;
+        input.extend_from_slice(&request.bytes);
+        match fs::read(self.dir.join(&key)) {
+            Ok(saved) if saved != input => return Err(Error::Conflict),
+            Ok(_) => return self.replay(&receipt, limit),
+            Err(e) if e.kind() == io::ErrorKind::NotFound => (),
+            Err(_) => return Err(Error::Unavailable),
+        }
+        if self.dir.join(&receipt).try_exists().map_err(unavailable)? {
+            return Err(Error::Uncertain);
+        }
+        if self.claim.inflight.is_some() {
+            return Err(Error::Uncertain);
+        }
+        // Account for both directory entries and round up each payload by one filesystem block.
+        let cost = input.len() as u64 + 2 * 4096;
+        // A JSON byte occupies at most three digits and a comma. The envelope fits in 64 bytes.
+        let reserve = 4 * u64::from(limit) + 64;
+        if cost + reserve > self.claim.remaining {
+            return Err(Error::Limit);
+        }
+        let mut slot = File::create(self.dir.join("reserved")).map_err(unavailable)?;
+        io::copy(&mut io::repeat(0).take(reserve), &mut slot).map_err(unavailable)?;
+        slot.sync_all().map_err(unavailable)?;
+        self.claim.inflight = Some(key.clone());
+        self.persist()?;
+        self.publish(&key, &input).map_err(unavailable)?;
+        let outcome = match dispatch(&self) {
+            Ok(Reply { bytes, revision }) => Outcome::Reply { bytes, revision },
+            Err(Error::Uncertain) => return Err(Error::Uncertain),
+            Err(Error::Limit) => {
+                self.withdraw(&key).map_err(uncertain)?;
+                return Err(Error::Limit);
+            }
+            Err(error) => Outcome::Failed(error),
+        };
+        let encoded = serde_json::to_vec(&outcome).map_err(uncertain)?;
+        debug_assert!(encoded.len() as u64 <= reserve);
+        self.finish(slot, &receipt, &encoded).map_err(uncertain)?;
+        self.claim.remaining -= cost + encoded.len() as u64;
+        self.claim.inflight = None;
+        self.persist().map_err(uncertain)?;
+        outcome.deliver(limit)
+    }
+
+    fn withdraw(&mut self, key: &str) -> Result<(), Error> {
+        fs::remove_file(self.dir.join(key)).map_err(unavailable)?;
+        fs::remove_file(self.dir.join("reserved")).map_err(unavailable)?;
+        self.lock.sync_all().map_err(unavailable)?;
+        self.claim.inflight = None;
+        self.persist()
+    }
+
+    fn finish(&self, mut slot: File, name: &str, bytes: &[u8]) -> io::Result<()> {
+        slot.rewind()?;
+        slot.write_all(bytes)?;
+        slot.set_len(bytes.len() as u64)?;
+        slot.sync_all()?;
+        fs::rename(self.dir.join("reserved"), self.dir.join(name))?;
+        self.lock.sync_all()
+    }
+
+    fn replay(&self, name: &str, limit: u32) -> Result<Reply, Error> {
+        let Ok(bytes) = fs::read(self.dir.join(name)) else {
+            return Err(Error::Uncertain);
+        };
+        let Ok(outcome) = serde_json::from_slice::<Outcome>(&bytes) else {
+            return Err(Error::Uncertain);
+        };
+        outcome.deliver(limit)
+    }
+}
+
+fn uncertain<E>(_: E) -> Error {
+    Error::Uncertain
+}
+
+impl Outcome {
+    fn deliver(self, limit: u32) -> Result<Reply, Error> {
+        match self {
+            Self::Reply { bytes, .. } if bytes.len() > limit as usize => Err(Error::Limit),
+            Self::Reply { bytes, revision } => Ok(Reply { bytes, revision }),
+            Self::Failed(error) => Err(error),
+        }
+    }
+}

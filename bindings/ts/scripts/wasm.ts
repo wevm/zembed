@@ -1,5 +1,5 @@
 /**
- * Stage the two syntax variants of each library for tests or distribution.
+ * Stage the filesystem, mount guard and both syntax variants of each library.
  * @module
  */
 import * as Fs from 'node:fs/promises'
@@ -9,6 +9,7 @@ await Fs.mkdir(destination, { recursive: true })
 for (const name of [
   'zembed-fs.wasm',
   'zembed-jobs.wasm',
+  'zembed-mount.wasm',
   'zembed-python.wasm',
   'zembed-recovery.wasm',
   'zembed-sh.wasm',

@@ -43,6 +43,11 @@ for (const name of ['zembed-jobs.wasm', 'zembed-python.wasm', 'zembed-sh.wasm'])
 run('bindings/ts/examples/files.ts')
 run('bindings/ts/examples/fork.ts')
 run('bindings/ts/examples/patch.ts')
+fs.copyFileSync('bindings/ts/examples/worker.ts', path.join(consumer.path, 'worker.ts'))
+fs.copyFileSync('bindings/ts/examples/mount.ts', path.join(consumer.path, 'mount.ts'))
+child.execFileSync(process.execPath, [
+  '--import', path.resolve('bindings/ts/scripts/resolve.ts'), 'mount.ts',
+], { cwd: consumer.path })
 run('tests/sdk/os.ts')
 
 // A durable job needs only its own image, in both processes.
