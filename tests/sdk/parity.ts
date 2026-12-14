@@ -1,6 +1,6 @@
 /**
- * Exchange real snapshots across all nine SDK pairs. Every worker checks the same
- * hand-computed transcript, including the absence of duplicate events on restore.
+ * Check automatic execution and exchange real snapshots across all nine SDK pairs.
+ * Each worker checks a hand-computed transcript and rejects duplicate events on restore.
  * @module
  */
 import * as assert from 'node:assert/strict'
@@ -126,10 +126,12 @@ const wasm: Worker = (scenario, snapshot) => {
   }
 }
 
+const rust = 'target/debug/examples/parity'
+const zig = 'zig-out/bin/sdk-parity'
 const workers = {
-  rust: native('target/debug/examples/parity'),
+  rust: native(rust),
   wasm,
-  zig: native('zig-out/bin/sdk-parity'),
+  zig: native(zig),
 }
 for (const scenario of cases) {
   for (const [from, start] of Object.entries(workers)) {
@@ -143,3 +145,35 @@ for (const scenario of cases) {
   }
 }
 process.stdout.write(`Differential (3): ${cases.length} scenarios across all nine SDK pairs.\n`)
+
+// A refused turn must leave the session available to run the same source with js.
+const source = 'text(42)'
+const session = os.js.session.create()
+try {
+  await assert.rejects(session.exec({ programs: [], source }), { code: 'denied' })
+  assert.deepEqual(await session.exec({ programs: ['js'], source }), {
+    output: [{ type: 'text', text: '42' }], status: 'done', stored: {},
+  })
+} finally {
+  session.close()
+}
+
+// One write plus n - 1 reads leaves either zero or one slot for the last batch.
+for (const n of [256, 255]) {
+  const script = `
+    await sandbox.fs.writeText({path:'seed${n}', text:'ok'})
+    for (let i = 1; i < ${n}; i++) await sandbox.fs.readText({path:'seed${n}'})
+    text('before')
+    const calls = Array.from({length:${257 - n}}, () =>
+      sandbox.fs.writeText({path:'partial', text:'bad'}))
+    text('after')
+    await Promise.all(calls)`
+  for (const path of [rust, zig])
+    child.execFileSync(path, ['--admission', source, script], { input: '', timeout: 10000 })
+  await using box = await Sandbox.create()
+  assert.deepEqual(await box.js.exec({ source: script }), {
+    limit: 'operations', output: [{ type: 'text', text: 'before' }], status: 'limited',
+  })
+  assert.equal((await box.fs.writeText({ path: 'partial', text: 'ok' })).status, 'committed')
+}
+process.stdout.write('Differential (3): session grants and two action budget boundaries.\n')

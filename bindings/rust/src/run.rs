@@ -133,10 +133,13 @@ impl Run {
         let mut work = Work::default();
         let mut room: u64 = 16 << 20;
         loop {
-            if !self.admit(&cell.state.events) {
-                return Ok(result.fail("Program denied or operation limit exceeded."));
-            }
+            // Keep the prefix before a refusal. Dispatch only after the whole report passes.
             for event in cell.state.events.drain(..) {
+                if let Event::Call(call) = &event
+                    && !self.admit(call)
+                {
+                    return Ok(result.fail("Program denied or operation limit exceeded."));
+                }
                 if let Some(listeners) = listeners.as_deref_mut() {
                     listeners.emit(&event);
                 }

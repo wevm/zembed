@@ -1,9 +1,7 @@
 //! Scoped JavaScript and private files. Dropping the owner closes its views.
 pub mod files;
 pub use crate::native::Store;
-use crate::{
-    ActionError, Call, Cell, Error, Event, ExecOptions, Language, Output, Status, Value, native,
-};
+use crate::{ActionError, Call, Cell, Error, ExecOptions, Language, Output, Status, Value, native};
 use std::{
     collections::{BTreeMap, BTreeSet},
     fmt,
@@ -993,25 +991,20 @@ impl Run {
         self.budget.charge(Budget::length(input)?, true)
     }
 
-    pub(crate) fn admit(&mut self, events: &[Event]) -> bool {
-        for event in events {
-            if let Event::Call(call) = event {
-                if let Call::Tool { tool, input, .. } = call {
-                    if self.allows(tool) {
-                        if self.reserve(input).is_err() {
-                            self.stop = Some(Outcome::Limited(Limit::Operations));
-                            return false;
-                        }
-                        continue;
-                    }
-                }
-                if !self.session {
-                    self.stop = Some(Outcome::Failed(Reason::PermissionDenied));
-                    return false;
-                }
+    pub(crate) fn admit(&mut self, call: &Call) -> bool {
+        if let Call::Tool { tool, input, .. } = call
+            && self.allows(tool)
+        {
+            if self.reserve(input).is_err() {
+                self.stop = Some(Outcome::Limited(Limit::Operations));
+                return false;
             }
+            return true;
         }
-        true
+        if !self.session {
+            self.stop = Some(Outcome::Failed(Reason::PermissionDenied));
+        }
+        self.session
     }
 
     pub(crate) fn dispatch(&self, name: &str, id: u32, input: &Value) -> crate::run::ActionFuture {

@@ -455,13 +455,20 @@ const CellContext = struct {
         steps: while (true) {
             try io.checkCancel();
             const current = cell.state();
-            if (!run.admit(current.events)) {
-                if (cell.raw.session and run.status.? == .cancelled) return error.Canceled;
+            if (run.policy.closed()) {
+                if (cell.raw.session) return error.Canceled;
+                run.status = .cancelled;
                 result.status = .failed;
                 result.@"error" = .{ .message = "Program call refused." };
                 break;
             }
+            // Keep the prefix before a refusal. Dispatch only after the whole report passes.
             for (current.events) |event| {
+                if (event == .call and !run.admit(event.call)) {
+                    result.status = .failed;
+                    result.@"error" = .{ .message = "Program call refused." };
+                    break :steps;
+                }
                 if (run.session) |session| session.emit(event);
                 if (host.on_event) |notify| try notify(host.context, event);
                 switch (event) {
@@ -2177,22 +2184,15 @@ pub const Sandbox = struct {
             }
         }
 
-        fn admit(self: *Run, events: []const Event) bool {
-            if (self.policy.closed()) {
-                self.status = .cancelled;
+        fn admit(self: *Run, call: Call) bool {
+            const allowed = self.action(call) != null;
+            if (self.session == null and (call.timer_ms != null or !allowed)) {
+                self.status = .{ .failed = .permission_denied };
                 return false;
             }
-            for (events) |event| {
-                if (event != .call) continue;
-                const allowed = self.action(event.call) != null;
-                if (self.session == null and (event.call.timer_ms != null or !allowed)) {
-                    self.status = .{ .failed = .permission_denied };
-                    return false;
-                }
-                if (allowed and !self.charge(event.call.input.len, true)) {
-                    self.status = .{ .limited = .operations };
-                    return false;
-                }
+            if (allowed and !self.charge(call.input.len, true)) {
+                self.status = .{ .limited = .operations };
+                return false;
             }
             return true;
         }

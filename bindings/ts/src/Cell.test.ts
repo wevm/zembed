@@ -61,7 +61,7 @@ describe('create', () => {
       for (const useEnv of [true, false]) {
         const result = await turn(os, {
           source,
-          ...(useTools ? {} : { programs: [] }),
+          ...(useTools ? {} : { programs: ['js'] }),
           ...(useEnv ? {} : { sandbox: {} }),
         })
         expect(result).toStrictEqual({
@@ -87,7 +87,7 @@ describe('create', () => {
     ])
       await expect(turn(os, { source, ...options })).rejects.toThrow('policy')
     expect(
-      (await turn(os, { source, programs: ['catalog'], limits: { maxChecks: 3 } })).output,
+      (await turn(os, { source, programs: ['js', 'catalog'], limits: { maxChecks: 3 } })).output,
     ).toStrictEqual([{ type: 'text', text: '["found","test"]' }])
   })
 
@@ -650,10 +650,11 @@ describe('sessions', () => {
       })
       expect(calls).toBe(0)
       await expect(restored.exec({ programs: ['missing'], source })).rejects.toThrow('denied')
+      await expect(restored.exec({ programs: ['market'], source })).rejects.toThrow('denied')
       const cases = [
-        { programs: ['market'], text: 'Tool failed' },
-        { programs: ['rates'], text: 'Unknown tool: market.price' },
-        { programs: ['market', 'rates'], text: '1' },
+        { programs: ['js', 'market'], text: 'Tool failed' },
+        { programs: ['js', 'rates'], text: 'Unknown tool: market.price' },
+        { programs: ['js', 'market', 'rates'], text: '1' },
         { text: '2' },
       ]
       for (const entry of cases) {

@@ -123,7 +123,7 @@ fn hosts(b: *Build, wasm_opt: []const u8, toolchain: *Step) void {
     const driver = command(b, &.{ "cargo", "build", "--locked", "--example", "parity" });
     driver.step.dependOn(toolchain);
     parity.step.dependOn(&driver.step);
-    b.step("test:sdk:conformance", "Exchange snapshots across three SDKs").dependOn(&parity.step);
+    b.step("test:sdk:conformance", "Check admission and snapshots across three SDKs").dependOn(&parity.step);
     const crash = command(b, &.{ "node", "tests/sdk/crash.ts" });
     crash.step.dependOn(&build.step);
     const cuts = b.step("test:crash", "Recover Code Mode calls and private edits across process kills");

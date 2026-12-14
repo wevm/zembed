@@ -265,7 +265,7 @@ export declare namespace exec {
   type Options = spawn.Options & {
     /** Receive each event in emission order before the driver dispatches calls. */
     onEvent?: (event: CellEvent) => void
-    /** Keep only these programs for this turn. Omit to inherit, or pass `[]` to disable all. */
+    /** Omit to inherit all programs. An explicit list must include `js`. */
     programs?: readonly string[]
     /** Interrupt waits and check cancellation between slices. */
     signal?: AbortSignal

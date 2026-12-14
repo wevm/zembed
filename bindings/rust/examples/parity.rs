@@ -1,8 +1,13 @@
 //! Exchange checkpoints with the other SDKs through tests/sdk/parity.ts.
-use std::io::{self, Read, Write};
+use std::{
+    future::Future,
+    io::{self, Read, Write},
+    pin::pin,
+    task::{Context, Poll, Waker},
+};
 use zembed::{
-    Call, Event, Language, Output, Sandbox, SpawnOptions, State, Status, TurnLimits, TurnOptions,
-    json,
+    Call, Error, Event, ExecOptions, Language, Output, Sandbox, SpawnOptions, State, Status,
+    TurnLimits, TurnOptions, json, sandbox,
 };
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
@@ -14,6 +19,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let source = args.next();
     let slice = args.next();
     if let Some(next) = args.next() {
+        if source.as_deref() == Some("--admission") {
+            return admission(&sandbox, &slice.ok_or("missing source")?, &next);
+        }
         let mut session = if input.is_empty() {
             sandbox.js.new_session()?
         } else {
@@ -73,6 +81,48 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         }
     }
     Err("too many steps".into())
+}
+
+// The private file actions resolve immediately. The driver yields between replies.
+fn drive<F: Future>(future: F) -> io::Result<F::Output> {
+    let mut run = pin!(future);
+    for _ in 0..1024 {
+        if let Poll::Ready(result) = run.as_mut().poll(&mut Context::from_waker(Waker::noop())) {
+            return Ok(result);
+        }
+    }
+    Err(io::Error::other("too many steps"))
+}
+
+fn admission(
+    sandbox: &Sandbox,
+    source: &str,
+    script: &str,
+) -> Result<(), Box<dyn std::error::Error>> {
+    let mut session = sandbox.js.new_session()?;
+    let denied = drive(session.exec(ExecOptions {
+        programs: Some(vec![]),
+        ..ExecOptions::from(source)
+    }))?;
+    assert_eq!(denied, Err(Error::Denied));
+    let allowed = drive(session.exec(ExecOptions {
+        programs: Some(vec!["js".into()]),
+        ..ExecOptions::from(source)
+    }))??;
+    assert_eq!(allowed.status, Status::Done);
+    assert_eq!(allowed.output, [Output::Text("42".into())]);
+
+    let result = drive(sandbox.js.exec(script))??;
+    assert_eq!(
+        result.status,
+        sandbox::Outcome::Limited(sandbox::Limit::Operations)
+    );
+    assert_eq!(result.output, [Output::Text("before".into())]);
+    let probe = sandbox
+        .fs
+        .write_file(b"partial", b"ok", sandbox::files::Mode::Create)?;
+    assert!(matches!(probe, sandbox::files::Commit::Committed { .. }));
+    Ok(())
 }
 
 fn describe(state: &State, out: &mut impl Write) -> io::Result<()> {

@@ -365,6 +365,7 @@ function actions(machine: Machine, grants: Grants, parent?: Caller) {
 }
 
 function routes(machine: Machine, grants: Grants, admitted?: Caller['budget']) {
+  if (!grants.capabilities.languages.includes('js')) throw new HostError('denied')
   const tools: Record<string, Tool> = {}
   const shared = admitted ?? budget()
   for (const { name, actions: handlers } of [
@@ -437,9 +438,11 @@ async function exec(
   options: Grants & { source: string; signal: AbortSignal | undefined },
 ): Promise<Result> {
   const { controller, engine } = machine
-  const { capabilities, limits, source } = options
+  const { limits, source } = options
   if (!engine) throw new HostError('closed')
-  if (!capabilities.languages.includes('js')) throw new HostError('denied')
+  // Reject a missing interpreter before guest failures become execution receipts.
+  const shared = budget()
+  const tools = routes(machine, options, shared)
   const owner = controller.signal
   const scope = options.revoked ? AbortSignal.any([owner, options.revoked]) : owner
   const signal = options.signal ? AbortSignal.any([scope, options.signal]) : scope
@@ -448,8 +451,6 @@ async function exec(
     limit = value
   }
   try {
-    const shared = budget()
-    const tools = routes(machine, options, shared)
     const { output, status } = await Driver.run(
       () => engine.isolated({ ...limits, onLimit, source }),
       {

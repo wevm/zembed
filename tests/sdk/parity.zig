@@ -7,6 +7,8 @@ pub fn main(init: std.process.Init) !void {
     const args = try init.minimal.args.toSlice(arena);
     var box = try sdk.Sandbox.create(init.gpa, init.io, .{ .programs = &.{sdk.javascript(.{})} });
     defer box.deinit();
+    if (args.len == 4 and std.mem.eql(u8, args[1], "--admission"))
+        return admission(box, args[2], args[3]);
     var stdin = std.Io.File.stdin().readerStreaming(init.io, &.{});
     const input = try stdin.interface.allocRemaining(arena, .limited(8 << 20));
     if (args.len == 4) {
@@ -58,6 +60,26 @@ pub fn main(init: std.process.Init) !void {
         try out.writeByte('\n');
     }
     try out.flush();
+}
+
+fn admission(box: sdk.Sandbox, source: []const u8, script: []const u8) !void {
+    var session = try box.js.session.create(.{});
+    defer session.deinit();
+    try std.testing.expectError(error.Denied, session.exec(.{ .programs = &.{}, .source = source }));
+    var allowed = try session.exec(.{ .programs = &.{"js"}, .source = source });
+    defer allowed.deinit();
+    try std.testing.expect(allowed.status == .done);
+    try std.testing.expectEqual(1, allowed.output.len);
+    try std.testing.expectEqualStrings("42", allowed.output[0].text);
+
+    var result = try box.js.exec(.{ .source = script });
+    defer result.deinit();
+    try std.testing.expect(result.status == .limited);
+    try std.testing.expect(result.status.limited == .operations);
+    try std.testing.expectEqual(1, result.output.len);
+    try std.testing.expectEqualStrings("before", result.output[0].text);
+    const probe = try box.fs.writeFile(.{ .path = "partial", .data = "ok", .mode = .create });
+    try std.testing.expect(probe == .committed);
 }
 
 fn describe(state: sdk.State, out: *std.Io.Writer) !void {
