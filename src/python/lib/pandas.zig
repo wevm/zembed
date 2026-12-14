@@ -39,7 +39,7 @@ pub fn call(ctx: anytype, name: []const u8, args: []const Value) Error!Value {
     // Heap construction and removal each visit at most one path per row.
     const levels = 1 + @as(u64, std.math.log2_int(u64, rows.len + 1));
     try ctx.charge(width *| rows.len *| (4 * levels + 1));
-    std.sort.heap(Row, rows, labels, Row.less);
+    if (rows.len < 16 or !bucket(rows, labels)) std.sort.heap(Row, rows, labels, Row.less);
     var count: u32 = 0;
     for (rows, 0..) |*row, i| {
         const label = labels[row.index].str;
@@ -65,6 +65,43 @@ pub fn call(ctx: anytype, name: []const u8, args: []const Value) Error!Value {
         out[i - @intFromBool(i > group)] = .{ .key = column.key, .value = .{ .dict = sums } };
     }
     return .{ .dict = out };
+}
+
+// Count a small alphabet in sorted order. Leave rows untouched on a ninth
+// distinct label so the heap sort can take over without another allocation.
+fn bucket(rows: []Row, labels: []const Value) bool {
+    std.debug.assert(rows.len == labels.len);
+    std.debug.assert(rows.len >= 16);
+    const Bin = struct { key: []const u8, next: u32 };
+    var bins: [8]Bin = undefined;
+    var used: u32 = 0;
+    for (labels) |label| {
+        var i: u32 = 0;
+        while (i < used and std.mem.lessThan(u8, bins[i].key, label.str)) i += 1;
+        if (i == used or !std.mem.eql(u8, bins[i].key, label.str)) {
+            if (used == bins.len) return false;
+            @memmove(bins[i + 1 .. used + 1], bins[i..used]);
+            bins[i] = .{ .key = label.str, .next = 0 };
+            used += 1;
+        }
+        bins[i].next += 1;
+    }
+    var offset: u32 = 0;
+    for (bins[0..used]) |*bin| {
+        const count = bin.next;
+        bin.next = offset;
+        offset += count;
+    }
+    std.debug.assert(offset == rows.len);
+    for (labels, 0..) |label, i| {
+        for (bins[0..used]) |*bin| {
+            if (!std.mem.eql(u8, bin.key, label.str)) continue;
+            rows[bin.next].index = @intCast(i);
+            bin.next += 1;
+            break;
+        } else unreachable;
+    }
+    return true;
 }
 
 const Row = struct {

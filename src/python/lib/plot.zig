@@ -74,23 +74,57 @@ pub fn svg(ctx: anytype, args: []const Value) Error!Value {
     const right = style.width * style.right;
     const bottom = style.height * (1 - style.bottom);
     var out = std.Io.Writer.fixed(try ctx.alloc.alloc(u8, total));
-    out.print(
-        \\<svg xmlns="http://www.w3.org/2000/svg" width="{d}pt" height="{d}pt" viewBox="0 0 {d} {d}">
-        \\<rect width="100%" height="100%" fill="white"/>
-        \\<rect x="{d:.6}" y="{d:.6}" width="{d:.6}" height="{d:.6}" fill="none" stroke="black"/>
-        \\<path fill="none" stroke="{s}" stroke-width="1.5" d="
-    , .{
-        style.width,  style.height, style.width,  style.height,
-        left,         top,          right - left, bottom - top,
-        style.stroke,
-    }) catch return error.LimitExceeded;
+    const header = comptime blk: {
+        @setEvalBranchQuota(100000);
+        break :blk std.fmt.comptimePrint(
+            \\<svg xmlns="http://www.w3.org/2000/svg" width="{d}pt" height="{d}pt" viewBox="0 0 {d} {d}">
+            \\<rect width="100%" height="100%" fill="white"/>
+            \\<rect x="{d:.6}" y="{d:.6}" width="{d:.6}" height="{d:.6}" fill="none" stroke="black"/>
+            \\<path fill="none" stroke="{s}" stroke-width="1.5" d="
+        , .{
+            style.width,  style.height, style.width,  style.height,
+            left,         top,          right - left, bottom - top,
+            style.stroke,
+        });
+    };
+    out.writeAll(header) catch return error.LimitExceeded;
     for (xs, ys, 0..) |x, y, i| {
         const px = try horizontal.project(x, left, right);
         const py = try vertical.project(y, bottom, top);
-        out.print("{c}{d:.6} {d:.6}", .{ @as(u8, if (i == 0) 'M' else 'L'), px, py }) catch
-            return error.LimitExceeded;
+        out.writeByte(if (i == 0) 'M' else 'L') catch return error.LimitExceeded;
+        try coordinate(&out, px);
+        out.writeByte(' ') catch return error.LimitExceeded;
+        try coordinate(&out, py);
     }
     out.writeAll("\"/>\n</svg>\n") catch return error.LimitExceeded;
     std.debug.assert(out.end <= total);
     return .{ .str = out.buffered() };
+}
+
+fn coordinate(out: *std.Io.Writer, point: f64) Error!void {
+    std.debug.assert(point > 0);
+    std.debug.assert(point < 1000);
+    const scaled = point * 1e6;
+    const rounded = @round(scaled);
+    // Below 1e9, one ulp is under 1.2e-7. Near a tie, retain decimal rounding
+    // from the shortest representation rather than rounding the binary product.
+    if (@abs(scaled - rounded) >= 0.5 - 1e-6) {
+        out.print("{d:.6}", .{point}) catch return error.LimitExceeded;
+        return;
+    }
+    var n: u32 = @intFromFloat(rounded);
+    var buf: [10]u8 = undefined;
+    var pos: u32 = buf.len;
+    while (pos > 0) {
+        pos -= 1;
+        if (pos == 3) {
+            buf[pos] = '.';
+            continue;
+        }
+        buf[pos] = '0' + @as(u8, @intCast(n % 10));
+        n /= 10;
+        if (pos < 3 and n == 0) break;
+    }
+    std.debug.assert(n == 0);
+    out.writeAll(buf[pos..]) catch return error.LimitExceeded;
 }

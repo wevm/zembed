@@ -44,14 +44,20 @@ def geometry(svg):
 
 def differential(child):
     rng = random.Random(42)
-    for _ in range(100):
-        a, b = ([rng.randrange(-20, 21) for _ in range(5)] for _ in range(2))
-        keys = rng.choices(['a', 'z', 'β'], k=len(a))
+    for case in range(100):
+        count = (5, 15, 16, 32, 63)[case % 5]
+        a, b = ([rng.randrange(-20, 21) for _ in range(count)] for _ in range(2))
+        # Exercise the last bin and a late fallback to heap sort.
+        labels = ['β', 'alpha', 'a', '', 'z', 'east', 'west', 'ab', 'c'][:1 + case % 9]
+        keys = (rng.choices(labels[:-1] or labels, k=count) + labels)[-count:]
         data = dict(k=keys, v=a, second=b)
+        text = json.dumps([data, 'plain"before\\after\nβ\x7f'])
+        if case % 3 == 0:
+            b = b[:-1] + [0.5]
         for source, packages in [
             (f'import numpy as np\nprint(np.dot({a},{b}))', ['numpy']),
             (f'import pandas as pd\nprint(pd.DataFrame({data!r}).groupby("k").sum().to_dict())', ['pandas']),
-            (f'import json\nprint(json.dumps(json.loads({json.dumps(data, ensure_ascii=False)!r})))', []),
+            (f'import json\nprint(json.dumps(json.loads({text!r})))', []),
             (f'import statistics\nprint(statistics.median({a}))', []),
         ]:
             with redirect_stdout(StringIO()) as expected:

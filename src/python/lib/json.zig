@@ -177,14 +177,18 @@ const Cursor = struct {
     fn string(self: *Cursor, alloc: std.mem.Allocator) Error![]const u8 {
         if (!self.take("\"")) return error.ValueError;
         var out: Bytes = .empty;
-        while (!self.take("\"")) {
-            const c = self.peek();
-            if (c < 32) return error.ValueError;
-            self.rest = self.rest[1..];
-            if (c != '\\') {
-                try out.append(alloc, c);
-                continue;
-            }
+        while (self.rest.len != 0) {
+            const start = self.rest;
+            for (start, 0..) |byte, i| {
+                if (byte < 32) return error.ValueError;
+                if (byte != '"' and byte != '\\') continue;
+                self.rest = start[i + 1 ..];
+                // Unescaped strings borrow the validated job input until the next reset.
+                if (byte == '"' and out.items.len == 0) return start[0..i];
+                try out.appendSlice(alloc, start[0..i]);
+                if (byte == '"') return out.items;
+                break;
+            } else return error.ValueError;
             if (self.take("u")) {
                 var buf: [4]u8 = undefined;
                 const len = std.unicode.wtf8Encode(try self.unicode(), &buf) catch unreachable;
@@ -203,7 +207,7 @@ const Cursor = struct {
             self.rest = self.rest[1..];
             try out.append(alloc, escaped);
         }
-        return out.items;
+        return error.ValueError;
     }
 };
 
@@ -266,6 +270,16 @@ fn quote(ctx: anytype, out: *Bytes, text: []const u8) Error!void {
     try emit(ctx, out, "\"");
     var rest = text;
     while (rest.len > 0) {
+        var plain: u32 = 0;
+        for (rest) |byte| {
+            if (byte < 32 or byte > 126 or byte == '"' or byte == '\\') break;
+            plain += 1;
+        }
+        if (plain != 0) {
+            try emit(ctx, out, rest[0..plain]);
+            rest = rest[plain..];
+            if (rest.len == 0) break;
+        }
         const n = std.unicode.utf8ByteSequenceLength(rest[0]) catch return error.ValueError;
         if (n > rest.len) return error.ValueError;
         const cp = std.unicode.wtf8Decode(rest[0..n]) catch return error.ValueError;
@@ -278,9 +292,7 @@ fn quote(ctx: anytype, out: *Bytes, text: []const u8) Error!void {
             '\r' => try emit(ctx, out, "\\r"),
             '\t' => try emit(ctx, out, "\\t"),
             else => {
-                if (cp >= 32 and cp <= 126) {
-                    try emit(ctx, out, rest[0..1]);
-                } else if (cp < 0x10000) {
+                if (cp < 0x10000) {
                     try escape(ctx, out, @intCast(cp));
                 } else {
                     try escape(ctx, out, @intCast(0xd800 + ((cp - 0x10000) >> 10)));

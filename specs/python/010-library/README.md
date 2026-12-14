@@ -31,7 +31,9 @@ or the current arena until the machine resets. No library keeps process state.
 | `statistics` | `mean`, `median` | Numeric lists and ranges. Empty inputs raise `ValueError`. Mean keeps at most 128 extended precision partials. |
 | `posixpath`, `os.path` | `basename`, `dirname`, `isabs`, `join`, `normpath` | String operations only. Import `posixpath` directly. These functions cannot check containment or follow links. |
 
-JSON converts lone surrogate escapes to internal WTF-8 and escapes them on output.
+JSON borrows unescaped strings from the job and emits printable ASCII runs together.
+It converts lone surrogate escapes to internal WTF-8 and escapes them on output.
+
 Repeated keys retain their original position and the last value. Each comparison consumes
 fuel, including equal-length key bytes. A wide object can cost quadratic work.
 
@@ -43,13 +45,18 @@ fuel, including equal-length key bytes. A wide object can cost quadratic work.
 | `pandas` | `DataFrame(data).groupby(key).sum().to_dict()` | Equal-length columns. Sort by one string key. Sum each integer column and preserve column order. |
 | `matplotlib` | `matplotlib.pyplot.plot(x, y)` and `savefig(path)` | One finite line with matching nonempty lists. Save SVG only. The last plot replaces the previous one. |
 
-Arrays use lists without dtype metadata. Integer operations wrap at 64 bits. Floating
-reductions run left to right. A heap sort groups rows before the sum. The VM owns the
-figure and the write request. The renderer never accepts a path.
+Arrays use lists without dtype metadata. Integer operations wrap at 64 bits.
+The integer dot loop checks both vectors before it sums products. Floating reductions run left to right.
+
+At 16 rows or more, the group sum counts up to eight distinct labels in sorted bins.
+Smaller tables and a ninth label select heap sort. Both paths consume the same fuel for the same shape and maximum label width.
 
 The [versioned style](../../../src/python/lib/line_v1.zon) fixes the figure at 460.8 by
 345.6 points. Near-constant axes project to their midpoint. The frame reserves 512 bytes
-plus 24 per point. No fonts, labels, ticks, time zones or package loaders ship here.
+plus 24 per point. The VM owns the figure and the write request. The renderer never accepts a path.
+
+The renderer writes six decimal places. Near a rounding tie it rounds the shortest decimal representation.
+No fonts, labels, ticks, time zones or package loaders ship here.
 
 ## Laws and invariants
 
@@ -76,7 +83,9 @@ It reuses storage after a granted call and checks omitted packages, refused writ
 uncertain writes and exhausted fuel. The old projection fails seed 2.
 
 [Differential checks](dst/compare.py) compare 400 programs per target with CPython.
+Inputs include late float promotion, escaped text and the row and label thresholds.
 Plot checks compare the view box, commands and line coordinates, not labels or metadata.
+
 The crash check kills each process at a write. A fresh process rejects its stale reply.
 This tests refusal, not durable recovery or all nine SDK transfers.
 

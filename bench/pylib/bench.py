@@ -2,8 +2,7 @@
 
 The driver primes filesystem and font caches once. Each batch starts a process.
 Wall time includes fork, exec, validation and teardown. CPU and peak RSS come from wait4.
-Warm estimates subtract independent cold samples, not individual session timestamps.
-Short runs can yield negative differences or zero RSS due to accounting granularity.
+Optional warm samples time the batch inside the process after 50 validated sessions.
 """
 import sys
 
@@ -66,14 +65,14 @@ def install_sizes():
                 order=list(increments), incremental=increments)
 
 
-def metadata(binary):
+def metadata(binary, programs):
     cpu = next(s for s in Path('/proc/cpuinfo').read_text().splitlines()
                if s.startswith('model name'))
     return dict(platform=platform.platform(), cpu=cpu, affinity=sorted(os.sched_getaffinity(0)),
                 python=sys.version, python_exe_bytes=Path(sys.executable).stat().st_size,
                 reference_bytes=(root / 'reference.py').stat().st_size,
                 source_sha256={w: hashlib.sha256((root / (w + '.py')).read_bytes()).hexdigest()
-                               for w in workloads},
+                               for w in programs},
                 binary=binary.name, binary_bytes=binary.stat().st_size,
                 sha256=hashlib.sha256(binary.read_bytes()).hexdigest())
 
@@ -95,19 +94,12 @@ def summarize(rows):
     return result
 
 
-def warm_estimates(samples):
-    estimates = {}
-    for key, batches in samples.items():
-        workload, count, program = key.split('/')
-        if count == '1':
-            continue
-        cold = samples[f'{workload}/1/{program}']
-        estimates[key] = summarize([
-            {metric: (batch[metric] - first[metric]) / (int(count) - 1)
-             for metric in ('wall_ms', 'cpu_ms')}
-            for batch, first in zip(batches, cold, strict=True)
-        ])
-    return estimates
+def warm_sample(command, devnull):
+    data = subprocess.check_output([*command, 'warm'], stdin=devnull, env=env)
+    wall, cpu = map(int, data.split())
+    count = int(command[-1])
+    return dict(wall_ns=wall, cpu_ns=cpu, wall_us_per_session=wall / count / 1000,
+                cpu_us_per_session=cpu / count / 1000)
 
 
 def hardware(commands, devnull):
@@ -153,34 +145,48 @@ def main():
     parser.add_argument('--measure', type=Path, help='Path to the Linux measurement launcher.')
     parser.add_argument('--uphill', type=Path, default=os.getenv('UPHILL_METRICS'))
     parser.add_argument('--rounds', type=int, default=21)
+    parser.add_argument('--scaled', action='store_true', help='Include larger package workloads.')
+    parser.add_argument('--warm', type=int, default=0, help='Also time this many warm sessions.')
+    parser.add_argument('--baseline', type=Path, nargs=2, metavar=('NATIVE', 'WASM'))
     parser.add_argument('--cpu', type=int, default=min(os.sched_getaffinity(0)))
     options = parser.parse_args()
     binary = options.binary.resolve(strict=True)
     measure = (options.measure or binary.with_name('measure')).resolve(strict=True)
+    if options.warm < 0 or options.warm > 0xffffffff:
+        parser.error('Warm sessions must fit in u32.')
     if options.rounds < 1 or (not options.candidate_only and sys.prefix == sys.base_prefix):
         parser.error('Use a virtual environment and positive rounds.')
     os.sched_setaffinity(0, {options.cpu})
     wasm = options.wasm.resolve(strict=True)
     node = shutil.which('node')
     if not node:
-        parser.error('Node must run TypeScript directly.')
+        parser.error('Node is required.')
     prefixes = {'zembed': [binary], 'cpython': [sys.executable, '-I', root / 'reference.py'],
-                'wasm': [node, root / 'wasm.ts', wasm]}
+                'wasm': [node, root / 'wasm.mjs', wasm]}
+    if options.baseline:
+        native_base, wasm_base = (p.resolve(strict=True) for p in options.baseline)
+        prefixes.update(native_base=[native_base], wasm_base=[node, root / 'wasm.mjs', wasm_base])
     if options.candidate_only:
         del prefixes['cpython']
     if options.nanocode:
         nanocode = options.nanocode.resolve(strict=True)
         prefixes['nanocode'] = [nanocode, '-I', root / 'reference.py']
-    pairs = [(w, n) for w in workloads for n in counts]
+    programs = workloads + (('vectors', 'rows', 'line', 'records') if options.scaled else ())
+    pairs = [(w, n) for w in programs for n in counts]
     commands = {f'{w}/{n}/{p}': [*prefix, w, str(n)] for w, n in pairs
                 for p, prefix in prefixes.items()}
     samples = {name: [] for name in commands}
+    warm = {f'{w}/{options.warm}/{p}': [] for w in programs for p in prefixes if options.warm}
     rng = random.Random(42)
     with open(os.devnull, 'r+b') as devnull:
         for name, command in commands.items():
             if command[-1] == '1':
                 subprocess.run(command, stdin=devnull, stdout=devnull, env=env, check=True)
-        machine = metadata(binary)
+        machine = metadata(binary, programs)
+        if options.baseline:
+            machine['baseline'] = {name: dict(bytes=p.stat().st_size,
+                                              sha256=hashlib.sha256(p.read_bytes()).hexdigest())
+                                   for name, p in [('native', native_base), ('wasm', wasm_base)]}
         if not options.candidate_only:
             machine.update(install=install_sizes(), packages={
                 p.name: p.version for p in importlib.metadata.distributions()})
@@ -196,9 +202,12 @@ def main():
                 for p in reversed(prefixes) if i % 2 else prefixes:
                     key = f'{w}/{n}/{p}'
                     samples[key].append(sample([measure, *commands[key]], devnull))
+                    if options.warm and n == counts[-1]:
+                        batch = [*prefixes[p], w, str(options.warm)]
+                        warm[f'{w}/{options.warm}/{p}'].append(warm_sample(batch, devnull))
         counters = hardware(commands, devnull)
     report = dict(machine=machine, rounds=options.rounds, counters=counters,
-                  estimated_warm_per_session=warm_estimates(samples),
+                  warm_samples=warm, warm_summary={k: summarize(v) for k, v in warm.items()},
                   summary={k: summarize(v) for k, v in samples.items()}, samples=samples)
     report['uphill'] = list(uphill(report))
     if options.uphill:

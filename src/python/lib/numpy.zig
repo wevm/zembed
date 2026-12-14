@@ -17,6 +17,19 @@ pub fn call(ctx: anytype, name: []const u8, args: []const Value) Error!Value {
     const b = if (unary) args[0..0] else if (args[1] == .list) args[1].list else args[1..2];
 
     try ctx.charge(a.len + b.len);
+    const dot = op == .dot and args[0] == .list and args[1] == .list;
+    // Check both tags together. Empty vectors promote to float, and a type
+    // miss keeps the general promotion rules and error order.
+    if (dot and a.len == b.len and a.len != 0) {
+        for (a, b) |x, y| {
+            if (x != .int or y != .int) break;
+        } else {
+            try ctx.charge(a.len);
+            var total: i64 = 0;
+            for (a, b) |x, y| total +%= x.int *% y.int;
+            return .{ .int = total };
+        }
+    }
     var floating = a.len == 0 or (!unary and b.len == 0);
     var integer = op == .sum;
     for ([_][]const Value{ a, b }) |items| {
@@ -29,7 +42,6 @@ pub fn call(ctx: anytype, name: []const u8, args: []const Value) Error!Value {
     }
 
     const scalar = args[0] != .list and (unary or args[1] != .list);
-    const dot = op == .dot and args[0] == .list and args[1] == .list;
     if (dot and a.len != b.len) return error.ValueError;
     if (!unary and a.len != b.len and a.len != 1 and b.len != 1) return error.ValueError;
     const len = if (!unary and a.len == 1) b.len else a.len;
