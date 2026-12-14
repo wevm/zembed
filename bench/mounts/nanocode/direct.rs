@@ -43,6 +43,10 @@ fn edit(store: &MemStore, revision: u32, bytes: &[u8]) -> Result<Option<Vec<u8>>
     Ok(Some(blob.bytes().to_vec()))
 }
 
+fn read(store: &MemStore, _: u32, revision: u32, bytes: &[u8]) -> Result<()> {
+    driver::verify(store, revision, bytes)
+}
+
 fn resume(store: &MemStore, revision: u32, bytes: &[u8]) -> Result<()> {
     driver::verify(store, revision + 1, bytes)
 }

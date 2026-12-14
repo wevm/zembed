@@ -74,6 +74,20 @@ fn edit(session: &Session<'_>, revision: u32, bytes: &[u8]) -> Result<Option<Vec
     }
 }
 
+fn read(session: &Session<'_>, pass: u32, revision: u32, bytes: &[u8]) -> Result<()> {
+    // A repeated ID would serve a receipt instead of reading the current file.
+    let reply = session.execute(&Request {
+        id: format!("read-{pass}"),
+        path: "/w/file".into(),
+        op: Op::Read,
+        bytes: Vec::new(),
+        expected_revision: None,
+    })?;
+    assert_eq!(reply.revision, revision);
+    assert_eq!(reply.bytes, bytes);
+    Ok(())
+}
+
 fn resume(session: &Session<'_>, revision: u32, bytes: &[u8]) -> Result<()> {
     assert_eq!(edit(session, revision, bytes)?.as_deref(), Some(bytes));
     Ok(())

@@ -48,9 +48,22 @@ impl Timer {
         let mut retained = 0_u64;
         for owner in owners {
             if owner.path.try_exists()? {
+                let mut receipts = 0;
                 for file in fs::read_dir(&owner.path)? {
-                    retained += file?.metadata()?.len();
+                    let file = file?;
+                    retained += file.metadata()?.len();
+                    if file.path().extension().is_some_and(|ext| ext == "result") {
+                        receipts += 1;
+                    }
                 }
+                let expected = match phase {
+                    "cold" => 1,
+                    "warm" => 5,
+                    "read" | "resume" => 9,
+                    "stale" => 10,
+                    _ => return Err("unknown phase".into()),
+                };
+                assert_eq!(receipts, expected);
             }
         }
         writeln!(
@@ -104,6 +117,13 @@ pub(crate) fn run() -> Result<()> {
             }
         }
         warm.report(&owners, "warm", 0)?;
+        let reads = Timer::start();
+        for pass in 0..4 {
+            for session in &sessions {
+                super::read(session, pass, 5, &[b'E'; 4096])?;
+            }
+        }
+        reads.report(&owners, "read", 0)?;
     }
     reclaim(&owners)
 }

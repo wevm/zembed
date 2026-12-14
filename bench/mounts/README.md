@@ -1,5 +1,8 @@
 # Mount admission microbenchmark
 
+For real reads and writes, compare the [mounted adapter with direct Nanocode](nanocode/results.md).
+The admission guard below isolates overhead. Neither build ranks as a competing filesystem.
+
 The [Nanocode simulations](sim/) exercise the worker, the shared store and the SQLite journal.
 
 Compare one in-memory worker with and without `src/mount/root.zig`'s `check` before each operation.

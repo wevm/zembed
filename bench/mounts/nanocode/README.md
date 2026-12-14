@@ -4,24 +4,24 @@ The [table](results.md) compares the Rust `Os` mount with direct Nanocode `MemSt
 The [adapter](../../../adapters/nanocode/) uses its default local journal, not optional gates.
 Both use Nanocode `3bd6e6f9e1b4343e962145e738f57ea18c12ac04` and the same [driver](driver.rs).
 
-## Costs on this run
+## Costs at `7c616a0`
 
-Mounted lost on median wall time, CPU and peak RSS in every row. At 1, 10 and 50 owners,
-warm edits took 506, 787 and 816 times the direct median wall time. The mounted executable
-grew by 2,693,688 bytes relative to direct.
+The report ranks cold writes, warm replacements, fresh reads and stale writes at three widths.
+It counts the fleet peak through reads once per width, before the two paths resume differently.
+The admission microbenchmark contributes no scores.
 
-Each warm edit added 16,443 journal bytes. Five writes retained 82,351 bytes per owner including
-the claim. Resume added nothing. Each stale edit added 4,142 bytes. Each path returned 1,220
-expected conflicts and no unexpected errors across 60 runs.
+Direct Nanocode won all 12 wall and CPU medians, three RSS medians and executable size.
+At 50 owners, mounted reads took 4,029.08 µs against 0.31 µs for direct reads.
+Each mounted read retained 12,349 journal bytes. Each replacement retained 16,443 bytes.
 
-The benchmark used adapter `lib.rs` at SHA-256
-`a8553e48a251b2f64d9e72bedc6091652bfc88e3ad5ad0a646512d1648ba4e9c` and `journal.rs` at
-`5bdceb031e0f2e6817d29168ca2ead2a3f01b92237cabc13253a269a8a15d298`.
+Each path rejected 1,220 stale writes across 60 processes. Reusing one read ID on purpose
+left six receipts instead of nine and failed the driver despite correct bytes and revision.
 
 ## Reproduce
 
 ```sh
 # From the zembed root on Linux x86-64, with CPU 3 available and a local filesystem.
+set -e
 cd bench/mounts/nanocode
 source ~/.cargo/env
 cargo build --release --locked --examples -j2
@@ -45,10 +45,12 @@ write with all 4,096 expected bytes and the expected version.
    Direct uses `Store::load`, `Manifest::apply`, `Batch::new` and `Store::commit` throughout.
 2. **Warm.** Replace the entire file four times with `B`, `C`, `D` and `E` bytes at revisions
    1 through 4. Both paths hash each fresh blob and use the same caps, mode and timestamp source.
-3. **Resume.** Drop sessions and handles, retain each store, then reopen. Mounted creates new
-   workers and owners, claims new epochs and replays the final request with its original ID.
+3. **Read.** Read `E` at revision 5 four times per owner. Direct loads the manifest and blob.
+   Mounted uses distinct request IDs. The driver checks nine receipts after five writes and four reads.
+4. **Resume.** Drop sessions and handles, retain each store, then reopen. Mounted creates new
+   workers and owners, claims new epochs and replays the final write with its original ID.
    Direct reopens handles and reads the current manifest and blob. Both must return `E` at 5.
-4. **Stale.** Try `X` at revision 1 with a fresh effect ID. Both paths must reject each edit.
+5. **Stale.** Try `X` at revision 1 with a fresh effect ID. Both paths must reject each edit.
    After timing, the driver confirms the original `E` bytes at version 5 in every store.
 
 ## Limits
@@ -70,6 +72,6 @@ The orb ran Linux 6.1.190+ on four KVM vCPUs, Intel Xeon at 2.60 GHz, with ext4 
 Rust 1.100.1 used release, fat LTO, one codegen unit and stripped symbols. Zig 0.17.1 built the
 ReleaseSafe bridge. Binary sizes cover benchmark executables, not libraries.
 
-Other builds shared the orb. CPU affinity does not isolate a core or disk. The run retains all
+CPU affinity does not isolate a core or disk. The run retains all
 outliers. Timer overhead matters for short direct calls. Wall times include scheduler and sync
 delays. No run establishes a physical storage durability guarantee.

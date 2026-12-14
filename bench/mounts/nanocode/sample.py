@@ -18,7 +18,8 @@ for trial in range(20):
                 lines = subprocess.check_output(
                     [exe, str(owners)], cwd=work, text=True, timeout=120
                 ).splitlines()
-                for line, phase in zip(lines, ('cold', 'warm', 'resume', 'stale'), strict=True):
+                phases = ('cold', 'warm', 'read', 'resume', 'stale')
+                for line, phase in zip(lines, phases, strict=True):
                     fields = line.split(',')
                     if len(fields) != len(columns) or fields[0] != phase:
                         raise ValueError(line)
