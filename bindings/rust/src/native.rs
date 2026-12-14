@@ -10,7 +10,6 @@ use crate::os::{
     files::{Access, Request},
 };
 use crate::{Error, Language, Limits, Status};
-#[cfg(feature = "web")]
 use std::sync::Arc;
 use std::{ffi::c_void, ptr, slice};
 
@@ -44,6 +43,22 @@ unsafe extern "C" fn reserve(context: *mut c_void, len: u32) -> *mut u8 {
 
 // SAFETY: Scalar arguments and the repr(C) reply match src/files/bridge.zig.
 unsafe extern "C" {
+    fn zfs_store(path: *const std::ffi::c_char, key: *const u8, out: *mut *mut c_void) -> u32;
+    fn zfs_store_close(handle: *mut c_void);
+    fn zfs_attach(
+        handle: *mut c_void,
+        store: *mut c_void,
+        id: *const u8,
+        len: u32,
+        cwd: *const u8,
+        cwd_len: u32,
+        read: *const u8,
+        read_len: u32,
+        write: *const u8,
+        write_len: u32,
+        restore: u32,
+        machine: *mut u8,
+    ) -> u32;
     fn zfs_open() -> *mut c_void;
     fn zfs_close(handle: *mut c_void);
     fn zfs_call(
@@ -66,10 +81,79 @@ unsafe extern "C" {
         b: *const u8,
         b_len: u32,
         output: *const Reserve,
+        stream: *const u8,
+        stream_len: u32,
+        sequence: u32,
     ) -> *const RawReply;
 }
 
-pub(crate) struct Volume(*mut c_void);
+fn check(status: u32) -> Result<(), HostError> {
+    Err(match status {
+        0..=3 => return Ok(()),
+        4 => HostError::Denied,
+        5 => HostError::Limit,
+        6 => HostError::InvalidPath,
+        7 => HostError::InvalidRange,
+        8 => HostError::InvalidText,
+        10 => HostError::NotFound,
+        32 => HostError::AlreadyExists,
+        33 => HostError::Corrupt,
+        34 => HostError::Gap,
+        35 => HostError::Mismatch,
+        36 => HostError::OwnershipLost,
+        37 => HostError::Retired,
+        38 => HostError::Storage,
+        39 => HostError::Uncertain,
+        _ => HostError::Unsupported,
+    })
+}
+
+struct Storage(*mut c_void);
+// SAFETY: The native store owns its data and retains no thread-local state.
+unsafe impl Send for Storage {}
+// SAFETY: The native store locks every access to shared state. Its key is immutable.
+unsafe impl Sync for Storage {}
+
+impl Drop for Storage {
+    fn drop(&mut self) {
+        // SAFETY: The last Arc releases the handle after every attached volume drops.
+        unsafe { zfs_store_close(self.0) }
+    }
+}
+
+/// A clone shares the same private machine namespace and store lifetime.
+#[derive(Clone)]
+pub struct Store(Arc<Storage>);
+
+impl Store {
+    /// Keep private volumes until the last store handle drops.
+    /// # Errors
+    /// Reports allocation or entropy failure.
+    pub fn memory() -> Result<Self, HostError> {
+        #[cfg(all(target_arch = "wasm32", target_os = "unknown"))]
+        if HOST.get().is_none() {
+            return Err(HostError::Storage);
+        }
+        let mut out = ptr::null_mut();
+        // SAFETY: Null inputs select memory. On success out owns a fresh store.
+        check(unsafe { zfs_store(ptr::null(), ptr::null(), &raw mut out) })?;
+        Ok(Self(Arc::new(Storage(out))))
+    }
+
+    /// Use one local database per tenant. Retain its authentication key outside the file.
+    /// # Errors
+    /// Refuses invalid paths and databases without WAL support.
+    #[cfg(feature = "sqlite")]
+    pub fn sqlite(path: &str, key: &[u8; 32]) -> Result<Self, HostError> {
+        let path = std::ffi::CString::new(path).map_err(|_nul| HostError::InvalidPath)?;
+        let mut out = ptr::null_mut();
+        // SAFETY: Zig copies the 32 bytes and opens the NUL-terminated path within this call.
+        check(unsafe { zfs_store(path.as_ptr(), key.as_ptr(), &raw mut out) })?;
+        Ok(Self(Arc::new(Storage(out))))
+    }
+}
+
+pub(crate) struct Volume(*mut c_void, Option<Store>);
 
 // SAFETY: Ownership moves exclusively. The volume retains no caller buffers or callbacks.
 unsafe impl Send for Volume {}
@@ -99,7 +183,39 @@ impl Volume {
         if handle.is_null() {
             return Err(HostError::Limit);
         }
-        Ok(Self(handle))
+        Ok(Self(handle, None))
+    }
+
+    pub(crate) fn attach(
+        &mut self,
+        store: Store,
+        id: &str,
+        access: &Access,
+        restore: bool,
+    ) -> Result<[u8; 16], HostError> {
+        let mut machine = [0; 16];
+        let len = |s: &str| u32::try_from(s.len()).map_err(|_overflow| HostError::Limit);
+        let handle = store.0.0;
+        self.1 = Some(store);
+        // SAFETY: The volume keeps the store alive through close. Zig copies the inputs
+        // and writes the incarnation into this exclusive 16-byte buffer on success.
+        check(unsafe {
+            zfs_attach(
+                self.0,
+                handle,
+                id.as_ptr(),
+                len(id)?,
+                access.cwd.as_ptr(),
+                len(&access.cwd)?,
+                access.read.as_ptr(),
+                len(&access.read)?,
+                access.write.as_ptr(),
+                len(&access.write)?,
+                u32::from(restore),
+                machine.as_mut_ptr(),
+            )
+        })?;
+        Ok(machine)
     }
 
     pub(crate) fn call(&mut self, access: &Access, r: Request<'_>) -> Result<Reply, HostError> {
@@ -131,18 +247,12 @@ impl Volume {
                     context: ptr::from_mut(&mut data).cast(),
                     allocate: reserve,
                 },
+                r.retry.map_or(ptr::null(), |x| x.stream.as_ptr()),
+                len(r.retry.map_or(&[], |x| x.stream.as_bytes()))?,
+                r.retry.map_or(0, |x| x.sequence),
             )
         };
-        match raw.status {
-            0..=3 => {}
-            4 => return Err(HostError::Denied),
-            5 => return Err(HostError::Limit),
-            6 => return Err(HostError::InvalidPath),
-            7 => return Err(HostError::InvalidRange),
-            8 => return Err(HostError::InvalidText),
-            10 => return Err(HostError::NotFound),
-            _ => return Err(HostError::Unsupported),
-        }
+        check(raw.status)?;
         if data.capacity() > 0 {
             debug_assert_eq!(data.as_ptr(), raw.data);
             debug_assert!(raw.len as usize <= data.capacity());

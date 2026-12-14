@@ -106,7 +106,7 @@ To install only the listed programs, use [`zembed/lite`](bindings/ts/examples/fi
 | [Shell](#shell) | `sh` | An embedded shell with pipes, redirection and Unix utilities. | 🔜 |
 | [Python](#python) | `python` | An embedded Python interpreter with a subset of the standard library. | 🔜 |
 | [Commands](#commands) | `command` | Host functions with command names, arguments, standard streams and exit codes. | 🔜 |
-| [Filesystem](#filesystem) | `fs` | A private in-memory filesystem with byte ranges and versioned text edits. | ✅ |
+| [Filesystem](#filesystem) | `fs` | A private filesystem with byte ranges, versioned text edits and optional storage. | ✅ |
 
 ### JavaScript
 
@@ -207,7 +207,6 @@ The [filesystem program](specs/core/002-volume/README.md#file-surfaces) exposes 
 `readText` returns a file reference that identifies the path, volume version and byte range. If a peer writes anywhere on the volume, `edit` returns `conflict` without writing. The [TypeScript](bindings/ts/examples/files.ts), [Zig](examples/files.zig) and [Rust](bindings/rust/examples/files.rs) examples use this guard.
 
 ```ts
-// Load only the filesystem.
 import { Os } from 'zembed/lite'
 import { fs } from 'zembed/programs'
 
@@ -220,6 +219,30 @@ const { file } = await os.fs.readText({ path: 'price.txt' })
 const result = await os.fs.edit({ file, oldText: '19', newText: '21' })
 console.log(result.status)
 ```
+
+#### Private file stores
+
+Pass a [store](site/src/content/stores.md) to keep `/work` and edit receipts across owners. `memory()` lasts for one process. `sqlite(db, { key })` survives a restart with the same local database and key. JavaScript starts fresh.
+
+```ts
+import * as assert from 'node:assert/strict'
+import { Os } from 'zembed'
+import { memory } from 'zembed/stores'
+
+const store = memory()
+await using os = await Os.create({ files: { '/work/log': 'A' }, store })
+const { file } = await os.fs.readText({ path: 'log' })
+const request = { sequence: 1, stream: 'review' }
+const first = await os.fs.edit({ file, newText: 'B', oldText: 'A', request })
+
+await using next = await Os.restore({ store })
+await next.fs.appendFile({ data: 'C', path: 'log' })
+const retry = await next.fs.edit({ file, newText: 'B', oldText: 'A', request })
+assert.deepEqual(retry, first)
+assert.equal((await next.fs.readText({ path: 'log' })).text, 'BC')
+```
+
+`Os.restore` claims the existing files and stops the old owner from writing. The [TypeScript](bindings/ts/examples/store.ts), [Zig](examples/store.zig) and [Rust](bindings/rust/examples/store.rs) examples repeat the original edit after a later append. The retry returns the saved result and leaves `BC` intact.
 
 ## Comparison
 

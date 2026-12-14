@@ -16,8 +16,9 @@ survives the driver, including when the old driver merely paused.
 the tenant's `default` machine. `Os.restore({ store })` claims that same machine.
 Both calls accept an explicit [machine ID](../005-store/README.md#machine-identity).
 
-A memory store supports handoff only while that store survives. With [mounts](#mounts-on-restore),
-the same head recovers execution and `/work`. Live files follow their provider's
+A memory store supports handoff only while that store survives. The SDK recovers private files
+and edit receipts. The proposed [mounts](#mounts-on-restore) and job checkpoint extend that
+head to execution. Live files follow their provider's
 [volume protocol](../002-volume/README.md#live-delivery-and-recovery).
 
 The failure boundary is loss of the driver process, including a native host or a Wasm isolate.
@@ -27,14 +28,15 @@ the driver. The contract assumes the store survives. It does not cover disk loss
 ```text
 One durable head per instance, swapped by compareExchange:
 writer token -> owner epoch or release
-             -> private revision + immutable tree root
+             -> volume incarnation + private revision + published root
              -> mount paths + authenticated binding identities
-             -> active job ID + input + optional checkpoint or no active job
+             -> active job ID + input + staged root + checkpoint or no job
              -> job receipts + private request slots + outstanding intents + charges
              -> ordered completions + next delivery position
 ```
 
-Persist [complete private maps and blocks](../003-files/README.md#space-and-lifetime) first.
+Persist [complete private maps and blocks](../003-files/README.md#space-and-lifetime)
+before or with the swap. A checkpoint can select a staged root without publishing it.
 Compare the current writer token and replace the head atomically. Never publish a length alone.
 The store issues a fresh token on every successful transition. Advance the published revision
 only on a visible private change, even if the tree matches an older revision.

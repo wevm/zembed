@@ -3,6 +3,7 @@
 const std = @import("std");
 const backend = @import("backend");
 const volume = @import("files");
+pub const stores = @import("stores.zig");
 const assert = std.debug.assert;
 const Allocator = std.mem.Allocator;
 const Io = std.Io;
@@ -1145,12 +1146,14 @@ pub fn fs() Os.Program {
 /// Close requests cancellation. Await active calls before deinit, which invalidates all borrows.
 pub const Os = struct {
     owner: *Shared,
+    id: ?[]const u8,
     js: *const JavaScript,
     fs: *const Files,
     capabilities: Capabilities,
 
     const Names = []const []const u8;
-    const Admission = Error || volume.Error;
+    pub const Store = stores.Store;
+    const Admission = Error || volume.storage.Error;
     const Shared = struct {
         allocator: Allocator,
         arena: Arena,
@@ -1159,6 +1162,7 @@ pub const Os = struct {
         js: JavaScript,
         has_js: bool,
         tree: ?volume.Volume = null,
+        stored: ?*stores.Owner = null,
         identity: [16]u8 = @splat(0),
         mutex: Io.Mutex = .init,
         closed: Io.Event = .unset,
@@ -1192,6 +1196,9 @@ pub const Os = struct {
         limits: struct { fuel: ?u64 = null, memory_bytes: ?u32 = null } = .{},
     };
     pub const Create = struct {
+        /// The host owns the store. Only private files and edit receipts survive restore.
+        store: ?*Store = null,
+        id: ?[]const u8 = null,
         programs: []const Program = &.{},
         files: []const Seed = &.{},
         cwd: ?[]const u8 = null,
@@ -1240,15 +1247,26 @@ pub const Os = struct {
 
     /// The allocator and I/O implementation must outlive this owner and all active runs.
     pub fn create(gpa: Allocator, io: Io, options: Create) Admission!Os {
-        return install(gpa, io, options, true);
+        return install(gpa, io, options, true, false);
+    }
+
+    /// Claim a stored private volume. JavaScript starts fresh, without replaying any work.
+    pub fn restore(gpa: Allocator, io: Io, options: Create) Admission!Os {
+        return install(gpa, io, options, true, true);
     }
 
     /// Install only explicit programs. An empty list grants neither files nor JavaScript.
     pub fn createLite(gpa: Allocator, io: Io, options: Create) Admission!Os {
-        return install(gpa, io, options, false);
+        return install(gpa, io, options, false, false);
     }
 
-    fn install(gpa: Allocator, io: Io, options: Create, defaults: bool) Admission!Os {
+    pub fn restoreLite(gpa: Allocator, io: Io, options: Create) Admission!Os {
+        return install(gpa, io, options, false, true);
+    }
+
+    fn install(gpa: Allocator, io: Io, options: Create, defaults: bool, claim: bool) Admission!Os {
+        if (claim and options.files.len != 0) return error.Unsupported;
+        if ((claim or options.id != null) and options.store == null) return error.Unsupported;
         var js: ?JavaScriptOptions = null;
         var files = false;
         for (options.programs) |entry| switch (entry) {
@@ -1263,7 +1281,7 @@ pub const Os = struct {
             if (js == null) js = .{};
             files = true;
         }
-        if (!files and options.files.len != 0) return error.Unsupported;
+        if (!files and (options.files.len != 0 or options.store != null)) return error.Unsupported;
         const program = js orelse JavaScriptOptions{};
         try validate(program.tools);
         if (program.tools.len != 0 and program.tool == null) return error.Unsupported;
@@ -1279,6 +1297,7 @@ pub const Os = struct {
         };
         errdefer shared.arena.deinit();
         errdefer if (shared.tree) |*tree| tree.deinit();
+        errdefer if (shared.stored) |store| store.deinit();
         if (files) {
             io.random(&shared.identity);
             shared.tree = .init(gpa);
@@ -1287,6 +1306,16 @@ pub const Os = struct {
                 .path = seed.path,
                 .a = seed.data,
             });
+            if (options.store) |store| {
+                var read: [volume.max_roots]u8 = undefined;
+                var write: [volume.max_roots]u8 = undefined;
+                shared.stored = try stores.Owner.open(gpa, store, options.id orelse "default", shared.identity, .{
+                    .cwd = options.cwd orelse "/work",
+                    .read = if (options.permissions) |p| try Policy.roots(&read, p.read) else "/work",
+                    .write = if (options.permissions) |p| try Policy.roots(&write, p.write) else "/work",
+                }, &shared.tree.?, claim);
+                shared.identity = shared.stored.?.image.machine;
+            }
         }
         const ceiling: Policy = .{
             .shared = shared,
@@ -1302,7 +1331,9 @@ pub const Os = struct {
             .permissions = options.permissions,
         });
         shared.js = configure(root.js, program);
+        if (shared.stored) |store| try store.publish();
         return .{
+            .id = if (shared.stored) |store| store.id else null,
             .js = &shared.js,
             .fs = root.fs,
             .capabilities = root.capabilities,
@@ -1361,6 +1392,7 @@ pub const Os = struct {
         self.close();
         assert(shared.active.first == null);
         assert(shared.active.last == null);
+        if (shared.stored) |store| store.deinit();
         if (shared.tree) |*tree| tree.deinit();
         shared.arena.deinit();
         shared.allocator.destroy(shared);
@@ -1500,6 +1532,7 @@ pub const Os = struct {
         };
         pub const Edit = struct {
             file: File,
+            request: ?volume.storage.Request = null,
             old_text: []const u8,
             new_text: []const u8,
             replace_all: bool = false,
@@ -1509,13 +1542,15 @@ pub const Os = struct {
             return @ptrCast(@alignCast(self));
         }
 
-        fn call(self: *const Files, request: volume.Request) Admission!volume.Reply {
+        fn call(self: *const Files, request: volume.Request, retry: ?volume.storage.Request) Admission!volume.Reply {
             const p = self.policy();
             const owner = p.shared;
             owner.mutex.lockUncancelable(owner.io);
             defer owner.mutex.unlock(owner.io);
             if (owner.closed.isSet()) return error.Closed;
             if (!p.files) return error.Denied;
+            if (owner.stored) |store| return store.apply(&owner.tree.?, p.access, request, retry);
+            if (retry != null) return error.Unsupported;
             return owner.tree.?.apply(p.access, request);
         }
 
@@ -1527,7 +1562,7 @@ pub const Os = struct {
                 .start = @intCast(@min(options.offset, volume.max_file)),
                 .end = @intCast(@min(options.buffer.len, volume.max_file)),
                 .output = .{ .buffer = options.buffer },
-            });
+            }, null);
             return reply.data;
         }
 
@@ -1539,7 +1574,7 @@ pub const Os = struct {
                 .start = options.start_line,
                 .end = options.line_count,
                 .output = .{ .buffer = options.buffer },
-            });
+            }, null);
             return .{
                 .file = .{
                     .path = reply.path,
@@ -1557,7 +1592,7 @@ pub const Os = struct {
             };
         }
 
-        fn change(self: *const Files, input: volume.Request, file: ?File) Admission!Commit {
+        fn change(self: *const Files, input: volume.Request, file: ?File, retry: ?volume.storage.Request) Admission!Commit {
             const identity = self.policy().shared.identity;
             var request = input;
             if (file) |f| {
@@ -1567,7 +1602,7 @@ pub const Os = struct {
                 request.end = f.end_byte;
                 request.whole = f.whole;
             }
-            const reply = try self.call(request);
+            const reply = try self.call(request, retry);
             return switch (reply.status) {
                 .ok => .{ .committed = .{
                     .paths = .{reply.path},
@@ -1580,7 +1615,7 @@ pub const Os = struct {
         }
 
         pub fn appendFile(self: *const Files, options: Seed) Admission!Commit {
-            return self.change(.{ .op = .append, .path = options.path, .a = options.data }, null);
+            return self.change(.{ .op = .append, .path = options.path, .a = options.data }, null, null);
         }
 
         pub fn writeFile(self: *const Files, options: Write) Admission!Commit {
@@ -1588,7 +1623,7 @@ pub const Os = struct {
                 .op = if (options.mode == .create) .put else .overwrite,
                 .path = options.path,
                 .a = options.data,
-            }, null);
+            }, null, null);
         }
 
         pub fn writeText(self: *const Files, options: WriteText) Admission!Commit {
@@ -1597,12 +1632,12 @@ pub const Os = struct {
                     .op = .create,
                     .path = path,
                     .a = options.text,
-                }, null),
+                }, null, null),
                 .file => |file| self.change(.{
                     .op = .replace,
                     .path = file.path,
                     .a = options.text,
-                }, file),
+                }, file, null),
             };
         }
 
@@ -1612,7 +1647,7 @@ pub const Os = struct {
                 .path = options.file.path,
                 .a = options.old_text,
                 .b = options.new_text,
-            }, options.file);
+            }, options.file, options.request);
         }
     };
 

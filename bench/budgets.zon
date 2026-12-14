@@ -7,6 +7,7 @@
     // Both cells carry realm creation and script evaluation. Locale images remain optional.
     .wasm_bytes = 865_000,
     .typed_wasm_bytes = 882_000,
-    // Only a host that installs fs loads this module.
+    // The host loads one filesystem image, with the codec only for a stored machine.
     .fs_wasm_bytes = 18_000,
+    .store_wasm_bytes = 39_000,
 }

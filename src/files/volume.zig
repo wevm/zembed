@@ -3,6 +3,7 @@
 //! I/O, reentry or suspension can intervene between the version check and publication.
 const std = @import("std");
 const blocks = @import("blocks.zig");
+pub const storage = @import("storage.zig");
 const wasm = @import("builtin").cpu.arch.isWasm();
 const assert = std.debug.assert;
 const Allocator = std.mem.Allocator;
@@ -253,7 +254,7 @@ pub const Volume = struct {
         const name = if (entry) |e| existing: {
             if (r.op == .seed) return error.InvalidPath;
             if (r.op == .create or r.op == .put) return .{ .status = .conflict };
-            const status = try self.change(&self.files.items[e.slot], r);
+            const status = try self.change(&self.files.items[e.slot], r, false);
             if (status != .ok) return .{ .status = status };
             break :existing e.name;
         } else missing: {
@@ -286,7 +287,27 @@ pub const Volume = struct {
         };
     }
 
-    fn change(self: *Volume, file: *blocks.File, r: Request) Error!Status {
+    // A receipt is not a grant. Check both rights even when the reference is stale.
+    pub fn authorizeEdit(self: *Volume, access: Access, path: Bytes) Error!Bytes {
+        try canonical(path);
+        if (!allows(access.read, path) or !allows(access.write, path)) return error.Denied;
+        const entry = self.names.getEntry(path) orelse return error.NotFound;
+        if (entry.value_ptr.* == directory) return error.InvalidPath;
+        return entry.key_ptr.*;
+    }
+
+    // An edit on a stored file must detach the changed pages even at equal width.
+    pub fn editStored(self: *Volume, name: Bytes, r: Request) Error!Reply {
+        assert(r.op == .edit or r.op == .all);
+        if (r.revision != self.revision) return .{ .status = .conflict };
+        if (self.revision == std.math.maxInt(u32)) return error.Limit;
+        const status = try self.change(&self.files.items[self.names.get(name).?], r, true);
+        if (status != .ok) return .{ .status = status };
+        self.revision += 1;
+        return .{ .path = name, .revision = self.revision };
+    }
+
+    fn change(self: *Volume, file: *blocks.File, r: Request, comptime stored: bool) Error!Status {
         if (r.op == .append) {
             try file.append(&self.space, r.a);
             return .ok;
@@ -307,22 +328,60 @@ pub const Volume = struct {
         }
         if (r.a.len == 0) return error.InvalidText;
         const window = try file.range(&self.space, r.start, r.end, .borrow);
-        const first = std.mem.find(u8, window, r.a) orelse return .no_match;
+        const first = find(window, r.a) orelse return .no_match;
         const rest = window[first + r.a.len ..];
-        if (std.mem.find(u8, rest, r.a) == null) {
-            const at = r.start + @as(u32, @intCast(first));
-            try file.edit(&self.space, at, r.a, r.b);
+        if (find(rest, r.a) == null) {
+            const at = r.start + first;
+            if (stored) {
+                try file.splice(&self.space, at, at + @as(u32, @intCast(r.a.len)), r.b);
+            } else try file.edit(&self.space, at, r.a, r.b);
             return .ok;
         }
         if (r.op != .all) return .ambiguous;
-        const count: u64 = std.mem.count(u8, window, r.a);
+        var count: u64 = 1;
+        var remaining = rest;
+        while (find(remaining, r.a)) |i| : (count += 1) remaining = remaining[i + r.a.len ..];
         const len = window.len - count * r.a.len + count * r.b.len;
         if (len > max_file) return error.Limit;
         const replacement = try self.space.gpa.alloc(u8, @intCast(len));
         defer self.space.gpa.free(replacement);
-        const replaced = std.mem.replace(u8, window, r.a, r.b, replacement);
-        assert(replaced == count);
+        var out = replacement;
+        remaining = window;
+        while (find(remaining, r.a)) |i| {
+            @memcpy(out[0..i], remaining[0..i]);
+            @memcpy(out[i..][0..r.b.len], r.b);
+            out = out[i + r.b.len ..];
+            remaining = remaining[i + r.a.len ..];
+        }
+        @memcpy(out, remaining);
         try file.overwrite(&self.space, .{ .bytes = replacement });
         return .ok;
     }
 };
+
+// ReleaseSmall compares long common prefixes byte by byte at each candidate.
+// Slide one fingerprint instead. Only exact byte equality can authorize an edit.
+fn find(bytes: Bytes, needle: Bytes) ?u32 {
+    assert(needle.len > 0);
+    assert(bytes.len <= max_file);
+    if (!wasm) return @intCast(std.mem.find(u8, bytes, needle) orelse return null);
+    if (bytes.len < needle.len) return null;
+    if (needle.len == 1)
+        return @intCast(std.mem.findScalar(u8, bytes, needle[0]) orelse return null);
+    const base = 16777619;
+    var power: u32 = 1;
+    var wanted: u32 = 0;
+    var hash: u32 = 0;
+    for (needle, 0..) |byte, i| {
+        wanted = wanted *% base +% byte;
+        hash = hash *% base +% bytes[i];
+        power *%= base;
+    }
+    var i: u32 = 0;
+    while (true) : (i += 1) {
+        const end = i + needle.len;
+        if (hash == wanted and std.mem.eql(u8, bytes[i..end], needle)) return i;
+        if (end == bytes.len) return null;
+        hash = hash *% base +% bytes[end] -% power *% bytes[i];
+    }
+}

@@ -43,6 +43,8 @@ export type Os<name extends Name = Name> = View<name> & {
   [Symbol.asyncDispose](): Promise<void>
   /** Stop active runs and invalidate all views. Safe to call again. */
   close(): Promise<void>
+  /** The stored machine name, absent on a volatile machine. */
+  readonly id?: string
 } & Pick<{ readonly js: Cells }, Extract<name, 'js'>>
 
 /** Terminal receipt. No diagnostic text determines the status. */
@@ -290,8 +292,54 @@ export declare namespace createLite {
     ('fs' extends P[number]['name'] ? FileOptions : {})
 }
 
-async function install(options: create.Options, includeDefaults: boolean) {
-  keys(options, ['cwd', 'files', 'limits', 'permissions', 'programs'])
+/**
+ * Verify and claim private files and edit receipts. JavaScript starts fresh.
+ * @example
+ * ```ts
+ * import { Os } from 'zembed'
+ * import { memory } from 'zembed/stores'
+ * const store = memory()
+ * await using os = await Os.create({ files: { '/work/log': 'A' }, store })
+ * await using next = await Os.restore({ store })
+ * await next.fs.readText({ path: 'log' })
+ * ```
+ */
+export async function restore(options: restore.Options): Promise<Os> {
+  return (await install(options, true, true)) as Os
+}
+
+/** Restore never seeds files or creates a missing machine. */
+export declare namespace restore {
+  /** Use the same grants and initial directory as at creation. */
+  type Options = Omit<create.Options, 'files'> & { store: Store }
+}
+
+/**
+ * Claim an existing machine with an explicit filesystem registration.
+ * @example
+ * ```ts
+ * import { Os } from 'zembed/lite'
+ * import { fs } from 'zembed/programs'
+ * import { memory } from 'zembed/stores'
+ * const store = memory()
+ * await using os = await Os.create({ programs: [fs()], store })
+ * await using next = await Os.restore({ programs: [fs()], store })
+ * ```
+ */
+export async function restoreLite<
+  const P extends Exclude<Programs, readonly [] | readonly [JavaScript]>,
+>(options: restore.Options & { programs: P }): Promise<Os<P[number]['name']>> {
+  return (await install(options, false, true)) as Os<P[number]['name']>
+}
+
+async function install(options: create.Options, includeDefaults: boolean, claim = false) {
+  keys(options, ['cwd', 'files', 'id', 'limits', 'permissions', 'programs', 'store'])
+  const { store, id = store ? 'default' : undefined } = options
+  if (
+    (claim && options.files !== undefined) ||
+    (!store && (claim || 'id' in options || 'store' in options))
+  )
+    throw new HostError('unsupported')
   const { programs = [] } = options
   if (!Array.isArray(programs) || programs.length > 2) throw new HostError('unsupported')
   let js = programs.find((p): p is JavaScript => p?.name === 'js')
@@ -321,19 +369,22 @@ async function install(options: create.Options, includeDefaults: boolean) {
   )
   const machine: Machine = { controller: new AbortController(), engine: undefined, tools }
   // Snapshot grants and seed bytes before either program can suspend creation.
-  const input = fs && structuredClone({ ...options, programs: undefined })
+  const input = fs && structuredClone({ ...options, programs: undefined, store: undefined })
   if (js) machine.engine = await openEngine(machine, js, grants)
   const volume =
-    fs && input && (await (await import('./internal/Files.js')).create({ ...input, ...fs }))
+    fs &&
+    input &&
+    (await (await import('./internal/Files.js')).create({ ...input, ...fs, claim, id, store }))
   if (volume) grants.files = volume.view
   const root = view(machine, grants)
   async function close() {
     machine.engine = undefined
-    volume?.close()
     machine.controller.abort()
+    await volume?.close()
   }
   return {
     ...root,
+    ...(id === undefined ? {} : { id }),
     [Symbol.asyncDispose]: close,
     close,
     ...(root.js && { js: { ...root.js, ...cells(machine, grants) } }),
@@ -373,13 +424,46 @@ function cells(machine: Machine, grants: Grants): Cells {
   }
 }
 
+/** Immutable content addressed by SHA-256. */
+export type Block = {
+  /** Owned bytes. */
+  data: Uint8Array
+  /** Raw 32-byte digest. */
+  digest: Uint8Array
+}
+
+/** One trusted tenant. Never pass this capability to a guest. */
+export type Store = {
+  /** Atomically publish the final batch, head and witness only from the expected token. */
+  compareExchange(options: {
+    blocks: readonly Block[]
+    expected: string | null
+    head: Uint8Array
+    id: string
+  }): Promise<
+    { status: 'stored'; token: string } | { status: 'conflict' | 'replayed' | 'uncertain' }
+  >
+  /** Host-managed 32-byte authentication key. Keep it outside the database. */
+  readonly key: Uint8Array
+  /** Return a consistent owned pair. Null means absent. */
+  load(id: string): Promise<{ head: Uint8Array; token: string } | null>
+  /** Return owned bytes or fail without synthesizing missing data. */
+  readBlock(options: { digest: Uint8Array; id: string }): Promise<Uint8Array>
+  /** Stage immutable blocks durably before returning. */
+  writeBlocks(options: { blocks: readonly Block[]; id: string }): Promise<void>
+}
+
 type FileOptions = {
   /** Initial directory. @default '/work' */
   cwd?: string
   /** Seed absolute paths under /work, including their parent directories. */
   files?: Readonly<Record<string, Bytes>>
+  /** Select a stored machine by name. @default 'default' */
+  id?: string
   /** File access defaults to private reads and writes. */
   permissions?: Permissions
+  /** Keep private files and edit receipts across owners. Omit for a volatile machine. */
+  store?: Store
 }
 
 /** Creation options. */
@@ -397,13 +481,21 @@ export declare namespace create {
 export class HostError extends Error {
   /** Stable rejection code. */
   readonly code:
+    | 'already-exists'
     | 'closed'
+    | 'corrupt'
     | 'denied'
+    | 'gap'
     | 'invalid-path'
     | 'invalid-range'
     | 'invalid-text'
     | 'limit'
+    | 'mismatch'
     | 'not-found'
+    | 'ownership-lost'
+    | 'retired'
+    | 'storage'
+    | 'uncertain'
     | 'unsupported'
   /** Error class identifier. */
   override readonly name = 'Os.HostError'

@@ -70,8 +70,12 @@ Each file stores cumulative counts relative to a movable origin. An edit updates
 side of the index and moves the origin for a prefix update. A front deletion leaves spare
 slots for later growth. Neither operation moves the suffix payloads.
 
-The owner holds the only live root. Open handles, links, forks and persistent roots below
-remain proposals. A second root must detach shared pages before any in-place write.
+The owner holds the only mutable root. With a [store](../005-store/README.md), it detaches
+each edited piece and reuses unchanged digests. A refused publication stops access to the
+private proposal. Restore reconstructs the last committed root and preserves piece boundaries.
+
+The catalog lists every file and its leaf references. Each publication rewrites the catalog,
+even for one byte. Open handles, links, forks and multiple working roots remain proposals.
 
 The [benchmarks](../../../bench/METHOD.md#measure-private-files) compare warm reads and
 writes on 64 KiB and 8 MiB files through the Zig, Rust and TypeScript SDKs.
@@ -137,10 +141,18 @@ The immutable file map binds length, data references and sparse ranges together.
 explicit sparse range supplies zeros without data. A missing range, short block or digest
 mismatch fails validation. Never treat lost data as a hole.
 
-Persist the blocks and map before any [head change](../004-handoff/README.md#the-durable-head)
-that references them. A crash can leave unreachable blocks. It cannot expose a new length
+Persist the blocks and map before or with the [head change](../004-handoff/README.md#the-durable-head)
+that selects them. A crash can leave unreachable blocks. It cannot expose a new length
 with an old map, even in a checkpoint. [littlefs][sync] likewise syncs file data before it
 commits the directory entry.
+
+Use an ordered sequence of variable-length pieces. Record byte and newline counts relative
+to each parent. Split full leaves locally. Keep later pieces independent of their absolute
+offsets. A transfer pack must identify slices explicitly and never require an edit log to read.
+
+Encode version, object kind, lengths and fixed byte order. Never persist pointers, allocator
+padding, unused tails or search caches. Rebuild indexes from verified bytes. Validate every
+reachable object and cumulative count before the owner claim, including files outside a read window.
 
 Use checked arithmetic for lengths, offsets and indices. Validate each Wasm buffer by checking
 the offset against capacity, then the length against remaining space. Reacquire memory after

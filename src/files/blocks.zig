@@ -97,7 +97,7 @@ const Page = struct {
 // coordinates wrap, but their differences always fit within the file limit.
 const Counts = @Vector(2, u32);
 const Block = struct { page: *Page, stop: Counts };
-const max_pages = 16384;
+pub const max_pages = 16384;
 pub const max_file = 16 << 20;
 
 pub const Error = error{ OutOfMemory, Limit, InvalidText, InvalidRange };
@@ -219,7 +219,7 @@ pub const File = struct {
     indexed: bool = false,
     tail: ?Tail = .{},
 
-    fn live(self: File) []Block {
+    pub fn live(self: File) []Block {
         assert(self.head <= self.blocks.items.len);
         return self.blocks.items[self.head..];
     }
@@ -241,12 +241,27 @@ pub const File = struct {
         return self.stop(i)[1] -% self.origin[1];
     }
 
-    fn bytes(self: File, i: u32) []const u8 {
+    pub fn bytes(self: File, i: u32) []const u8 {
         const b = self.live()[i];
         const len = b.stop[0] -% self.stop(i)[0];
         assert(len > 0);
         assert(len <= page_size);
         return b.page.data[0..len];
+    }
+
+    // Preserve piece boundaries across restore. Repacking at absolute offsets would
+    // change every later digest after a single insertion near the front.
+    pub fn restorePiece(self: *File, space: *Space, data: []const u8) Error!void {
+        if (space.live == max_pages or data.len == 0 or data.len > page_size or
+            data.len > max_file - self.size()) return error.Limit;
+        assert(!self.indexed);
+        assert(self.head == 0);
+        try self.blocks.ensureUnusedCapacity(space.gpa, 1);
+        const page = try space.take();
+        @memcpy(page.data[0..data.len], data);
+        const end = self.size() + @as(u32, @intCast(data.len));
+        self.blocks.appendAssumeCapacity(.{ .page = page, .stop = .{ end, 0 } });
+        space.live += 1;
     }
 
     // Return the first block whose cumulative count exceeds the zero-based position.
@@ -480,7 +495,7 @@ pub const File = struct {
         try self.splice(space, at, end, new);
     }
 
-    fn splice(self: *File, space: *Space, start: u32, end: u32, data: []const u8) Error!void {
+    pub fn splice(self: *File, space: *Space, start: u32, end: u32, data: []const u8) Error!void {
         assert(start <= end);
         assert(end <= self.size());
         if (data.len > max_file - (self.size() - (end - start))) return error.Limit;

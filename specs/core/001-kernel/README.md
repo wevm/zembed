@@ -12,7 +12,7 @@ Neither a slow volume nor a full pipe may block the thread that can release it.
 
 ### Ownership and admission
 
-The [machine overview](../000-overview/README.md) separates the current JavaScript API from
+The [machine overview](../000-overview/README.md) separates JavaScript and stored private files from
 the proposed kernel. The kernel contract applies to Zig, Rust and TypeScript. Keep native
 pointers and provider callbacks out of portable state.
 

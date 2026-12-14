@@ -14,6 +14,10 @@ fn main() -> io::Result<()> {
     }
     let mut zig = Command::new("zig");
     zig.current_dir("../..").args(["build", "rust"]);
+    if cfg!(feature = "sqlite") {
+        zig.arg("-Dsqlite");
+        writeln!(io::stdout(), "cargo:rustc-link-lib=sqlite3")?;
+    }
     if cfg!(feature = "node") {
         zig.arg("-Dlib=node");
     } else if cfg!(feature = "web") {

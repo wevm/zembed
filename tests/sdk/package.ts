@@ -28,6 +28,7 @@ function run(source: string) {
 
 run('bindings/ts/examples/basic.ts')
 run('bindings/ts/examples/os.ts')
+run('bindings/ts/examples/store.ts')
 
 // A files-only machine must work without any interpreter image.
 const internal = path.join(consumer.path, 'node_modules/zembed/dist/internal')

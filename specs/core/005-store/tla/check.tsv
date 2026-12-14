@@ -5,6 +5,7 @@ Store	store-mutation-split	Paired
 Store	store-mutation-latest	Historical
 Store	store-mutation-guess	Expired
 Store	store-mutation-grant	FreshOnly
+Store	store-mutation-early	Reachable
 Store	store-witness-replay	NoReplay
 Store	store-witness-conflict	NoConflict
 Store	store-witness-expiry	NoExpiry

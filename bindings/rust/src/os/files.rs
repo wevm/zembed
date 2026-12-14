@@ -15,15 +15,45 @@ pub struct Permissions {
 #[derive(Clone, Debug)]
 pub struct Version {
     machine: Weak<Shared>,
+    incarnation: Option<[u8; 16]>,
     revision: u32,
 }
 
 impl PartialEq for Version {
     fn eq(&self, other: &Self) -> bool {
-        self.machine.ptr_eq(&other.machine) && self.revision == other.revision
+        self.revision == other.revision
+            && self.incarnation == other.incarnation
+            && (self.incarnation.is_some() || self.machine.ptr_eq(&other.machine))
     }
 }
 impl Eq for Version {}
+
+impl Version {
+    /// Save a stored observation with its original path and byte range for a retry.
+    #[must_use]
+    pub fn stored(&self) -> Option<([u8; 16], u32)> {
+        self.incarnation.map(|id| (id, self.revision))
+    }
+
+    /// Rebuild an observation from the saved incarnation and revision. This grants no access.
+    #[must_use]
+    pub fn from_stored(incarnation: [u8; 16], revision: u32) -> Self {
+        Self {
+            machine: Weak::new(),
+            incarnation: Some(incarnation),
+            revision,
+        }
+    }
+}
+
+/// One outstanding guarded edit per stream, starting at sequence one.
+#[derive(Clone, Copy)]
+pub struct EditRequest<'a> {
+    /// Stable caller stream name.
+    pub stream: &'a str,
+    /// Advance by one after consuming the previous reply.
+    pub sequence: u32,
+}
 
 /// One line window at a version. Byte positions are half-open.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -100,6 +130,7 @@ pub(crate) struct Access {
 
 #[derive(Clone, Copy, Default)]
 pub(crate) struct Request<'a> {
+    pub retry: Option<EditRequest<'a>>,
     pub op: u32,
     pub revision: u32,
     pub start: u32,
@@ -114,6 +145,7 @@ pub(crate) struct Request<'a> {
 pub struct Files {
     shared: Arc<Shared>,
     access: Option<Arc<Access>>,
+    incarnation: Option<[u8; 16]>,
 }
 
 fn roots(paths: &[String]) -> Result<String, HostError> {
@@ -138,13 +170,19 @@ impl Files {
         Self {
             shared,
             access: None,
+            incarnation: None,
         }
     }
 
-    pub(super) fn install(shared: Arc<Shared>, options: Create) -> Result<Self, HostError> {
+    pub(super) fn install(
+        shared: Arc<Shared>,
+        options: Create,
+        restore: bool,
+    ) -> Result<Self, HostError> {
         shared.lock().volume = Some(native::Volume::open()?);
-        let root = Self {
+        let mut root = Self {
             shared,
+            incarnation: None,
             access: Some(Arc::new(Access {
                 cwd: "/work".into(),
                 read: "/work".into(),
@@ -158,6 +196,32 @@ impl Files {
                 a: &data,
                 ..Request::default()
             })?;
+        }
+        if let Some(store) = options.store {
+            let mut access = Access {
+                cwd: options.cwd.unwrap_or_else(|| "/work".into()),
+                read: "/work".into(),
+                write: "/work".into(),
+            };
+            if let Some(p) = options.permissions {
+                access.read = roots(&p.read)?;
+                access.write = roots(&p.write)?;
+            }
+            root.incarnation = Some(
+                root.shared
+                    .lock()
+                    .volume
+                    .as_mut()
+                    .ok_or(HostError::Denied)?
+                    .attach(
+                        store,
+                        options.id.as_deref().ok_or(HostError::Unsupported)?,
+                        &access,
+                        restore,
+                    )?,
+            );
+            root.access = Some(Arc::new(access));
+            return Ok(root);
         }
         root.scope(options.cwd, options.permissions, true)
     }
@@ -189,6 +253,7 @@ impl Files {
         }
         Ok(Self {
             shared: Arc::clone(&self.shared),
+            incarnation: self.incarnation,
             access: if enabled { access } else { None },
         })
     }
@@ -238,6 +303,7 @@ impl Files {
             path: String::from_utf8(reply.path).map_err(|_utf8| HostError::InvalidPath)?,
             version: Version {
                 machine: Arc::downgrade(&self.shared),
+                incarnation: self.incarnation,
                 revision: reply.revision,
             },
             whole: reply.whole,
@@ -256,7 +322,9 @@ impl Files {
 
     fn change(&self, mut request: Request<'_>, file: Option<&File>) -> Result<Commit, HostError> {
         if let Some(file) = file {
-            if file.version.machine.as_ptr() == Arc::as_ptr(&self.shared) {
+            if file.version.machine.as_ptr() == Arc::as_ptr(&self.shared)
+                || (self.incarnation.is_some() && file.version.incarnation == self.incarnation)
+            {
                 request.revision = file.version.revision;
             }
             request.whole = file.whole;
@@ -269,6 +337,7 @@ impl Files {
                 paths: [r.path],
                 version: Version {
                     machine: Arc::downgrade(&self.shared),
+                    incarnation: self.incarnation,
                     revision: r.revision,
                 },
             },
@@ -340,8 +409,23 @@ impl Files {
         new_text: &str,
         replace_all: bool,
     ) -> Result<Commit, HostError> {
+        self.edit_with_request(file, old_text, new_text, replace_all, None)
+    }
+
+    /// Supply the identical observation and request on retry to recover the original result.
+    /// # Errors
+    /// A request requires a store and a contiguous sequence within its stream.
+    pub fn edit_with_request(
+        &self,
+        file: &File,
+        old_text: &str,
+        new_text: &str,
+        replace_all: bool,
+        retry: Option<EditRequest<'_>>,
+    ) -> Result<Commit, HostError> {
         self.change(
             Request {
+                retry,
                 op: if replace_all { 8 } else { 7 },
                 path: file.path.as_bytes(),
                 a: old_text.as_bytes(),

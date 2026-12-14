@@ -13,8 +13,8 @@ with the new revision. Repeating a stale replacement loses the same write.
 ### Current SDK
 
 The [private volume](../../../src/files/volume.zig) serves `readFile`, `writeFile`, `appendFile`,
-`readText`, `writeText` and `edit`. Only `fs()` installs it. The rest of this chapter also
-describes proposed mounts, search, patches and recovery.
+`readText`, `writeText` and `edit`. The default owner installs it. A lite owner needs `fs()`.
+The rest of this chapter also describes proposed mounts, search and patches.
 
 Seed absolute paths with `files` at creation. Seeds create their parent directories. Other
 writes require an existing parent. Relative names start at `cwd`, which defaults to `/work`.
@@ -29,7 +29,8 @@ return paths as bytes, even for names that lack a UTF-8 representation.
 
 One owner serializes access. The native SDKs expose both namespaces and deny uninstalled programs.
 TypeScript exposes only installed namespaces. Zig takes caller buffers and lends paths until
-`deinit`. Rust and TypeScript return owned bytes. No reference survives a new owner.
+`deinit`. Rust and TypeScript return owned bytes. A [store](../005-store/README.md) preserves
+the volume identity across claims. Copy borrowed paths before releasing a Zig owner.
 
 ### One authoritative view
 

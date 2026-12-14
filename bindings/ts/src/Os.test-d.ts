@@ -2,6 +2,19 @@
 import { Os } from 'zembed'
 import { Os as Lite } from 'zembed/lite'
 import { fs, javascript } from 'zembed/programs'
+import { memory } from 'zembed/stores'
+
+const store = memory()
+expectTypeOf(store).toEqualTypeOf<Os.Store>()
+await using restored = await Lite.restore({ programs: [fs()], store })
+expectTypeOf(restored).not.toHaveProperty('js')
+expectTypeOf(restored.scope({})).not.toHaveProperty('store')
+// @ts-expect-error Restore requires an existing store.
+await Os.restore({})
+// @ts-expect-error Only creation can seed files.
+await Os.restore({ files: {}, store })
+// @ts-expect-error A stored volume needs the filesystem program.
+await Lite.restore({ programs: [javascript()], store })
 
 await using empty = await Lite.create()
 expectTypeOf(empty).not.toHaveProperty('js')
