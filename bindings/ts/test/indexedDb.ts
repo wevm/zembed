@@ -67,7 +67,7 @@ async function abort() {
   try {
     equal(await store.compareExchange(proposal), { status: 'stored', token: '1' })
     const result = await store
-      .compareExchange({ ...proposal, blocks: [], id: 'other' })
+      .compareExchange({ ...proposal, id: 'other' })
       .catch((error: unknown) => {
         if (error instanceof DOMException) return error.name
         throw error
@@ -123,9 +123,13 @@ async function recover(store: indexedDb.Store) {
   )
   await damage()
   await rejects(store.load('race-true'), 'corrupt-head')
+  await rejects(
+    store.compareExchange({ ...proposal, expected: '1', id: 'race-true' }),
+    'corrupt-head',
+  )
   await rejects(store.readBlock({ digest, id }), 'corrupt-block')
   await rejects(store.writeBlocks({ blocks, id }), 'corrupt-block')
-  // The head put succeeds before the block collision aborts the transaction.
+  // A block collision must leave both witnesses intact.
   await rejects(store.compareExchange({ ...proposal, expected: '3' }), 'corrupt-block')
   equal(await store.load(id), { head: proposal.head, token: '3' })
   equal(await store.compareExchange(second), { status: 'replayed' })
@@ -138,10 +142,30 @@ try {
   equal(store.key, key)
   const navigation = performance.getEntriesByType('navigation')[0]
   const reopen = location.pathname === '/reopen'
+  const restart = location.pathname === '/restart'
   const reload =
-    reopen || (navigation instanceof PerformanceNavigationTiming && navigation.type === 'reload')
+    restart ||
+    reopen ||
+    (navigation instanceof PerformanceNavigationTiming && navigation.type === 'reload')
   await run({ reload, store })
-  if (reopen) {
+  if (restart) {
+    equal(await store.load('latest'), { head: proposal.head, token: '1' })
+    equal(await store.readBlock({ digest, id: 'latest' }), data)
+    equal(await store.load(id), { head: proposal.head, token: '3' })
+    equal(await store.compareExchange({ ...proposal, expected: '2' }), { status: 'replayed' })
+    const aborted = await indexedDb({ key, name: 'abort-test' })
+    try {
+      equal(await aborted.load('other'), null)
+      await rejects(aborted.readBlock({ digest, id: 'other' }), 'missing-block')
+    } finally {
+      aborted.close()
+    }
+    document.body.textContent = 'PASS restart: committed bytes, prior witness and aborted batch'
+  } else if (reopen) {
+    equal(await store.compareExchange({ ...proposal, id: 'latest' }), {
+      status: 'stored',
+      token: '1',
+    })
     document.body.textContent = 'PASS reopen: authenticated review in a fresh Chrome target'
   } else if (reload) {
     await recover(store)
@@ -152,6 +176,15 @@ try {
     await rejects(indexedDb({ key, name: '' }), 'invalid-name')
     await rejects(indexedDb({ key: new Uint8Array(31), name }), 'invalid-bytes')
     await rejects(store.load(''), 'invalid-id')
+    equal(await store.load('雪'.repeat(85)), null)
+    await rejects(store.load('雪'.repeat(85) + 'x'), 'invalid-id')
+    await rejects(store.load('a\0b'), 'invalid-id')
+    await rejects(store.compareExchange({ ...proposal, head: new Uint8Array(4097) }), 'head-limit')
+    await rejects(store.writeBlocks({ blocks: Array(257).fill(blocks[0]), id }), 'batch-limit')
+    await rejects(
+      store.writeBlocks({ blocks: [{ data: new Uint8Array((5 << 20) + 1), digest }], id }),
+      'block-limit',
+    )
     await rejects(store.readBlock({ digest, id: '' }), 'invalid-id')
     await rejects(store.writeBlocks({ blocks, id: '' }), 'invalid-id')
     await rejects(store.compareExchange({ ...proposal, expected: '0' }), 'bad-token')
