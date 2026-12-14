@@ -5,15 +5,12 @@ use std::{
     pin::pin,
     task::{Context, Poll, Waker},
 };
-use zembed::{ExecOptions, Os, Output, SessionOptions, Status, TurnOptions};
+use zembed::{Os, Output, Status};
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
-    let os = Os::create(zembed::os::Create::default())?;
-    let mut session = os.js.session().create(SessionOptions::default())?;
-    let mut turn = session.spawn(TurnOptions {
-        source: "const count = await tools.count()",
-        ..Default::default()
-    })?;
+    let os = Os::new()?;
+    let mut session = os.js.new_session()?;
+    let mut turn = session.spawn("const count = await tools.count()")?;
     let checkpoint = turn.snapshot()?;
     drop(turn);
     drop(session);
@@ -26,13 +23,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     drop(active);
 
     // This turn needs no host calls or extra slices. Applications await it on their executor.
-    let mut next = pin!(resumed.exec(ExecOptions {
-        spawn: TurnOptions {
-            source: "text(count + 1)",
-            ..Default::default()
-        },
-        ..Default::default()
-    }));
+    let mut next = pin!(resumed.exec("text(count + 1)"));
     let Poll::Ready(result) = next.as_mut().poll(&mut Context::from_waker(Waker::noop())) else {
         return Err("unexpected pause".into());
     };

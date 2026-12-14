@@ -235,7 +235,7 @@ impl Files {
             ..Request::default()
         })?;
         let file = File {
-            path: String::from_utf8(reply.path).map_err(|_| HostError::InvalidPath)?,
+            path: String::from_utf8(reply.path).map_err(|_utf8| HostError::InvalidPath)?,
             version: Version {
                 machine: Arc::downgrade(&self.shared),
                 revision: reply.revision,
@@ -243,11 +243,11 @@ impl Files {
             whole: reply.whole,
             start_byte: reply.start,
             end_byte: reply.start
-                + u32::try_from(reply.data.len()).map_err(|_| HostError::Limit)?,
+                + u32::try_from(reply.data.len()).map_err(|_overflow| HostError::Limit)?,
         };
         Ok(Text {
             file,
-            text: String::from_utf8(reply.data).map_err(|_| HostError::InvalidText)?,
+            text: String::from_utf8(reply.data).map_err(|_utf8| HostError::InvalidText)?,
             start_line: start,
             line_count: reply.count,
             truncated: false,

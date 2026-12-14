@@ -12,8 +12,32 @@ use std::{
     time::{Duration, Instant},
 };
 
+/// A tool rejection. The guest receives the message verbatim, so omit private host details.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ToolError(String);
+
+impl From<String> for ToolError {
+    fn from(message: String) -> Self {
+        Self(message)
+    }
+}
+
+impl From<&str> for ToolError {
+    fn from(message: &str) -> Self {
+        Self(message.into())
+    }
+}
+
+impl std::fmt::Display for ToolError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl std::error::Error for ToolError {}
+
 /// A tool resolves with JSON or rejects with a message. Cancellation drops the future.
-pub type ToolFuture<'a> = Pin<Box<dyn Future<Output = Result<Value, String>> + Send + 'a>>;
+pub type ToolFuture<'a> = Pin<Box<dyn Future<Output = Result<Value, ToolError>> + Send + 'a>>;
 /// Each callback receives its call id and JSON input. Keep blocking work off the executor.
 pub type Tool<'a> = Box<dyn FnMut(u32, Value) -> ToolFuture<'a> + Send + 'a>;
 /// A synchronous callback for one effect.
@@ -31,6 +55,31 @@ pub struct ExecOptions<'a, Input = TurnOptions<'a>> {
     pub on_event: Option<EventHandler<'a>>,
     /// Completing this future interrupts a wait or the next slice with `Error::Canceled`.
     pub cancel: Option<Pin<Box<dyn Future<Output = ()> + Send + 'a>>>,
+}
+
+impl<'s> From<&'s str> for ExecOptions<'_, TurnOptions<'s>> {
+    fn from(source: &'s str) -> Self {
+        Self {
+            spawn: source.into(),
+            ..Self::default()
+        }
+    }
+}
+
+impl<'a> ExecOptions<'a, TurnOptions<'_>> {
+    /// Choose the parser for this turn only.
+    #[must_use]
+    pub const fn language(mut self, language: crate::Language) -> Self {
+        self.spawn.language = language;
+        self
+    }
+
+    /// Observe each effect as the turn runs.
+    #[must_use]
+    pub fn on_event(mut self, handler: impl FnMut(&Event) + Send + 'a) -> Self {
+        self.on_event = Some(Box::new(handler));
+        self
+    }
 }
 
 /// Terminal result across all steps.
@@ -165,13 +214,13 @@ impl Shared {
             let (id, reply) = poll_fn(|cx| work.poll(cx)).await?;
             match reply {
                 Ok(value) => cell.resolve(id, value)?,
-                Err(reason) => cell.reject(id, reason)?,
+                Err(reason) => cell.reject(id, reason.0)?,
             };
         }
     }
 }
 
-type Reply = (u32, Result<Value, String>);
+type Reply = (u32, Result<Value, ToolError>);
 
 #[derive(Default)]
 struct Work<'a> {
@@ -199,7 +248,9 @@ impl<'a> Work<'a> {
                     }
                     self.tools.entry(*id).or_insert_with(|| {
                         let missing = || -> ToolFuture<'a> {
-                            Box::pin(std::future::ready(Err(format!("Unknown tool: {name}"))))
+                            Box::pin(std::future::ready(Err(
+                                format!("Unknown tool: {name}").into()
+                            )))
                         };
                         if allowed.is_some_and(|names| !names.contains(name)) {
                             return missing();
@@ -238,7 +289,10 @@ impl<'a> Work<'a> {
                 return Poll::Ready(Ok((id, Ok(Value::Null))));
             }
             if self.alarm.is_none() {
-                self.alarm = Some(alarm()?);
+                let Ok(sender) = alarm() else {
+                    return Poll::Ready(Err(Error::Timer));
+                };
+                self.alarm = Some(sender);
             }
             let sender = self.alarm.as_ref().ok_or(Error::Timer)?;
             match sender.try_send((due, cx.waker().clone())) {
@@ -252,23 +306,21 @@ impl<'a> Work<'a> {
 }
 
 /// One lazy sleeper per run, not one thread per timeout. Drop the sender to interrupt sleep.
-fn alarm() -> Result<SyncSender<(Instant, Waker)>, Error> {
+fn alarm() -> std::io::Result<SyncSender<(Instant, Waker)>> {
     let (tx, rx) = sync_channel::<(Instant, Waker)>(1);
-    thread::Builder::new()
-        .spawn(move || {
-            while let Ok((mut due, mut waker)) = rx.recv() {
-                loop {
-                    match rx.recv_timeout(due.saturating_duration_since(Instant::now())) {
-                        Ok(next) => (due, waker) = next,
-                        Err(RecvTimeoutError::Timeout) => {
-                            waker.wake();
-                            break;
-                        }
-                        Err(RecvTimeoutError::Disconnected) => return,
+    thread::Builder::new().spawn(move || {
+        while let Ok((mut due, mut waker)) = rx.recv() {
+            loop {
+                match rx.recv_timeout(due.saturating_duration_since(Instant::now())) {
+                    Ok(next) => (due, waker) = next,
+                    Err(RecvTimeoutError::Timeout) => {
+                        waker.wake();
+                        break;
                     }
+                    Err(RecvTimeoutError::Disconnected) => return,
                 }
             }
-        })
-        .map_err(|_| Error::Timer)?;
+        }
+    })?;
     Ok(tx)
 }

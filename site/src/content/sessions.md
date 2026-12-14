@@ -11,9 +11,8 @@ Save the session while idle, paused or waiting. After restore, resume the `curre
 ```js
 // Each turn has its own output.
 import { Os } from 'zembed'
-import { javascript } from 'zembed/programs'
 
-await using os = await Os.create({ programs: [javascript()] })
+await using os = await Os.create()
 const session = os.js.session.create()
 try {
   await session.exec({ source: 'globalThis.n = 41' })
@@ -36,13 +35,9 @@ std.debug.print("{s}\n", .{second.output[0].text});
 
 ```rust
 // Both modules use one session.
-use zembed::{ExecOptions, TurnOptions};
-let mut session = os.js.session().create(Default::default())?;
+let mut session = os.js.new_session()?;
 for source in ["globalThis.n = 41", "text(++n)"] {
-    let result = session.exec(ExecOptions {
-        spawn: TurnOptions { source, ..Default::default() },
-        ..Default::default()
-    }).await?;
+    let result = session.exec(source).await?;
     assert_eq!(result.status, zembed::Status::Done);
 }
 ```
@@ -54,9 +49,8 @@ The first turn emits nothing. The second increments `n` and emits `42`.
 ```js
 // Save a function and the variable it captures.
 import { Os } from 'zembed'
-import { javascript } from 'zembed/programs'
 
-await using os = await Os.create({ programs: [javascript()] })
+await using os = await Os.create()
 const session = os.js.session.create()
 const snapshot = await (async () => {
   try {
@@ -99,22 +93,13 @@ std.debug.print("{s}\n", .{result.output[0].text});
 
 ```rust
 // An idle checkpoint needs no pending answer.
-use zembed::{ExecOptions, TurnOptions};
-let mut session = os.js.session().create(Default::default())?;
-session.exec(ExecOptions {
-    spawn: TurnOptions {
-        source: "let n = 41; globalThis.next = () => ++n",
-        ..Default::default()
-    }, ..Default::default()
-}).await?;
+let mut session = os.js.new_session()?;
+session.exec("let n = 41; globalThis.next = () => ++n").await?;
 let bytes = session.snapshot()?;
 drop(session);
 let mut resumed = os.js.session().restore(&bytes)?;
 assert!(resumed.current().is_none());
-let result = resumed.exec(ExecOptions {
-    spawn: TurnOptions { source: "text(next())", ..Default::default() },
-    ..Default::default()
-}).await?;
+let result = resumed.exec("text(next())").await?;
 assert_eq!(result.output, [zembed::Output::Text("42".into())]);
 ```
 

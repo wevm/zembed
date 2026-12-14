@@ -25,10 +25,9 @@ enum Store {
 impl Store {
     fn open(name: &str) -> Result<Self> {
         Ok(match name {
-            "zembed" => Self::Zembed(Os::create(os::Create {
-                programs: vec![os::fs()],
-                ..Default::default()
-            })?),
+            "zembed" => Self::Zembed(Os::create_lite(
+                os::Create::default().programs(vec![os::fs()]),
+            )?),
             "vfs" => {
                 let fs = MemoryFS::new();
                 fs.create_dir("/work")?;
@@ -153,7 +152,8 @@ async fn reads(store: &Store, name: &str, data: &[u8]) -> Result<()> {
                 black_box(result);
             }
             if sample != 0 {
-                times[sample - 1] = start.elapsed().as_nanos() as f64 / ROUNDS as f64;
+                times[sample - 1] =
+                    start.elapsed().as_secs_f64() * 1e9 / f64::from(u32::try_from(ROUNDS)?);
             }
         }
         report(name, data.len(), op, times)?;
@@ -183,7 +183,7 @@ async fn writes(store: &Store, name: &str, data: &[u8]) -> Result<()> {
             }
             let elapsed = start.elapsed();
             if sample != 0 {
-                times[sample - 1] = elapsed.as_nanos() as f64 / rounds as f64;
+                times[sample - 1] = elapsed.as_secs_f64() * 1e9 / f64::from(u32::try_from(rounds)?);
             }
             let expected = if op == "replace" { &other[..] } else { data };
             assert!(store.read(0, data.len()).await? == expected);
@@ -205,7 +205,7 @@ fn main() -> Result<()> {
     futures::executor::block_on(async {
         for size in [WINDOW, 8 << 20] {
             let mut data = vec![b'x'; size];
-            for (i, line) in data.chunks_exact_mut(64).enumerate() {
+            for (i, line) in data.as_chunks_mut::<64>().0.iter_mut().enumerate() {
                 write!(&mut line[..], "A{i:08x}")?;
                 line[63] = b'\n';
             }

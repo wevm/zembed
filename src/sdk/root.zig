@@ -1182,7 +1182,7 @@ pub const Os = struct {
         limits: struct { fuel: ?u64 = null, memory_bytes: ?u32 = null } = .{},
     };
     pub const Create = struct {
-        programs: []const Program,
+        programs: []const Program = &.{},
         files: []const Seed = &.{},
         cwd: ?[]const u8 = null,
         permissions: ?Permissions = null,
@@ -1230,9 +1230,17 @@ pub const Os = struct {
 
     /// The allocator and I/O implementation must outlive this owner and all active runs.
     pub fn create(gpa: Allocator, io: Io, options: Create) Admission!Os {
+        return install(gpa, io, options, true);
+    }
+
+    /// Install only explicit programs. An empty list grants neither files nor JavaScript.
+    pub fn createLite(gpa: Allocator, io: Io, options: Create) Admission!Os {
+        return install(gpa, io, options, false);
+    }
+
+    fn install(gpa: Allocator, io: Io, options: Create, defaults: bool) Admission!Os {
         var js: ?JavaScriptOptions = null;
         var files = false;
-        if (options.programs.len == 0) return error.Unsupported;
         for (options.programs) |entry| switch (entry) {
             .js => |opts| if (js != null) return error.Unsupported else {
                 js = opts;
@@ -1241,6 +1249,10 @@ pub const Os = struct {
                 files = true;
             },
         };
+        if (defaults) {
+            if (js == null) js = .{};
+            files = true;
+        }
         if (!files and options.files.len != 0) return error.Unsupported;
         const program = js orelse JavaScriptOptions{};
         try validate(program.tools);

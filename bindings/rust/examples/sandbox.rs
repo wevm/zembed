@@ -3,41 +3,28 @@ use std::{
     io::{self, Write},
     sync::Arc,
 };
-use zembed::{Clock, Event, Grants, Os, Output, Sandbox, SpawnOptions, Status, os};
+use zembed::{Clock, Event, Os, Output, SpawnOptions, Status, os};
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     // These fixed values suit replay, not cryptographic use.
-    let os = Os::create(os::Create {
-        programs: vec![
-            os::JavaScriptOptions {
-                sandbox: Sandbox {
-                    clock: Some(Clock {
-                        wall: Arc::new(|| 1_700_000_000_000.0),
-                        monotonic: Arc::new(|| 42.0),
-                    }),
-                    bytes: Some(Arc::new(|bytes| {
-                        bytes.fill(7);
-                        true
-                    })),
-                    ..Default::default()
-                },
-                ..Default::default()
-            }
-            .into(),
-        ],
-        ..Default::default()
-    })?;
+    let mut program = os::JavaScriptOptions::default();
+    program.sandbox.clock = Some(Clock {
+        wall: Arc::new(|| 1_700_000_000_000.0),
+        monotonic: Arc::new(|| 42.0),
+    });
+    program.sandbox.bytes = Some(Arc::new(|bytes| {
+        bytes.fill(7);
+        true
+    }));
+    let os = Os::with_program(program)?;
     for bytes in [None, Some(false)] {
-        let cell = os.js.spawn(SpawnOptions {
-            sandbox: Grants {
-                bytes,
-                ..Default::default()
-            },
-            source: "text(performance.now());
-                     try { text(crypto.getRandomValues(new Uint8Array(1))[0]) }
-                     catch { text('denied') }",
-            ..Default::default()
-        })?;
+        let mut options = SpawnOptions::from(
+            "text(performance.now());
+            try { text(crypto.getRandomValues(new Uint8Array(1))[0]) }
+            catch { text('denied') }",
+        );
+        options.sandbox.bytes = bytes;
+        let cell = os.js.spawn(options)?;
         let state = cell.state();
         let draw = if bytes.is_none() { "7" } else { "denied" };
         assert_eq!(state.status, Status::Done);

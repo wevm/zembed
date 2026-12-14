@@ -34,7 +34,8 @@ resources and invalidates its views. Repeated close has no effect.
 `Os.create()` starts in an empty private `/work`. The `files` option seeds only that tree at
 creation. Each job tree has fresh scratch space at `/tmp`. Neither directory needs a host filesystem.
 
-`programs: [fs()]` exposes [filesystem methods](../002-volume/README.md#file-surfaces)
+`Os.create()` installs all shipped programs. Explicit registrations replace matching defaults.
+With `zembed/lite`, `programs: [fs()]` exposes [filesystem methods](../002-volume/README.md#file-surfaces)
 to the harness without a VM. The kernel owns the workspace even without `fs()`. Other programs
 can still use the workspace under their own permissions.
 

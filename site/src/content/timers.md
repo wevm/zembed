@@ -9,9 +9,8 @@ The session driver schedules callbacks automatically. A manual host schedules ea
 ```js
 // Keep the cell alive until the timer fires.
 import { Os } from 'zembed'
-import { javascript } from 'zembed/programs'
 
-await using os = await Os.create({ programs: [javascript()] })
+await using os = await Os.create()
 const session = os.js.session.create()
 try {
   const timed = await session.exec({
@@ -39,13 +38,8 @@ std.debug.print("{s}\n", .{result.output[0].text});
 
 ```rust
 // The native driver schedules the callback.
-let mut session = os.js.session().create(Default::default())?;
-let result = session.exec(zembed::ExecOptions {
-    spawn: zembed::TurnOptions {
-        source: "await new Promise(r => setTimeout(r, 1)); text('ready')",
-        ..Default::default()
-    }, ..Default::default()
-}).await?;
+let mut session = os.js.new_session()?;
+let result = session.exec("await new Promise(r => setTimeout(r, 1)); text('ready')").await?;
 assert_eq!(result.output, [zembed::Output::Text("ready".into())]);
 ```
 

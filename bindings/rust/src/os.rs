@@ -20,7 +20,7 @@ enum ProgramKind {
     Filesystem(fn(Arc<Shared>, Create) -> Result<files::Files, HostError>),
 }
 
-/// Register the private filesystem without an interpreter.
+/// Register the private filesystem. Use [`Os::create_lite`] to omit JavaScript.
 pub fn fs() -> Program {
     Program(ProgramKind::Filesystem(files::Files::install))
 }
@@ -49,7 +49,7 @@ impl From<JavaScriptOptions> for Program {
 pub fn javascript(tools: BTreeMap<String, Tool<'static>>) -> Program {
     JavaScriptOptions {
         tools,
-        ..Default::default()
+        ..JavaScriptOptions::default()
     }
     .into()
 }
@@ -64,9 +64,10 @@ pub struct Limits {
     pub memory_bytes: Option<u32>,
 }
 
-/// Install programs and freeze the machine's grants. Defaults to JavaScript alone.
+/// Configure shipped programs and freeze the machine's grants.
+#[derive(Default)]
 pub struct Create {
-    /// One registration per program.
+    /// Explicit registrations replace matching defaults. Lite installs only these programs.
     pub programs: Vec<Program>,
     /// Seed absolute paths under /work in order. Duplicate paths fail creation.
     pub files: Vec<(String, Vec<u8>)>,
@@ -78,15 +79,26 @@ pub struct Create {
     pub limits: Limits,
 }
 
-impl Default for Create {
-    fn default() -> Self {
-        Self {
-            programs: vec![javascript(BTreeMap::new())],
-            files: Vec::new(),
-            cwd: None,
-            permissions: None,
-            limits: Limits::default(),
-        }
+impl Create {
+    /// Register the supplied programs.
+    #[must_use]
+    pub fn programs(mut self, programs: Vec<Program>) -> Self {
+        self.programs = programs;
+        self
+    }
+
+    /// Seed the private volume in order.
+    #[must_use]
+    pub fn files(mut self, files: Vec<(String, Vec<u8>)>) -> Self {
+        self.files = files;
+        self
+    }
+
+    /// Set the guest heap ceiling in bytes.
+    #[must_use]
+    pub const fn memory_bytes(mut self, bytes: u32) -> Self {
+        self.limits.memory_bytes = Some(bytes);
+        self
     }
 }
 
@@ -105,6 +117,22 @@ pub struct Scope {
     pub limits: Limits,
 }
 
+impl Scope {
+    /// Keep only the named tools. An empty list denies all tools.
+    #[must_use]
+    pub fn tools(mut self, tools: Vec<String>) -> Self {
+        self.tools = Some(tools);
+        self
+    }
+
+    /// Lower the fuel ceiling for this view.
+    #[must_use]
+    pub const fn fuel(mut self, fuel: u64) -> Self {
+        self.limits.fuel = Some(fuel);
+        self
+    }
+}
+
 /// Inputs for a fresh JavaScript module.
 #[derive(Default)]
 pub struct Exec<'a> {
@@ -118,6 +146,38 @@ pub struct Exec<'a> {
     pub limits: Limits,
     /// Completion interrupts slices and pending calls.
     pub cancel: Option<Pin<Box<dyn Future<Output = ()> + Send + 'a>>>,
+}
+
+impl<'a> From<&'a str> for Exec<'a> {
+    fn from(source: &'a str) -> Self {
+        Self {
+            source,
+            ..Self::default()
+        }
+    }
+}
+
+impl<'a> Exec<'a> {
+    /// Lower the fuel ceiling for this run.
+    #[must_use]
+    pub const fn fuel(mut self, fuel: u64) -> Self {
+        self.limits.fuel = Some(fuel);
+        self
+    }
+
+    /// Keep only the named tools. An empty list denies all tools.
+    #[must_use]
+    pub fn tools(mut self, tools: Vec<String>) -> Self {
+        self.tools = Some(tools);
+        self
+    }
+
+    /// Interrupt this run when the signal resolves.
+    #[must_use]
+    pub fn cancel(mut self, signal: impl Future<Output = ()> + Send + 'a) -> Self {
+        self.cancel = Some(Box::pin(signal));
+        self
+    }
 }
 
 /// The resource that stopped the run.
@@ -281,7 +341,10 @@ impl Shared {
         &self,
         work: impl Future<Output = Result<T, Error>>,
     ) -> Result<T, Error> {
-        let mut registration = Registration::start(self).map_err(|_| Error::Closed)?;
+        let mut registration = Registration::start(self).map_err(|error| match error {
+            HostError::Limit => Error::Limit,
+            _ => Error::Closed,
+        })?;
         let mut future = pin!(work);
         poll_fn(|cx| {
             if registration.closed(cx.waker()) {
@@ -333,11 +396,39 @@ impl JavaScript {
 }
 
 impl Os {
-    /// Install programs and freeze the root grant.
+    /// Start JavaScript and private files with default ceilings and no host tools.
+    ///
+    /// # Errors
+    /// Returns the admission error from [`Self::create`].
+    pub fn new() -> Result<Self, HostError> {
+        Self::create(Create::default())
+    }
+
+    /// Configure one program and keep the other defaults.
     ///
     /// # Errors
     /// Rejects empty tool names and invalid ceilings.
-    pub fn create(mut options: Create) -> Result<Self, HostError> {
+    pub fn with_program(program: impl Into<Program>) -> Result<Self, HostError> {
+        Self::create(Create::default().programs(vec![program.into()]))
+    }
+
+    /// Install JavaScript and private files. Explicit registrations replace matching defaults.
+    ///
+    /// # Errors
+    /// Rejects empty tool names and invalid ceilings.
+    pub fn create(options: Create) -> Result<Self, HostError> {
+        Self::install::<true>(options)
+    }
+
+    /// Install only explicit programs. An empty list grants neither files nor JavaScript.
+    ///
+    /// # Errors
+    /// Rejects duplicate programs, invalid grants and file options without a filesystem.
+    pub fn create_lite(options: Create) -> Result<Self, HostError> {
+        Self::install::<false>(options)
+    }
+
+    fn install<const DEFAULTS: bool>(mut options: Create) -> Result<Self, HostError> {
         let mut js = None;
         let mut files = None;
         for Program(program) in std::mem::take(&mut options.programs) {
@@ -347,15 +438,15 @@ impl Os {
                 _ => return Err(HostError::Unsupported),
             }
         }
+        if DEFAULTS {
+            files.get_or_insert(files::Files::install);
+        }
         if files.is_none()
-            && (js.is_none()
-                || !options.files.is_empty()
-                || options.cwd.is_some()
-                || options.permissions.is_some())
+            && (!options.files.is_empty() || options.cwd.is_some() || options.permissions.is_some())
         {
             return Err(HostError::Unsupported);
         }
-        let languages = if js.is_some() {
+        let languages = if DEFAULTS || js.is_some() {
             vec!["js".into()]
         } else {
             vec![]
@@ -491,7 +582,8 @@ impl Scoped {
     ///
     /// # Errors
     /// Returns admission errors before dispatch and driver errors on host failure.
-    pub async fn exec(&self, mut options: Exec<'_>) -> Result<Receipt, HostError> {
+    pub async fn exec<'a>(&self, options: impl Into<Exec<'a>>) -> Result<Receipt, HostError> {
+        let mut options = options.into();
         let mut registration = Registration::start(&self.shared)?;
         let grants = self.grants.narrow(Scope {
             programs: options.programs,

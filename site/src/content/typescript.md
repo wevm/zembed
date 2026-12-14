@@ -42,18 +42,12 @@ std.debug.print("{s}\n", .{next.output[0].text});
 
 ```rust
 // The second turn defaults to JavaScript.
-use zembed::{ExecOptions, Language, TurnOptions};
-let mut session = os.js.session().create(Default::default())?;
-session.exec(ExecOptions {
-    spawn: TurnOptions {
-        language: Language::Ts,
-        source: "globalThis.total = (n: number) => n * 21",
-        ..Default::default()
-    }, ..Default::default()
-}).await?;
-let next = session.spawn(TurnOptions {
-    source: "text(total(2))", ..Default::default()
-})?;
+use zembed::{ExecOptions, Language};
+let mut session = os.js.new_session()?;
+session.exec(
+    ExecOptions::from("globalThis.total = (n: number) => n * 21").language(Language::Ts),
+).await?;
+let next = session.spawn("text(total(2))")?;
 assert_eq!(next.state().status, zembed::Status::Done);
 ```
 

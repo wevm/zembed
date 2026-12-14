@@ -1,6 +1,6 @@
 /** Measure owned Wasm range reads and versioned edits through the public SDK. @module */
 import * as assert from 'node:assert/strict'
-import { Os } from 'zembed'
+import { Os } from 'zembed/lite'
 import { fs } from 'zembed/programs'
 
 const encoder = new TextEncoder()

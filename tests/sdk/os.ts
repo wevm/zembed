@@ -5,7 +5,7 @@
  */
 import * as assert from 'node:assert/strict'
 import * as v8 from 'node:v8'
-import { Os } from 'zembed'
+import { Os } from 'zembed/lite'
 import { fs } from 'zembed/programs'
 
 // Count live memories in this isolated consumer. The host can retain a closed machine.

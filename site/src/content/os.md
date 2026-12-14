@@ -11,11 +11,9 @@ Only the owner can start a session, restore a checkpoint or shut down the machin
 ```js
 // Inspect the machine before sharing it with a worker.
 import { Os } from 'zembed'
-import { javascript } from 'zembed/programs'
 
 await using os = await Os.create({
   limits: { memoryBytes: 8 << 20 },
-  programs: [javascript()],
 })
 const worker = os.scope({ limits: { fuel: 100_000 } })
 console.log(worker.capabilities)
@@ -24,7 +22,6 @@ console.log(worker.capabilities)
 ```zig
 // Create a machine in main, as in Getting started.
 var os = try sdk.Os.create(init.gpa, init.io, .{
-    .programs = .{sdk.javascript(.{})},
     .limits = .{ .memory_bytes = 8 << 20 },
 });
 defer os.deinit();
@@ -35,19 +32,15 @@ std.debug.print("{s}\n", .{worker.capabilities.languages[0]});
 
 ```rust
 // Restrict the worker without changing the owner.
-let os = Os::create(os::Create {
-    limits: os::Limits { memory_bytes: Some(8 << 20), fuel: None },
-    ..Default::default()
-})?;
-let worker = os.scope(os::Scope {
-    limits: os::Limits { fuel: Some(100_000), memory_bytes: None },
-    ..Default::default()
-})?;
+let os = Os::create(os::Create::default().memory_bytes(8 << 20))?;
+let worker = os.scope(os::Scope::default().fuel(100_000))?;
 assert!(worker.capabilities().host_tools.is_empty());
 ```
 
 The worker reports `languages: ['js']` and `hostTools: []`. Each run inherits the machine’s 8 MiB heap ceiling and the worker’s 100,000 fuel limit.
 
-> **Program configuration**
+`Os.create()` installs JavaScript and a private filesystem. Configuring [JavaScript](#cells) replaces its default and keeps the filesystem. Guest code gains no tools or file access from the defaults.
+
+> **Explicit programs**
 >
-> Put machine limits on `Os.create`. Put tools, libraries and syntax options on [JavaScript](#cells). The SDK currently accepts one `javascript()` registration.
+> To install only the listed programs, use `Os.create` from `zembed/lite`, Zig `Os.createLite` or Rust `Os::create_lite`. An empty program list on a view or run always disables all programs.

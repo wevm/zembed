@@ -58,7 +58,7 @@ const File = struct {
     }
 };
 var os = try sdk.Os.create(init.gpa, init.io, .{
-    .programs = .{sdk.javascript(.{ .sandbox = .{
+    .programs = &.{sdk.javascript(.{ .sandbox = .{
         .fs = File.read, .read = &.{"/work/count"},
     } })},
 });
@@ -72,7 +72,7 @@ std.debug.print("{s}\n", .{cell.state().events[0].output.text});
 
 ```rust
 // Enable the node feature for require('fs').
-let mut program = os::Program::default();
+let mut program = os::JavaScriptOptions::default();
 program.sandbox.read = vec!["/work/count".into()];
 program.sandbox.fs = Some(std::sync::Arc::new(|req| {
     if req.get("op")? != "read" || req.get("path")? != "/work/count" {
@@ -80,11 +80,8 @@ program.sandbox.fs = Some(std::sync::Arc::new(|req| {
     }
     Some(zembed::json!({"kind":"file", "data":"NDI="}))
 }));
-let os = Os::create(os::Create { programs: [program], ..Default::default() })?;
-let cell = os.js.spawn(zembed::SpawnOptions {
-    source: "text(require('fs').readFileSync('/work/count', 'utf8'))",
-    ..Default::default()
-})?;
+let os = Os::with_program(program)?;
+let cell = os.js.spawn("text(require('fs').readFileSync('/work/count', 'utf8'))")?;
 assert_eq!(cell.state().events, [zembed::Event::Output(
     zembed::Output::Text("42".into())
 )]);

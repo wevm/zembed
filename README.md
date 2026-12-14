@@ -71,9 +71,14 @@ zig fetch --save git+https://github.com/wevm/zembed.git
 cargo add --git https://github.com/wevm/zembed zembed
 ```
 
+In Rust, start with `let os = Os::new()?` and call `os.js.exec("text(42)").await?`.
+Use [`os.js.new_session()`](bindings/rust/examples/session.rs) to keep bindings across turns.
+
 ## Programs
 
-Register [programs](specs/core/001-kernel/README.md#program-admission) in `Os.create`, then call their methods on the machine.
+`Os.create()` installs every shipped [program](specs/core/001-kernel/README.md#program-admission): JavaScript and a private filesystem. It grants no guest tools or host file access. Each explicit registration replaces its matching default. Duplicate registrations fail.
+
+To install only the listed programs, use [`zembed/lite`](bindings/ts/examples/files.ts), [Zig `Os.createLite`](examples/files.zig) or [Rust `Os::create_lite`](bindings/rust/examples/files.rs). Lite starts empty. On either entry, `scope({ programs: [] })` disables all programs.
 
 | Program | Register | Description | Status |
 | :--- | :--- | :--- | :---: |
@@ -88,11 +93,10 @@ Register [programs](specs/core/001-kernel/README.md#program-admission) in `Os.cr
 In [Code Mode](#usage), JavaScript calls the tools the harness registers. Each `os.js.exec` starts a fresh [cell](specs/javascript/018-cells/). [`os.js.session.create()`](bindings/ts/examples/basic.ts) keeps variables across turns, while `os.js.spawn` and `os.js.restore` let the harness drive a cell manually.
 
 ```ts
+// Run with the default programs and no host tools.
 import { Os } from 'zembed'
-import { javascript } from 'zembed/programs'
 
-await using os = await Os.create({ programs: [javascript()] })
-
+await using os = await Os.create()
 const result = await os.js.exec({ source: 'text(6 * 7)' })
 console.log(result.output)
 ```
@@ -106,9 +110,8 @@ In TypeScript, `on` and `addEventListener` return an unsubscribe function. Alter
 ```ts
 // Observe two turns, then detach.
 import { Os } from 'zembed'
-import { javascript } from 'zembed/programs'
 
-await using os = await Os.create({ programs: [javascript()] })
+await using os = await Os.create()
 const session = os.js.session.create()
 const unsubscribe = session.on('text', (event) => console.log(event.text))
 try {
@@ -179,7 +182,8 @@ The [filesystem program](specs/core/002-volume/README.md#file-surfaces) exposes 
 `readText` returns a file reference that identifies the path, volume version and byte range. If a peer writes anywhere on the volume, `edit` returns `conflict` without writing. The [TypeScript](bindings/ts/examples/files.ts), [Zig](examples/files.zig) and [Rust](bindings/rust/examples/files.rs) examples use this guard.
 
 ```ts
-import { Os } from 'zembed'
+// Load only the filesystem.
+import { Os } from 'zembed/lite'
 import { fs } from 'zembed/programs'
 
 await using os = await Os.create({

@@ -1,6 +1,6 @@
 # JavaScript
 
-Install `javascript()` to run modules through `os.js`. The program supplies the interpreter, [libraries](#libraries) and [host tools](#tools). It also supports [TypeScript](#typescript) syntax for manual cells and session turns.
+Run modules through `os.js`. The default JavaScript program supplies the interpreter and [libraries](#libraries). Register `javascript({ tools })` to add [host tools](#tools). Manual cells and session turns also support [TypeScript](#typescript) syntax.
 
 A cell holds one execution of a module. Each call to `os.js.exec` creates a fresh cell, runs it to completion and releases it.
 
@@ -18,9 +18,8 @@ Each fresh run starts with clean globals, zero clocks and the same random seed. 
 ```js
 // Check which state crosses a run boundary.
 import { Os } from 'zembed'
-import { javascript } from 'zembed/programs'
 
-await using os = await Os.create({ programs: [javascript()] })
+await using os = await Os.create()
 await os.js.exec({ source: 'globalThis.count = 2' })
 const next = await os.js.exec({
   source: 'text([typeof count, Date.now()])',
@@ -41,12 +40,8 @@ std.debug.print("{s}\n", .{next.output[0].text});
 
 ```rust
 // Each exec starts a fresh module.
-os.js.exec(os::Exec {
-    source: "globalThis.count = 2", ..Default::default()
-}).await?;
-let next = os.js.exec(os::Exec {
-    source: "text([typeof count, Date.now()])", ..Default::default()
-}).await?;
+os.js.exec("globalThis.count = 2").await?;
+let next = os.js.exec("text([typeof count, Date.now()])").await?;
 assert_eq!(next.output, [zembed::Output::Text(r#"["undefined",0]"#.into())]);
 ```
 

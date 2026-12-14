@@ -2,7 +2,9 @@
 
 Use a Rust toolchain with edition 2024 support and Zig 0.17.1 on `PATH`. The crate builds the native engine through Zig.
 
-Pass the program to `Os::create`. Await `os.js.exec` on the application executor and check `os::Outcome::Exited(0)` before using the output. Call `os.close()` to stop the machine.
+Start with `Os::new()?` or register tools with `Os::with_program(program)?`. Pass source directly to `exec` and `spawn` on the JavaScript program or a session. For a custom ceiling, pass `os::Exec::from(source).fuel(100_000)` to `os.js.exec`.
+
+Await `os.js.exec` on the application executor and check `os::Outcome::Exited(0)` before using the output. Call `os.close()` to stop the machine.
 
 Add the crate with `cargo add --git https://github.com/wevm/zembed zembed`. The native tabs use `use zembed::{Os, os}` in an async function. For examples that combine error types, return `Result<(), Box<dyn std::error::Error>>` and finish with `Ok(())`.
 
@@ -19,9 +21,9 @@ On `wasm32-unknown-unknown`, call `WasmHost::install` before opening cells. Supp
 cargo run --example os
 ```
 
-The [Rust host](https://github.com/wevm/zembed/blob/f602298/bindings/rust/examples/os.rs) registers `price` with `os::javascript`. The handler returns a future for `json!(21)`. The program prints `[Text("42")]`.
+The [Rust host](https://github.com/wevm/zembed/blob/main/bindings/rust/examples/os.rs) registers `price` with `os::javascript`. The handler returns a future for `json!(21)`. The program prints `[Text("42")]`.
 
-The [session example](https://github.com/wevm/zembed/blob/f602298/bindings/rust/examples/session.rs) runs several turns in one realm. The [cell example](https://github.com/wevm/zembed/blob/f602298/bindings/rust/examples/cell.rs) resumes a pending call manually.
+The [session example](https://github.com/wevm/zembed/blob/main/bindings/rust/examples/session.rs) runs several turns in one realm. The [cell example](https://github.com/wevm/zembed/blob/main/bindings/rust/examples/cell.rs) resumes a pending call manually.
 
 > **Tool lifetime**
 >

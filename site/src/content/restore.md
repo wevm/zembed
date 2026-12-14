@@ -13,9 +13,8 @@ Explicit native grants inherit omitted fields from the program. Rebuild restrict
 ```js
 // Supply the answer to the original call.
 import { Os } from 'zembed'
-import { javascript } from 'zembed/programs'
 
-await using os = await Os.create({ programs: [javascript()] })
+await using os = await Os.create()
 const original = os.js.spawn({ source: `text(await tools.lookup('Ada'))` })
 const snapshot = (() => {
   try {
@@ -59,9 +58,7 @@ std.debug.print("{s}\n", .{resumed.state().events[0].output.text});
 
 ```rust
 // Check both the operation and its input.
-let mut cell = os.js.spawn(zembed::SpawnOptions {
-    source: "text(await tools.lookup('Ada'))", ..Default::default()
-})?;
+let mut cell = os.js.spawn("text(await tools.lookup('Ada'))")?;
 let bytes = cell.snapshot()?;
 drop(cell);
 let mut resumed = os.js.restore(&bytes)?;

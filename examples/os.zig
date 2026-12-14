@@ -3,6 +3,16 @@ const std = @import("std");
 const sdk = @import("sdk");
 
 pub fn main(init: std.process.Init) !void {
+    var full = try sdk.Os.create(init.gpa, init.io, .{});
+    defer full.deinit();
+    try std.testing.expect(full.capabilities.languages.len == 1);
+    try std.testing.expect(full.capabilities.host_tools.len == 0);
+    _ = try full.fs.writeFile(.{ .mode = .create, .path = "log", .data = "private" });
+    var empty = try sdk.Os.createLite(init.gpa, init.io, .{});
+    defer empty.deinit();
+    try std.testing.expectError(error.Denied, empty.scope(.{ .programs = &.{"fs"} }));
+    try std.testing.expectError(error.CapabilityDenied, empty.js.session.create(.{}));
+
     var started: std.Io.Event = .unset;
     var os = try sdk.Os.create(init.gpa, init.io, .{
         .programs = &.{sdk.javascript(.{
@@ -12,6 +22,7 @@ pub fn main(init: std.process.Init) !void {
         })},
     });
     defer os.deinit();
+    _ = try os.fs.writeFile(.{ .mode = .create, .path = "log", .data = "21" });
 
     // Drop hold before sharing the view.
     const view = try os.scope(.{ .tools = &.{"price"} });

@@ -1,12 +1,18 @@
 /** Check ownership and terminal receipt narrowing. @module */
 import { Os } from 'zembed'
+import { Os as Lite } from 'zembed/lite'
 import { fs, javascript } from 'zembed/programs'
 
-await using os = await Os.create({ programs: [javascript()] })
+await using empty = await Lite.create()
+expectTypeOf(empty).not.toHaveProperty('js')
+expectTypeOf(empty).not.toHaveProperty('fs')
+await using os = await Lite.create({ programs: [javascript()] })
 expectTypeOf(os).not.toHaveProperty('fs')
-await using disk = await Os.create({ programs: [fs()] })
+await using disk = await Lite.create({ programs: [fs()] })
 expectTypeOf(disk).not.toHaveProperty('js')
-await using both = await Os.create({ programs: [javascript(), fs()] })
+await using both = await Os.create()
+expectTypeOf(Os.create({ programs: [fs()] })).toEqualTypeOf<Promise<Os.Os>>()
+expectTypeOf(Lite.create({ programs: [javascript(), fs()] })).toEqualTypeOf<Promise<Os.Os>>()
 expectTypeOf(both.js).toEqualTypeOf(os.js)
 expectTypeOf(both.scope({}).fs).toEqualTypeOf(disk.fs)
 const { file } = await disk.fs.readText({ path: 'log' })

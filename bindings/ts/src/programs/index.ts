@@ -14,7 +14,7 @@ export type Filesystem = {
  * Expose private files to the harness. Guest code receives no new callbacks.
  * @example
  * ```ts
- * import { Os } from 'zembed'
+ * import { Os } from 'zembed/lite'
  * import { fs } from 'zembed/programs'
  * await using os = await Os.create({ programs: [fs()] })
  * await os.fs.writeText({ path: 'log', text: 'ready' })

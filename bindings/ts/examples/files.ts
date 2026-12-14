@@ -1,5 +1,5 @@
 /** Edit one observed file without starting an interpreter. @module */
-import { Os } from 'zembed'
+import { Os } from 'zembed/lite'
 import { fs } from 'zembed/programs'
 
 await using os = await Os.create({

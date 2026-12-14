@@ -5,23 +5,17 @@ use std::{
     pin::pin,
     task::{Context, Poll, Waker},
 };
-use zembed::{EventKind, ExecOptions, Os, SessionOptions, TurnOptions};
+use zembed::{EventKind, Os};
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
-    let os = Os::create(zembed::os::Create::default())?;
-    let mut session = os.js.session().create(SessionOptions::default())?;
+    let os = Os::new()?;
+    let mut session = os.js.new_session()?;
     let subscription = session.on(EventKind::Text, |event| {
         let _ = writeln!(std::io::stdout(), "{event:?}");
     });
 
     // A single slice needs no executor. Applications can await the turn instead.
-    let mut turn = pin!(session.exec(ExecOptions {
-        spawn: TurnOptions {
-            source: "text(42)",
-            ..Default::default()
-        },
-        ..Default::default()
-    }));
+    let mut turn = pin!(session.exec("text(42)"));
     let Poll::Ready(result) = turn.as_mut().poll(&mut Context::from_waker(Waker::noop())) else {
         return Err("unexpected pause".into());
     };

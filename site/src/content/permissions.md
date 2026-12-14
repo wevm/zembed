@@ -41,13 +41,8 @@ std.debug.assert(result.status.failed == .permission_denied);
 
 ```rust
 // Start with read and clear registered on the owner.
-let reader = os.scope(os::Scope {
-    tools: Some(vec!["read".into()]), ..Default::default()
-})?;
-let result = reader.js.exec(os::Exec {
-    source: "text(await tools.read())",
-    tools: Some(vec![]), ..Default::default()
-}).await?;
+let reader = os.scope(os::Scope::default().tools(vec!["read".into()]))?;
+let result = reader.js.exec(os::Exec::from("text(await tools.read())").tools(vec![])).await?;
 assert_eq!(result.status, os::Outcome::Failed(os::Reason::PermissionDenied));
 ```
 

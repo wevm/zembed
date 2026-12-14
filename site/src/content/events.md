@@ -58,7 +58,7 @@ const Host = struct {
     }
 };
 var os = try sdk.Os.create(init.gpa, init.io, .{
-    .programs = .{sdk.javascript(.{
+    .programs = &.{sdk.javascript(.{
         .tools = &.{"echo"}, .tool = Host.echo,
     })},
 });
@@ -76,23 +76,17 @@ std.debug.print("{s}\n", .{pair.output[0].text});
 
 ```rust
 // Observe a turn through its event handler.
-use zembed::{ExecOptions, TurnOptions, Tool};
+use zembed::{ExecOptions, Tool};
 let echo: Tool<'static> = Box::new(|_, input| Box::pin(async move { Ok(input) }));
-let os = Os::create(os::Create {
-    programs: [os::javascript([("echo".into(), echo)].into())],
-    ..Default::default()
-})?;
-let mut session = os.js.session().create(Default::default())?;
-let pair = session.exec(ExecOptions {
-    on_event: Some(Box::new(|event| {
-        use std::io::Write;
-        let _ = writeln!(std::io::stderr(), "{event:?}");
-    })),
-    spawn: TurnOptions {
-        source: "text(await Promise.all([tools.echo(6), tools.echo(14)]))",
-        ..Default::default()
-    }, ..Default::default()
-}).await?;
+let os = Os::with_program(os::javascript([("echo".into(), echo)].into()))?;
+let mut session = os.js.new_session()?;
+let pair = session.exec(
+    ExecOptions::from("text(await Promise.all([tools.echo(6), tools.echo(14)]))")
+        .on_event(|event| {
+            use std::io::Write;
+            let _ = writeln!(std::io::stderr(), "{event:?}");
+        }),
+).await?;
 assert_eq!(pair.output, [zembed::Output::Text("[6,14]".into())]);
 ```
 
@@ -102,17 +96,13 @@ In Rust, keep the subscription guard across turns. Session listeners own their c
 
 ```rust
 // Drop the guard to stop observing future events.
-use zembed::{ExecOptions, TurnOptions};
-let os = Os::create(os::Create::default())?;
-let mut session = os.js.session().create(Default::default())?;
+let os = zembed::Os::new()?;
+let mut session = os.js.new_session()?;
 let subscription = session.on(zembed::EventKind::Text, |event| {
     use std::io::Write;
     let _ = writeln!(std::io::stderr(), "{event:?}");
 });
-session.exec(ExecOptions {
-    spawn: TurnOptions { source: "text(42)", ..Default::default() },
-    ..Default::default()
-}).await?;
+session.exec("text(42)").await?;
 drop(subscription);
 ```
 

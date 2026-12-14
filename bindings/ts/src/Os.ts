@@ -38,7 +38,7 @@ export type Limits = {
 }
 
 /** Only the owner can close the machine. */
-export type Os<name extends Name = 'js'> = View<name> & {
+export type Os<name extends Name = Name> = View<name> & {
   /** Close the machine when an `await using` declaration leaves scope. */
   [Symbol.asyncDispose](): Promise<void>
   /** Stop active runs and invalidate all views. Safe to call again. */
@@ -71,6 +71,7 @@ export type Scope = {
 }
 
 type Programs =
+  | readonly []
   | readonly [JavaScript]
   | readonly [Filesystem]
   | readonly [Filesystem, JavaScript]
@@ -87,7 +88,7 @@ type Namespaces = {
 }
 
 /** A view holds no owner operations. */
-export type View<name extends Name = 'js'> = Pick<Namespaces, name> & {
+export type View<name extends Name = Name> = Pick<Namespaces, name> & {
   /** Effective authority, independent of mutable caller input. */
   readonly capabilities: Capabilities
   /** Return a narrower view or throw `HostError` on expansion. */
@@ -245,7 +246,7 @@ async function exec(
 }
 
 /**
- * Install the selected programs. Only JavaScript loads an interpreter.
+ * Install JavaScript and private files. Explicit registrations replace matching defaults.
  * Unsupported options and invalid limits throw `HostError` before execution.
  * @example
  * ```ts
@@ -259,21 +260,47 @@ async function exec(
  * await os.js.exec({ source: 'text(2 * await tools.price())' })
  * ```
  */
-export async function create<const P extends Programs>(
-  options: create.Options<P>,
-): Promise<Os<P[number]['name']>> {
-  // Each namespace below corresponds to an explicit, unique registration.
-  return (await install(options)) as Os<P[number]['name']>
+export async function create(options: create.Options = {}): Promise<Os> {
+  return (await install(options, true)) as Os
 }
 
-async function install(options: create.Options) {
+/**
+ * Install only explicit programs. The `zembed/lite` entry exports this as `Os.create`.
+ * @example
+ * ```ts
+ * // Open a private volume without loading JavaScript.
+ * import { Os } from 'zembed/lite'
+ * import { fs } from 'zembed/programs'
+ * await using os = await Os.create({ programs: [fs()] })
+ * ```
+ */
+export function createLite(options?: createLite.Options<readonly []>): Promise<Os<never>>
+export function createLite<const P extends Programs>(
+  options: createLite.Options<P>,
+): Promise<Os<P[number]['name']>>
+export function createLite(options: create.Options = {}) {
+  return install(options, false)
+}
+
+/** Explicit registration options. */
+export declare namespace createLite {
+  /** File options require a filesystem registration. */
+  type Options<P extends Programs = Programs> = Pick<create.Options, 'limits'> &
+    (P extends readonly [] ? { programs?: P } : { programs: P }) &
+    ('fs' extends P[number]['name'] ? FileOptions : {})
+}
+
+async function install(options: create.Options, includeDefaults: boolean) {
   keys(options, ['cwd', 'files', 'limits', 'permissions', 'programs'])
-  const { programs } = options
-  if (!Array.isArray(programs) || !programs.length || programs.length > 2)
-    throw new HostError('unsupported')
-  const js = programs.find((p): p is JavaScript => p?.name === 'js')
-  const fs = programs.find((p): p is Filesystem => p?.name === 'fs')
+  const { programs = [] } = options
+  if (!Array.isArray(programs) || programs.length > 2) throw new HostError('unsupported')
+  let js = programs.find((p): p is JavaScript => p?.name === 'js')
+  let fs = programs.find((p): p is Filesystem => p?.name === 'fs')
   if (Number(!!fs) + Number(!!js) !== programs.length) throw new HostError('unsupported')
+  if (includeDefaults) {
+    js ??= { cells: {}, name: 'js', tools: {} }
+    fs ??= { name: 'fs' }
+  }
   if (js) keys(js, ['cells', 'name', 'tools'])
   if (fs) keys(fs, ['module', 'name'])
   else keys(options, ['limits', 'programs'])
@@ -346,24 +373,24 @@ function cells(machine: Machine, grants: Grants): Cells {
   }
 }
 
+type FileOptions = {
+  /** Initial directory. @default '/work' */
+  cwd?: string
+  /** Seed absolute paths under /work, including their parent directories. */
+  files?: Readonly<Record<string, Bytes>>
+  /** File access defaults to private reads and writes. */
+  permissions?: Permissions
+}
+
 /** Creation options. */
 export declare namespace create {
   /** Register each program at most once. */
-  type Options<P extends Programs = Programs> = {
+  type Options<P extends Programs = Programs> = FileOptions & {
     /** Set ceilings for every run on this machine. */
     limits?: Limits
-    /** Install direct namespaces and grant registered host calls. */
-    programs: P
-  } & ('fs' extends P[number]['name']
-    ? {
-        /** Initial directory. @default '/work' */
-        cwd?: string
-        /** Seed absolute paths under /work, including their parent directories. */
-        files?: Readonly<Record<string, Bytes>>
-        /** File access defaults to private reads and writes. */
-        permissions?: Permissions
-      }
-    : {})
+    /** Replace matching defaults and grant registered host calls. @default [] */
+    programs?: P
+  }
 }
 
 /** Failure to admit a request. */

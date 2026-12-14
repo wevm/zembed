@@ -103,7 +103,7 @@ impl Volume {
     }
 
     pub(crate) fn call(&mut self, access: &Access, r: Request<'_>) -> Result<Reply, HostError> {
-        let len = |s: &[u8]| u32::try_from(s.len()).map_err(|_| HostError::Limit);
+        let len = |s: &[u8]| u32::try_from(s.len()).map_err(|_overflow| HostError::Limit);
         let mut data = Vec::new();
         // SAFETY: All six slices live across the call. The exclusive handle owns the reply
         // through the copies below. The allocator and its context never escape this call.
@@ -528,7 +528,9 @@ impl Handle {
             if bytes.len > 16 << 20 {
                 return Err(Error::ReportLimit);
             }
-            let len = usize::try_from(bytes.len).map_err(|_| Error::InvalidReport)?;
+            let Ok(len) = usize::try_from(bytes.len) else {
+                return Err(Error::InvalidReport);
+            };
             Ok(slice::from_raw_parts(bytes.ptr, len))
         }
     }

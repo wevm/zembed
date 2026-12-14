@@ -36,7 +36,7 @@ const Clock = struct {
     fn tick(_: ?*anyopaque) f64 { return 22; }
 };
 var os = try sdk.Os.create(init.gpa, init.io, .{
-    .programs = .{sdk.javascript(.{ .sandbox = .{
+    .programs = &.{sdk.javascript(.{ .sandbox = .{
         .clock = .{ .wall = Clock.wall, .monotonic = Clock.tick },
     } })},
 });
@@ -52,15 +52,15 @@ std.debug.print("{s} {s}\n", .{fresh.output[0].text, cell.state().events[0].outp
 ```rust
 // Enable the node feature for the matching image.
 use std::sync::Arc;
-let mut program = os::Program::default();
+let mut program = os::JavaScriptOptions::default();
 program.sandbox.clock = Some(zembed::Clock {
     wall: Arc::new(|| 111.0), monotonic: Arc::new(|| 22.0),
 });
-let os = Os::create(os::Create { programs: [program], ..Default::default() })?;
+let os = Os::with_program(program)?;
 let source = "text([Date.now(), performance.now()])";
-let fresh = os.js.exec(os::Exec { source, ..Default::default() }).await?;
+let fresh = os.js.exec(source).await?;
 assert_eq!(fresh.output, [zembed::Output::Text("[0,0]".into())]);
-let cell = os.js.spawn(zembed::SpawnOptions { source, ..Default::default() })?;
+let cell = os.js.spawn(source)?;
 assert_eq!(cell.state().events, [zembed::Event::Output(
     zembed::Output::Text("[111,22]".into())
 )]);

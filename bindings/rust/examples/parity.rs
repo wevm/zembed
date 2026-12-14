@@ -1,12 +1,11 @@
 //! Exchange checkpoints with the other SDKs through tests/sdk/parity.ts.
 use std::io::{self, Read, Write};
 use zembed::{
-    Call, Event, Language, Limits, Os, Output, SessionOptions, SpawnOptions, State, Status,
-    TurnLimits, TurnOptions, json,
+    Call, Event, Language, Os, Output, SpawnOptions, State, Status, TurnLimits, TurnOptions, json,
 };
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
-    let os = Os::create(zembed::os::Create::default())?;
+    let os = Os::new()?;
     let mut out = io::stdout().lock();
     let mut input = Vec::new();
     io::stdin().take(8 << 20).read_to_end(&mut input)?;
@@ -15,7 +14,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let slice = args.next();
     if let Some(next) = args.next() {
         let mut session = if input.is_empty() {
-            os.js.session().create(SessionOptions::default())?
+            os.js.new_session()?
         } else {
             os.js.session().restore(&input)?
         };
@@ -32,7 +31,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             },
             limits: TurnLimits {
                 slice: slice.ok_or("missing slice")?.parse()?,
-                ..Default::default()
+                max_checks: 0,
             },
         })?;
         describe(turn.state(), &mut out)?;
@@ -44,15 +43,11 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         return Ok(());
     }
     if input.is_empty() {
-        let mut cell = os.js.spawn(SpawnOptions {
-            source: &source.ok_or("missing source")?,
-            language: Language::Ts,
-            limits: Limits {
-                slice: slice.ok_or("missing slice")?.parse()?,
-                ..Default::default()
-            },
-            ..Default::default()
-        })?;
+        let mut cell = os.js.spawn(
+            SpawnOptions::from(source.as_deref().ok_or("missing source")?)
+                .language(Language::Ts)
+                .slice(slice.ok_or("missing slice")?.parse()?),
+        )?;
         describe(cell.state(), &mut out)?;
         writeln!(out)?;
         out.write_all(&cell.snapshot()?)?;

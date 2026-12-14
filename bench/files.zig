@@ -15,7 +15,7 @@ const Store = struct {
     os: sdk.Os,
 
     pub fn init(process: std.process.Init) !Store {
-        return .{ .os = try sdk.Os.create(process.gpa, process.io, .{
+        return .{ .os = try sdk.Os.createLite(process.gpa, process.io, .{
             .programs = &.{sdk.fs()},
             .files = &.{.{ .path = workload.path, .data = "" }},
         }) };
@@ -57,7 +57,7 @@ pub fn main(init: std.process.Init) !void {
         try workload.fill(data);
         const line = data[0..64];
         const expected = data[size - 128 ..][0..64];
-        var os = try sdk.Os.create(init.gpa, init.io, .{
+        var os = try sdk.Os.createLite(init.gpa, init.io, .{
             .programs = &.{sdk.fs()},
             .files = &.{.{ .path = "/work/log", .data = data }},
         });

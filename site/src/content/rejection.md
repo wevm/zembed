@@ -9,9 +9,8 @@ Pass only messages the script may read. An uncaught rejection can fail the cell.
 ```js
 // Let the guest recover from a refused call.
 import { Os } from 'zembed'
-import { javascript } from 'zembed/programs'
 
-await using os = await Os.create({ programs: [javascript()] })
+await using os = await Os.create()
 const request = os.js.spawn({
   source: `
     try { await tools.lookup('Ada') }
@@ -42,10 +41,7 @@ std.debug.print("{s}\n", .{cell.state().events[0].output.text});
 
 ```rust
 // Reject only the outstanding call.
-let mut cell = os.js.spawn(zembed::SpawnOptions {
-    source: "try { await tools.lookup('Ada') } catch (e) { text(e.message) }",
-    ..Default::default()
-})?;
+let mut cell = os.js.spawn("try { await tools.lookup('Ada') } catch (e) { text(e.message) }")?;
 let id = cell.state().pending.first().ok_or("Expected lookup")?.id();
 assert_eq!(cell.reject(id, "Unavailable")?.status, zembed::Status::Done);
 ```

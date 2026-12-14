@@ -15,9 +15,8 @@ Save the JavaScript example as `main.mjs` and run `node main.mjs`.
 ```js
 // Run one module and read its output.
 import { Os } from 'zembed'
-import { javascript } from 'zembed/programs'
 
-await using os = await Os.create({ programs: [javascript()] })
+await using os = await Os.create()
 const result = await os.js.exec({ source: 'text(6 * 7)' })
 console.log(result.status, result.output)
 ```
@@ -28,9 +27,7 @@ const std = @import("std");
 const sdk = @import("sdk");
 
 pub fn main(init: std.process.Init) !void {
-    var os = try sdk.Os.create(init.gpa, init.io, .{
-        .programs = .{sdk.javascript(.{})},
-    });
+    var os = try sdk.Os.create(init.gpa, init.io, .{});
     defer os.deinit();
     var result = try os.js.exec(.{ .source = "text(6 * 7)" });
     defer result.deinit();
@@ -43,11 +40,8 @@ pub fn main(init: std.process.Init) !void {
 use zembed::{Os, os};
 
 async fn run() -> Result<(), os::HostError> {
-    let os = Os::create(os::Create::default())?;
-    let result = os.js.exec(os::Exec {
-        source: "text(6 * 7)",
-        ..Default::default()
-    }).await?;
+    let os = Os::new()?;
+    let result = os.js.exec("text(6 * 7)").await?;
     assert_eq!(result.status, os::Outcome::Exited(0));
     assert_eq!(result.output, [zembed::Output::Text("42".into())]);
     Ok(())

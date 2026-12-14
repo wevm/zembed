@@ -45,7 +45,7 @@ const Log = struct {
     }
 };
 var os = try sdk.Os.create(init.gpa, init.io, .{
-    .programs = .{sdk.javascript(.{ .tools = &.{"log"}, .tool = Log.read })},
+    .programs = &.{sdk.javascript(.{ .tools = &.{"log"}, .tool = Log.read })},
 });
 defer os.deinit();
 var result = try os.js.exec(.{ .source =
@@ -63,16 +63,10 @@ let log: zembed::Tool<'static> = Box::new(|_, build| Box::pin(async move {
     if build != "current" { return Err("Unknown build".into()); }
     Ok(zembed::json!(["a.ts: error", "b.ts: ok", "a.ts: error"]))
 }));
-let os = Os::create(os::Create {
-    programs: [os::javascript([("log".into(), log)].into())],
-    ..Default::default()
-})?;
-let result = os.js.exec(os::Exec {
-    source: "const log = await tools.log('current')
+let os = Os::with_program(os::javascript([("log".into(), log)].into()))?;
+let result = os.js.exec("const log = await tools.log('current')
         const errors = log.filter(line => line.endsWith(': error'))
-        text([...new Set(errors.map(line => line.split(':')[0]))])",
-    ..Default::default()
-}).await?;
+        text([...new Set(errors.map(line => line.split(':')[0]))])").await?;
 assert_eq!(result.output, [zembed::Output::Text(r#"["a.ts"]"#.into())]);
 ```
 

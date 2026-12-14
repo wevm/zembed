@@ -35,10 +35,7 @@ std.debug.print("{s}\n", .{encoded.output[0].text});
 
 ```rust
 // Enable the web feature on the zembed dependency.
-let encoded = os.js.exec(os::Exec {
-    source: "text(new TextEncoder().encode('A')[0])",
-    ..Default::default()
-}).await?;
+let encoded = os.js.exec("text(new TextEncoder().encode('A')[0])").await?;
 assert_eq!(encoded.output, [zembed::Output::Text("65".into())]);
 ```
 

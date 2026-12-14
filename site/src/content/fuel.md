@@ -11,11 +11,9 @@ Manual cells and sessions require at least 20,000 fuel. They round the ceiling d
 ```js
 // Bound a loop even if the guest never awaits a tool.
 import { Os } from 'zembed'
-import { javascript } from 'zembed/programs'
 
 await using os = await Os.create({
   limits: { fuel: 1_000_000, memoryBytes: 8 << 20 },
-  programs: [javascript()],
 })
 const result = await os.js.exec({
   limits: { fuel: 21_000 },
@@ -35,10 +33,7 @@ std.debug.assert(result.status.limited == .fuel);
 
 ```rust
 // Lower the ceiling for this request only.
-let result = os.js.exec(os::Exec {
-    limits: os::Limits { fuel: Some(21_000), memory_bytes: None },
-    source: "for (;;) {}", ..Default::default()
-}).await?;
+let result = os.js.exec(os::Exec::from("for (;;) {}").fuel(21_000)).await?;
 assert_eq!(result.status, os::Outcome::Limited(os::Limit::Fuel));
 ```
 

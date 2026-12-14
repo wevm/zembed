@@ -2,23 +2,49 @@
 name = "storage-controls"
 version = "0.0.0"
 edition = "2024"
+rust-version = "1.96"
 publish = false
 
 # Keep competitor code and its dependency resolution out of the SDK workspace.
 [workspace]
 
-[dev-dependencies]
+[workspace.dependencies]
 futures = "=0.3.32"
 vfs = "=0.13.0"
 virtual-fs = { version = "=0.705.0", default-features = false }
+
+[dev-dependencies]
+futures.workspace = true
+vfs.workspace = true
+virtual-fs.workspace = true
 zembed = { path = "../../bindings/rust" }
+
+[lints]
+workspace = true
+
+[workspace.lints.rust]
+unsafe_code = "deny"
+
+[workspace.lints.clippy]
+all = "warn"
+pedantic = "warn"
+allow_attributes = "warn"
+dbg_macro = "warn"
+get_unwrap = "warn"
+iter_over_hash_type = "warn"
+print_stderr = "warn"
+print_stdout = "warn"
+todo = "warn"
+undocumented_unsafe_blocks = "warn"
+unimplemented = "warn"
 
 [[bench]]
 name = "files"
 path = "files.rs"
 harness = false
 
-[profile.bench]
+[profile.release]
+opt-level = 3
 codegen-units = 1
 lto = "fat"
 strip = "symbols"

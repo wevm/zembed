@@ -6,7 +6,7 @@ const expectError = std.testing.expectError;
 const equal = std.testing.expectEqualStrings;
 
 pub fn main(init: std.process.Init) !void {
-    var os = try sdk.Os.create(init.gpa, init.io, .{
+    var os = try sdk.Os.createLite(init.gpa, init.io, .{
         .files = &.{.{ .path = "/work/log", .data = "A" }},
         .programs = &.{sdk.fs()},
     });
@@ -69,7 +69,7 @@ pub fn main(init: std.process.Init) !void {
 // the caller's buffer. A failed large splice must leave the observation usable.
 fn checkReserved(init: std.process.Init) !void {
     var allocator = std.testing.FailingAllocator.init(init.gpa, .{});
-    var os = try sdk.Os.create(allocator.allocator(), init.io, .{
+    var os = try sdk.Os.createLite(allocator.allocator(), init.io, .{
         .programs = &.{sdk.fs()},
     });
     defer os.deinit();
@@ -128,7 +128,7 @@ fn checkReplacement(init: std.process.Init) !void {
     @memset(input, 'x');
     @memcpy(input[boundary - 2 .. size], "\n🐈");
     var allocator = std.testing.FailingAllocator.init(init.gpa, .{});
-    var os = try sdk.Os.create(allocator.allocator(), init.io, .{
+    var os = try sdk.Os.createLite(allocator.allocator(), init.io, .{
         .programs = &.{sdk.fs()},
         .files = &.{.{ .path = "/work/a", .data = input[0..size] }},
     });

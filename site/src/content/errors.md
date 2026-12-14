@@ -37,9 +37,8 @@ If a run reports `The cell waits without a pending call.`, the promise has no ex
 ```js
 // Inspect a guest exception without losing output.
 import { Os } from 'zembed'
-import { javascript } from 'zembed/programs'
 
-await using os = await Os.create({ programs: [javascript()] })
+await using os = await Os.create()
 const failure = await os.js.exec({
   source: `text('before'); throw Error('bad input')`,
 })
@@ -59,10 +58,7 @@ std.debug.assert(std.mem.eql(u8, failure.output[0].text, "before"));
 
 ```rust
 // A guest exception still produces a receipt.
-let failure = os.js.exec(os::Exec {
-    source: "text('before'); throw Error('bad input')",
-    ..Default::default()
-}).await?;
+let failure = os.js.exec("text('before'); throw Error('bad input')").await?;
 assert_eq!(failure.status, os::Outcome::Failed(os::Reason::Guest));
 assert_eq!(failure.output, [zembed::Output::Text("before".into())]);
 ```

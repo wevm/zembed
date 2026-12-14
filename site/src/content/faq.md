@@ -2,7 +2,7 @@
 
 **Does each agent need a process?** No. The SDK embeds the machine in the application. A view restricts access on that machine. Give separate owners to workloads that need independent shutdown or different host providers.
 
-**Which programs can I install?** Today the SDK accepts one `javascript()` program. Its optional TypeScript parser handles typed cells and session turns. Shell, Python and a shared filesystem belong to the [proposed design](#machine).
+**Which programs can I install?** The [OS](#os) includes JavaScript and a private filesystem by default. Lite installs only the programs the host registers. Shell and Python belong to the [proposed design](#machine).
 
 **When should tasks share a machine?** Use views when tasks share the same programs and lifetime but need different permissions. Views can share state through host tools. A program defines which variables persist between runs.
 

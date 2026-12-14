@@ -20,9 +20,8 @@ A pause carries no report. Continue to the next wait before deciding that an ear
 ```js
 // Resume an approval inside a session, then start a new turn.
 import { Os } from 'zembed'
-import { javascript } from 'zembed/programs'
 
-await using os = await Os.create({ programs: [javascript()] })
+await using os = await Os.create()
 const session = os.js.session.create()
 try {
   const turn = session.spawn({
@@ -64,19 +63,15 @@ std.debug.print("{s}\n", .{next.output[0].text});
 
 ```rust
 // Drop the turn before borrowing the session again.
-use zembed::{Call, TurnOptions};
-let mut session = os.js.session().create(Default::default())?;
-let mut turn = session.spawn(TurnOptions {
-    source: "globalThis.approved = await tools.approve(42)", ..Default::default()
-})?;
+use zembed::Call;
+let mut session = os.js.new_session()?;
+let mut turn = session.spawn("globalThis.approved = await tools.approve(42)")?;
 let [Call::Tool { id, tool, input, .. }] = turn.state().pending.as_slice()
     else { return Err("Expected approval".into()); };
 assert_eq!(tool, "approve");
 turn.resolve(*id, input == 42)?;
 drop(turn);
-let mut next = session.spawn(TurnOptions {
-    source: "text(approved)", ..Default::default()
-})?;
+let mut next = session.spawn("text(approved)")?;
 assert_eq!(next.drain_events().count(), 1);
 ```
 
