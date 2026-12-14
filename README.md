@@ -270,21 +270,45 @@ These results use `0a8d8d0` plus the strided byte reduction. The [29-script comp
 
 ### Filesystem performance
 
-Each host replaces an **8 MiB in-memory file** by path, alternating two input buffers.
-The table shows median times on one Linux x86-64 core.
+The [benchmarks](bench/README.md#private-filesystem) measure operations by path on a warm in-memory file.
+Each table shows median times on one Linux x86-64 core.
 The last column divides the lowest competing median in each row by zembed’s before rounding.
 
-| Host | zembed | LatticeDB MemoryVfs | Wasmer `virtual-fs` | Node VFS | memfs | Zembed vs best |
-| :--- | ---: | ---: | ---: | ---: | ---: | ---: |
-| Zig | 553 µs | 956 µs | N/A | N/A | N/A | 1.73× |
-| Rust | 619 µs | N/A | 896 µs | N/A | N/A | 1.45× |
-| Node.js (Wasm) | 686 µs | N/A | N/A | 2,816 µs | 4,020 µs | 4.10× |
-| Bun (Wasm) | 899 µs | N/A | N/A | N/A | 1,449 µs | 1.61× |
+#### Zig
 
-Native and Wasm runs use different inputs, so compare times within each row.
+Zig reuses a caller buffer for reads. Each filesystem ran 36 trials.
+
+| Workload | File size | zembed | LatticeDB MemoryVfs | Zembed vs best |
+| :--- | ---: | ---: | ---: | ---: |
+| Read 64 B | 8 MiB | 78 ns | 200 ns | 2.57× |
+| Read 64 KiB | 8 MiB | 2.836 µs | 3.390 µs | 1.20× |
+| Append 64 B | 8 MiB | 80 ns | 409 ns | 5.11× |
+| Replace file | 64 KiB | 1.440 µs | 2.253 µs | 1.57× |
+| Replace file | 8 MiB | 553 µs | 956 µs | 1.73× |
+
+#### Rust
+
+Rust returns a new vector for each read. Each filesystem ran 42 trials.
+
+| Workload | File size | zembed | Wasmer `virtual-fs` | Zembed vs best |
+| :--- | ---: | ---: | ---: | ---: |
+| Read 64 B | 8 MiB | 134 ns | 300 ns | 2.23× |
+| Read 64 KiB | 8 MiB | 2.858 µs | 2.967 µs | 1.04× |
+| Append 64 B | 8 MiB | 152 ns | 252 ns | 1.66× |
+| Replace file | 64 KiB | 1.559 µs | 1.632 µs | 1.05× |
+| Replace file | 8 MiB | 619 µs | 896 µs | 1.45× |
+
+#### TypeScript (Wasm)
+
+Node.js and Bun each ran seven trials per filesystem and awaited each file replacement.
 N/A means the benchmark has no comparable result for that host.
-The [filesystem benchmarks](bench/README.md#private-filesystem) also cover 64 KiB files,
-range reads, appends and versioned edits.
+
+| Workload | File size | zembed | Node VFS | memfs | Zembed vs best |
+| :--- | ---: | ---: | ---: | ---: | ---: |
+| Replace file on Node.js | 64 KiB | 3.04 µs | 14.82 µs | 20.18 µs | 4.88× |
+| Replace file on Node.js | 8 MiB | 686 µs | 2,816 µs | 4,020 µs | 4.10× |
+| Replace file on Bun | 64 KiB | 5.43 µs | N/A | 18.46 µs | 3.40× |
+| Replace file on Bun | 8 MiB | 899 µs | N/A | 1,449 µs | 1.61× |
 
 ## Tests
 
