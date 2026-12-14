@@ -1,4 +1,40 @@
-# Durable recovery against a checkpointed copy
+# Durable pipeline recovery
+
+[Medians and counts](pairs.md) · [Raw samples](pairs.jsonl) · [Host and module sizes](pairs.host.json)
+
+At `7c616a0`, native led four of six wall and CPU rows and all six peak RSS rows.
+The independent Node pipeline won both 50-machine cases on wall and CPU.
+Resume took 370.58 ms against 689.84 ms native and 665.55 ms Wasm. Wasm led no row.
+
+The [Node alternative](pipeline.mjs) stores two cat stages, pending reads, pipe contents and stdout with V8 serialization and SHA-256.
+All three use the [same SQLite worker](worker.mjs), WAL, FULL sync, token checks and a fresh process after suspension.
+The copy controls below never enter these counts.
+
+Each machine commits five times to save and 23 to resume. The worker checks charge and status at every inspection.
+Stdout must match the first zero bytes through poll four, one byte through eight and all 4,096 bytes through twelve.
+Only poll twelve may report exit.
+
+The comparison covers one fixed job, clean restart and one owner. The alternative has no general registry, grant changes or takeover.
+Sizes compare JS source, a native library and a Wasm module, excluding the common worker, Node and SQLite.
+The native library includes more codecs.
+
+Wall and CPU cover the serial job loop, including checks and commits. Peak RSS includes Node.
+Raw `processMs` also covers startup, database setup and close. With those costs, Wasm leads the 50-machine save at 205.25 ms.
+
+CPU 2 ran 12 rotations per width, four starts per subject in each position.
+Markdown averages the two middle samples, unlike the runner's nearest-rank p50.
+Counts rank unrounded medians without a significance test. Paired losses count strictly higher values in the same round, width and phase.
+
+```sh
+# Reproduce 216 phase samples from the root with the tools below.
+set -e
+make -C bench/recovery build-zembed
+(cd bench/recovery && taskset -c 2 node run.mjs 12 zig-out/pairs --pipelines)
+cp bench/recovery/zig-out/pairs.jsonl bench/recovery/zig-out/pairs.host.json bench/recovery/
+python3 bench/jobs/pairs.py bench/recovery >bench/recovery/pairs.md
+```
+
+## Separate checkpointed copy controls
 
 Run from the zembed root on Linux. Use Node 26.13.1 with `node:ffi` and `node:sqlite`, Zig 0.17.1,
 Binaryen 133, Make and `taskset`. Select one available CPU. Run without other benchmarks.

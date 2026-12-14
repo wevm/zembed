@@ -1,0 +1,42 @@
+{
+  "time": "2026-12-14T18:33:38.460Z",
+  "cpu": "Intel(R) Xeon(R) Processor @ 2.60GHz",
+  "kernel": "6.1.190+",
+  "arch": "x64",
+  "affinity": "2",
+  "eventSources": [
+    "breakpoint",
+    "msr",
+    "software",
+    "tracepoint",
+    "uprobe"
+  ],
+  "fs": "ext2/ext3",
+  "node": "v26.13.1",
+  "sqlite": "3.54.1",
+  "zig": "0.17.1",
+  "binaryen": "wasm-opt version 133 (version_133)",
+  "inputSha256": "c71d239df91726fc519c6eb72d318ec65820627232b2f796219e87dcf35d0ab4",
+  "perf": "ENOENT",
+  "rounds": 12,
+  "binaries": [
+    {
+      "name": "zembed.so",
+      "size": 819040,
+      "gzip": 423937,
+      "sha256": "196b72932605b9829e5e06b70bd85a11c8bbf2720bceaddb1ba3654e3f45df1a"
+    },
+    {
+      "name": "zembed.wasm",
+      "size": 20002,
+      "gzip": 8986,
+      "sha256": "b1d7be53f72fe71d938d66e70bf99c1bb7707b41c9ed152b45e8799b5ec3bc73"
+    },
+    {
+      "name": "pipeline.mjs",
+      "size": 2724,
+      "gzip": 1010,
+      "sha256": "a4a68ed51eb4940ae5c61ac406fa1b2cf7eb6670ba6768ff47972d7c2110f916"
+    }
+  ]
+}

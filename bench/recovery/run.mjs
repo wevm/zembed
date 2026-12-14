@@ -11,11 +11,17 @@ assert.ok(Number.isInteger(rounds) && rounds > 0 && rounds <= 1000)
 const prefix = process.argv[3] ?? 'zig-out/run'
 const subjects = ['copy.so', 'zembed.so', 'copy.wasm', 'zembed.wasm']
 if (process.argv[4] === '--controls') subjects.splice(1, 3, 'copy.wasm')
+if (process.argv[4] === '--pipelines') {
+  subjects.splice(0, 4, 'zembed.so', 'zembed.wasm', 'pipeline.mjs')
+  assert.equal(os.availableParallelism(), 1)
+  assert.equal(rounds % subjects.length, 0)
+}
+const modulePath = name => name.endsWith('.mjs') ? `./${name}` : `./zig-out/${name}`
 const raw = `${prefix}.jsonl`
 fs.rmSync(`${prefix}.metrics`, { force: true })
 const digest = bytes => crypto.createHash('sha256').update(bytes).digest('hex')
 const binaries = subjects.map(name => {
-  const bytes = fs.readFileSync(`zig-out/${name}`)
+  const bytes = fs.readFileSync(modulePath(name))
   return { name, size: bytes.length, gzip: zlib.gzipSync(bytes, { level: 9 }).length,
     sha256: digest(bytes) }
 })
@@ -43,7 +49,7 @@ fs.writeFileSync(`${prefix}.host.json`, JSON.stringify(host, null, 2) + '\n')
 fs.writeFileSync(raw, '')
 
 function sample(row, db) {
-  const args = ['--no-warnings', 'worker.mjs', `./zig-out/${row.name}`, db, row.phase, row.n]
+  const args = ['--no-warnings', 'worker.mjs', modulePath(row.name), db, row.phase, row.n]
   const start = process.hrtime.bigint()
   const result = perf ? spawn('perf', [...flags, process.execPath, ...args])
     : spawn(process.execPath, args)

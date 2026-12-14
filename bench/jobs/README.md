@@ -1,5 +1,41 @@
 # Job pipeline benchmark
 
+## Cold cat pipelines
+
+[Medians and counts](pairs.md) · [Raw samples and executable hashes](pairs.jsonl)
+
+At `7c616a0`, zembed led all three CPU and wall medians. BusyBox won all three RSS rows.
+At 64 KiB, wall took 0.315 ms for zembed, 0.487 ms for BusyBox and 1.987 ms for dash.
+Dash plus GNU cat occupied fewer executable bytes than zembed.
+
+Each program reads the same binary input from a memory file and writes another.
+[Pair](pair.zig) launches two registered utility cats in one kernel job with a one-byte parent.
+It has a fixed plan and ignores shell arguments. Dash and BusyBox sh parse commands and run two cats with `pipefail`.
+
+The [launcher](../shell/measure.c) times fork through exit. Linux `wait4` counts CPU across reaped children and reports the largest individual peak RSS, not their sum.
+Sizes count each executable once, without shared libraries. BusyBox includes unrelated applets.
+The driver rejects stderr, nonzero status or any byte mismatch outside the timer.
+
+CPU 2, Linux 6.1.190+ x86-64, 2.60 GHz Xeon, Python 3.13.5, GCC 14.2.0, Zig 0.17.1,
+dash 0.5.12-12, coreutils 9.7-3 and BusyBox 1.36.1. Each program starts first ten times per input size.
+Counts rank unrounded medians. Close results do not establish significance.
+
+```sh
+# Run from the repository root. Use dash with pipefail and static libc for the launcher.
+set -e
+mkdir -p zig-out
+gcc -O2 -static -s bench/shell/measure.c -o zig-out/measure
+ln -sf /bin/busybox zig-out/sh
+zig build-exe -OReleaseSafe -fstrip --dep kernel --dep utility_jobs -Mroot=bench/jobs/pair.zig \
+  -OReleaseSafe --dep kernel --dep utils -Mutility_jobs=src/utils/jobs.zig \
+  -OReleaseSafe -Mkernel=src/kernel/root.zig -OReleaseSafe -Mutils=src/utils/root.zig \
+  -femit-bin=zig-out/pair
+taskset -c 2 python3 bench/jobs/pairs.py >bench/jobs/pairs.jsonl
+python3 bench/jobs/pairs.py bench/jobs >bench/jobs/pairs.md
+```
+
+## Separate single-edge and memcpy controls
+
 Run from the repository root on Linux with Zig 0.17.1 and `/proc/self/smaps_rollup`.
 Pin every subject to the same CPU.
 

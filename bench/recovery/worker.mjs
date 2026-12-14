@@ -31,7 +31,8 @@ function bridge() {
   }
 }
 
-const vm = bridge()
+const alternative = file.endsWith('.mjs') ? await import(file) : null
+const vm = alternative ? null : bridge()
 const db = new sqlite.DatabaseSync(path)
 db.exec('PRAGMA synchronous=FULL')
 if (phase === 'save') {
@@ -49,8 +50,9 @@ function execute(job) {
   const restoring = phase === 'resume'
   let { head, token } = restoring ? read.get(id) : { head: empty, token: 0 }
   const initial = token
-  function call(op) {
-    const stdin = op === 9 ? input : empty
+  assert.equal(initial, restoring ? 5 : 0)
+  function propose(op, stdin) {
+    if (alternative) return alternative.transition(op, { head, id, stdin })
     const buffer = vm.bytes()
     buffer.fill(0, 0, 128)
     buffer.write(id)
@@ -63,7 +65,10 @@ function execute(job) {
     const out = vm.bytes()
     const size = out.readUInt32LE()
     assert.ok(size > 0 && size <= capacity - 4)
-    const result = Buffer.from(out.subarray(4, size + 4))
+    return Buffer.from(out.subarray(4, size + 4))
+  }
+  function call(op) {
+    const result = propose(op, op === 9 ? input : empty)
     if (op === 6) return result
     const wrote = token ? update.run(result, id, token) : insert.run(id, result)
     assert.equal(wrote.changes, 1)
@@ -74,15 +79,20 @@ function execute(job) {
     for (const op of [0, 9, 2, 3, 4]) call(op)
   } else {
     call(5)
-    let receipt = call(6)
-    assert.equal(receipt[0], 0)
-    for (let i = 0; i < 10000 && receipt[0] === 0; i++) {
-      call(2)
-      call(3)
-      receipt = call(6)
+    for (let step = 1; step <= 12; step++) {
+      if (step > 1) {
+        call(2)
+        call(3)
+      }
+      const receipt = call(6)
+      assert.equal(receipt[0], Number(step === 12))
+      assert.equal(receipt.readUInt32LE(1), step)
+      // A blocked one-byte read wakes on the fifth poll. The rest lands on poll nine.
+      const prefix = [0, 0, 0, 0, 1, 1, 1, 1, 4096, 4096, 4096, 4096]
+      if (!file.includes('/copy.') || step === 12) {
+        assert.ok(receipt.subarray(5).equals(input.subarray(0, prefix[step - 1])))
+      }
     }
-    assert.equal(receipt[0], 1)
-    assert.ok(receipt.subarray(5).equals(input), `${id}: stdout mismatch`)
   }
   return token - initial
 }
