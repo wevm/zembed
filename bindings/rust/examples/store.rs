@@ -1,4 +1,4 @@
-//! Recover a guarded edit after another owner appends to the same file.
+//! Recover a guarded edit and a frozen review after another owner appends to the file.
 use zembed::{
     Os,
     os::{Create, HostError, Store, files::EditRequest},
@@ -29,6 +29,16 @@ fn main() -> Result<(), HostError> {
         sequence: 1,
     });
     let first = os.fs.edit_with_request(&file, "A", "B", false, request)?;
+    let branch = os.fork()?;
+    branch.fs.append_file(b"note", b"X")?;
+    let review = branch.diff()?;
+    branch.fs.append_file(b"note", b"Y")?;
+    branch.close();
+    let publish = Some(EditRequest {
+        stream: "publish",
+        sequence: 1,
+    });
+    let receipt = os.apply_with_request(&review, publish)?;
     let next = Os::restore(Create {
         store: Some(store),
         ..Create::default()
@@ -40,5 +50,7 @@ fn main() -> Result<(), HostError> {
         first
     );
     assert_eq!(next.fs.read_file(b"log", None)?, b"BC");
+    assert_eq!(next.apply_with_request(&review, publish)?, receipt);
+    assert_eq!(next.fs.read_file(b"note", None)?, b"X");
     Ok(())
 }

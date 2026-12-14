@@ -626,8 +626,8 @@ impl Volume {
         r: Request<'_>,
         mut output: Output<'_>,
     ) -> Result<&RawReply, HostError> {
-        // Stored owners support scope, reads and single-file commits. Seed only before attach.
-        if self.1.is_some() && !matches!(r.op, 0 | 2..=10) {
+        // Stored owners snapshot and publish. Only private branches import and diff.
+        if self.1.is_some() && !matches!(r.op, 0 | 2..=10 | 40 | 43 | 44) {
             return Err(HostError::Unsupported);
         }
         let len = |s: &[u8]| u32::try_from(s.len()).map_err(|_overflow| HostError::Limit);

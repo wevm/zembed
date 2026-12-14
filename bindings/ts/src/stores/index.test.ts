@@ -9,6 +9,16 @@ import { fs } from 'zembed/programs'
 import { memory, sqlite } from 'zembed/stores'
 
 describe('memory', () => {
+  test('rejects token-only stores before reading or publishing', async () => {
+    const { compareExchangeHead, ...rest } = memory()
+    const legacy = { ...rest, compareExchange: compareExchangeHead }
+    // @ts-expect-error A token-only adapter cannot fence a replacement with the same token.
+    await expect(Os.restore({ store: legacy })).rejects.toMatchObject({ code: 'unsupported' })
+    // @ts-expect-error Creation requires the same adapter as restoration.
+    await expect(Os.create({ store: legacy })).rejects.toMatchObject({ code: 'unsupported' })
+    expect(await legacy.load('default')).toBeNull()
+  })
+
   test('claims only the selected machine and drains pending writes on close', async () => {
     const store = memory()
     await expect(Os.create({ id: 'work' })).rejects.toMatchObject({ code: 'unsupported' })
@@ -82,6 +92,41 @@ describe('memory', () => {
 })
 
 describe('sqlite', () => {
+  test.each(['apply', 'write', 'restore'])(
+    'rejects a reused token during %s',
+    async (operation) => {
+      using dir = Fs.mkdtempDisposableSync(Path.join(Host.tmpdir(), 'zembed-store-'))
+      const path = Path.join(dir.path, 'files.db')
+      using db = new DatabaseSync(path)
+      using peer = new DatabaseSync(path)
+      const key = crypto.getRandomValues(new Uint8Array(32))
+      const store = sqlite(db, { key })
+      const other = sqlite(peer, { key })
+      await using os = await Os.create({ files: { '/work/log': 'A' }, store })
+
+      // Recreate after the owner reads its parent but before SQLite starts the transaction.
+      const install = store.compareExchangeHead
+      store.compareExchangeHead = async (proposal) => {
+        peer.exec('DELETE FROM zembed_heads')
+        await using replacement = await Os.create({ files: { '/work/log': 'B' }, store: other })
+        expect(replacement.id).toBe(proposal.id)
+        expect((await other.load(proposal.id))?.token).toBe(proposal.expected)
+        return install(proposal)
+      }
+      async function stale() {
+        if (operation === 'restore') return Os.restore({ store })
+        if (operation === 'write') return os.fs.appendFile({ data: '!', path: 'log' })
+        await using branch = await os.fork()
+        await branch.fs.appendFile({ data: '!', path: 'log' })
+        return os.apply({ changes: await branch.diff(), request: { sequence: 1, stream: 'apply' } })
+      }
+      await expect(stale()).rejects.toMatchObject({ code: 'ownership-lost' })
+
+      await using next = await Os.restore({ store: other })
+      expect((await next.fs.readText({ path: 'log' })).text).toBe('B')
+    },
+  )
+
   test('rolls back a failed publication and fences the private proposal', async () => {
     using dir = Fs.mkdtempDisposableSync(Path.join(Host.tmpdir(), 'zembed-store-'))
     const path = Path.join(dir.path, 'files.db')

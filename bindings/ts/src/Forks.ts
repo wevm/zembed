@@ -33,8 +33,13 @@ export type Entry = {
 
 /** Only a filesystem owner may fork or publish. */
 export type Owner = {
-  /** Publish the review atomically. A foreign review or changed base returns a conflict. */
-  apply(options: { changes: Changes }): Promise<{ status: 'committed' | 'conflict' }>
-  /** Pin the published volume and open an independent branch under the same file grants. */
+  /** Publish atomically. A foreign review or changed base returns a conflict. */
+  apply(options: {
+    /** The original review remains valid across restores of the same stored machine. */
+    changes: Changes
+    /** Stored owners can replay the last reply per stream. Start at one, as for edit. */
+    request?: { sequence: number; stream: string }
+  }): Promise<{ status: 'committed' | 'conflict' }>
+  /** Pin the published volume and open a volatile branch under the same file grants. */
   fork(): Promise<Branch>
 }

@@ -64,6 +64,30 @@ Only the host owns the parent. Pass a scope to a caller that needs fewer rights.
 
 The branch retains neither [mount sessions](#mounts) nor [network grants](#network). A private review cannot approve an external effect. A [stored job fork](#durable-jobs) copies a checkpoint instead of files.
 
+**Publish to a store.**
+
+The branch stays in memory. The parent publishes every reviewed file and the optional receipt in one transaction. An unrelated parent edit also invalidates the review. A retry with the original request and review returns the saved answer without another write.
+
+```ts
+// Keep the exact review until the host records the result.
+import { Os } from 'zembed'
+import { memory } from 'zembed/stores'
+
+const store = memory()
+await using os = await Os.create({ store })
+await using branch = await os.fork()
+await branch.fs.writeText({ path: 'log', text: 'X' })
+const changes = await branch.diff()
+const publication = { changes, request: { sequence: 1, stream: 'publish' } }
+await os.apply(publication)
+await using next = await Os.restore({ store })
+await next.apply(publication)
+```
+
+Use Zig `apply` with `.request` or Rust `apply_with_request` with `Some(EditRequest { ... })`. Edits and publications share the same 32 streams. Start each stream at one. Save each answer before advancing the sequence. Different inputs at the same sequence return `mismatch`.
+
+After `uncertain`, close the owner and restore. Only the original review can recover its receipt. A process restart loses opaque reviews. Inspect the restored files and reconcile the outcome before requesting fresh approval. A receipt cannot recreate a branch or authorize external work.
+
 **Recover browser records.**
 
 `indexedDb` from `zembed/stores` opens an explicit database for one trusted tenant. Supply a stable 32-byte key from outside IndexedDB. Keep the store and key away from guests. A database name cannot isolate untrusted scripts on the same origin.
@@ -72,7 +96,7 @@ For stored private files, pass the same `store` and machine `id` to `Os.create` 
 
 An aborted publication returns `uncertain` to the caller. Close the owner and restore before retrying the original edit with its request identity. A read-only scope cannot claim a write receipt. Keep the request in durable host storage before submission. Chrome can lose a `localStorage` write on process death.
 
-For a host-defined record, authenticate the head and bind it to the machine, grants and ceilings. Save immutable blocks by SHA-256 digest. Publish the head and final blocks with one `compareExchange` against the previous token. Only transaction completion acknowledges a write.
+For a host-defined record, authenticate the head and bind it to the machine, grants and ceilings. Save immutable blocks by SHA-256 digest. Use `compareExchangeHead` to compare the previous token and head bytes inside the transaction. Only transaction completion acknowledges a write.
 
 The adapter retains the last two winning proposals. An older retry can return `uncertain`. Reconcile the original operation rather than submitting a new one. An in-memory `apply` alone does not persist files. Browser eviction destroys local recovery data.
 

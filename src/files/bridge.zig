@@ -12,6 +12,8 @@ const gpa = if (wasm) std.heap.wasm_allocator else std.heap.smp_allocator;
 const standalone = wasm and @import("root") == @This();
 const with_shell = !standalone or @import("config").shell;
 const stored = !standalone or @import("config").stored;
+// The stored Wasm image needs no search, patch or descriptor dispatch for a review.
+pub const zembed_store_only = standalone and stored;
 extern "zfs" fn copy(dest: [*]u8, offset: u32, len: u32) void;
 
 const Handle = struct {
@@ -23,8 +25,25 @@ const Handle = struct {
     output: if (with_shell) []const u8 else void = if (with_shell) "" else {},
     reply: Result = .{ .status = 9 },
 
-    fn branch(h: *Handle, op: u32, access: files.Access, data: []const u8) files.Error!files.Reply {
+    fn branch(h: *Handle, op: u32, access: files.Access, data: []const u8, retry: ?storage.Request) storage.Error!files.Reply {
         const forks = files.forks;
+        if (!standalone) {
+            if (h.owner) |owner| {
+                if (op == 43) return owner.review(&h.volume, access, data, retry);
+                if (op == 44) {
+                    try owner.current();
+                    return .{ .status = .conflict };
+                }
+                if (op != 40) return error.Unsupported;
+                try owner.current();
+            }
+        } else if (stored) {
+            const image = if (h.image) |*image| image else return error.Unsupported;
+            if (op == 43) return image.review(&h.volume, access, data, retry);
+            if (op != 40) return error.Unsupported;
+            if (image.pending != 0 or image.need != null) return error.OwnershipLost;
+        }
+        if (retry != null) return error.Unsupported;
         switch (op) {
             40, 42 => {
                 gpa.free(h.record);
@@ -184,20 +203,21 @@ export fn zfs_call(
     sequence: u32,
 ) *const Result {
     const data = if (!standalone) a[0..a_len] else if (a) |ptr| ptr[0..a_len] else "";
-    const limited = if (standalone) stored else h.owner != null;
-    if (op > @backingInt(files.Operation.overwrite) and
-        (limited or op < @backingInt(files.Operation.glob) or stream != null))
-    {
-        h.reply.status = 9;
-        return &h.reply;
-    }
     const access: files.Access = .{
         .cwd = cwd[0..cwd_len],
         .read = read[0..read_len],
         .write = write[0..write_len],
     };
-    if (!(standalone and stored) and op > @backingInt(files.Operation.close))
-        return respond(h, h.branch(op, access, data));
+    const retry: ?storage.Request = if (stored and stream != null)
+        .{ .stream = stream.?[0..stream_len], .sequence = sequence }
+    else
+        null;
+    if (op > @backingInt(files.Operation.close))
+        return respond(h, h.branch(op, access, data, retry));
+    const limited = if (standalone) stored else h.owner != null;
+    if (op > @backingInt(files.Operation.overwrite) and
+        (limited or op < @backingInt(files.Operation.glob) or stream != null))
+        return respond(h, error.Unsupported);
     const request: files.Request = .{
         .op = @fromBackingInt(op),
         .revision = revision,
@@ -213,10 +233,6 @@ export fn zfs_call(
             null,
         .output = if (standalone) .borrow else .{ .reserve = reserve },
     };
-    const retry: ?storage.Request = if (stored and stream != null)
-        .{ .stream = stream.?[0..stream_len], .sequence = sequence }
-    else
-        null;
     return respond(h, if (stored) apply(h, access, request, retry) else h.volume.apply(access, request));
 }
 

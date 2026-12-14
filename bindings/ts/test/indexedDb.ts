@@ -10,7 +10,15 @@ const digest = Uint8Array.fromHex(
   'ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad',
 )
 const blocks = [{ data, digest }]
-const proposal = { blocks, expected: null, head: Uint8Array.of(1), id }
+const proposal = { blocks, expected: null, expectedHead: null, head: Uint8Array.of(1), id }
+const second = {
+  blocks: [],
+  expected: '1',
+  expectedHead: proposal.head,
+  head: Uint8Array.of(2),
+  id,
+}
+const third = { ...proposal, expected: '2', expectedHead: second.head }
 
 function equal(actual: unknown, expected: unknown) {
   if (JSON.stringify(actual) !== JSON.stringify(expected))
@@ -34,8 +42,8 @@ async function race(store: indexedDb.Store) {
       const id = `race-${same}`
       const head = Uint8Array.of(same ? 1 : 2)
       const [a, b] = await Promise.all([
-        store.compareExchange({ ...proposal, id }),
-        other.compareExchange({ ...proposal, head, id }),
+        store.compareExchangeHead({ ...proposal, id }),
+        other.compareExchangeHead({ ...proposal, head, id }),
       ])
       const first = a.status === 'stored'
       equal(first ? a : b, { status: 'stored', token: '1' })
@@ -65,9 +73,9 @@ async function abort() {
   })
   const store = await indexedDb({ key, name })
   try {
-    equal(await store.compareExchange(proposal), { status: 'stored', token: '1' })
+    equal(await store.compareExchangeHead(proposal), { status: 'stored', token: '1' })
     const result = await store
-      .compareExchange({ ...proposal, id: 'other' })
+      .compareExchangeHead({ ...proposal, id: 'other' })
       .catch((error: unknown) => {
         if (error instanceof DOMException) return error.name
         throw error
@@ -79,17 +87,22 @@ async function abort() {
   }
 }
 
-async function damage() {
+async function damage(store: indexedDb.Store) {
   const db = await new Promise<IDBDatabase>((resolve, reject) => {
     const request = indexedDB.open(name)
     request.onsuccess = () => resolve(request.result)
     request.onerror = () => reject(request.error)
   })
   try {
+    // Queue a valid replacement between the adapter's read and its write transaction.
+    const replace = 'replacement'
+    await store.compareExchangeHead({ ...proposal, id: replace })
+    const pending = store.compareExchangeHead({ ...second, id: replace })
     await new Promise<void>((resolve, reject) => {
       const tx = db.transaction(['blocks', 'heads'], 'readwrite')
       tx.objectStore('blocks').put(Uint8Array.of(9), [id, digest.toHex()])
       const heads = tx.objectStore('heads')
+      heads.put({ head: data, token: '1', witnesses: [digest.toHex()] }, replace)
       const witnesses = [digest.toHex(), digest.toHex()]
       const last = { head: data, token: '18446744073709551615', witnesses }
       heads.put(last, 'last')
@@ -102,6 +115,8 @@ async function damage() {
       tx.oncomplete = () => resolve()
       tx.onabort = () => reject(tx.error)
     })
+    equal(await pending, { status: 'conflict' })
+    equal(await store.load(replace), { head: data, token: '1' })
   } finally {
     db.close()
   }
@@ -111,39 +126,45 @@ async function recover(store: indexedDb.Store) {
   equal(await store.load(id), { head: proposal.head, token: '1' })
   equal(await store.readBlock({ digest, id }), data)
   await store.writeBlocks({ blocks, id })
-  const second = { blocks: [], expected: '1', head: Uint8Array.of(2), id }
-  equal(await store.compareExchange(second), { status: 'stored', token: '2' })
-  equal(await store.compareExchange(proposal), { status: 'replayed' })
-  equal(await store.compareExchange({ ...proposal, head: second.head }), { status: 'conflict' })
-  equal(await store.compareExchange({ ...proposal, expected: '2' }), {
+  equal(await store.compareExchangeHead({ ...second, expectedHead: Uint8Array.of(9) }), {
+    status: 'conflict',
+  })
+  equal(await store.load(id), { head: proposal.head, token: '1' })
+  equal(await store.compareExchangeHead(second), { status: 'stored', token: '2' })
+  equal(await store.compareExchangeHead(proposal), { status: 'replayed' })
+  equal(await store.compareExchangeHead({ ...proposal, head: second.head }), { status: 'conflict' })
+  equal(await store.compareExchangeHead(third), {
     status: 'stored',
     token: '3',
   })
-  equal(await store.compareExchange(proposal), { status: 'uncertain' })
-  equal(await store.compareExchange(second), { status: 'replayed' })
+  equal(await store.compareExchangeHead(proposal), { status: 'uncertain' })
+  equal(await store.compareExchangeHead(second), { status: 'replayed' })
 
   await rejects(store.readBlock({ digest, id: 'other' }), 'missing-block')
   await rejects(
     store.writeBlocks({ blocks: [{ data: Uint8Array.of(0), digest }], id }),
     'corrupt-block',
   )
-  await damage()
+  await damage(store)
   const expected = '18446744073709551615'
-  await rejects(store.compareExchange({ ...proposal, expected, id: 'last' }), 'token-exhausted')
+  await rejects(
+    store.compareExchangeHead({ ...proposal, expected, expectedHead: data, id: 'last' }),
+    'token-exhausted',
+  )
   equal(await store.load('last'), { head: data, token: expected })
   for (const invalid of ['overflow', 'short', 'bad-prior'])
     await rejects(store.load(invalid), 'corrupt-head')
   await rejects(store.load('race-true'), 'corrupt-head')
-  await rejects(
-    store.compareExchange({ ...proposal, expected: '1', id: 'race-true' }),
-    'corrupt-head',
-  )
+  await rejects(store.compareExchangeHead({ ...second, id: 'race-true' }), 'corrupt-head')
   await rejects(store.readBlock({ digest, id }), 'corrupt-block')
   await rejects(store.writeBlocks({ blocks, id }), 'corrupt-block')
   // A block collision must leave both witnesses intact.
-  await rejects(store.compareExchange({ ...proposal, expected: '3' }), 'corrupt-block')
+  await rejects(
+    store.compareExchangeHead({ ...proposal, expected: '3', expectedHead: third.head }),
+    'corrupt-block',
+  )
   equal(await store.load(id), { head: proposal.head, token: '3' })
-  equal(await store.compareExchange(second), { status: 'replayed' })
+  equal(await store.compareExchangeHead(second), { status: 'replayed' })
   await rejects(store.readBlock({ digest, id }), 'corrupt-block')
 }
 
@@ -163,7 +184,7 @@ try {
     equal(await store.load('latest'), { head: proposal.head, token: '1' })
     equal(await store.readBlock({ digest, id: 'latest' }), data)
     equal(await store.load(id), { head: proposal.head, token: '3' })
-    equal(await store.compareExchange({ ...proposal, expected: '2' }), { status: 'replayed' })
+    equal(await store.compareExchangeHead(third), { status: 'replayed' })
     const aborted = await indexedDb({ key, name: 'abort-test' })
     try {
       equal(await aborted.load('other'), null)
@@ -173,7 +194,7 @@ try {
     }
     document.body.textContent = 'PASS restart: committed bytes, prior witness and aborted batch'
   } else if (reopen) {
-    equal(await store.compareExchange({ ...proposal, id: 'latest' }), {
+    equal(await store.compareExchangeHead({ ...proposal, id: 'latest' }), {
       status: 'stored',
       token: '1',
     })
@@ -190,7 +211,10 @@ try {
     equal(await store.load('雪'.repeat(85)), null)
     await rejects(store.load('雪'.repeat(85) + 'x'), 'invalid-id')
     await rejects(store.load('a\0b'), 'invalid-id')
-    await rejects(store.compareExchange({ ...proposal, head: new Uint8Array(4097) }), 'head-limit')
+    await rejects(
+      store.compareExchangeHead({ ...proposal, head: new Uint8Array(4097) }),
+      'head-limit',
+    )
     await rejects(store.writeBlocks({ blocks: Array(257).fill(blocks[0]), id }), 'batch-limit')
     await rejects(
       store.writeBlocks({ blocks: [{ data: new Uint8Array((5 << 20) + 1), digest }], id }),
@@ -198,11 +222,11 @@ try {
     )
     await rejects(store.readBlock({ digest, id: '' }), 'invalid-id')
     await rejects(store.writeBlocks({ blocks, id: '' }), 'invalid-id')
-    await rejects(store.compareExchange({ ...proposal, expected: '0' }), 'bad-token')
+    await rejects(store.compareExchangeHead({ ...second, expected: '0' }), 'bad-token')
     await race(store)
     await abort()
     // Discard the outcome and recover from only the original proposal after reload.
-    await store.compareExchange(proposal)
+    await store.compareExchangeHead(proposal)
     document.body.textContent = `PASS seed: equal and different CAS races, ${navigator.userAgent}`
   }
 } finally {

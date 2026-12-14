@@ -37,9 +37,17 @@ pub const Changes = struct {
 
 pub const Status = enum { committed, conflict };
 
-pub fn publish(tree: *files.Volume, access: files.Access, parent: [16]u8, changes: Changes) files.Error!Status {
+pub fn publish(tree: *files.Volume, access: files.Access, parent: [16]u8, changes: Changes, owner: ?*@import("stores.zig").Owner, request: ?files.storage.Request) files.storage.Error!Status {
     const record = changes.recordOf();
-    if (!std.mem.eql(u8, &parent, &record.parent)) return .conflict;
-    const result = try files.forks.apply(tree, access, record.bytes);
+    if (!std.mem.eql(u8, &parent, &record.parent)) {
+        if (owner) |stored| try stored.current();
+        return .conflict;
+    }
+    const result = if (owner) |stored|
+        try stored.review(tree, access, record.bytes, request)
+    else if (request != null)
+        return error.Unsupported
+    else
+        try files.forks.apply(tree, access, record.bytes);
     return if (result.status == .ok) .committed else .conflict;
 }

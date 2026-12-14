@@ -1,5 +1,5 @@
 //! Private forks and frozen reviews under the publication rules of core/004-handoff.
-use super::{Create, HostError, Request, Version};
+use super::{Create, EditRequest, HostError, Request, Version};
 use crate::os::{Limits, Os, View, fs};
 use std::ops::Deref;
 use std::sync::{Arc, Mutex, PoisonError};
@@ -89,8 +89,30 @@ impl Os {
     /// # Errors
     /// Rejects closed owners, denied writes and capacity failures.
     pub fn apply(&self, changes: &Changes) -> Result<Apply, HostError> {
+        self.apply_with_request(changes, None)
+    }
+
+    /// Retry the same frozen review and request after restore to recover the original result.
+    /// # Errors
+    /// A request requires a store and a contiguous sequence. Different inputs at the same
+    /// sequence return [`HostError::Mismatch`].
+    pub fn apply_with_request(
+        &self,
+        changes: &Changes,
+        retry: Option<EditRequest<'_>>,
+    ) -> Result<Apply, HostError> {
         self.fs.with_volume(|volume, access| {
-            if changes.base.machine.as_ptr() != Arc::as_ptr(&self.fs.shared) {
+            if !self.fs.owns(&changes.base) {
+                // A foreign review must still observe a fenced owner.
+                if self.fs.incarnation.is_some() {
+                    volume.call(
+                        access,
+                        Request {
+                            op: 44,
+                            ..Request::default()
+                        },
+                    )?;
+                }
                 return Ok(Apply::Conflict);
             }
             let reply = volume.call(
@@ -98,14 +120,15 @@ impl Os {
                 Request {
                     op: 43,
                     a: &changes.record,
+                    retry,
                     ..Request::default()
                 },
             )?;
             match reply.status {
                 0 => Ok(Apply::Committed {
                     version: Version {
-                        machine: changes.base.machine.clone(),
-                        incarnation: changes.base.incarnation,
+                        machine: Arc::downgrade(&self.fs.shared),
+                        incarnation: self.fs.incarnation,
                         revision: reply.revision,
                     },
                 }),

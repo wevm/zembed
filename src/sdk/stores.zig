@@ -23,7 +23,8 @@ pub const Store = struct {
         load: *const fn (*anyopaque, Allocator, Bytes) Error!?Head,
         readBlock: *const fn (*anyopaque, Allocator, Bytes, Digest) Error!Bytes,
         writeBlocks: *const fn (*anyopaque, Bytes, []const Block) Error!void,
-        compareExchange: *const fn (*anyopaque, Bytes, u64, Bytes, []const Block) Error!Exchange,
+        /// Compare both fields under the write lock. Creation expects token zero and no bytes.
+        compareExchange: *const fn (*anyopaque, Bytes, Head, Bytes, []const Block) Error!Exchange,
         close: *const fn (*anyopaque) void,
     };
 
@@ -36,7 +37,9 @@ pub const Store = struct {
 pub const Owner = struct {
     store: *Store,
     id: Bytes,
-    token: u64 = 0,
+    // The codec overwrites its envelope while staging the next proposal.
+    accepted: Store.Head = .{ .token = 0, .bytes = "" },
+    buffer: [storage.max_head]u8 = undefined,
     image: storage.Image,
 
     pub fn open(gpa: Allocator, store: *Store, id: Bytes, nonce: [16]u8, access: fs.Access, tree: *fs.Volume, restore: bool) Error!*Owner {
@@ -82,7 +85,15 @@ pub const Owner = struct {
             defer gpa.free(data);
             try self.image.feed(tree, data);
         }
-        self.token = head.token;
+        self.remember(head);
+    }
+
+    fn remember(self: *Owner, head: Store.Head) void {
+        std.debug.assert(head.token != 0);
+        std.debug.assert(head.bytes.len <= self.buffer.len);
+        const bytes = self.buffer[0..head.bytes.len];
+        @memcpy(bytes, head.bytes);
+        self.accepted = .{ .token = head.token, .bytes = bytes };
     }
 
     pub fn current(self: *Owner) Error!void {
@@ -92,7 +103,8 @@ pub const Owner = struct {
         defer s.lock.unlock();
         const head = try s.vtable.load(s.context, self.image.gpa, self.id) orelse return error.OwnershipLost;
         defer self.image.gpa.free(head.bytes);
-        if (self.token != head.token) return error.OwnershipLost;
+        if (self.accepted.token != head.token or !std.mem.eql(u8, head.bytes, self.accepted.bytes))
+            return error.OwnershipLost;
     }
 
     pub fn publish(self: *Owner) Error!void {
@@ -107,13 +119,22 @@ pub const Owner = struct {
             blocks = blocks[storage.max_batch..];
         }
         const head = image.envelope[0..image.pending];
-        const result = try s.vtable.compareExchange(s.context, self.id, self.token, head, blocks);
-        self.token = switch (result) {
-            .stored => |token| if (token == 0 or token == self.token) return error.Uncertain else token,
-            .conflict, .replayed => return if (self.token == 0) error.AlreadyExists else error.OwnershipLost,
+        const prior = self.accepted;
+        const result = try s.vtable.compareExchange(s.context, self.id, prior, head, blocks);
+        const next = switch (result) {
+            .stored => |token| if (token == 0 or token == prior.token) return error.Uncertain else token,
+            .conflict, .replayed => return if (prior.token == 0) error.AlreadyExists else error.OwnershipLost,
             .uncertain => return error.Uncertain,
         };
+        self.remember(.{ .token = next, .bytes = head });
         image.accept();
+    }
+
+    pub fn review(self: *Owner, tree: *fs.Volume, access: fs.Access, data: Bytes, req: ?storage.Request) Error!fs.Reply {
+        try self.current();
+        const result = try self.image.review(tree, access, data, req);
+        try self.publish();
+        return result;
     }
 
     pub fn apply(self: *Owner, tree: *fs.Volume, access: fs.Access, r: fs.Request, req: ?storage.Request) Error!fs.Reply {
@@ -207,8 +228,9 @@ const Memory = struct {
         }
     }
 
-    fn swap(ctx: *anyopaque, id: Bytes, expected: u64, head: Bytes, blocks: []const Block) Error!Store.Exchange {
+    fn swap(ctx: *anyopaque, id: Bytes, prior: Store.Head, head: Bytes, blocks: []const Block) Error!Store.Exchange {
         const self = get(ctx);
+        const expected = prior.token;
         const hash = storage.digest(head);
         const slot: u1 = @truncate(expected);
         if (self.machines.getPtr(id)) |e| {
@@ -216,7 +238,11 @@ const Memory = struct {
                 if (expected > e.token or e.token - expected > 2) return .uncertain;
                 return if (std.mem.eql(u8, &hash, &e.witnesses[slot])) .replayed else .conflict;
             }
-        } else if (expected != 0) return .uncertain;
+            if (!std.mem.eql(u8, prior.bytes, e.head)) return .conflict;
+        } else {
+            if (expected != 0) return .uncertain;
+            if (prior.bytes.len != 0) return .conflict;
+        }
         if (expected == std.math.maxInt(u64)) return error.Limit;
         try write(ctx, id, blocks);
         const e = self.machines.getPtr(id).?;

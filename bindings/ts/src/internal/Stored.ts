@@ -20,6 +20,8 @@ export type Driver = {
   close(): Promise<void>
   /** Install the proposal, if any. */
   publish(): Promise<void>
+  /** Serialize owner calls with file operations. Pass only clonable inputs. */
+  run<T, U>(action: (input: T) => U | Promise<U>, input: T): Promise<U>
   /** Copy each caller's inputs before admission. */
   wrap(files: Files): Files
 }
@@ -46,6 +48,7 @@ export async function open(
   const wasm = exports as Exports
   if (
     !wasm.zfs_begin ||
+    typeof store.compareExchangeHead !== 'function' ||
     typeof id !== 'string' ||
     !id ||
     id.length > 255 ||
@@ -119,7 +122,7 @@ export async function open(
   }
   return drive(
     { accept: () => wasm.zfs_accept(handle), inspect },
-    { binding: state.digest.join('.') + ':', id, store, token: initial?.token ?? null },
+    { binding: state.digest.join('.') + ':', id, initial, store },
   )
 }
 
@@ -143,11 +146,16 @@ type Codec = {
 
 function drive(
   codec: Codec | undefined,
-  options: { binding: string; id: string; store: Store; token: string | null },
+  options: {
+    binding: string
+    id: string
+    initial: Awaited<ReturnType<Store['load']>>
+    store: Store
+  },
 ): Driver {
   const { binding, id } = options
   let owner: Store | undefined = options.store
-  let { token } = options
+  let accepted = options.initial
   let tail = Promise.resolve()
   let closed = false
 
@@ -164,30 +172,44 @@ function drive(
       blocks.push({ data, digest })
     }
     try {
-      const result = await store.compareExchange({ blocks, expected: token, head, id })
+      const parent = accepted
+        ? { expected: accepted.token, expectedHead: accepted.head }
+        : { expected: null, expectedHead: null }
+      const result = await store.compareExchangeHead({ blocks, ...parent, head, id })
       if (result.status === 'conflict' || result.status === 'replayed')
-        throw new HostError(token === null ? 'already-exists' : 'ownership-lost')
+        throw new HostError(accepted ? 'ownership-lost' : 'already-exists')
       if (
         result.status !== 'stored' ||
         typeof result.token !== 'string' ||
         !result.token ||
-        result.token === token
+        result.token === accepted?.token
       )
         throw new HostError('uncertain')
-      token = result.token
       codec.accept()
+      accepted = { head, token: result.token }
     } catch (error) {
       if (error instanceof HostError) throw error
       throw new HostError('uncertain')
     }
   }
 
-  async function run<T, U>(action: (arg: T) => Promise<U>, arg: T) {
+  async function run<T, U>(action: (arg: T) => U | Promise<U>, arg: T) {
     const store = owner
     if (closed || !store) throw new HostError('closed')
     const input = structuredClone(arg)
     const result = tail.then(async () => {
-      if ((await read(() => store.load(id)))?.token !== token) throw new HostError('ownership-lost')
+      // Even a foreign review that skips Wasm must never publish a failed proposal.
+      if (!codec || codec.inspect().data.length) throw new HostError('ownership-lost')
+      const current = await read(() => store.load(id))
+      // Deletion and recreation can reuse the numeric token, but not the authenticated head.
+      if (
+        !current ||
+        !accepted ||
+        current.token !== accepted.token ||
+        current.head.length !== accepted.head.length ||
+        !accepted.head.every((byte, i) => byte === current.head[i])
+      )
+        throw new HostError('ownership-lost')
       const reply = await action(input)
       await publish()
       return reply
@@ -208,6 +230,7 @@ function drive(
       codec = undefined
     },
     publish,
+    run,
     wrap(fs) {
       async function unsupported(): Promise<never> {
         throw new HostError('unsupported')

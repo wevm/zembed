@@ -68,9 +68,10 @@ export async function run(options: run.Options) {
   const digest = new Uint8Array(await crypto.subtle.digest('SHA-256', data))
   const tag = await crypto.subtle.sign('HMAC', key, new Uint8Array([...label, ...digest]))
   const head = new Uint8Array([...digest, ...new Uint8Array(tag)])
-  const result = await store.compareExchange({
+  const result = await store.compareExchangeHead({
     blocks: [{ data, digest }],
     expected: null,
+    expectedHead: null,
     head,
     id,
   })

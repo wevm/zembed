@@ -3,10 +3,12 @@
  * @module
  */
 
+import type { Store } from '../Os.js'
+
 type Block = { data: Uint8Array; digest: Uint8Array }
 type Batch = { blocks: readonly Block[]; id: string }
 type Head = { head: Uint8Array; token: string }
-type Proposal = Batch & { expected: string | null; head: Uint8Array }
+type Proposal = Parameters<Store['compareExchangeHead']>[0]
 type Exchange =
   | { status: 'stored'; token: string }
   | { status: 'conflict' | 'replayed' | 'uncertain' }
@@ -37,10 +39,13 @@ export async function indexedDb(options: indexedDb.Options): Promise<indexedDb.S
 
   return {
     close: () => db.close(),
-    async compareExchange(options) {
+    async compareExchangeHead(options) {
       const { expected, id } = options
       if (expected !== null && !validToken(expected)) throw new TypeError('bad-token')
-      if (options.head.length > 4096) throw new RangeError('head-limit')
+      if ((expected === null) !== (options.expectedHead === null)) throw new TypeError('bad-parent')
+      if (options.head.length > 4096 || (options.expectedHead?.length ?? 0) > 4096)
+        throw new RangeError('head-limit')
+      const expectedHead = expected === null ? null : copy(options.expectedHead)
       const head = copy(options.head)
       const [blocks, digest, prior] = await Promise.all([
         prepare(options),
@@ -49,6 +54,7 @@ export async function indexedDb(options: indexedDb.Options): Promise<indexedDb.S
       ])
 
       if ((prior?.token ?? null) !== expected) return classify(prior, { digest, expected })
+      if (prior && expectedHead && !equal(prior.head, expectedHead)) return { status: 'conflict' }
       const current = BigInt(expected ?? '0')
       if (current === maxToken) throw new Error('token-exhausted')
       const token = String(current + 1n)
@@ -65,12 +71,11 @@ export async function indexedDb(options: indexedDb.Options): Promise<indexedDb.S
               throw new Error('corrupt-head')
             return row
           }
-          if (
-            row &&
-            prior &&
-            (!equal(row.head, prior.head) || row.witnesses.some((v, i) => v !== prior.witnesses[i]))
-          )
-            throw new Error('corrupt-head')
+          if (row && prior) {
+            if (!equal(row.head, prior.head)) return row
+            if (row.witnesses.some((v, i) => v !== prior.witnesses[i]))
+              throw new Error('corrupt-head')
+          }
           await insert(tx, { blocks, id })
           heads.put({ head, token, witnesses }, id)
           return null
@@ -78,6 +83,7 @@ export async function indexedDb(options: indexedDb.Options): Promise<indexedDb.S
       })
       if (!winner) return { status: 'stored', token }
       if ((await hash(winner.head)) !== winner.witnesses[0]) throw new Error('corrupt-head')
+      if (winner.token === expected) return { status: 'conflict' }
       return classify(winner, { digest, expected })
     },
     key,
@@ -130,7 +136,7 @@ export declare namespace indexedDb {
     /** Stop new transactions without deleting records. */
     close(): void
     /** Install blocks and head together, or consult the last two winning transitions. */
-    compareExchange(options: Proposal): Promise<Exchange>
+    compareExchangeHead(options: Proposal): Promise<Exchange>
     /** Private copy of the host key. */
     readonly key: Uint8Array
     /** Read an owned head and token, or null for absence. */

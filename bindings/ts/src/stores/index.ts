@@ -13,9 +13,21 @@ function equal(a: Uint8Array, b: Uint8Array) {
 type Entry = { body: Uint8Array; previous: Uint8Array | null; token: number }
 
 // The two latest authenticated envelopes are the witnesses. A retry never acquires a token.
-function exchange(current: Entry | undefined, options: Parameters<Store['compareExchange']>[0]) {
+function exchange(
+  current: Entry | undefined,
+  options: Parameters<Store['compareExchangeHead']>[0],
+) {
   const token = current?.token ?? 0
   const parent = options.expected === null ? 0 : Number(options.expected)
+  if (options.expected === null) {
+    if (options.expectedHead !== null) throw new HostError('unsupported')
+  } else if (
+    !(options.expectedHead instanceof Uint8Array) ||
+    !Number.isSafeInteger(parent) ||
+    parent < 1 ||
+    String(parent) !== options.expected
+  )
+    throw new HostError('unsupported')
   if (parent !== token) {
     const winner = (() => {
       if (parent === token - 1) return current?.body
@@ -25,6 +37,8 @@ function exchange(current: Entry | undefined, options: Parameters<Store['compare
     if (!winner) return { status: 'uncertain' } as const
     return { status: equal(winner, options.head) ? 'replayed' : 'conflict' } as const
   }
+  if (current && options.expectedHead && !equal(current.body, options.expectedHead))
+    return { status: 'conflict' } as const
   if (!Number.isSafeInteger(token + 1)) throw new HostError('limit')
   return { status: 'stored', token: String(token + 1) } as const
 }
@@ -63,7 +77,7 @@ export function memory(): Store {
   }
 
   return {
-    async compareExchange(options) {
+    async compareExchangeHead(options) {
       const { id } = options
       const current = heads.get(id)
       const result = exchange(current, options)
@@ -162,7 +176,7 @@ export function sqlite(db: sqlite.Database, options: sqlite.Options): Store {
     }
   }
   return {
-    async compareExchange(options) {
+    async compareExchangeHead(options) {
       const id = encoder.encode(options.id)
       return transaction(() => {
         const result = exchange(load(id), options)

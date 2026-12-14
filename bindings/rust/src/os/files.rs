@@ -624,10 +624,13 @@ impl Files {
         })
     }
 
+    fn owns(&self, version: &Version) -> bool {
+        self.incarnation == version.incarnation
+            && (self.incarnation.is_some() || version.machine.as_ptr() == Arc::as_ptr(&self.shared))
+    }
+
     fn revision(&self, version: &Version) -> u32 {
-        if version.machine.as_ptr() == Arc::as_ptr(&self.shared)
-            || (self.incarnation.is_some() && version.incarnation == self.incarnation)
-        {
+        if self.owns(version) {
             version.revision
         } else {
             0
