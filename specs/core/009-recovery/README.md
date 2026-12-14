@@ -60,7 +60,21 @@ Only a recorded reply permits manual resolution. A crash after resolution can re
 
 The cell body stores a positive 32-bit call number, a zero-padded 64-byte tool name and two 32-bit lengths in little-endian order. Snapshot bytes, argument bytes and any reply follow. Their respective limits are 16,384, 256 and 512 bytes. No field may be empty except an absent reply.
 
-The decoder checks the envelope and UTF-8 JSON arguments. It rejects unpaired surrogate escapes. The host must verify the sole pending call against the manual cell before acceptance and delivery. Multiple effects, delivery cursors and reply ordering lie outside this contract.
+The decoder checks the envelope and UTF-8 JSON arguments. It rejects unpaired surrogate escapes. The host must verify the sole pending call against the manual cell before acceptance and delivery.
+
+### One ordered batch
+
+`checkpointBatch` saves a manual cell with two to eight pending calls. Required byte `32` selects this format, not a new grant. The host needs bit `16` and must check every pending call and approval against the snapshot.
+
+`acceptBatch` compares the entire intent, including call order and snapshot. Only fresh publication permits dispatch. It charges one unit per call and moves the job from ready to accepted once. A batch permits no fork or second round.
+
+`recordReply` appends one reply per call in receipt order. Takeover before the final reply seals the job as uncertain. Neither owner can retry the batch or deliver a partial result. Takeover after the final reply preserves the accepted job and its cursor without another dispatch.
+
+`getBatch` returns all replies and a zero-based cursor. The host restores the snapshot and resolves only the next receipt. `advanceBatch` publishes the resulting snapshot and cursor together. A crash can repeat local resolution before publication. The last advance seals the job.
+
+The body starts with four little-endian 32-bit integers: call count, cursor, reply count and snapshot length. Each call stores its unique positive number, padded tool name, argument length and JSON bytes. The snapshot follows, then each receipt stores its call number, length and reply bytes.
+
+Call numbers and lengths use 32-bit little-endian integers. The tool, argument and reply limits match a single effect. Only a batch permits a snapshot of up to 20,480 bytes.
 
 ### Stored scripts
 
@@ -72,7 +86,7 @@ Only admission accepts source, at most 4,096 bytes. The required mask selects on
 
 `ZSL1` stores one literal `echo`, single-pass `printf` or stdin `cat`, optionally piped to `cat`. The shell rebuilds stage topology and loads saved process frames before the next child poll. It exposes stdout only at exit. Its limits include 128 polls, a 256-byte pipe and 8 MiB of scratch memory.
 
-The host lends 18 KiB per call. Machine and job names occupy 128 bytes. The checkpoint and any admission input share the remaining 18,304 bytes. The host bounds compilation attempts, wall time and memory separately. Neither codec accepts live capabilities or retries uncertain effects.
+The host lends 50 KiB per call. Machine and job names occupy 128 bytes. The checkpoint and any admission input share the remaining 51,072 bytes. The host bounds compilation attempts, wall time and memory separately. Neither codec accepts live capabilities or retries uncertain effects.
 
 ### Scopes and forks
 
@@ -88,7 +102,8 @@ R denotes a rule of the job protocol. The model assumes linearizable storage, fr
 - **R2. Only a ready owner can suspend. Only a claim restores a released job.** Inv `Handoff`. Mutation `spec:drop_claim`, `code:drop_claim`. Test `sim:recovery`.
 - **R3. An authorized takeover returns a ready or reserved job to ready after the host pays any reservation.** Inv `Takeover`. Mutation `spec:drop_takeover`, `code:drop_takeover`. Test `sim:recovery`.
 - **R4. Only a reservation permits finish. No event changes a terminal receipt.** Inv `FinalReceipt`. Mutation `spec:drop_finish`, `code:drop_finish`. Test `sim:recovery`.
-- **R5. Only a ready owner can accept an effect. A reply or takeover seals it. No later event sequence permits another acceptance.** Inv `SingleEffect`. Mutation `spec:drop_seal`, `code:drop_seal`. Test `sim:recovery`.
+- **R5. Only a ready owner can accept an effect. A reply or takeover seals a single effect. No later event sequence permits another acceptance.** Inv `SingleEffect`. Mutation `spec:drop_seal`, `code:drop_seal`. Test `sim:recovery`.
+- **R6. Only the next receipt of a complete batch advances the cursor by one. The last advance seals the job.** Inv `OrderedDelivery`. Mutation `spec:drop_order`, `code:drop_order`. Test `sim:recovery`.
 
 ## Alternatives
 
@@ -96,9 +111,13 @@ Serializing the entire kernel image would retain unused slots, uninitialized tai
 
 ## Verification
 
-The [lab](../../../tests/labs/recovery_lab.zig) walks all 495 edges in 55 model states. [Lean](lean/Recovery.lean) proves reservation conservation, single acceptance and receipt immutability over finite event sequences. Neither check proves SQLite durability or the binary codec.
+The [lab](../../../tests/labs/recovery_lab.zig) walks all 572 edges in 72 model states. The model groups receipt collection into one transition and fixes receipt order at `3, 1, 2`. The simulation cuts takeover before each receipt and delivery and tests a 20,480-byte replacement snapshot.
+
+[Lean](lean/Recovery.lean) proves reservation conservation, single acceptance and receipt immutability over finite event sequences. For any journal, cursor and finite sequence of attempts, successful deliveries form a prefix of the remaining receipts. Neither check proves SQLite durability or the binary codec.
 
 The [simulation](../../../tests/sim/recovery.zig) cuts all four programs at 174 reservations and checkpoints. The [transfer test](dst/transfer.ts) compares suspended heads and resumed output across nine SDK pairs for each pipeline and script fixture. The [cell probe](../005-store/dst/order.ts) separately checks 36 delivery schedules.
+
+The transfer test also kills each SDK after the parent flushes a batch head to disk. Six reply orders, three cursor positions and six cross-SDK directions yield 108 kills. Each replacement must propose the expected winner, receipt order and input order without dispatch.
 
 The SQLite crash test kills the owner before it acknowledges either the first output or the next reservation. Both recover `A` and finish with `AB`. Only the lost reservation adds a charge, for totals of 12 and 13.
 

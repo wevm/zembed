@@ -1,5 +1,5 @@
 //! Drive the recovery bridge against a host store. Only a fresh exchange grants work.
-//! The bridge owns the checkpoint format and the transitions in Recovery.tla, R1 to R5.
+//! The bridge owns the checkpoint format and the transitions in Recovery.tla, R1 to R6.
 const std = @import("std");
 const bridge = @import("recovery");
 const Allocator = std.mem.Allocator;
@@ -8,6 +8,8 @@ const assert = std.debug.assert;
 const capacity = bridge.capacity;
 const max_input = 4096;
 const max_snapshot = bridge.max_snapshot;
+const max_batch_snapshot = bridge.max_batch_snapshot;
+const max_calls = 8;
 const max_arguments = 256;
 const max_reply = 512;
 const max_head = capacity - 128;
@@ -152,6 +154,22 @@ pub const Owner = struct {
         arguments: []const u8,
     };
     pub const Record = struct { id: []const u8, call: u32, reply: []const u8 };
+    pub const BatchCall = struct { call: u32, tool: []const u8, arguments: []const u8 };
+    pub const BatchRequest = struct {
+        id: []const u8,
+        snapshot: []const u8,
+        calls: []const BatchCall,
+    };
+    pub const Advance = struct { id: []const u8, call: u32, snapshot: []const u8 };
+    pub const Reply = struct { call: u32, reply: []const u8 };
+    pub const Batch = struct {
+        phase: enum { intent, uncertain, recorded },
+        fuel: u32,
+        cursor: u32,
+        snapshot: []const u8,
+        calls: []const BatchCall,
+        replies: []const Reply,
+    };
     pub const Cell = struct {
         phase: enum { intent, uncertain, recorded },
         fuel: u32,
@@ -364,12 +382,12 @@ pub const Owner = struct {
         try self.install(next, false);
     }
 
-    fn writeRequest(prefix: *[68]u8, request: Request) void {
-        assert(request.call != 0);
-        assert(validId(request.tool));
-        std.mem.writeInt(u32, prefix[0..4], request.call, .little);
+    fn writeRequest(prefix: *[68]u8, call: u32, tool: []const u8) void {
+        assert(call != 0);
+        assert(validId(tool));
+        std.mem.writeInt(u32, prefix[0..4], call, .little);
         @memset(prefix[4..], 0);
-        @memcpy(prefix[4..][0..request.tool.len], request.tool);
+        @memcpy(prefix[4..][0..tool.len], tool);
     }
 
     fn validateRequest(options: Request) Error!void {
@@ -388,7 +406,7 @@ pub const Owner = struct {
         const end = 72 + options.snapshot.len;
         const len = end + options.arguments.len;
         if (len > input.len) return error.Invalid;
-        writeRequest(input[0..68], options);
+        writeRequest(input[0..68], options.call, options.tool);
         std.mem.writeInt(u32, input[68..72], @intCast(options.snapshot.len), .little);
         @memcpy(input[72..end], options.snapshot);
         @memcpy(input[end..len], options.arguments);
@@ -410,13 +428,65 @@ pub const Owner = struct {
             !std.mem.eql(u8, cell.snapshot, options.snapshot) or
             !std.mem.eql(u8, cell.arguments, options.arguments)) return error.PermissionDenied;
         var input: [68]u8 = undefined;
-        writeRequest(&input, options);
+        writeRequest(&input, options.call, options.tool);
         const next = try self.run(15, options.id, &input, null);
         try self.install(next, false);
     }
 
     /// Commit the opaque result of the accepted call before resolving its promise.
     pub fn recordEffect(self: *Owner, options: Record) Error!void {
+        return self.record(16, options);
+    }
+
+    /// Save two to eight pending calls in request order without granting any dispatch.
+    pub fn checkpointBatch(self: *Owner, options: BatchRequest) Error!void {
+        return self.submitBatch(18, options);
+    }
+
+    /// Authorize the exact snapshot and ordered calls once, after host approval of every call.
+    pub fn acceptBatch(self: *Owner, options: BatchRequest) Error!void {
+        return self.submitBatch(19, options);
+    }
+
+    fn submitBatch(self: *Owner, op: u32, options: BatchRequest) Error!void {
+        try self.enter();
+        defer self.mutex.unlock(self.io);
+        if (!validId(options.id) or options.calls.len < 2 or options.calls.len > max_calls or
+            options.snapshot.len == 0 or options.snapshot.len > max_batch_snapshot)
+            return error.Invalid;
+        var len: u32 = 16 + @as(u32, @intCast(options.snapshot.len));
+        for (options.calls, 0..) |call, i| {
+            if (call.call == 0 or !validId(call.tool) or call.arguments.len == 0 or
+                call.arguments.len > max_arguments) return error.Invalid;
+            for (options.calls[0..i]) |prior| if (prior.call == call.call) return error.Invalid;
+            len += @intCast(72 + call.arguments.len);
+        }
+        if (op == 19) try self.fence();
+        const input = self.buffer[128 + self.head_len ..];
+        if (len > input.len) return error.Invalid;
+        std.mem.writeInt(u32, input[0..4], @intCast(options.calls.len), .little);
+        @memset(input[4..12], 0);
+        std.mem.writeInt(u32, input[12..16], @intCast(options.snapshot.len), .little);
+        var tail = input[16..len];
+        for (options.calls) |call| {
+            writeRequest(tail[0..68], call.call, call.tool);
+            std.mem.writeInt(u32, tail[68..72], @intCast(call.arguments.len), .little);
+            @memcpy(tail[72..][0..call.arguments.len], call.arguments);
+            tail = tail[72 + call.arguments.len ..];
+        }
+        assert(tail.len == options.snapshot.len);
+        assert(op == 18 or op == 19);
+        @memcpy(tail, options.snapshot);
+        const next = try self.invoke(op, options.id, len, null);
+        try self.install(next, false);
+    }
+
+    /// Append one opaque reply in receipt order. Never repeat a call after takeover.
+    pub fn recordReply(self: *Owner, options: Record) Error!void {
+        return self.record(20, options);
+    }
+
+    fn record(self: *Owner, op: u32, options: Record) Error!void {
         try self.enter();
         defer self.mutex.unlock(self.io);
         if (!validId(options.id) or options.call == 0 or
@@ -424,8 +494,80 @@ pub const Owner = struct {
         var input: [4 + max_reply]u8 = undefined;
         std.mem.writeInt(u32, input[0..4], options.call, .little);
         @memcpy(input[4..][0..options.reply.len], options.reply);
-        const next = try self.run(16, options.id, input[0 .. 4 + options.reply.len], null);
+        const next = try self.run(op, options.id, input[0 .. 4 + options.reply.len], null);
         try self.install(next, false);
+    }
+
+    /// Commit the snapshot after resolving the reply at the current cursor.
+    pub fn advanceBatch(self: *Owner, options: Advance) Error!void {
+        try self.enter();
+        defer self.mutex.unlock(self.io);
+        if (!validId(options.id) or options.call == 0 or options.snapshot.len == 0 or
+            options.snapshot.len > max_batch_snapshot) return error.Invalid;
+        const input = self.buffer[128 + self.head_len ..];
+        const len = 4 + options.snapshot.len;
+        if (len > input.len) return error.Invalid;
+        std.mem.writeInt(u32, input[0..4], options.call, .little);
+        @memcpy(input[4..len], options.snapshot);
+        const next = try self.invoke(21, options.id, @intCast(len), null);
+        try self.install(next, false);
+    }
+
+    /// All slices borrow the caller's buffer, including the call and reply arrays.
+    /// Allow 28 KiB for a full batch. Deliver only recorded replies from the cursor onward.
+    pub fn getBatch(self: *Owner, options: Inspect) Error!Batch {
+        try self.enter();
+        defer self.mutex.unlock(self.io);
+        if (!validId(options.id)) return error.Invalid;
+        try self.fence();
+        const bytes = try self.run(22, options.id, "", null);
+        if (bytes.len < 21 or bytes[0] > 2) return error.Storage;
+        const count = std.mem.readInt(u32, bytes[5..9], .little);
+        const cursor = std.mem.readInt(u32, bytes[9..13], .little);
+        const received = std.mem.readInt(u32, bytes[13..17], .little);
+        const size = std.mem.readInt(u32, bytes[17..21], .little);
+        if (count < 2 or count > max_calls or received > count or cursor > received or
+            size == 0 or size > max_batch_snapshot) return error.Storage;
+        if ((bytes[0] == 2) != (received == count)) return error.Storage;
+        if (bytes[0] != 2 and cursor != 0) return error.Storage;
+        if (bytes[0] == 0 and received != 0) return error.Storage;
+
+        var storage = std.heap.FixedBufferAllocator.init(options.buffer);
+        const gpa = storage.allocator();
+        const calls = gpa.alloc(BatchCall, count) catch return error.Limited;
+        const replies = gpa.alloc(Reply, received) catch return error.Limited;
+        var tail = gpa.dupe(u8, bytes[21..]) catch return error.Limited;
+        for (calls) |*call| {
+            if (tail.len < 72) return error.Storage;
+            const number = std.mem.readInt(u32, tail[0..4], .little);
+            const tool = std.mem.sliceTo(tail[4..68], 0);
+            const len = std.mem.readInt(u32, tail[68..72], .little);
+            if (number == 0 or !validId(tool) or len == 0 or len > max_arguments or
+                len > tail.len - 72) return error.Storage;
+            call.* = .{ .call = number, .tool = tool, .arguments = tail[72..][0..len] };
+            tail = tail[72 + len ..];
+        }
+        if (tail.len < size) return error.Storage;
+        const snapshot = tail[0..size];
+        tail = tail[size..];
+        for (replies) |*reply| {
+            if (tail.len < 8) return error.Storage;
+            const number = std.mem.readInt(u32, tail[0..4], .little);
+            const len = std.mem.readInt(u32, tail[4..8], .little);
+            if (number == 0 or len == 0 or len > max_reply or len > tail.len - 8)
+                return error.Storage;
+            reply.* = .{ .call = number, .reply = tail[8..][0..len] };
+            tail = tail[8 + len ..];
+        }
+        if (tail.len != 0) return error.Storage;
+        return .{
+            .phase = @fromBackingInt(@as(u2, @intCast(bytes[0]))),
+            .fuel = std.mem.readInt(u32, bytes[1..5], .little),
+            .cursor = cursor,
+            .calls = calls,
+            .snapshot = snapshot,
+            .replies = replies,
+        };
     }
 
     /// Verify ownership and copy the tool, snapshot, arguments and reply into the caller's buffer.

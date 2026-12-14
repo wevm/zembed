@@ -4,7 +4,7 @@ const std = @import("std");
 const assert = std.debug.assert;
 // Match the pipeline's twelve durable quanta for a 4096-byte input.
 const chunks = 12;
-var scratch: [18 << 10]u8 = undefined;
+var scratch: [50 << 10]u8 = undefined;
 
 export fn recovery_buffer() [*]u8 {
     return &scratch;

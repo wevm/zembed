@@ -4,8 +4,9 @@
 use crate::{Os, native};
 use std::{collections::BTreeMap, fmt, sync::Mutex};
 
-pub(crate) const CAPACITY: u32 = 18 << 10;
+pub(crate) const CAPACITY: u32 = 50 << 10;
 const MAX_SNAPSHOT: usize = 16 << 10;
+const MAX_BATCH_SNAPSHOT: usize = 20 << 10;
 pub(crate) const MAX_HEAD: u32 = CAPACITY - 128;
 
 /// Only a new commit permits the caller to continue.
@@ -185,14 +186,53 @@ pub struct RecordEffect<'a> {
     pub reply: &'a [u8],
 }
 
-/// Progress of a single host effect.
+/// One pending call in the host's approved order.
+#[derive(Clone, Copy)]
+pub struct BatchCall<'a> {
+    /// Unique nonzero identifier within the batch.
+    pub call: u32,
+    /// Tool name with the same syntax as a machine ID.
+    pub tool: &'a str,
+    /// Exact UTF-8 JSON input, 1 to 256 bytes.
+    pub arguments: &'a [u8],
+}
+
+/// A trusted cell with two to eight pending calls.
+#[derive(Clone, Copy)]
+pub struct CheckpointBatch<'a> {
+    /// Stable job name.
+    pub id: &'a str,
+    /// Opaque cell snapshot, 1 to 20,480 bytes.
+    pub snapshot: &'a [u8],
+    /// Every pending call, in input order.
+    pub calls: &'a [BatchCall<'a>],
+}
+
+/// The exact batch that the host authorizes for dispatch.
+pub type AcceptBatch<'a> = CheckpointBatch<'a>;
+
+/// An answer to one accepted batch call.
+pub type RecordReply<'a> = RecordEffect<'a>;
+
+/// A trusted snapshot after delivery of the next recorded reply.
+#[derive(Clone, Copy)]
+pub struct AdvanceBatch<'a> {
+    /// Stable job name.
+    pub id: &'a str,
+    /// Identifier at the current receipt cursor.
+    pub call: u32,
+    /// Opaque cell snapshot, 1 to 20,480 bytes.
+    pub snapshot: &'a [u8],
+}
+
+/// Progress of a host effect or batch.
 #[derive(Debug, PartialEq, Eq)]
 pub enum Phase {
     /// The host has not accepted the call.
     Intent,
-    /// The host accepted the call but no reply exists. Never dispatch again.
+    /// At least one accepted call lacks a reply. Never dispatch again.
     Uncertain,
-    /// The host committed the reply.
+    /// The host committed every reply.
     Recorded,
 }
 
@@ -215,13 +255,88 @@ pub struct Cell {
     pub reply: Vec<u8>,
 }
 
+/// Independent copy of a batch request entry.
+#[derive(Debug, PartialEq, Eq)]
+pub struct SavedCall {
+    /// Pending identifier at admission.
+    pub call: u32,
+    /// Approved tool name.
+    pub tool: String,
+    /// Exact input bytes.
+    pub arguments: Vec<u8>,
+}
+
+/// Independent copy of a committed reply.
+#[derive(Debug, PartialEq, Eq)]
+pub struct BatchReply {
+    /// Identifier of the call that produced this result.
+    pub call: u32,
+    /// Opaque reply bytes.
+    pub reply: Vec<u8>,
+}
+
+/// Independent copy of a batch and its ordered receipts.
+#[derive(Debug, PartialEq, Eq)]
+pub struct Batch {
+    /// Only a recorded batch permits delivery.
+    pub phase: Phase,
+    /// Total charge across owners.
+    pub fuel: u32,
+    /// Number of replies already present in the snapshot.
+    pub cursor: u32,
+    /// Latest trusted cell snapshot.
+    pub snapshot: Vec<u8>,
+    /// All calls in input order.
+    pub calls: Vec<SavedCall>,
+    /// All replies in receipt order, including the delivered prefix.
+    pub replies: Vec<BatchReply>,
+}
+
+impl CheckpointBatch<'_> {
+    fn encode(self) -> Result<Vec<u8>, Error> {
+        if !(2..=8).contains(&self.calls.len())
+            || !(1..=MAX_BATCH_SNAPSHOT).contains(&self.snapshot.len())
+        {
+            return Err(Error::Invalid);
+        }
+        let mut bytes =
+            Vec::with_capacity(16 + self.calls.len() * (72 + 256) + self.snapshot.len());
+        let count = u32::try_from(self.calls.len()).map_err(|_| Error::Invalid)?;
+        let size = u32::try_from(self.snapshot.len()).map_err(|_| Error::Invalid)?;
+        bytes.extend_from_slice(&count.to_le_bytes());
+        bytes.extend_from_slice(&[0; 8]);
+        bytes.extend_from_slice(&size.to_le_bytes());
+        for (index, call) in self.calls.iter().enumerate() {
+            if self.calls.iter().take(index).any(|c| c.call == call.call) {
+                return Err(Error::Invalid);
+            }
+            bytes.extend_from_slice(&call.header()?);
+            let len = u32::try_from(call.arguments.len()).map_err(|_| Error::Invalid)?;
+            bytes.extend_from_slice(&len.to_le_bytes());
+            bytes.extend_from_slice(call.arguments);
+        }
+        bytes.extend_from_slice(self.snapshot);
+        Ok(bytes)
+    }
+}
+
 impl CheckpointCell<'_> {
     fn header(self) -> Result<[u8; 68], Error> {
-        if self.call == 0
-            || !valid(self.tool)
-            || !(1..=MAX_SNAPSHOT).contains(&self.snapshot.len())
-            || !(1..=256).contains(&self.arguments.len())
-        {
+        if !(1..=MAX_SNAPSHOT).contains(&self.snapshot.len()) {
+            return Err(Error::Invalid);
+        }
+        BatchCall {
+            call: self.call,
+            tool: self.tool,
+            arguments: self.arguments,
+        }
+        .header()
+    }
+}
+
+impl BatchCall<'_> {
+    fn header(self) -> Result<[u8; 68], Error> {
+        if self.call == 0 || !valid(self.tool) || !(1..=256).contains(&self.arguments.len()) {
             return Err(Error::Invalid);
         }
         let mut bytes = [0; 68];
@@ -234,15 +349,101 @@ impl CheckpointCell<'_> {
     }
 }
 
+fn phase(byte: u8) -> Result<Phase, Error> {
+    match byte {
+        0 => Ok(Phase::Intent),
+        1 => Ok(Phase::Uncertain),
+        2 => Ok(Phase::Recorded),
+        _ => Err(Error::Storage),
+    }
+}
+
+fn word(bytes: &mut &[u8]) -> Result<u32, Error> {
+    let (value, rest) = bytes.split_first_chunk().ok_or(Error::Storage)?;
+    *bytes = rest;
+    Ok(u32::from_le_bytes(*value))
+}
+
+fn field(bytes: &mut &[u8], max: u32) -> Result<Vec<u8>, Error> {
+    let size = word(bytes)?;
+    if !(1..=max).contains(&size) {
+        return Err(Error::Storage);
+    }
+    let (value, rest) = bytes
+        .split_at_checked(size as usize)
+        .ok_or(Error::Storage)?;
+    *bytes = rest;
+    Ok(value.to_vec())
+}
+
+impl Batch {
+    fn decode(bytes: &[u8]) -> Result<Self, Error> {
+        let (tag, mut bytes) = bytes.split_first().ok_or(Error::Storage)?;
+        let phase = phase(*tag)?;
+        let fuel = word(&mut bytes)?;
+        let count = word(&mut bytes)?;
+        let cursor = word(&mut bytes)?;
+        let received = word(&mut bytes)?;
+        let size = word(&mut bytes)? as usize;
+        if !(2..=8).contains(&count)
+            || !(1..=MAX_BATCH_SNAPSHOT).contains(&size)
+            || received > count
+            || cursor > received
+            || (phase == Phase::Recorded) != (received == count)
+            || (phase == Phase::Intent && received != 0)
+            || (phase != Phase::Recorded && cursor != 0)
+        {
+            return Err(Error::Storage);
+        }
+        let mut calls = Vec::with_capacity(count as usize);
+        for _ in 0..count {
+            let call = word(&mut bytes)?;
+            let (name, rest) = bytes.split_first_chunk::<64>().ok_or(Error::Storage)?;
+            bytes = rest;
+            let tool = std::str::from_utf8(name)
+                .map_err(|_| Error::Storage)?
+                .trim_end_matches('\0');
+            if call == 0 || !valid(tool) || calls.iter().any(|c: &SavedCall| c.call == call) {
+                return Err(Error::Storage);
+            }
+            calls.push(SavedCall {
+                call,
+                tool: tool.into(),
+                arguments: field(&mut bytes, 256)?,
+            });
+        }
+        let (snapshot, mut bytes) = bytes.split_at_checked(size).ok_or(Error::Storage)?;
+        let mut replies = Vec::with_capacity(received as usize);
+        for _ in 0..received {
+            let call = word(&mut bytes)?;
+            if !calls.iter().any(|c| c.call == call)
+                || replies.iter().any(|r: &BatchReply| r.call == call)
+            {
+                return Err(Error::Storage);
+            }
+            replies.push(BatchReply {
+                call,
+                reply: field(&mut bytes, 512)?,
+            });
+        }
+        if !bytes.is_empty() {
+            return Err(Error::Storage);
+        }
+        Ok(Self {
+            phase,
+            fuel,
+            cursor,
+            snapshot: snapshot.to_vec(),
+            calls,
+            replies,
+        })
+    }
+}
+
 impl Cell {
     fn decode(bytes: &[u8]) -> Result<Self, Error> {
-        let (phase, bytes) = bytes.split_first().ok_or(Error::Storage)?;
-        let phase = match phase {
-            0 => Phase::Intent,
-            1 => Phase::Uncertain,
-            2 => Phase::Recorded,
-            _ => return Err(Error::Storage),
-        };
+        let (tag, bytes) = bytes.split_first().ok_or(Error::Storage)?;
+        let phase = phase(*tag)?;
         let (fuel, bytes) = bytes.split_first_chunk().ok_or(Error::Storage)?;
         let (call, bytes) = bytes.split_first_chunk().ok_or(Error::Storage)?;
         let (tool, bytes) = bytes.split_first_chunk::<64>().ok_or(Error::Storage)?;
@@ -364,6 +565,11 @@ enum Op {
     AcceptEffect,
     RecordEffect,
     GetCell,
+    CheckpointBatch,
+    AcceptBatch,
+    RecordReply,
+    AdvanceBatch,
+    GetBatch,
 }
 
 fn valid(id: &str) -> bool {
@@ -535,13 +741,17 @@ impl<'a> Machine<'a> {
     /// # Errors
     /// Rejects invalid inputs, a missing acceptance, lost ownership or a failed publication.
     pub fn record_effect(&mut self, result: RecordEffect<'_>) -> Result<(), Error> {
+        self.record(Op::RecordEffect, result)
+    }
+
+    fn record(&mut self, op: Op, result: RecordEffect<'_>) -> Result<(), Error> {
         if result.call == 0 || !(1..=512).contains(&result.reply.len()) {
             return Err(Error::Invalid);
         }
         let mut bytes = Vec::with_capacity(4 + result.reply.len());
         bytes.extend_from_slice(&result.call.to_le_bytes());
         bytes.extend_from_slice(result.reply);
-        self.publish(Op::RecordEffect, Some((result.id, &bytes)))
+        self.publish(op, Some((result.id, &bytes)))
     }
 
     /// Verify ownership and return the committed cell without advancing it.
@@ -551,6 +761,55 @@ impl<'a> Machine<'a> {
     pub fn get_cell(&mut self, id: &str) -> Result<Cell, Error> {
         self.fence()?;
         Cell::decode(self.run(Op::GetCell, Some((id, &[])), self.options)?)
+    }
+
+    /// Store all pending calls without dispatch. The host verifies the snapshot and calls.
+    ///
+    /// # Errors
+    /// Rejects invalid inputs, insufficient grants, a second job or a failed commit.
+    pub fn checkpoint_batch(&mut self, request: CheckpointBatch<'_>) -> Result<(), Error> {
+        self.publish(Op::CheckpointBatch, Some((request.id, &request.encode()?)))
+    }
+
+    /// Charge the entire approved batch once. Only fresh success permits host dispatch.
+    ///
+    /// # Errors
+    /// Rejects substitutions, insufficient fuel, repeated acceptance or a failed commit.
+    pub fn accept_batch(&mut self, request: AcceptBatch<'_>) -> Result<(), Error> {
+        let bytes = request.encode()?;
+        self.fence()?;
+        self.publish(Op::AcceptBatch, Some((request.id, &bytes)))
+    }
+
+    /// Append one reply in receipt order. Never retry a lost commit.
+    ///
+    /// # Errors
+    /// Rejects unknown calls, duplicates, invalid phases or a failed commit.
+    pub fn record_reply(&mut self, result: RecordReply<'_>) -> Result<(), Error> {
+        self.record(Op::RecordReply, result)
+    }
+
+    /// Commit the snapshot after resolving one reply in receipt order.
+    ///
+    /// # Errors
+    /// Rejects missing replies, a wrong call, an invalid snapshot or a failed commit.
+    pub fn advance_batch(&mut self, advance: AdvanceBatch<'_>) -> Result<(), Error> {
+        if advance.call == 0 || !(1..=MAX_BATCH_SNAPSHOT).contains(&advance.snapshot.len()) {
+            return Err(Error::Invalid);
+        }
+        let mut bytes = Vec::with_capacity(4 + advance.snapshot.len());
+        bytes.extend_from_slice(&advance.call.to_le_bytes());
+        bytes.extend_from_slice(advance.snapshot);
+        self.publish(Op::AdvanceBatch, Some((advance.id, &bytes)))
+    }
+
+    /// Verify ownership and inspect the entire batch without advancing the cursor.
+    ///
+    /// # Errors
+    /// Rejects an invalid ID, missing batch, stale owner or corrupt report.
+    pub fn get_batch(&mut self, id: &str) -> Result<Batch, Error> {
+        self.fence()?;
+        Batch::decode(self.run(Op::GetBatch, Some((id, &[])), self.options)?)
     }
 
     /// Commit a reservation before advancing one slice and publishing its checkpoint.
@@ -677,9 +936,11 @@ impl<'a> Machine<'a> {
         if head.len() > MAX_HEAD as usize {
             return Err(Error::Storage);
         }
-        if (op != Op::CheckpointCell && payload.len() > 4096)
-            || head.len() + payload.len() > MAX_HEAD as usize
-        {
+        let snapshot = matches!(
+            op,
+            Op::CheckpointCell | Op::CheckpointBatch | Op::AcceptBatch | Op::AdvanceBatch
+        );
+        if (!snapshot && payload.len() > 4096) || head.len() + payload.len() > MAX_HEAD as usize {
             return Err(Error::Invalid);
         }
         let (names, body) = self.buffer.split_at_mut(128);

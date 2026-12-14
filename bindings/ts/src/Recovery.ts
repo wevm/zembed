@@ -2,6 +2,34 @@
 import { RecoveryError } from './Errors.js'
 import * as Bridge from './internal/Recovery.js'
 
+/** Commit the cell state after delivery of the next recorded reply. */
+export type AdvanceBatch = Pick<Checkpoint, 'call' | 'id'> & {
+  /** Updated snapshot, 1 through 20480 bytes. */
+  snapshot: Uint8Array
+}
+
+/** A single round of pending calls and its durable delivery position. */
+export type Batch = Readonly<Omit<BatchCheckpoint, 'id'>> & {
+  /** Index of the next reply to deliver, or the reply count after the last delivery. */
+  readonly cursor: number
+  /** Acceptance charges one fuel unit per call. */
+  readonly fuel: number
+  /** Only intent allows acceptance. Only recorded allows delivery. */
+  readonly phase: Cell['phase']
+  /** All replies in receipt order, including those the cell already consumed. */
+  readonly replies: readonly Readonly<Omit<RecordEffect, 'id'>>[]
+}
+
+/** The host checks every pending call against the cell before approval. */
+export type BatchCheckpoint = {
+  /** Two through eight calls with distinct ids in the original request order. */
+  calls: readonly Pick<Checkpoint, 'arguments' | 'call' | 'tool'>[]
+  /** Job identifier with the same grammar as the machine id. */
+  id: string
+  /** Waiting cell snapshot, 1 through 20480 bytes. */
+  snapshot: Uint8Array
+}
+
 /** The journal entry for one pending JavaScript tool call. */
 export type Cell = Readonly<Omit<Checkpoint, 'id'>> & {
   /** Acceptance charges one fuel unit. */
@@ -63,20 +91,30 @@ export type StoredOptions = {
 
 /** A single writer. Overlap rejects with busy. A failed publish invalidates the owner. */
 export type Owner = {
+  /** Authorize all dispatches once. A different request rejects with permission-denied. */
+  acceptBatch(options: BatchCheckpoint): Promise<void>
   /** Only a fresh commit permits one host dispatch. A mismatch rejects with permission-denied. */
   acceptEffect(options: Checkpoint): Promise<void>
+  /** Commit one delivery in receipt order after all replies arrive. The last seals the job. */
+  advanceBatch(options: AdvanceBatch): Promise<void>
   /** Retain a cancelled receipt. */
   cancel(): Promise<void>
+  /** Save one batch without dispatch. Batch jobs cannot fork, step or wait. */
+  checkpointBatch(options: BatchCheckpoint): Promise<void>
   /** Journal a pending call without dispatch. Cell jobs cannot fork, step or wait. */
   checkpointCell(options: Checkpoint): Promise<void>
   /** Copy an idle or running checkpoint into an absent machine without changing this owner. */
   fork(options: Fork): Promise<Owner>
+  /** Check ownership and read the current snapshot and full receipt order. */
+  getBatch(id: string): Promise<Batch>
   /** Check ownership before reading a cell and its effect journal. */
   getCell(id: string): Promise<Cell>
   /** Check the store token before inspecting the local checkpoint. */
   getJob(id: string): Promise<Job>
   /** Seal the accepted call with the host's reply. */
   recordEffect(options: RecordEffect): Promise<void>
+  /** Append one reply. Takeover seals an incomplete batch as uncertain without replay. */
+  recordReply(options: RecordEffect): Promise<void>
   /** Permanently narrow this idle or running machine's grants and fuel ceiling. */
   scope(options: Scope): Promise<void>
   /** Install the only job this machine can hold, including terminal receipts. */
@@ -396,12 +434,23 @@ async function install(bridge: Image, options: Proposal): Promise<Owner> {
   }
 
   return {
+    acceptBatch: (options) =>
+      exclusive(async (bridge) => {
+        const request = Bridge.batch(options, 19)
+        await publish(bridge.run(await fence(), request))
+      }),
     acceptEffect: (options) =>
       exclusive(async (bridge) => {
         const request = Bridge.checkpoint(options)
         await publish(bridge.accept(await fence(), request))
       }),
+    advanceBatch: (options) =>
+      exclusive((bridge) => publish(bridge.run(current.head, Bridge.advance(options)))),
     cancel: () => exclusive((bridge) => publish(bridge.run(current.head, { op: 8 }))),
+    checkpointBatch: (options) =>
+      exclusive(async (bridge) =>
+        publish(await bridge.admit(current.head, Bridge.batch(options, 18))),
+      ),
     checkpointCell: (options) =>
       exclusive(async (bridge) =>
         publish(await bridge.admit(current.head, Bridge.checkpoint(options))),
@@ -415,9 +464,13 @@ async function install(bridge: Image, options: Proposal): Promise<Owner> {
         const child = await Bridge.load({ ...policy, id: job, module: bridge.module, store })
         return install(child, { expected: null, head, store })
       }),
+    getBatch: (id) => exclusive(async (bridge) => bridge.batch(await fence(), id)),
     getCell: (id) => exclusive(async (bridge) => bridge.cell(await fence(), id)),
     getJob: (id) => exclusive(async (bridge) => bridge.inspect(await fence(), id)),
-    recordEffect: (options) => exclusive((bridge) => publish(bridge.record(current.head, options))),
+    recordEffect: (options) =>
+      exclusive((bridge) => publish(bridge.run(current.head, Bridge.record(options, 16)))),
+    recordReply: (options) =>
+      exclusive((bridge) => publish(bridge.run(current.head, Bridge.record(options, 20)))),
     scope: (options) =>
       exclusive((bridge) => {
         const policy = narrow(options, 'scope')

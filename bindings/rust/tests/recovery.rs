@@ -2,8 +2,9 @@
 use zembed::{
     Call, Event, Os, Output, json,
     recovery::{
-        AcceptEffect, Cell, CheckpointCell, Claim, Error, Exchange, Head, Job, MemoryStore,
-        Options, Phase, RecordEffect, Scope, Spawn, SpawnScript, Status, Store,
+        AcceptBatch, AcceptEffect, AdvanceBatch, Batch, BatchCall, BatchReply, Cell,
+        CheckpointBatch, CheckpointCell, Claim, Error, Exchange, Head, Job, MemoryStore, Options,
+        Phase, RecordEffect, RecordReply, SavedCall, Scope, Spawn, SpawnScript, Status, Store,
     },
 };
 
@@ -186,9 +187,10 @@ fn cell_bounds_and_grants_apply_before_publication() -> Result<(), Error> {
     );
     let mut machine = Os::create_stored(&store, Options { grants: 31, ..JS })?;
     let saved = store.load(machine.id())?;
+    let oversized = vec![0; 16_385];
     for invalid in [
         append(b""),
-        append(&[0; 16_385]),
+        append(&oversized),
         CheckpointCell {
             tool: "a\0",
             ..request
@@ -229,6 +231,317 @@ fn cell_bounds_and_grants_apply_before_publication() -> Result<(), Error> {
         ..ANSWER
     })?;
     assert_eq!(machine.get_cell("copy")?.reply, [255; 512]);
+    Ok(())
+}
+
+const PAIR: Options<'static> = Options { fuel: 2, ..JS };
+const NEXT: BatchCall<'static> = BatchCall {
+    call: 1,
+    tool: "next",
+    arguments: b"0",
+};
+const SECOND: BatchCall<'static> = BatchCall { call: 2, ..NEXT };
+const REQUEST: CheckpointBatch<'static> = CheckpointBatch {
+    id: "copy",
+    calls: &[NEXT, SECOND],
+    snapshot: b"before",
+};
+const FIRST_REPLY: RecordReply<'static> = RecordReply {
+    id: "copy",
+    call: 2,
+    reply: b"B",
+};
+const LAST_REPLY: RecordReply<'static> = RecordReply {
+    id: "copy",
+    call: 1,
+    reply: b"A",
+};
+const ADVANCE: AdvanceBatch<'static> = AdvanceBatch {
+    id: "copy",
+    call: 2,
+    snapshot: b"after",
+};
+
+#[test]
+fn ordered_replies_resume_after_the_committed_prefix() -> Result<(), Box<dyn std::error::Error>> {
+    let os = Os::new()?;
+    let mut cell = os.js.spawn(
+        "const t = [tools.next(0), tools.next(0)]
+         await tools.edit(await Promise.race(t) + (await Promise.all(t)).join(''))",
+    )?;
+    assert_eq!(
+        cell.state().pending,
+        [1, 2].map(|id| Call::Tool {
+            id,
+            tool: "next".into(),
+            input: json!(0),
+            omitted: false,
+        })
+    );
+    let snapshot = cell.snapshot()?;
+    let request = CheckpointBatch {
+        snapshot: &snapshot,
+        ..REQUEST
+    };
+    let store = MemoryStore::default();
+    let mut machine = Os::create_stored(&store, PAIR)?;
+    machine.checkpoint_batch(request)?;
+    machine.accept_batch(request)?;
+    machine.record_reply(FIRST_REPLY)?;
+    machine.record_reply(LAST_REPLY)?;
+    cell.resolve(2, "B")?;
+    let prefix = cell.snapshot()?;
+    machine.advance_batch(AdvanceBatch {
+        snapshot: &prefix,
+        ..ADVANCE
+    })?;
+    drop(cell);
+    let mut owner = Os::restore_stored(&store, PAIR, Claim::Takeover)?;
+    assert_eq!(machine.get_batch("copy"), Err(Error::OwnershipLost));
+    let saved = owner.get_batch("copy")?;
+    assert_eq!(saved.snapshot, prefix);
+    assert_eq!(saved.cursor, 1);
+    assert_eq!(saved.phase, Phase::Recorded);
+    let mut resumed = os.js.restore(&saved.snapshot)?;
+    for r in saved.replies.into_iter().skip(saved.cursor as usize) {
+        resumed.resolve(r.call, String::from_utf8(r.reply)?)?;
+        owner.advance_batch(AdvanceBatch {
+            call: r.call,
+            snapshot: &resumed.snapshot()?,
+            ..ADVANCE
+        })?;
+    }
+    assert_eq!(
+        resumed.state().pending,
+        [Call::Tool {
+            id: 3,
+            tool: "edit".into(),
+            input: json!("BAB"),
+            omitted: false,
+        }]
+    );
+    assert_eq!(owner.get_batch("copy")?.cursor, 2);
+    assert_eq!(owner.advance_batch(ADVANCE), Err(Error::Busy));
+    Ok(())
+}
+
+#[test]
+fn only_the_next_receipt_can_advance_a_complete_batch() -> Result<(), Error> {
+    let store = MemoryStore::default();
+    let mut machine = Os::create_stored(&store, PAIR)?;
+    machine.checkpoint_batch(REQUEST)?;
+    assert_eq!(machine.record_reply(FIRST_REPLY), Err(Error::Busy));
+    machine.accept_batch(REQUEST)?;
+    assert_eq!(machine.accept_batch(REQUEST), Err(Error::Busy));
+    assert_eq!(
+        machine.record_reply(RecordReply {
+            call: 3,
+            ..FIRST_REPLY
+        }),
+        Err(Error::PermissionDenied)
+    );
+    machine.record_reply(FIRST_REPLY)?;
+    assert_eq!(machine.record_reply(FIRST_REPLY), Err(Error::Busy));
+    assert_eq!(machine.advance_batch(ADVANCE), Err(Error::Busy));
+    machine.record_reply(LAST_REPLY)?;
+    assert_eq!(
+        machine.advance_batch(AdvanceBatch { call: 1, ..ADVANCE }),
+        Err(Error::PermissionDenied)
+    );
+    machine.advance_batch(ADVANCE)?;
+    assert_eq!(
+        machine.get_batch("copy")?,
+        Batch {
+            phase: Phase::Recorded,
+            fuel: 2,
+            cursor: 1,
+            snapshot: b"after".to_vec(),
+            calls: [1, 2]
+                .map(|call| SavedCall {
+                    call,
+                    tool: "next".into(),
+                    arguments: b"0".to_vec()
+                })
+                .into(),
+            replies: vec![
+                BatchReply {
+                    call: 2,
+                    reply: b"B".to_vec()
+                },
+                BatchReply {
+                    call: 1,
+                    reply: b"A".to_vec()
+                }
+            ],
+        }
+    );
+    Ok(())
+}
+
+#[test]
+fn incomplete_batches_never_replay_on_takeover() -> Result<(), Error> {
+    let store = LostReply::default();
+    let mut machine = Os::create_stored(&store, PAIR)?;
+    machine.checkpoint_batch(REQUEST)?;
+    assert_eq!(machine.accept_batch(REQUEST), Err(Error::Storage));
+    assert_eq!(machine.accept_batch(REQUEST), Err(Error::OwnershipLost));
+    let mut owner = Os::restore_stored(&store, PAIR, Claim::Takeover)?;
+    assert_eq!(owner.accept_batch(REQUEST), Err(Error::Busy));
+    assert_eq!(owner.record_reply(FIRST_REPLY), Err(Error::Busy));
+    assert_eq!(owner.get_batch("copy")?.phase, Phase::Uncertain);
+
+    let store = MemoryStore::default();
+    let mut stale = Os::create_stored(&store, PAIR)?;
+    stale.checkpoint_batch(REQUEST)?;
+    stale.accept_batch(REQUEST)?;
+    stale.record_reply(FIRST_REPLY)?;
+    let mut owner = Os::restore_stored(&store, PAIR, Claim::Takeover)?;
+    assert_eq!(stale.record_reply(LAST_REPLY), Err(Error::OwnershipLost));
+    assert_eq!(owner.record_reply(LAST_REPLY), Err(Error::Busy));
+    assert_eq!(owner.advance_batch(ADVANCE), Err(Error::Busy));
+    let saved = owner.get_batch("copy")?;
+    assert_eq!(saved.phase, Phase::Uncertain);
+    assert_eq!(saved.fuel, 2);
+    assert_eq!(
+        saved.replies,
+        [BatchReply {
+            call: 2,
+            reply: b"B".to_vec()
+        }]
+    );
+    Ok(())
+}
+
+#[test]
+fn batch_acceptance_binds_every_call_and_charges_atomically() -> Result<(), Error> {
+    let store = MemoryStore::default();
+    let mut denied = Os::create_stored(
+        &store,
+        Options {
+            id: "denied",
+            grants: 15,
+            ..PAIR
+        },
+    )?;
+    assert_eq!(
+        denied.checkpoint_batch(REQUEST),
+        Err(Error::PermissionDenied)
+    );
+    let mut limited = Os::create_stored(&store, JS)?;
+    limited.checkpoint_batch(REQUEST)?;
+    let head = store.load(limited.id())?;
+    for changed in [
+        AcceptBatch {
+            id: "other",
+            ..REQUEST
+        },
+        AcceptBatch {
+            snapshot: b"changed",
+            ..REQUEST
+        },
+        AcceptBatch {
+            calls: &[SECOND, NEXT],
+            ..REQUEST
+        },
+        AcceptBatch {
+            calls: &[
+                NEXT,
+                BatchCall {
+                    arguments: b" 0",
+                    ..SECOND
+                },
+            ],
+            ..REQUEST
+        },
+        AcceptBatch {
+            calls: &[
+                NEXT,
+                BatchCall {
+                    tool: "other",
+                    ..SECOND
+                },
+            ],
+            ..REQUEST
+        },
+    ] {
+        assert_eq!(limited.accept_batch(changed), Err(Error::PermissionDenied));
+    }
+    assert_eq!(limited.accept_batch(REQUEST), Err(Error::Limited));
+    assert_eq!(limited.get_batch("copy")?.phase, Phase::Intent);
+    assert_eq!(store.load(limited.id())?, head);
+    assert_eq!(
+        limited.fork(Options { id: "child", ..JS }).err(),
+        Some(Error::NotCheckpointable)
+    );
+    Ok(())
+}
+
+#[test]
+fn batch_bounds_fit_the_largest_snapshot_and_all_receipts() -> Result<(), Error> {
+    let store = MemoryStore::default();
+    let mut machine = Os::create_stored(&store, Options { fuel: 8, ..JS })?;
+    for calls in [
+        &[NEXT][..],
+        &[NEXT; 9],
+        &[NEXT, NEXT],
+        &[
+            NEXT,
+            BatchCall {
+                arguments: b"{",
+                ..SECOND
+            },
+        ],
+    ] {
+        assert_eq!(
+            machine.checkpoint_batch(CheckpointBatch { calls, ..REQUEST }),
+            Err(Error::Invalid)
+        );
+    }
+    let oversized = vec![0; 20_481];
+    let snapshot = vec![1; 20_480];
+    assert_eq!(
+        machine.checkpoint_batch(CheckpointBatch {
+            snapshot: &oversized,
+            ..REQUEST
+        }),
+        Err(Error::Invalid)
+    );
+    let calls = [1, 2, 3, 4, 5, 6, 7, 8].map(|call| BatchCall {
+        call,
+        arguments: &[b'1'; 256],
+        ..NEXT
+    });
+    let request = CheckpointBatch {
+        calls: &calls,
+        snapshot: &snapshot,
+        ..REQUEST
+    };
+    machine.checkpoint_batch(request)?;
+    machine.accept_batch(request)?;
+    for call in 1..=8 {
+        machine.record_reply(RecordReply {
+            call,
+            reply: &[255; 512],
+            ..LAST_REPLY
+        })?;
+    }
+    assert_eq!(
+        machine.advance_batch(AdvanceBatch {
+            call: 1,
+            snapshot: &oversized,
+            ..ADVANCE
+        }),
+        Err(Error::Invalid)
+    );
+    machine.advance_batch(AdvanceBatch {
+        call: 1,
+        snapshot: &snapshot,
+        ..ADVANCE
+    })?;
+    let saved = machine.get_batch("copy")?;
+    assert_eq!(saved.snapshot, snapshot);
+    assert_eq!(saved.replies.len(), 8);
+    assert_eq!(saved.cursor, 1);
     Ok(())
 }
 

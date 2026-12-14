@@ -23,7 +23,7 @@ const Host = struct {
         if (status != 0) return "";
         const n = std.mem.readInt(u32, buf[0..4], .little);
         const result = buf[4..][0..n];
-        if (op != 6 and op != 17) {
+        if (op != 6 and op != 17 and op != 22) {
             @memcpy(self.head[0..n], result);
             self.len = n;
         }
@@ -63,6 +63,69 @@ fn effects(buf: []u8) !void {
         const payload = if (takeover) "snapshot[1]" else "snapshot[1]ok";
         try std.testing.expectEqualStrings(payload, receipt[5 + 76 ..]);
     }
+}
+
+fn batches(buf: []u8) !void {
+    // Three identical tools with distinct calls arrive in CAB order.
+    const start = 16 + 3 * 74;
+    var intent: [start + 1]u8 = @splat(0);
+    intent[0] = 3;
+    intent[12] = 1;
+    for (0..3) |i| {
+        const entry = intent[16 + 74 * i ..][0..74];
+        entry[0] = @intCast(i + 1);
+        @memcpy(entry[4..8], "next");
+        entry[68] = 2;
+        @memcpy(entry[72..], "[]");
+    }
+    intent[start] = 'S';
+    var denied: Host = .{ .buf = buf };
+    _ = try denied.call(0, "", 0);
+    _ = try denied.call(18, &intent, 6);
+    var host: Host = .{ .buf = buf, .grants = 16 };
+    _ = try host.call(0, "", 0);
+    _ = try host.call(18, &intent, 0);
+    try expect(host.head[177] == 32);
+    intent[start] = 'X';
+    _ = try host.call(19, &intent, 6);
+    intent[start] = 'S';
+    _ = try host.call(19, &intent, 0);
+    const replies = [_][]const u8{ "\x03\x00\x00\x00C", "\x01\x00\x00\x00A", "\x02\x00\x00\x00B" };
+    for (replies, 0..) |reply, i| {
+        _ = try host.call(21, replies[0], 3);
+        var lost = host;
+        _ = try lost.call(7, "", 0);
+        _ = try lost.call(19, &intent, 3);
+        _ = try lost.call(20, reply, 3);
+        _ = try lost.call(21, replies[0], 3);
+        const partial = try lost.call(22, "", 0);
+        try expect(partial[0] == 1);
+        try expect(std.mem.readInt(u32, partial[13..17], .little) == i);
+        _ = try host.call(20, reply, 0);
+        _ = try host.call(20, reply, 3);
+    }
+    // Grow over the receipt tail, then shrink back to a single byte.
+    var large: [4 + (20 << 10)]u8 = @splat('C');
+    @memcpy(large[0..4], replies[0][0..4]);
+    for (replies, 0..) |reply, i| {
+        _ = try host.call(7, "", 0);
+        _ = try host.call(19, &intent, 3);
+        _ = try host.call(21, replies[(i + 1) % 3], 6);
+        const update = if (i == 0) &large else reply;
+        _ = try host.call(21, update, 0);
+        const saved = try host.call(22, "", 0);
+        try expect(saved[0] == 2);
+        try expect(std.mem.readInt(u32, saved[1..5], .little) == 3);
+        try expect(std.mem.readInt(u32, saved[9..13], .little) == i + 1);
+        const snapshot = saved[5 + start ..];
+        try std.testing.expectEqualSlices(u8, update[4..], snapshot[0 .. update.len - 4]);
+        const tail = snapshot[update.len - 4 ..];
+        for (replies, 0..) |item, j| {
+            try expect(std.mem.readInt(u32, tail[9 * j ..][0..4], .little) == item[0]);
+            try expect(tail[9 * j + 8] == item[4]);
+        }
+    }
+    _ = try host.call(21, replies[2], 3);
 }
 
 fn drive(buf: []u8, op: u32, input: []const u8, cut: u32) !u32 {
@@ -146,6 +209,7 @@ pub fn main(init: std.process.Init) !void {
     const buf = try init.gpa.alloc(u8, recovery.capacity);
     defer init.gpa.free(buf);
     try effects(buf);
+    try batches(buf);
     var input: [4096]u8 = undefined;
     for (&input, 0..) |*byte, i| byte.* = @truncate(i * 151 + 65);
     var schedules: u32 = 0;

@@ -1,4 +1,4 @@
-//! A private, host-buffered ABI for one stored job. Recovery.tla covers R1 to R5.
+//! A private, host-buffered ABI for one stored job. Recovery.tla covers R1 to R6.
 //! Only a successful store exchange commits a proposal. No call here performs I/O.
 const std = @import("std");
 const protocol = @import("protocol.zig");
@@ -10,17 +10,25 @@ const copies_only = @hasDecl(@import("root"), "copies_only");
 const journal = @hasDecl(@import("root"), "journal") or
     (!copies_only and (!@import("builtin").cpu.arch.isWasm() or @import("root") != @This()));
 const cell_grant = 16;
+// This decoder tag uses the cell grant. It is never a grant itself.
+const batch_tag = 32;
+const max_calls = 8;
+pub const max_batch_snapshot = 20 << 10;
+const max_intent = 16 + max_calls * (72 + 256) + max_batch_snapshot;
+const max_receipts = max_calls * (8 + 512);
 const Sha = std.crypto.hash.sha2.Sha256;
-pub const capacity = 18 << 10;
+pub const capacity = 50 << 10;
 pub const max_snapshot = 16 << 10;
 const prefix = 128;
 comptime {
     std.debug.assert(prefix + @sizeOf(Header) + 76 + max_snapshot + 256 + 512 <= capacity);
+    // A duplicate acceptance must reach the phase check even with every receipt present.
+    std.debug.assert(prefix + @sizeOf(Header) + 2 * max_intent + max_receipts <= capacity);
 }
 const max_input = 4096;
 const magic = "ZJOB0002";
 const Id = [64]u8;
-const Op = enum(u32) { create, cat, reserve, advance, suspend_job, restore, inspect, takeover, cancel, pipe, scope, fork, python, sh, intent, accept, record, cell };
+const Op = enum(u32) { create, cat, reserve, advance, suspend_job, restore, inspect, takeover, cancel, pipe, scope, fork, python, sh, intent, accept, record, cell, batch, authorize, reply, deliver, receipts };
 const Error = error{ Invalid, NotFound, Busy, Lost, Nonportable, Denied, Storage, Limited, Programs, Journal };
 
 // The grant requirement pins the decoder. No failed decode falls back to source execution.
@@ -113,11 +121,13 @@ const Header = extern struct {
                 !std.mem.allEqual(u8, &self.job, 0)) return error.Storage;
             return;
         }
-        if (!valid(self.job) or self.required & self.grants != self.required) return error.Storage;
+        const required = if (self.required == batch_tag) cell_grant else self.required;
+        if (!valid(self.job) or required & self.grants != required) return error.Storage;
         const kind = std.enums.fromInt(Kind, self.required) orelse {
-            if (self.required != cell_grant) return error.Storage;
+            if (required != cell_grant) return error.Storage;
             if (grants & cell_grant == 0) return error.Denied;
             if (!journal) return error.Journal;
+            if (self.required == batch_tag) return;
             return validateCell(self, bytes[@sizeOf(Header)..], state);
         };
         if (state == .accepted) return error.Storage;
@@ -281,10 +291,123 @@ fn mutate(h: *Header, op: Op, body: []u8, len: u32, id: Id, stdin: []const u8) E
     return len;
 }
 
+// R6. Calls identify destinations. Only the append order of receipts determines delivery.
+const Batch = struct {
+    count: u32,
+    cursor: u32,
+    received: u32,
+    calls: [max_calls]u32 = undefined,
+    order: [max_calls]u32 = undefined,
+    snapshot: u32 = 16,
+    receipts: u32 = undefined,
+
+    fn parse(body: []const u8) Error!Batch {
+        if (body.len < 16) return error.Storage;
+        var b = Batch{ .count = read(body[0..4]), .cursor = read(body[4..8]), .received = read(body[8..12]) };
+        const size = read(body[12..16]);
+        if (b.count < 2 or b.count > max_calls or b.received > b.count or b.cursor > b.received or
+            (b.cursor != 0 and b.received != b.count) or size == 0 or size > max_batch_snapshot)
+            return error.Storage;
+        for (0..b.count) |i| {
+            const row = body[b.snapshot..];
+            if (row.len < 72 or !valid(row[4..68].*)) return error.Storage;
+            const call = read(row[0..4]);
+            const n = read(row[68..72]);
+            if (call == 0 or std.mem.indexOfScalar(u32, b.calls[0..i], call) != null or
+                n == 0 or n > 256 or row.len < 72 + n or !validArguments(row[72..][0..n]))
+                return error.Storage;
+            b.calls[i] = call;
+            b.snapshot += 72 + n;
+        }
+        b.receipts = b.snapshot + size;
+        if (body.len < b.receipts) return error.Storage;
+        var offset = b.receipts;
+        for (0..b.received) |i| {
+            const row = body[offset..];
+            if (row.len < 8) return error.Storage;
+            const call = read(row[0..4]);
+            const n = read(row[4..8]);
+            if (n == 0 or n > 512 or row.len < 8 + n or
+                std.mem.indexOfScalar(u32, b.calls[0..b.count], call) == null or
+                std.mem.indexOfScalar(u32, b.order[0..i], call) != null) return error.Storage;
+            b.order[i] = call;
+            offset += 8 + n;
+        }
+        if (offset != body.len) return error.Storage;
+        return b;
+    }
+
+    fn validate(b: *const Batch, h: *const Header) Error!void {
+        const state = std.enums.fromInt(protocol.State, h.phase) orelse return error.Storage;
+        const paid = read(&h.charge);
+        switch (state) {
+            .ready, .released => if (paid != 0 or b.received != 0) return error.Storage,
+            .accepted => if (paid != b.count or b.cursor == b.count) return error.Storage,
+            .terminal => {
+                if (paid != b.count) return error.Storage;
+                if (h.status == 1 and b.cursor == b.count) return;
+                if (h.status != 4 or b.received == b.count) return error.Storage;
+            },
+            else => return error.Storage,
+        }
+    }
+
+    fn append(b: *const Batch, body: []u8, len: u32, input: []const u8) Error!u32 {
+        if (input.len < 5 or input.len > 516) return error.Invalid;
+        const call = read(input[0..4]);
+        if (std.mem.indexOfScalar(u32, b.calls[0..b.count], call) == null) return error.Denied;
+        if (std.mem.indexOfScalar(u32, b.order[0..b.received], call) != null) return error.Busy;
+        const n: u32 = @intCast(input.len - 4);
+        @memmove(body[len + 8 ..][0..n], input[4..]);
+        write(body[len + 4 ..][0..4], n);
+        write(body[8..12], b.received + 1);
+        return len + 8 + n;
+    }
+
+    fn advance(b: *const Batch, h: *Header, body: []u8, len: u32, input: []const u8) Error!u32 {
+        if (input.len < 5 or input.len > 4 + max_batch_snapshot) return error.Invalid;
+        if (b.received != b.count) return error.Busy;
+        const cursor = protocol.deliver(b.order[b.cursor], read(input[0..4]), b.cursor, b.count) orelse
+            return error.Denied;
+        // The replacement snapshot can overlap both the old receipts and its own input.
+        var saved: [max_receipts]u8 = undefined;
+        const tail = saved[0 .. len - b.receipts];
+        @memcpy(tail, body[b.receipts..len]);
+        const n: u32 = @intCast(input.len - 4);
+        @memmove(body[b.snapshot..][0..n], input[4..]);
+        @memcpy(body[b.snapshot + n ..][0..tail.len], tail);
+        write(body[4..8], cursor);
+        write(body[12..16], n);
+        if (cursor == b.count) {
+            try h.transition(.seal_effect);
+            h.status = 1;
+        }
+        return b.snapshot + n + @as(u32, @intCast(tail.len));
+    }
+};
+
+fn batchOp(h: *Header, op: Op, id: Id, body: []u8, len: u32, input: []const u8, b: Batch) Error!u32 {
+    if (!std.mem.eql(u8, &id, &h.job)) return error.Denied;
+    if (op == .authorize) {
+        try h.transition(.accept_effect);
+        if (!std.mem.eql(u8, body[0..len], input)) return error.Denied;
+        if (read(&h.ceiling) < b.count) return error.Limited;
+        write(&h.charge, b.count);
+        return len;
+    }
+    if (h.phase != @backingInt(protocol.State.accepted)) return error.Busy;
+    if (op == .reply) return b.append(body, len, input);
+    return b.advance(h, body, len, input);
+}
+
 fn inspect(buf: []u8, h: *const Header, id: Id, op: Op, body: []const u8) Error!void {
     if (h.required == 0 or !std.mem.eql(u8, &id, &h.job)) return error.NotFound;
     buf[5..9].* = h.charge;
-    const output = if (op == .cell) cell: {
+    const output = if (op == .receipts) batch: {
+        if (!journal or h.required != batch_tag) return error.NotFound;
+        buf[4] = if (read(body[8..12]) == read(body[0..4])) 2 else @intFromBool(read(&h.charge) != 0);
+        break :batch body;
+    } else if (op == .cell) cell: {
         if (!journal or h.required != cell_grant) return error.NotFound;
         buf[4] = if (h.status == 1) 2 else @intFromBool(read(&h.charge) == 1);
         break :cell body;
@@ -295,6 +418,33 @@ fn inspect(buf: []u8, h: *const Header, id: Id, op: Op, body: []const u8) Error!
     };
     @memmove(buf[9..][0..output.len], output);
     write(buf[0..4], @intCast(output.len + 5));
+}
+
+// Never hand an effect journal to a program decoder or the other journal format.
+fn checkJournal(h: *const Header, op: Op, body: []const u8) Error!?Batch {
+    if (h.required == cell_grant) switch (op) {
+        .accept, .record, .cell, .suspend_job, .restore, .takeover, .scope => {},
+        else => return error.Nonportable,
+    };
+    if (h.required != batch_tag) return null;
+    const b = try Batch.parse(body);
+    try b.validate(h);
+    switch (op) {
+        .authorize, .reply, .deliver, .receipts, .suspend_job, .restore, .takeover, .scope => return b,
+        else => return error.Nonportable,
+    }
+}
+
+fn restore(h: *Header, op: Op, grants: u8, fuel: u32, batch: ?Batch) Error!void {
+    if (!journal or op != .takeover or h.phase != @backingInt(protocol.State.accepted))
+        return h.claim(op, grants, fuel);
+    if (fuel < read(&h.charge)) return error.Limited;
+    h.grants &= grants;
+    write(&h.ceiling, @min(fuel, read(&h.ceiling)));
+    // A complete journal permits local delivery only. A missing reply seals uncertainty.
+    if (batch) |b| if (b.received == b.count) return;
+    try h.transition(.seal_effect);
+    h.status = 4;
 }
 
 fn propose(buf: []u8, op: Op, size: u32, input: u32, fuel: u32, grants: u8) Error!void {
@@ -320,23 +470,26 @@ fn propose(buf: []u8, op: Op, size: u32, input: u32, fuel: u32, grants: u8) Erro
             else => h.grants,
         });
         const body = head[fixed..];
-        if (journal and h.required == cell_grant) switch (op) {
-            .accept, .record, .cell, .suspend_job, .restore, .takeover, .scope => {},
-            else => return error.Nonportable,
-        };
+        const batch = if (journal) try checkJournal(h, op, body[0 .. size - fixed]) else null;
         switch (op) {
-            .intent, .accept, .record => {
+            .intent, .accept, .record, .batch => {
                 if (h.grants & cell_grant == 0) return error.Denied;
                 if (!journal) return error.Journal;
-                length = fixed + try effect(h, op, id, body, size - fixed, head[size..][0..input]);
+                if (op == .batch) {
+                    try h.transition(.spawn);
+                    const b = Batch.parse(body[0..input]) catch return error.Invalid;
+                    if (!valid(id) or b.received != 0) return error.Invalid;
+                    h.job = id;
+                    h.required = batch_tag;
+                    length = fixed + input;
+                } else length = fixed + try effect(h, op, id, body, size - fixed, head[size..][0..input]);
             },
-            .cell, .inspect => return inspect(buf, h, id, op, body[0 .. size - fixed]),
-            .restore, .takeover => {
-                if (journal and op == .takeover and h.phase == @backingInt(protocol.State.accepted)) {
-                    try h.transition(.seal_effect);
-                    h.status = 4;
-                } else try h.claim(op, grants, fuel);
+            .authorize, .reply, .deliver => {
+                const b = batch orelse return error.NotFound;
+                length = fixed + try batchOp(h, op, id, body, size - fixed, head[size..][0..input], b);
             },
+            .cell, .inspect, .receipts => return inspect(buf, h, id, op, body[0 .. size - fixed]),
+            .restore, .takeover => try restore(h, op, grants, fuel, batch),
             .scope, .fork => {
                 if (h.status != 0) return error.Busy;
                 try h.claim(op, grants, fuel);
@@ -358,7 +511,7 @@ fn propose(buf: []u8, op: Op, size: u32, input: u32, fuel: u32, grants: u8) Erro
     write(buf[0..4], length);
 }
 
-/// The caller lends one exclusive 18 KiB buffer. Only success returns a length-prefixed value.
+/// The caller lends one exclusive 50 KiB buffer. Only success returns a length-prefixed value.
 pub export fn recovery_run(
     buffer: [*]u8,
     op: u32,
@@ -370,6 +523,9 @@ pub export fn recovery_run(
     const action = std.enums.fromInt(Op, op) orelse return 1;
     const limit: u32 = switch (action) {
         .intent => 72 + max_snapshot + 256,
+        .batch, .authorize => max_intent,
+        .deliver => max_batch_snapshot + 4,
+        .reply => 516,
         .cat, .pipe, .python, .sh, .accept, .record => max_input,
         else => 0,
     };

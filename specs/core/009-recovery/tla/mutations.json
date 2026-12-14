@@ -35,6 +35,13 @@
       "find": ".seal_effect => if (state == .accepted) .terminal else return null,",
       "replace": ".seal_effect => return null,",
       "check": ["sim", "-Dseeds=1"]
+    },
+    {
+      "id": "drop_order",
+      "breaks": "R6",
+      "find": "next_call != supplied",
+      "replace": "next_call != supplied and supplied == 0",
+      "check": ["sim", "-Dseeds=1"]
     }
   ]
 }

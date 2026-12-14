@@ -2,6 +2,9 @@
 import * as assert from 'node:assert/strict'
 import * as child from 'node:child_process'
 import * as crypto from 'node:crypto'
+import * as events from 'node:events'
+import * as fs from 'node:fs'
+import * as os from 'node:os'
 import * as path from 'node:path'
 
 const root = path.resolve(import.meta.dirname, '../../../..')
@@ -101,3 +104,77 @@ compare('-python', '42\n')
 compare('-sh', 'hi')
 compare('-js', 'AB')
 compare('-lost', 'uncertain')
+
+// The writer must still own the machine when the host persists its last complete head.
+async function crash(host: (typeof hosts)[number], order: string, cursor: number, file: string) {
+  const args = [...host.args, 'crash-order', order, String(cursor)]
+  const writer = child.spawn(host.command, args, {
+    cwd: host.cwd, timeout: 15_000, killSignal: 'SIGTERM',
+  })
+  const closed = events.once(writer, 'close')
+  const errors: Buffer[] = []
+  writer.stderr.on('data', chunk => errors.push(chunk))
+  let bytes = Buffer.alloc(0)
+  try {
+    for await (const chunk of writer.stdout) {
+      bytes = Buffer.concat([bytes, chunk])
+      assert.ok(bytes.length <= 28 << 10)
+      if (bytes.length < 4 || bytes.length < 4 + bytes.readUInt32LE()) continue
+      assert.equal(bytes.length, 4 + bytes.readUInt32LE())
+      fs.writeFileSync(file, bytes.subarray(4), { flag: 'wx', flush: true })
+      assert.ok(writer.kill('SIGKILL'))
+      break
+    }
+  } finally {
+    writer.stdin.end()
+  }
+  assert.deepEqual(await closed, [null, 'SIGKILL'], `${host.name}: ${Buffer.concat(errors)}`)
+  assert.equal(errors.length, 0)
+  const head = fs.readFileSync(file)
+  assert.deepEqual(head.subarray(0, 32), crypto.hash('sha256', head.subarray(32), 'buffer'))
+  assert.equal(head.readUInt32LE(172), 3)
+  assert.equal(head[177], 32)
+  assert.equal(head.readUInt32LE(180), 3)
+  assert.equal(head.readUInt32LE(184), cursor)
+  assert.equal(head.readUInt32LE(188), 3)
+  // Three next(0) descriptors precede the snapshot and three one-byte receipts.
+  const start = 196 + 3 * 73 + head.readUInt32LE(192)
+  assert.equal(head.length, start + 27)
+  for (const [i, value] of [...order].entries()) {
+    const offset = start + i * 9
+    assert.equal(head.readUInt32LE(offset), 'ABC'.indexOf(value) + 1)
+    assert.equal(head.readUInt32LE(offset + 4), 1)
+    assert.equal(head[offset + 8], value.charCodeAt(0))
+  }
+  return head
+}
+
+// Extend the two directions in 005-store/dst/order.ts to every distinct SDK pair.
+const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'recovery-order-'))
+try {
+  let cases = 0
+  for (const from of hosts) for (const to of hosts) {
+    if (from === to) continue
+    for (const order of ['ABC', 'ACB', 'BAC', 'BCA', 'CAB', 'CBA']) {
+      for (const cursor of [0, 1, 2]) {
+        const head = await crash(from, order, cursor, path.join(dir, String(cases++)))
+        const label = `${from.name}->${to.name} ${order} at ${cursor}`
+        assert.equal(run(to, '-order', head).toString(), `${order[0]}/${order}/ABC`, label)
+        if (order !== 'CAB' || cursor !== 1) continue
+        // Reach the codec with an impossible cursor, charge, call, receipt or length.
+        for (const [position, value] of [[184, 4], [172, 2], [269, 1], [-18, 3], [-5, 0]]) {
+          const bad = Buffer.from(head)
+          const index = position < 0 ? bad.length + position : position
+          assert.notEqual(bad[index], value)
+          bad[index] = value
+          crypto.createHash('sha256').update(bad.subarray(32)).digest().copy(bad)
+          run(to, '-order', bad, true)
+        }
+      }
+    }
+  }
+  assert.equal(cases, 108)
+  process.stdout.write(`ordered recovery: ${cases} process kills, 30 malformed heads refused\n`)
+} finally {
+  fs.rmSync(dir, { recursive: true, force: true })
+}
