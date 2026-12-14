@@ -51,7 +51,9 @@ pub fn program(name: Bytes) kernel.Program {
         .authorize = authorize,
         .portable = !timed,
     };
-    return .{ .name = name, .run = poll, .admit = admit, .portable = true };
+    var result: kernel.Program = .{ .name = name, .run = poll, .admit = admit, .portable = true };
+    if (eq(name, "cat")) result.no_args_state_bytes = @sizeOf(Cat);
+    return result;
 }
 
 fn authorize(
@@ -209,8 +211,36 @@ fn finish(ctx: *kernel.Context, state: *State, env: []const utils.Entry) kernel.
 
 /// The host supplies the effective environment at use. The continuation retains no grants.
 pub fn pollWithEnv(ctx: *kernel.Context, env: []const utils.Entry) kernel.Action {
+    if (ctx.args.len == 0 and eq(ctx.name, "cat")) return streamCat(ctx);
     for (inspect.names) |key| if (eq(ctx.name, key)) return inspect.poll(ctx);
     return pollUtility(ctx, env, false);
+}
+
+// The kernel retains the last read across short writes. Zero awaits a read, and a
+// positive cursor denotes the first unacknowledged byte plus one.
+const Cat = u16;
+const chunk = @sizeOf(@FieldType(State, "input"));
+comptime {
+    std.debug.assert(chunk <= std.math.maxInt(Cat));
+}
+
+fn streamCat(ctx: *kernel.Context) kernel.Action {
+    if (ctx.state.len < @sizeOf(Cat) or ctx.broken) return .fail;
+    const cursor: *Cat = @ptrCast(ctx.state.ptr);
+    if (ctx.initial) return .{ .read = chunk };
+    if (ctx.eof) return .{ .exit = 0 };
+    if (ctx.input.len == 0 or ctx.input.len > chunk) return .fail;
+    var sent: u32 = 0;
+    if (cursor.* != 0) {
+        sent = utils.Stream.advance(cursor.* - 1, @intCast(ctx.input.len), ctx.count) catch
+            return .fail;
+        if (sent == ctx.input.len) {
+            cursor.* = 0;
+            return .{ .read = chunk };
+        }
+    }
+    cursor.* = @intCast(sent + 1);
+    return .{ .stdout = ctx.input[sent..] };
 }
 
 /// The stored registry links only the argument-free tag 1 cat continuation.

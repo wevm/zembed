@@ -3,6 +3,9 @@ const std = @import("std");
 const cursor = @import("cursor.zig");
 
 pub const Stream = extern struct {
+    /// A stage with a kernel-owned chunk advances the same cursor without a second buffer.
+    pub const advance = cursor.advance;
+
     total: u32 = 0,
     sent: u32 = 0,
     bytes: [16384]u8 = @splat(0),
