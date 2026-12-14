@@ -287,4 +287,8 @@ zig build fuzz-snapshot --fuzz=10K
 - [Frame and threshold state](../../../src/vm.zig), [dispatch](../../../src/run.zig) and [snapshot policy](../../../src/cell/cell.zig)
 - [Weak references, registry and collection indexes](../../../src/natives.zig)
 
+### Research
+
+[Collect before two large stores overlap](research/README.md)
+
 [Specs](../../README.md)

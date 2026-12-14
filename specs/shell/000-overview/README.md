@@ -123,4 +123,8 @@ binary input, error exits, cancellation and [deferred I/O](../../core/002-volume
 [POSIX shell commands](https://pubs.opengroup.org/onlinepubs/9799919799/utilities/V3_chap02.html)
 define expansion and redirection order. Section 2.9.2 assigns pipe endpoints before redirections.
 
+### Research
+
+[One host thread can drive a shell pipeline](research/README.md)
+
 [Specs](../../README.md)

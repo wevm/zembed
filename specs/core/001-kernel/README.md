@@ -352,4 +352,8 @@ including library data. Check the imports as well as the file size.
 [fuel]: https://github.com/bytecodealliance/wasmtime/blob/b3e41b606e082e98c8de485942a5543ed6800c8c/crates/wasmtime/src/runtime/store.rs#L1122-L1157
 [pipe]: https://github.com/gvisor/gvisor/blob/fd71ae9235f9c2e1aaf24aa2e1ab2f4076fc32b9/pkg/sentry/kernel/pipe/pipe.go#L272-L292
 
+### Research
+
+[A portable kernel schedules work it can describe](research/README.md)
+
 [Specs](../../README.md)

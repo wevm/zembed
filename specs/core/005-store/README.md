@@ -321,4 +321,8 @@ These checks cover process loss with a surviving database. They do not cover a p
 [order]: ../004-handoff/README.md#verification
 [takeover]: ../004-handoff/README.md#planned-handoff-and-crash-takeover
 
+### Research
+
+[One small decision can publish a large machine](research/README.md)
+
 [Specs](../../README.md)

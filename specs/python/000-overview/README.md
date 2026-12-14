@@ -87,4 +87,8 @@ establish package compatibility.
 - [Python's execution model](https://docs.python.org/3/reference/executionmodel.html#resolution-of-names) defines local scope across the entire block, including references before an assignment.
 - [Python's command line](https://docs.python.org/3/using/cmdline.html#interface-options) defines how each invocation selects the program and `sys.argv[0]`.
 
+### Research
+
+[Python needs a portable record of unfinished calls](research/README.md)
+
 [Specs](../../README.md)

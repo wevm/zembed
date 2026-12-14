@@ -180,4 +180,8 @@ zig build migration
 - [Cell envelope and ownership](../../../src/cell/cell.zig): `snapshot`, `thaw`, `writeWaiting`
 - [Stop transitions](../../../src/cell/cellrun.zig)
 
+### Research
+
+[Batch the work without changing the snapshot](research/README.md)
+
 [Specs](../../README.md)

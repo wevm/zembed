@@ -211,4 +211,8 @@ zig build budget
 - [Cell template](../../../src/cell/cell.zig): `realmHeap`, `create`, `start`
 - [Snapshot base check](../../../src/snapshot.zig): `readHeap`
 
+### Research
+
+[Three encodings serve different lifetimes](research/README.md)
+
 [Specs](../../README.md)

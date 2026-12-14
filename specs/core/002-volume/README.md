@@ -262,4 +262,8 @@ node "$consumer/files.ts"
 
 [slot]: ../005-store/README.md#private-edit-receipts
 
+### Research
+
+[A revision belongs to the bytes at lookup](research/README.md)
+
 [Specs](../../README.md)

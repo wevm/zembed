@@ -159,4 +159,8 @@ fuel with the uninterrupted run.
 [ECMA-262 execution contexts](https://tc39.es/ecma262/#sec-executable-code-and-execution-contexts)
 define the state that the engine must preserve when a call suspends.
 
+### Research
+
+[JavaScript must stay portable at every pause](research/README.md)
+
 [Specs](../../README.md)

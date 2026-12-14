@@ -215,4 +215,8 @@ zig build bench -- --filter session-numeric --rounds 12
 - [Array code](../../../src/builtins.js) and [specialized bodies](../../../src/array_loop.zig)
 - [Transient tiering](../014-transient-tiering/README.md) and [reconstructive execution](../022-reconstructive-execution/README.md)
 
+### Research
+
+[A fast loop must stop at the same instruction](research/README.md)
+
 [Specs](../../README.md)

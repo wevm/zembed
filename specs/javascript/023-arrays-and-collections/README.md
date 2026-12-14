@@ -194,4 +194,8 @@ zig build sim
 - [Collection index](../../../src/natives.zig), [iteration](../../../src/iter.zig) and [collector](../../../src/gc.zig): `probe`, `put`, `collectionNext`, `compact`, `ephemerons`
 - [Binary data](../024-binary-data/README.md) for fixed-width elements
 
+### Research
+
+[Index distance alone cannot bound array growth](research/README.md)
+
 [Specs](../../README.md)

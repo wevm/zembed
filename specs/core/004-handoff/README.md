@@ -327,4 +327,8 @@ Run the [cell transfer suite](../../../tests/sdk/parity.ts) separately from mach
 [chunked]: https://github.com/rivet-dev/agentos/blob/d980ae955be7dcacd77562cdfa6c4bcbe5285930/crates/vfs/src/engine/engines/chunked.rs#L147-L181
 [save]: https://github.com/rivet-dev/agentos/blob/d980ae955be7dcacd77562cdfa6c4bcbe5285930/crates/native-sidecar/src/plugins/chunked_sqlite.rs#L701-L723
 
+### Research
+
+[Recovery must preserve the next action](research/README.md)
+
 [Specs](../../README.md)

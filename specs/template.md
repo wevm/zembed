@@ -35,3 +35,5 @@
 <!-- Link directly to authoritative primary sources relevant to this spec. -->
 <!-- Prefer specific standards clauses, original papers or code from established implementations. -->
 <!-- For each source, explain in one sentence which design choice it informs and why. -->
+
+<!-- Under ### Research, link the design paper in research/README.md, not its supporting experiments. -->

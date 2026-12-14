@@ -156,4 +156,8 @@ in the deterministic simulation. Check reclaimable space against live references
 [description]: https://github.com/rivet-dev/agentos/blob/181205c73e9a8bd6bc6a5fc0657579861578d3b4/crates/vm-kernel/src/fd_table.rs#L426-L435
 [counter]: https://github.com/rivet-dev/agentos/blob/181205c73e9a8bd6bc6a5fc0657579861578d3b4/crates/vm-kernel/src/fd_table.rs#L179-L189
 
+### Research
+
+[A private filesystem should move only the bytes an operation needs](research/README.md)
+
 [Specs](../../README.md)

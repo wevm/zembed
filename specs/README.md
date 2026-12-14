@@ -1,5 +1,9 @@
 # Specs
 
+Each chapter defines a contract. Its research paper explains the design choices and tradeoffs.
+Start with [the machine](core/000-overview/research/), [private storage](core/003-files/research/)
+or [JavaScript](javascript/000-overview/research/). Each paper ends with the evidence behind it.
+
 ## Core
 
 - [000 · Machine overview](core/000-overview/README.md)

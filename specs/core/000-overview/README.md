@@ -155,4 +155,8 @@ a repeatable regression or a missing comparison. A faster workload cannot offset
 [AgentOS](https://github.com/rivet-dev/agentos/blob/181205c73e9a8bd6bc6a5fc0657579861578d3b4/crates/vm-kernel/src/command_registry.rs#L46-L83)
 maps names to drivers. Zembed rejects collisions so registration order cannot change authority.
 
+### Research
+
+[Share the workspace, load interpreters separately](research/README.md)
+
 [Specs](../../README.md)

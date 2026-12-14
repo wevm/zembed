@@ -4,7 +4,7 @@ Follow the [Uphill rules](.agents/uphill/rules.md), which `uphill rules --write`
 
 Zembed is an embeddable OS for agent harnesses. `Os` runs JavaScript in a fresh cell with scoped tools and limits. The standalone engine does no I/O and takes every buffer from its host. The [machine overview](specs/core/000-overview/) separates the SDK from proposed contracts.
 
-> **Update this file after a lesson.** When a correction, a new convention, or a hard-won fact comes up during work, add it to the section that owns it in the same change. A fact that cost an hour to learn belongs in **Learned facts** at the end.
+> **Keep lessons with their subject.** Update this file for workflow corrections and conventions in the same change. Put hard-won tool and environment facts in **Learned facts**. Keep design research with the [specs](#documents).
 
 ## Commands
 
@@ -377,6 +377,8 @@ Apply its writing rules, not its dictionary.
 
 - Headings use sentence case. Headings in `AGENTS.md` are short labels. No questions or gerunds.
 - **Specs.** Follow `specs/template.md`. Define observable behavior independently of test cases. Turn downstream requirements into machine or program contracts without naming or linking the consuming harness.
+- **Research.** Link the chapter's `research/README.md` under `### Research` in its references. Open the paper with the design problem, the alternatives and why one fits. Explain its tradeoffs and what would change the recommendation. Keep guarantees in the spec.
+- **Evidence.** Put sources, experiments and measurements under `## Evidence` at the end of the paper. Link longer studies in `research/evidence/` from that section. Cite primary sources and revisions. Include the workload, controls, results, limits and reproduction steps. Distinguish prototypes from SDK behavior.
 - `README.md` opens with Overview, Quick Prompt, Usage, Installation, Programs and Comparison. Copy Usage from `bindings/ts/examples/os.ts` starting at the imports. Put one install command per SDK in Installation. Group comparisons by program.
 - **Programs.** Define each program in the README table. Mention Code Mode for JavaScript. List bare export names under Register. Reserve calls and use cases for examples. Mark implemented APIs with ✅ and proposed APIs with 🔜.
 - **Usage examples.** Each TypeScript example must stand alone. Include imports, `await using os = await Os.create({ ... })` with inline options and the program or tool call. Copy each `zig` block verbatim from a program in `examples/`.

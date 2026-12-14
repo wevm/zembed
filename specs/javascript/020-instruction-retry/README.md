@@ -211,4 +211,8 @@ zig build spec lab -Dpackets=cellrun -Dtla2tools="$JAR" -Djava="$(command -v jav
 - [Match debit](../../../src/strings.zig): `chargeMatch`
 - [Host entry](../../../src/execution.zig), [job entry](../../../src/promise.zig) and [snapshot boundary](../../../src/snapshot.zig)
 
+### Research
+
+[An await can repeat observable work on retry](research/README.md)
+
 [Specs](../../README.md)

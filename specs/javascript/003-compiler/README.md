@@ -161,4 +161,8 @@ zig build jsmod
 - [Local rewrites](../../../src/peephole.zig) and [heap publication](../../../src/execution.zig): `compile`, `newClosure`
 - [Module linker](../../../src/module.zig) and [module evaluation](../012-modules/README.md)
 
+### Research
+
+[The same tokens can mean a comparison or a call](research/README.md)
+
 [Specs](../../README.md)

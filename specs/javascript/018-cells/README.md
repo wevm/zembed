@@ -134,4 +134,8 @@ On Rust's `wasm32-unknown-unknown` target, install [`WasmHost`](../../../binding
 
 jxom approved laws C1 to C7 on 2026-12-08. A change to a law reopens its model, code and mutations.
 
+### Research
+
+[A new turn and a resumed turn preserve different state](research/README.md)
+
 [Specs](../../README.md)
