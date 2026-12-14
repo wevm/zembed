@@ -546,14 +546,14 @@ pub fn build(b: *std.Build) void {
     examples.dependOn(test_utils);
     check.dependOn(&utility_example.step);
     const shell_tests = b.step("test:shell", "Run private shell transcripts");
-    const cuts = b.addExecutable(.{ .name = "shell-cuts", .root_module = b.createModule(.{
+    const shell_cuts = b.addExecutable(.{ .name = "shell-cuts", .root_module = b.createModule(.{
         .root_source_file = b.path("tests/sim/shell.zig"),
         .target = target,
         .optimize = optimize,
         .imports = &.{ .{ .name = "shell", .module = shell }, .{ .name = "files", .module = volume } },
     }) });
-    shell_tests.dependOn(&parallel(b.addRunArtifact(cuts)).step);
-    check.dependOn(&cuts.step);
+    shell_tests.dependOn(&parallel(b.addRunArtifact(shell_cuts)).step);
+    check.dependOn(&shell_cuts.step);
     const exchange = parallel(b.addSystemCommand(&.{ "node", "--no-warnings" }));
     exchange.addFileArg(b.path("tests/sim/shell_exchange.mjs"));
     for ([_]bool{ false, true }) |bare| {
