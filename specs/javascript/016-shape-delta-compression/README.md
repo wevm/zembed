@@ -195,4 +195,8 @@ zig build cell-metrics
 - [Byte codec](../../../src/lz.zig): `compress`, `writeSequence`, `decompress`, `copyMatch`
 - [Realm image filter](../../../src/zembed.zig): `filterImage` uses different predictors and a 512-candidate compression search for images.
 
+### Research
+
+[Word differences between heap cells improve byte compression](research/README.md)
+
 [Specs](../../README.md)

@@ -230,4 +230,8 @@ zig build sim
 - [Number conversion](../../../src/number.zig) and [method argument checks](../../../src/natives.zig)
 - [BigInt arithmetic, limits and charges](../../../src/bigint.zig) and [cell execution](../018-cells/README.md)
 
+### Research
+
+[One discarded bit can change a BigInt conversion](research/README.md)
+
 [Specs](../../README.md)

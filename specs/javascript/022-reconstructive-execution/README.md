@@ -184,4 +184,8 @@ zig build bench -- --filter app- --rounds 3
 - [Predicate evaluator](../../../src/array_loop.zig): `prepare`, `every`, `predicate`
 - [Transient tiering](../014-transient-tiering/README.md), [fuel](../013-fuel/README.md) and [loop specialization](../021-loop-specialization/README.md)
 
+### Research
+
+[One ordinary loop iteration can reconstruct a live result](research/README.md)
+
 [Specs](../../README.md)

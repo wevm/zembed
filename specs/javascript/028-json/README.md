@@ -239,4 +239,8 @@ zig build cell-metrics
 - [Regular expression scratch](../027-regular-expressions/README.md)
 - ECMA-262 §25.5, the JSON object. The test262 corpus revision is `7ab7fafa`.
 
+### Research
+
+[Repeated JSON parses need fresh nested objects](research/README.md)
+
 [Specs](../../README.md)

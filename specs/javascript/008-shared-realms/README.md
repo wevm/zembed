@@ -175,4 +175,8 @@ zig build cell-memory -Dcells=10000
 - [Cell storage](../../../src/cell/cell.zig): `mapLinux`, `fileOffset`, `create`, `recycle`
 - [Snapshot overlay](../../../src/snapshot.zig): `nextRun`, `writeRealm`, `readHeap`
 
+### Research
+
+[Private prototype writes in a shared JavaScript realm image](research/README.md)
+
 [Specs](../../README.md)

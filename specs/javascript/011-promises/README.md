@@ -85,4 +85,8 @@ zig build jsdiff
 
 jxom approved laws J1 to J5 on 2026-12-08. A change to a law reopens its model, code and mutations.
 
+### Research
+
+[Job order when `await` receives a settled promise](research/README.md)
+
 [Specs](../../README.md)

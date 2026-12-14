@@ -168,4 +168,8 @@ without replacing handlers. A denied call in a batch prevents dispatch of the en
 - [Restore validation](../030-restore-validation/README.md)
 - [Shared TLC runner](../../../tools/tlc.zig)
 
+### Research
+
+[A tighter fuel limit after restore must account for prior work](research/README.md)
+
 [Specs](../../README.md)

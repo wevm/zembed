@@ -249,4 +249,8 @@ zig build cell-metrics
 - [Methods and byte scans](../../../src/strings.zig), [iteration](../../../src/iter.zig) and [number conversion](../025-numbers/README.md)
 - [Join and indexing](../../../src/vm.zig), [addition](../../../src/ops.zig) and [dispatch and retry](../../../src/run.zig)
 
+### Research
+
+[Equal bytes can encode distinct JavaScript string constants](research/README.md)
+
 [Specs](../../README.md)

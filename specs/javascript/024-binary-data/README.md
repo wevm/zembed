@@ -209,4 +209,8 @@ zig build migration
 - [Heap cells](../../../src/heap.zig), [reference tracing](../../../src/gc.zig) and [snapshot storage](../../../src/snapshot.zig)
 - [Arrays and collections](../023-arrays-and-collections/README.md) for arrays of JavaScript values
 
+### Research
+
+[Fuel stops in strided byte loops](research/README.md)
+
 [Specs](../../README.md)

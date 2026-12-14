@@ -160,4 +160,8 @@ zig build migration
 - [Loop paths](../../../src/loop.zig), [array paths](../../../src/array_loop.zig) and [trace execution](../../../src/trace.zig)
 - [Promises and the job queue](../011-promises/README.md)
 
+### Research
+
+[Guard failure partway through a property chain](research/README.md)
+
 [Specs](../../README.md)

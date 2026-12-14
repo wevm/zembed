@@ -198,4 +198,8 @@ zig build bench -- --filter session-store --rounds 12
 - [Native process lifetime](../../../src/cell/main.zig): `fresh`, `retire`
 - [Run transitions](../../../src/cell/cellrun.zig) and [protocol model](../018-cells/tla/Cellrun.tla)
 
+### Research
+
+[Reusing a compiled module when the session store changes](research/README.md)
+
 [Specs](../../README.md)

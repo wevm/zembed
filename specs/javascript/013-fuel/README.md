@@ -158,4 +158,8 @@ zig build mutate -Dpackets=sim-zembed
 - [Cells](../018-cells/README.md) and [job queue](../011-promises/README.md)
 - [Loop specialization](../021-loop-specialization/README.md) and [reconstructive execution](../022-reconstructive-execution/README.md)
 
+### Research
+
+[Fuel conservation across indivisible work and allocation retries](research/README.md)
+
 [Specs](../../README.md)

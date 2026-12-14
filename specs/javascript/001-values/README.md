@@ -173,4 +173,8 @@ zig build test
 - [Binary loads](../../../src/typed.zig), [integer digits](../../../src/bigint.zig) and [constant tables](../../../src/compiler.zig)
 - [Local reads](../../../src/run.zig), [snapshot fields](../../../src/snapshot.zig) and [reference checks](../../../src/gc.zig)
 
+### Research
+
+[NaN payloads at the boundary between numbers and heap references](research/README.md)
+
 [Specs](../../README.md)

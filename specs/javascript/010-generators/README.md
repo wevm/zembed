@@ -218,4 +218,8 @@ zig build test262 -Dtest262=vendor/test262 -Dtest262-only=language/expressions/y
 - [Loop decoder](../../../src/loop.zig): `exchange`, `feedback`
 - [Async methods](../../../src/builtins.js): `asyncRequest`, `asyncDrain`, `asyncInner`, `asyncResume`, `asyncSettle`
 
+### Research
+
+[Generator suspension across changes in caller depth](research/README.md)
+
 [Specs](../../README.md)

@@ -192,4 +192,8 @@ zig build proofs -Dlean="$(command -v lean)"
 - [Native dispatch](../../../src/builtins.zig): `callNative`, `redirect`, `save`, `callRewritten`
 - [Host entry and completion](../../../src/execution.zig): `call`, `finish`. [Resume](../../../src/zembed.zig): `proceed`
 
+### Research
+
+[Return values across nested iterator cleanup](research/README.md)
+
 [Specs](../../README.md)

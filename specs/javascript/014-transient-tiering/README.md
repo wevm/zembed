@@ -159,4 +159,8 @@ zig build sim
 - [Frames and sites](../../../src/vm.zig) and [snapshot fields](../../../src/snapshot.zig)
 - [Loop specialization](../021-loop-specialization/README.md) and [reconstructive execution](../022-reconstructive-execution/README.md)
 
+### Research
+
+[Portable checkpoints without serialized optimization state](research/README.md)
+
 [Specs](../../README.md)

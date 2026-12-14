@@ -152,4 +152,8 @@ zig build jsdiff -Djscase=register-leaf-guards
 - [Frame representation](../../../src/vm.zig) and [dispatch](../../../src/run.zig): `Frame`, `enter`, `registerEnd`
 - [Local root analysis](../../../src/liveness.zig): `prune`
 
+### Research
+
+[Frame-relative registers for resumable JavaScript](research/README.md)
+
 [Specs](../../README.md)

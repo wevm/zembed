@@ -209,4 +209,8 @@ zig build cell-metrics
 - [Instruction retry](../../../src/run.zig) and [cell budgets](../018-cells/README.md)
 - ECMA-262 §§22.1.3, 22.2 and Annex B. The test262 corpus revision is `7ab7fafa`.
 
+### Research
+
+[Reusing regular expression matches without changing captures or fuel](research/README.md)
+
 [Specs](../../README.md)

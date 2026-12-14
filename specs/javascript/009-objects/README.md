@@ -170,4 +170,8 @@ zig build sim
 - [Guarded reads](../../../src/run.zig) and [key enumeration](../../../src/iter.zig): `inherited`, `siteValue`, `ownKeys`
 - [Arrays and collections](../023-arrays-and-collections/README.md) and [binary data](../024-binary-data/README.md)
 
+### Research
+
+[Constant-space lookup for consecutive numeric properties](research/README.md)
+
 [Specs](../../README.md)

@@ -167,4 +167,8 @@ zig build examples migration sim
 - [VM state](../../../src/vm.zig), [collector roots](../../../src/gc.zig) and [job drain](../../../src/promise.zig)
 - [Promise jobs](../011-promises/README.md) and [fuel](../013-fuel/README.md)
 
+### Research
+
+[The gap between a tool effect and its receipt](research/README.md)
+
 [Specs](../../README.md)

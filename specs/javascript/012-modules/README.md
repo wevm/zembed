@@ -88,4 +88,8 @@ zig build jsmod
 
 jxom approved laws M1 to M5 on 2026-12-09. A change to a law reopens its model, code and mutations.
 
+### Research
+
+[Promise identity in cyclic module evaluation](research/README.md)
+
 [Specs](../../README.md)

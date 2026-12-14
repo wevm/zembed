@@ -203,4 +203,8 @@ zig build cell-metrics
 - [Cell memory policy](../../../src/cell/cell.zig): `Layout.plan`, `mapRealm`, `startPopulating`
 - [Image partition and cell traversal](../../../src/gc.zig): `partitionImage`, `fields`, `inlineProps`
 
+### Research
+
+[Heap capacity and resident memory under allocation churn](research/README.md)
+
 [Specs](../../README.md)

@@ -163,4 +163,8 @@ zig build migration
 - [Depth propagation](../../../src/registers.zig) and [restore checks](../../../src/restore.zig): `Graph.solve`, `Program.check`, `Program.edges`
 - [Dispatch](../019-dispatch/README.md) and [instruction handlers](../../../src/run.zig)
 
+### Research
+
+[Arithmetic fusion when operand conversion can call JavaScript](research/README.md)
+
 [Specs](../../README.md)

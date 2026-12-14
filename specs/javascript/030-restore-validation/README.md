@@ -229,4 +229,8 @@ zig build proofs -Dlean="$(command -v lean)"
 - [Instruction effects](../../../src/bytecode.zig) and [activation layout](../../../src/activation.zig)
 - [Host agreement](../../../src/cell/cell.zig): `Cell.thaw`
 
+### Research
+
+[A valid checksum cannot identify an instruction boundary](research/README.md)
+
 [Specs](../../README.md)
