@@ -1,0 +1,6 @@
+Python	python	-
+Python	python-witness-limit	WitnessLimit
+Python	python-mutation-overwrite	Exclusive
+Python	python-mutation-wrap	Fresh
+Python	python-mutation-wrong	Matches
+Python	python-mutation-duplicate	Once

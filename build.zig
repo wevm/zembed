@@ -68,6 +68,9 @@ const packets = [_]Packet{
     .{ .name = "modules", .dir = "specs/javascript/012-modules", .labs = &.{
         .{ .config = "modules-lab", .args = &.{"2"} },
     }, .module = "src/zembed.zig" },
+    .{ .name = "python", .dir = "specs/python/009-delivery", .labs = &.{
+        .{ .config = "python", .args = &.{"4"} },
+    }, .module = "src/python/delivery.zig" },
 };
 
 const Images = struct { stored: *std.Build.Module, compressed: *std.Build.Module };
@@ -168,6 +171,7 @@ pub fn build(b: *std.Build) void {
         .imports = &.{
             .{ .name = "backend", .module = cell },
             .{ .name = "files", .module = b.createModule(.{ .root_source_file = b.path("src/files/volume.zig") }) },
+            .{ .name = "python_vm", .module = b.createModule(.{ .root_source_file = b.path("src/python/root.zig") }) },
         },
     });
     const zembed_cell = b.addExecutable(.{ .name = "zembed-cell", .root_module = b.createModule(.{ .root_source_file = b.path("src/cell/main.zig"), .target = target, .optimize = optimize, .imports = &.{.{ .name = "backend", .module = cell }} }) });
@@ -217,6 +221,32 @@ pub fn build(b: *std.Build) void {
     fs_step.dependOn(&b.addInstallBinFile(fs_wasm, "zembed-fs.wasm").step);
     wasm_step.dependOn(fs_step);
     b.addNamedLazyPath("zembed-fs.wasm", fs_wasm);
+    const python = b.addExecutable(.{ .name = "zembed-python", .root_module = b.createModule(.{
+        .root_source_file = b.path("src/python/main.zig"),
+        .target = target,
+        .optimize = optimize,
+        .strip = strip,
+    }) });
+    b.step("python", "Install the Python comparison host").dependOn(&b.addInstallArtifact(python, .{}).step);
+    const py = b.addExecutable(.{ .name = "zembed-python", .root_module = b.createModule(.{
+        .root_source_file = b.path("src/python/bridge.zig"),
+        .target = b.resolveTargetQuery(.{ .cpu_arch = .wasm32, .os_tag = .freestanding }),
+        .optimize = .ReleaseSmall,
+        .single_threaded = true,
+        .strip = true,
+        .unwind_tables = .none,
+    }) });
+    py.entry = .disabled;
+    py.rdynamic = true;
+    py.stack_size = 512 << 10;
+    const reduce = b.addSystemCommand(&.{ wasm_opt, "-Oz", "--strip-debug", "--strip-producers", "--all-features" });
+    reduce.addArtifactArg(py);
+    reduce.addArg("-o");
+    const py_wasm = reduce.addOutputFileArg("zembed-python.wasm");
+    const py_step = b.step("wasm-python", "Build the standalone Python interpreter");
+    py_step.dependOn(&b.addInstallBinFile(py_wasm, "zembed-python.wasm").step);
+    wasm_step.dependOn(py_step);
+    b.addNamedLazyPath("zembed-python.wasm", py_wasm);
     // A consumer installs the module under its own name: `dependency.namedLazyPath("zembed-cell.wasm")`.
     b.addNamedLazyPath("zembed-cell.wasm", cell_wasm);
 
@@ -276,7 +306,7 @@ pub fn build(b: *std.Build) void {
 
     // Each program in examples/, built against the public modules and run.
     const examples = b.step("examples", "Build and run each example");
-    for ([_][]const u8{ "evaluate", "cell", "sdk", "os", "files", "hello" }) |name| {
+    for ([_][]const u8{ "evaluate", "cell", "sdk", "os", "files", "hello", "python" }) |name| {
         const exe = b.addExecutable(.{ .name = b.fmt("example-{s}", .{name}), .root_module = b.createModule(.{ .root_source_file = b.path(b.fmt("examples/{s}.zig", .{name})), .target = target, .optimize = optimize, .imports = &.{ .{ .name = "zembed", .module = zembed }, .{ .name = "cell", .module = cell }, .{ .name = "sdk", .module = sdk } } }) });
         check.dependOn(&exe.step);
         examples.dependOn(&parallel(b.addRunArtifact(exe)).step);

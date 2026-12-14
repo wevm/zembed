@@ -1,0 +1,471 @@
+//! A bounded Python machine. Frames survive slices and host waits, never process loss.
+//! The supported subset uses signed 64-bit integers and finite text streams.
+const std = @import("std");
+const v = @import("value.zig");
+const bc = @import("code.zig");
+const compiler = @import("compiler.zig");
+const ops = @import("ops.zig");
+const calls = @import("calls.zig");
+const delivery = @import("delivery.zig");
+const Value = v.Value;
+const Bytes = []const u8;
+pub const Error = v.Error;
+pub const Options = struct {
+    argv: []const Bytes,
+    stdin: Bytes = "",
+    fuel: u64 = 10_000_000,
+    packages: []const Bytes = &.{},
+};
+pub const Request = struct {
+    id: u32,
+    kind: enum { read, write, append },
+    path: Bytes,
+    data: Bytes = "",
+};
+pub const Reply = union(enum) { ok: Bytes, missing, denied, uncertain };
+pub const Result = struct { stdout: Bytes, stderr: Bytes, code: u8 };
+pub const Stop = union(enum) { paused, request: Request, done: Result };
+const Wait = union(enum) { script, source: Bytes, read: *v.File, result: Value };
+const Names = struct {
+    items: [128]v.Entry = undefined,
+    len: u32 = 0,
+
+    fn get(self: *const Names, key: Bytes) ?Value {
+        for (self.items[0..self.len]) |entry| if (eq(entry.key, key)) return entry.value;
+        return null;
+    }
+
+    fn put(self: *Names, key: Bytes, value: Value) Error!void {
+        for (self.items[0..self.len]) |*entry| {
+            if (eq(entry.key, key)) {
+                entry.value = value;
+                return;
+            }
+        }
+        if (self.len == self.items.len) return error.LimitExceeded;
+        self.items[self.len] = .{ .key = key, .value = value };
+        self.len += 1;
+    }
+};
+const Frame = struct {
+    pc: u32,
+    base: u32,
+    handlers: u32,
+    files: u32,
+    globals: u32,
+    function: bool = false,
+    local: Names = .{},
+};
+const Handler = struct { pc: u32, depth: u32, sp: u32, files: u32 };
+const Module = struct { name: Bytes, names: Names = .{}, ready: bool = false };
+const Reduction = struct { input: Value, pos: i64, len: i64, total: Value };
+const Stream = struct {
+    buf: [65536]u8 = undefined,
+    len: u32 = 0,
+
+    pub fn write(self: *Stream, data: Bytes) Error!void {
+        if (data.len > self.buf.len - self.len) return error.LimitExceeded;
+        @memcpy(self.buf[self.len..][0..data.len], data);
+        self.len += @intCast(data.len);
+    }
+};
+
+pub fn eq(a: Bytes, b: Bytes) bool {
+    return std.mem.eql(u8, a, b);
+}
+
+pub const Machine = struct {
+    heap: [2 << 20]u8 = undefined,
+    arena: std.heap.FixedBufferAllocator = undefined,
+    alloc: std.mem.Allocator = undefined,
+    fuel: u64,
+    code: bc.Code = .{},
+    pc: u32 = 0,
+    stack: [1024]Value = undefined,
+    sp: u32 = 0,
+    frames: [64]Frame = undefined,
+    depth: u32 = 0,
+    handlers: [128]Handler = undefined,
+    hp: u32 = 0,
+    files: [128]*v.File = undefined,
+    fp: u32 = 0,
+    modules: [32]Module = undefined,
+    count: u32 = 1,
+    owners: [16384]u32 = undefined,
+    argv: []Value = &.{},
+    stdin: Bytes = "",
+    packages: []const Bytes = &.{},
+    plot: ?[]const Value = null,
+    stdout: Stream = .{},
+    stderr: Stream = .{},
+    status: ?u8 = null,
+    ticket: delivery.State = .{},
+    request: Request = undefined,
+    wait: Wait = undefined,
+    reduction: ?Reduction = null,
+
+    /// Keep the machine at a stable address. All returned slices expire at the next init.
+    pub fn init(self: *Machine, options: Options) Error!void {
+        self.* = .{ .fuel = options.fuel };
+        self.arena = .init(&self.heap);
+        self.alloc = self.arena.allocator();
+        self.modules[0] = .{ .name = "__main__" };
+        self.frames[0] = .{ .pc = 0, .base = 0, .handlers = 0, .files = 0, .globals = 0 };
+        self.start(options) catch |err| self.fail(err);
+    }
+
+    fn start(self: *Machine, options: Options) Error!void {
+        const args = options.argv;
+        if (args.len == 0 or (!eq(args[0], "python") and !eq(args[0], "python3")))
+            return error.PermissionError;
+        const packages = try self.alloc.alloc(Bytes, options.packages.len);
+        for (packages, options.packages) |*package, name| package.* = try self.alloc.dupe(u8, name);
+        self.packages = packages;
+        const arg = if (args.len > 1) args[1] else "";
+        const command = eq(arg, "-c");
+        const module = eq(arg, "-m");
+        const skip: u32 = if (command or module) 3 else @min(2, @as(u32, @intCast(args.len)));
+        if (args.len < skip or (!command and !module and arg.len > 1 and arg[0] == '-')) {
+            try self.stderr.write("invalid Python invocation\n");
+            self.status = 2;
+            return;
+        }
+        const path = if (module) try self.modulePath(args[2]) else try self.alloc.dupe(u8, arg);
+        self.argv = try self.alloc.alloc(Value, args.len - skip + 1);
+        self.argv[0] = .{ .str = path };
+        for (args[skip..], self.argv[1..]) |a, *out| out.* = .{ .str = try self.alloc.dupe(u8, a) };
+        try self.modules[0].names.put("__name__", .{ .str = "__main__" });
+        if (command or module or (path.len != 0 and !eq(path, "-"))) {
+            self.stdin = try self.alloc.dupe(u8, options.stdin);
+            if (!command) {
+                try self.modules[0].names.put("__file__", .{ .str = path });
+                return self.issue(.read, path, "", .script);
+            }
+        }
+        try self.compile(if (command) args[2] else options.stdin, 0);
+    }
+
+    fn modulePath(self: *Machine, name: Bytes) Error!Bytes {
+        if (name.len == 0 or name.len > 255) return error.ImportError;
+        const path = try self.alloc.print("{s}.py", .{name});
+        for (path[0..name.len], 0..) |*c, i| {
+            if (c.* == '.') {
+                if (i == 0 or path[i - 1] == '/' or i + 1 == name.len) return error.ImportError;
+                c.* = '/';
+            } else if (!std.ascii.isAlphanumeric(c.*) and c.* != '_') return error.ImportError;
+        }
+        return path;
+    }
+
+    fn compile(self: *Machine, text: Bytes, owner: u32) Error!void {
+        if (text.len > 65536) return error.LimitExceeded;
+        try self.charge(text.len);
+        const start_pc = self.code.len;
+        errdefer self.code.len = start_pc;
+        try compiler.compile(self.alloc, try self.alloc.dupe(u8, text), &self.code);
+        @memset(self.owners[start_pc..self.code.len], owner);
+        self.pc = start_pc;
+    }
+
+    pub fn charge(self: *Machine, n: u64) Error!void {
+        if (n > self.fuel) {
+            self.fuel = 0;
+            return error.LimitExceeded;
+        }
+        self.fuel -= n;
+    }
+
+    pub fn issue(self: *Machine, kind: @FieldType(Request, "kind"), path: Bytes, data: Bytes, wait: Wait) Error!void {
+        if (path.len == 0 or path.len > 4096 or data.len > 65536) return error.LimitExceeded;
+        try self.charge(path.len + data.len);
+        self.request = .{ .id = try self.ticket.issue(), .kind = kind, .path = path, .data = data };
+        self.wait = wait;
+    }
+
+    pub fn @"resume"(self: *Machine, id: u32, reply: Reply) Error!void {
+        try self.ticket.accept(id);
+        self.finish(reply) catch |err| self.fail(err);
+    }
+
+    fn finish(self: *Machine, reply: Reply) Error!void {
+        const bytes = switch (reply) {
+            .denied => return error.PermissionError,
+            .missing => return if (self.wait == .source) error.ModuleNotFoundError else error.FileNotFoundError,
+            .uncertain => return error.Uncertain,
+            .ok => |data| data,
+        };
+        switch (self.wait) {
+            .script => try self.compile(bytes, 0),
+            .source => |name| {
+                if (self.count == self.modules.len) return error.LimitExceeded;
+                const index = self.count;
+                self.modules[index] = .{ .name = name };
+                try self.modules[index].names.put("__name__", .{ .str = name });
+                try self.modules[index].names.put("__file__", .{ .str = self.request.path });
+                try self.enter(index);
+                self.count += 1;
+                try self.compile(bytes, index);
+            },
+            .read => |file| {
+                if (bytes.len > 65536) return error.LimitExceeded;
+                try self.charge(bytes.len);
+                file.data = try self.alloc.dupe(u8, bytes);
+                try self.push(.{ .file = file });
+            },
+            .result => |value| try self.push(value),
+        }
+    }
+
+    fn enter(self: *Machine, owner: u32) Error!void {
+        if (self.depth + 1 == self.frames.len) return error.LimitExceeded;
+        self.depth += 1;
+        self.frames[self.depth] = .{ .pc = self.pc, .base = self.sp, .handlers = self.hp, .files = self.fp, .globals = owner };
+    }
+
+    fn closeTo(self: *Machine, n: u32) void {
+        while (self.fp > n) {
+            self.fp -= 1;
+            self.files[self.fp].closed = true;
+        }
+    }
+
+    fn leave(self: *Machine) void {
+        const frame = &self.frames[self.depth];
+        self.pc = frame.pc;
+        self.sp = frame.base;
+        self.hp = frame.handlers;
+        self.closeTo(frame.files);
+        self.depth -= 1;
+    }
+
+    fn fail(self: *Machine, err: Error) void {
+        self.reduction = null;
+        if (self.hp > 0 and err != error.LimitExceeded and err != error.Uncertain and err != error.OutOfMemory) {
+            const handler = self.handlers[self.hp - 1];
+            while (self.depth > handler.depth) self.leave();
+            self.hp -= 1;
+            self.closeTo(handler.files);
+            self.pc = handler.pc;
+            self.sp = handler.sp;
+            self.stack[self.sp] = .{ .exception = err };
+            self.sp += 1;
+            return;
+        }
+        self.stderr.write(@errorName(err)) catch {};
+        self.stderr.write("\n") catch {};
+        self.status = 1;
+    }
+
+    pub fn run(self: *Machine, slice: u64) Stop {
+        const floor = self.fuel -| slice;
+        while (self.status == null and !self.ticket.pending) {
+            if (self.fuel == 0) {
+                self.fail(error.LimitExceeded);
+                break;
+            }
+            if (self.fuel <= floor) return .paused;
+            self.fuel -= 1;
+            if (self.reduction) |*sum| {
+                self.reduce(sum) catch |err| self.fail(err);
+            } else self.step() catch |err| self.fail(err);
+        }
+        if (self.ticket.pending) return .{ .request = self.request };
+        return .{ .done = .{ .stdout = self.stdout.buf[0..self.stdout.len], .stderr = self.stderr.buf[0..self.stderr.len], .code = self.status.? } };
+    }
+
+    fn reduce(self: *Machine, sum: *Reduction) Error!void {
+        if (sum.pos == sum.len) {
+            const total = sum.total;
+            self.reduction = null;
+            return self.push(total);
+        }
+        const item = try ops.index(sum.input, .{ .int = sum.pos });
+        sum.total = try ops.binary(self, "+", sum.total, item);
+        sum.pos += 1;
+    }
+
+    pub fn push(self: *Machine, value: Value) Error!void {
+        if (self.sp == self.stack.len) return error.LimitExceeded;
+        self.stack[self.sp] = value;
+        self.sp += 1;
+    }
+
+    fn take(self: *Machine, n: u32) Error![]Value {
+        if (n > self.sp - self.frames[self.depth].base) return error.RuntimeError;
+        self.sp -= n;
+        return self.stack[self.sp..][0..n];
+    }
+
+    fn pop(self: *Machine) Error!Value {
+        return (try self.take(1))[0];
+    }
+
+    fn step(self: *Machine) Error!void {
+        if (self.pc >= self.code.len) return error.RuntimeError;
+        const ins = self.code.instructions[self.pc];
+        self.pc += 1;
+        const arg = ins.arg;
+        const text = ins.text;
+        switch (ins.op) {
+            .none => try self.push(.none),
+            .integer => try self.push(.{ .int = std.fmt.parseInt(i64, text, 10) catch return error.OverflowError }),
+            .float => try self.push(.{ .float = std.fmt.parseFloat(f64, text) catch return error.ValueError }),
+            .boolean => try self.push(.{ .boolean = arg != 0 }),
+            .string => try self.push(.{ .str = text }),
+            .pop => _ = try self.pop(),
+            .dup => {
+                const top = try self.pop();
+                try self.push(top);
+                try self.push(top);
+            },
+            .list => try self.push(.{ .list = try self.alloc.dupe(Value, try self.take(arg)) }),
+            .dict => {
+                const items = try self.take(arg * 2);
+                const entries = try self.alloc.alloc(v.Entry, arg);
+                for (entries, 0..) |*entry, i| {
+                    if (items[i * 2] != .str) return error.TypeError;
+                    entry.* = .{ .key = items[i * 2].str, .value = items[i * 2 + 1] };
+                }
+                try self.push(.{ .dict = entries });
+            },
+            .binary => {
+                const b = try self.pop();
+                try self.push(try ops.binary(self, text, try self.pop(), b));
+            },
+            .unary => try self.push(try ops.unary(text, try self.pop())),
+            .index => {
+                const key = try self.pop();
+                try self.push(try ops.index(try self.pop(), key));
+            },
+            .set_index => return error.TypeError,
+            .jump => self.pc = arg,
+            .jump_false => if (!ops.truth(try self.pop())) {
+                self.pc = arg;
+            },
+            .iter => {
+                const value = try self.pop();
+                const iter = try self.alloc.create(v.Iterator);
+                iter.* = .{ .input = value, .len = try ops.len(value) };
+                try self.push(.{ .iterator = iter });
+            },
+            .next => {
+                const top = try self.pop();
+                if (top != .iterator) return error.TypeError;
+                const it = top.iterator;
+                if (it.pos == it.len) {
+                    self.pc = arg;
+                    return;
+                }
+                try self.push(top);
+                try self.push(try ops.index(it.input, .{ .int = it.pos }));
+                it.pos += 1;
+            },
+            else => try self.control(ins),
+        }
+    }
+
+    fn control(self: *Machine, ins: bc.Instruction) Error!void {
+        const frame = &self.frames[self.depth];
+        const globals = &self.modules[frame.globals].names;
+        const names = if (frame.function) &frame.local else globals;
+        const text = ins.text;
+        switch (ins.op) {
+            .store => try names.put(text, try self.pop()),
+            .load_local => try self.push(names.get(text) orelse return error.UnboundLocalError),
+            .load => try self.push(names.get(text) orelse globals.get(text) orelse try calls.lookup(text)),
+            .attribute => try self.attribute(try self.pop(), text),
+            .function => {
+                try self.push(.{ .function = self.pc });
+                self.pc = ins.arg;
+            },
+            .call => {
+                const args = try self.take(ins.arg);
+                const target = try self.pop();
+                if (target == .function) return self.invoke(target.function, args);
+                try calls.invoke(self, target, args, text);
+            },
+            .ret => {
+                const result = try self.pop();
+                if (self.depth == 0) return error.SyntaxError;
+                self.leave();
+                try self.push(result);
+            },
+            .import_module => try self.loadModule(text),
+            .halt => {
+                if (self.depth == 0) {
+                    self.status = 0;
+                    return;
+                }
+                const module = &self.modules[frame.globals];
+                module.ready = true;
+                self.leave();
+                try self.push(.{ .module = module.name });
+            },
+            .setup_except => {
+                if (self.hp == self.handlers.len or self.sp == self.stack.len) return error.LimitExceeded;
+                self.handlers[self.hp] = .{ .pc = ins.arg, .depth = self.depth, .sp = self.sp, .files = self.fp };
+                self.hp += 1;
+            },
+            .end_except => self.hp -= 1,
+            .match_except => {
+                const ex = try self.pop();
+                if (ex != .exception) return error.TypeError;
+                try self.push(ex);
+                if (!eq(text, "Exception") and !eq(text, @errorName(ex.exception))) self.pc = ins.arg;
+            },
+            .raise => {
+                const ex = try self.pop();
+                if (ex == .exception) return ex.exception;
+                return error.TypeError;
+            },
+            .enter_with => {
+                const top = try self.pop();
+                if (top != .file) return error.TypeError;
+                if (self.fp == self.files.len) return error.LimitExceeded;
+                self.files[self.fp] = top.file;
+                self.fp += 1;
+                try self.push(top);
+            },
+            .exit_with => self.closeTo(self.fp - 1),
+            else => return error.RuntimeError,
+        }
+    }
+
+    fn invoke(self: *Machine, pc: u32, args: []const Value) Error!void {
+        try self.enter(self.owners[pc]);
+        self.frames[self.depth].function = true;
+        self.pc = pc;
+        for (args) |a| {
+            const param = self.code.instructions[self.pc];
+            if (param.op != .param) return error.TypeError;
+            try self.frames[self.depth].local.put(param.text, a);
+            self.pc += 1;
+        }
+        if (self.code.instructions[self.pc].op == .param) return error.TypeError;
+    }
+
+    fn loadModule(self: *Machine, name: Bytes) Error!void {
+        if (try calls.available(self, name)) return self.push(.{ .module = name });
+        for (self.modules[1..self.count]) |*module| {
+            if (!eq(name, module.name)) continue;
+            if (!module.ready) return error.ImportError;
+            return self.push(.{ .module = name });
+        }
+        try self.issue(.read, try self.modulePath(name), "", .{ .source = name });
+    }
+
+    fn attribute(self: *Machine, receiver: Value, name: Bytes) Error!void {
+        if (receiver == .module) {
+            for (self.modules[1..self.count]) |*module| {
+                if (eq(receiver.module, module.name)) return self.push(module.names.get(name) orelse return error.AttributeError);
+            }
+            if (eq(receiver.module, "sys")) {
+                if (eq(name, "argv")) return self.push(.{ .list = self.argv });
+                if (eq(name, "stdin") or eq(name, "stdout") or eq(name, "stderr")) return self.push(.{ .stream = name });
+            }
+        }
+        const method = try self.alloc.create(v.Method);
+        method.* = .{ .receiver = receiver, .name = name };
+        try self.push(.{ .method = method });
+    }
+};

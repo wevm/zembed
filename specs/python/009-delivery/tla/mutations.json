@@ -1,0 +1,34 @@
+{
+  "about": "The Python delivery lab drives the VM's internal request gate directly.",
+  "file": "src/python/delivery.zig",
+  "code": [
+    {
+      "id": "overwrite",
+      "breaks": "D1",
+      "find": "if (self.pending) return error.Busy;",
+      "replace": "if (self.pending) self.pending = false;",
+      "unreachable": "The suspended VM cannot issue a second request before settlement."
+    },
+    {
+      "id": "wrap",
+      "breaks": "D2",
+      "find": "if (self.id == std.math.maxInt(u32)) return error.LimitExceeded;",
+      "replace": "if (self.id == std.math.maxInt(u32)) self.id = 0;",
+      "unreachable": "Host cases cannot seed the counter near its last ID."
+    },
+    {
+      "id": "wrong",
+      "breaks": "D3",
+      "find": "self.id != id",
+      "replace": "std.math.cast(i32, self.id) != std.math.cast(i32, id)",
+      "unreachable": "Host cases cannot seed IDs above the signed range where both casts fail."
+    },
+    {
+      "id": "duplicate",
+      "breaks": "D4",
+      "find": "!self.pending or self.id != id",
+      "replace": "self.id == 0 or self.id != id",
+      "unreachable": "A second reply after settlement has no suspended VM to resume."
+    }
+  ]
+}
