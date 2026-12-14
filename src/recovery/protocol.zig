@@ -1,9 +1,19 @@
-//! Recovery.tla, R1 to R4. Decide ownership and reservation transitions for one job.
+//! Recovery.tla, R1 to R5. Decide ownership and reservation transitions for one job.
 //! The host fences owners and charges any outstanding reservation before takeover.
 const assert = @import("std").debug.assert;
 
-pub const State = enum { idle, ready, reserved, released, terminal };
-pub const Event = enum { spawn, reserve, checkpoint, finish, suspend_job, claim, takeover };
+pub const State = enum { idle, ready, reserved, released, terminal, accepted };
+pub const Event = enum {
+    spawn,
+    reserve,
+    checkpoint,
+    finish,
+    suspend_job,
+    claim,
+    takeover,
+    accept_effect,
+    seal_effect,
+};
 
 /// A refusal leaves the durable record untouched.
 pub fn step(state: State, event: Event) ?State {
@@ -19,6 +29,9 @@ pub fn step(state: State, event: Event) ?State {
         .takeover => if (state == .ready or state == .reserved) .ready else return null,
         // R4. The receipt seals the record.
         .finish => if (state == .reserved) .terminal else return null,
+        // R5. A reply or takeover seals the accepted effect without another dispatch.
+        .accept_effect => if (state == .ready) .accepted else return null,
+        .seal_effect => if (state == .accepted) .terminal else return null,
     };
     assert(state != .terminal);
     assert(next != .idle);

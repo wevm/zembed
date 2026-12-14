@@ -1,7 +1,9 @@
-/** Kill the owner between a SQLite commit and its acknowledgment. @module */
+/** Kill the owner after a durable commit or an external append. @module */
 import * as Assert from 'node:assert/strict'
+import * as Fs from 'node:fs'
 import * as Sqlite from 'node:sqlite'
 import { Os, Recovery } from 'zembed'
+import { javascript } from 'zembed/programs'
 
 const path = process.argv[2]
 if (!path) throw new Error('Missing database path.')
@@ -20,7 +22,27 @@ const store: Recovery.Store = {
   load: sqlite.load,
 }
 
-if (script) {
+if (name === 'js') {
+  const os = await Os.createStored({ grants: 16, store: sqlite })
+  await using vm = await Os.create({ programs: [javascript()] })
+  const cell = vm.js.spawn({ source: `text(await tools.append('B'))` })
+  try {
+    Assert.deepEqual(cell.state.pending, [{ id: 1, input: 'B', name: 'append', type: 'tool' }])
+    const request = {
+      arguments: new TextEncoder().encode('"B"'),
+      call: 1,
+      id: 'copy',
+      snapshot: cell.snapshot(),
+      tool: 'append',
+    }
+    await os.checkpointCell(request)
+    await os.acceptEffect(request)
+    Fs.appendFileSync(`${path}.output`, 'B')
+    process.kill(process.pid, 'SIGKILL')
+  } finally {
+    cell.close()
+  }
+} else if (script) {
   const os = await Os.createStored({ grants: name === 'python' ? 4 : 8, store })
   const source = new TextEncoder().encode(
     name === 'python' ? 'x = 40\nprint(x + 2)' : 'printf hi | cat',

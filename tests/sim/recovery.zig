@@ -1,4 +1,4 @@
-//! Drive the portable host ABI at every reservation and checkpoint of the bounded programs.
+//! Drive the portable host ABI at reservations, checkpoints and effect acceptance.
 const std = @import("std");
 const kernel = @import("kernel");
 const recovery = @import("recovery");
@@ -6,6 +6,7 @@ const expect = std.testing.expect;
 
 const Host = struct {
     buf: []u8,
+    grants: u32 = 15,
     head: [recovery.capacity]u8 = undefined,
     len: u32 = 0,
 
@@ -13,21 +14,56 @@ const Host = struct {
         const buf = self.buf;
         @memset(buf[0..128], 0);
         buf[0] = 'm';
-        buf[64] = 'j';
+        @memcpy(buf[64..68], "copy");
         @memcpy(buf[128..][0..self.len], self.head[0..self.len]);
         @memcpy(buf[128 + self.len ..][0..input.len], input);
-        const status = recovery.recovery_run(buf.ptr, op, self.len, @intCast(input.len), 64, 15);
+        const size: u32 = @intCast(input.len);
+        const status = recovery.recovery_run(buf.ptr, op, self.len, size, 64, self.grants);
         try std.testing.expectEqual(expected, status);
         if (status != 0) return "";
         const n = std.mem.readInt(u32, buf[0..4], .little);
         const result = buf[4..][0..n];
-        if (op != 6) {
+        if (op != 6 and op != 17) {
             @memcpy(self.head[0..n], result);
             self.len = n;
         }
         return result;
     }
 };
+
+fn effects(buf: []u8) !void {
+    // The journal treats the authenticated snapshot as opaque bytes.
+    const snapshot = "snapshot";
+    const arguments = "[1]";
+    var intent: [72 + snapshot.len + arguments.len]u8 = @splat(0);
+    std.mem.writeInt(u32, intent[0..4], 1, .little);
+    @memcpy(intent[4..10], "append");
+    std.mem.writeInt(u32, intent[68..72], snapshot.len, .little);
+    @memcpy(intent[72..], snapshot ++ arguments);
+    const call = intent[0..68];
+    const reply = "\x01\x00\x00\x00ok";
+    for ([_]bool{ false, true }) |takeover| {
+        var host: Host = .{ .buf = buf, .grants = 16 };
+        _ = try host.call(0, "", 0);
+        _ = try host.call(14, &intent, 0);
+        _ = try host.call(16, reply, 3);
+        _ = try host.call(15, call, 0);
+        _ = try host.call(15, call, 3);
+        _ = try host.call(4, "", 3);
+        if (takeover) {
+            _ = try host.call(7, "", 0);
+        } else {
+            _ = try host.call(16, reply, 0);
+        }
+        _ = try host.call(15, call, 3);
+        _ = try host.call(16, reply, 3);
+        const receipt = try host.call(17, "", 0);
+        try expect(receipt[0] == @as(u8, if (takeover) 1 else 2));
+        try expect(std.mem.readInt(u32, receipt[1..5], .little) == 1);
+        const payload = if (takeover) "snapshot[1]" else "snapshot[1]ok";
+        try std.testing.expectEqualStrings(payload, receipt[5 + 76 ..]);
+    }
+}
 
 fn drive(buf: []u8, op: u32, input: []const u8, cut: u32) !u32 {
     var host: Host = .{ .buf = buf };
@@ -109,6 +145,7 @@ pub fn main(init: std.process.Init) !void {
     try admission(init.gpa);
     const buf = try init.gpa.alloc(u8, recovery.capacity);
     defer init.gpa.free(buf);
+    try effects(buf);
     var input: [4096]u8 = undefined;
     for (&input, 0..) |*byte, i| byte.* = @truncate(i * 151 + 65);
     var schedules: u32 = 0;

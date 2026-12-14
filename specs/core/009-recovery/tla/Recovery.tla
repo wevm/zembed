@@ -2,8 +2,9 @@
 CONSTANT Drop
 VARIABLES phase, prior, event, accepted
 
-Phases == {"idle", "ready", "reserved", "released", "terminal"}
-Events == {"spawn", "reserve", "checkpoint", "finish", "suspend_job", "claim", "takeover"}
+Phases == {"idle", "ready", "reserved", "released", "terminal", "accepted"}
+Events == {"spawn", "reserve", "checkpoint", "finish", "suspend_job", "claim", "takeover",
+           "accept_effect", "seal_effect"}
 
 Init == /\ phase = "idle" /\ prior = phase
         /\ event = "none" /\ accepted = FALSE
@@ -16,7 +17,9 @@ Moves == {<<"idle", "spawn", "ready">>,
           <<"ready", "suspend_job", "released">>,
           <<"released", "claim", "ready">>,
           <<"ready", "takeover", "ready">>,
-          <<"reserved", "takeover", "ready">>}
+          <<"reserved", "takeover", "ready">>,
+          <<"ready", "accept_effect", "accepted">>,
+          <<"accepted", "seal_effect", "terminal">>}
 
 \* Include refusals and distinguish a successful takeover from a refusal at ready.
 Next ==
@@ -43,6 +46,10 @@ Takeover == Requires("takeover", {"ready", "reserved"}, "ready")
 FinalReceipt ==
     /\ Requires("finish", {"reserved"}, "terminal")
     /\ (prior = "terminal" => (~accepted /\ phase = prior))
+SingleEffect ==
+    /\ Requires("accept_effect", {"ready"}, "accepted")
+    /\ Requires("seal_effect", {"accepted"}, "terminal")
+    /\ (prior = "accepted" /\ event # "seal_effect" => ~accepted)
 
-WitnessFinish == phase # "terminal"
+WitnessFinish == ~(event = "finish" /\ accepted)
 =============================================================================

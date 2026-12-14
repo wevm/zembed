@@ -1,9 +1,9 @@
 //! Exercise the native stored owner through real head exchanges and a lost commit reply.
 use zembed::{
-    Os,
+    Call, Event, Os, Output, json,
     recovery::{
-        Claim, Error, Exchange, Head, Job, MemoryStore, Options, Scope, Spawn, SpawnScript, Status,
-        Store,
+        AcceptEffect, Cell, CheckpointCell, Claim, Error, Exchange, Head, Job, MemoryStore,
+        Options, Phase, RecordEffect, Scope, Spawn, SpawnScript, Status, Store,
     },
 };
 
@@ -23,6 +23,214 @@ const SH: SpawnScript<'static> = SpawnScript {
     name: "sh",
     source: b"printf hi | cat",
 };
+
+const JS: Options<'static> = Options {
+    id: "default",
+    grants: 16,
+    fuel: 1,
+};
+const ANSWER: RecordEffect<'static> = RecordEffect {
+    id: "copy",
+    call: 1,
+    reply: b"AB",
+};
+
+fn append(snapshot: &[u8]) -> CheckpointCell<'_> {
+    CheckpointCell {
+        id: "copy",
+        call: 1,
+        tool: "append",
+        snapshot,
+        arguments: b"\"B\"",
+    }
+}
+
+#[test]
+fn substituted_effects_never_publish() -> Result<(), Box<dyn std::error::Error>> {
+    let os = Os::new()?;
+    let snapshot = os.js.spawn("text(await tools.append('B'))")?.snapshot()?;
+    let request = append(&snapshot);
+    let store = MemoryStore::default();
+    let mut machine = Os::create_stored(&store, JS)?;
+    machine.checkpoint_cell(request)?;
+    let head = store.load(machine.id())?;
+    let other = os.js.spawn("text(await tools.append('C'))")?.snapshot()?;
+    for substitution in [
+        AcceptEffect {
+            id: "other",
+            ..request
+        },
+        AcceptEffect { call: 2, ..request },
+        AcceptEffect {
+            tool: "replace",
+            ..request
+        },
+        AcceptEffect {
+            arguments: b"\"C\"",
+            ..request
+        },
+        AcceptEffect {
+            arguments: b" \"B\"",
+            ..request
+        },
+        AcceptEffect {
+            snapshot: &other,
+            ..request
+        },
+    ] {
+        assert_eq!(
+            machine.accept_effect(substitution),
+            Err(Error::PermissionDenied)
+        );
+    }
+    assert_eq!(store.load(machine.id())?, head);
+    Ok(())
+}
+
+#[test]
+fn recorded_reply_resumes_the_manual_cell_once() -> Result<(), Box<dyn std::error::Error>> {
+    let os = Os::new()?;
+    let mut cell = os.js.spawn("text(await tools.append('B'))")?;
+    let pending = Call::Tool {
+        id: 1,
+        tool: "append".into(),
+        input: json!("B"),
+        omitted: false,
+    };
+    assert_eq!(cell.state().pending, std::slice::from_ref(&pending));
+    let snapshot = cell.snapshot()?;
+    drop(cell);
+    let request = append(&snapshot);
+    let store = MemoryStore::default();
+    let mut machine = Os::create_stored(&store, JS)?;
+    machine.checkpoint_cell(request)?;
+    let intent = Cell {
+        phase: Phase::Intent,
+        fuel: 0,
+        call: 1,
+        tool: "append".into(),
+        snapshot: snapshot.clone(),
+        arguments: b"\"B\"".to_vec(),
+        reply: vec![],
+    };
+    assert_eq!(machine.get_cell("copy")?, intent);
+    machine.accept_effect(request)?;
+    assert_eq!(machine.accept_effect(request), Err(Error::Busy));
+    machine.record_effect(ANSWER)?;
+    let mut owner = Os::restore_stored(&store, JS, Claim::Takeover)?;
+    assert_eq!(machine.get_cell("copy"), Err(Error::OwnershipLost));
+    assert_eq!(owner.accept_effect(request), Err(Error::Busy));
+    assert_eq!(owner.record_effect(ANSWER), Err(Error::Busy));
+    let saved = owner.get_cell("copy")?;
+    assert_eq!(
+        saved,
+        Cell {
+            phase: Phase::Recorded,
+            fuel: 1,
+            reply: b"AB".to_vec(),
+            ..intent
+        }
+    );
+    let mut resumed = os.js.restore(&saved.snapshot)?;
+    assert_eq!(resumed.state().pending, [pending]);
+    let state = resumed.resolve(saved.call, String::from_utf8(saved.reply)?)?;
+    assert_eq!(state.status, zembed::Status::Done);
+    assert_eq!(state.events, [Event::Output(Output::Text("AB".into()))]);
+    Ok(())
+}
+
+#[test]
+fn lost_acceptance_leaves_no_dispatch_or_record_right() -> Result<(), Box<dyn std::error::Error>> {
+    let os = Os::new()?;
+    let snapshot = os.js.spawn("text(await tools.append('B'))")?.snapshot()?;
+    let request = append(&snapshot);
+    let store = LostReply::default();
+    let mut machine = Os::create_stored(&store, JS)?;
+    machine.checkpoint_cell(request)?;
+    assert_eq!(machine.accept_effect(request), Err(Error::Storage));
+    assert_eq!(machine.accept_effect(request), Err(Error::OwnershipLost));
+    assert_eq!(machine.record_effect(ANSWER), Err(Error::OwnershipLost));
+    let mut owner = Os::restore_stored(&store, JS, Claim::Takeover)?;
+    assert_eq!(owner.accept_effect(request), Err(Error::Busy));
+    assert_eq!(owner.record_effect(ANSWER), Err(Error::Busy));
+    assert_eq!(
+        owner.get_cell("copy")?,
+        Cell {
+            phase: Phase::Uncertain,
+            fuel: 1,
+            call: 1,
+            tool: "append".into(),
+            snapshot,
+            arguments: b"\"B\"".to_vec(),
+            reply: vec![]
+        }
+    );
+    Ok(())
+}
+
+#[test]
+fn cell_bounds_and_grants_apply_before_publication() -> Result<(), Error> {
+    let store = MemoryStore::default();
+    let mut denied = Os::create_stored(
+        &store,
+        Options {
+            id: "denied",
+            grants: 15,
+            ..JS
+        },
+    )?;
+    let request = append(&[0; 15_200]);
+    assert_eq!(
+        denied.checkpoint_cell(request),
+        Err(Error::PermissionDenied)
+    );
+    let mut machine = Os::create_stored(&store, Options { grants: 31, ..JS })?;
+    let saved = store.load(machine.id())?;
+    for invalid in [
+        append(b""),
+        append(&[0; 15_201]),
+        CheckpointCell {
+            tool: "a\0",
+            ..request
+        },
+        CheckpointCell { call: 0, ..request },
+        CheckpointCell {
+            arguments: b"{",
+            ..request
+        },
+        CheckpointCell {
+            arguments: &[b'1'; 257],
+            ..request
+        },
+    ] {
+        assert_eq!(machine.checkpoint_cell(invalid), Err(Error::Invalid));
+    }
+    assert_eq!(store.load(machine.id())?, saved);
+    let request = CheckpointCell {
+        arguments: &[b'1'; 256],
+        ..request
+    };
+    machine.checkpoint_cell(request)?;
+    assert_eq!(
+        machine.fork(Options { id: "child", ..JS }).err(),
+        Some(Error::NotCheckpointable)
+    );
+    assert_eq!(machine.step(), Err(Error::NotCheckpointable));
+    assert_eq!(machine.wait("copy"), Err(Error::NotCheckpointable));
+    machine.accept_effect(request)?;
+    for reply in [b"".as_slice(), &[0; 513]] {
+        assert_eq!(
+            machine.record_effect(RecordEffect { reply, ..ANSWER }),
+            Err(Error::Invalid)
+        );
+    }
+    machine.record_effect(RecordEffect {
+        reply: &[255; 512],
+        ..ANSWER
+    })?;
+    assert_eq!(machine.get_cell("copy")?.reply, [255; 512]);
+    Ok(())
+}
 
 #[test]
 fn scripts_resume_after_one_step_with_only_their_own_grant() -> Result<(), Error> {
@@ -325,7 +533,7 @@ fn rejected_restrictions_do_not_publish() -> Result<(), Error> {
         (3, 4, Error::Limited),
         (3, 0, Error::Invalid),
         (3, 1_000_001, Error::Invalid),
-        (16, 5, Error::Invalid),
+        (32, 5, Error::Invalid),
     ] {
         assert_eq!(
             source.scope(Scope { grants, fuel }).err().as_ref(),

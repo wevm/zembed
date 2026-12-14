@@ -38,7 +38,29 @@ The registry contains no ambient programs. A caller must grant `cat` with bit 1 
 
 Both copies run the [tag 1 utility](../../../src/utils/jobs.zig) with no arguments. Its only live output offer equals the last read. The frame records the offer stage and acknowledgment count. The next poll advances the real utility cursor. The codec rejects partial offers and unknown stages.
 
-Stored jobs support no file, environment, network, external operation or live stdin. A host must reject unsupported requests, never route them to an installed executable. The separate cell journal retains responsibility for outstanding replies and their delivery order.
+Stored jobs receive no file, environment, network, external operation or live stdin. A host must reject unsupported requests, never route them to an installed executable.
+
+### One JavaScript effect
+
+Bit `16` permits a manual cell checkpoint. It grants no tool. The trusted host checks a single pending call and binds its destination within the authenticated machine. The owner saves an intent with the snapshot and the exact request bytes. It never runs source.
+
+```text
+  waiting cell -> intent -- fresh acceptance --> accepted
+                    |                              |  |
+           release and claim                       |  +-- reply --> recorded
+                    |                              |
+                    +--> intent                    +-- takeover --> uncertain
+```
+
+`acceptEffect` requires independent host approval of the machine, job, call number, tool, arguments and snapshot. Each SDK compares the full request against the fenced head. A fresh compare-and-swap charges one unit and permits one send. Conflict, replay and a lost acceptance reply permit none.
+
+`getCell` reports an accepted call without a durable reply as `uncertain`. The original winner can record its reply until takeover. Takeover seals that uncertainty. It cannot revoke a winner's earlier send. The destination must fence delayed writes or the host must block conflicting work.
+
+Only a recorded reply permits manual resolution. A crash after resolution can repeat local computation, never acceptance. No fork, automatic step or cancellation can duplicate or erase the call. The host retains the terminal head and enforces the VM's independent execution limits.
+
+The cell body stores a positive 32-bit call number, a zero-padded 64-byte tool name and two 32-bit lengths in little-endian order. Snapshot bytes, argument bytes and any reply follow. Their respective limits are 15,200, 256 and 512 bytes. No field may be empty except an absent reply.
+
+The decoder checks the envelope and UTF-8 JSON arguments. It rejects unpaired surrogate escapes. The host must verify the sole pending call against the manual cell before acceptance and delivery. Multiple effects, delivery cursors and reply ordering lie outside this contract.
 
 ### Stored scripts
 
@@ -66,6 +88,7 @@ R denotes a rule of the job protocol. The model assumes linearizable storage, fr
 - **R2. Only a ready owner can suspend. Only a claim restores a released job.** Inv `Handoff`. Mutation `spec:drop_claim`, `code:drop_claim`. Test `sim:recovery`.
 - **R3. An authorized takeover returns a ready or reserved job to ready after the host pays any reservation.** Inv `Takeover`. Mutation `spec:drop_takeover`, `code:drop_takeover`. Test `sim:recovery`.
 - **R4. Only a reservation permits finish. No event changes a terminal receipt.** Inv `FinalReceipt`. Mutation `spec:drop_finish`, `code:drop_finish`. Test `sim:recovery`.
+- **R5. Only a ready owner can accept an effect. A reply or takeover seals it. No later event sequence permits another acceptance.** Inv `SingleEffect`. Mutation `spec:drop_seal`, `code:drop_seal`. Test `sim:recovery`.
 
 ## Alternatives
 
@@ -73,13 +96,13 @@ Serializing the entire kernel image would retain unused slots, uninitialized tai
 
 ## Verification
 
-The [lab](../../../tests/labs/recovery_lab.zig) walks all 252 edges in 36 model states. [Lean](lean/Recovery.lean) proves reservation conservation and receipt immutability over finite event sequences. Neither check proves SQLite durability or the binary codec.
+The [lab](../../../tests/labs/recovery_lab.zig) walks all 495 edges in 55 model states. [Lean](lean/Recovery.lean) proves reservation conservation, single acceptance and receipt immutability over finite event sequences. Neither check proves SQLite durability or the binary codec.
 
 The [simulation](../../../tests/sim/recovery.zig) cuts all four programs at 174 reservations and checkpoints. The [transfer test](dst/transfer.ts) compares suspended heads and resumed output across nine SDK pairs for each pipeline and script fixture. The [cell probe](../005-store/dst/order.ts) separately checks 36 delivery schedules.
 
 The SQLite crash test kills the owner before it acknowledges either the first output or the next reservation. Both recover `A` and finish with `AB`. Only the lost reservation adds a charge, for totals of 12 and 13.
 
-The [effect probe](../005-store/dst/cells.ts) tests the separate cell journal on native and Wasm. A crash after append but before receipt leaves `AB` and reports `uncertain`. Only a recorded receipt permits delivery. No stored pipeline dispatches an external effect.
+The [effect probe](../005-store/dst/cells.ts) exercises the host protocol on native and Wasm. The stored owner transfers recorded and lost replies across nine SDK pairs each. Each transfer preserves the original snapshot. Independent runs draw new entropy, so the test compares journal fields and resolved output across runs.
 
 ### Version 1 layout comparison
 
@@ -108,3 +131,5 @@ The [handoff contract](../004-handoff/) defines checkpoint boundaries. The [stor
 ### Prior art
 
 [SQLite atomic commit](https://sqlite.org/atomiccommit.html) describes why a durable transition needs one transaction. The [benchmark](../../../bench/recovery/) compares two drivers at equal commit counts.
+
+[RFC 5531, section 5](https://www.rfc-editor.org/rfc/rfc5531.html#section-5) explains why an absent reply cannot establish whether an operation ran. The journal separates permission to send from evidence of a result.

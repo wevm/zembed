@@ -1,10 +1,11 @@
-//! Transfer a suspended pipeline or script through stdio on native hosts or in memory on bare Wasm.
+//! Transfer a pipeline, script or trusted manual cell through stdio or in memory on bare Wasm.
 #[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
 use std::io::{self, Read, Write};
 use zembed::{
-    Os,
+    Call, Event, Os, Output, json,
     recovery::{
-        Claim, Error, Exchange, Job, MemoryStore, Options, Scope, Spawn, SpawnScript, Status, Store,
+        CheckpointCell, Claim, Error, Exchange, Job, MemoryStore, Options, Phase, RecordEffect,
+        Scope, Spawn, SpawnScript, Status, Store,
     },
 };
 
@@ -18,6 +19,98 @@ const SH: SpawnScript<'static> = SpawnScript {
     name: "sh",
     source: b"printf hi | cat",
 };
+
+fn check_call(cell: &zembed::Cell) -> Result<(), Error> {
+    if cell.state().pending
+        != [Call::Tool {
+            id: 1,
+            tool: "append".into(),
+            input: json!("B"),
+            omitted: false,
+        }]
+    {
+        return Err(Error::Invalid);
+    }
+    Ok(())
+}
+
+fn create_js(record: bool) -> Result<Vec<u8>, Error> {
+    let os = Os::new().map_err(|_| Error::Invalid)?;
+    let mut cell = os
+        .js
+        .spawn("text(await tools.append('B'))")
+        .map_err(|_| Error::Invalid)?;
+    check_call(&cell)?;
+    let snapshot = cell.snapshot().map_err(|_| Error::NotCheckpointable)?;
+    let request = CheckpointCell {
+        id: "copy",
+        call: 1,
+        tool: "append",
+        snapshot: &snapshot,
+        arguments: b"\"B\"",
+    };
+    let store = MemoryStore::default();
+    let mut machine = Os::create_stored(
+        &store,
+        Options {
+            grants: 16,
+            ..Options::default()
+        },
+    )?;
+    machine.checkpoint_cell(request)?;
+    assert_eq!(
+        machine.accept_effect(CheckpointCell {
+            arguments: b"\"C\"",
+            ..request
+        }),
+        Err(Error::PermissionDenied)
+    );
+    machine.accept_effect(request)?;
+    // Only a fresh acceptance permits the host to append once.
+    if record {
+        let mut reply = String::from("A");
+        reply.push('B');
+        machine.record_effect(RecordEffect {
+            id: request.id,
+            call: request.call,
+            reply: reply.as_bytes(),
+        })?;
+    }
+    Ok(store.load(machine.id())?.ok_or(Error::NotFound)?.bytes)
+}
+
+fn resume_js(bytes: &[u8]) -> Result<Vec<u8>, Error> {
+    let store = MemoryStore::default();
+    let options = Options {
+        grants: 16,
+        ..Options::default()
+    };
+    let Exchange::Stored(_) = store.compare_exchange(options.id, None, bytes)? else {
+        return Err(Error::OwnershipLost);
+    };
+    let mut machine = Os::restore_stored(&store, options, Claim::Takeover)?;
+    let saved = machine.get_cell("copy")?;
+    if saved.call != 1 || saved.tool != "append" || saved.arguments != b"\"B\"" || saved.fuel != 1 {
+        return Err(Error::Invalid);
+    }
+    match saved.phase {
+        Phase::Uncertain => return Ok(b"uncertain".to_vec()),
+        Phase::Intent => return Err(Error::Invalid),
+        Phase::Recorded => {}
+    }
+    let os = Os::new().map_err(|_| Error::Invalid)?;
+    let mut cell = os.js.restore(&saved.snapshot).map_err(|_| Error::Invalid)?;
+    check_call(&cell)?;
+    let reply = String::from_utf8(saved.reply).map_err(|_| Error::Invalid)?;
+    let state = cell
+        .resolve(saved.call, reply)
+        .map_err(|_| Error::Invalid)?;
+    let [Event::Output(Output::Text(text))] = state.events.as_slice() else {
+        return Err(Error::Invalid);
+    };
+    assert_eq!(state.status, zembed::Status::Done);
+    Ok(text.as_bytes().to_vec())
+}
 
 fn create_script(script: SpawnScript<'_>, grants: u32) -> Result<Vec<u8>, Error> {
     let store = MemoryStore::default();
@@ -159,6 +252,14 @@ fn restrictions() -> Result<(), Error> {
 
 #[cfg(all(target_arch = "wasm32", target_os = "unknown"))]
 fn main() -> Result<(), Error> {
+    zembed::WasmHost {
+        wall_ms: || 1_700_000_000_000.0,
+        monotonic_ms: || 42.0,
+        seed: || 7,
+    }
+    .install();
+    assert_eq!(resume_js(&create_js(true)?)?, b"AB");
+    assert_eq!(resume_js(&create_js(false)?)?, b"uncertain");
     restrictions()?;
     let store = MemoryStore::default();
     let released = create()?;
@@ -208,9 +309,12 @@ fn main() -> io::Result<()> {
     };
     let output = match std::env::args().nth(1).as_deref() {
         Some("create") => create(),
+        Some("create-js") => create_js(true),
+        Some("create-lost") => create_js(false),
         Some("create-python") => create_script(PYTHON, 4),
         Some("create-sh") => create_script(SH, 8),
         Some("resume") => resume(&read_head()?, 3),
+        Some("resume-js" | "resume-lost") => resume_js(&read_head()?),
         Some("resume-python") => resume(&read_head()?, 4),
         Some("resume-sh") => resume(&read_head()?, 8),
         _ => Err(Error::Invalid),

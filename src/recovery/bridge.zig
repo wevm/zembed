@@ -1,4 +1,4 @@
-//! A private, host-buffered ABI for one stored job. Recovery.tla covers R1 to R4.
+//! A private, host-buffered ABI for one stored job. Recovery.tla covers R1 to R5.
 //! Only a successful store exchange commits a proposal. No call here performs I/O.
 const std = @import("std");
 const protocol = @import("protocol.zig");
@@ -6,14 +6,18 @@ const program = @import("program.zig");
 const python = @import("python_vm").continuation;
 const shell = @import("shell").local;
 const copies_only = @hasDecl(@import("root"), "copies_only");
+// Native and Rust Wasm link the bridge as a module. Standalone images select their codecs.
+const journal = @hasDecl(@import("root"), "journal") or
+    (!copies_only and (!@import("builtin").cpu.arch.isWasm() or @import("root") != @This()));
+const cell_grant = 16;
 const Sha = std.crypto.hash.sha2.Sha256;
 pub const capacity = 16 << 10;
 const prefix = 128;
 const max_input = 4096;
 const magic = "ZJOB0002";
 const Id = [64]u8;
-const Op = enum(u32) { create, cat, reserve, advance, suspend_job, restore, inspect, takeover, cancel, pipe, scope, fork, python, sh };
-const Error = error{ Invalid, NotFound, Busy, Lost, Nonportable, Denied, Storage, Limited, Programs };
+const Op = enum(u32) { create, cat, reserve, advance, suspend_job, restore, inspect, takeover, cancel, pipe, scope, fork, python, sh, intent, accept, record, cell };
+const Error = error{ Invalid, NotFound, Busy, Lost, Nonportable, Denied, Storage, Limited, Programs, Journal };
 
 // The grant requirement pins the decoder. No failed decode falls back to source execution.
 const Kind = enum(u8) {
@@ -98,22 +102,26 @@ const Header = extern struct {
         const state = std.enums.fromInt(protocol.State, self.phase) orelse return error.Storage;
         const ceiling = read(&self.ceiling);
         if (ceiling == 0 or ceiling > 1_000_000 or read(&self.charge) > ceiling or
-            self.grants > 15 or self.status > 4 or (self.status != 0) != (state == .terminal))
+            self.grants > 31 or self.status > 4 or (self.status != 0) != (state == .terminal))
             return error.Storage;
         if (state == .idle) {
             if (bytes.len != @sizeOf(Header) or self.required != 0 or read(&self.charge) != 0 or
                 !std.mem.allEqual(u8, &self.job, 0)) return error.Storage;
             return;
         }
-        const kind = std.enums.fromInt(Kind, self.required) orelse return error.Storage;
         if (!valid(self.job) or self.required & self.grants != self.required) return error.Storage;
+        const kind = std.enums.fromInt(Kind, self.required) orelse {
+            if (self.required != cell_grant) return error.Storage;
+            if (grants & cell_grant == 0) return error.Denied;
+            if (!journal) return error.Journal;
+            return validateCell(self, bytes[@sizeOf(Header)..], state);
+        };
+        if (state == .accepted) return error.Storage;
+        if (self.required & grants != self.required) return error.Denied;
         const paid = read(&self.charge);
         if (state == .reserved and paid == 0) return error.Storage;
         // A program image must repeat validation before proposing a claim. Never publish here.
-        if (kind == .python or kind == .sh) {
-            if (self.required & grants != self.required) return error.Denied;
-            if (copies_only) return error.Programs;
-        }
+        if (copies_only and (kind == .python or kind == .sh)) return error.Programs;
         const completed = paid - @as(u32, @intFromBool(state == .reserved));
         if (!kind.check(bytes[@sizeOf(Header)..], completed, self.status))
             return error.Storage;
@@ -121,7 +129,6 @@ const Header = extern struct {
 
     fn claim(self: *Header, op: Op, grants: u8, fuel: u32) Error!void {
         // R2, R3. Check bindings and ceilings before proposing the claim.
-        if (self.required & grants != self.required) return error.Denied;
         if (fuel < read(&self.charge)) return error.Limited;
         if (self.status != 0) return;
         self.grants &= grants;
@@ -161,10 +168,80 @@ fn write(bytes: *[4]u8, n: u32) void {
 }
 
 fn valid(id: Id) bool {
-    const name = std.mem.sliceTo(&id, 0);
-    if (name.len == 0 or !std.mem.allEqual(u8, id[name.len..], 0)) return false;
-    for (name) |c| if (!std.ascii.isAlphanumeric(c) and c != '_' and c != '-') return false;
+    if (id[0] == 0) return false;
+    var padding = false;
+    for (id) |c| {
+        if (c == 0) {
+            padding = true;
+        } else if (padding or (!std.ascii.isAlphanumeric(c) and c != '_' and c != '-')) return false;
+    }
     return true;
+}
+
+// Use one grammar on admission and restore. Reject unpaired surrogate escapes on every host.
+fn validArguments(bytes: []const u8) bool {
+    var stack: [512]u8 = undefined;
+    var arena = std.heap.FixedBufferAllocator.init(&stack);
+    return std.json.validate(arena.allocator(), bytes) catch false;
+}
+
+// The host authenticates the snapshot and the exact argument encoding. Only the VM thaws it.
+fn validateCell(h: *const Header, body: []const u8, state: protocol.State) Error!void {
+    if (body.len < 76 or read(body[0..4]) == 0 or !valid(body[4..68].*)) return error.Storage;
+    const snapshot = read(body[68..72]);
+    const arguments = read(body[72..76]);
+    if (snapshot == 0 or snapshot > 15200 or arguments == 0 or arguments > 256) return error.Storage;
+    const end = 76 + snapshot + arguments;
+    if (body.len < end or !validArguments(body[76 + snapshot .. end])) return error.Storage;
+    const paid = read(&h.charge);
+    switch (state) {
+        .ready, .released => if (paid != 0) return error.Storage,
+        .accepted => if (paid != 1) return error.Storage,
+        .terminal => {
+            if (paid != 1) return error.Storage;
+            if (h.status == 1 and body.len > end and body.len <= end + 512) return;
+            if (h.status != 4) return error.Storage;
+        },
+        else => return error.Storage,
+    }
+    if (body.len != end) return error.Storage;
+}
+
+// R5. A fresh acceptance funds one send. A takeover seals an unanswered send as uncertain.
+fn effect(h: *Header, op: Op, id: Id, body: []u8, len: u32, input: []const u8) Error!u32 {
+    if (op == .intent) {
+        if (!valid(id) or input.len < 74 or read(input[0..4]) == 0 or !valid(input[4..68].*))
+            return error.Invalid;
+        const size = read(input[68..72]);
+        if (size == 0 or size > 15200 or input.len <= 72 + size or input.len > 72 + size + 256)
+            return error.Invalid;
+        if (!validArguments(input[72 + size ..])) return error.Invalid;
+        try h.transition(.spawn);
+        h.required = cell_grant;
+        h.job = id;
+        // The input already occupies the idle head's empty body. Insert the argument length.
+        @memmove(body[76..][0 .. input.len - 72], input[72..]);
+        write(body[72..76], @intCast(input.len - 72 - size));
+        return @intCast(input.len + 4);
+    }
+    if (h.required != cell_grant or !std.mem.eql(u8, &id, &h.job)) return error.NotFound;
+    switch (op) {
+        .accept => {
+            if (input.len != 68 or !std.mem.eql(u8, body[0..68], input)) return error.Denied;
+            try h.transition(.accept_effect);
+            write(&h.charge, 1);
+            return len;
+        },
+        .record => {
+            if (input.len < 5 or input.len > 516) return error.Invalid;
+            if (read(input[0..4]) != read(body[0..4])) return error.Denied;
+            try h.transition(.seal_effect);
+            h.status = 1;
+            @memmove(body[len..][0 .. input.len - 4], input[4..]);
+            return len + @as(u32, @intCast(input.len - 4));
+        },
+        else => unreachable,
+    }
 }
 
 fn mutate(h: *Header, op: Op, body: []u8, len: u32, id: Id, stdin: []const u8) Error!u32 {
@@ -199,11 +276,26 @@ fn mutate(h: *Header, op: Op, body: []u8, len: u32, id: Id, stdin: []const u8) E
     return len;
 }
 
+fn inspect(buf: []u8, h: *const Header, id: Id, op: Op, body: []const u8) Error!void {
+    if (h.required == 0 or !std.mem.eql(u8, &id, &h.job)) return error.NotFound;
+    buf[5..9].* = h.charge;
+    const output = if (op == .cell) cell: {
+        if (!journal or h.required != cell_grant) return error.NotFound;
+        buf[4] = if (h.status == 1) 2 else @intFromBool(read(&h.charge) == 1);
+        break :cell body;
+    } else job: {
+        const kind: Kind = @fromBackingInt(h.required);
+        buf[4] = h.status;
+        break :job kind.output(body) orelse return error.Storage;
+    };
+    @memmove(buf[9..][0..output.len], output);
+    write(buf[0..4], @intCast(output.len + 5));
+}
+
 fn propose(buf: []u8, op: Op, size: u32, input: u32, fuel: u32, grants: u8) Error!void {
     const machine = buf[0..64].*;
     const id = buf[64..128].*;
     if (!valid(machine) or fuel == 0 or fuel > 1_000_000) return error.Invalid;
-    if (input != 0 and op != .cat and op != .pipe and op != .python and op != .sh) return error.Invalid;
     const head = buf[prefix..];
     const h: *Header = @ptrCast(head.ptr);
     const fixed = @sizeOf(Header);
@@ -218,10 +310,28 @@ fn propose(buf: []u8, op: Op, size: u32, input: u32, fuel: u32, grants: u8) Erro
         length = fixed;
     } else {
         if (size < fixed) return error.Storage;
-        try h.validate(head[0..size], machine, if (op == .restore or op == .takeover) grants else h.grants);
+        try h.validate(head[0..size], machine, switch (op) {
+            .restore, .takeover, .scope, .fork => grants,
+            else => h.grants,
+        });
         const body = head[fixed..];
+        if (journal and h.required == cell_grant) switch (op) {
+            .accept, .record, .cell, .suspend_job, .restore, .takeover, .scope => {},
+            else => return error.Nonportable,
+        };
         switch (op) {
-            .restore, .takeover => try h.claim(op, grants, fuel),
+            .intent, .accept, .record => {
+                if (h.grants & cell_grant == 0) return error.Denied;
+                if (!journal) return error.Journal;
+                length = fixed + try effect(h, op, id, body, size - fixed, head[size..][0..input]);
+            },
+            .cell, .inspect => return inspect(buf, h, id, op, body[0 .. size - fixed]),
+            .restore, .takeover => {
+                if (journal and op == .takeover and h.phase == @backingInt(protocol.State.accepted)) {
+                    try h.transition(.seal_effect);
+                    h.status = 4;
+                } else try h.claim(op, grants, fuel);
+            },
             .scope, .fork => {
                 if (h.status != 0) return error.Busy;
                 try h.claim(op, grants, fuel);
@@ -229,16 +339,6 @@ fn propose(buf: []u8, op: Op, size: u32, input: u32, fuel: u32, grants: u8) Erro
                     if (!valid(id) or std.mem.eql(u8, &machine, &id)) return error.Invalid;
                     h.machine = id;
                 }
-            },
-            .inspect => {
-                if (!valid(id) or !std.mem.eql(u8, &id, &h.job)) return error.NotFound;
-                const kind: Kind = @fromBackingInt(h.required);
-                const stdout = kind.output(body[0 .. size - fixed]) orelse return error.Storage;
-                buf[4] = h.status;
-                buf[5..9].* = h.charge;
-                @memmove(buf[9..][0..stdout.len], stdout);
-                write(buf[0..4], @intCast(stdout.len + 5));
-                return;
             },
             .create => unreachable,
             else => {
@@ -262,8 +362,13 @@ pub export fn recovery_run(
     fuel: u32,
     grants: u32,
 ) callconv(.c) u32 {
-    if (input_len > max_input or head_len > capacity - prefix - input_len or grants > 15) return 1;
     const action = std.enums.fromInt(Op, op) orelse return 1;
+    const limit: u32 = switch (action) {
+        .intent => 72 + 15200 + 256,
+        .cat, .pipe, .python, .sh, .accept, .record => max_input,
+        else => 0,
+    };
+    if (input_len > limit or head_len > capacity - prefix - input_len or grants > 31) return 1;
     propose(buffer[0..capacity], action, head_len, input_len, fuel, @intCast(grants)) catch |err| {
         return switch (err) {
             error.Invalid => 1,
@@ -275,6 +380,7 @@ pub export fn recovery_run(
             error.Storage => 7,
             error.Limited => 8,
             error.Programs => 9,
+            error.Journal => 10,
         };
     };
     return 0;

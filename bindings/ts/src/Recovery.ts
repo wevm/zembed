@@ -2,6 +2,30 @@
 import { RecoveryError } from './Errors.js'
 import * as Bridge from './internal/Recovery.js'
 
+/** The journal entry for one pending JavaScript tool call. */
+export type Cell = Readonly<Omit<Checkpoint, 'id'>> & {
+  /** Acceptance charges one fuel unit. */
+  readonly fuel: number
+  /** Never dispatch an uncertain or recorded effect. */
+  readonly phase: 'intent' | 'recorded' | 'uncertain'
+  /** Owned reply bytes, empty until recorded. */
+  readonly reply: Uint8Array
+}
+
+/** A manual cell snapshot and the exact request the host authorizes. */
+export type Checkpoint = {
+  /** Raw JSON input, 1 through 256 bytes. */
+  arguments: Uint8Array
+  /** Positive 32-bit unsigned call id. */
+  call: number
+  /** Job identifier with the same grammar as the machine id. */
+  id: string
+  /** Opaque waiting cell snapshot, 1 through 15200 bytes. */
+  snapshot: Uint8Array
+  /** Tool identifier with the same grammar as the machine id. */
+  tool: string
+}
+
 /** Only a fresh write transfers ownership. */
 export type Exchange =
   | { status: 'conflict' | 'replayed' | 'uncertain' }
@@ -39,12 +63,20 @@ export type StoredOptions = {
 
 /** A single writer. Overlap rejects with busy. A failed publish invalidates the owner. */
 export type Owner = {
+  /** Only a fresh commit permits one host dispatch. A mismatch rejects with permission-denied. */
+  acceptEffect(options: Checkpoint): Promise<void>
   /** Retain a cancelled receipt. */
   cancel(): Promise<void>
+  /** Journal a pending call without dispatch. Cell jobs cannot fork, step or wait. */
+  checkpointCell(options: Checkpoint): Promise<void>
   /** Copy an idle or running checkpoint into an absent machine without changing this owner. */
   fork(options: Fork): Promise<Owner>
+  /** Check ownership before reading a cell and its effect journal. */
+  getCell(id: string): Promise<Cell>
   /** Check the store token before inspecting the local checkpoint. */
   getJob(id: string): Promise<Job>
+  /** Seal the accepted call with the host's reply. */
+  recordEffect(options: RecordEffect): Promise<void>
   /** Permanently narrow this idle or running machine's grants and fuel ceiling. */
   scope(options: Scope): Promise<void>
   /** Install the only job this machine can hold, including terminal receipts. */
@@ -59,12 +91,54 @@ export type Owner = {
   wait(id: string): Promise<Job>
 }
 
+/** Result from a single authorized dispatch. */
+export type RecordEffect = {
+  /** Pending call id. */
+  call: number
+  /** Cell job identifier. */
+  id: string
+  /** Opaque reply, 1 through 512 bytes. */
+  reply: Uint8Array
+}
+
 /** Intersect with the current policy. The job must retain all required grants. */
 export type Scope = {
   /** Total ceiling from 1 through 1000000, at least the fuel already spent. */
   fuel: number
-  /** Combine 1 for cat, 3 for a copy pipeline, 4 for python and 8 for sh. */
-  grants: 0 | 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 | 9 | 10 | 11 | 12 | 13 | 14 | 15
+  /** Combine cat (1), pipe (3), python (4), sh (8) and cell checkpoint (16), never dispatch. */
+  grants:
+    | 0
+    | 1
+    | 2
+    | 3
+    | 4
+    | 5
+    | 6
+    | 7
+    | 8
+    | 9
+    | 10
+    | 11
+    | 12
+    | 13
+    | 14
+    | 15
+    | 16
+    | 17
+    | 18
+    | 19
+    | 20
+    | 21
+    | 22
+    | 23
+    | 24
+    | 25
+    | 26
+    | 27
+    | 28
+    | 29
+    | 30
+    | 31
 }
 
 /** Finite, portable input. No ambient commands or file descriptors. */
@@ -322,7 +396,16 @@ async function install(bridge: Image, options: Proposal): Promise<Owner> {
   }
 
   return {
+    acceptEffect: (options) =>
+      exclusive(async (bridge) => {
+        const request = Bridge.checkpoint(options)
+        await publish(bridge.accept(await fence(), request))
+      }),
     cancel: () => exclusive((bridge) => publish(bridge.run(current.head, { op: 8 }))),
+    checkpointCell: (options) =>
+      exclusive(async (bridge) =>
+        publish(await bridge.admit(current.head, Bridge.checkpoint(options))),
+      ),
     fork: (options) =>
       exclusive(async (bridge) => {
         const policy = narrow(options, 'fork')
@@ -332,7 +415,9 @@ async function install(bridge: Image, options: Proposal): Promise<Owner> {
         const child = await Bridge.load({ ...policy, id: job, module: bridge.module, store })
         return install(child, { expected: null, head, store })
       }),
+    getCell: (id) => exclusive(async (bridge) => bridge.cell(await fence(), id)),
     getJob: (id) => exclusive(async (bridge) => bridge.inspect(await fence(), id)),
+    recordEffect: (options) => exclusive((bridge) => publish(bridge.record(current.head, options))),
     scope: (options) =>
       exclusive((bridge) => {
         const policy = narrow(options, 'scope')

@@ -1,6 +1,15 @@
 /** Copy one bounded transition across the src/recovery/bridge.zig ABI. @module */
 import { RecoveryError } from '../Errors.js'
-import type { Job, Scope, Spawn, SpawnScript, StoredOptions } from '../Recovery.js'
+import type {
+  Cell,
+  Checkpoint,
+  Job,
+  RecordEffect,
+  Scope,
+  Spawn,
+  SpawnScript,
+  StoredOptions,
+} from '../Recovery.js'
 import * as Wasm from './Wasm.js'
 
 const capacity = 16 << 10
@@ -14,6 +23,7 @@ const errors = [
   'storage',
   'limited',
 ] as const
+const phases = ['intent', 'uncertain', 'recorded'] as const
 const prefix = 128
 const statuses = ['running', 'exited', 'limited', 'cancelled', 'failed'] as const
 
@@ -39,7 +49,60 @@ function identifier(id: string) {
 function validate(policy: Scope) {
   const { fuel, grants } = policy
   if (!Number.isInteger(fuel) || fuel < 1 || fuel > 1000000) throw new RecoveryError('invalid')
-  if (!Number.isInteger(grants) || grants < 0 || grants > 15) throw new RecoveryError('invalid')
+  if (!Number.isInteger(grants) || grants < 0 || grants > 31) throw new RecoveryError('invalid')
+}
+
+function bounded(bytes: Uint8Array, limit: number) {
+  if (!(bytes instanceof Uint8Array) || !bytes.length || bytes.length > limit)
+    throw new RecoveryError('invalid')
+}
+
+function payload(call: number, size: number) {
+  if (!Number.isInteger(call) || call < 1 || call > 0xffffffff) throw new RecoveryError('invalid')
+  const input = new Uint8Array(size)
+  new DataView(input.buffer).setUint32(0, call, true)
+  return input
+}
+
+/** Capture every byte before the store fence or a lazy image load can yield. */
+export function checkpoint(options: Checkpoint) {
+  const { arguments: args, call, id, snapshot, tool } = options
+  if (
+    Object.keys(options).some(
+      (key) => !['arguments', 'call', 'id', 'snapshot', 'tool'].includes(key),
+    )
+  )
+    throw new RecoveryError('not-checkpointable')
+  identifier(id)
+  bounded(snapshot, 15200)
+  bounded(args, 256)
+  const input = payload(call, 72 + snapshot.length + args.length)
+  input.set(identifier(tool), 4)
+  new DataView(input.buffer).setUint32(68, snapshot.length, true)
+  input.set(snapshot, 72)
+  input.set(args, 72 + snapshot.length)
+  return { input, job: id, op: 14 }
+}
+
+function decodeCell(bytes: Uint8Array): Cell {
+  const phase = phases[bytes[0] ?? -1]
+  if (!phase || bytes.length < 81) throw new RecoveryError('invalid')
+  const view = new DataView(bytes.buffer, bytes.byteOffset)
+  const fuel = view.getUint32(1, true)
+  const call = view.getUint32(5, true)
+  const tool = new TextDecoder().decode(bytes.subarray(9, 73)).replace(/\0+$/, '')
+  const end = 81 + view.getUint32(73, true)
+  const offset = end + view.getUint32(77, true)
+  if (!call || offset > bytes.length) throw new RecoveryError('invalid')
+  identifier(tool)
+  const snapshot = bytes.subarray(81, end)
+  const args = bytes.subarray(end, offset)
+  const reply = bytes.subarray(offset)
+  bounded(snapshot, 15200)
+  bounded(args, 256)
+  if (phase === 'recorded') bounded(reply, 512)
+  else if (reply.length) throw new RecoveryError('invalid')
+  return { arguments: args, call, fuel, phase, reply, snapshot, tool }
 }
 
 type Transition = {
@@ -70,7 +133,8 @@ export async function load(options: StoredOptions) {
     if (policy !== initial) validate(policy)
     const size = input?.length ?? 0
     if (head.length > capacity - prefix) throw new RecoveryError('storage')
-    if (size > 4096 || head.length + size > capacity - prefix) throw new RecoveryError('invalid')
+    if ((op !== 14 && size > 4096) || head.length + size > capacity - prefix)
+      throw new RecoveryError('invalid')
     const bytes = new Uint8Array(wasm.memory.buffer, ptr, capacity)
     bytes.fill(0, 0, prefix)
     bytes.set(machine)
@@ -79,7 +143,8 @@ export async function load(options: StoredOptions) {
     if (input) bytes.set(input, prefix + head.length)
 
     const status = wasm.recovery_run(ptr, op, head.length, size, policy.fuel, policy.grants)
-    if (status === 9) return null
+    if (status === 9) return './zembed-recovery-programs.wasm'
+    if (status === 10) return './zembed-recovery-cell.wasm'
     if (status !== 0) throw new RecoveryError(errors[status - 1] ?? 'invalid')
     const length = new DataView(wasm.memory.buffer, ptr).getUint32(0, true)
     if (length === 0 || length > capacity - prefix) throw new RecoveryError('invalid')
@@ -88,22 +153,44 @@ export async function load(options: StoredOptions) {
 
   function run(head: Uint8Array, options: Transition) {
     const next = propose(head, options)
-    if (!next) throw new RecoveryError('not-checkpointable')
+    if (typeof next === 'string') throw new RecoveryError('not-checkpointable')
     return next
   }
 
   // Only admission and claim can request another decoder. No step or store write runs twice.
   async function admit(head: Uint8Array, options: Transition) {
     const next = propose(head, options)
-    if (next) return next
+    if (typeof next !== 'string') return next
     const saved = new Uint8Array(head)
     const request = options.input ? { ...options, input: new Uint8Array(options.input) } : options
-    image = await reactor(await Wasm.compile('./zembed-recovery-programs.wasm'))
+    image = await reactor(await Wasm.compile(next))
     return run(saved, request)
   }
 
+  function cell(head: Uint8Array, job: string) {
+    return decodeCell(run(head, { job, op: 17 }))
+  }
+
   return {
+    accept(head: Uint8Array, request: ReturnType<typeof checkpoint>) {
+      const { input, job } = request
+      const stored = (() => {
+        try {
+          return cell(head, job)
+        } catch (error) {
+          if (error instanceof RecoveryError && error.code === 'not-found')
+            throw new RecoveryError('permission-denied')
+          throw error
+        }
+      })()
+      const { arguments: args, call, snapshot, tool } = stored
+      const expected = checkpoint({ arguments: args, call, id: job, snapshot, tool }).input
+      if (input.length !== expected.length || input.some((byte, i) => byte !== expected[i]))
+        throw new RecoveryError('permission-denied')
+      return run(head, { input: input.subarray(0, 68), job, op: 15 })
+    },
     admit,
+    cell,
     fuel,
     id,
     inspect(head: Uint8Array, id: string): Job {
@@ -115,6 +202,15 @@ export async function load(options: StoredOptions) {
     },
     get module() {
       return image.module
+    },
+    record(head: Uint8Array, options: RecordEffect) {
+      const { call, id, reply } = options
+      if (Object.keys(options).some((key) => !['call', 'id', 'reply'].includes(key)))
+        throw new RecoveryError('not-checkpointable')
+      bounded(reply, 512)
+      const input = payload(call, 4 + reply.length)
+      input.set(reply, 4)
+      return run(head, { input, job: id, op: 16 })
     },
     run,
     spawn(head: Uint8Array, options: Spawn) {
