@@ -474,19 +474,34 @@ pub const Volume = struct {
     /// Reply data lasts until the next call. Names remain valid until volume teardown.
     pub fn apply(self: *Volume, access: Access, r: Request) Error!Reply {
         // Keep one dispatch path in the size-limited Wasm bridge. The cache holds no grant.
-        if (!wasm and (r.op == .read or r.op == .append) and r.path.len != 0 and r.b.len == 0 and
-            (std.mem.eql(u8, self.last.name, r.path) or self.cachedRelative(access.cwd, r.path)))
+        const reading = r.op == .read or r.op == .text;
+        if (!wasm and (reading or r.op == .append or r.op == .edit) and r.path.len != 0 and
+            (std.mem.eql(u8, self.last.name, r.path) or
+                (r.op != .edit and self.cachedRelative(access.cwd, r.path))))
         {
-            if (r.op == .read) {
-                if (!allows(access.read, self.last.name)) return error.Denied;
-                if (r.a.len > max_file) return error.Limit;
-                return self.read(&self.files.items[self.last.slot], r);
+            const path = self.last.name;
+            if (r.op != .append and !allows(access.read, path)) return error.Denied;
+            if (!reading and !allows(access.write, path)) return error.Denied;
+            if (r.op == .edit and r.revision != self.revision) return .{ .status = .conflict };
+            if (r.a.len > max_file or r.b.len > max_file) return error.Limit;
+            const file = &self.files.items[self.last.slot];
+            if (reading) {
+                var reply = try @call(.always_inline, read, .{ self, file, r });
+                if (r.op == .text) {
+                    reply.path = path;
+                    reply.revision = self.revision;
+                }
+                return reply;
             }
-            if (!allows(access.write, self.last.name)) return error.Denied;
             if (self.revision == std.math.maxInt(u32)) return error.Limit;
-            try self.files.items[self.last.slot].append(&self.space, r.a);
+            if (r.op == .append) {
+                try file.append(&self.space, r.a);
+            } else {
+                const status = try self.change(file, r, false);
+                if (status != .ok) return .{ .status = status };
+            }
             self.revision += 1;
-            return .{ .path = self.last.name, .revision = self.revision };
+            return .{ .path = path, .revision = self.revision };
         }
         return self.applyMode(access, r, false);
     }

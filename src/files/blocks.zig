@@ -25,11 +25,38 @@ const Page = struct {
     data: [*]align(64) u8,
     next: ?*Page,
 
+    const baseline = builtin.cpu.arch == .x86_64 and builtin.cpu.has(.x86, .sse2) and
+        builtin.zig_backend == .stage2_llvm and !wide and !builtin.cpu.has(.x86, .popcnt);
+    const Bytes = @Vector(16, u8);
+
+    // SSE2 compares produce all ones on a match. Subtract those masks and reduce once
+    // per rank instead of counting bits in software for each vector.
+    fn newlineMask(v: Bytes) Bytes {
+        comptime assert(stride <= std.math.maxInt(u8));
+        comptime assert(stride % @sizeOf(Bytes) == 0);
+        const matches = v == @as(Bytes, @splat('\n'));
+        return @select(u8, matches, @as(Bytes, @splat(255)), @as(Bytes, @splat(0)));
+    }
+
+    fn countRange(bytes: []const u8) u16 {
+        assert(bytes.len > 0);
+        assert(bytes.len <= stride);
+        var counts: Bytes = @splat(0);
+        var rest = bytes;
+        while (rest.len >= 16) : (rest = rest[16..]) {
+            counts -%= newlineMask(rest[0..16].*);
+        }
+        var total: u16 = @reduce(.Add, counts);
+        for (rest) |b| total += @intFromBool(b == '\n');
+        return total;
+    }
+
     // Each vector supplies both the newline mask and the ASCII check. A streaming
     // replacement also writes that same cache line without fetching the old contents.
     fn indexPage(self: *Page, tail: *?Tail, stream: ?[]const u8) u32 {
         assert(wide or stream == null);
-        const width = if (wide) stream_width else @min(64, std.simd.suggestVectorLength(u8).?);
+        const native_width = @min(64, std.simd.suggestVectorLength(u8).?);
+        const width = if (wide) stream_width else if (baseline) 16 else native_width;
         const V = @Vector(width, u8);
         var high: V = @splat(0);
         var total: u16 = 0;
@@ -43,6 +70,7 @@ const Page = struct {
                 @prefetch(stream.?.ptr + ahead + i * stride, .{});
                 @prefetch(stream.?.ptr + ahead + i * stride + 64, .{});
             }
+            var counts: V = @splat(0);
             inline for (0..stride / width) |j| {
                 const pos = i * stride + j * width;
                 const v: V = src[pos..][0..width].*;
@@ -54,8 +82,13 @@ const Page = struct {
                         : .{ .memory = true });
                 }
                 high |= v;
-                total +%= std.simd.countTrues(v == @as(V, @splat('\n')));
+                if (baseline) {
+                    counts -%= newlineMask(v);
+                } else {
+                    total +%= std.simd.countTrues(v == @as(V, @splat('\n')));
+                }
             }
+            if (baseline) total +%= @reduce(.Add, counts);
             rank.* = total;
         }
         assert(total <= page_size);
@@ -76,7 +109,9 @@ const Page = struct {
             const i = pos / stride;
             const next = @min(end, (i + 1) * stride);
             const bytes = self.data[pos..next];
-            total += @intCast(if (bytes.len == stride)
+            total += @intCast(if (baseline)
+                countRange(bytes)
+            else if (bytes.len == stride)
                 std.mem.countScalar(u8, bytes[0..stride], '\n')
             else
                 std.mem.countScalar(u8, bytes, '\n'));
@@ -194,19 +229,28 @@ const Tail = struct {
     }
 };
 
-// Skip ASCII on either side of a run. If a vector splits a scalar, let the standard
-// decoder resume at the start of that vector with all remaining bytes.
+// Skip ASCII on either side of a run. On baseline x86, include up to three trailing
+// continuation bytes so a split scalar does not force a scalar scan of the entire suffix.
 pub fn validText(data: []const u8) bool {
     var rest = data;
-    if (wide or (builtin.cpu.arch.isWasm() and builtin.cpu.has(.wasm, .simd128))) {
-        const Mask = if (wide) u64 else u16;
+    if (wide or Page.baseline or (builtin.cpu.arch.isWasm() and builtin.cpu.has(.wasm, .simd128))) {
+        const Mask = if (wide or Page.baseline) u64 else u16;
         const width = @bitSizeOf(Mask);
         const V = @Vector(width, u8);
         while (rest.len >= width) : (rest = rest[width..]) {
             const v: V = rest[0..width].*;
             const high: Mask = @bitCast(v >= @as(V, @splat(128)));
             if (high == 0) continue;
-            if (!std.unicode.utf8ValidateSlice(rest[@ctz(high) .. width - @clz(high)])) break;
+            var extra: u8 = 0;
+            if (Page.baseline and high >> (width - 1) != 0) {
+                for (rest[width..@min(rest.len, width + 3)]) |b| {
+                    if (b & 0xc0 != 0x80) break;
+                    extra += 1;
+                }
+            }
+            const end = width - @clz(high) + extra;
+            if (!std.unicode.utf8ValidateSlice(rest[@ctz(high)..end])) break;
+            if (Page.baseline) rest = rest[extra..];
         }
     }
     return std.unicode.utf8ValidateSlice(rest);
@@ -284,6 +328,10 @@ pub const File = struct {
             // A packed prefix has no holes. Short pages can only move the answer right.
             lo = position / page_size;
             if (lo == hi or self.offset(lo + 1) > position) return lo;
+        } else if (!builtin.cpu.arch.isWasm() and hi != 0) {
+            if (position < self.lines(1)) return 0;
+            if (position >= self.lines(hi)) return hi;
+            if (position >= self.lines(hi - 1)) return hi - 1;
         }
         while (lo < hi) {
             const mid = lo + (hi - lo) / 2;
@@ -326,7 +374,15 @@ pub const File = struct {
             return self.offset(i + 1);
         const ranks = &self.live()[i].page.ranks;
         var bucket: u32 = 0;
+        if (!builtin.cpu.arch.isWasm()) {
+            const last: u32 = @intCast((data.len - 1) / stride);
+            if (last != 0 and ranks[last - 1] < left) bucket = last;
+        }
         while (ranks[bucket] < left) bucket += 1;
+        if (!builtin.cpu.arch.isWasm() and ranks[bucket] == left) {
+            const end = @min((bucket + 1) * stride, data.len);
+            if (data[end - 1] == '\n') return self.offset(i) + @as(u32, @intCast(end));
+        }
         if (bucket != 0) left -= ranks[bucket - 1];
         var pos: u32 = bucket * stride;
         while (left > 0) : (left -= 1) {
@@ -342,6 +398,13 @@ pub const File = struct {
         if (start == end) return "";
         var i = self.locate(.end, start);
         const len = end - start;
+        if (!builtin.cpu.arch.isWasm() and end <= self.offset(i + 1)) {
+            const span = self.live()[i].page.data[start - self.offset(i) ..][0..len];
+            if (output != .buffer) return span;
+            if (len > output.buffer.len) return error.Limit;
+            @memcpy(output.buffer[0..len], span);
+            return output.buffer[0..len];
+        }
         var dest: []u8 = undefined;
         var pos = start;
         while (pos < end) {
@@ -398,6 +461,39 @@ pub const File = struct {
         if (tail.len != 0) return error.InvalidText;
     }
 
+    // A same-size overwrite can keep every rank and the UTF-8 tail when only ordinary
+    // ASCII changes. A fallback still owns enough pages to overwrite without failure.
+    fn updateIndexed(self: *File, data: []const u8) bool {
+        assert(self.indexed);
+        assert(self.size() == data.len);
+        for (self.live(), 0..) |block, i| {
+            const start = i * page_size;
+            const part = data[start..@min(data.len, start + page_size)];
+            if (self.offset(@intCast(i + 1)) != start + part.len) return false;
+            const old = block.page.data[0..part.len];
+            var pos: u32 = 0;
+            var changed = false;
+            while (pos < part.len) : (pos += stride) {
+                const end = @min(pos + stride, part.len);
+                if (end - pos == stride) {
+                    const V = @Vector(stride, u8);
+                    const a: V = old[pos..][0..stride].*;
+                    const b: V = part[pos..][0..stride].*;
+                    if (@reduce(.And, a == b)) continue;
+                }
+                // Dense changes cost less as a bulk copy and a fresh index.
+                if (changed) return false;
+                changed = true;
+                for (old[pos..end], part[pos..end]) |*a, b| {
+                    if (a.* == b) continue;
+                    if ((a.* | b) >= 128 or a.* == '\n' or b == '\n') return false;
+                    a.* = b;
+                }
+            }
+        }
+        return true;
+    }
+
     pub fn overwrite(self: *File, space: *Space, input: Input) Error!void {
         const len = switch (input) {
             .bytes => |data| data.len,
@@ -406,6 +502,8 @@ pub const File = struct {
         assert(len <= max_file);
         const count: u32 = @intCast((len + page_size - 1) / page_size);
         const old: u32 = @intCast(self.live().len);
+        if (!builtin.cpu.arch.isWasm() and self.indexed and input == .bytes and
+            count == old and self.size() == len and self.updateIndexed(input.bytes)) return;
         if (count > old) {
             if (space.live - old + count > max_pages) return error.Limit;
             // Repeated front deletions followed by whole writes must not grow the head.
@@ -453,17 +551,41 @@ pub const File = struct {
             }
             const end = blocks[i - 1].stop[0];
             switch (input) {
-                .bytes => |data| copyRun(dest, data[start..end]),
+                .bytes => |data| if (Page.baseline and len >= 2 << 20)
+                    streamRun(dest, data[start..end])
+                else
+                    copyRun(dest, data[start..end]),
                 .upload => |upload| upload.copy(dest, start, end - start),
             }
         }
+        if (Page.baseline and input == .bytes and len >= 2 << 20)
+            asm volatile ("sfence" ::: .{ .memory = true });
         assert(self.size() == len);
     }
 
-    // Four 32-byte loads per group keep the stores aligned even for sliced inputs.
+    // Stream whole cache lines without fetching the old payload. Fence once per file.
+    fn streamRun(noalias dest: [*]align(64) u8, noalias data: []const u8) void {
+        assert(Page.baseline);
+        assert(data.len <= max_file);
+        var at: u32 = 0;
+        while (at + 64 <= data.len) : (at += 64) {
+            inline for (0..4) |j| {
+                const pos = at + j * 16;
+                const v: Page.Bytes = data[pos..][0..16].*;
+                asm volatile ("movntdq %[v], (%[p])"
+                    :
+                    : [v] "x" (v),
+                      [p] "r" (dest + pos),
+                    : .{ .memory = true });
+            }
+        }
+        @memcpy(dest[at..data.len], data[at..]);
+    }
+
+    // Fixed batches keep the stores aligned even for sliced inputs.
     // A 64-byte load would straddle two cache lines on every unaligned iteration.
     fn copyRun(noalias dest: [*]align(64) u8, noalias data: []const u8) void {
-        if (!wide) return @memcpy(dest[0..data.len], data);
+        if (!wide and !Page.baseline) return @memcpy(dest[0..data.len], data);
         const batch = 128;
         var at: u32 = 0;
         while (at + batch <= data.len) : (at += batch) {
@@ -488,6 +610,27 @@ pub const File = struct {
             const tail = &self.live()[n - 1];
             const from = tail.stop[0] -% self.stop(n - 1)[0];
             if (self.indexed) {
+                // Fuse the copy, newline count and ASCII check within one rank.
+                if (Page.baseline and data.len <= stride - from % stride and data.len % 16 == 0) {
+                    var counts: Page.Bytes = @splat(0);
+                    var high: Page.Bytes = @splat(0);
+                    var pos: u32 = 0;
+                    while (pos < data.len) : (pos += 16) {
+                        const v: Page.Bytes = data[pos..][0..16].*;
+                        tail.page.data[from + pos ..][0..16].* = v;
+                        counts -%= Page.newlineMask(v);
+                        high |= v;
+                    }
+                    const added = @reduce(.Add, counts);
+                    const before = if (from == 0) 0 else tail.page.ranks[(from - 1) / stride];
+                    tail.page.ranks[from / stride] = before + added;
+                    tail.stop +%= Counts{ @intCast(data.len), added };
+                    if (self.tail) |t| {
+                        if (t.len != 0 or @reduce(.Or, high >= @as(Page.Bytes, @splat(128))))
+                            self.tail = t.extend(data);
+                    }
+                    return;
+                }
                 tail.stop +%= Counts{ @intCast(data.len), tail.page.extend(from, data) };
             } else {
                 @memcpy(tail.page.data[from..][0..data.len], data);
@@ -597,12 +740,24 @@ fn stage(space: *Space, blocks: []Block, base: Counts, parts: [4][]const u8) Err
             }
             const b = &blocks[used - 1];
             const len: u32 = @intCast(@min(page_size - offset, rest.len));
-            total +%= Counts{ len, b.page.extend(offset, rest[0..len]) };
+            if (Page.baseline) {
+                @memcpy(b.page.data[offset..][0..len], rest[0..len]);
+                total[0] +%= len;
+                if (offset + len == page_size) {
+                    var tail: ?Tail = null;
+                    total[1] +%= b.page.indexPage(&tail, null);
+                }
+            } else total +%= Counts{ len, b.page.extend(offset, rest[0..len]) };
             pos += len;
             b.stop = total;
             rest = rest[len..];
         }
     }
     assert(used == blocks.len);
+    if (Page.baseline and pos % page_size != 0) {
+        const last = &blocks[used - 1];
+        total[1] +%= last.page.indexRange(0, pos % page_size);
+        last.stop = total;
+    }
     return total;
 }
