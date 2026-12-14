@@ -96,16 +96,16 @@ Use [`os.js.new_session()`](bindings/rust/examples/session.rs) to keep bindings 
 
 ## Programs
 
-`Os.create()` installs every shipped [program](specs/core/001-kernel/README.md#program-admission): JavaScript and a private filesystem. It grants no guest tools or host file access. Each explicit registration replaces its matching default. Duplicate registrations fail.
+`Os.create()` installs JavaScript and a private filesystem by default. It grants no guest tools or host file access. Each explicit [registration](specs/core/001-kernel/README.md#program-admission) replaces its matching default. Duplicate registrations fail.
 
 To install only the listed programs, use [`zembed/lite`](bindings/ts/examples/files.ts), [Zig `Os.createLite`](examples/files.zig) or [Rust `Os::create_lite`](bindings/rust/examples/files.rs). Lite starts empty. On either entry, `scope({ programs: [] })` disables all programs.
 
 | Program | Register | Description | Status |
 | :--- | :--- | :--- | :---: |
 | [JavaScript](#javascript) | `javascript` | An embedded JavaScript interpreter with [Code Mode](#usage) and resumable sessions. | ✅ |
-| [Shell](#shell) | `sh` | An embedded shell with pipes, redirection and Unix utilities. | 🔜 |
+| [Shell](#shell) | `sh` | An embedded shell with pipes, redirection and a subset of Unix utilities. | Opt-in |
 | [Python](#python) | `python` | An embedded Python interpreter with a subset of the standard library. | 🔜 |
-| [Commands](#commands) | `command` | Host functions with command names, arguments, standard streams and exit codes. | 🔜 |
+| [Commands](#commands) | `command` | Host functions with command names, arguments, standard streams and exit codes. | Opt-in |
 | [Filesystem](#filesystem) | `fs` | A private in-memory filesystem with byte ranges and versioned text edits. | ✅ |
 
 ### JavaScript
@@ -145,16 +145,20 @@ try {
 
 ### Shell
 
-[Zembed’s shell](specs/shell/000-overview/) will include its own parser, builtins and utilities such as `cat`, `grep` and `sort`. It will run without host executables.
+[Zembed’s shell](specs/shell/000-overview/) inspects the whole script before it runs a command. The [TypeScript](bindings/ts/examples/shell.ts) and [Zig](examples/shell.zig) examples share private files with the shell without starting host executables.
 
 ```ts
-import { Os } from 'zembed'
-import { sh } from 'zembed/programs'
+// Check the script before it changes the private log.
+import { Os } from 'zembed/lite'
+import { fs, sh } from 'zembed/programs'
 
-await using os = await Os.create({ programs: [sh()] })
-
-const result = await os.sh.exec({ source: 'echo hello > message.txt && cat message.txt' })
-console.log(result.stdout)
+await using os = await Os.create({ programs: [fs(), sh()] })
+const source = 'printf A >> log; cat log'
+const inspection = await os.sh.inspect({ source })
+if (inspection.supported) {
+  const result = await os.sh.exec({ source })
+  console.log(result.exitCode, new TextDecoder().decode(result.stdout))
+} else console.log(inspection.reasons)
 ```
 
 ### Python
@@ -173,26 +177,32 @@ console.log(result.stdout)
 
 ### Commands
 
-`command()` will register a host function as a named command. [Direct calls](specs/core/001-kernel/README.md#direct-commands) and shell pipelines will share the same command registry. Zembed never searches the host’s `PATH`.
+`command()` registers a trusted host handler. The [job](specs/core/006-jobs/README.md) passes literal arguments and never searches the host’s `PATH`. The handler must enforce its own policy for host effects.
+
+The [TypeScript](bindings/ts/examples/jobs.ts), [Zig](examples/jobs.zig) and [Rust](bindings/rust/examples/jobs.rs) examples separate binary output, diagnostics and exit status.
 
 ```ts
-import { Os } from 'zembed'
+// The pipe character stays in the argument.
+import { Os } from 'zembed/lite'
 import { command } from 'zembed/programs'
 
-await using os = await Os.create({
-  programs: [
-    command({
-      name: 'greet',
-      async run(call) {
-        await call.stdout('Hello!\n')
-        return 0
-      },
-    }),
-  ],
+const report = command({
+  name: 'report',
+  run(ctx) {
+    if (ctx.args[0] !== 'a | b') return { type: 'fail' }
+    if (ctx.initial) return { bytes: Uint8Array.of(255, 0, 65), type: 'stdout' }
+    if (ctx.count === 3) return { bytes: new TextEncoder().encode('note'), type: 'stderr' }
+    return { code: 7, type: 'exit' }
+  },
 })
 
-const result = await os.command.exec({ name: 'greet' })
-console.log(result.stdout)
+await using os = await Os.create({ programs: [report] })
+const view = os.scope({ limits: { fuel: 3 }, programs: ['report'] })
+const job = view.command.spawn({ args: ['a | b'], name: 'report' })
+const result = await job.wait()
+if (result.status !== 'exited') throw new Error(result.status)
+const note = new TextDecoder().decode(result.stderr)
+console.log(`${result.stdout.length} bytes, stderr: ${note}, exit: ${result.code}`)
 ```
 
 ### Filesystem
