@@ -75,6 +75,9 @@ If a peer appends `C` after publication, the journal still returns the original 
 receipt. The next `cat` reads `ABC`. A replacement uses the revision from its own
 saved lookup and conflicts after a peer update.
 
+For `>` on a missing file, the worker must remember the missing read and support
+atomic creation. If a peer creates the file first, the script stops with a conflict.
+
 Stop on `uncertain`. After a lost store acknowledgment, reload the authoritative head.
 An unresolved worker intent needs reconciliation. Never switch IDs, replay the script
 with `exec`, or substitute an empty journal.

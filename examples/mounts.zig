@@ -451,6 +451,7 @@ const Worker = struct {
                     .read, .replace => .replace,
                     .append => .append,
                     .create => .create,
+                    .remove, .list => return error.Unsupported,
                 },
                 self.file.revision != 0,
             )) {

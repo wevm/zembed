@@ -68,9 +68,10 @@ checks the epoch and the exact request. The lowercase hex digest identifies the 
 across claims. A fresh journal slot admits it once. A saved slot returns its receipt.
 An unresolved slot returns `uncertain`.
 
-For replace, zero requests a lookup. The next head retains its positive revision.
-This changes the digest and selects conditional replace. A peer update conflicts
-unless the journal already holds the exact replacement receipt. Never refresh a stale lookup.
+For `>`, zero without a create marker requests a lookup. The next head retains a
+positive revision for replacement or prefixes the script head with `C` for creation.
+Both choices change the digest. The journal must replay a missing lookup even after a
+peer creates the file. Only the original receipt can settle a write after a peer update.
 
 The host must reserve a unique job key per invocation and retain both stores.
 Recovery excludes loss of the trusted store or the authoritative journal.
@@ -87,7 +88,8 @@ The host cannot restore this wait after a crash.
 
 Unlike Nanocode, a simple stdout redirect can publish the final bytes in one mutation.
 Other redirects and file operands can observe an earlier open. Those opens remain
-separate effects. Append can create a file. Replace requires a prior read and matching revision.
+separate effects. Append can create a file. A redirect replaces the observed revision
+or creates the file only if the path remains absent.
 
 Python `open` in `w` mode truncates at the observed revision. On a missing file it
 requires atomic create. A peer create raises `Conflict`. A worker without this operation
