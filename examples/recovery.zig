@@ -1,4 +1,4 @@
-//! Suspend a pipeline or script and hand its checkpoint to another host through a store.
+//! Transfer a pipeline, script or manual JavaScript cell through a host store.
 const std = @import("std");
 const sdk = @import("sdk");
 const expect = std.testing.expect;
@@ -7,7 +7,7 @@ const equal = std.testing.expectEqualStrings;
 
 const Script = struct {
     spawn: sdk.Os.StoredOwner.SpawnScript,
-    grants: u4,
+    grants: u5,
     expected: []const u8,
 };
 
@@ -35,6 +35,17 @@ pub fn main(init: std.process.Init) !void {
         try narrowing(init, store);
         try branches(init, store);
         try takeover(init, store);
+        for ([_][]const u8{ "js", "lost" }) |id| {
+            const record = std.mem.eql(u8, id, "js");
+            try checkpointJs(init, store, id, record);
+            try expectError(error.PermissionDenied, sdk.Os.restoreStored(init.gpa, init.io, .{
+                .store = store,
+                .id = id,
+                .grants = 15,
+                .takeover = true,
+            }));
+            try resumeJs(init, store, id, record);
+        }
         for (scripts) |script| {
             const id = script.spawn.name;
             try checkpointScript(init, store, id, script);
@@ -52,6 +63,17 @@ pub fn main(init: std.process.Init) !void {
         }));
     } else if (args.len == 2) {
         const command = args[1];
+        inline for (.{ "js", "lost" }) |name| {
+            const record = std.mem.eql(u8, name, "js");
+            if (std.mem.eql(u8, command, "create-" ++ name)) {
+                try checkpointJs(init, store, "default", record);
+                return writeHead(init, store);
+            }
+            if (std.mem.eql(u8, command, "resume-" ++ name)) {
+                try readHead(init, store);
+                return resumeJs(init, store, "default", record);
+            }
+        }
         inline for (scripts) |script| {
             if (std.mem.eql(u8, command, "create-" ++ script.spawn.name)) {
                 try checkpointScript(init, store, "default", script);
@@ -100,6 +122,142 @@ fn readHead(init: std.process.Init, store: sdk.Os.JobStore) !void {
         .head = bytes,
     });
     try expect(result == .stored);
+}
+
+fn pending(state: sdk.State) !sdk.Call {
+    try expect(state.status == .waiting);
+    try expect(state.pending.len == 1);
+    const call = state.pending[0];
+    try expect(call.id == 1);
+    try equal("append", call.tool);
+    try equal("\"B\"", call.input);
+    return call;
+}
+
+fn checkpointJs(
+    init: std.process.Init,
+    store: sdk.Os.JobStore,
+    id: []const u8,
+    record: bool,
+) !void {
+    var vm = try sdk.Os.create(init.gpa, init.io, .{ .programs = &.{sdk.javascript(.{})} });
+    defer vm.deinit();
+    var cell = try vm.js.spawn(.{ .source = "text(await tools.append('B'))" });
+    defer cell.deinit();
+    const call = try pending(cell.state());
+    var bytes: [15_200]u8 = undefined;
+    var writer: std.Io.Writer = .fixed(&bytes);
+    try cell.snapshot(&writer);
+    const request: sdk.Os.StoredOwner.Request = .{
+        .id = "copy",
+        .call = call.id,
+        .tool = call.tool,
+        .snapshot = writer.buffered(),
+        .arguments = call.input,
+    };
+    if (std.mem.eql(u8, id, "js")) {
+        var denied = try sdk.Os.createStored(init.gpa, init.io, .{
+            .store = store,
+            .id = "no-js",
+            .grants = 15,
+        });
+        defer denied.deinit();
+        try expectError(error.PermissionDenied, denied.checkpointCell(request));
+    }
+    var os = try sdk.Os.createStored(init.gpa, init.io, .{
+        .store = store,
+        .id = id,
+        .grants = 16,
+    });
+    defer os.deinit();
+    try os.checkpointCell(request);
+    var output: [16 << 10]u8 = undefined;
+    const inspect: sdk.Os.StoredOwner.Inspect = .{ .id = request.id, .buffer = &output };
+    const intent = try os.getCell(inspect);
+    try expect(intent.phase == .intent);
+    try expect(intent.fuel == 0);
+    try equal(request.snapshot, intent.snapshot);
+    try expectError(error.NotCheckpointable, os.step());
+    try expectError(error.NotCheckpointable, os.wait(inspect));
+    try expectError(error.NotCheckpointable, os.fork(.{ .id = "clone", .grants = 16, .fuel = 1 }));
+    try substitutions(&os, request);
+    try os.acceptEffect(request);
+    try expectError(error.Busy, os.acceptEffect(request));
+    if (record) {
+        // Only the fresh acceptance authorizes this append.
+        var reply: [2]u8 = undefined;
+        var out: std.Io.Writer = .fixed(&reply);
+        try out.writeAll("A");
+        try out.writeByte(call.input[1]);
+        try os.recordEffect(.{ .id = request.id, .call = call.id, .reply = out.buffered() });
+    }
+}
+
+fn substitutions(os: *sdk.Os.StoredOwner, request: sdk.Os.StoredOwner.Request) !void {
+    var other = request;
+    other.id = "other";
+    try expectError(error.PermissionDenied, os.acceptEffect(other));
+    other = request;
+    // Equivalent JSON values do not authorize a different wire encoding.
+    other.arguments = "\"\\u0042\"";
+    try expectError(error.PermissionDenied, os.acceptEffect(other));
+    other = request;
+    other.tool = "delete";
+    try expectError(error.PermissionDenied, os.acceptEffect(other));
+    other = request;
+    other.call += 1;
+    try expectError(error.PermissionDenied, os.acceptEffect(other));
+    other = request;
+    var bytes: [15_200]u8 = undefined;
+    @memcpy(bytes[0..request.snapshot.len], request.snapshot);
+    bytes[0] ^= 1;
+    other.snapshot = bytes[0..request.snapshot.len];
+    try expectError(error.PermissionDenied, os.acceptEffect(other));
+}
+
+fn resumeJs(init: std.process.Init, store: sdk.Os.JobStore, id: []const u8, recorded: bool) !void {
+    var os = try sdk.Os.restoreStored(init.gpa, init.io, .{
+        .store = store,
+        .id = id,
+        .grants = 16,
+        .takeover = true,
+    });
+    defer os.deinit();
+    var buffer: [16 << 10]u8 = undefined;
+    const saved = try os.getCell(.{ .id = "copy", .buffer = &buffer });
+    try expect(saved.fuel == 1);
+    try expect(saved.call == 1);
+    try equal("append", saved.tool);
+    try equal("\"B\"", saved.arguments);
+    try expectError(error.Busy, os.acceptEffect(.{
+        .id = "copy",
+        .call = saved.call,
+        .tool = saved.tool,
+        .arguments = saved.arguments,
+        .snapshot = saved.snapshot,
+    }));
+    try expectError(error.Busy, os.recordEffect(.{ .id = "copy", .call = 1, .reply = "late" }));
+    const emit = std.mem.eql(u8, id, "default");
+    if (!recorded) {
+        try expect(saved.phase == .uncertain);
+        try equal("", saved.reply);
+        if (emit) try std.Io.File.stdout().writeStreamingAll(init.io, "uncertain");
+        return;
+    }
+    try expect(saved.phase == .recorded);
+    try equal("AB", saved.reply);
+    var vm = try sdk.Os.create(init.gpa, init.io, .{ .programs = &.{sdk.javascript(.{})} });
+    defer vm.deinit();
+    var cell = try vm.js.restore(saved.snapshot);
+    defer cell.deinit();
+    const call = try pending(cell.state());
+    const value = try std.json.Stringify.valueAlloc(init.gpa, saved.reply, .{});
+    defer init.gpa.free(value);
+    try cell.resolve(.{ .id = call.id, .value = value });
+    try expect(cell.state().status == .done);
+    const text = cell.state().events[0].output.text;
+    try equal("AB", text);
+    if (emit) try std.Io.File.stdout().writeStreamingAll(init.io, text);
 }
 
 fn checkpointScript(

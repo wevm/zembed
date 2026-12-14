@@ -99,8 +99,8 @@ pub struct Options<'a> {
     pub id: &'a str,
     /// Defaults to 100,000. Restore cannot replenish fuel.
     pub fuel: u32,
-    /// Mask from 0 to 15. `cat` requires 1, `pipe` 3, `python` 4 and `sh` 8.
-    /// Defaults to no grants.
+    /// Mask from 0 to 31. `cat` requires 1, `pipe` 3, `python` 4 and `sh` 8.
+    /// Bit 16 permits cell checkpoints, not host dispatch. Defaults to no grants.
     pub grants: u32,
 }
 
@@ -119,7 +119,7 @@ impl Default for Options<'_> {
 pub struct Scope {
     /// Total ceiling from 1 to 1,000,000, including fuel already spent.
     pub fuel: u32,
-    /// Mask from 0 to 15, intersected with the stored grants.
+    /// Mask from 0 to 31, intersected with the stored grants.
     pub grants: u32,
 }
 
@@ -153,6 +153,128 @@ pub struct SpawnScript<'a> {
     pub name: &'a str,
     /// Up to 4096 bytes of source in the portable subset.
     pub source: &'a [u8],
+}
+
+/// A trusted manual JavaScript cell with exactly one pending tool call.
+#[derive(Clone, Copy)]
+pub struct CheckpointCell<'a> {
+    /// Stable job name with the same syntax as a machine ID.
+    pub id: &'a str,
+    /// Nonzero pending call identifier.
+    pub call: u32,
+    /// Tool name with the same syntax as a machine ID.
+    pub tool: &'a str,
+    /// Opaque snapshot from the trusted host, 1 to 15,200 bytes.
+    pub snapshot: &'a [u8],
+    /// Exact UTF-8 JSON input, 1 to 256 bytes.
+    pub arguments: &'a [u8],
+}
+
+/// The exact checkpoint the host authorizes for one dispatch.
+pub type AcceptEffect<'a> = CheckpointCell<'a>;
+
+/// An answer for the accepted call.
+#[derive(Clone, Copy)]
+pub struct RecordEffect<'a> {
+    /// Stable job name.
+    pub id: &'a str,
+    /// Nonzero accepted call identifier.
+    pub call: u32,
+    /// Opaque result, 1 to 512 bytes.
+    pub reply: &'a [u8],
+}
+
+/// Progress of a single host effect.
+#[derive(Debug, PartialEq, Eq)]
+pub enum Phase {
+    /// The host has not accepted the call.
+    Intent,
+    /// The host accepted the call but no reply exists. Never dispatch again.
+    Uncertain,
+    /// The host committed the reply.
+    Recorded,
+}
+
+/// Independent copy of the manual cell and its effect receipt.
+#[derive(Debug, PartialEq, Eq)]
+pub struct Cell {
+    /// Effect progress at this checkpoint.
+    pub phase: Phase,
+    /// Total charge across all owners.
+    pub fuel: u32,
+    /// Pending call identifier.
+    pub call: u32,
+    /// Pending tool name.
+    pub tool: String,
+    /// Opaque JavaScript snapshot.
+    pub snapshot: Vec<u8>,
+    /// Exact JSON input bytes.
+    pub arguments: Vec<u8>,
+    /// Empty unless the host committed a reply.
+    pub reply: Vec<u8>,
+}
+
+impl CheckpointCell<'_> {
+    fn header(self) -> Result<[u8; 68], Error> {
+        if self.call == 0
+            || !valid(self.tool)
+            || !(1..=15_200).contains(&self.snapshot.len())
+            || !(1..=256).contains(&self.arguments.len())
+        {
+            return Err(Error::Invalid);
+        }
+        let mut bytes = [0; 68];
+        let (call, tool) = bytes.split_at_mut(4);
+        call.copy_from_slice(&self.call.to_le_bytes());
+        tool.get_mut(..self.tool.len())
+            .ok_or(Error::Invalid)?
+            .copy_from_slice(self.tool.as_bytes());
+        Ok(bytes)
+    }
+}
+
+impl Cell {
+    fn decode(bytes: &[u8]) -> Result<Self, Error> {
+        let (phase, bytes) = bytes.split_first().ok_or(Error::Storage)?;
+        let phase = match phase {
+            0 => Phase::Intent,
+            1 => Phase::Uncertain,
+            2 => Phase::Recorded,
+            _ => return Err(Error::Storage),
+        };
+        let (fuel, bytes) = bytes.split_first_chunk().ok_or(Error::Storage)?;
+        let (call, bytes) = bytes.split_first_chunk().ok_or(Error::Storage)?;
+        let (tool, bytes) = bytes.split_first_chunk::<64>().ok_or(Error::Storage)?;
+        let tool = std::str::from_utf8(tool)
+            .map_err(|_| Error::Storage)?
+            .trim_end_matches('\0');
+        let (size, bytes) = bytes.split_first_chunk().ok_or(Error::Storage)?;
+        let (args, bytes) = bytes.split_first_chunk().ok_or(Error::Storage)?;
+        let (snapshot, tail) = bytes
+            .split_at_checked(u32::from_le_bytes(*size) as usize)
+            .ok_or(Error::Storage)?;
+        let (arguments, reply) = tail
+            .split_at_checked(u32::from_le_bytes(*args) as usize)
+            .ok_or(Error::Storage)?;
+        if !valid(tool)
+            || u32::from_le_bytes(*call) == 0
+            || !(1..=15_200).contains(&snapshot.len())
+            || !(1..=256).contains(&arguments.len())
+            || reply.len() > 512
+            || (phase == Phase::Recorded) == reply.is_empty()
+        {
+            return Err(Error::Storage);
+        }
+        Ok(Self {
+            phase,
+            fuel: u32::from_le_bytes(*fuel),
+            call: u32::from_le_bytes(*call),
+            tool: tool.into(),
+            snapshot: snapshot.to_vec(),
+            arguments: arguments.to_vec(),
+            reply: reply.to_vec(),
+        })
+    }
 }
 
 /// Job state at a committed checkpoint.
@@ -237,6 +359,10 @@ enum Op {
     Fork,
     Python,
     Sh,
+    CheckpointCell,
+    AcceptEffect,
+    RecordEffect,
+    GetCell,
 }
 
 fn valid(id: &str) -> bool {
@@ -285,7 +411,7 @@ impl Os {
 
 impl<'a> Machine<'a> {
     fn open(store: &'a dyn Store, options: Options<'a>) -> Result<Self, Error> {
-        if !valid(options.id) || !(1..=1_000_000).contains(&options.fuel) || options.grants > 15 {
+        if !valid(options.id) || !(1..=1_000_000).contains(&options.fuel) || options.grants > 31 {
             return Err(Error::Invalid);
         }
         Ok(Self {
@@ -364,6 +490,66 @@ impl<'a> Machine<'a> {
             _ => return Err(Error::NotCheckpointable),
         };
         self.publish(op, Some((script.id, script.source)))
+    }
+
+    /// Store one trusted manual snapshot and its pending call without invoking the tool.
+    /// The host must verify that the call and arguments match the snapshot.
+    ///
+    /// # Errors
+    /// Rejects invalid inputs, insufficient grants, a second job or a failed publication.
+    pub fn checkpoint_cell(&mut self, request: CheckpointCell<'_>) -> Result<(), Error> {
+        let header = request.header()?;
+        let mut bytes = Vec::with_capacity(72 + request.snapshot.len() + request.arguments.len());
+        bytes.extend_from_slice(&header);
+        let size = u32::try_from(request.snapshot.len()).map_err(|_| Error::Invalid)?;
+        bytes.extend_from_slice(&size.to_le_bytes());
+        bytes.extend_from_slice(request.snapshot);
+        bytes.extend_from_slice(request.arguments);
+        self.publish(Op::CheckpointCell, Some((request.id, &bytes)))
+    }
+
+    /// Charge one fuel unit for the exact intent the host authorizes.
+    /// Only fresh success permits one host dispatch. Never retry an uncertain outcome.
+    ///
+    /// # Errors
+    /// Rejects substitutions, repeated acceptance, stale ownership or a failed publication.
+    pub fn accept_effect(&mut self, request: AcceptEffect<'_>) -> Result<(), Error> {
+        let header = request.header()?;
+        let cell = match self.get_cell(request.id) {
+            Err(Error::NotFound) => return Err(Error::PermissionDenied),
+            result => result?,
+        };
+        if cell.call != request.call
+            || cell.tool != request.tool
+            || cell.snapshot != request.snapshot
+            || cell.arguments != request.arguments
+        {
+            return Err(Error::PermissionDenied);
+        }
+        self.publish(Op::AcceptEffect, Some((request.id, &header)))
+    }
+
+    /// Commit the reply without running the cell or the tool.
+    ///
+    /// # Errors
+    /// Rejects invalid inputs, a missing acceptance, lost ownership or a failed publication.
+    pub fn record_effect(&mut self, result: RecordEffect<'_>) -> Result<(), Error> {
+        if result.call == 0 || !(1..=512).contains(&result.reply.len()) {
+            return Err(Error::Invalid);
+        }
+        let mut bytes = Vec::with_capacity(4 + result.reply.len());
+        bytes.extend_from_slice(&result.call.to_le_bytes());
+        bytes.extend_from_slice(result.reply);
+        self.publish(Op::RecordEffect, Some((result.id, &bytes)))
+    }
+
+    /// Verify ownership and return the committed cell without advancing it.
+    ///
+    /// # Errors
+    /// Rejects an invalid ID, missing cell, stale owner or corrupt report.
+    pub fn get_cell(&mut self, id: &str) -> Result<Cell, Error> {
+        self.fence()?;
+        Cell::decode(self.run(Op::GetCell, Some((id, &[])), self.options)?)
     }
 
     /// Commit a reservation before advancing one slice and publishing its checkpoint.
@@ -490,7 +676,9 @@ impl<'a> Machine<'a> {
         if head.len() > MAX_HEAD as usize {
             return Err(Error::Storage);
         }
-        if payload.len() > 4096 || head.len() + payload.len() > MAX_HEAD as usize {
+        if (op != Op::CheckpointCell && payload.len() > 4096)
+            || head.len() + payload.len() > MAX_HEAD as usize
+        {
             return Err(Error::Invalid);
         }
         let (names, body) = self.buffer.split_at_mut(128);

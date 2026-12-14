@@ -38,6 +38,7 @@ function run(host: (typeof hosts)[number], suffix: string, head?: Buffer, reject
 }
 
 function compare(suffix: string, stdout: string) {
+  const cell = suffix === '-js' || suffix === '-lost'
   let reference: Buffer | undefined
   const pairs: string[] = []
   for (const from of hosts) {
@@ -48,8 +49,19 @@ function compare(suffix: string, stdout: string) {
       assert.ok(head.length > 0, pair)
 
       // A different fuel ceiling or checkpoint position can still produce the same stdout.
-      reference ??= head
-      assert.ok(head.equals(reference), `${pair}: checkpoint bytes differ`)
+      if (cell) {
+        // Each VM draws fresh entropy. Transfer its exact snapshot without normalizing it.
+        assert.deepEqual(head.subarray(0, 32), crypto.hash('sha256', head.subarray(32), 'buffer'))
+        assert.equal(head.readUInt32LE(172), 1)
+        assert.equal(head.readUInt32LE(180), 1)
+        assert.equal(head.readUInt32LE(252), 3)
+        const end = 256 + head.readUInt32LE(248)
+        assert.equal(head.subarray(end).toString(), suffix === '-js' ? '"B"AB' : '"B"')
+        assert.equal(head[178], suffix === '-js' ? 4 : 5)
+      } else {
+        reference ??= head
+        assert.ok(head.equals(reference), `${pair}: checkpoint bytes differ`)
+      }
 
       assert.deepEqual(run(to, suffix, head), Buffer.from(stdout), pair)
       pairs.push(pair)
@@ -58,14 +70,20 @@ function compare(suffix: string, stdout: string) {
   assert.equal(new Set(pairs).size, 9)
   // Recompute the checksum so validation reaches the decoder.
   // Reject unknown authority, missing grants, a foreign codec and invalid program state.
-  const unsupported: [number, number][] = [[39, 49], [176, 16], [176, 2], [177, 15]]
-  if (suffix) {
+  const unsupported: [number, number][] = [[39, 49], [176, 32], [176, 2], [177, 15]]
+  if (cell) {
+    // Corrupt the call, tool padding, snapshot extent, argument extent, charge and phase.
+    unsupported.push([180, 0], [194, 65], [251, 1], [252, 0], [172, 0], [178, 1])
+    // Replace the B in the JSON string, before the optional two-byte receipt.
+    unsupported.push([suffix === '-js' ? -4 : -2, 255])
+  } else if (suffix) {
     // One paid reservation cannot also cover the completed interpreter step.
     unsupported.push([180, 0], [172, 0], [178, 2], [177, suffix === '-sh' ? 4 : 8])
   } else unsupported.push([201, 6], [211, 2])
   for (const host of hosts) {
-    for (const [offset, value] of unsupported) {
+    for (const [position, value] of unsupported) {
       const head = run(host, suffix)
+      const offset = position < 0 ? head.length + position : position
       assert.notEqual(head[offset], value)
       if (offset === 177) head[176] = 15
       head[offset] = value
@@ -81,3 +99,5 @@ function compare(suffix: string, stdout: string) {
 compare('', 'AB')
 compare('-python', '42\n')
 compare('-sh', 'hi')
+compare('-js', 'AB')
+compare('-lost', 'uncertain')

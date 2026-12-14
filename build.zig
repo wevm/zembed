@@ -268,10 +268,12 @@ pub fn build(b: *std.Build) void {
     const recovery_step = b.step("wasm-recovery", "Build portable job recovery");
     wasm_step.dependOn(recovery_step);
     var recovery_base: std.Build.LazyPath = undefined;
-    inline for (.{ false, true }) |programs| {
-        const name = if (programs) "zembed-recovery-programs" else "zembed-recovery";
+    inline for (.{ "base", "bridge", "cell" }) |root| {
+        const programs = comptime std.mem.eql(u8, root, "bridge");
+        const base = comptime std.mem.eql(u8, root, "base");
+        const name = if (programs) "zembed-recovery-programs" else if (base) "zembed-recovery" else "zembed-recovery-cell";
         const durable = b.addExecutable(.{ .name = name, .root_module = b.createModule(.{
-            .root_source_file = b.path(if (programs) "src/recovery/bridge.zig" else "src/recovery/base.zig"),
+            .root_source_file = b.path("src/recovery/" ++ root ++ ".zig"),
             .target = b.resolveTargetQuery(.{ .cpu_arch = .wasm32, .os_tag = .freestanding }),
             .optimize = .ReleaseSmall,
             .single_threaded = true,
@@ -291,7 +293,7 @@ pub fn build(b: *std.Build) void {
         compress.addArtifactArg(durable);
         compress.addArg("-o");
         const recovery_wasm = compress.addOutputFileArg(name ++ ".wasm");
-        if (!programs) recovery_base = recovery_wasm;
+        if (base) recovery_base = recovery_wasm;
         recovery_step.dependOn(&b.addInstallBinFile(recovery_wasm, name ++ ".wasm").step);
         b.addNamedLazyPath(name ++ ".wasm", recovery_wasm);
     }

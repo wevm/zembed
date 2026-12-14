@@ -1,12 +1,13 @@
-/- Recovery R1 to R4. The host authorizes takeover and pays the open reservation. -/
+/- Recovery R1 to R5. The host authorizes takeover and pays the open reservation. -/
 namespace Recovery
 
 inductive State where
-  | idle | ready | reserved | released | terminal
+  | idle | ready | reserved | released | terminal | accepted
   deriving DecidableEq
 
 inductive Event where
   | spawn | reserve | checkpoint | finish | suspendJob | claim | takeover
+  | acceptEffect | sealEffect
   deriving DecidableEq
 
 def step : State → Event → Option State
@@ -18,6 +19,8 @@ def step : State → Event → Option State
   | .released, .claim => some .ready
   | .ready, .takeover => some .ready
   | .reserved, .takeover => some .ready
+  | .ready, .acceptEffect => some .accepted
+  | .accepted, .sealEffect => some .terminal
   | _, _ => none
 
 theorem reserve (s : State) : step s .reserve = some .reserved ↔ s = .ready := by
@@ -40,6 +43,25 @@ theorem sealedReceipt (events : List Event) :
   induction events with
   | nil => rfl
   | cons e _ ih => cases e <;> exact ih
+
+theorem acceptEffect (s : State) :
+    step s .acceptEffect = if s = .ready then some .accepted else none := by
+  cases s <;> decide
+
+theorem sealEffect (s : State) :
+    step s .sealEffect = if s = .accepted then some .terminal else none := by
+  cases s <;> decide
+
+-- R5. No finite suffix after acceptance permits another dispatch.
+theorem noSecondAccept (events : List Event) :
+    step (events.foldl applyEvent .accepted) .acceptEffect = none := by
+  induction events with
+  | nil => rfl
+  | cons e es ih =>
+    cases e <;> try exact ih
+    change step (es.foldl applyEvent .terminal) .acceptEffect = none
+    rw [sealedReceipt]
+    rfl
 
 -- Each accepted reserve funds one checkpoint, finish or takeover, or remains open.
 def balance (s : State) : Nat := if s = .reserved then 1 else 0

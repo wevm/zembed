@@ -1,6 +1,6 @@
 # Durable jobs
 
-A stored machine runs one finite copy, pipeline or restricted script. Each step saves its cost before work and its output before return. A replacement owner resumes the saved computation without starting the command again.
+A stored machine holds one copy, pipeline, restricted script or manual JavaScript wait. Each step saves its cost before work and its output before return. A replacement owner resumes the saved computation without starting the command again.
 
 **Example: release a job after one byte.**
 
@@ -77,6 +77,63 @@ console.log(await parent.wait('copy')) // Exited at twelve units with AB.
 
 The host must authorize both machine IDs and cap the number of branches. Each branch has its own remaining fuel. Forks copy no filesystem, mount, network capability or external operation. A stored scope differs from a temporary view on a live machine.
 
+### Recover one JavaScript tool call
+
+Grant `16` permits a manual cell checkpoint. It grants no tool. TypeScript loads `zembed-recovery-cell.wasm` on demand. The JavaScript VM uses its own image and execution limits.
+
+The trusted host checks the sole pending call and approves its exact destination and arguments. This example permits only an append of `B` to a local string. Use a persistent store across processes.
+
+```ts
+// Keep the approved request private until acceptance commits.
+import { Os, Recovery } from 'zembed'
+import { javascript } from 'zembed/programs'
+
+const store = Recovery.memory()
+const owner = await Os.createStored({ grants: 16, store })
+await using vm = await Os.create({ programs: [javascript()] })
+const cell = vm.js.spawn({ source: `text(await tools.append('B'))` })
+const [call] = cell.state.pending
+if (cell.state.pending.length !== 1 || call?.type !== 'tool' ||
+    call.name !== 'append' || call.input !== 'B') throw new Error('Denied')
+const encode = new TextEncoder()
+const request = {
+  arguments: encode.encode(JSON.stringify(call.input)),
+  call: call.id, id: 'copy', snapshot: cell.snapshot(), tool: call.name,
+}
+cell.close()
+await owner.checkpointCell(request)
+let log = 'A'
+await owner.acceptEffect(request)
+log += call.input
+await owner.recordEffect({ call: call.id, id: 'copy', reply: encode.encode(log) })
+
+// After the original owner stops, authorize takeover separately.
+const next = await Os.restoreStored({ grants: 16, store, takeover: true })
+const saved = await next.getCell('copy')
+if (saved.phase === 'recorded') {
+  const resumed = vm.js.restore({ snapshot: saved.snapshot })
+  try {
+    const [pending] = resumed.state.pending
+    if (resumed.state.pending.length !== 1 || pending?.type !== 'tool' ||
+        pending.id !== saved.call || pending.name !== saved.tool ||
+        JSON.stringify(pending.input) !== new TextDecoder().decode(saved.arguments))
+      throw new Error('Wrong request')
+    const value = new TextDecoder().decode(saved.reply)
+    console.log(resumed.resolve({ id: saved.call, value }).events) // AB
+  } finally {
+    resumed.close()
+  }
+}
+```
+
+Only a fresh `acceptEffect` success permits one send. The owner compares the job, call, tool, argument bytes and snapshot before it charges one unit. Never retry a send after an ambiguous result.
+
+An `intent` still needs independent approval. An `uncertain` result means the call may have run. Reconcile at the destination without redispatch. Takeover fences store writes but cannot stop a delayed send. Fence the destination too, or block conflicting work.
+
+The host authenticates the snapshot and binds the tool to the same tenant and destination across restores. Snapshot, JSON argument and reply limits are 15,200, 256 and 512 bytes. Arguments require UTF-8 JSON without unpaired surrogate escapes.
+
+Reject multiple waits. The journal supports neither forks nor multi-effect ordering.
+
 ### Recover after a process exits
 
 Use a persistent SQLite file instead of `:memory:`. Reserve the connection for the adapter. Keep the same tenant and machine ID across restarts. The machine ID defaults to `default`.
@@ -89,7 +146,7 @@ Discard the old owner after release, a failed publication or `ownership-lost`. N
 
 Installing programs grants no host authority. Stored jobs cannot open host files, read the environment, contact the network or dispatch callbacks. The store itself belongs to the host. Never pass the store or takeover policy to guest code.
 
-`Os.restore` claims [private files](#stores) and edit receipts, not a job checkpoint. Use `Os.restoreStored` for a stored job. An existing JavaScript cell still needs its own effect journal.
+`Os.restore` claims [private files](#stores) and edit receipts, not a job checkpoint. Use `Os.restoreStored` for a stored job. The recovery examples pair `create-js` with `resume-js` for `AB`, or `create-lost` with `resume-lost` for `uncertain`.
 
 The [Zig](https://github.com/wevm/zembed/blob/main/examples/recovery.zig), [Rust](https://github.com/wevm/zembed/blob/main/bindings/rust/examples/recovery.rs) and [TypeScript](https://github.com/wevm/zembed/blob/main/bindings/ts/examples/recovery.ts) examples exchange the same checkpoint. `create` writes the released head to stdout. `resume` reads it from stdin and prints `AB`.
 

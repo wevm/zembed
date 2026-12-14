@@ -4,6 +4,7 @@ import * as Fs from 'node:fs'
 import * as Path from 'node:path'
 import * as Sqlite from 'node:sqlite'
 import { Os, Recovery } from 'zembed'
+import { javascript } from 'zembed/programs'
 
 const cat = { id: 'copy', name: 'cat', stdin: Uint8Array.of(65, 66) } as const
 const pipe = { ...cat, name: 'pipe' } as const
@@ -67,6 +68,170 @@ describe('createStored', () => {
     result.stdout.fill(0)
     expect(await os.getJob('copy')).toStrictEqual({ ...result, stdout: cat.stdin })
     await expect(os.spawn(pipe)).rejects.toMatchObject({ code: 'busy' })
+  })
+})
+
+async function pendingAppend() {
+  await using vm = await Os.create({ programs: [javascript()] })
+  const cell = vm.js.spawn({ source: `text(await tools.append('B'))` })
+  try {
+    expect(cell.state.pending).toStrictEqual([{ id: 1, input: 'B', name: 'append', type: 'tool' }])
+    return {
+      arguments: new TextEncoder().encode('"B"'),
+      call: 1,
+      id: 'copy',
+      snapshot: cell.snapshot(),
+      tool: 'append',
+    }
+  } finally {
+    cell.close()
+  }
+}
+
+describe('checkpointCell', () => {
+  test('requires fresh grants and excludes ordinary job operations', async () => {
+    const store = Recovery.memory()
+    const request = await pendingAppend()
+    const denied = { code: 'permission-denied' }
+    const unsupported = { code: 'not-checkpointable' }
+    const other = await Os.createStored({ grants: 15, id: 'other', store })
+    await expect(other.checkpointCell(request)).rejects.toMatchObject(denied)
+    const os = await Os.createStored({ grants: 31, store })
+    const copy = structuredClone(request)
+    const saving = os.checkpointCell(copy)
+    copy.arguments.fill(0)
+    copy.snapshot.fill(0)
+    await saving
+    const before = await store.load('default')
+    await expect(os.scope({ fuel: 10, grants: 15 })).rejects.toMatchObject(denied)
+    await expect(Os.restoreStored({ grants: 15, store, takeover: true })).rejects.toMatchObject(
+      denied,
+    )
+    await expect(os.fork({ fuel: 10, grants: 31, id: 'child' })).rejects.toMatchObject(unsupported)
+    await expect(os.step()).rejects.toMatchObject(unsupported)
+    await expect(os.wait('copy')).rejects.toMatchObject(unsupported)
+    expect(await store.load('default')).toStrictEqual(before)
+    expect(await store.load('child')).toBeNull()
+    const { id, ...effect } = request
+    expect(await os.getCell(id)).toStrictEqual({
+      ...effect,
+      fuel: 0,
+      phase: 'intent',
+      reply: new Uint8Array(),
+    })
+  })
+
+  test('bounds the wire fields before publication', async () => {
+    const store = Recovery.memory()
+    const os = await Os.createStored({ grants: 16, store })
+    const request = await pendingAppend()
+    const before = await store.load('default')
+    for (const change of [
+      { arguments: new Uint8Array() },
+      { arguments: new Uint8Array(257) },
+      { arguments: Uint8Array.of(123) },
+      { arguments: Uint8Array.of(34, 255, 34) },
+      { arguments: new TextEncoder().encode('"\\ud800"') },
+      { call: 0 },
+      { call: 1.5 },
+      { call: 2 ** 32 + 1 },
+      { snapshot: new Uint8Array() },
+      { snapshot: new Uint8Array(15201) },
+      { tool: 'bad/name' },
+      { tool: 'a'.repeat(65) },
+    ])
+      await expect(os.checkpointCell({ ...request, ...change })).rejects.toMatchObject({
+        code: 'invalid',
+      })
+    expect(await store.load('default')).toStrictEqual(before)
+  })
+})
+
+describe('acceptEffect', () => {
+  test('compares the whole authorized request before charging once', async () => {
+    const store = Recovery.memory()
+    const os = await Os.createStored({ fuel: 1, grants: 16, store })
+    const request = await pendingAppend()
+    await os.checkpointCell(request)
+    const before = await store.load('default')
+    const snapshot = request.snapshot.slice()
+    snapshot[0] = (snapshot[0] ?? 0) ^ 1
+    const denied = { code: 'permission-denied' }
+    await expect(os.acceptEffect({ ...request, call: 0 })).rejects.toMatchObject({
+      code: 'invalid',
+    })
+    for (const change of [
+      { arguments: new TextEncoder().encode('"C"') },
+      { arguments: new TextEncoder().encode('"B" ') },
+      { call: 2 },
+      { id: 'another' },
+      { snapshot },
+      { tool: 'other' },
+    ]) {
+      const altered = { ...request, ...change }
+      const accepting = os.acceptEffect(altered)
+      Object.assign(altered, request)
+      await expect(accepting).rejects.toMatchObject(denied)
+    }
+    expect(await store.load('default')).toStrictEqual(before)
+    const copy = structuredClone(request)
+    const accepting = os.acceptEffect(copy)
+    copy.snapshot.fill(0)
+    copy.arguments.fill(0)
+    await expect(os.getCell('copy')).rejects.toMatchObject({ code: 'busy' })
+    await accepting
+    await expect(os.acceptEffect(request)).rejects.toMatchObject({ code: 'busy' })
+    const { id, ...effect } = request
+    const reply = cat.stdin
+    await expect(os.recordEffect({ call: 2, id, reply })).rejects.toMatchObject(denied)
+    for (const size of [0, 513])
+      await expect(
+        os.recordEffect({ call: 1, id, reply: new Uint8Array(size) }),
+      ).rejects.toMatchObject({ code: 'invalid' })
+    await os.recordEffect({ call: 1, id, reply })
+    const next = await Os.restoreStored({ grants: 16, store, takeover: true })
+    await expect(os.getCell(id)).rejects.toMatchObject({ code: 'ownership-lost' })
+    await expect(next.acceptEffect(request)).rejects.toMatchObject({ code: 'busy' })
+    const result = await next.getCell(id)
+    expect(result).toStrictEqual({ ...effect, fuel: 1, phase: 'recorded', reply })
+    await using vm = await Os.create({ programs: [javascript()] })
+    const cell = vm.js.restore({ snapshot: result.snapshot })
+    try {
+      const value = new TextDecoder().decode(result.reply)
+      expect(cell.resolve({ id: result.call, value })).toStrictEqual({
+        events: [{ text: 'AB', type: 'text' }],
+        pending: [],
+        status: 'done',
+      })
+    } finally {
+      cell.close()
+    }
+  })
+
+  test('rejects a takeover between the read fence and the accepting exchange', async () => {
+    const store = Recovery.memory()
+    const request = await pendingAppend()
+    let race = false
+    const os = await Os.createStored({
+      grants: 16,
+      store: {
+        async compareExchange(options) {
+          if (race) await Os.restoreStored({ grants: 16, store, takeover: true })
+          return store.compareExchange(options)
+        },
+        load: store.load,
+      },
+    })
+    await os.checkpointCell(request)
+    race = true
+    await expect(os.acceptEffect(request)).rejects.toMatchObject({ code: 'ownership-lost' })
+    const next = await Os.restoreStored({ grants: 16, store, takeover: true })
+    await next.acceptEffect(request)
+    const survivor = await Os.restoreStored({ grants: 16, store, takeover: true })
+    await expect(
+      next.recordEffect({ call: 1, id: 'copy', reply: cat.stdin }),
+    ).rejects.toMatchObject({ code: 'ownership-lost' })
+    expect(await survivor.getCell('copy')).toMatchObject({ fuel: 1, phase: 'uncertain' })
   })
 })
 
@@ -232,7 +397,7 @@ describe('scope', () => {
       { grants: 1 },
       { fuel: 0, grants: 1 },
       { fuel: 1000001, grants: 1 },
-      { fuel: 1, grants: 16 },
+      { fuel: 1, grants: 32 },
       { fuel: 1, grants: 1.5 },
     ] as const) {
       // @ts-expect-error Reject incomplete and out-of-range policies from JavaScript.
@@ -370,12 +535,13 @@ describe('restoreStored', () => {
     await expect(os.spawn(cat)).rejects.toMatchObject({ code: 'ownership-lost' })
   })
 
-  test.each(['output', 'reservation', 'python', 'sh'])(
+  test.each(['output', 'reservation', 'python', 'sh', 'js'])(
     'recovers unacknowledged %s after SIGKILL',
     async (cut) => {
       const dir = Fs.mkdtempSync(Path.join(import.meta.dirname, 'recovery-'))
       try {
         const path = Path.join(dir, 'owner.sqlite')
+        if (cut === 'js') Fs.writeFileSync(`${path}.output`, 'A')
         const child = Child.spawnSync(
           process.execPath,
           ['--import', './scripts/resolve.ts', 'test/RecoveryKill.ts', path, cut],
@@ -389,6 +555,23 @@ describe('restoreStored', () => {
         expect(child.signal, child.stderr).toBe('SIGKILL')
         using db = new Sqlite.DatabaseSync(path)
         const store = Recovery.sqlite(db)
+        if (cut === 'js') {
+          const next = await Os.restoreStored({ grants: 16, store, takeover: true })
+          const { fuel, phase, reply, ...effect } = await next.getCell('copy')
+          expect({ fuel, phase, reply }).toStrictEqual({
+            fuel: 1,
+            phase: 'uncertain',
+            reply: new Uint8Array(),
+          })
+          await expect(next.acceptEffect({ ...effect, id: 'copy' })).rejects.toMatchObject({
+            code: 'busy',
+          })
+          await expect(
+            next.recordEffect({ call: 1, id: 'copy', reply: cat.stdin }),
+          ).rejects.toMatchObject({ code: 'busy' })
+          expect(Fs.readFileSync(`${path}.output`, 'utf8')).toBe('AB')
+          return
+        }
         const script = scripts.find((item) => item.name === cut)
         const options = { grants: script?.grants ?? 3, store } as const
         await expect(Os.restoreStored(options)).rejects.toMatchObject({ code: 'busy' })

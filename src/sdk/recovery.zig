@@ -1,5 +1,5 @@
 //! Drive the recovery bridge against a host store. Only a fresh exchange grants work.
-//! The bridge owns the checkpoint format and the transitions in Recovery.tla, R1 to R4.
+//! The bridge owns the checkpoint format and the transitions in Recovery.tla, R1 to R5.
 const std = @import("std");
 const bridge = @import("recovery");
 const Allocator = std.mem.Allocator;
@@ -7,6 +7,9 @@ const Io = std.Io;
 const assert = std.debug.assert;
 const capacity = bridge.capacity;
 const max_input = 4096;
+const max_snapshot = 15_200;
+const max_arguments = 256;
+const max_reply = 512;
 const max_head = capacity - 128;
 const max_fuel = 1_000_000;
 
@@ -124,22 +127,40 @@ pub const Owner = struct {
     pub const Create = struct {
         store: Store,
         id: []const u8 = "default",
-        /// Use 1 for cat, 3 for pipe, 4 for python and 8 for sh. Combine masks with OR.
-        grants: u4 = 0,
+        /// Use 1 for cat, 3 for pipe, 4 for python, 8 for sh and 16 for cell checkpoints.
+        /// A checkpoint grant does not authorize a host tool.
+        grants: u5 = 0,
         fuel: u32 = 100_000,
     };
     pub const Restore = struct {
         store: Store,
         id: []const u8 = "default",
-        grants: u4 = 0,
+        grants: u5 = 0,
         fuel: u32 = 100_000,
         takeover: bool = false,
     };
     pub const Spawn = struct { id: []const u8, name: []const u8, stdin: []const u8 = "" };
     pub const SpawnScript = struct { id: []const u8, name: []const u8, source: []const u8 };
-    pub const Scope = struct { grants: u4, fuel: u32 };
-    pub const Fork = struct { id: []const u8, grants: u4, fuel: u32 };
+    pub const Scope = struct { grants: u5, fuel: u32 };
+    pub const Fork = struct { id: []const u8, grants: u5, fuel: u32 };
     pub const Inspect = struct { id: []const u8, buffer: []u8 };
+    pub const Request = struct {
+        id: []const u8,
+        call: u32,
+        tool: []const u8,
+        snapshot: []const u8,
+        arguments: []const u8,
+    };
+    pub const Record = struct { id: []const u8, call: u32, reply: []const u8 };
+    pub const Cell = struct {
+        phase: enum { intent, uncertain, recorded },
+        fuel: u32,
+        call: u32,
+        tool: []const u8,
+        snapshot: []const u8,
+        arguments: []const u8,
+        reply: []const u8,
+    };
     pub const Job = struct {
         status: enum { running, exited, limited, cancelled, failed },
         fuel: u32,
@@ -207,21 +228,28 @@ pub const Owner = struct {
         input: []const u8,
         limits: ?Scope,
     ) Error![]const u8 {
+        assert(op != 14);
         assert(self.head_len <= max_head);
+        if (input.len > max_input or self.head_len + input.len > max_head) return error.Invalid;
+        @memcpy(self.buffer[128 + self.head_len ..][0..input.len], input);
+        return self.invoke(op, id, @intCast(input.len), limits);
+    }
+
+    // The payload follows the head. Large snapshots go straight into this buffer.
+    fn invoke(self: *Owner, op: u32, id: []const u8, len_in: u32, limits: ?Scope) Error![]const u8 {
+        assert(self.head_len + len_in <= max_head);
         assert(self.buffer.len == capacity);
         assert((limits != null) == (op == 10 or op == 11));
-        if (input.len > max_input or self.head_len + input.len > max_head) return error.Invalid;
         const buf = self.buffer;
         @memcpy(buf[0..64], &self.id);
         @memset(buf[64..128], 0);
         @memcpy(buf[64..][0..id.len], id);
         @memcpy(buf[128..][0..self.head_len], self.head[0..self.head_len]);
-        @memcpy(buf[128 + self.head_len ..][0..input.len], input);
         const rc = bridge.recovery_run(
             buf.ptr,
             op,
             self.head_len,
-            @intCast(input.len),
+            len_in,
             if (limits) |s| s.fuel else self.fuel,
             if (limits) |s| s.grants else self.grants,
         );
@@ -334,6 +362,110 @@ pub const Owner = struct {
             return error.NotCheckpointable;
         const next = try self.run(op, options.id, options.source, null);
         try self.install(next, false);
+    }
+
+    fn writeRequest(prefix: *[68]u8, request: Request) void {
+        assert(request.call != 0);
+        assert(validId(request.tool));
+        std.mem.writeInt(u32, prefix[0..4], request.call, .little);
+        @memset(prefix[4..], 0);
+        @memcpy(prefix[4..][0..request.tool.len], request.tool);
+    }
+
+    fn validateRequest(options: Request) Error!void {
+        if (!validId(options.id) or !validId(options.tool) or options.call == 0 or
+            options.snapshot.len == 0 or options.snapshot.len > max_snapshot or
+            options.arguments.len == 0 or options.arguments.len > max_arguments)
+            return error.Invalid;
+    }
+
+    /// Journal one pending call from a trusted manual cell without dispatching it.
+    pub fn checkpointCell(self: *Owner, options: Request) Error!void {
+        try self.enter();
+        defer self.mutex.unlock(self.io);
+        try validateRequest(options);
+        const input = self.buffer[128 + self.head_len ..];
+        const end = 72 + options.snapshot.len;
+        const len = end + options.arguments.len;
+        if (len > input.len) return error.Invalid;
+        writeRequest(input[0..68], options);
+        std.mem.writeInt(u32, input[68..72], @intCast(options.snapshot.len), .little);
+        @memcpy(input[72..end], options.snapshot);
+        @memcpy(input[end..len], options.arguments);
+        const next = try self.invoke(14, options.id, @intCast(len), null);
+        try self.install(next, false);
+    }
+
+    /// Compare the host's authorized request byte for byte. Only a fresh exchange permits
+    /// one dispatch. A lost reply leaves the call uncertain, never eligible for retry.
+    pub fn acceptEffect(self: *Owner, options: Request) Error!void {
+        try self.enter();
+        defer self.mutex.unlock(self.io);
+        try validateRequest(options);
+        const cell = self.inspectCell(options.id, null) catch |err| switch (err) {
+            error.NotFound => return error.PermissionDenied,
+            else => return err,
+        };
+        if (cell.call != options.call or !std.mem.eql(u8, cell.tool, options.tool) or
+            !std.mem.eql(u8, cell.snapshot, options.snapshot) or
+            !std.mem.eql(u8, cell.arguments, options.arguments)) return error.PermissionDenied;
+        var input: [68]u8 = undefined;
+        writeRequest(&input, options);
+        const next = try self.run(15, options.id, &input, null);
+        try self.install(next, false);
+    }
+
+    /// Commit the opaque result of the accepted call before resolving its promise.
+    pub fn recordEffect(self: *Owner, options: Record) Error!void {
+        try self.enter();
+        defer self.mutex.unlock(self.io);
+        if (!validId(options.id) or options.call == 0 or
+            options.reply.len == 0 or options.reply.len > max_reply) return error.Invalid;
+        var input: [4 + max_reply]u8 = undefined;
+        std.mem.writeInt(u32, input[0..4], options.call, .little);
+        @memcpy(input[4..][0..options.reply.len], options.reply);
+        const next = try self.run(16, options.id, input[0 .. 4 + options.reply.len], null);
+        try self.install(next, false);
+    }
+
+    /// Verify ownership and copy the tool, snapshot, arguments and reply into the caller's buffer.
+    pub fn getCell(self: *Owner, options: Inspect) Error!Cell {
+        try self.enter();
+        defer self.mutex.unlock(self.io);
+        return self.inspectCell(options.id, options.buffer);
+    }
+
+    // Without a destination the slices borrow the bridge buffer until the next operation.
+    fn inspectCell(self: *Owner, id: []const u8, destination: ?[]u8) Error!Cell {
+        if (!validId(id)) return error.Invalid;
+        try self.fence();
+        const bytes = try self.run(17, id, "", null);
+        if (bytes.len < 81 or bytes[0] > 2) return error.Storage;
+        const call = std.mem.readInt(u32, bytes[5..9], .little);
+        const tool = std.mem.sliceTo(bytes[9..73], 0);
+        const snapshot = std.mem.readInt(u32, bytes[73..77], .little);
+        const arguments = std.mem.readInt(u32, bytes[77..81], .little);
+        if (call == 0 or !validId(tool) or snapshot == 0 or snapshot > max_snapshot or
+            arguments == 0 or arguments > max_arguments) return error.Storage;
+        const data = bytes[81..];
+        const end = snapshot + arguments;
+        if (data.len < end or data.len > end + max_reply) return error.Storage;
+        if ((bytes[0] == 2) != (data.len > end)) return error.Storage;
+        if (destination) |out| {
+            if (out.len < tool.len + data.len) return error.Limited;
+            @memcpy(out[0..tool.len], tool);
+            @memcpy(out[tool.len..][0..data.len], data);
+        }
+        const body = if (destination) |out| out[tool.len..][0..data.len] else data;
+        return .{
+            .phase = @fromBackingInt(@as(u2, @intCast(bytes[0]))),
+            .fuel = std.mem.readInt(u32, bytes[1..5], .little),
+            .call = call,
+            .tool = if (destination) |out| out[0..tool.len] else tool,
+            .snapshot = body[0..snapshot],
+            .arguments = body[snapshot..end],
+            .reply = body[end..],
+        };
     }
 
     fn advance(self: *Owner) Error!void {

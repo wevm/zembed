@@ -24,6 +24,12 @@
       "breaks": "R4",
       "find": "| _, _ => none",
       "replace": "| .terminal, .spawn => some .ready\n  | _, _ => none"
+    },
+    {
+      "id": "retry_effect",
+      "breaks": "R5",
+      "find": "| _, _ => none",
+      "replace": "| .accepted, .takeover => some .ready\n  | _, _ => none"
     }
   ]
 }

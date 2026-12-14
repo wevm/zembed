@@ -4,4 +4,5 @@ Recovery	recovery-mutation-drop-checkpoint	Reservation
 Recovery	recovery-mutation-drop-claim	Handoff
 Recovery	recovery-mutation-drop-takeover	Takeover
 Recovery	recovery-mutation-drop-finish	FinalReceipt
+Recovery	recovery-mutation-drop-seal	SingleEffect
 Recovery	recovery-witness-finish	WitnessFinish
