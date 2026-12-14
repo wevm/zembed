@@ -6,17 +6,29 @@ const Pipe = @import("pipe.zig").Pipe;
 pub const Timer = @import("timer.zig").Driver;
 const none = 16;
 const size = 65536;
+// Wasm checkpoint readers use the canonical ring and have a 20 kB download budget.
+const native = !@import("builtin").cpu.arch.isWasm();
+const Span = struct { start: u32, len: u32 };
 const Bytes = []const u8;
 pub const Error = error{ Denied, Invalid, Limit, OutOfMemory, Missing };
 pub const Program = struct {
     name: Bytes,
     run: *const fn (*Context) Action,
+    /// Zero and expose exactly this many continuation bytes on every slot generation.
+    state_bytes: u32 = size,
+    /// A streaming invocation without operands may need less state than a file operation.
+    no_args_state_bytes: ?u32 = null,
     /// Check the entire pipeline before any stage can submit a write.
     admit: ?*const fn (Bytes, []const Bytes) bool = null,
     authorize: ?*const fn (Stage, []const Program, ?*const Timer, bool) Error!void = null,
     context: ?*anyopaque = null,
     /// Certifies a canonical, pointer-free continuation without external state.
     portable: bool = false,
+
+    fn stateBytes(self: *const Program, argc: u32) u32 {
+        if (argc == 0) return self.no_args_state_bytes orelse self.state_bytes;
+        return self.state_bytes;
+    }
 };
 pub const Stage = struct { name: Bytes, args: []const Bytes = &.{} };
 pub const Request = struct {
@@ -88,8 +100,8 @@ pub const Result = struct {
 };
 
 const Buffer = struct {
-    bytes: [size]u8 = undefined,
     len: u32 = 0,
+    bytes: [size]u8 = undefined,
 
     fn view(self: *const Buffer) Bytes {
         assert(self.len <= size);
@@ -103,31 +115,34 @@ const Buffer = struct {
     }
 };
 const Process = struct {
-    phase: enum { free, ready, reading, writing, children, done, file } = .free,
-    program: u32 = 0,
-    generation: u32 = 0,
-    parent: u32 = none,
-    reader: u32 = none,
-    writer: u32 = none,
-    last: bool = false,
-    initial: bool = true,
-    argc: u32 = 0,
+    // Equal alignments keep the scheduler fields together before the continuation.
+    phase: enum { free, ready, reading, writing, children, done, file } align(8) = .free,
+    program: u32 align(8) = 0,
+    generation: u32 align(8) = 0,
+    parent: u32 align(8) = none,
+    reader: u32 align(8) = none,
+    writer: u32 align(8) = none,
+    last: bool align(8) = false,
+    initial: bool align(8) = true,
+    argc: u32 align(8) = 0,
+    span: ?Span align(8) = null,
+    offer: ?Span align(8) = null,
+    count: u32 align(8) = 0,
+    code: u8 align(8) = 0,
+    broken: bool align(8) = false,
+    eof: bool align(8) = false,
+    path_len: u32 align(8) = 0,
+    kind: @FieldType(File, "kind") align(8) = .read,
+    id: ?u32 align(8) = null,
+    response: ?std.meta.Tag(Reply) align(8) = null,
     ends: [128]u32 = undefined,
-    argv: [16384]u8 = undefined,
-    state: [size]u8 align(8) = undefined,
     input: Buffer = .{},
     pending_bytes: Buffer = .{},
-    count: u32 = 0,
-    code: u8 = 0,
-    broken: bool = false,
-    eof: bool = false,
+    argv: [16384]u8 = undefined,
     path: [4096]u8 = undefined,
-    path_len: u32 = 0,
-    kind: @FieldType(File, "kind") = .read,
-    id: ?u32 = null,
-    response: ?std.meta.Tag(Reply) = null,
+    state: [size]u8 align(8) = undefined,
 
-    fn open(p: *Process, program: u32, args: []const Bytes) void {
+    fn open(p: *Process, program: u32, args: []const Bytes, def: *const Program, spans: bool) void {
         assert(p.phase == .free);
         assert(args.len <= p.ends.len);
         p.generation +%= 1;
@@ -139,8 +154,11 @@ const Process = struct {
         p.last = false;
         p.initial = true;
         p.argc = 0;
-        p.input.len = 0;
-        p.pending_bytes.len = 0;
+        p.span = if (spans) .{ .start = 0, .len = 0 } else null;
+        if (!spans) {
+            p.input.len = 0;
+            p.pending_bytes.len = 0;
+        }
         p.count = 0;
         p.code = 0;
         p.broken = false;
@@ -149,7 +167,7 @@ const Process = struct {
         p.kind = .read;
         p.id = null;
         p.response = null;
-        @memset(&p.state, 0);
+        @memset(p.state[0..def.stateBytes(@intCast(args.len))], 0);
         var end: u32 = 0;
         for (args) |arg| {
             @memcpy(p.argv[end..][0..arg.len], arg);
@@ -164,17 +182,24 @@ pub const Image = struct {
     limits: Limits,
     fuel: u64 = 0,
     transferred: u64 = 0,
-    cursor: u32 = 0,
-    status: ?Status = null,
-    truncated: bool = false,
-    stdin: Buffer = .{},
-    offset: u32 = 0,
-    stdout: Buffer = .{},
-    stderr: Buffer = .{},
+    cursor: u32 align(8) = 0,
+    status: ?Status align(8) = null,
+    truncated: bool align(8) = false,
+    slots: u32 align(8) = 0,
+    stdout_prefix: ?u32 align(8) = null,
+    stderr_empty: bool align(8) = false,
+    files: u32 align(8) = 0,
+    offset: u32 align(8) = 0,
+    stdin: Buffer align(8) = .{},
     processes: [none]Process = undefined,
-    pipes: [none]Pipe = undefined,
+    stdout: Buffer align(8) = .{},
+    stderr: Buffer align(8) = .{},
+    pipes: [none]Pipe align(8) = undefined,
     scratch: [8]struct { name: [255]u8, len: u32, data: Buffer } = undefined,
-    files: u32 = 0,
+
+    fn spans(self: *const Image) bool {
+        return native and !self.limits.portable and self.stdin.len != 0;
+    }
 };
 
 pub const Job = struct {
@@ -183,11 +208,11 @@ pub const Job = struct {
     host: ?*anyopaque,
     clock: ?*Timer = null,
     sleeping: [none]u64 = @splat(0),
+    active: ?u32 align(8) = null,
     image: Image,
     args: [128]Bytes = undefined,
     child: Stage = undefined,
     child_args: [128]Bytes = undefined,
-    active: ?u32 = null,
 
     /// Borrows the immutable registry and host until deinit. Copies argv and stdin.
     pub fn init(
@@ -203,6 +228,8 @@ pub const Job = struct {
         if (limits.output_bytes > size or programs.len > 1024) return error.Limit;
         if (limits.portable and (request.host != null or request.clock != null)) return error.Denied;
         for (programs, 0..) |program, i| {
+            if (program.state_bytes > size or program.stateBytes(0) > program.state_bytes)
+                return error.Limit;
             if (program.name.len == 0) return error.Invalid;
             for (programs[0..i]) |other| {
                 if (std.mem.eql(u8, program.name, other.name)) return error.Invalid;
@@ -228,17 +255,33 @@ pub const Job = struct {
         image.status = null;
         image.truncated = false;
         image.offset = 0;
-        image.stdout.len = 0;
-        image.stderr.len = 0;
+        image.slots = if (!native or limits.portable) none else 1;
         image.files = 0;
-        image.stdin.set(request.stdin);
-        for (&image.processes) |*p| {
+        image.stdin.len = @intCast(request.stdin.len);
+        @memcpy(image.stdin.bytes[0..request.stdin.len], request.stdin);
+        image.stdout_prefix = if (image.spans()) 0 else null;
+        image.stderr_empty = image.spans();
+        if (!image.spans()) {
+            image.stdout.len = 0;
+            image.stderr.len = 0;
+        }
+        for (image.processes[0..image.slots]) |*p| {
             p.phase = .free;
             p.generation = 0;
         }
         const index = try job.resolve(.{ .name = request.name, .args = request.args }, true);
-        image.processes[0].open(index, request.args);
+        image.processes[0].open(index, request.args, &programs[index], image.spans());
         return job;
+    }
+
+    // Portable loaders reconstruct all slots and retain the full cursor range.
+    fn slots(self: *const Job) u32 {
+        return if (!native or self.image.limits.portable) none else self.image.slots;
+    }
+
+    // A portable checkpoint has no host clock, even after raw restoration.
+    fn timer(self: *const Job) ?*Timer {
+        return if (self.image.limits.portable) null else self.clock;
     }
 
     pub fn deinit(self: *Job) void {
@@ -259,7 +302,7 @@ pub const Job = struct {
             if (program.admit) |admit| {
                 if (!admit(stage.name, stage.args)) return error.Invalid;
             }
-            if (program.authorize) |check| try check(stage, self.programs, self.clock, root);
+            if (program.authorize) |check| try check(stage, self.programs, self.timer(), root);
             return @intCast(i);
         }
         return error.Missing;
@@ -269,13 +312,13 @@ pub const Job = struct {
         if (stages.len == 0) return error.Invalid;
         if (stages.len >= none) return error.Limit;
         const image = &self.image;
-        var slots: [none]u32 = undefined;
+        var reserved: [none]u32 = undefined;
         var indices: [none]u32 = undefined;
         var n: u32 = 0;
         // Reserve the whole batch before a child can produce an effect.
         for (&image.processes, 0..) |*p, i| {
-            if (p.phase != .free) continue;
-            slots[n] = @intCast(i);
+            if (i < self.slots() and p.phase != .free) continue;
+            reserved[n] = @intCast(i);
             indices[n] = try self.resolve(stages[n], false);
             n += 1;
             if (n == stages.len) break;
@@ -283,14 +326,21 @@ pub const Job = struct {
         const owner = &image.processes[parent];
         owner.phase = .children;
         for (stages, 0..) |stage, i| {
-            const slot = slots[i];
+            const slot = reserved[i];
             const p = &image.processes[slot];
-            p.open(indices[i], stage.args);
+            if (slot == self.slots()) {
+                image.slots += 1;
+                p.phase = .free;
+                p.generation = 0;
+            }
+            p.open(indices[i], stage.args, &self.programs[indices[i]], image.spans());
             p.parent = parent;
             p.last = i + 1 == n;
-            p.reader = if (i == 0) owner.reader else slots[i - 1];
+            p.reader = if (i == 0) owner.reader else reserved[i - 1];
             p.writer = if (p.last) owner.writer else slot;
-            if (!p.last) image.pipes[slot] = .{ .capacity = image.limits.pipe_bytes };
+            if (!p.last) {
+                image.pipes[slot].reset(image.limits.pipe_bytes);
+            }
         }
     }
 
@@ -304,10 +354,10 @@ pub const Job = struct {
         if (p.reader != parent.reader) im.pipes[p.reader].closeReader();
         if (p.writer != parent.writer) im.pipes[p.writer].closeWriter();
         if (p.last) parent.code = code;
-        for (&im.processes) |*child| {
+        for (im.processes[0..self.slots()]) |*child| {
             if (child.phase != .free and child.parent == p.parent and child.phase != .done) return;
         }
-        for (&im.processes) |*child| {
+        for (im.processes[0..self.slots()]) |*child| {
             if (child.phase == .done and child.parent == p.parent) child.phase = .free;
         }
         parent.phase = .ready;
@@ -316,7 +366,7 @@ pub const Job = struct {
     pub fn stop(self: *Job, status: Status) void {
         if (self.image.status != null) return;
         self.image.status = status;
-        for (&self.image.processes) |*p| {
+        for (self.image.processes[0..self.slots()]) |*p| {
             if (p.phase == .file and p.kind != .read and p.kind != .list)
                 self.image.status = .uncertain;
             if (p.phase != .free) p.phase = .done;
@@ -337,20 +387,31 @@ pub const Job = struct {
 
     fn read(self: *Job, p: *Process) bool {
         const im = &self.image;
-        const dst = p.input.bytes[0..p.count];
+        const requested = p.count;
         if (p.reader == none) {
             const src = im.stdin.view()[im.offset..];
-            const n: u32 = @intCast(@min(src.len, dst.len));
+            const n: u32 = @intCast(@min(src.len, requested));
             if (!self.charge(n)) return true;
-            p.input.set(src[0..n]);
+            if (!im.spans()) {
+                p.input.set(src[0..n]);
+            } else {
+                p.span = .{ .start = im.offset, .len = n };
+            }
+            p.count = n;
             im.offset += n;
         } else {
             const pipe = &im.pipes[p.reader];
             if (!self.charge(@min(p.count, pipe.len))) return true;
-            p.input.len = pipe.read(dst) catch return false;
+            var start: ?u32 = null;
+            p.count = pipe.readSpan(p.input.bytes[0..requested], &start) catch return false;
+            if (start != null or (im.spans() and p.count == 0)) {
+                p.span = .{ .start = start orelse 0, .len = p.count };
+            } else {
+                p.span = null;
+                p.input.len = p.count;
+            }
         }
-        p.eof = p.input.len == 0 and p.count != 0;
-        p.count = p.input.len;
+        p.eof = p.count == 0 and requested != 0;
         p.phase = .ready;
         return true;
     }
@@ -359,7 +420,8 @@ pub const Job = struct {
         const pipe = &self.image.pipes[p.writer];
         const n: u32 = @intCast(@min(bytes.len, pipe.capacity - pipe.len));
         if (!pipe.reader_closed and !self.charge(n)) return true;
-        p.count = pipe.write(bytes) catch |err| switch (err) {
+        const input = if (self.image.spans()) self.image.stdin.view() else "";
+        p.count = pipe.writeFrom(bytes, input) catch |err| switch (err) {
             error.WouldBlock => return false,
             error.BrokenPipe => broken: {
                 p.broken = true;
@@ -374,11 +436,26 @@ pub const Job = struct {
         const im = &self.image;
         if (bytes.len > std.math.maxInt(u32)) return self.stop(.limited);
         if (!self.charge(@intCast(bytes.len))) return;
-        const n: u32 = @intCast(@min(im.limits.output_bytes - dest.len, bytes.len));
+        p.count = @intCast(bytes.len);
+        if (im.spans() and dest == &im.stdout) {
+            if (im.stdout_prefix) |end| {
+                const n = @min(im.limits.output_bytes - end, p.count);
+                if (n == 0 or (end + n <= im.stdin.len and bytes.ptr == im.stdin.bytes[end..].ptr)) {
+                    im.stdout_prefix = end + n;
+                    im.truncated = im.truncated or n != p.count;
+                    return;
+                }
+                dest.set(im.stdin.bytes[0..end]);
+                im.stdout_prefix = null;
+            }
+        } else if (im.spans() and im.stderr_empty) {
+            im.stderr_empty = false;
+            dest.len = 0;
+        }
+        const n = @min(im.limits.output_bytes - dest.len, p.count);
         @memcpy(dest.bytes[dest.len..][0..n], bytes[0..n]);
         dest.len += n;
         im.truncated = im.truncated or n != bytes.len;
-        p.count = @intCast(bytes.len);
     }
 
     /// Pair each poll with one submit. On idle, wait for the earliest timer before polling again.
@@ -386,13 +463,15 @@ pub const Job = struct {
         const im = &self.image;
         assert(self.active == null);
         var earliest: ?u64 = null;
-        if (self.clock) |clock| clock.wake_ns = null;
-        for (0..none) |_| {
+        const driver = self.timer();
+        if (driver) |clock| clock.wake_ns = null;
+        const end_slot = self.slots();
+        for (0..end_slot) |_| {
             if (im.status != null) return null;
-            const slot = im.cursor;
+            const slot = if (im.cursor >= end_slot) 0 else im.cursor;
             im.cursor = (slot + 1) % none;
             const p = &im.processes[slot];
-            if (self.clock) |clock| {
+            if (driver) |clock| {
                 const end = self.sleeping[slot];
                 if (end > clock.now_ns) {
                     earliest = @min(earliest orelse end, end);
@@ -401,7 +480,13 @@ pub const Job = struct {
             }
             switch (p.phase) {
                 .reading => if (!self.read(p)) continue,
-                .writing => if (!self.write(p, p.pending_bytes.view())) continue,
+                .writing => {
+                    const bytes = if (im.spans() and p.offer != null)
+                        im.stdin.bytes[p.offer.?.start..][0..p.offer.?.len]
+                    else
+                        p.pending_bytes.view();
+                    if (!self.write(p, bytes)) continue;
+                },
                 .ready => {},
                 else => continue,
             }
@@ -411,7 +496,7 @@ pub const Job = struct {
                 return null;
             }
             self.active = slot;
-            const program = self.programs[p.program];
+            const program = &self.programs[p.program];
             var start: u32 = 0;
             for (p.ends[0..p.argc], 0..) |end, i| {
                 self.args[i] = p.argv[start..end];
@@ -420,14 +505,17 @@ pub const Job = struct {
             return .{
                 .slot = slot,
                 .host = self.host orelse program.context,
-                .clock = self.clock,
+                .clock = driver,
                 .child = &self.child,
                 .child_args = &self.child_args,
                 .name = program.name,
                 .args = self.args[0..p.argc],
-                .state = &p.state,
+                .state = p.state[0..program.stateBytes(p.argc)],
                 .initial = p.initial,
-                .input = p.input.view(),
+                .input = if (im.spans() and p.span != null)
+                    im.stdin.bytes[p.span.?.start..][0..p.span.?.len]
+                else
+                    p.input.view(),
                 .eof = p.eof,
                 .count = p.count,
                 .code = p.code,
@@ -446,7 +534,7 @@ pub const Job = struct {
             self.stop(.limited);
             return null;
         }
-        if (self.clock) |clock| clock.wake_ns = earliest;
+        if (driver) |clock| clock.wake_ns = earliest;
         return null;
     }
 
@@ -462,7 +550,7 @@ pub const Job = struct {
         p.response = null;
         p.broken = false;
         switch (action) {
-            .yield => if (self.clock) |clock| {
+            .yield => if (self.timer()) |clock| {
                 self.sleeping[slot] = clock.wake_ns orelse 0;
             },
             .fail => self.stop(.failed),
@@ -475,7 +563,14 @@ pub const Job = struct {
             .stdout => |bytes| {
                 if (p.writer == none) return self.capture(p, &im.stdout, bytes);
                 if (!self.write(p, bytes)) {
-                    p.pending_bytes.set(bytes[0..@min(bytes.len, im.limits.pipe_bytes)]);
+                    const n: u32 = @intCast(@min(bytes.len, im.limits.pipe_bytes));
+                    const offset = @intFromPtr(bytes.ptr) -% @intFromPtr(&im.stdin.bytes);
+                    if (im.spans() and n <= im.stdin.len and offset <= im.stdin.len - n) {
+                        p.offer = .{ .start = @intCast(offset), .len = n };
+                    } else {
+                        p.offer = null;
+                        p.pending_bytes.set(bytes[0..n]);
+                    }
                     p.phase = .writing;
                 }
             },
@@ -558,7 +653,7 @@ pub const Job = struct {
 
     /// The host must check resolved paths and bind completions to this job and generation.
     pub fn pending(self: *Job, slot: u32) ?File {
-        if (slot >= none) return null;
+        if (slot >= self.slots()) return null;
         const p = &self.image.processes[slot];
         if (p.phase != .file) return null;
         return .{ .id = p.id.?, .kind = p.kind, .path = p.path[0..p.path_len], .data = p.pending_bytes.view() };
@@ -603,8 +698,11 @@ pub const Job = struct {
         return .{
             .status = im.status.?,
             .code = if (im.status == .exited) im.processes[0].code else null,
-            .stdout = im.stdout.view(),
-            .stderr = im.stderr.view(),
+            .stdout = if (im.spans() and im.stdout_prefix != null)
+                im.stdin.bytes[0..im.stdout_prefix.?]
+            else
+                im.stdout.view(),
+            .stderr = if (im.spans() and im.stderr_empty) "" else im.stderr.view(),
             .truncated = im.truncated,
             .fuel = im.fuel,
         };
