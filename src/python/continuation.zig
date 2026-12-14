@@ -23,6 +23,14 @@ pub const Policy = struct {
 };
 pub const Receipt = struct { binding: [32]u8, request: Request, reply: vm.Reply };
 pub const Step = struct { len: u32, exited: bool };
+/// All slices borrow the immutable checkpoint, including both fields of the request.
+pub const FileState = struct {
+    policy: Policy,
+    used: u32,
+    exited: bool,
+    request: ?Request,
+    source: Bytes,
+};
 const isolated: Policy = .{ .binding = @splat(0), .fuel = 512, .read = false, .write = false };
 const Phase = enum(u8) { ready, waiting, done, failed };
 
@@ -296,13 +304,31 @@ pub fn startFiles(body: []u8, source: Bytes, policy: Policy) ?u32 {
     return begin(body, source, policy);
 }
 
-/// Inspect a persisted intent, never permission to dispatch it again. Slices borrow body.
-pub fn pending(body: Bytes) ?Request {
+/// Validate the file image once. The view borrows body until its next mutation.
+pub fn inspectFiles(body: Bytes) ?FileState {
     const m = fresh() orelse return null;
     defer allocator.destroy(m);
     var state: State = .{ .machine = m, .source = "", .plan = undefined, .policy = undefined };
     state.load(body) catch return null;
-    return if (m.ticket.pending) m.request else null;
+    if (!state.plan.host) return null;
+    return .{
+        .policy = state.policy,
+        .used = state.used(),
+        .exited = state.exited(),
+        .request = if (m.ticket.pending) m.request else null,
+        .source = state.source,
+    };
+}
+
+/// Lost reservations may exceed the committed work. The host checks its own ceiling.
+pub fn validFiles(body: Bytes, policy: Policy, charge: u32, exited: bool) bool {
+    const view = inspectFiles(body) orelse return false;
+    return std.meta.eql(view.policy, policy) and view.used <= charge and view.exited == exited;
+}
+
+/// Inspect a persisted intent, never permission to dispatch it again. Slices borrow body.
+pub fn pending(body: Bytes) ?Request {
+    return (inspectFiles(body) orelse return null).request;
 }
 
 /// One step runs an instruction or settles the exact journal receipt, never both.
