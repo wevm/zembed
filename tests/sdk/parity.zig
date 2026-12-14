@@ -7,6 +7,20 @@ pub fn main(init: std.process.Init) !void {
     const args = try init.minimal.args.toSlice(arena);
     var os = try sdk.Os.create(init.gpa, init.io, .{ .programs = &.{sdk.javascript(.{})} });
     defer os.deinit();
+    if (args.len == 2 and std.mem.eql(u8, args[1], "fork")) {
+        _ = try os.fs.writeText(.{ .target = .{ .path = "note" }, .text = "A" });
+        var branch = try os.fork();
+        defer branch.deinit();
+        _ = try branch.fs.writeFile(.{ .path = "note", .mode = .replace, .data = "X" });
+        var review = try branch.diff();
+        defer review.deinit();
+        _ = try branch.fs.writeFile(.{ .path = "note", .mode = .replace, .data = "Y" });
+        if (try os.apply(.{ .changes = review }) != .committed) return error.Conflict;
+        var buf: [8]u8 = undefined;
+        const data = try os.fs.readFile(.{ .path = "note", .buffer = &buf });
+        try std.Io.File.stdout().writeStreamingAll(init.io, data);
+        return std.Io.File.stdout().writeStreamingAll(init.io, "\n");
+    }
     var stdin = std.Io.File.stdin().readerStreaming(init.io, &.{});
     const input = try stdin.interface.allocRemaining(arena, .limited(8 << 20));
     if (args.len == 4) {

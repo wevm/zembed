@@ -12,6 +12,7 @@ or [JavaScript](javascript/000-overview/research/). Each paper ends with the evi
 - [003 · File identity and storage](core/003-files/README.md)
 - [004 · Publication and handoff](core/004-handoff/README.md)
 - [005 · Durable store](core/005-store/README.md)
+- [007 · Frozen fork reviews](core/007-forks/README.md)
 
 ## Programs
 

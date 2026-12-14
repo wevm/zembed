@@ -135,6 +135,186 @@ fn private_volume_transcript() -> Result<(), os::HostError> {
 }
 
 #[test]
+fn fork_publishes_only_the_reviewed_bytes() -> Result<(), os::HostError> {
+    use os::files::{Apply, Entry, Mode};
+    let os = Os::new()?;
+    os.fs.append_file(b"log", b"A")?;
+    let branch = os.fork()?;
+    let view = branch.scope(os::Scope::default())?;
+    assert_eq!(view.fs.read_file(b"log", None)?, b"A");
+    view.fs.write_file(b"log", b"X", Mode::Replace)?;
+    view.fs.write_file(b"empty", b"", Mode::Create)?;
+    let mut changes = branch.diff()?;
+    view.fs.write_file(b"log", b"Y", Mode::Replace)?;
+    let later = branch.diff()?;
+    assert_eq!(
+        changes.entries,
+        [
+            Entry {
+                path: b"/work/empty".to_vec(),
+                before: None,
+                after: Some(vec![]),
+            },
+            Entry {
+                path: b"/work/log".to_vec(),
+                before: Some(b"A".to_vec()),
+                after: Some(b"X".to_vec()),
+            },
+        ]
+    );
+    changes.entries.clear();
+    assert_eq!(os.fs.read_file(b"log", None)?, b"A");
+    assert_eq!(
+        os.fs.read_file(b"empty", None),
+        Err(os::HostError::NotFound)
+    );
+    branch.close();
+    assert_eq!(view.fs.read_file(b"log", None), Err(os::HostError::Closed));
+    assert!(matches!(branch.diff(), Err(os::HostError::Closed)));
+    let result = os.apply(&changes)?;
+    let current = os.fs.read_text("log", None)?;
+    assert_eq!(
+        result,
+        Apply::Committed {
+            version: current.file.version
+        }
+    );
+    assert_eq!(current.text, "X");
+    assert_eq!(os.fs.read_file(b"empty", None)?, b"");
+    assert_eq!(os.apply(&later)?, Apply::Conflict);
+    Ok(())
+}
+
+#[test]
+fn fork_checks_owner_and_revision_even_after_a_revert() -> Result<(), os::HostError> {
+    use os::files::{Apply, Mode};
+    let os = Os::new()?;
+    let other = Os::new()?;
+    for owner in [&os, &other] {
+        owner.fs.append_file(b"log", b"A")?;
+    }
+    let initial = os.fs.read_text("log", None)?;
+    let branch = os.fork()?;
+    let empty = branch.diff()?;
+    assert_eq!(empty.entries, Vec::<os::files::Entry>::new());
+    assert_eq!(
+        os.apply(&empty)?,
+        Apply::Committed {
+            version: initial.file.version.clone()
+        }
+    );
+    assert_eq!(os.fs.read_text("log", None)?, initial);
+    branch.fs.append_file(b"log", b"X")?;
+    let changes = branch.diff()?;
+    assert_eq!(other.apply(&changes)?, Apply::Conflict);
+    assert_eq!(other.fs.read_file(b"log", None)?, b"A");
+    other.close();
+    let bare = Os::create_lite(os::Create::default())?;
+    assert_eq!(
+        [other.apply(&changes), bare.apply(&changes)],
+        [Err(os::HostError::Closed), Err(os::HostError::Denied)]
+    );
+    os.fs.append_file(b"log", b"B")?;
+    os.fs.write_file(b"log", b"A", Mode::Replace)?;
+    assert_eq!(os.apply(&changes)?, Apply::Conflict);
+    assert_eq!(os.fs.read_file(b"log", None)?, b"A");
+    assert_eq!(branch.fs.read_file(b"log", None)?, b"AX");
+    Ok(())
+}
+
+#[test]
+fn fork_rejects_an_oversized_record_without_truncation() -> Result<(), os::HostError> {
+    let os = Os::new()?;
+    let branch = os.fork()?;
+    // File bytes fit exactly, but the record also needs a header, path and lengths.
+    let data = vec![0; 16 << 20];
+    branch
+        .fs
+        .write_file(b"large", &data, os::files::Mode::Create)?;
+    assert!(matches!(branch.diff(), Err(os::HostError::Limit)));
+    branch.close();
+    os.fs.write_file(b"large", &data, os::files::Mode::Create)?;
+    assert!(matches!(os.fork(), Err(os::HostError::Limit)));
+    Ok(())
+}
+
+#[test]
+fn fork_preserves_scope_ceilings() -> Result<(), os::HostError> {
+    let os = Os::create(os::Create {
+        limits: os::Limits {
+            fuel: Some(100_000),
+            memory_bytes: Some(4 << 20),
+        },
+        ..Default::default()
+    })?;
+    let branch = os.fork()?;
+    let scope = |fuel, memory| {
+        branch.scope(os::Scope {
+            limits: os::Limits {
+                fuel: Some(fuel),
+                memory_bytes: Some(memory),
+            },
+            ..Default::default()
+        })
+    };
+    scope(100_000, 4 << 20)?;
+    assert!(matches!(scope(100_001, 4 << 20), Err(os::HostError::Limit)));
+    assert!(matches!(
+        scope(100_000, (4 << 20) + 1),
+        Err(os::HostError::Limit)
+    ));
+    Ok(())
+}
+
+#[test]
+fn fork_inherits_only_file_rights() -> Result<(), os::HostError> {
+    let os = Os::create(os::Create {
+        files: vec![("/work/log".into(), b"A".to_vec())],
+        permissions: Some(os::files::Permissions {
+            read: vec!["/work/log".into()],
+            write: vec!["/work/out".into()],
+        }),
+        programs: vec![
+            os::JavaScriptOptions::default()
+                .tool("price", |_, _| async { Ok(json!(21)) })
+                .into(),
+        ],
+        ..Default::default()
+    })?;
+    assert_eq!(os.capabilities().host_tools, ["price"]);
+    let branch = os.fork()?;
+    assert_eq!(
+        branch.capabilities(),
+        &os::Capabilities {
+            languages: vec![],
+            host_tools: vec![]
+        }
+    );
+    assert_eq!(
+        wait(branch.js.exec("await tools.price()")),
+        Err(os::HostError::Denied)
+    );
+    assert!(matches!(
+        branch.scope(os::Scope::default().tools(vec!["price".into()])),
+        Err(os::HostError::Denied)
+    ));
+    assert_eq!(branch.fs.read_file(b"log", None)?, b"A");
+    assert_eq!(
+        branch.fs.append_file(b"log", b"X"),
+        Err(os::HostError::Denied)
+    );
+    branch.fs.append_file(b"out", b"secret")?;
+    assert_eq!(
+        branch.fs.read_file(b"out", None),
+        Err(os::HostError::Denied)
+    );
+    assert!(matches!(branch.diff(), Err(os::HostError::Denied)));
+    let empty = Os::create_lite(os::Create::default())?;
+    assert!(matches!(empty.fork(), Err(os::HostError::Denied)));
+    Ok(())
+}
+
+#[test]
 fn private_reads_own_split_ranges_through_eof() -> Result<(), os::HostError> {
     use os::files::Mode;
     // Split one scalar across two 192 KiB slabs. The last read requests more than remains.

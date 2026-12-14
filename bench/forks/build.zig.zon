@@ -1,0 +1,7 @@
+.{
+    .name = .forks,
+    .version = "0.0.0",
+    .fingerprint = 0xab65bc718273fc9b,
+    .dependencies = .{ .zembed = .{ .path = "../.." } },
+    .paths = .{""},
+}

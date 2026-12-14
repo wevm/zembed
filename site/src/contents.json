@@ -7,6 +7,7 @@
   ],
   "OS": [
     "os",
+    "forks",
     "permissions",
     "fuel",
     "cancellation",

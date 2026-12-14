@@ -8,6 +8,7 @@
     "example": "node --import ./scripts/resolve.ts examples/basic.ts",
     "release:plan": "node scripts/release.ts",
     "test": "vp test",
+    "test:chrome": "vp test --run test/indexedChrome.test.ts",
     "test:coverage": "vp test --run --coverage"
   },
   "devDependencies": {
@@ -43,6 +44,7 @@
     ".": "./src/index.ts",
     "./lite": "./src/lite/index.ts",
     "./programs": "./src/programs/index.ts",
+    "./stores": "./src/stores/index.ts",
     "./zembed-cell.wasm": "./src/internal/zembed-cell.wasm",
     "./zembed-cell-node.wasm": "./src/internal/zembed-cell-node.wasm",
     "./zembed-cell-node-ts.wasm": "./src/internal/zembed-cell-node-ts.wasm",

@@ -1,5 +1,6 @@
 /** Translate SDK calls to the private volume ABI. One synchronous call owns the slab. @module */
 import type { Bytes, Commit, Committed, File, Files, Permissions } from '../Files.js'
+import type { Changes, Entry, Owner } from '../Forks.js'
 import { HostError } from '../Os.js'
 import * as Wasm from './Wasm.js'
 
@@ -19,6 +20,10 @@ const op = {
   all: 8,
   put: 9,
   overwrite: 10,
+  snapshot: 40,
+  load: 41,
+  diff: 42,
+  apply: 43,
 } as const
 const errors = [
   'denied',
@@ -366,27 +371,133 @@ function bind(machine: Machine, access: Access): Files {
   }
 }
 
+function narrow(parent: { machine: Machine; access: Access }, options: Options) {
+  const { access, machine } = parent
+  const { cwd, permissions } = options
+  if (
+    permissions !== undefined &&
+    (!permissions ||
+      typeof permissions !== 'object' ||
+      Array.isArray(permissions) ||
+      Object.keys(permissions).some((k) => k !== 'read' && k !== 'write'))
+  )
+    throw new HostError('unsupported')
+  const next = {
+    cwd: cwd === undefined ? access.cwd : bytes(text(cwd)),
+    read: permissions ? roots(permissions.read) : access.read,
+    write: permissions ? roots(permissions.write) : access.write,
+  }
+  call(machine, { access, op: op.scope, path: next.cwd, a: next.read, b: next.write })
+  return next
+}
+
 function view(machine: Machine, access: Access): View {
   return {
     fs: bind(machine, access),
     scope(options) {
-      const { cwd, permissions } = options
-      if (
-        permissions !== undefined &&
-        (!permissions ||
-          typeof permissions !== 'object' ||
-          Array.isArray(permissions) ||
-          Object.keys(permissions).some((k) => k !== 'read' && k !== 'write'))
-      )
-        throw new HostError('unsupported')
-      const next = {
-        cwd: cwd === undefined ? access.cwd : bytes(text(cwd)),
-        read: permissions ? roots(permissions.read) : access.read,
-        write: permissions ? roots(permissions.write) : access.write,
-      }
-      call(machine, { access, op: op.scope, path: next.cwd, a: next.read, b: next.write })
-      return view(machine, next)
+      return view(machine, narrow({ access, machine }, options))
     },
+  }
+}
+
+async function open(module: WebAssembly.Module) {
+  const binding = crypto.randomUUID() + ':'
+  const instance = await WebAssembly.instantiate(module, {
+    zfs: {
+      copy(dest: number, offset: number, length: number) {
+        const source = machine.upload!
+        // Reservation can grow memory. Capture only the machine so close releases it.
+        new Uint8Array(machine.wasm!.memory.buffer, dest, length).set(
+          source.subarray(offset, offset + length),
+        )
+      },
+    },
+  })
+  const wasm = instance.exports as unknown as Exports
+  const handle = wasm.zfs_open()
+  if (!handle) throw new HostError('limit')
+  const machine: Machine = { binding, handle, wasm }
+  return machine
+}
+
+function close(machine: Machine) {
+  machine.wasm?.zfs_close(machine.handle)
+  machine.input = undefined
+  machine.name = undefined
+  machine.reply = undefined
+  machine.wasm = undefined
+}
+
+function record(reply: Uint32Array) {
+  const length = reply[5]!
+  if (length > 16 << 20) throw new HostError('limit')
+  if (reply[0] !== 0 || reply[7]! + length > reply.buffer.byteLength)
+    throw new HostError('unsupported')
+  return new Uint8Array(new Uint8Array(reply.buffer, reply[7]!, length))
+}
+
+function review(data: Uint8Array): Changes {
+  const wire = new DataView(data.buffer, data.byteOffset, data.length)
+  // The base revision belongs to the engine. Only decode the entries for review.
+  let offset = 4
+  function word() {
+    if (offset + 4 > data.length) throw new HostError('unsupported')
+    const value = wire.getUint32(offset, true)
+    offset += 4
+    return value
+  }
+  function field() {
+    const size = word()
+    if (size === max) return null
+    if (offset + size > data.length) throw new HostError('unsupported')
+    offset += size
+    return data.slice(offset - size, offset)
+  }
+
+  const count = word()
+  // The volume's record iterator admits at most 16,384 files.
+  if (count > 16384) throw new HostError('limit')
+  const entries: Entry[] = []
+  for (let i = 0; i < count; i++) {
+    const path = field()
+    if (!path?.length) throw new HostError('unsupported')
+    const before = field()
+    const after = field()
+    entries.push(Object.freeze({ after, before, path }))
+  }
+  if (offset !== data.length) throw new HostError('unsupported')
+  return Object.freeze({ entries: Object.freeze(entries) }) as Changes
+}
+
+type Parent = {
+  access: Access
+  module: WebAssembly.Module
+  reviews: WeakMap<Changes, Uint8Array>
+}
+
+async function branch(parent: Parent, snapshot: Uint8Array) {
+  const { access, module, reviews } = parent
+  const machine = await open(module)
+  let base: Uint8Array | undefined = snapshot
+  try {
+    call(machine, { access, op: op.load, path: '', a: base })
+    return {
+      view: view(machine, access),
+      close() {
+        base = undefined
+        close(machine)
+      },
+      async diff() {
+        if (!base) throw new HostError('closed')
+        const data = record(call(machine, { access, op: op.diff, path: '', a: base }))
+        const changes = review(data)
+        reviews.set(changes, data)
+        return changes
+      },
+    }
+  } catch (error) {
+    close(machine)
+    throw error
   }
 }
 
@@ -399,42 +510,37 @@ export async function create(
     (!options.files || typeof options.files !== 'object' || Array.isArray(options.files))
   )
     throw new HostError('unsupported')
-  const binding = crypto.randomUUID() + ':'
-  const instance = await WebAssembly.instantiate(
-    options.module ?? (await Wasm.compile('./zembed-fs.wasm')),
-    {
-      zfs: {
-        copy(dest: number, offset: number, length: number) {
-          const source = machine.upload!
-          // Reservation can grow memory. Capture only the machine so close releases it.
-          new Uint8Array(machine.wasm!.memory.buffer, dest, length).set(
-            source.subarray(offset, offset + length),
-          )
-        },
-      },
-    },
-  )
-  const wasm = instance.exports as unknown as Exports
-  const handle = wasm.zfs_open()
-  if (!handle) throw new HostError('limit')
-  const machine: Machine = { binding, handle, wasm }
+  const module = options.module ?? (await Wasm.compile('./zembed-fs.wasm'))
+  const machine = await open(module)
   const root = encoder.encode('/work')
-  const access = { cwd: root, read: root, write: root }
+  const initial = { cwd: root, read: root, write: root }
   try {
     for (const [path, a] of Object.entries(options.files ?? {}))
-      call(machine, { access, op: op.seed, path, a })
+      call(machine, { access: initial, op: op.seed, path, a })
+    const access = narrow({ access: initial, machine }, options)
+    const reviews = new WeakMap<Changes, Uint8Array>()
+    function snapshot() {
+      return record(call(machine, { access, op: op.snapshot, path: '' }))
+    }
+    const apply: Owner['apply'] = async (options) => {
+      const data = reviews.get(options?.changes)
+      if (!machine.wasm) throw new HostError('closed')
+      if (!data) return { status: 'conflict' }
+      const reply = call(machine, { access, op: op.apply, path: '', a: data })
+      if (reply[0] === 1) return { status: 'conflict' }
+      if (reply[0] !== 0) throw new HostError('unsupported')
+      return { status: 'committed' }
+    }
     return {
-      view: view(machine, access).scope(options),
-      close() {
-        machine.wasm?.zfs_close(handle)
-        machine.input = undefined
-        machine.name = undefined
-        machine.reply = undefined
-        machine.wasm = undefined
+      apply,
+      close: () => close(machine),
+      async fork() {
+        return branch({ access, module, reviews }, snapshot())
       },
+      view: view(machine, access),
     }
   } catch (error) {
-    wasm.zfs_close(handle)
+    close(machine)
     throw error
   }
 }

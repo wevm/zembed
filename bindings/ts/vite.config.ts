@@ -5,6 +5,8 @@
 import * as Path from 'node:path'
 import { defineConfig } from 'vite-plus'
 
+const thresholds = { branches: 80, functions: 85, lines: 90, statements: 85 }
+
 /** Check syntax here and types with tsc. */
 export default defineConfig({
   fmt: {
@@ -27,11 +29,13 @@ export default defineConfig({
       zembed: Path.resolve(import.meta.dirname, 'src/index.ts'),
     },
     coverage: {
+      // Chrome writes precise V8 ranges to the worker's subprocess coverage directory.
+      autoAttachSubprocess: true,
       exclude: ['src/**/*.test*.ts'],
       include: ['src/**/*.ts'],
       provider: 'v8',
       reporter: ['text', 'json-summary'],
-      thresholds: { branches: 80, functions: 85, lines: 90, statements: 85 },
+      thresholds: { ...thresholds, 'src/stores/index.ts': thresholds },
     },
     globals: true,
     include: ['src/**/*.test.ts', 'test/**/*.test.ts'],

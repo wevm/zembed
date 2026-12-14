@@ -1,0 +1,124 @@
+/** Review and publish private files through independent Wasm volumes. @module */
+import { Os } from 'zembed/lite'
+import { fs, javascript } from 'zembed/programs'
+
+const closed = new Os.HostError('closed')
+const denied = new Os.HostError('denied')
+const encoder = new TextEncoder()
+
+describe('fork', () => {
+  test('inherits private grants and cwd without inheriting host tools', async () => {
+    const read = ['/work/src']
+    await using os = await Os.create({
+      cwd: '/work/src',
+      files: { '/work/src/a': 'A', '/work/other': 'B' },
+      permissions: { read, write: ['/work/src'] },
+      programs: [fs(), javascript({ tools: { price: () => 42 } })],
+    })
+    read[0] = '/work'
+    await using branch = await os.fork()
+    expect(branch.capabilities).toStrictEqual({ hostTools: [], languages: [] })
+    expect('js' in branch).toBe(false)
+    expect(() => branch.scope({ tools: ['price'] })).toThrow(denied)
+    expect(() => branch.scope({ permissions: { read: ['/work'] } })).toThrow(denied)
+    await expect(branch.fs.readFile({ path: '/work/other' })).rejects.toThrow(denied)
+    await expect(branch.fs.appendFile({ path: '/work/other', data: 'X' })).rejects.toThrow(denied)
+
+    const view = branch.scope({ permissions: { read: ['/work/src/a'] } })
+    expect((await view.fs.readText({ path: 'a' })).text).toBe('A')
+    await expect(view.fs.appendFile({ path: 'a', data: 'X' })).rejects.toThrow(denied)
+    const allowed = branch.scope({ permissions: { write: ['/work/src/a'] } })
+    await allowed.fs.appendFile({ path: 'a', data: 'X' })
+    expect(await os.apply({ changes: await branch.diff() })).toStrictEqual({ status: 'committed' })
+    expect((await os.fs.readText({ path: 'a' })).text).toBe('AX')
+  })
+
+  test('keeps owner operations off scopes and closes all branch views together', async () => {
+    await using os = await Os.create({ programs: [fs()] })
+    await using branch = await os.fork()
+    const view = branch.scope({})
+    for (const target of [os.scope({}), branch, view]) {
+      expect('apply' in target).toBe(false)
+      expect('fork' in target).toBe(false)
+    }
+    expect('diff' in view).toBe(false)
+    await branch.close()
+    await expect(view.fs.readFile({ path: 'a' })).rejects.toThrow(closed)
+    await expect(branch.diff()).rejects.toThrow(closed)
+    expect(() => branch.scope({})).toThrow(closed)
+    await os.close()
+    await expect(os.fork()).rejects.toThrow(closed)
+  })
+})
+
+describe('diff', () => {
+  test('counts the path and field lengths in the 16 MiB review limit', async () => {
+    await using os = await Os.create({ programs: [fs()] })
+    await using branch = await os.fork()
+    // Two header words, three field lengths and the seven bytes of /work/a.
+    const data = new Uint8Array((16 << 20) - 5 * 4 - 7)
+    data[data.length - 1] = 255
+    await branch.fs.writeFile({ path: 'a', data, mode: 'create' })
+    const changes = await branch.diff()
+    expect(changes.entries[0]!.after?.at(-1)).toBe(255)
+    await branch.fs.appendFile({ path: 'a', data: 'x' })
+    await expect(branch.diff()).rejects.toThrow(new Os.HostError('limit'))
+    expect(await os.apply({ changes })).toStrictEqual({ status: 'committed' })
+    const range = { length: 2, offset: BigInt(data.length - 1) }
+    expect(await os.fs.readFile({ path: 'a', range })).toStrictEqual(Uint8Array.of(255))
+  })
+
+  test('refuses review when a write-only grant hides the original bytes', async () => {
+    await using os = await Os.create({
+      files: { '/work/a': 'private' },
+      permissions: { write: ['/work/a'] },
+      programs: [fs()],
+    })
+    await using branch = await os.fork()
+    await branch.fs.writeFile({ path: 'a', data: 'X', mode: 'replace' })
+    await expect(branch.diff()).rejects.toThrow(denied)
+  })
+})
+
+describe('apply', () => {
+  test('publishes X after a later Y, edits to the public bytes and branch disposal', async () => {
+    await using os = await Os.create({ files: { '/work/a': 'A' }, programs: [fs()] })
+    await using branch = await os.fork()
+    expect(await branch.diff()).toStrictEqual({ entries: [] })
+    await branch.fs.writeFile({ path: 'a', data: 'X', mode: 'replace' })
+    await branch.fs.writeText({ path: 'b', text: '' })
+    const changes = await branch.diff()
+    expect(changes.entries).toStrictEqual([
+      { path: encoder.encode('/work/a'), before: encoder.encode('A'), after: encoder.encode('X') },
+      { path: encoder.encode('/work/b'), before: null, after: new Uint8Array() },
+    ])
+    await branch.fs.writeFile({ path: 'a', data: 'Y', mode: 'replace' })
+    const later = await branch.diff()
+    expect(later.entries[0]!.after).toStrictEqual(encoder.encode('Y'))
+    expect((await os.fs.readText({ path: 'a' })).text).toBe('A')
+    changes.entries[0]!.after!.fill(90)
+    changes.entries[0]!.before!.fill(90)
+    changes.entries[0]!.path.fill(90)
+    await branch.close()
+
+    expect(await os.apply({ changes })).toStrictEqual({ status: 'committed' })
+    expect((await os.fs.readText({ path: 'a' })).text).toBe('X')
+    expect(await os.fs.readFile({ path: 'b' })).toStrictEqual(new Uint8Array())
+    expect(await os.apply({ changes: later })).toStrictEqual({ status: 'conflict' })
+  })
+
+  test('rejects copied reviews, a different owner at the same revision and ABA', async () => {
+    const files = { '/work/a': 'A' }
+    await using os = await Os.create({ files, programs: [fs()] })
+    await using other = await Os.create({ files, programs: [fs()] })
+    await using branch = await os.fork()
+    await branch.fs.appendFile({ path: 'a', data: 'X' })
+    const changes = await branch.diff()
+    expect(await other.apply({ changes })).toStrictEqual({ status: 'conflict' })
+    expect(await os.apply({ changes: { ...changes } })).toStrictEqual({ status: 'conflict' })
+    for (const data of ['B', 'A']) await os.fs.writeFile({ path: 'a', data, mode: 'replace' })
+    expect(await os.apply({ changes })).toStrictEqual({ status: 'conflict' })
+    expect((await os.fs.readText({ path: 'a' })).text).toBe('A')
+    expect((await other.fs.readText({ path: 'a' })).text).toBe('A')
+  })
+})

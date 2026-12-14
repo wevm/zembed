@@ -3,6 +3,7 @@
 //! I/O, reentry or suspension can intervene between the version check and publication.
 const std = @import("std");
 const blocks = @import("blocks.zig");
+pub const forks = @import("fork.zig");
 const wasm = @import("builtin").cpu.arch.isWasm();
 const assert = std.debug.assert;
 const Allocator = std.mem.Allocator;
@@ -79,7 +80,7 @@ fn canonical(path: Bytes) Error!void {
     }
 }
 
-fn allows(roots: Bytes, path: Bytes) bool {
+pub fn allows(roots: Bytes, path: Bytes) bool {
     if (roots.len == 0) return false;
     // Every caller has already checked that path is canonical under the volume root.
     if (std.mem.eql(u8, roots, root)) return true;

@@ -46,7 +46,8 @@ const Lab = struct {
 };
 
 // A model precedes its core. Move its entry to packets when the lab can walk real code.
-const models = [_]struct { name: []const u8, dir: []const u8 }{
+const Model = struct { name: []const u8, dir: []const u8 };
+const models = [_]Model{
     .{ .name = "kernel", .dir = "specs/core/001-kernel" },
     .{ .name = "volume", .dir = "specs/core/002-volume" },
     .{ .name = "files", .dir = "specs/core/003-files" },
@@ -55,6 +56,9 @@ const models = [_]struct { name: []const u8, dir: []const u8 }{
 };
 
 const packets = [_]Packet{
+    .{ .name = "forks", .dir = "specs/core/007-forks", .labs = &.{
+        .{ .config = "forks", .args = &.{} },
+    }, .module = "src/files/fork_plan.zig" },
     // The arguments are each config's `Budget` and `Slice`.
     .{ .name = "cellrun", .dir = "specs/javascript/018-cells", .labs = &.{
         .{ .config = "cellrun-lab", .args = &.{ "3", "1" } },
@@ -276,7 +280,7 @@ pub fn build(b: *std.Build) void {
 
     // Each program in examples/, built against the public modules and run.
     const examples = b.step("examples", "Build and run each example");
-    for ([_][]const u8{ "evaluate", "cell", "sdk", "os", "files", "hello" }) |name| {
+    for ([_][]const u8{ "evaluate", "cell", "sdk", "os", "files", "forks", "hello" }) |name| {
         const exe = b.addExecutable(.{ .name = b.fmt("example-{s}", .{name}), .root_module = b.createModule(.{ .root_source_file = b.path(b.fmt("examples/{s}.zig", .{name})), .target = target, .optimize = optimize, .imports = &.{ .{ .name = "zembed", .module = zembed }, .{ .name = "cell", .module = cell }, .{ .name = "sdk", .module = sdk } } }) });
         check.dependOn(&exe.step);
         examples.dependOn(&parallel(b.addRunArtifact(exe)).step);
@@ -542,7 +546,8 @@ pub fn build(b: *std.Build) void {
     // with the Zig core (tests/labs/fuel_lab.zig).
     const proofs = b.step("proofs", "Check the Lean proofs, require each planted bug to break one, and compare the model with the core");
     if (b.option([]const u8, "lean", "Lean 4 for the proofs step")) |lean_exe| {
-        for (models) |model| {
+        // Forks also has a Zig lab, so its TLC rows belong to packets instead of models.
+        for (models ++ [_]Model{.{ .name = "forks", .dir = "specs/core/007-forks" }}) |model| {
             const file = b.fmt("{s}/lean/{s}.lean", .{ model.dir, capitalized(b, model.name) });
             _ = plantAll(b, .{
                 .step = proofs,

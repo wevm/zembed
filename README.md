@@ -216,6 +216,27 @@ const result = await os.fs.edit({ file, oldText: '19', newText: '21' })
 console.log(result.status)
 ```
 
+### Private branches
+
+`fork` copies the private files and their access rules. `diff` freezes the review, and `apply` rejects a parent that changed even if its bytes match again. The [TypeScript](bindings/ts/examples/fork.ts), [Zig](examples/forks.zig) and [Rust](bindings/rust/examples/fork.rs) examples publish the earlier edit.
+
+```ts
+// Publish 21 even though the branch now contains 23.
+import { Os } from 'zembed/lite'
+import { fs } from 'zembed/programs'
+
+await using os = await Os.create({
+  files: { '/work/price.txt': '19' },
+  programs: [fs()],
+})
+await using branch = await os.fork()
+await branch.fs.writeFile({ path: 'price.txt', data: '21', mode: 'replace' })
+const changes = await branch.diff()
+await branch.fs.writeFile({ path: 'price.txt', data: '23', mode: 'replace' })
+const result = await os.apply({ changes })
+console.log(result.status, (await os.fs.readText({ path: 'price.txt' })).text)
+```
+
 ## Comparison
 
 ### JavaScript engine

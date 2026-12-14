@@ -1,0 +1,27 @@
+{
+  "about": "The lab and the SDK example must reject each wrong apply decision.",
+  "file": "src/files/fork_plan.zig",
+  "code": [
+    {
+      "id": "aba",
+      "breaks": "R1",
+      "find": "if (base != current) return .conflict;",
+      "replace": "if (base != current) return .publish;",
+      "check": ["examples"]
+    },
+    {
+      "id": "rights",
+      "breaks": "R2",
+      "find": "if (!allowed) return .denied;",
+      "replace": "if (!allowed) return .conflict;",
+      "check": ["examples"]
+    },
+    {
+      "id": "reject_review",
+      "breaks": "R3",
+      "find": "return .publish;",
+      "replace": "return .conflict;",
+      "check": ["examples"]
+    }
+  ]
+}

@@ -143,3 +143,18 @@ for (const scenario of cases) {
   }
 }
 process.stdout.write(`Differential (3): ${cases.length} scenarios across all nine SDK pairs.\n`)
+
+// A review survives a later write without transferring a capability between hosts.
+await os.fs.writeText({ path: 'note', text: 'A' })
+await using branch = await os.fork()
+await branch.fs.writeFile({ path: 'note', mode: 'replace', data: 'X' })
+const changes = await branch.diff()
+await branch.fs.writeFile({ path: 'note', mode: 'replace', data: 'Y' })
+assert.deepEqual(await os.apply({ changes }), { status: 'committed' })
+const published = (await os.fs.readText({ path: 'note' })).text
+assert.equal(published, 'X')
+for (const path of ['zig-out/bin/sdk-parity', 'target/debug/examples/fork']) {
+  const output = child.execFileSync(path, ['fork'], { encoding: 'utf8', timeout: 10000 })
+  assert.equal(output, `${published}\n`, path)
+}
+process.stdout.write('Differential (3): frozen fork publication.\n')

@@ -3,6 +3,7 @@
 const std = @import("std");
 const backend = @import("backend");
 const volume = @import("files");
+const forks = @import("forks.zig");
 const assert = std.debug.assert;
 const Allocator = std.mem.Allocator;
 const Io = std.Io;
@@ -1330,6 +1331,92 @@ pub const Os = struct {
     /// The owner retains each view's grants until deinit. Views have no close operation.
     pub fn scope(self: Os, options: Scope) Admission!View {
         return self.js.scoped.policy().view(options);
+    }
+
+    pub const Changes = forks.Changes;
+    const Origin = struct { parent: [16]u8, base: []const u8, machine: Os };
+
+    /// A branch owns a separate private filesystem and no host capabilities.
+    pub const Branch = struct {
+        handle: *opaque {},
+        fs: *const Files,
+
+        fn origin(self: Branch) *Origin {
+            return @ptrCast(@alignCast(self.handle));
+        }
+
+        pub fn scope(self: Branch, options: Scope) Admission!View {
+            return self.origin().machine.scope(options);
+        }
+
+        pub fn diff(self: Branch) Admission!Changes {
+            const source = self.origin();
+            const shared = source.machine.owner;
+            shared.mutex.lockUncancelable(shared.io);
+            defer shared.mutex.unlock(shared.io);
+            if (shared.closed.isSet()) return error.Closed;
+            const access = source.machine.fs.policy().access;
+            const data = try volume.forks.encode(&shared.tree.?, access, source.base);
+            errdefer shared.allocator.free(data);
+            return forks.init(shared.allocator, source.parent, data);
+        }
+
+        pub fn close(self: Branch) void {
+            self.origin().machine.close();
+        }
+
+        pub fn deinit(self: *Branch) void {
+            const source = self.origin();
+            const gpa = source.machine.owner.allocator;
+            source.machine.deinit();
+            gpa.free(source.base);
+            gpa.destroy(source);
+            self.* = undefined;
+        }
+    };
+
+    /// Copy the published names under the owner lock. The branch may outlive its parent.
+    pub fn fork(self: Os) Admission!Branch {
+        const shared = self.owner;
+        const policy = self.fs.policy();
+        const gpa = shared.allocator;
+        shared.mutex.lockUncancelable(shared.io);
+        defer shared.mutex.unlock(shared.io);
+        if (shared.closed.isSet()) return error.Closed;
+        if (!policy.files) return error.Denied;
+        const base = try volume.forks.encode(&shared.tree.?, policy.access, null);
+        errdefer gpa.free(base);
+        var machine = try createLite(gpa, shared.io, .{
+            .programs = &.{.fs},
+            .limits = .{ .fuel = policy.fuel, .memory_bytes = policy.memory },
+        });
+        errdefer machine.deinit();
+        try volume.forks.load(&machine.owner.tree.?, base);
+        const arena = machine.owner.arena.allocator();
+        const child = try arena.create(Policy);
+        child.* = machine.fs.policy().*;
+        child.access = .{
+            .cwd = try arena.dupe(u8, policy.access.cwd),
+            .read = try arena.dupe(u8, policy.access.read),
+            .write = try arena.dupe(u8, policy.access.write),
+        };
+        machine.fs = @ptrCast(child);
+        machine.owner.js.scoped = @ptrCast(child);
+        const source = try gpa.create(Origin);
+        source.* = .{ .machine = machine, .base = base, .parent = shared.identity };
+        return .{ .handle = @ptrCast(source), .fs = machine.fs };
+    }
+
+    /// Publish one frozen review or return conflict without changing the parent.
+    pub fn apply(self: Os, options: struct { changes: Changes }) Admission!forks.Status {
+        const shared = self.owner;
+        shared.mutex.lockUncancelable(shared.io);
+        defer shared.mutex.unlock(shared.io);
+        if (shared.closed.isSet()) return error.Closed;
+        const policy = self.fs.policy();
+        if (!policy.files) return error.Denied;
+        if (shared.active.first != null) return error.Unsupported;
+        return forks.publish(&shared.tree.?, policy.access, shared.identity, options.changes);
     }
 
     pub fn close(self: Os) void {

@@ -13,7 +13,8 @@
 //! `- **L2. ...** Inv `Name`. Mutation `spec:x`, `code:y`. Test `jsdiff:name`.`
 //!
 //! The test is an integration test (`AGENTS.md`, Testing): `sim:NAME` in `tests/sim`, which the
-//! `sim` step runs, `jsdiff:NAME`, a case of the file `tests/js/` names by the part of NAME
+//! `sim` step runs, `example:NAME` in `examples/`, `jsdiff:NAME`, a case of `tests/js/` named
+//! by the part of NAME
 //! before its first `-`, or `jsmod:NAME`, a graph in `tests/js/modules.txt`. The mutation's
 //! `check` names that test. `zig build mutants` requires it to catch the bug. A law whose bug
 //! no host can reach names `lab:NAME`, and its mutation states why in `unreachable`.
@@ -154,6 +155,12 @@ pub fn main(init: std.process.Init) !void {
                     .holds = "",
                     .runs = "sim",
                 }
+            else if (std.mem.eql(u8, kind, "example"))
+                .{
+                    .file = try arena.print("examples/{s}.zig", .{name}),
+                    .holds = "pub fn main(",
+                    .runs = "examples",
+                }
             else if (std.mem.eql(u8, kind, "jsdiff"))
                 .{
                     .file = try arena.print(
@@ -170,7 +177,7 @@ pub fn main(init: std.process.Init) !void {
                     .runs = try arena.print("-Djsmod-case={s}", .{name}),
                 }
             else {
-                const kinds = "a sim, jsdiff, or jsmod test";
+                const kinds = "a sim, example, jsdiff, or jsmod test";
                 problems += say(law, "test {s} is not " ++ kinds, test_name);
                 continue;
             };
