@@ -137,24 +137,30 @@ export type FileRequest =
   | { from: string; op: 'rename'; to: string }
 
 /** Host grants for built-ins. No filesystem or network access by default. */
-export type Sandbox = {
-  /** Journal sources return milliseconds. */
-  clock?: { monotonic: () => number; wall: () => number }
+export type Permissions = {
   /** Names to copy into the synthetic environment at start. */
   env?: readonly string[]
-  /** Synchronous string requests from a custom image. Return undefined to deny a request. */
-  exchange?: (request: string) => string | undefined
-  /** Synchronous workspace. File payloads use base64. Reads return kind and optional data. */
+  /** Allow synchronous requests from a custom image. */
+  exchange?: boolean
+  /** Absolute guest paths in the host workspace, independent of the private volume. */
   fs?: {
-    /** A scoped provider must complete mutations before returning. */
-    provider: (request: FileRequest) => Json
     /** Absolute guest paths. */
     read?: readonly string[]
     /** Absolute guest paths. */
     write?: readonly string[]
   }
   /** Exact hostnames for simple HTTPS GET. */
-  net?: { allow: readonly string[] }
+  net?: readonly string[]
+}
+
+/** Implementations fixed at OS creation for manual cells and sessions. */
+export type Providers = {
+  /** Journal sources return milliseconds. */
+  clock?: { monotonic: () => number; wall: () => number }
+  /** Synchronous string requests from a custom image. Return undefined to deny a request. */
+  exchange?: (request: string) => string | undefined
+  /** Complete mutations before returning. File payloads use base64. */
+  fs?: (request: FileRequest) => Json
   /** Keep cryptographic draws separate from Math.random. */
   random?: { bytes: (length: number) => Uint8Array; number: () => number }
 }
@@ -196,7 +202,7 @@ type Restore = {
   /** Restrict the saved budget and choose the heap size. */
   limits?: Limits
   /** External grants to bind to the restored realm. @default {} */
-  sandbox?: Sandbox
+  permissions?: Permissions
   /** Bytes from a compatible snapshot. */
   snapshot: Uint8Array
 }
@@ -249,7 +255,7 @@ export declare namespace spawn {
     /** Heap and instruction limits. */
     limits?: Limits
     /** Omit to inherit the program's built-in grants. An empty object removes access. */
-    sandbox?: Sandbox
+    permissions?: Permissions
     /** Module source with optional top-level await. */
     source: string
     /** Room for additional writes. @default 1048576 */
@@ -282,8 +288,6 @@ export type CellOptions = {
   limits?: Limits
   /** Precompiled module, for example in a Worker without a filesystem. */
   module?: WebAssembly.Module
-  /** Maximum built-in grants for manual cells and sessions. */
-  sandbox?: Sandbox
   /** Load the bundle with TypeScript support. @default false */
   typescript?: boolean
 }

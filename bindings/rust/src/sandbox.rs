@@ -18,17 +18,13 @@ pub struct Clock {
 
 /// Private runtime providers. No provider reads the process environment or filesystem by default.
 #[derive(Default, Clone)]
-pub struct Sandbox {
+pub struct Providers {
     /// Virtual working directory. The guest defaults to `/work`.
     pub cwd: Option<String>,
     /// Explicit environment entries, never the process environment.
     pub env: BTreeMap<String, String>,
     /// Node workspace. Only the listed roots reach this callback.
     pub fs: Option<Workspace>,
-    /// Absolute virtual roots for reads and directory listings.
-    pub read: Vec<String>,
-    /// Absolute virtual roots for changes, including both sides of a rename.
-    pub write: Vec<String>,
     /// Optional wall and monotonic clock overrides.
     pub clock: Option<Clock>,
     /// Optional `Math.random` override. Values must fall in `[0, 1)`.
@@ -50,10 +46,8 @@ pub type ByteSource = Arc<dyn Fn(&mut [u8]) -> bool + Send + Sync>;
 pub struct Grants {
     /// Keep only these environment keys.
     pub env: Option<Vec<String>>,
-    /// Intersect the readable roots with these virtual paths.
-    pub read: Option<Vec<String>>,
-    /// Intersect the writable roots with these virtual paths.
-    pub write: Option<Vec<String>>,
+    /// Intersect both workspace grants with these roots. Missing lists deny access.
+    pub fs: Option<crate::os::files::Permissions>,
     /// False withholds the runtime clock provider.
     pub clock: Option<bool>,
     /// False withholds the runtime random number provider.
@@ -98,25 +92,50 @@ fn intersect(roots: Vec<String>, requested: Option<Vec<String>>) -> Vec<String> 
     allowed
 }
 
-impl Sandbox {
+#[derive(Default, Clone)]
+pub(crate) struct Host {
+    providers: Providers,
+    read: Vec<String>,
+    write: Vec<String>,
+}
+
+impl Host {
+    pub(crate) fn bind(mut providers: Providers, permissions: &mut crate::os::Permissions) -> Self {
+        providers
+            .env
+            .retain(|name, _| permissions.env.contains(name));
+        if !permissions.exchange {
+            providers.exchange = None;
+        }
+        let roots = permissions.fs.take().unwrap_or_default();
+        Self {
+            providers,
+            read: roots.read,
+            write: roots.write,
+        }
+    }
+
     pub(crate) fn restrict(&self, grants: Grants) -> Self {
         let mut host = self.clone();
         if let Some(names) = grants.env {
-            host.env.retain(|name, _| names.contains(name));
+            host.providers.env.retain(|name, _| names.contains(name));
         }
-        host.read = intersect(host.read, grants.read);
-        host.write = intersect(host.write, grants.write);
+        let (read, write) = grants
+            .fs
+            .map_or((None, None), |fs| (Some(fs.read), Some(fs.write)));
+        host.read = intersect(host.read, read);
+        host.write = intersect(host.write, write);
         if grants.clock == Some(false) {
-            host.clock = None;
+            host.providers.clock = None;
         }
         if grants.random == Some(false) {
-            host.random = None;
+            host.providers.random = None;
         }
         if grants.bytes == Some(false) {
-            host.bytes = None;
+            host.providers.bytes = None;
         }
         if grants.exchange == Some(false) {
-            host.exchange = None;
+            host.providers.exchange = None;
         }
         host
     }
@@ -125,19 +144,20 @@ impl Sandbox {
         let (op, input): (&str, Value) = serde_json::from_slice(request).ok()?;
         let reply = match op {
             "policy" if input.is_null() => json!({
-                "clock": self.clock.is_some(), "random": self.random.is_some()
+                "clock": self.providers.clock.is_some(), "random": self.providers.random.is_some()
             }),
             "info" if input.is_null() => {
-                let mut info = json!({"connected": self.fs.is_some(), "env": self.env});
-                if let Some(cwd) = self.cwd.as_ref().filter(|path| valid(path)) {
+                let mut info =
+                    json!({"connected": self.providers.fs.is_some(), "env": self.providers.env});
+                if let Some(cwd) = self.providers.cwd.as_ref().filter(|path| valid(path)) {
                     info.as_object_mut()?.insert("cwd".into(), json!(cwd));
                 }
                 info
             }
             "fs" => self.workspace(&input)?,
-            "exchange" => Value::String(self.exchange.as_ref()?(input.as_str()?)?),
+            "exchange" => Value::String(self.providers.exchange.as_ref()?(input.as_str()?)?),
             "bytes" => {
-                let fill = self.bytes.as_ref()?;
+                let fill = self.providers.bytes.as_ref()?;
                 let n = u32::try_from(input.as_u64()?).ok()?;
                 if n > capacity / 2 {
                     return None;
@@ -151,9 +171,9 @@ impl Sandbox {
             }
             "wall" | "monotonic" | "random" if input.is_null() => {
                 let number = match op {
-                    "wall" => (self.clock.as_ref()?.wall)(),
-                    "monotonic" => (self.clock.as_ref()?.monotonic)(),
-                    _ => (self.random.as_ref()?)(),
+                    "wall" => (self.providers.clock.as_ref()?.wall)(),
+                    "monotonic" => (self.providers.clock.as_ref()?.monotonic)(),
+                    _ => (self.providers.random.as_ref()?)(),
                 };
                 if op == "random" && !(0.0..1.0).contains(&number) {
                     return None;
@@ -166,7 +186,7 @@ impl Sandbox {
     }
 
     fn workspace(&self, input: &Value) -> Option<Value> {
-        let fs = self.fs.as_ref()?;
+        let fs = self.providers.fs.as_ref()?;
         let op = input.get("op")?.as_str()?;
         let path = |key: &str| input.get(key)?.as_str();
         let writable =

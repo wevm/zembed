@@ -3,12 +3,12 @@
     unsafe_code,
     reason = "The private native bridge calls the Zig cell's C ABI."
 )]
-#[cfg(feature = "web")]
-use crate::Sandbox;
 use crate::os::{
     HostError,
     files::{Access, Request},
 };
+#[cfg(feature = "web")]
+use crate::sandbox::Host;
 use crate::{Error, Language, Limits, Status};
 use std::sync::Arc;
 use std::{ffi::c_void, ptr, slice};
@@ -404,7 +404,7 @@ unsafe extern "C" fn answer(
         // SAFETY: The handle owns the shared sandbox for the entire synchronous call.
         // Zig supplies exactly len initialized bytes. The borrow ends before writing output.
         let bytes = unsafe {
-            let host = &*ctx.cast::<Sandbox>();
+            let host = &*ctx.cast::<Host>();
             host.answer(slice::from_raw_parts(request, len as usize), capacity)?
         };
         let count = u32::try_from(bytes.len()).ok()?;
@@ -420,7 +420,7 @@ unsafe extern "C" fn answer(
     .unwrap_or(0)
 }
 
-pub(crate) struct Handle(*mut c_void, #[cfg(feature = "web")] Arc<Sandbox>);
+pub(crate) struct Handle(*mut c_void, #[cfg(feature = "web")] Arc<Host>);
 
 // SAFETY: The engine owns its buffers and retains no thread-local references. Access stays exclusive.
 unsafe impl Send for Handle {}
@@ -433,7 +433,7 @@ impl Drop for Handle {
 }
 
 impl Handle {
-    fn bind(ptr: *mut c_void, spare: Option<Self>, #[cfg(feature = "web")] host: Sandbox) -> Self {
+    fn bind(ptr: *mut c_void, spare: Option<Self>, #[cfg(feature = "web")] host: Host) -> Self {
         #[cfg(feature = "web")]
         let host = Arc::new(host);
         #[cfg(feature = "web")]
@@ -463,7 +463,7 @@ impl Handle {
     pub(crate) fn open(
         spare: Option<Self>,
         limits: Limits,
-        #[cfg(feature = "web")] host: Sandbox,
+        #[cfg(feature = "web")] host: Host,
     ) -> Result<Self, Error> {
         #[cfg(all(target_arch = "wasm32", target_os = "unknown"))]
         HOST.get().ok_or(Error::Open)?;
@@ -490,7 +490,7 @@ impl Handle {
             ptr,
             None,
             #[cfg(feature = "web")]
-            Sandbox::default(),
+            Host::default(),
         ))
     }
 
@@ -568,7 +568,7 @@ impl Handle {
         snapshot: &[u8],
         limits: Limits,
         session: bool,
-        #[cfg(feature = "web")] host: Sandbox,
+        #[cfg(feature = "web")] host: Host,
     ) -> Result<(Self, Status), Error> {
         #[cfg(all(target_arch = "wasm32", target_os = "unknown"))]
         HOST.get().ok_or(Error::Restore)?;

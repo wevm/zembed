@@ -37,9 +37,6 @@ pub struct JavaScriptOptions {
     pub limits: crate::Limits,
     /// Maximum room for new writes.
     pub storage_bytes: Option<u32>,
-    /// Providers for manual cells and sessions only.
-    #[cfg(feature = "web")]
-    pub sandbox: crate::Sandbox,
 }
 
 impl JavaScriptOptions {
@@ -87,6 +84,24 @@ pub struct Limits {
     pub memory_bytes: Option<u32>,
 }
 
+/// Private volume roots and independent host grants.
+#[derive(Default)]
+pub struct Permissions {
+    /// Private readable roots.
+    pub read: Vec<String>,
+    /// Private writable roots.
+    pub write: Vec<String>,
+    /// Host workspace roots. No access by default.
+    #[cfg(feature = "web")]
+    pub fs: Option<files::Permissions>,
+    /// Names to expose from the provider's environment.
+    #[cfg(feature = "web")]
+    pub env: Vec<String>,
+    /// Permit synchronous image exchanges.
+    #[cfg(feature = "web")]
+    pub exchange: bool,
+}
+
 /// Configure shipped programs and freeze the machine's grants.
 #[derive(Default)]
 pub struct Create {
@@ -101,7 +116,10 @@ pub struct Create {
     /// Directory for relative paths. Defaults to /work.
     pub cwd: Option<String>,
     /// Private reads and writes by default.
-    pub permissions: Option<files::Permissions>,
+    pub permissions: Option<Permissions>,
+    /// Host implementations for manual cells and sessions. Fresh runs stay isolated.
+    #[cfg(feature = "web")]
+    pub providers: crate::Providers,
     /// Initial ceilings.
     pub limits: Limits,
 }
@@ -417,7 +435,7 @@ pub struct JavaScript {
     pub(crate) limits: crate::Limits,
     pub(crate) storage_bytes: Option<u32>,
     #[cfg(feature = "web")]
-    pub(crate) sandbox: crate::Sandbox,
+    pub(crate) host: crate::sandbox::Host,
 }
 
 impl Deref for JavaScript {
@@ -531,7 +549,10 @@ impl Os {
             && (id.is_some()
                 || !options.files.is_empty()
                 || options.cwd.is_some()
-                || options.permissions.is_some())
+                || options
+                    .permissions
+                    .as_ref()
+                    .is_some_and(|p| !p.read.is_empty() || !p.write.is_empty()))
         {
             return Err(HostError::Unsupported);
         }
@@ -574,6 +595,14 @@ impl Os {
                 .collect(),
             active: Mutex::default(),
         });
+        #[cfg(feature = "web")]
+        let host = crate::sandbox::Host::bind(
+            std::mem::take(&mut options.providers),
+            options
+                .permissions
+                .as_mut()
+                .unwrap_or(&mut Permissions::default()),
+        );
         let fs = match files {
             Some(install) => install(Arc::clone(&shared), options, restore)?,
             None => files::Files::disabled(Arc::clone(&shared)),
@@ -588,7 +617,7 @@ impl Os {
                 limits,
                 storage_bytes: program.storage_bytes,
                 #[cfg(feature = "web")]
-                sandbox: program.sandbox,
+                host,
             },
         })
     }

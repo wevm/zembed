@@ -198,13 +198,13 @@ fn tool(_: ?*anyopaque, _: std.Io, call: sdk.Call) std.Io.Cancelable!sdk.Answer 
 // Web and Node images support synchronous providers. Only Node exposes process.env.
 fn workspace(init: std.process.Init, node: bool) !void {
     var os = try sdk.Os.create(init.gpa, init.io, .{
-        .programs = &.{sdk.javascript(.{ .sandbox = .{
+        .permissions = .{ .env = &.{"MODE"}, .fs = .{ .read = &.{"/work"} }, .exchange = true },
+        .providers = .{
             .env = &.{ .{ .name = "MODE", .value = "demo" }, .{ .name = "EXTRA", .value = "1" } },
             .fs = file,
-            .read = &.{"/work"},
             .random = random,
             .exchange = exchange,
-        } })},
+        },
     });
     defer os.deinit();
     const web = "if (Math.random() !== 0.25) throw Error('Missing provider')\n" ++
@@ -216,7 +216,10 @@ fn workspace(init: std.process.Init, node: bool) !void {
         \\if (fs.existsSync('/work/public2')) throw Error()
     ;
     var session = try os.js.session.create(.{
-        .sandbox = .{ .env = &.{"MODE"}, .read = &.{"/work/public"} },
+        .permissions = .{
+            .env = &.{ "MODE", "EXTRA" },
+            .fs = .{ .read = &.{"/work/public"} },
+        },
     });
     defer session.deinit();
     var result = try session.exec(.{ .source = if (node) web ++ files else web });

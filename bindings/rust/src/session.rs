@@ -13,7 +13,7 @@ pub struct SessionOptions<'a> {
     pub limits: Limits,
     /// Library restrictions for the lifetime of the session.
     #[cfg(feature = "web")]
-    pub sandbox: Grants,
+    pub permissions: Grants,
     /// Initial entries for `load`.
     pub stored: Stored,
     /// Metadata for `ALL_TOOLS`.
@@ -27,7 +27,7 @@ impl Default for SessionOptions<'_> {
         Self {
             limits: Limits::default(),
             #[cfg(feature = "web")]
-            sandbox: Grants::default(),
+            permissions: Grants::default(),
             stored: Stored::new(),
             all_tools: None,
             storage_bytes: 1 << 20,
@@ -124,8 +124,7 @@ impl<'r> Sessions<'r> {
             #[cfg(feature = "web")]
             Grants {
                 env: Some(vec![]),
-                read: Some(vec![]),
-                write: Some(vec![]),
+                fs: Some(crate::os::files::Permissions::default()),
                 bytes: Some(false),
                 exchange: Some(false),
                 ..Grants::default()
