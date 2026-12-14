@@ -102,7 +102,7 @@ jobs:
       - name: Build hosts
         run: |
           echo "$(dirname "$ZIG")" >> "$GITHUB_PATH"
-          "$ZIG" build wasm wasm-ts sdk-parity -Dwasm-opt="$WASM_OPT"
+          "$ZIG" build install wasm wasm-ts sdk-parity -Dwasm-opt="$WASM_OPT"
           for lib in web node; do
             "$ZIG" build wasm wasm-ts test-lib -Dlib="$lib" -p "zig-out/$lib" -Dwasm-opt="$WASM_OPT"
           done
@@ -139,7 +139,21 @@ jobs:
           pnpm example
 
       - name: Exchange snapshots
-        run: node tests/sdk/parity.ts
+        run: |
+          node tests/sdk/parity.ts
+          node specs/os-002-volume/dst/worker.ts
+          node specs/os-004-handoff/dst/head.ts
+
+      - name: Check the proposed storage adapter
+        run: |
+          bindings/ts/node_modules/.bin/tsc --noEmit --allowImportingTsExtensions \
+            --target esnext --module esnext --moduleResolution bundler --strict \
+            --noUncheckedIndexedAccess --types node --typeRoots ./bindings/ts/node_modules/@types \
+            specs/os-005-store/dst/*.ts
+          node specs/os-005-store/dst/run.ts
+          node specs/os-005-store/dst/cells.ts
+          node specs/os-005-store/dst/edit.ts
+          node specs/os-005-store/dst/order.ts
 
       - name: Test package
         working-directory: bindings/ts
@@ -149,8 +163,9 @@ jobs:
           consumer=$(mktemp -d)
           npm pack --pack-destination "$consumer" --silent
           npm install --prefix "$consumer" --ignore-scripts "$consumer"/*.tgz
-          cp examples/basic.ts "$consumer/"
+          cp examples/basic.ts examples/os.ts "$consumer/"
           node "$consumer/basic.ts"
+          node "$consumer/os.ts"
 
   typescript:
     name: TypeScript compiler

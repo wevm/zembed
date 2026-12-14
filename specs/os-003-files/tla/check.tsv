@@ -1,0 +1,10 @@
+# spec	config	expect
+Files	files	-
+Files	files-mutation-reopen	Pinned
+Files	files-mutation-freeze	Coherent
+Files	files-mutation-copy	Shared
+Files	files-mutation-merge	Independent
+Files	files-mutation-escape	Confined
+Files	files-mutation-early	Alive
+Files	files-witness-orphan	NoOrphan
+Files	files-witness-reclaim	NoReclaim

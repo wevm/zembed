@@ -1,10 +1,11 @@
-# 000. Title
+# OS-000. Title
 
+<!-- Use the next number within OS, JS, SH or PY. Each namespace starts with its own overview. -->
 <!-- Define the abstraction and its scope in one bold sentence. Keep the headings in order. -->
 
 ## Motivation
 
-<!-- State the constraints the engine must satisfy together. Omit scenarios and sample programs. -->
+<!-- State the constraints the machine or program must satisfy. Omit scenarios and sample programs. -->
 
 ## Design
 

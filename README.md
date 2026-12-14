@@ -12,12 +12,12 @@
 </p>
 
 <p align="center">
-  <a href="#overview">Overview</a> · <a href="#quick-prompt">Quick Prompt</a> · <a href="#usage">Usage</a> · <a href="#installation">Installation</a> · <a href="#programs">Programs</a> · <a href="#comparison">Comparison</a>
+  <a href="#overview">Overview</a> · <a href="#quick-prompt">Quick Prompt</a> · <a href="#usage">Usage</a> · <a href="#installation">Installation</a> · <a href="#programs--tools">Programs & Tools</a> · <a href="#comparison">Comparison</a>
 </p>
 
 ## Overview
 
-Zembed runs agent code inside an application, natively or in WebAssembly. The harness chooses the programs, exposes tools and sets execution limits. The agent supplies code.
+Zembed runs agent code inside an application, natively or in WebAssembly. The harness chooses the [machine's programs](specs/os-000-overview/), exposes tools and sets execution limits. The agent supplies code.
 
 ## Quick Prompt
 
@@ -64,44 +64,78 @@ zig fetch --save git+https://github.com/wevm/zembed.git
 cargo add --git https://github.com/wevm/zembed zembed
 ```
 
-The `Os` examples require [the JavaScript branch](https://github.com/wevm/zembed/pull/12). Releases through v0.6.6 expose the [standalone `Runtime`](bindings/ts/examples/basic.ts).
+Releases through v0.6.6 use the [standalone `Runtime`](bindings/ts/examples/basic.ts) instead of `Os`.
 
-## Programs
+## Programs & Tools
 
-Register programs in `Os.create`, then call `exec` on the program’s namespace. The **Coming soon** examples preview the [proposed API](https://github.com/wevm/zembed/tree/spec/os-contracts/specs/033-kernel#program-admission).
+**Programs** run source code or commands. Register each program in `Os.create`, then call `exec` on its namespace. **Coming soon** marks [proposed APIs](specs/os-001-kernel/README.md#program-admission).
 
 | Program | Register | Run | Status |
 | :--- | :--- | :--- | :--- |
 | [JavaScript](#javascript) | `javascript()` | `os.js.exec({ source })` | Implemented |
-| [Shell](#shell) | `psh()` | `os.psh.exec({ source })` | Coming soon |
+| [Shell](#shell) | `shell()` | `os.sh.exec({ source })` | Coming soon |
 | [Python](#python) | `python()` | `os.python.exec({ source })` | Coming soon |
 | [Commands](#commands) | `command({ name, run })` | `os.command.exec({ name, args })` | Coming soon |
 
+**Tools** perform individual actions. Register callbacks on JavaScript for agent code to call. Register file tools on the machine for the harness to call. Adding file tools does not expose them to JavaScript.
+
+| Tool | Register | Caller | Status |
+| :--- | :--- | :--- | :--- |
+| [Host callback](#usage) | `javascript({ tools: { price } })` | JavaScript calls `await tools.price()` | Implemented |
+| [File tools](#file-tools) | `tools: [files()]` | The harness calls `os.files.read({ path })` | Coming soon |
+
 ### JavaScript
 
-Run JavaScript in an isolated [cell](specs/018-cells/). Use `text()` to send a result back to the harness.
+Run JavaScript in an isolated [cell](specs/js-018-cells/). Use `text()` to send a result back to the harness.
 
 ```ts
 // Return 42 as text.
-await os.js.exec({ source: 'text(6 * 7)' })
+import { Os } from 'zembed'
+import { javascript } from 'zembed/programs'
+
+const os = await Os.create({ programs: [javascript()] })
+try {
+  const result = await os.js.exec({ source: 'text(6 * 7)' })
+  console.log(result.output)
+} finally {
+  await os.close()
+}
 ```
 
 ### Shell
 
-Run shell scripts in the workspace with [psh](https://github.com/earendil-works/psh). Use pipes and redirection to combine commands.
+Use pipes and redirection to combine commands in [Zembed’s shell](specs/sh-000-overview/). Utilities such as `cat`, `grep` and `sort` will run without host executables.
 
 ```ts
-// Write a greeting to a file.
-await os.psh.exec({ source: 'echo hello > message.txt' })
+// Coming soon. Write a greeting and read it back.
+import { Os } from 'zembed'
+import { shell } from 'zembed/programs'
+
+const os = await Os.create({ programs: [shell()] })
+try {
+  const result = await os.sh.exec({ source: 'echo hello > message.txt && cat message.txt' })
+  console.log(result.stdout)
+} finally {
+  await os.close()
+}
 ```
 
 ### Python
 
-Run Python scripts with [RustPython](https://github.com/RustPython/RustPython). Python shares the same workspace as the shell.
+Run scripts in [Zembed’s Python interpreter](specs/py-000-overview/). Python will share the shell’s workspace without a host Python installation.
 
 ```ts
-// Print the sum of two numbers.
-await os.python.exec({ source: 'print(sum([19, 23]))' })
+// Coming soon. Print the sum of two numbers.
+import { Os } from 'zembed'
+import { python } from 'zembed/programs'
+
+const os = await Os.create({ programs: [python()] })
+try {
+  const result = await os.python.exec({ source: 'print(sum([19, 23]))' })
+  console.log(result.stdout)
+} finally {
+  await os.close()
+}
 ```
 
 ### Commands
@@ -109,8 +143,50 @@ await os.python.exec({ source: 'print(sum([19, 23]))' })
 Run a registered command by name. Arguments go directly to the command without a shell.
 
 ```ts
-// Call the harness’s greet command.
-await os.command.exec({ name: 'greet', args: ['Ada'] })
+// Coming soon. Register a host command without a shell.
+import { Os } from 'zembed'
+import { command } from 'zembed/programs'
+
+const os = await Os.create({
+  programs: [
+    command({
+      name: 'greet',
+      async run(call) {
+        await call.stdout('Hello!\n')
+        return 0
+      },
+    }),
+  ],
+})
+try {
+  const result = await os.command.exec({ name: 'greet' })
+  console.log(result.stdout)
+} finally {
+  await os.close()
+}
+```
+
+### File tools
+
+The [file tools](specs/os-002-volume/README.md#file-surfaces) will support `read`, `glob`, `grep`, `write`, `edit` and `applyPatch` without an interpreter. An edit checks the version from the read so it cannot overwrite a newer change.
+
+```ts
+// Coming soon. Edit one file in the private workspace.
+import { Os } from 'zembed'
+import { files } from 'zembed/tools'
+
+const os = await Os.create({
+  files: { '/work/price.txt': '19' },
+  tools: [files()],
+})
+try {
+  const path = 'price.txt'
+  const { version } = await os.files.read({ path })
+  const result = await os.files.edit({ path, oldText: '19', newText: '21', ifVersion: version })
+  console.log(result.status)
+} finally {
+  await os.close()
+}
 ```
 
 ## Comparison

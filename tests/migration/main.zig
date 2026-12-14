@@ -1,5 +1,5 @@
 //! Native and WASI hosts for a loop and a pending call. The process exits after each command,
-//! so a resume can use only the bytes from stdin. The fuel law comes from `specs/018-cells` C2.
+//! so a resume can use only the bytes from stdin. The fuel law comes from `specs/js-018-cells` C2.
 const std = @import("std");
 const backend = @import("backend");
 const Cell = backend.Cell;

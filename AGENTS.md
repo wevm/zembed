@@ -2,7 +2,7 @@
 
 Follow the [Uphill rules](.agents/uphill/rules.md), which `uphill rules --write` rewrites from each metric's `description`: @.agents/uphill/rules.md
 
-zembed is a small embeddable JavaScript engine in Zig. The engine does no I/O, takes every buffer from its host, stops on fuel between any two instructions, and snapshots a paused run. The cell on top of it runs a module that awaits host calls. This file holds the principles, the conventions, and how to prove a change works.
+Zembed is an embeddable OS for agent harnesses. `Os` runs JavaScript in a fresh cell with scoped tools and limits. The standalone engine does no I/O and takes every buffer from its host. The [machine overview](specs/os-000-overview/) separates the SDK from proposed contracts.
 
 > **Update this file after a lesson.** When a correction, a new convention, or a hard-won fact comes up during work, add it to the section that owns it in the same change. A fact that cost an hour to learn belongs in **Learned facts** at the end.
 
@@ -134,11 +134,14 @@ vendor/          test262, checked out by `zig build test262`, never committed
 - **`zig build tidy` enforces the layering.** A file directly under `src` imports only `std`, `builtin`, `root`, and its siblings, and uses no `std.Io` beyond an in-memory `Writer` or `Reader`, no clock, entropy, process, thread, or page allocator. `src/cell/cellrun.zig` imports only `std`.
 - **The host owns every effect.** The cell reads the clock and entropy, and the host settles nested calls. The engine never opens a file, a socket, or a process, so the same code runs natively and in wasm.
 - **Decisions live in a `step`.** `cellrun.step` takes a state and an event and returns a plan, and the cell carries it out. That is what lets a lab rebuild state from plans alone.
-- **The public surface is `src/zembed.zig` and `src/cell/cell.zig`.** A consumer imports the `zembed` and `cell` modules. `build.zig` configures nothing else when zembed is a dependency (`b.isRoot()`).
+- **Programs.** Write the shell, its utilities and the Python interpreter from scratch in Zig. Use other implementations only for comparison. Programs share kernel services and own their continuations. Never fall back to host executables.
+- **Public modules.** `sdk` exposes `Os` and `Runtime`. The standalone `zembed` and `cell` modules remain independent of `Os`.
 
 ## Proof packets
 
-Keep each packet with its numbered spec. The build maps `jobs` to `011-promises`, `modules` to `012-modules` and `cellrun` to `018-cells`. Keep these names for `-Dpackets`.
+Number the OS and each interpreter independently. Use `000` for each overview. Keep each chapter directly under `specs/`, as in `specs/js-018-cells/`, so `tidy` checks its headings. Link it from the [index](specs/README.md).
+
+Keep each packet with its chapter. Keep law IDs and `-Dpackets` names independent of chapter numbers. For example, `cellrun` selects `JS-018` and `kernel` selects `OS-001`.
 
 Keep the chapter in `README.md`. Put models and lab mutations in `tla/`, proofs and their checks in `lean/`, and simulation cases in `dst/`. Link shared runners under `tests/`. Use ASCII for layouts and Mermaid for flows.
 
@@ -150,7 +153,7 @@ Keep the chapter in `README.md`. Put models and lab mutations in `tla/`, proofs 
 6. **Code mutations.** For each law, a find and replace in `specs/<packet>/tla/mutations.json`. `find` must match exactly once. Its `check` holds the `zig build` arguments of the integration test that must catch it. `zig build mutate` requires the lab to catch it, and `zig build mutants` requires the integration check to catch it.
 7. **Traceability.** `zig build trace` fails when a law lacks an invariant, a mutation, or a test, or when its mutation's `check` does not run that test.
 
-**Proofs.** TLC checks the models within bounds. Where a law rests on a claim about every input, a Lean file proves it with no bound, in core Lean with no library. `specs/018-cells/lean/Fuel.lean` proves that a sliced run ends as an unsliced run. `zig build proofs` requires each file to check with no output, plants each bug in `specs/018-cells/lean/proofs.mutations.json` and requires the proof to break, and runs the fuel lab, which compares the Zig core with the Lean model's executable definitions over every program up to 5 steps, every budget up to 6, and every slice up to 4. The Lean model is the oracle, as AWS's Cedar checks its Rust against its Lean model.
+**Proofs.** TLC checks the models within bounds. Where a law rests on a claim about every input, a Lean file proves it with no bound, in core Lean with no library. `specs/js-018-cells/lean/Fuel.lean` proves that a sliced run ends as an unsliced run. `zig build proofs` requires each file to check with no output, plants each bug in `specs/js-018-cells/lean/proofs.mutations.json` and requires the proof to break, and runs the fuel lab, which compares the Zig core with the Lean model's executable definitions over every program up to 5 steps, every budget up to 6, and every slice up to 4. The Lean model is the oracle, as AWS's Cedar checks its Rust against its Lean model.
 
 Use these evidence words and no others: proved, model-checked (bounds), compile-time checked, exhaustively tested (domain), conformance-tested, simulated, fuzzed, differential (N). Give the bound or domain every time.
 
@@ -295,10 +298,10 @@ Citation keys:
 
 ## Host APIs
 
-- **Inline arguments.** In code and examples, inline single-use values and write options directly at every call site. Share the resource, not a `config` object.
 - **One release.** Each verified push to `main` releases all three SDKs. Write imperative subjects for the generated release notes. Mark a breaking change with `!` before the colon, as in `feat(cell)!: remove an option`. This bumps the minor version and resets the patch. Other pushes bump the patch. Only the tag carries the version commit.
 - **One contract.** Mirror the Zig, TypeScript and Rust APIs in the same change. Match defaults, limits, status codes, events, errors and snapshot behavior. Use each language's casing. Document language constraints in both affected modules and the commit body.
 - **One engine.** Keep execution, fuel, snapshot validation and call state in Zig. Bindings translate the wire format and drive the host. Never dispatch an outstanding call again on restore.
+- **Reply order.** When a host checkpoints queued results, save their delivery order and cursor with the cell. Sorting by call ID can change the winner of `Promise.race` and the next tool call, even when every call receives the right value.
 - **One comparison.** Drive the public APIs with the same cell sources, limits and host replies. Compare each stop, output, pending call and stored value. Name any normalization and explain why it preserves the contract. Test snapshot transfer across hosts, not just round trips on one host.
 - **Examples.** Pair each shared feature with runnable examples in `examples/`, `bindings/ts/examples/` and `bindings/rust/examples/`. Show the call through `Os`, a runtime or a cell in the README. Copy whole lines from the examples.
 - **Uphill.** Apply the language rules in `.agents/uphill/rules.md` to their own bindings. Run `npx --yes uphill@0.0.14` from the root with Bun, Cargo, Clippy and rustfmt available. The TypeScript pack reads the Git index. The Rust pack requires a root Cargo workspace with `bindings/rust` as a member.
@@ -335,6 +338,7 @@ node tests/sdk/parity.ts
 ## Abstractions
 
 - **Start concrete, extract later.** Wait for three concrete uses before a general helper unless a hard boundary already exists.
+- **Inline arguments.** In code and examples, inline single-use values and write options directly at every call site. Share the resource, not a `config` object. Write `Os.create({ store, programs: [javascript()] })` and `Os.restore({ store, programs: [javascript()] })`.
 - **Prefer duplication over the wrong abstraction.** An abstraction that needs a flag or a mode per call site is the wrong one. Inline it.
 - **One authoritative copy.** Limits, texts, schemas, and constants live in one place and everything else derives from them.
 - **No wrapper that only renames.** A new layer must narrow a capability or add a contract.
@@ -370,7 +374,8 @@ Apply its writing rules, not its dictionary.
 ### Documents
 
 - Headings use sentence case. Numbered specs follow `specs/template.md`. Define the engine contract independently of test cases. Headings in `AGENTS.md` are short labels. No questions or gerunds.
-- `README.md` opens with Overview, Quick Prompt, Usage, Installation, Programs and Comparison. Copy Usage from `bindings/ts/examples/os.ts`. Put one install command per SDK in Installation. Show basic usage for each program, label proposed APIs “Coming soon” and group comparisons by program. Copy each `zig` block verbatim from a program in `examples/`.
+- `README.md` opens with Overview, Quick Prompt, Usage, Installation, Programs & Tools and Comparison. Copy Usage from `bindings/ts/examples/os.ts`. Put one install command per SDK in Installation. Label proposed APIs “Coming soon” and group comparisons by program.
+- **Usage examples.** Each TypeScript example must stand alone. Include imports, `Os.create` with inline options, the program or tool call and `os.close()` in `finally` in the same block. Copy each `zig` block verbatim from a program in `examples/`.
 - Keep a paragraph to one topic. In a record, at most six sentences. In a guide or README, two or three sentences and at most 50 words.
 - Use bullets for enumerable content, tables for comparisons and mappings, and a numbered list for steps. Start each item of a list of topics with a bold label.
 - Check facts against the code. Update docs and doc comments in the same change as the behavior, and run each example.
