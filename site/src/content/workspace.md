@@ -1,10 +1,8 @@
 # Files and network
 
-Set `permissions` and `providers` on the OS for manual cells and sessions. A fresh `os.js.exec` does not inherit these grants. In TypeScript, pass `permissions: {}` to `os.js.session.create` to remove external access from one session.
+Set `sandbox` on the JavaScript program for manual cells and sessions. A fresh `os.js.exec` does not inherit these grants. In the TypeScript SDK, pass `sandbox: {}` at creation to remove file and network access from one session.
 
-In a Node image, supply `providers.fs` for synchronous file requests. Set `permissions.fs.read` and `permissions.fs.write` to absolute guest paths. A provider alone grants no access. An image exchange requires both `permissions.exchange: true` and `providers.exchange`.
-
-An explicit permission object also replaces private volume grants. Include `permissions.read` and `permissions.write` for private files. Omit the entire object for private access to `/work` without host access.
+In a Node image, supply `sandbox.fs.provider` for synchronous file requests. Define `read` and `write` separately as lists of absolute guest paths. Keep the provider bound to the intended workspace.
 
 |Operation|Provider request|
 |---|---|
@@ -14,9 +12,9 @@ An explicit permission object also replaces private volume grants. Include `perm
 
 Check resolved targets, including symlinks and both ends of a rename. Finish a mutation before returning. The guest’s private files do not grant access to files on the host.
 
-In Zig and Rust, `Providers` supplies the workspace callback, `cwd` and environment values. `permissions.env` selects names. Omitted fields in the cell's `Grants` inherit access. Use empty lists to remove names or paths, and false to disable individual data sources.
+In Zig and Rust, `Sandbox` supplies the workspace callback, `cwd`, environment values and path lists. Omitted fields in `Grants` inherit access. Use empty lists to remove names or paths, and false to disable individual data sources.
 
-For simple HTTPS GET requests, the TypeScript SDK accepts exact hostnames in `permissions.net` on Web and Node images. The driver checks each redirect and omits ambient credentials. Native SDKs use an explicit [tool](#tools) for network access.
+For simple HTTPS GET requests, the TypeScript SDK accepts exact hostnames in `sandbox.net.allow` on Web and Node images. The driver checks each redirect and omits ambient credentials. Native SDKs use an explicit [tool](#tools) for network access.
 
 **Example: expose one read-only file.** The provider returns the base64 encoding of `42` for `/work/count` and no other path.
 
@@ -26,15 +24,14 @@ import { Os } from 'zembed'
 import { javascript } from 'zembed/programs'
 
 await using os = await Os.create({
-  permissions: { fs: { read: ['/work/count'] } },
-  programs: [javascript({ lib: ['node'] })],
-  providers: {
-    fs(request) {
+  programs: [javascript({ lib: ['node'], sandbox: { fs: {
+    read: ['/work/count'],
+    provider(request) {
       if (request.op === 'read' && request.path === '/work/count')
         return { kind: 'file', data: 'NDI=' }
       return { kind: 'none' }
     },
-  },
+  } } })],
 })
 const cell = os.js.spawn({
   source: `text(require('fs').readFileSync('/work/count', 'utf8'))`,
@@ -61,8 +58,9 @@ const File = struct {
     }
 };
 var os = try sdk.Os.create(init.gpa, init.io, .{
-    .permissions = .{ .fs = .{ .read = &.{"/work/count"} } },
-    .providers = .{ .fs = File.read },
+    .programs = &.{sdk.javascript(.{ .sandbox = .{
+        .fs = File.read, .read = &.{"/work/count"},
+    } })},
 });
 defer os.deinit();
 var cell = try os.js.spawn(.{
@@ -74,18 +72,15 @@ std.debug.print("{s}\n", .{cell.state().events[0].output.text});
 
 ```rust
 // Enable the node feature for require('fs').
-let mut options = os::Create::default();
-options.permissions = Some(os::Permissions {
-    fs: Some(os::files::Permissions { read: vec!["/work/count".into()], write: vec![] }),
-    ..Default::default()
-});
-options.providers.fs = Some(std::sync::Arc::new(|req| {
+let mut program = os::JavaScriptOptions::default();
+program.sandbox.read = vec!["/work/count".into()];
+program.sandbox.fs = Some(std::sync::Arc::new(|req| {
     if req.get("op")? != "read" || req.get("path")? != "/work/count" {
         return None;
     }
     Some(zembed::json!({"kind":"file", "data":"NDI="}))
 }));
-let os = Os::create(options)?;
+let os = Os::with_program(program)?;
 let cell = os.js.spawn("text(require('fs').readFileSync('/work/count', 'utf8'))")?;
 assert_eq!(cell.state().events, [zembed::Event::Output(
     zembed::Output::Text("42".into())
@@ -96,4 +91,4 @@ The cell emits `42`. The provider never opens a host file.
 
 > **Environment**
 >
-> In the TypeScript Node image, `permissions.env` names the host variables to copy at start. Keep the list narrow.
+> In the TypeScript Node image, `sandbox.env` names the host variables to copy at start. Keep the list narrow. The [SDK integration examples](https://github.com/wevm/zembed/tree/f602298/bindings/ts/src/Cell.test.ts) include real workspace operations.

@@ -62,10 +62,10 @@ describe('create', () => {
     )
     // @ts-expect-error The program cannot grant itself host files.
     expect(() => javascript({ mounts: {} })).toThrow(new Os.HostError('unsupported'))
-    await expect(
-      // @ts-expect-error Private roots require the filesystem in lite.
-      Lite.create({ permissions: { read: [] }, programs: [javascript()] }),
-    ).rejects.toThrow(new Os.HostError('unsupported'))
+    // @ts-expect-error File permissions require the filesystem in lite.
+    await expect(Lite.create({ permissions: {}, programs: [javascript()] })).rejects.toThrow(
+      new Os.HostError('unsupported'),
+    )
     await expect(Os.create({ programs: [javascript({ tools: { '': () => 1 } })] })).rejects.toThrow(
       new Os.HostError('unsupported'),
     )
@@ -183,10 +183,10 @@ describe('exec', () => {
 
   test('only sessions and manual cells inherit the registered clock', async () => {
     await using os = await Os.create({
-      providers: { clock: { monotonic: () => 22, wall: () => 111 } },
       programs: [
         javascript({
           lib: ['node'],
+          sandbox: { clock: { monotonic: () => 22, wall: () => 111 } },
         }),
       ],
     })

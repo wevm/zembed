@@ -1,8 +1,8 @@
 # Clocks and data
 
-The Web and Node images accept `providers.clock` on the OS with `wall()` and `monotonic()` callbacks that return milliseconds. Use wall time for dates and monotonic time for elapsed intervals.
+The Web and Node images accept `sandbox.clock` with `wall()` and `monotonic()` callbacks that return milliseconds. Use wall time for dates and monotonic time for elapsed intervals.
 
-Supply `providers.random.number()` for numeric draws and `providers.random.bytes(length)` for byte requests in TypeScript. Keep the sources separate. A numeric generator is not a substitute for cryptographic bytes.
+Supply `sandbox.random.number()` for numeric draws and `sandbox.random.bytes(length)` for byte requests. Keep the sources separate. A numeric generator is not a substitute for cryptographic bytes.
 
 For repeatable recovery, keep the sequence of observations with the application journal. Resume from the matching position. A snapshot cannot rewind an external clock or provider.
 
@@ -14,8 +14,10 @@ import { Os } from 'zembed'
 import { javascript } from 'zembed/programs'
 
 await using os = await Os.create({
-  programs: [javascript({ lib: ['node'] })],
-  providers: { clock: { wall: () => 111, monotonic: () => 22 } },
+  programs: [javascript({
+    lib: ['node'],
+    sandbox: { clock: { wall: () => 111, monotonic: () => 22 } },
+  })],
 })
 const source = 'text([Date.now(), performance.now()])'
 console.log((await os.js.exec({ source })).output)
@@ -34,9 +36,9 @@ const Clock = struct {
     fn tick(_: ?*anyopaque) f64 { return 22; }
 };
 var os = try sdk.Os.create(init.gpa, init.io, .{
-    .providers = .{
+    .programs = &.{sdk.javascript(.{ .sandbox = .{
         .clock = .{ .wall = Clock.wall, .monotonic = Clock.tick },
-    },
+    } })},
 });
 defer os.deinit();
 const source = "text([Date.now(), performance.now()])";
@@ -50,11 +52,11 @@ std.debug.print("{s} {s}\n", .{fresh.output[0].text, cell.state().events[0].outp
 ```rust
 // Enable the node feature for the matching image.
 use std::sync::Arc;
-let mut options = os::Create::default();
-options.providers.clock = Some(zembed::Clock {
+let mut program = os::JavaScriptOptions::default();
+program.sandbox.clock = Some(zembed::Clock {
     wall: Arc::new(|| 111.0), monotonic: Arc::new(|| 22.0),
 });
-let os = Os::create(options)?;
+let os = Os::with_program(program)?;
 let source = "text([Date.now(), performance.now()])";
 let fresh = os.js.exec(source).await?;
 assert_eq!(fresh.output, [zembed::Output::Text("[0,0]".into())]);

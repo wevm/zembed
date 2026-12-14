@@ -3,7 +3,7 @@ use super::{Create, HostError, Shared, native};
 use std::sync::{Arc, Weak};
 
 /// An explicit permission set grants only the listed absolute roots.
-#[derive(Clone, Debug, Default)]
+#[derive(Default)]
 pub struct Permissions {
     /// Readable paths and subtrees.
     pub read: Vec<String>,
@@ -223,14 +223,7 @@ impl Files {
             root.access = Some(Arc::new(access));
             return Ok(root);
         }
-        root.scope(
-            options.cwd,
-            options.permissions.map(|p| Permissions {
-                read: p.read,
-                write: p.write,
-            }),
-            true,
-        )
+        root.scope(options.cwd, options.permissions, true)
     }
 
     pub(super) fn scope(
