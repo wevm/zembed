@@ -1,5 +1,5 @@
 /** Exercise private files through the public Wasm SDK. @module */
-import { Os } from 'zembed'
+import { Os } from 'zembed/lite'
 import { fs, javascript } from 'zembed/programs'
 
 const denied = new Os.HostError('denied')

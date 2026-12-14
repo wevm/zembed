@@ -28,9 +28,7 @@ const std = @import("std");
 const sdk = @import("sdk");
 
 pub fn main(init: std.process.Init) !void {
-    var os = try sdk.Os.create(init.gpa, init.io, .{
-        .programs = .{sdk.javascript(.{})},
-    });
+    var os = try sdk.Os.create(init.gpa, init.io, .{});
     defer os.deinit();
     var result = try os.js.exec(.{ .source = "text(6 * 7)" });
     defer result.deinit();

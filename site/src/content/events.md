@@ -48,7 +48,7 @@ const Host = struct {
     }
 };
 var os = try sdk.Os.create(init.gpa, init.io, .{
-    .programs = .{sdk.javascript(.{
+    .programs = &.{sdk.javascript(.{
         .tools = &.{"echo"}, .tool = Host.echo, .on_event = Host.observe,
     })},
 });

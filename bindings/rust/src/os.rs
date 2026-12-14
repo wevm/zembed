@@ -20,7 +20,7 @@ enum ProgramKind {
     Filesystem(fn(Arc<Shared>, Create) -> Result<files::Files, HostError>),
 }
 
-/// Register the private filesystem without an interpreter.
+/// Register the private filesystem. Use [`Os::create_lite`] to omit JavaScript.
 pub fn fs() -> Program {
     Program(ProgramKind::Filesystem(files::Files::install))
 }
@@ -64,9 +64,10 @@ pub struct Limits {
     pub memory_bytes: Option<u32>,
 }
 
-/// Install programs and freeze the machine's grants. Defaults to JavaScript alone.
+/// Configure shipped programs and freeze the machine's grants.
+#[derive(Default)]
 pub struct Create {
-    /// One registration per program.
+    /// Explicit registrations replace matching defaults. Lite installs only these programs.
     pub programs: Vec<Program>,
     /// Seed absolute paths under /work in order. Duplicate paths fail creation.
     pub files: Vec<(String, Vec<u8>)>,
@@ -98,18 +99,6 @@ impl Create {
     pub const fn memory_bytes(mut self, bytes: u32) -> Self {
         self.limits.memory_bytes = Some(bytes);
         self
-    }
-}
-
-impl Default for Create {
-    fn default() -> Self {
-        Self {
-            programs: vec![javascript(BTreeMap::new())],
-            files: Vec::new(),
-            cwd: None,
-            permissions: None,
-            limits: Limits::default(),
-        }
     }
 }
 
@@ -407,7 +396,7 @@ impl JavaScript {
 }
 
 impl Os {
-    /// Start JavaScript with default ceilings and no host tools.
+    /// Start JavaScript and private files with default ceilings and no host tools.
     ///
     /// # Errors
     /// Returns the admission error from [`Self::create`].
@@ -415,7 +404,7 @@ impl Os {
         Self::create(Create::default())
     }
 
-    /// Register a program with the default machine ceilings.
+    /// Configure one program and keep the other defaults.
     ///
     /// # Errors
     /// Rejects empty tool names and invalid ceilings.
@@ -423,11 +412,23 @@ impl Os {
         Self::create(Create::default().programs(vec![program.into()]))
     }
 
-    /// Install programs and freeze the root grant.
+    /// Install JavaScript and private files. Explicit registrations replace matching defaults.
     ///
     /// # Errors
     /// Rejects empty tool names and invalid ceilings.
-    pub fn create(mut options: Create) -> Result<Self, HostError> {
+    pub fn create(options: Create) -> Result<Self, HostError> {
+        Self::install::<true>(options)
+    }
+
+    /// Install only explicit programs. An empty list grants neither files nor JavaScript.
+    ///
+    /// # Errors
+    /// Rejects duplicate programs, invalid grants and file options without a filesystem.
+    pub fn create_lite(options: Create) -> Result<Self, HostError> {
+        Self::install::<false>(options)
+    }
+
+    fn install<const DEFAULTS: bool>(mut options: Create) -> Result<Self, HostError> {
         let mut js = None;
         let mut files = None;
         for Program(program) in std::mem::take(&mut options.programs) {
@@ -437,15 +438,15 @@ impl Os {
                 _ => return Err(HostError::Unsupported),
             }
         }
+        if DEFAULTS {
+            files.get_or_insert(files::Files::install);
+        }
         if files.is_none()
-            && (js.is_none()
-                || !options.files.is_empty()
-                || options.cwd.is_some()
-                || options.permissions.is_some())
+            && (!options.files.is_empty() || options.cwd.is_some() || options.permissions.is_some())
         {
             return Err(HostError::Unsupported);
         }
-        let languages = if js.is_some() {
+        let languages = if DEFAULTS || js.is_some() {
             vec!["js".into()]
         } else {
             vec![]

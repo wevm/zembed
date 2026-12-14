@@ -1,11 +1,39 @@
 /** Drive the installed JavaScript interpreter through its owner and narrower views. @module */
 import { Os } from 'zembed'
-import { javascript } from 'zembed/programs'
+import { Os as Lite } from 'zembed/lite'
+import { fs, javascript } from 'zembed/programs'
 
 describe('create', () => {
+  test('fills missing programs without granting guest tools or widening views', async () => {
+    await using full = await Os.create()
+    await using defaults = await Os.create({ programs: [] })
+    await using disk = await Os.create({ programs: [fs()] })
+    for (const os of [full, defaults, disk]) {
+      expect(os.capabilities).toStrictEqual({ hostTools: [], languages: ['js'] })
+      await os.fs.writeText({ path: 'x', text: 'private' })
+      expect((await os.fs.readText({ path: 'x' })).text).toBe('private')
+      expect(await os.js.exec({ source: 'text(typeof globalThis.fs)' })).toStrictEqual({
+        code: 0,
+        output: [{ text: 'undefined', type: 'text' }],
+        status: 'exited',
+      })
+      const disabled = os.scope({ programs: [] })
+      await expect(disabled.fs.readFile({ path: 'x' })).rejects.toThrow(new Os.HostError('denied'))
+      expect(() => disabled.scope({ programs: ['fs'] })).toThrow(new Os.HostError('denied'))
+    }
+    await using empty = await Lite.create()
+    expect('fs' in empty).toBe(false)
+    expect('js' in empty).toBe(false)
+    expect(() => empty.scope({ programs: ['js'] })).toThrow(new Os.HostError('denied'))
+    await using js = await Lite.create({ programs: [javascript()] })
+    expect('fs' in js).toBe(false)
+    expect((await js.js.exec({ source: 'text(42)' })).status).toBe('exited')
+  })
+
   test('registration grants the named tool and nothing else', async () => {
     const os = await Os.create({ programs: [javascript({ tools: { price: () => 21 } })] })
     try {
+      await os.fs.writeText({ path: 'price', text: '21' })
       expect(os.capabilities).toStrictEqual({ hostTools: ['price'], languages: ['js'] })
       expect(await os.js.exec({ source: 'text(await tools.price())' })).toStrictEqual({
         code: 0,
@@ -34,8 +62,8 @@ describe('create', () => {
     )
     // @ts-expect-error The program cannot grant itself host files.
     expect(() => javascript({ mounts: {} })).toThrow(new Os.HostError('unsupported'))
-    // @ts-expect-error Never silently ignore an obsolete restriction.
-    await expect(Os.create({ permissions: {}, programs: [javascript()] })).rejects.toThrow(
+    // @ts-expect-error File permissions require the filesystem in lite.
+    await expect(Lite.create({ permissions: {}, programs: [javascript()] })).rejects.toThrow(
       new Os.HostError('unsupported'),
     )
     await expect(Os.create({ programs: [javascript({ tools: { '': () => 1 } })] })).rejects.toThrow(

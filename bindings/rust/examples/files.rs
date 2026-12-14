@@ -2,7 +2,7 @@
 use zembed::{Os, os};
 
 fn main() -> Result<(), os::HostError> {
-    let os = Os::create(
+    let os = Os::create_lite(
         os::Create::default()
             .programs(vec![os::fs()])
             .files(vec![("/work/price.txt".into(), b"19".to_vec())]),

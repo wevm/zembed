@@ -11,11 +11,9 @@ Only the owner can start a session, restore a checkpoint or shut down the machin
 ```js
 // Inspect the machine before sharing it with a worker.
 import { Os } from 'zembed'
-import { javascript } from 'zembed/programs'
 
 await using os = await Os.create({
   limits: { memoryBytes: 8 << 20 },
-  programs: [javascript()],
 })
 const worker = os.scope({ limits: { fuel: 100_000 } })
 console.log(worker.capabilities)
@@ -24,7 +22,6 @@ console.log(worker.capabilities)
 ```zig
 // Create a machine in main, as in Getting started.
 var os = try sdk.Os.create(init.gpa, init.io, .{
-    .programs = .{sdk.javascript(.{})},
     .limits = .{ .memory_bytes = 8 << 20 },
 });
 defer os.deinit();
@@ -44,4 +41,6 @@ The worker reports `languages: ['js']` and `hostTools: []`. Each run inherits th
 
 > **Program configuration**
 >
-> Put machine limits on `Os.create`. Put tools, libraries and syntax options on [JavaScript](#cells). The SDK currently accepts one `javascript()` registration.
+> `Os.create()` installs JavaScript and a private filesystem. Configuring [JavaScript](#cells) replaces its default and keeps the filesystem. Guest code gains no tools or file access from the defaults.
+>
+> For explicit programs only, use `Os.create` from `zembed/lite`, Zig `Os.createLite` or Rust `Os::create_lite`. An empty program list on a view or run always disables all programs.

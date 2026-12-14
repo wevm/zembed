@@ -13,9 +13,33 @@ use zembed::{
 };
 
 #[test]
+fn machine_program_defaults() -> Result<(), os::HostError> {
+    for owner in [
+        Os::new()?,
+        Os::with_program(os::fs())?,
+        Os::with_program(os::javascript([].into()))?,
+    ] {
+        assert_eq!(owner.capabilities().languages, ["js"]);
+        assert_eq!(owner.capabilities().host_tools, Vec::<String>::new());
+        assert_eq!(
+            wait(owner.js.exec("text(42)"))?.output,
+            [Output::Text("42".into())]
+        );
+        owner
+            .fs
+            .write_file(b"log", b"private", os::files::Mode::Create)?;
+        assert_eq!(owner.fs.read_file(b"log", None)?, b"private");
+    }
+    let empty = Os::create_lite(os::Create::default())?;
+    assert_eq!(empty.capabilities().languages, Vec::<String>::new());
+    assert_eq!(empty.fs.read_file(b"log", None), Err(os::HostError::Denied));
+    Ok(())
+}
+
+#[test]
 fn private_volume_transcript() -> Result<(), os::HostError> {
     use os::files::{Commit, Permissions, Target};
-    let os = Os::create(os::Create {
+    let os = Os::create_lite(os::Create {
         files: vec![("/work/log".into(), b"A".to_vec())],
         programs: vec![os::fs()],
         ..Default::default()
@@ -116,7 +140,7 @@ fn private_reads_own_split_ranges_through_eof() -> Result<(), os::HostError> {
     // Split one scalar across two 192 KiB slabs. The last read requests more than remains.
     let prefix = "x".repeat((192 << 10) - 2);
     let contents = format!("{prefix}🦀\nlast");
-    let os = Os::create(os::Create {
+    let os = Os::create_lite(os::Create {
         files: vec![("/work/data".into(), contents.as_bytes().to_vec())],
         programs: vec![os::fs()],
         ..Default::default()
