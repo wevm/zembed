@@ -72,14 +72,37 @@ function createMachine(store: Os.Store, workspace: Os.Volume) {
 
 ### Authority
 
-Without mounts, defaults allow local files and installed embedded programs. With mounts,
-require explicit `permissions`, including access to private files. Neither option imports
-host paths, commands, credentials, environment, guest clock samples, entropy, tools or network
-access. Installation alone grants no host effect.
+Registration grants access. The harness installs programs and supplies each interpreter's
+guest tools once. A host callback runs with the host's authority and must enforce its own
+policy. A host API such as `os.files` does not install a guest callback.
 
-`permissions` names `read`, `write`, `run`, `env`, `tools`, `clock`, `random` and `net`.
-Omission at a scope or command inherits the parent. An explicit object replaces it.
-Missing fields grant nothing. Reject the whole request on any widening. `{}` allows nothing.
+```ts
+// Give JavaScript one lookup, then remove it from a view.
+import { Os } from 'zembed'
+import { javascript } from 'zembed/programs'
+
+const os = await Os.create({ programs: [javascript({ tools: { price: () => 21 } })] })
+try {
+  const result = await os.js.exec({ source: 'text(2 * await tools.price())' })
+  console.log(result.output) // [{ type: 'text', text: '42' }]
+  const view = os.scope({ programs: ['js'], tools: [] })
+  await view.js.exec({ source: 'text(6 * 7)' })
+} finally {
+  await os.close()
+}
+```
+
+On a scope or run, `programs` and `tools` select names from the parent. Omit either list to
+inherit it. Pass `[]` to disable only that category. Reject widening, duplicate names and
+handler substitution. Check every call in a batch before dispatching the first one.
+
+Reserve `permissions` for `read`, `write`, `env`, `clock`, `random` and `net`. Without mounts,
+default to private files only. With mounts, require explicit permissions even for private files.
+Never import the host's environment, credentials or filesystem implicitly.
+
+Omitting `permissions` inherits the parent's resource access. An explicit object replaces it.
+Missing fields grant nothing. Reject widening. `permissions: {}` denies all resource access
+through the kernel. It does not remove programs or callbacks.
 
 Check resolved resources at use, including child commands, inherited handles and each HTTP hop.
 The host supplies credentials outside the guest. Recheck authority after waits before new work.
@@ -99,12 +122,12 @@ the same command and returns a job. Only a shell parses shell syntax. Reject dup
 registrations, empty command names and missing top-level programs before effects.
 
 Each installed interpreter exposes its own namespace. Pass source to `os.js.exec`,
-`os.psh.exec` or `os.python.exec`. Check the same `run` permission for source and commands.
-Registration determines which methods exist. A scope can restrict their use.
+`os.psh.exec` or `os.python.exec`. Check the same program identity for source and command
+aliases. Registration determines which methods exist. A scope can restrict their use.
 
 Freeze one registry per owner. Bind each command and language to a program and its image identity.
-Resolve names against that registry, never the host's `PATH`. Check `run` even when the shell
-can execute a utility in process. A shell builtin still needs permission for each effect.
+Resolve names against that registry, never the host's `PATH`. Check each utility against
+`programs` even inside a shell. A shell builtin still needs permission for each effect.
 
 | Optional registration | Entry points | Boundary |
 | --- | --- | --- |
@@ -169,8 +192,9 @@ Snapshot a session while idle, paused or waiting. Restore exposes an unfinished 
 `session.current` without dispatch. Reject another turn with `busy` until the current one ends.
 Closing the session invalidates its turn. Closing the owner invalidates every session.
 
-A snapshot grants no authority. Validate the image, saved limits and current scope before
-resuming. Never replace providers or repeat an effect on restore. Only [machine recovery][recovery]
+A snapshot grants no authority. Match program and tool identities before resuming. Intersect
+each saved list with the current scope and apply the tighter limits. Never replace providers
+or repeat an effect on restore. Only [machine recovery][recovery]
 can restore a job's files, pipes, charges and delivery order together.
 
 [recovery]: ../036-handoff/README.md#recovery-order
@@ -249,8 +273,9 @@ Report missing commands separately from exit 127. A job's change summary confers
 
 ## Laws and invariants
 
-K1 defines permission resolution. K2 through K5 and K7 constrain reachable states. K6 requires progress
-only for the finite pipeline under weak fairness of the driver, including delivery of the pending reply.
+K1 applies separately to each name list and to resource permissions. K2 through K5 and K7
+constrain reachable states. K6 requires progress only for the finite pipeline under weak
+fairness of the driver, including delivery of the pending reply.
 
 - **K1. Omission inherits, an explicit subset replaces and widening fails.** Inv `Policy`. Mutation `spec:empty`.
 - **K2. Only the current ticket wakes its waiter.** Inv `Correlated`. Mutation `spec:late`.
@@ -307,7 +332,9 @@ Require public end-to-end tests in all three SDKs on native and Wasm. No model r
 | --- | --- |
 | Create with neither option, each alone and both | Only `store` enables recovery. Only `mounts` adds external paths. `id` alone fails. |
 | Mount `/w` with read rights only and seed `/work` | Relative paths start in `/work` unless `cwd` overrides it. Neither route grants a write. |
-| Scope with inherited rights, `{}` and a wider child | Only the first reads. The wider scope fails. No owner method leaks. |
+| Scope with `{}`, `permissions: {}` and a wider child | Only the first reads. The wider scope fails. No owner method leaks. |
+| Register `price`, then run with `tools: []` | Only the first run can call `price`. Both can run JS. The next unscoped run keeps `price`. |
+| Scope with `programs: []` or send a batch with one unknown tool | No interpreter starts in the first case. No callback runs in the second. |
 | Reuse a waiter, then deliver its old reply | No wake. Only the new reply completes the job. |
 | Run the [README example](../../README.md#usage) | After exit zero, `files.read` returns `Ada\nZoe\n` from the shell's output file. |
 | Allow `psh` but deny `sort` | Neither direct execution nor the shell utility runs `sort`. No host fallback. |

@@ -52,8 +52,8 @@ Admit one top-level job per stored machine at a time. Other machines can use the
 worker concurrently. Persist the job ID and exact input before acknowledging admission or
 starting work. A caller that could lose this reply supplies the ID in advance.
 
-Bind the ID to the tenant and instance. Include program identity, arguments or source, initial
-stdin, directory, environment, permissions and limits in the input. Refuse new admissions rather
+Bind the ID to the tenant and instance. Include program and tool identities, arguments or source,
+initial stdin, directory, environment, permissions and limits in the input. Refuse new admissions rather
 than discard required evidence or reuse a retired identity.
 
 Reuse with different input fails. Authorized reuse with the same input references the original
@@ -90,8 +90,9 @@ further work against the proposed state.
 
 Capture every program frame, staged and scratch roots, ready order, descriptor generations,
 shared offsets, pipe contents, waits, pending replies, retained output and event cursor.
-Include permissions, limits, cumulative charges and the original deadline. Require a portable
-continuation from each live adapter, including descendants, before admitting it to durable work.
+Include the effective program and tool lists, resource permissions, limits, cumulative charges
+and the original deadline. Require a portable continuation from each live adapter, including
+descendants, before admitting it to durable work.
 
 Each live resource needs one of two representations. Save kernel state by value with internal
 references by ID. For an external service, save its binding identity and the exact pending
@@ -157,7 +158,11 @@ ownership. Bind services by identity, never by position. Rebuild shared objects 
 before attaching their aliases. Reject a missing binding or an incompatible adapter before
 claiming the release. A compatible host can still claim it.
 
-Rebind only current rights within saved rights. Reject unsafe handles. Apply tighter ceilings
+Intersect saved program and tool lists with current registrations by identity. A new callback
+cannot replace a pending binding by name. Reject a missing required binding before claiming
+ownership. A larger registry cannot grant new access to a resumed job.
+
+Rebind only current resource rights within saved rights. Reject unsafe handles. Apply tighter ceilings
 to cumulative use. Reject corrupt references or missing blocks as storage errors. Never repair
 them by falling back to an older head or by replaying the command.
 

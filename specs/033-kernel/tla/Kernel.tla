@@ -2,7 +2,8 @@
 EXTENDS Naturals, Sequences
 CONSTANT Bug
 
-Rights == {"read", "run"}
+\* The same subset rule applies independently to programs, tools and resources.
+Rights == {"read", "write"}
 Absent == {"omitted"}
 Select(parent, child) ==
     IF child = Absent \/ (Bug = "empty" /\ child = {}) THEN parent

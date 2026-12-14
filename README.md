@@ -5,7 +5,7 @@
   </picture>
 </h1>
 
-<p align="center">An embeddable OS for agents.</p>
+<p align="center">An embeddable OS for agent harnesses.</p>
 
 <p align="center">
   <a href="https://wevm.github.io/zembed/uphill/main/"><img alt="Uphill score" src="https://wevm.github.io/zembed/uphill/main/badges/score.svg"></a>
@@ -13,9 +13,9 @@
 
 ## Overview
 
-Zembed runs an agent’s tools and programs in one workspace, natively or in WebAssembly. The host chooses the programs, grants permissions and sets a budget that each job shares with its children.
+This proposal puts an agent's tools and programs in one workspace, natively or in WebAssembly. The harness registers programs and tools, grants resource access and sets a budget that each job shares with its children.
 
-Start with [file tools](specs/034-volume/) alone or add [JavaScript and TypeScript](specs/018-cells/), the psh shell or Python. They read and write the same files. By default, the workspace has no access to host files, commands or the network.
+Start with [file tools](specs/034-volume/) alone or add [JavaScript and TypeScript](specs/018-cells/), the psh shell or Python. The [program examples](https://github.com/wevm/zembed/tree/feat/os-javascript#programs) distinguish the first JavaScript implementation from proposed APIs.
 
 ## Quick Prompt
 
@@ -26,7 +26,7 @@ Use https://github.com/wevm/zembed#readme to run a shell command and read its ou
 ## Usage
 
 ```ts
-// Give the shell and the file tools one private workspace.
+// Proposed API. Give the shell and the file tools one private workspace.
 import { Os } from 'zembed'
 import { psh } from 'zembed/programs'
 import { files } from 'zembed/tools'
