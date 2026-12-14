@@ -1,0 +1,23 @@
+# Run from bench/jobs. The driver appends to UPHILL_METRICS.
+jobs:
+  title: "Job pipelines"
+  description: "Compare the same bytes across Job, Linux pipe and direct copy."
+  run: |
+    set -e
+    zig build-exe -O ReleaseSafe --dep kernel -Mroot=main.zig \
+      -Mkernel=../../src/kernel/root.zig -femit-bin=jobs
+    timeout 120s ./jobs >/dev/null
+  jobs-wall-p50: { title: "Median wall time", description: "Keep batch latency low." }
+  jobs-wall-p95: { title: "Tail wall time", description: "Bound slow batches." }
+  jobs-setup-p50: { title: "Median setup", weight: 0, description: "Open sessions quickly." }
+  jobs-setup-p95: { title: "Tail setup", weight: 0, description: "Bound slow opens." }
+  jobs-transfer-p50: { title: "Median transfer", weight: 0, description: "Copy bytes quickly." }
+  jobs-transfer-p95: { title: "Tail transfer", weight: 0, description: "Bound slow transfers." }
+  jobs-cpu-p50: { title: "Median CPU", description: "Limit CPU time per batch." }
+  jobs-cpu-p95: { title: "Tail CPU", description: "Bound CPU outliers." }
+  jobs-rss-p50: { title: "Median RSS", description: "Keep resident session memory small." }
+  jobs-rss-p95: { title: "Tail RSS", description: "Limit resident memory at high widths." }
+  jobs-bytes-p50: { title: "Median output", weight: 0, description: "Copy every byte." }
+  jobs-bytes-p95: { title: "Tail output", weight: 0, description: "Avoid duplicate output." }
+  jobs-errors-p50: { title: "Median errors", weight: 0, description: "Reject wrong bytes." }
+  jobs-errors-p95: { title: "Tail errors", weight: 0, description: "Reject all mismatches." }

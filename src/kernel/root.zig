@@ -117,8 +117,25 @@ const Process = struct {
     fn open(p: *Process, program: u32, args: []const Bytes) void {
         assert(p.phase == .free);
         assert(args.len <= p.ends.len);
-        const generation = p.generation +% 1;
-        p.* = .{ .phase = .ready, .program = program, .generation = generation };
+        p.generation +%= 1;
+        p.phase = .ready;
+        p.program = program;
+        p.parent = none;
+        p.reader = none;
+        p.writer = none;
+        p.last = false;
+        p.initial = true;
+        p.argc = 0;
+        p.input.len = 0;
+        p.pending_bytes.len = 0;
+        p.count = 0;
+        p.code = 0;
+        p.broken = false;
+        p.eof = false;
+        p.path_len = 0;
+        p.kind = .read;
+        p.id = null;
+        p.response = null;
         @memset(&p.state, 0);
         var end: u32 = 0;
         for (args) |arg| {
@@ -156,8 +173,15 @@ pub const Job = struct {
     active: ?u32 = null,
 
     /// Borrows the immutable registry and host until deinit. Copies argv and stdin.
-    pub fn init(gpa: std.mem.Allocator, programs: []const Program, request: Request, limits: Limits) Error!*Job {
-        if (limits.memory_bytes < @sizeOf(Job) or request.stdin.len > size) return error.Limit;
+    pub fn init(
+        gpa: std.mem.Allocator,
+        programs: []const Program,
+        request: Request,
+        limits: Limits,
+    ) Error!*Job {
+        // Reserve the same space on native and Wasm, including the private exchange buffer.
+        comptime assert(@sizeOf(Job) <= 4608 << 10);
+        if (limits.memory_bytes < 5 << 20 or request.stdin.len > size) return error.Limit;
         if (limits.pipe_bytes == 0 or limits.pipe_bytes > 4096) return error.Invalid;
         if (limits.output_bytes > size or programs.len > 1024) return error.Limit;
         if (limits.portable and request.host != null) return error.Denied;
@@ -167,14 +191,27 @@ pub const Job = struct {
                 if (std.mem.eql(u8, program.name, other.name)) return error.Invalid;
             }
         }
-        const job = try gpa.create(Job);
-        errdefer gpa.destroy(job);
+        // Allocator.create poisons every page in safe builds, including all inactive slots.
+        const storage = gpa.rawAlloc(@sizeOf(Job), .of(Job), @returnAddress()) orelse
+            return error.OutOfMemory;
+        const job: *Job = @ptrCast(@alignCast(storage));
         job.allocator = gpa;
+        errdefer job.deinit();
         job.programs = programs;
         job.host = request.host;
         job.active = null;
         const image = &job.image;
-        image.* = .{ .limits = limits };
+        // Avoid touching inactive slots and unoccupied buffer tails on admission.
+        image.limits = limits;
+        image.fuel = 0;
+        image.transferred = 0;
+        image.cursor = 0;
+        image.status = null;
+        image.truncated = false;
+        image.offset = 0;
+        image.stdout.len = 0;
+        image.stderr.len = 0;
+        image.files = 0;
         image.stdin.set(request.stdin);
         for (&image.processes) |*p| {
             p.phase = .free;
@@ -186,7 +223,7 @@ pub const Job = struct {
     }
 
     pub fn deinit(self: *Job) void {
-        self.allocator.destroy(self);
+        self.allocator.rawFree(std.mem.asBytes(self), .of(Job), @returnAddress());
     }
 
     fn resolve(self: *Job, stage: Stage) Error!u32 {
@@ -500,11 +537,8 @@ pub const Job = struct {
             for (0..none) |slot| {
                 const file = self.pending(@intCast(slot)) orelse continue;
                 _ = self.complete(@intCast(slot), file.id, .denied);
-            } else {
-                for (&self.image.processes) |*p| {
-                    if (p.phase == .ready) break;
-                } else self.stop(.failed);
-            }
+                break;
+            } else self.stop(.failed);
         }
         const im = &self.image;
         return .{
