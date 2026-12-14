@@ -47,9 +47,15 @@ fn admission(os: sdk.Os) !void {
     try expectError(error.Syntax, os.sh.inspect(.{ .source = "echo '" }));
     try expectError(error.Syntax, os.sh.exec(.{ .source = "printf X >> log; echo |" }));
     try expectError(error.Unsupported, os.sh.exec(.{ .source = "printf X >> log; echo *" }));
-    for ([_][]const u8{ "x=y | cat", "cat | > log", "x=-q; cat \"$x\"" }) |suffix| {
+    for ([_][]const u8{
+        "x=y | cat", "cat | > log", "x=-q; cat \"$x\"", "touch other", "ls log",
+        "sort log",  "date",        "shuf",             "git status",
+    }) |suffix| {
         var source: [64]u8 = undefined;
         const text = try std.fmt.bufPrint(&source, "printf X >> log; {s}", .{suffix});
+        var report = try os.sh.inspect(.{ .source = text });
+        defer report.deinit();
+        try expect(!report.supported);
         try expectError(error.Unsupported, os.sh.exec(.{ .source = text }));
     }
     for ([_][]const u8{

@@ -652,14 +652,19 @@ async function branch(parent: Parent, snapshot: Uint8Array) {
 
 /** Load the independent filesystem module only for a machine that installs it. */
 export async function create(
-  options: Options & { files?: Readonly<Record<string, Bytes>>; module?: WebAssembly.Module },
+  options: Options & {
+    files?: Readonly<Record<string, Bytes>>
+    module?: WebAssembly.Module
+    shell: boolean
+  },
 ) {
   if (
     options.files !== undefined &&
     (!options.files || typeof options.files !== 'object' || Array.isArray(options.files))
   )
     throw new HostError('unsupported')
-  const module = options.module ?? (await Wasm.compile('./zembed-fs.wasm'))
+  const module =
+    options.module ?? (await Wasm.compile(options.shell ? './zembed-sh.wasm' : './zembed-fs.wasm'))
   const machine = await open(module)
   const root = encoder.encode('/work')
   const initial = { cwd: root, read: root, write: root }

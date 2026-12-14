@@ -8,13 +8,14 @@ const wasm = @import("builtin").cpu.arch.isWasm();
 const gpa = if (wasm) std.heap.wasm_allocator else std.heap.smp_allocator;
 // The Rust library also targets Wasm. Only the standalone module imports a byte copy.
 const standalone = wasm and @import("root") == @This();
+const with_shell = !standalone or @import("bridge_options").shell;
 extern "zfs" fn copy(dest: [*]u8, offset: u32, len: u32) void;
 
 const Handle = struct {
     volume: files.Volume,
     input: std.ArrayList(u8) = .empty,
-    output: []const u8 = "",
     record: []u8 = &.{},
+    output: if (with_shell) []const u8 else void = if (with_shell) "" else {},
     reply: Result = undefined,
 
     fn branch(h: *Handle, op: u32, access: files.Access, data: []const u8) files.Error!files.Reply {
@@ -56,11 +57,18 @@ export fn zfs_close(handle: *Handle) void {
     handle.volume.deinit();
     gpa.free(handle.record);
     handle.input.deinit(gpa);
-    gpa.free(handle.output);
+    if (with_shell) gpa.free(handle.output);
     gpa.destroy(handle);
 }
 
-export fn zsh_registered(ptr: [*]const u8, len: u32) u32 {
+comptime {
+    if (with_shell) {
+        @export(&zsh_registered, .{ .name = "zsh_registered" });
+        @export(&zsh_call, .{ .name = "zsh_call" });
+    }
+}
+
+fn zsh_registered(ptr: [*]const u8, len: u32) callconv(.c) u32 {
     return @intFromBool(shell.registered(ptr[0..len]));
 }
 
@@ -112,7 +120,7 @@ fn script(handle: *Handle, input: []const u8) shell.Error![]const u8 {
 }
 
 // The host copies the borrowed reply before another call or close.
-export fn zsh_call(handle: *Handle, ptr: [*]const u8, len: u32) *const Result {
+fn zsh_call(handle: *Handle, ptr: [*]const u8, len: u32) callconv(.c) *const Result {
     gpa.free(handle.output);
     handle.output = "";
     handle.output = script(handle, ptr[0..len]) catch |err| {

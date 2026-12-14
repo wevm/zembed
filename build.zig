@@ -220,38 +220,9 @@ pub fn build(b: *std.Build) void {
     b.addNamedLazyPath("zembed-cell-ts.wasm", typed_wasm);
     const wasm_step = b.step("wasm", "Build zembed-cell.wasm for JavaScript hosts");
     wasm_step.dependOn(&b.addInstallBinFile(cell_wasm, "zembed-cell.wasm").step);
-    const files = b.addExecutable(.{ .name = "zembed-fs", .root_module = b.createModule(.{
-        .root_source_file = b.path("src/files/bridge.zig"),
-        .target = b.resolveTargetQuery(.{
-            .cpu_arch = .wasm32,
-            .os_tag = .freestanding,
-            .cpu_features_add = std.Target.wasm.featureSet(&.{.simd128}),
-        }),
-        .optimize = .ReleaseSmall,
-        .single_threaded = true,
-        .strip = true,
-        .unwind_tables = .none,
-    }) });
     const wasm_volume = b.createModule(.{ .root_source_file = b.path("src/files/volume.zig") });
-    files.root_module.addImport("files", wasm_volume);
     const wasm_kernel = b.createModule(.{ .root_source_file = b.path("src/kernel/root.zig") });
     const wasm_shell = shellModule(b, wasm_volume, wasm_kernel);
-    files.root_module.addImport("shell", wasm_shell);
-    files.entry = .disabled;
-    files.rdynamic = true;
-    files.stack_size = 128 << 10;
-    const shrink = b.addSystemCommand(&.{
-        wasm_opt,                       "-Oz", "--converge", "--strip-debug", "--strip-producers", "--all-features",
-        // Binaryen 133 can emit descriptors that stable Node rejects.
-        "--disable-custom-descriptors",
-    });
-    shrink.addArtifactArg(files);
-    shrink.addArg("-o");
-    const fs_wasm = shrink.addOutputFileArg("zembed-fs.wasm");
-    const fs_step = b.step("wasm-fs", "Build the standalone private filesystem");
-    fs_step.dependOn(&b.addInstallBinFile(fs_wasm, "zembed-fs.wasm").step);
-    wasm_step.dependOn(fs_step);
-    b.addNamedLazyPath("zembed-fs.wasm", fs_wasm);
     const python = b.addExecutable(.{ .name = "zembed-python", .root_module = b.createModule(.{
         .root_source_file = b.path("src/python/main.zig"),
         .target = target,
@@ -298,6 +269,42 @@ pub fn build(b: *std.Build) void {
     jobs_step.dependOn(&b.addInstallBinFile(jobs_wasm, "zembed-jobs.wasm").step);
     wasm_step.dependOn(jobs_step);
     b.addNamedLazyPath("zembed-jobs.wasm", jobs_wasm);
+    const fs_step = b.step("wasm-fs", "Build the private filesystem with and without shell support");
+    wasm_step.dependOn(fs_step);
+    var volumes: [2]std.Build.LazyPath = undefined;
+    for ([_][]const u8{ "zembed-fs", "zembed-sh" }, &volumes, 0..) |name, *image, index| {
+        const files = b.addExecutable(.{ .name = name, .root_module = b.createModule(.{
+            .root_source_file = b.path("src/files/bridge.zig"),
+            .target = b.resolveTargetQuery(.{
+                .cpu_arch = .wasm32,
+                .os_tag = .freestanding,
+                .cpu_features_add = std.Target.wasm.featureSet(&.{.simd128}),
+            }),
+            .optimize = .ReleaseSmall,
+            .single_threaded = true,
+            .strip = true,
+            .unwind_tables = .none,
+        }) });
+        files.root_module.addImport("files", wasm_volume);
+        if (index != 0) files.root_module.addImport("shell", wasm_shell);
+        files.entry = .disabled;
+        const config = b.addOptions();
+        config.addOption(bool, "shell", index != 0);
+        files.root_module.addOptions("bridge_options", config);
+        files.rdynamic = true;
+        files.stack_size = 128 << 10;
+        const shrink = b.addSystemCommand(&.{
+            wasm_opt,                            "-Oz",                             "--converge",              "--strip-debug",       "--strip-producers",
+            "--enable-bulk-memory-opt",          "--enable-call-indirect-overlong", "--enable-extended-const", "--enable-multivalue", "--enable-mutable-globals",
+            "--enable-nontrapping-float-to-int", "--enable-sign-ext",               "--enable-simd",
+        });
+        shrink.addArtifactArg(files);
+        shrink.addArg("-o");
+        const filename = b.fmt("{s}.wasm", .{name});
+        image.* = shrink.addOutputFileArg(filename);
+        fs_step.dependOn(&b.addInstallBinFile(image.*, filename).step);
+        b.addNamedLazyPath(filename, image.*);
+    }
     // A consumer installs the module under its own name: `dependency.namedLazyPath("zembed-cell.wasm")`.
     b.addNamedLazyPath("zembed-cell.wasm", cell_wasm);
 
@@ -389,6 +396,7 @@ pub fn build(b: *std.Build) void {
         .strip = true,
         .imports = &.{.{ .name = "sdk", .module = sdk }},
     }) });
+    if (target.result.os.tag == .linux) probe.root_module.unwind_tables = .none;
     b.step("shell-probe", "Build the isolated shell driver").dependOn(&b.addInstallArtifact(probe, .{}).step);
     const programs = b.step("test:programs", "Resume a cell after a shared workspace change");
     const test_jobs = b.step("test-jobs", "Simulate job schedules and process loss");
@@ -823,7 +831,9 @@ pub fn build(b: *std.Build) void {
     budget_run.addArg("typed_wasm_bytes");
     budget_run.addFileArg(typed_wasm);
     budget_run.addArg("fs_wasm_bytes");
-    budget_run.addFileArg(fs_wasm);
+    budget_run.addFileArg(volumes[0]);
+    budget_run.addArg("sh_wasm_bytes");
+    budget_run.addFileArg(volumes[1]);
     const budget = b.step("budget", "Check the sizes of zembed-cell and zembed-cell.wasm against bench/budgets.zon");
     budget.dependOn(&budget_run.step);
 

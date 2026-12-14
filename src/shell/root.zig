@@ -57,7 +57,16 @@ pub fn Result(comptime execute: bool) type {
 }
 
 pub fn registered(name: Bytes) bool {
-    return equal(name, ":") or equal(name, "exit") or utils.supports(name);
+    // Utility registration alone does not supply targets, snapshots, facts or entropy.
+    return contains(&.{
+        ":",        "exit",     "cat",     "echo",      "env",       "false",     "printenv",  "printf", "true",
+        "basename", "dirname",  "expr",    "factor",    "numfmt",    "seq",       "jq",        "sed",    "awk",
+        "gawk",     "mawk",     "nawk",    "grep",      "egrep",     "fgrep",     "rg",        "sort",   "uniq",
+        "wc",       "head",     "tail",    "cut",       "tr",        "rev",       "tac",       "nl",     "paste",
+        "expand",   "unexpand", "fold",    "column",    "fmt",       "base32",    "base64",    "b2sum",  "cksum",
+        "md5",      "md5sum",   "sha1sum", "sha224sum", "sha256sum", "sha384sum", "sha512sum", "shasum", "strings",
+        "xxd",      "od",       "hexdump", "dd",        "gzip",      "gunzip",    "zcat",
+    }, name);
 }
 
 fn equal(a: Bytes, b: Bytes) bool {
@@ -243,7 +252,9 @@ const Scan = struct {
                     if (w.dynamic and !w.unsupported and !(equal(name, "printf") and i > 0))
                         try self.reason("unknown", base + w.offset);
                 }
-                if (!utils.supportsOptions(name, args)) try self.reason("unsupported-option", pos);
+                const file = @hasDecl(utils, "inputFile") and !equal(name, "cat") and
+                    utils.inputFile(name, args) != null;
+                if (file or !utils.supportsOptions(name, args)) try self.reason("unsupported-option", pos);
             }
             return null;
         }

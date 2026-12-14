@@ -8,4 +8,6 @@
     .typed_wasm_bytes = 796_000,
     // The private filesystem includes frozen review records and atomic publication.
     .fs_wasm_bytes = 26_000,
+    // Shell machines share a single volume with their linked utilities.
+    .sh_wasm_bytes = 285_000,
 }

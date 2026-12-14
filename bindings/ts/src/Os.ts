@@ -455,7 +455,8 @@ async function install(options: create.Options, includeDefaults: boolean) {
   const input = (fs || sh) && structuredClone({ ...access, programs: undefined })
   if (js) machine.engine = await openEngine(machine, js, grants)
   if (commands.size) machine.jobs = await (await import('./internal/Jobs.js')).create(commands)
-  const volume = input && (await (await import('./internal/Files.js')).create({ ...input, ...fs }))
+  const volume =
+    input && (await (await import('./internal/Files.js')).create({ ...input, ...fs, shell: !!sh }))
   if (volume) grants.files = volume.view
   const root = view(machine, grants)
   async function close() {

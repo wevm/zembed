@@ -30,8 +30,8 @@ const Process = struct {
     result: ?utils.Result = null,
     writing: bool = false,
     diagnostic: bool = false,
-    stdout: [capacity]u8 = undefined,
-    stderr: [capacity]u8 = undefined,
+    stdout: []u8,
+    stderr: []u8,
 
     fn redirect(self: *Process, r: Redirect, id: u32) kernel.Action {
         assert(self.result == null);
@@ -132,8 +132,8 @@ const Process = struct {
                 .args = args,
                 .files = self.entries[0..self.count],
                 .stdin = self.input.?,
-                .stdout = &self.stdout,
-                .stderr = &self.stderr,
+                .stdout = self.stdout,
+                .stderr = self.stderr,
                 .scratch = host.scratch,
             });
         }
@@ -231,10 +231,14 @@ pub fn run(
 ) Error!Result {
     assert(stages.len >= 2);
     if (stages.len >= 16 or fuel.* == 0) return error.Limit;
-    // Reserve the result first so a fixed arena can reclaim the job between pipelines.
-    const output = try gpa.alignedAlloc(u8, .@"8", capacity * 2);
+    // Reserve untouched tails together. Only the two result prefixes outlive this job.
+    const size = (3 + stages.len * 2) * capacity;
+    const ptr = gpa.rawAlloc(size, .@"8", @returnAddress()) orelse return error.Limit;
+    const output = ptr[0..size];
     var retained: u32 = 0;
-    defer _ = gpa.resize(output, retained);
+    defer if (retained == 0) gpa.rawFree(output, .@"8", @returnAddress()) else {
+        _ = gpa.rawResize(output, .@"8", retained, @returnAddress());
+    };
     const processes = try gpa.alloc(Process, stages.len);
     defer gpa.free(processes);
     const pipeline = try gpa.alloc(kernel.Stage, stages.len);
@@ -242,11 +246,11 @@ pub fn run(
     var host: Host = .{
         .processes = processes,
         .pipeline = pipeline,
-        .scratch = try gpa.alloc(u8, capacity),
+        .scratch = output[2 * capacity .. 3 * capacity],
     };
-    defer gpa.free(host.scratch);
-    for (stages, processes, pipeline) |stage, *p, *child| {
-        p.* = .{ .stage = stage };
+    for (stages, processes, pipeline, 0..) |stage, *p, *child, i| {
+        const buffers = output[(3 + 2 * i) * capacity ..][0 .. 2 * capacity];
+        p.* = .{ .stage = stage, .stdout = buffers[0..capacity], .stderr = buffers[capacity..] };
         child.* = .{ .name = "sh" };
     }
     const programs = [_]kernel.Program{.{ .name = "sh", .run = poll }};

@@ -408,6 +408,8 @@ Apply its writing rules, not its dictionary.
 
 ## Learned facts
 
+- **Binaryen 133 can emit experimental instructions with `--all-features`.** Node 26.13.1 rejected the shell image with `invalid heap type 'exact'`. The volume builds name the features they use instead.
+
 - **ReleaseSafe fills undefined stack buffers.** Zig 0.17.1 wrote 4 KiB of `0xaa` on every `Volume.apply`, even for absolute paths. Check the generated code before putting a large scratch array on a hot path.
 - **The realm occupies part of the guest heap.** Check the smallest `Os` heap with `cargo test --features node --test os machine`. The Node image alone exceeds 1 MiB, which suffices for the default image.
 - **A closure can outlive its source slot.** Reusing `sources[2]` across turns leaves `Function.prototype.toString` with offsets into unrelated text. Keep the source on the heap with the script's code.
