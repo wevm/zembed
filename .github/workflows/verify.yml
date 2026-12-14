@@ -239,6 +239,54 @@ jobs:
           path: programs.tar
           retention-days: 1
 
+  # PRs time eight pairs. Run the source packs on another runner while the tools build.
+  source-metrics:
+    name: Source metrics
+    needs: changes
+    if: github.event_name == 'pull_request' && needs.changes.outputs.changed == 'true'
+    continue-on-error: true
+    permissions:
+      contents: read
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+
+    steps:
+      - name: Clone repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Install tools
+        uses: ./.github/actions/tools
+        with:
+          cache: metrics
+
+      - name: Install Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+
+      - name: Install Bun
+        uses: wevm/actions/vendor/oven-sh/setup-bun/v2.2.0@6b4fb98f9c9354b9cad7356d3b096dd3065093a2 # v1.0.5
+        with:
+          bun-version: '1.4.4'
+
+      - name: Compare source metrics
+        env:
+          BASE: ${{ github.event.pull_request.base.sha }}
+        run: |
+          export PATH="$(dirname "$ZIG"):$PATH"
+          yq -i 'del(.cells, .benchmarks, .wasm)' .agents/uphill/uphill.yaml
+          npx --yes uphill@0.0.14 --compare "$BASE"
+          cat .uphill/comment.md >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload source report
+        uses: actions/upload-artifact@v4
+        with:
+          include-hidden-files: true
+          name: source-metrics
+          path: .uphill/report.*
+
   # Uphill publishes trends without blocking releases.
   metrics:
     name: Metrics
@@ -266,6 +314,7 @@ jobs:
           fetch-depth: 0
 
       - name: Install tools
+        if: github.event_name == 'push'
         uses: ./.github/actions/tools
         with:
           cache: metrics
@@ -277,6 +326,7 @@ jobs:
           node-version: '24'
 
       - name: Install Bun
+        if: github.event_name == 'push'
         uses: wevm/actions/vendor/oven-sh/setup-bun/v2.2.0@6b4fb98f9c9354b9cad7356d3b096dd3065093a2 # v1.0.5
         with:
           bun-version: '1.4.4'
@@ -291,8 +341,12 @@ jobs:
         run: |
           mkdir "$RUNNER_TEMP/programs"
           tar -C "$RUNNER_TEMP/programs" -xf "$RUNNER_TEMP/programs.tar"
-          # Cargo's build script invokes zig by name.
-          echo "$(dirname "$ZIG")" >> "$GITHUB_PATH"
+          if [[ $GITHUB_EVENT_NAME == pull_request ]]; then
+            yq -i 'pick(["timeout", "cells", "benchmarks", "wasm"])' .agents/uphill/uphill.yaml
+          else
+            # Main records every category in one note. Cargo invokes zig by name.
+            echo "$(dirname "$ZIG")" >> "$GITHUB_PATH"
+          fi
           git fetch origin 'refs/notes/uphill*:refs/notes/uphill*' || true
           git config user.name 'github-actions[bot]'
           git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
@@ -307,7 +361,7 @@ jobs:
         env:
           METRIC_TOOLS: ${{ runner.temp }}/programs
         with:
-          args: ${{ github.event_name == 'push' && '--update --note' || '--update' }}
+          args: ${{ github.event_name == 'push' && '--update --note' || '' }}
           compare: ${{ needs.metric-tools.outputs.base }}
           publish: true
 
@@ -320,7 +374,7 @@ jobs:
 
       - name: Upload baselines
         uses: actions/upload-artifact@v4
-        if: always()
+        if: always() && github.event_name == 'push'
         with:
           include-hidden-files: true
           name: baselines

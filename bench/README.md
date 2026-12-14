@@ -136,6 +136,8 @@ Native scripts and snapshot writes include process startup. Sessions report chil
 
 Uphill compares each item in eight alternating pairs, even when the category score stays flat. The advisory CI check flags slower benchmarks at 20% or more with agreement in at least seven pairs. It flags any increase over a bundle baseline.
 
+The PR comment covers Cells, Benchmarks and Wasm. The Source metrics job compares the other categories and uploads its report separately. Main records all categories in one note.
+
 ```sh
 # Compare two revisions with the benchmark driver, then check the individual changes.
 npx --yes uphill@0.0.14 --compare HEAD
