@@ -73,7 +73,7 @@ fn check() -> Result<(), HostError> {
         permissions: Some(Permissions {
             read: vec!["/tmp".into()],
             write: vec!["/tmp".into()],
-            net: vec![],
+            ..Default::default()
         }),
         programs: Some(vec!["mark".into(), "probe".into()]),
         ..Scope::default()

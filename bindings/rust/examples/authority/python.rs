@@ -102,7 +102,7 @@ fn combined(owner: &View, out: &mut impl Write) -> Result<View> {
         permissions: Some(Permissions {
             read: vec!["/work/a".into()],
             write: vec!["/work/a/log".into()],
-            net: vec![],
+            ..Default::default()
         }),
         programs: Some(["fs", "py", "sh", "cat"].map(String::from).into()),
         tools: Some(vec![]),

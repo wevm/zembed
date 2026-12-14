@@ -34,6 +34,14 @@ Each endpoint closes once. Repeated closes have no effect. Writer closure allows
 reader to drain the queue before EOF. Reader closure ends reads immediately. Either close
 causes nonempty writes to return `BrokenPipe` even if the queue has no space.
 
+The driver keeps up to 16 wake times outside the portable image. A sleeping stage costs no
+fuel while a sibling runs. When no process can run, the driver waits for the earliest wake.
+Two siblings that sleep for 1 ms and 3 ms consume 3 ms of timer budget together.
+
+The [process simulation](../../../tests/sim/utility_process.zig) checks this schedule at both
+wakes. It also checks that portable jobs refuse a timer, and that a callback cannot replace
+the `echo` child of `xargs`. The pipe model below does not model time.
+
 ## Laws and invariants
 
 P names a single pipe transition. These safety laws assume one driver and a fixed capacity.

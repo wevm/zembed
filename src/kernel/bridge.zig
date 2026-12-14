@@ -15,6 +15,7 @@ const Handle = struct {
     file_slot: ?u32,
     dispatched: bool,
     network_cap: u32,
+    timer: ?kernel.Timer,
     limits: kernel.Limits,
     buffer: [256 << 10]u8,
     names: [65536]u8,
@@ -100,6 +101,7 @@ export fn jobs_new(fuel: f64, memory_bytes: u32) ?*Handle {
     const handle = gpa.create(Handle) catch return null;
     handle.job = null;
     handle.network_cap = 0;
+    handle.timer = null;
     handle.file_slot = null;
     handle.dispatched = false;
     handle.limits = .{ .fuel = @intFromFloat(fuel), .memory_bytes = memory_bytes };
@@ -126,6 +128,19 @@ export fn jobs_limits(handle: *Handle, pipe: u32, output: u32, io: f64, read: u3
     handle.limits.scratch_read = read == 1;
     handle.limits.scratch_write = write == 1;
     return 0;
+}
+
+export fn jobs_clock(handle: *Handle, granted: u32, timer_ms: u32) u32 {
+    if (handle.job != null or granted > 1 or timer_ms > 86400000) return 1;
+    handle.timer = if (granted == 1) .{
+        .now_ns = 0,
+        .ceiling_ns = @as(u64, timer_ms) * std.time.ns_per_ms,
+    } else null;
+    return 0;
+}
+
+export fn jobs_wake(handle: *Handle) void {
+    if (handle.timer) |*timer| timer.advance(timer.wake_ns orelse return) catch unreachable;
 }
 
 // Host callbacks run outside this module between next and reply.
@@ -167,7 +182,9 @@ export fn jobs_start(handle: *Handle, len: u32) u32 {
         .name = stage.name,
         .args = stage.args,
         .stdin = stdin,
+        .clock = if (handle.timer) |*timer| timer else null,
     }, handle.limits) catch |err| return switch (err) {
+        error.Denied => 4,
         error.Missing => 2,
         error.Limit, error.OutOfMemory => 3,
         else => 1,
@@ -191,7 +208,16 @@ export fn jobs_next(handle: *Handle) u32 {
             w.bytes(file.data);
             return 3;
         }
-        var ctx = job.next() orelse break;
+        var ctx = job.next() orelse {
+            if (handle.timer) |timer| {
+                if (timer.wake_ns) |end| {
+                    const delay = end - timer.now_ns;
+                    w.word(@intCast(std.math.divCeil(u64, delay, std.time.ns_per_ms) catch unreachable));
+                    return 6;
+                }
+            }
+            break;
+        };
         const program = job.programs[job.image.processes[ctx.slot].program];
         if (program.run == Network.run) {
             const input = Network.prepare(job, &ctx) catch {

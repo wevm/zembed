@@ -22,6 +22,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     })?;
     assert_eq!(sorted.status, Status::Exited(0));
     assert_eq!(sorted.stdout, b"a\nb\n");
+    processes()?;
 
     let os = Os::create_lite(
         os::Create::default().programs(vec![os::command("emit", |ctx| {
@@ -65,5 +66,73 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         result.stdout.len(),
         String::from_utf8_lossy(&result.stderr)
     )?;
+    Ok(())
+}
+
+fn processes() -> Result<(), Box<dyn std::error::Error>> {
+    let tools = Os::create_lite(os::Create {
+        programs: vec![os::sh()],
+        permissions: Some(os::files::Permissions {
+            clock: true,
+            ..os::files::Permissions::default()
+        }),
+        limits: os::Limits {
+            io_bytes: Some(4096),
+            output_bytes: Some(4),
+            timer_ms: Some(1000),
+            ..os::Limits::default()
+        },
+        ..os::Create::default()
+    })?;
+    let yes = tools.command.exec(Options {
+        name: "yes",
+        ..Options::default()
+    })?;
+    assert_eq!(yes.status, Status::Limited);
+    assert!(yes.truncated);
+    assert_eq!(yes.stdout, b"y\ny\n");
+
+    let lines = tools.command.exec(Options {
+        name: "xargs",
+        args: &["-n", "1", "echo"],
+        stdin: b"a b",
+        ..Options::default()
+    })?;
+    assert_eq!(lines.status, Status::Exited(0));
+    assert_eq!(lines.stdout, b"a\nb\n");
+
+    // Even empty input cannot bypass admission of the implicit echo child.
+    let restricted = tools.scope(os::Scope {
+        programs: Some(vec!["xargs".into()]),
+        ..os::Scope::default()
+    })?;
+    assert!(matches!(
+        restricted.command.spawn(Options {
+            name: "xargs",
+            args: &["-r"],
+            ..Options::default()
+        }),
+        Err(os::HostError::Denied)
+    ));
+
+    for (name, args, code) in [
+        ("sleep", &["0"][..], 0),
+        ("timeout", &[".001", "sleep", "1"], 124),
+        ("gtimeout", &["0", "true"], 0),
+    ] {
+        let timed = tools.command.exec(Options {
+            name,
+            args,
+            ..Options::default()
+        });
+        // Bare Wasm has no clock. Only the zero sleep can run without one.
+        if cfg!(all(target_arch = "wasm32", target_os = "unknown")) && name != "sleep" {
+            assert_eq!(timed, Err(os::HostError::Denied));
+        } else {
+            assert_eq!(timed?.status, Status::Exited(code));
+        }
+    }
+    io::stdout().write_all(&yes.stdout)?;
+    io::stdout().write_all(&lines.stdout)?;
     Ok(())
 }

@@ -3,6 +3,7 @@
 const std = @import("std");
 const assert = std.debug.assert;
 const Pipe = @import("pipe.zig").Pipe;
+pub const Timer = @import("timer.zig").Driver;
 const none = 16;
 const size = 65536;
 const Bytes = []const u8;
@@ -12,6 +13,7 @@ pub const Program = struct {
     run: *const fn (*Context) Action,
     /// Check the entire pipeline before any stage can submit a write.
     admit: ?*const fn (Bytes, []const Bytes) bool = null,
+    authorize: ?*const fn (Stage, []const Program, ?*const Timer, bool) Error!void = null,
     context: ?*anyopaque = null,
     /// Certifies a canonical, pointer-free continuation without external state.
     portable: bool = false,
@@ -23,7 +25,7 @@ pub const Request = struct {
     stdin: Bytes = "",
     host: ?*anyopaque = null,
     /// Borrow the host's explicit timer driver until deinit. Portable jobs reject it.
-    clock: ?*anyopaque = null,
+    clock: ?*Timer = null,
 };
 pub const Limits = struct {
     fuel: u64 = 1_000_000,
@@ -47,7 +49,7 @@ pub const Reply = union(enum) { ok: Bytes, missing, denied, uncertain };
 pub const Context = struct {
     slot: u32,
     host: ?*anyopaque,
-    clock: ?*anyopaque = null,
+    clock: ?*Timer = null,
     /// Scratch for one child action. The driver copies its arguments during submit.
     child: *Stage,
     child_args: *[128]Bytes,
@@ -178,7 +180,8 @@ pub const Job = struct {
     allocator: std.mem.Allocator,
     programs: []const Program,
     host: ?*anyopaque,
-    clock: ?*anyopaque = null,
+    clock: ?*Timer = null,
+    sleeping: [none]u64 = @splat(0),
     image: Image,
     args: [128]Bytes = undefined,
     child: Stage = undefined,
@@ -213,6 +216,7 @@ pub const Job = struct {
         job.programs = programs;
         job.host = request.host;
         job.clock = request.clock;
+        job.sleeping = @splat(0);
         job.active = null;
         const image = &job.image;
         // Avoid touching inactive slots and unoccupied buffer tails on admission.
@@ -231,7 +235,7 @@ pub const Job = struct {
             p.phase = .free;
             p.generation = 0;
         }
-        const index = try job.resolve(.{ .name = request.name, .args = request.args });
+        const index = try job.resolve(.{ .name = request.name, .args = request.args }, true);
         image.processes[0].open(index, request.args);
         return job;
     }
@@ -240,7 +244,7 @@ pub const Job = struct {
         self.allocator.rawFree(std.mem.asBytes(self), .of(Job), @returnAddress());
     }
 
-    fn resolve(self: *Job, stage: Stage) Error!u32 {
+    fn resolve(self: *Job, stage: Stage, root: bool) Error!u32 {
         if (stage.args.len > 128) return error.Limit;
         var left: u32 = 16384;
         for (stage.args) |arg| {
@@ -254,6 +258,7 @@ pub const Job = struct {
             if (program.admit) |admit| {
                 if (!admit(stage.name, stage.args)) return error.Invalid;
             }
+            if (program.authorize) |check| try check(stage, self.programs, self.clock, root);
             return @intCast(i);
         }
         return error.Missing;
@@ -270,7 +275,7 @@ pub const Job = struct {
         for (&image.processes, 0..) |*p, i| {
             if (p.phase != .free) continue;
             slots[n] = @intCast(i);
-            indices[n] = try self.resolve(stages[n]);
+            indices[n] = try self.resolve(stages[n], false);
             n += 1;
             if (n == stages.len) break;
         } else return error.Limit;
@@ -374,15 +379,24 @@ pub const Job = struct {
         p.count = @intCast(bytes.len);
     }
 
-    /// The driver must pair each returned poll with one submit before another poll.
+    /// Pair each poll with one submit. On idle, wait for the earliest timer before polling again.
     pub fn next(self: *Job) ?Context {
         const im = &self.image;
         assert(self.active == null);
+        var earliest: ?u64 = null;
+        if (self.clock) |clock| clock.wake_ns = null;
         for (0..none) |_| {
             if (im.status != null) return null;
             const slot = im.cursor;
             im.cursor = (slot + 1) % none;
             const p = &im.processes[slot];
+            if (self.clock) |clock| {
+                const end = self.sleeping[slot];
+                if (end > clock.now_ns) {
+                    earliest = @min(earliest orelse end, end);
+                    continue;
+                }
+            }
             switch (p.phase) {
                 .reading => if (!self.read(p)) continue,
                 .writing => if (!self.write(p, p.pending_bytes.view())) continue,
@@ -425,6 +439,12 @@ pub const Job = struct {
                 } else null,
             };
         }
+        // A wake needs another poll. Never wait if the job cannot pay for it.
+        if (earliest != null and im.fuel == im.limits.fuel) {
+            self.stop(.limited);
+            return null;
+        }
+        if (self.clock) |clock| clock.wake_ns = earliest;
         return null;
     }
 
@@ -440,7 +460,9 @@ pub const Job = struct {
         p.response = null;
         p.broken = false;
         switch (action) {
-            .yield => {},
+            .yield => if (self.clock) |clock| {
+                self.sleeping[slot] = clock.wake_ns orelse 0;
+            },
             .fail => self.stop(.failed),
             .exit => |code| self.finish(p, code),
             .read => |n| {

@@ -20,3 +20,17 @@ must fit in 256 KiB of JSON. Fuel defaults to 10,000,000 units or the lower view
 Use `os.scope` to narrow file permissions or lower the fuel ceiling. A program list of
 `Some(vec!["py".into()])` keeps Python but denies all files. Rust serializes Python runs across
 owners because the interpreter shares its buffers.
+
+## Direct jobs
+
+The [jobs example](examples/jobs.rs) registers `os::sh()` for `yes`, `xargs`, `sleep`, `timeout`
+and `gtimeout`. A positive sleep or a timeout requires `permissions.clock`, which defaults to false.
+Bare Wasm denies timers.
+
+`limits.timer_ms` accepts zero through 86,400,000 milliseconds and defaults to the maximum.
+Scopes can lower the ceiling. An explicit permission set without `clock: true` removes timer access.
+
+```sh
+# Run the direct commands and a trusted handler.
+cargo run --example jobs
+```

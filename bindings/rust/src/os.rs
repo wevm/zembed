@@ -134,6 +134,8 @@ pub struct Limits {
     pub output_bytes: Option<u32>,
     /// Total job I/O across descendants. Defaults to 64 MiB.
     pub io_bytes: Option<u64>,
+    /// Job timer ceiling in milliseconds, from zero to the default of 86,400,000.
+    pub timer_ms: Option<u32>,
     /// Absolute ceiling on fresh hops across the owner and its views. Defaults to 1024.
     pub network_requests: Option<u32>,
 }
@@ -190,7 +192,7 @@ impl Create {
 pub struct Scope {
     /// Change the directory for relative paths.
     pub cwd: Option<String>,
-    /// Replace the private roots and network hosts. Empty grants deny both.
+    /// Replace the clock, private roots and network hosts. Empty grants deny all three.
     pub permissions: Option<files::Permissions>,
     /// Restrict the live worker independently of private roots.
     pub mount: Option<mount::Grants>,
@@ -387,6 +389,8 @@ struct Grants {
 
 #[derive(Clone, Copy)]
 pub(crate) struct JobLimits {
+    pub clock: bool,
+    pub timer_ms: u32,
     pub pipe: u32,
     pub output: u32,
     pub io: u32,
@@ -397,6 +401,8 @@ pub(crate) struct JobLimits {
 impl Default for JobLimits {
     fn default() -> Self {
         Self {
+            clock: false,
+            timer_ms: 86_400_000,
             pipe: 4096,
             output: 65536,
             io: 64 << 20,
@@ -463,7 +469,10 @@ impl Grants {
         files: bool,
         capabilities: Capabilities,
     ) -> Result<Self, HostError> {
-        let mut jobs = JobLimits::default();
+        let mut jobs = JobLimits {
+            clock: options.permissions.as_ref().is_some_and(|p| p.clock),
+            ..JobLimits::default()
+        };
         let workspace = files || capabilities.languages.iter().any(|name| name == "sh");
         if !capabilities.commands.is_empty() {
             jobs.restrict(&mut options.permissions, workspace)?;
@@ -546,6 +555,10 @@ impl Grants {
             });
         }
         if let Some(p) = options.permissions {
+            if p.clock && !self.jobs.clock {
+                return Err(HostError::Denied);
+            }
+            child.jobs.clock = p.clock;
             let caps = Arc::make_mut(&mut child.capabilities);
             let fetch = caps.net.methods.contains(&net::Method::Get);
             caps.net.narrow(p.net)?;
@@ -561,6 +574,7 @@ impl Grants {
         child.memory = options.limits.memory_bytes.unwrap_or(self.memory);
         child.jobs.pipe = options.limits.pipe_bytes.unwrap_or(self.jobs.pipe);
         child.jobs.output = options.limits.output_bytes.unwrap_or(self.jobs.output);
+        child.jobs.timer_ms = options.limits.timer_ms.unwrap_or(self.jobs.timer_ms);
         if let Some(io) = options.limits.io_bytes {
             child.jobs.io = u32::try_from(io).map_err(|_overflow| HostError::Limit)?;
         }
@@ -569,6 +583,7 @@ impl Grants {
             || !(1..=self.jobs.pipe).contains(&child.jobs.pipe)
             || child.jobs.output > self.jobs.output
             || child.jobs.io > self.jobs.io
+            || child.jobs.timer_ms > self.jobs.timer_ms
             || child.network_requests > self.network_requests
             || (child.memory < 2 << 20 && !child.capabilities.languages.is_empty())
         {
@@ -592,6 +607,7 @@ pub(crate) struct Shared {
     net: Option<Arc<dyn net::Host>>,
     pub(crate) tools: BTreeMap<String, Mutex<Tool<'static>>>,
     active: Mutex<Active>,
+    closed: std::sync::Condvar,
 }
 
 impl Shared {
@@ -846,6 +862,7 @@ impl Os {
                 .map(|(name, tool)| (name, Mutex::new(tool)))
                 .collect(),
             active: Mutex::default(),
+            closed: std::sync::Condvar::new(),
         });
         let fs = match files.or(shell) {
             Some(install) => install(Arc::clone(&shared), options, restore)?,
@@ -870,6 +887,7 @@ impl Os {
         let volume = active.volume.take();
         let waiting = std::mem::take(&mut active.waiting);
         drop(active);
+        self.js.shared.closed.notify_all();
         drop(volume);
         for waker in waiting.into_values() {
             waker.wake();

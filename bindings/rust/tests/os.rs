@@ -330,7 +330,7 @@ fn shell_private_files() -> Result<(), os::HostError> {
         permissions: Some(Permissions {
             read: vec!["/work/other".into(), "/work/src/log".into()],
             write: vec!["/work/src/log".into()],
-            net: vec![],
+            ..Default::default()
         }),
         ..Default::default()
     })?;
@@ -439,7 +439,7 @@ fn python_private_files() -> Result<(), os::HostError> {
         permissions: Some(os::files::Permissions {
             read: vec!["/work/sub/in".into()],
             write: vec!["/work/sub/out".into()],
-            net: vec![],
+            ..Default::default()
         }),
         ..Default::default()
     })?;
@@ -495,7 +495,7 @@ fn python_and_shell_share_scoped_files() -> Result<(), os::HostError> {
         permissions: Some(Permissions {
             read: vec!["/work/sub/log".into()],
             write: vec!["/work/sub/log".into()],
-            net: vec![],
+            ..Default::default()
         }),
         ..Default::default()
     })?;
@@ -777,6 +777,7 @@ fn fork_preserves_scope_ceilings() -> Result<(), os::HostError> {
         output_bytes: Some(64),
         io_bytes: Some(128),
         network_requests: Some(0),
+        timer_ms: Some(0),
     };
     let os = Os::create(os::Create {
         limits,
@@ -815,6 +816,10 @@ fn fork_preserves_scope_ceilings() -> Result<(), os::HostError> {
             network_requests: Some(1),
             ..limits
         },
+        os::Limits {
+            timer_ms: Some(1),
+            ..limits
+        },
     ] {
         assert!(matches!(scope(expanded), Err(os::HostError::Limit)));
     }
@@ -829,6 +834,7 @@ fn fork_inherits_only_file_rights() -> Result<(), os::HostError> {
             read: vec!["/work/log".into()],
             write: vec!["/work/out".into()],
             net: vec!["local.test".into()],
+            clock: true,
         }),
         programs: vec![
             os::command("copy", |_| os::jobs::Action::Fail),
@@ -840,7 +846,7 @@ fn fork_inherits_only_file_rights() -> Result<(), os::HostError> {
         ],
         ..Default::default()
     })?;
-    for name in ["copy", "cat"] {
+    for name in ["copy", "cat", "gtimeout", "sleep", "timeout", "xargs", "yes"] {
         assert!(os.capabilities().commands.iter().any(|item| item == name));
     }
     assert_eq!(os.capabilities().host_tools, ["price"]);
@@ -860,6 +866,16 @@ fn fork_inherits_only_file_rights() -> Result<(), os::HostError> {
     );
     assert_eq!(branch.py().exec("print(1)"), Err(os::HostError::Denied));
     assert_eq!(branch.sh.exec("cat log"), Err(os::HostError::Denied));
+    assert!(matches!(
+        branch.scope(os::Scope {
+            permissions: Some(os::Permissions {
+                clock: true,
+                ..Default::default()
+            }),
+            ..Default::default()
+        }),
+        Err(os::HostError::Denied)
+    ));
     assert!(matches!(
         branch.scope(os::Scope::default().tools(vec!["price".into()])),
         Err(os::HostError::Denied)
@@ -969,7 +985,7 @@ fn private_patch_checks_entire_version_and_grants() -> Result<(), os::HostError>
         permissions: Some(Permissions {
             read: vec!["/work".into()],
             write: vec!["/work/a".into()],
-            net: vec![],
+            ..Default::default()
         }),
         ..Default::default()
     })?;
@@ -1025,7 +1041,7 @@ fn private_handles_share_cursor_not_names() -> Result<(), os::HostError> {
         permissions: Some(Permissions {
             read: vec!["/work/dir".into()],
             write: vec!["/work/dir".into()],
-            net: vec![],
+            ..Default::default()
         }),
         ..Default::default()
     })?;
@@ -1296,6 +1312,52 @@ fn wait<F: Future + Send>(future: F) -> F::Output {
         assert!(Instant::now() < until);
         thread::park_timeout(until.saturating_duration_since(Instant::now()));
     }
+}
+
+#[test]
+fn async_job_timers_wake_on_expiry_and_owner_close() -> Result<(), os::HostError> {
+    use os::jobs::{Options, Receipt, Status};
+    let os = Os::create_lite(os::Create {
+        programs: vec![os::sh()],
+        permissions: Some(os::Permissions {
+            clock: true,
+            ..Default::default()
+        }),
+        ..Default::default()
+    })?;
+    let sleep = Options {
+        name: "sleep",
+        args: &["0.002"],
+        ..Default::default()
+    };
+    let start = Instant::now();
+    let finished = Receipt {
+        status: Status::Exited(0),
+        stdout: vec![],
+        stderr: vec![],
+        truncated: false,
+        fuel: 2,
+    };
+    assert_eq!(wait(os.command.exec_async(sleep))?, finished);
+    assert!(start.elapsed() >= Duration::from_millis(2));
+
+    let mut job = os.command.spawn(Options {
+        args: &["1d"],
+        ..sleep
+    })?;
+    let mut pending = pin!(job.wait_async());
+    let mut cx = Context::from_waker(Waker::noop());
+    assert!(pending.as_mut().poll(&mut cx).is_pending());
+    os.close();
+    assert_eq!(
+        pending.as_mut().poll(&mut cx),
+        Poll::Ready(Ok(&Receipt {
+            status: Status::Cancelled,
+            fuel: 1,
+            ..finished
+        }))
+    );
+    Ok(())
 }
 
 mod network {

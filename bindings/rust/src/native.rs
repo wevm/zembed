@@ -27,8 +27,10 @@ unsafe extern "C" {
     ) -> u32;
     fn jobs_buffer(handle: *mut c_void) -> *mut u8;
     fn jobs_utilities(handle: *mut c_void);
+    fn jobs_clock(handle: *mut c_void, granted: u32, timer_ms: u32) -> u32;
     fn jobs_start(handle: *mut c_void, len: u32) -> u32;
     fn jobs_next(handle: *mut c_void) -> u32;
+    fn jobs_wake(handle: *mut c_void);
     fn jobs_state(handle: *mut c_void) -> *mut u8;
     fn jobs_reply(handle: *mut c_void, len: u32);
     fn jobs_complete(handle: *mut c_void, slot: u32, id: u32, tag: u32, len: u32) -> u32;
@@ -47,6 +49,7 @@ pub(crate) enum Frame<'a> {
     Network(&'a [u8]),
     Poll(&'a [u8], &'a mut [u8]),
     Terminal(&'a [u8]),
+    Timer(&'a [u8]),
     Yield,
 }
 
@@ -105,6 +108,11 @@ impl Job {
         if status != 0 {
             return Err(HostError::Limit);
         }
+        let granted = limits.clock && !cfg!(all(target_arch = "wasm32", target_os = "unknown"));
+        // SAFETY: The fresh handle remains exclusive and the clock settings are scalars.
+        if unsafe { jobs_clock(ptr, u32::from(granted), limits.timer_ms) } != 0 {
+            return Err(HostError::Limit);
+        }
         let len = encode(job.buffer())?;
         if len > Self::CAPACITY {
             return Err(HostError::Limit);
@@ -115,6 +123,7 @@ impl Job {
             1 => Err(HostError::Unsupported),
             2 => Err(HostError::NotFound),
             3 => Err(HostError::Limit),
+            4 => Err(HostError::Denied),
             _ => Err(HostError::Driver(Error::InvalidReport)),
         }
     }
@@ -142,8 +151,14 @@ impl Job {
             3 => Ok(Frame::File(self.buffer())),
             4 => Ok(Frame::Yield),
             5 => Ok(Frame::Network(self.buffer())),
+            6 => Ok(Frame::Timer(self.buffer())),
             _ => Err(HostError::Driver(Error::InvalidReport)),
         }
+    }
+
+    pub(crate) fn wake(&mut self) {
+        // SAFETY: The job remains live and exclusive after the timer frame borrow ends.
+        unsafe { jobs_wake(self.0) };
     }
 
     pub(crate) fn reply(&mut self, len: u32) -> Result<(), HostError> {
