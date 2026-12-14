@@ -43,20 +43,18 @@ pub fn main(init: std.process.Init) !void {
 
 fn appendTotal(os: sdk.Os) !void {
     const worker = try os.scope(.{ .programs = &.{ "fs", "sh", "jq", "sort", "py" } });
-    var sorted = try worker.sh.exec(.{ .source = "jq -r '.[]' < input.json | sort -n > numbers" });
+    const script = std.mem.trimEnd(u8, @embedFile("transfer.sh"), "\n");
+    var sorted = try worker.sh.exec(.{ .source = script });
     defer sorted.deinit();
     try expect(sorted.exit_code == 0);
+    try equal("", sorted.stderr);
+    try equal("", sorted.stdout);
     var buf: [32]u8 = undefined;
     try equal("11\n31\n", try worker.fs.readFile(.{ .path = "numbers", .buffer = &buf }));
-    var result = try worker.py().exec(.{
-        .source =
-        \\total = sum(map(int, open('numbers').read().splitlines()))
-        \\with open('log', 'a') as f:
-        \\    f.write(str(total))
-        ,
-    });
+    var result = try worker.py().exec(.{ .source = @embedFile("transfer.py") });
     defer result.deinit();
     try equal("", result.stderr);
+    try equal("", result.stdout);
     try expect(result.code == 0);
 }
 
