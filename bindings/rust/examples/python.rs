@@ -8,9 +8,9 @@ fn main() -> Result<(), os::HostError> {
             .files(vec![("/work/double.py".into(), b"print(2 * 21)".to_vec())]),
     )?;
     let result = os.py().exec(os::python::Exec {
-        source: "import sys\nfor line in sys.stdin:\n    print(sys.argv[1], line.strip())",
+        source: "import sys\nprint(sys.argv[1], sum([int(s) for s in sys.stdin if s.strip()]))",
         args: &["answer:"],
-        stdin: "42\n",
+        stdin: "2\n\n40\n",
         ..Default::default()
     })?;
     assert_eq!(result.code, 0);

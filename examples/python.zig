@@ -16,8 +16,8 @@ pub fn main(init: std.process.Init) !void {
         \\with open('log', 'w') as f:
         \\    f.write(sys.argv[1])
         \\with open('log', 'a') as f:
-        \\    for line in sys.stdin:
-        \\        f.write(line.strip())
+        \\    for value in [line.strip() for line in sys.stdin if line.strip()]:
+        \\        f.write(value)
         \\print(open('log').read())
         ,
         .args = &.{"4"},

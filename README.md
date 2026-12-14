@@ -172,7 +172,7 @@ if (inspection.supported) {
 
 Each call can opt into [selected operations](specs/python/010-library/README.md) from NumPy, pandas and Matplotlib. These include vector dot products, grouped sums and SVG line plots, not the full packages.
 
-The [TypeScript](bindings/ts/examples/python.ts) example grants read access to one private file and prints `42`, then `hello`. The [Zig](examples/python.zig) example checks that a read-only scope rejects writes.
+The [TypeScript](bindings/ts/examples/python.ts), [Zig](examples/python.zig) and [Rust](bindings/rust/examples/python.rs) examples filter blank lines with list comprehensions. The interpreter also accepts dictionary comprehensions with string keys. Each loop target must be a single name.
 
 ```ts
 import { Os } from 'zembed/lite'
@@ -187,9 +187,8 @@ const view = os.scope({ permissions: { read: ['/work/price'] } })
 const result = await view.py.exec({
   source: `import sys
 price = int(open('price').readline())
-for quantity in sys.stdin:
-    print(price * int(quantity))`,
-  stdin: '2\n',
+print(sum([price * int(q) for q in sys.stdin if q.strip()]))`,
+  stdin: '1\n\n1\n',
 })
 console.log(result.stdout.trim())
 

@@ -11,9 +11,8 @@ const view = os.scope({ permissions: { read: ['/work/price'] } })
 const result = await view.py.exec({
   source: `import sys
 price = int(open('price').readline())
-for quantity in sys.stdin:
-    print(price * int(quantity))`,
-  stdin: '2\n',
+print(sum([price * int(q) for q in sys.stdin if q.strip()]))`,
+  stdin: '1\n\n1\n',
 })
 console.log(result.stdout.trim())
 
