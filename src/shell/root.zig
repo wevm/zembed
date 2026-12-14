@@ -10,6 +10,7 @@ const live = @import("live.zig");
 const mount = @import("mount");
 const assignment = runtime.assignment;
 const contains = runtime.contains;
+const equal = runtime.equal;
 const Bytes = []const u8;
 const Names = []const Bytes;
 const Allocator = std.mem.Allocator;
@@ -137,10 +138,6 @@ pub fn registered(name: Bytes) bool {
     return contains(&.{ ":", "exit" }, name) or runtime.workspace(name) or utils.stream(name);
 }
 
-fn equal(a: Bytes, b: Bytes) bool {
-    return std.mem.eql(u8, a, b);
-}
-
 /// Returned slices last until deinit. One lazy reservation bounds all guest scratch.
 pub fn run(allocator: Allocator, options: Options, comptime execute: bool) Error!Result(execute) {
     if (options.source.len > 65536 or options.source.len >= options.fuel) return error.Limit;
@@ -153,7 +150,8 @@ pub fn run(allocator: Allocator, options: Options, comptime execute: bool) Error
     var fixed = std.heap.FixedBufferAllocator.init(storage.bytes);
     const gpa = fixed.allocator();
     const waits = options.rights != 0 or options.python == .granted;
-    const source = if (execute and waits) try gpa.dupe(u8, options.source) else options.source;
+    // Literal words borrow the source. Reports and suspended calls outlive the input.
+    const source = if (!execute or waits) try gpa.dupe(u8, options.source) else options.source;
     const commands = try grammar.parse(gpa, source);
     var scan: Scan = .{
         .gpa = gpa,
@@ -204,6 +202,7 @@ const Scan = struct {
     mounted: bool = false,
     python: @FieldType(Options, "python") = .absent,
     python_command: bool = false,
+    report: bool = false,
     names: std.ArrayList(Bytes) = .empty,
     missing: std.ArrayList(Bytes) = .empty,
     reasons: std.ArrayList(Reason) = .empty,
@@ -211,6 +210,7 @@ const Scan = struct {
     denied: bool = false,
 
     inline fn decide(scan: *Scan, commands: []const Command, comptime execute: bool) Error!admission.Decision {
+        scan.report = !execute;
         try scan.walk(commands);
         return admission.decide(scan.reasons.items.len == 0, scan.denied, execute);
     }
@@ -485,7 +485,7 @@ const Scan = struct {
                 try self.reason("dynamic", pos);
                 return null;
             }
-            try self.names.append(self.gpa, name);
+            if (self.report) try self.names.append(self.gpa, name);
             // A wrapper resolves its operand without consulting local functions.
             if (words.len == initial and contains(self.functions.items[visible..], name))
                 return null;
@@ -531,7 +531,7 @@ const Scan = struct {
                         try self.reason("unsupported-syntax", pos);
                     try self.workspace(words, base);
                 }
-                if (utils.inputFile(name, args) != null)
+                if (runtime.inputFile(name, args) != null)
                     try self.path(words[words.len - 1], base, false, false);
                 if (equal(name, "cat")) for (words[1..]) |arg| {
                     if (!equal(arg.text, "-")) try self.path(arg, base, false, false);

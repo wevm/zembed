@@ -36,7 +36,7 @@ const Kind = enum { root, substitution, backtick, body, group, subshell };
 const max_depth = 32;
 const max_words = 8192;
 
-/// Source slices borrow source. All other storage, including scratch on failure,
+/// Raw words and literal text borrow source. Other storage, including scratch on failure,
 /// belongs to the caller's arena. Check unsupported flags before dispatch.
 pub fn parse(gpa: mem.Allocator, source: []const u8) Error![]const Command {
     if (source.len > 64 * 1024) return error.Limit;
@@ -45,20 +45,22 @@ pub fn parse(gpa: mem.Allocator, source: []const u8) Error![]const Command {
     if (source.len == 0) return &.{};
 
     var p: Parser = .{ .gpa = gpa, .source = source };
-    const stack = try gpa.alloc(Frame, max_depth + 1);
-    stack[0] = .{ .kind = .root };
+    var root: Frame = .{ .kind = .root };
+    var stack: []Frame = &.{};
+    var frame = &root;
     var depth: u32 = 0;
     // A step consumes input, closes one frame or finishes a suspended word.
     for (0..source.len * 3 + 2) |_| {
         assert(depth <= max_depth);
         assert(p.i <= source.len);
-        const frame = &stack[depth];
         switch (try p.step(frame)) {
             .more => {},
             .open => |kind| {
                 if (depth == max_depth) return error.Limit;
+                if (stack.len == 0) stack = try gpa.alloc(Frame, max_depth);
+                frame = &stack[depth];
+                frame.* = .{ .kind = kind };
                 depth += 1;
-                stack[depth] = .{ .kind = kind };
             },
             .close => {
                 const commands = frame.commands.items;
@@ -66,9 +68,9 @@ pub fn parse(gpa: mem.Allocator, source: []const u8) Error![]const Command {
                 if (commands.len == 0) return error.Syntax;
                 commands[0].new_scope = true;
                 depth -= 1;
-                const parent = &stack[depth];
-                try parent.nested.appendSlice(gpa, commands);
-                if (parent.word) |*w| try w.text.appendSlice(gpa, source[w.substitution..p.i]);
+                frame = if (depth == 0) &root else &stack[depth - 1];
+                try frame.nested.appendSlice(gpa, commands);
+                if (frame.word) |*w| try w.text.appendSlice(gpa, source[w.substitution..p.i]);
             },
         }
     }
@@ -154,12 +156,14 @@ const Frame = struct {
             .function = f.function,
             .nested = f.nested.items,
         });
-        f.* = .{
-            .kind = f.kind,
-            .commands = f.commands,
-            .controls = f.controls,
-            .depth = f.depth,
-        };
+        // Keep the frame's control stack in place across command boundaries.
+        f.offset = null;
+        f.words = .empty;
+        f.redirects = .empty;
+        f.nested = .empty;
+        f.unsupported = null;
+        f.function = null;
+        f.compound = false;
     }
 
     // Keep the calls in each clause visible to inspection without executing control flow.
@@ -179,7 +183,7 @@ const Frame = struct {
         if (mem.eql(u8, raw, "!")) return true;
         const keywords = [_][]const u8{ "then", "elif", "else", "fi", "do", "done" };
         for (keywords) |kw| {
-            if (!mem.eql(u8, raw, kw)) continue;
+            if (raw.len != kw.len or raw[0] != kw[0] or !mem.eql(u8, raw, kw)) continue;
             if (f.depth == 0) return error.Syntax;
             const top = &f.controls[f.depth - 1];
             if (count == top.start or f.commands.items[count - 1].next != .seq)
@@ -345,8 +349,18 @@ const Parser = struct {
         assert(f.word == null);
         assert(p.i < p.source.len);
         p.words += 1;
-        f.word = .{ .start = p.i };
-        return p.scan(f);
+        const start = p.i;
+        while (p.i < p.source.len) : (p.i += 1) {
+            const class = word_class[p.source[p.i]];
+            if (class == .boundary) break;
+            if (class == .special) {
+                f.word = .{ .start = start };
+                try f.word.?.text.appendSlice(p.gpa, p.source[start..p.i]);
+                return p.scan(f);
+            }
+        }
+        const raw = p.source[start..p.i];
+        return p.accept(f, .{ .offset = start, .raw = raw, .text = raw });
     }
 
     fn scan(p: *Parser, f: *Frame) Error!Step {
@@ -398,7 +412,16 @@ const Parser = struct {
             try w.text.appendSlice(p.gpa, p.source[at..p.i]);
         }
         if (w.quote != 0 or w.depth != 0 or w.start == p.i) return error.Syntax;
-        return p.accept(f);
+        const word: Word = .{
+            .raw = p.source[w.start..p.i],
+            .text = w.text.items,
+            .offset = w.start,
+            .dynamic = w.dynamic,
+            .unquoted_expansion = w.unquoted_expansion,
+            .unsupported = w.unsupported,
+        };
+        f.word = null;
+        return p.accept(f, word);
     }
 
     fn dollar(p: *Parser, w: *Token) Error!void {
@@ -429,20 +452,10 @@ const Parser = struct {
         }
     }
 
-    fn accept(p: *Parser, f: *Frame) Error!Step {
-        const token = f.word.?;
-        const raw = p.source[token.start..p.i];
+    fn accept(p: *Parser, f: *Frame, word: Word) Error!Step {
+        const raw = word.raw;
         assert(raw.len > 0);
-        assert(token.text.items.len <= raw.len);
-        f.word = null;
-        const word: Word = .{
-            .raw = raw,
-            .text = token.text.items,
-            .offset = token.start,
-            .dynamic = token.dynamic,
-            .unquoted_expansion = token.unquoted_expansion,
-            .unsupported = token.unsupported,
-        };
+        assert(word.text.len <= raw.len);
         if (f.pending) |op| {
             try f.redirects.append(p.gpa, .{ .op = op, .target = word });
             f.pending = null;
@@ -463,7 +476,7 @@ const Parser = struct {
             }
             if (mem.eql(u8, raw, "}")) return error.Syntax;
             if (try f.control(raw)) {
-                f.deny(token.start);
+                f.deny(word.offset);
                 if (!f.compound) {
                     f.offset = null;
                     p.blanks(true);
@@ -472,15 +485,25 @@ const Parser = struct {
             }
             for ([_][]const u8{
                 "for", "in", "case", "esac", "function", "select", "time", "[[",
-            }) |kw| if (mem.eql(u8, raw, kw)) f.deny(token.start);
+            }) |kw| {
+                if (raw.len != kw.len or raw[0] != kw[0]) continue;
+                if (mem.eql(u8, raw, kw)) f.deny(word.offset);
+            }
         }
         try f.words.append(p.gpa, word);
         return .more;
     }
 };
 
+const word_class = blk: {
+    var classes: [256]enum(u8) { literal, boundary, special } = @splat(.literal);
+    for ("\x00 \t\n;|&()<>") |c| classes[c] = .boundary;
+    for ("'\"\\$`*?[~") |c| classes[c] = .special;
+    break :blk classes;
+};
+
 fn boundary(c: u8) bool {
-    return c == 0 or mem.indexOfScalar(u8, " \t\n;|&()<>", c) != null;
+    return word_class[c] == .boundary;
 }
 
 fn nameByte(c: u8) bool {

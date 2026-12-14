@@ -26,7 +26,7 @@ pub const Options = struct {
     memory: u32,
 };
 
-pub fn contains(names: []const Bytes, name: Bytes) bool {
+pub noinline fn contains(names: []const Bytes, name: Bytes) bool {
     for (names) |entry| if (equal(entry, name)) return true;
     return false;
 }
@@ -42,8 +42,9 @@ pub fn assignment(word: Word) ?Bytes {
     return word.raw[0..end];
 }
 
-fn equal(a: Bytes, b: Bytes) bool {
-    return std.mem.eql(u8, a, b);
+// Reject different lengths before entering the general byte comparison routine.
+pub noinline fn equal(a: Bytes, b: Bytes) bool {
+    return a.len == b.len and std.mem.eql(u8, a, b);
 }
 
 // Nano 3bd6e6f9, bin/nanocode-sim/src/workspacestack.rs:621-680. These commands
@@ -54,6 +55,13 @@ pub fn workspace(name: Bytes) bool {
 
 fn operand(path: Bytes) bool {
     return path.len != 0 and path[0] != '-';
+}
+
+pub noinline fn inputFile(name: Bytes, args: []const Bytes) ?Bytes {
+    // Output arguments are data. Cat resolves each operand separately from stdin.
+    if (args.len == 0 or equal(name, "echo") or equal(name, "printf") or equal(name, "cat"))
+        return null;
+    return utils.inputFile(name, args);
 }
 
 pub fn accepts(name: Bytes, args: []const Bytes) bool {
@@ -161,12 +169,17 @@ pub const State = struct {
             return .{ .name = name, .args = try self.gpa.dupe(Bytes, &.{status}), .redirects = redirects };
         }
         const args = try self.gpa.alloc(Bytes, words.len - 1);
-        for (args, words[1..]) |*arg, word| arg.* = try self.expand(word);
+        var expanded = false;
+        for (args, words[1..]) |*arg, word| {
+            expanded = expanded or word.dynamic;
+            arg.* = try self.expand(word);
+        }
         if (piped and workspace(name)) return error.Unsupported;
-        if (!equal(name, "exit") and !equal(name, ":") and !accepts(name, args))
+        // Admission already checked the exact arguments of a literal command.
+        if (expanded and !equal(name, "exit") and !equal(name, ":") and !accepts(name, args))
             return error.Unsupported;
         // The operand replaces stdin only after all explicit redirects have opened.
-        if (utils.inputFile(name, args)) |path| {
+        if (inputFile(name, args)) |path| {
             const reads = try self.gpa.alloc(pipeline.Redirect, redirects.len + 1);
             @memcpy(reads[0..redirects.len], redirects);
             reads[redirects.len] = .{ .op = .read, .path = path };
