@@ -14,6 +14,129 @@ use crate::{Error, Language, Limits, Status};
 use std::sync::Arc;
 use std::{ffi::c_void, ptr, slice};
 
+// SAFETY: These signatures mirror the kernel bridge. No callback crosses the ABI.
+unsafe extern "C" {
+    fn jobs_new(fuel: f64, memory_bytes: u32) -> *mut c_void;
+    fn jobs_limits(
+        handle: *mut c_void,
+        pipe: u32,
+        output: u32,
+        io: f64,
+        read: u32,
+        write: u32,
+    ) -> u32;
+    fn jobs_buffer(handle: *mut c_void) -> *mut u8;
+    fn jobs_start(handle: *mut c_void, len: u32) -> u32;
+    fn jobs_next(handle: *mut c_void) -> u32;
+    fn jobs_state(handle: *mut c_void) -> *mut u8;
+    fn jobs_reply(handle: *mut c_void, len: u32);
+    fn jobs_cancel(handle: *mut c_void);
+    fn jobs_free(handle: *mut c_void);
+}
+
+pub(crate) struct Job(*mut c_void);
+
+pub(crate) enum Frame<'a> {
+    Poll(&'a [u8], &'a mut [u8]),
+    Terminal(&'a [u8]),
+}
+
+impl Drop for Job {
+    fn drop(&mut self) {
+        // SAFETY: The job uniquely owns this allocation and all frame borrows have ended.
+        unsafe { jobs_free(self.0) }
+    }
+}
+
+impl Job {
+    const CAPACITY: u32 = 256 << 10;
+
+    pub(crate) fn start(
+        fuel: u64,
+        memory: u32,
+        limits: crate::os::JobLimits,
+        encode: impl FnOnce(&mut [u8]) -> Result<u32, HostError>,
+    ) -> Result<Self, HostError> {
+        #[expect(
+            clippy::cast_precision_loss,
+            reason = "The machine caps fuel at ten billion."
+        )]
+        let fuel = fuel as f64;
+        // SAFETY: The bridge accepts scalar limits and transfers ownership on success.
+        let ptr = unsafe { jobs_new(fuel, memory) };
+        if ptr.is_null() {
+            return Err(HostError::Limit);
+        }
+        let mut job = Self(ptr);
+        // SAFETY: Only scalar limits reach the new handle before admission.
+        let status = unsafe {
+            jobs_limits(
+                ptr,
+                limits.pipe,
+                limits.output,
+                f64::from(limits.io),
+                u32::from(limits.read),
+                u32::from(limits.write),
+            )
+        };
+        if status != 0 {
+            return Err(HostError::Limit);
+        }
+        // SAFETY: The new job owns a writable 256 KiB buffer. Initialize even the unused tail.
+        unsafe { jobs_buffer(ptr).write_bytes(0, Self::CAPACITY as usize) };
+        let len = encode(job.buffer())?;
+        if len > Self::CAPACITY {
+            return Err(HostError::Limit);
+        }
+        // SAFETY: The exclusive buffer borrow ended and len fits the allocation.
+        match unsafe { jobs_start(ptr, len) } {
+            0 => Ok(job),
+            1 => Err(HostError::Unsupported),
+            2 => Err(HostError::NotFound),
+            3 => Err(HostError::Limit),
+            _ => Err(HostError::Driver(Error::InvalidReport)),
+        }
+    }
+
+    pub(crate) fn buffer(&mut self) -> &mut [u8] {
+        // SAFETY: The initialized buffer belongs exclusively to this job until the next call.
+        unsafe { slice::from_raw_parts_mut(jobs_buffer(self.0), Self::CAPACITY as usize) }
+    }
+
+    pub(crate) fn next(&mut self) -> Result<Frame<'_>, HostError> {
+        // SAFETY: Exclusive access prevents a frame from surviving the next poll.
+        match unsafe { jobs_next(self.0) } {
+            0 => Ok(Frame::Terminal(self.buffer())),
+            1 => {
+                // SAFETY: The job has an active poll and no other borrowed frame.
+                let ptr = unsafe { jobs_state(self.0) };
+                if ptr.is_null() {
+                    return Err(HostError::Driver(Error::InvalidReport));
+                }
+                // SAFETY: Each poll lends one initialized 64 KiB slot, disjoint from the buffer.
+                // Both borrows end before another operation can change the current slot.
+                let state = unsafe { slice::from_raw_parts_mut(ptr, 65536) };
+                Ok(Frame::Poll(self.buffer(), state))
+            }
+            _ => Err(HostError::Driver(Error::InvalidReport)),
+        }
+    }
+
+    pub(crate) fn reply(&mut self, len: u32) -> Result<(), HostError> {
+        if len > Self::CAPACITY {
+            return Err(HostError::Limit);
+        }
+        // SAFETY: The job owns len initialized bytes. No poll borrow remains.
+        unsafe { jobs_reply(self.0, len) };
+        Ok(())
+    }
+
+    pub(crate) fn cancel(&mut self) {
+        // SAFETY: The exclusive job borrow outlives the cancellation request.
+        unsafe { jobs_cancel(self.0) }
+    }
+}
+
 #[repr(C)]
 struct RawReply {
     status: u32,

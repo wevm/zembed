@@ -1,8 +1,10 @@
 //! Host-facing cells over the cell run protocol. The backend owns execution and snapshots.
 //! The host owns tool calls, timer deadlines and any effects it commits from a report.
+//! Command views enforce kernel K1 at admission and request K5 cancellation between polls.
 const std = @import("std");
 const backend = @import("backend");
 const volume = @import("files");
+pub const kernel = @import("kernel");
 const assert = std.debug.assert;
 const Allocator = std.mem.Allocator;
 const Io = std.Io;
@@ -1131,16 +1133,22 @@ pub fn fs() Os.Program {
     return .fs;
 }
 
+/// Register a trusted command. The owner copies its name and borrows its context.
+pub fn command(program: kernel.Program) Os.Program {
+    return .{ .command = program };
+}
+
 /// A machine owns its programs. Only the owner can create sessions and restore snapshots.
 /// Close requests cancellation. Await active calls before deinit, which invalidates all borrows.
 pub const Os = struct {
     owner: *Shared,
     js: *const JavaScript,
     fs: *const Files,
+    command: *const Command,
     capabilities: Capabilities,
 
     const Names = []const []const u8;
-    const Admission = Error || volume.Error;
+    const Admission = Error || volume.Error || kernel.Error;
     const Shared = struct {
         allocator: Allocator,
         arena: Arena,
@@ -1148,6 +1156,7 @@ pub const Os = struct {
         host: Host,
         js: JavaScript,
         has_js: bool,
+        commands: []const kernel.Program,
         tree: ?volume.Volume = null,
         identity: [16]u8 = @splat(0),
         mutex: Io.Mutex = .init,
@@ -1155,7 +1164,7 @@ pub const Os = struct {
         active: std.DoublyLinkedList = .{},
     };
 
-    pub const Program = union(enum) { js: JavaScriptOptions, fs };
+    pub const Program = union(enum) { js: JavaScriptOptions, fs, command: kernel.Program };
     pub const Permissions = struct { read: Names = &.{}, write: Names = &.{} };
     pub const Seed = struct { path: []const u8, data: []const u8 };
 
@@ -1172,27 +1181,34 @@ pub const Os = struct {
         restore_memory_bytes: ?u64 = null,
         on_event: ?*const fn (?*anyopaque, Event) Io.Cancelable!void = null,
     };
-    pub const Capabilities = struct { languages: Names, host_tools: Names };
+    pub const Capabilities = struct { languages: Names, host_tools: Names, commands: Names };
+    pub const Budget = struct {
+        fuel: ?u64 = null,
+        memory_bytes: ?u32 = null,
+        pipe_bytes: ?u32 = null,
+        output_bytes: ?u32 = null,
+        io_bytes: ?u64 = null,
+    };
     /// Each omitted list inherits its parent. An empty list disables that category.
     pub const Scope = struct {
         cwd: ?[]const u8 = null,
         permissions: ?Permissions = null,
         programs: ?Names = null,
         tools: ?Names = null,
-        limits: struct { fuel: ?u64 = null, memory_bytes: ?u32 = null } = .{},
+        limits: Budget = .{},
     };
     pub const Create = struct {
         programs: []const Program = &.{},
         files: []const Seed = &.{},
         cwd: ?[]const u8 = null,
         permissions: ?Permissions = null,
-        limits: @FieldType(Scope, "limits") = .{},
+        limits: Budget = .{},
     };
     pub const Exec = struct {
         source: []const u8,
         programs: ?Names = null,
         tools: ?Names = null,
-        limits: @FieldType(Scope, "limits") = .{},
+        limits: Budget = .{},
     };
     pub const Outcome = union(enum) {
         exited: u8,
@@ -1238,10 +1254,36 @@ pub const Os = struct {
         return install(gpa, io, options, false);
     }
 
+    fn freeze(shared: *Shared, programs: []const Program) Admission!Names {
+        const gpa = shared.arena.allocator();
+        var count: u32 = 0;
+        for (programs) |entry| {
+            if (entry == .command) count = std.math.add(u32, count, 1) catch return error.Limit;
+        }
+        const commands = try gpa.alloc(kernel.Program, count);
+        const names = try gpa.alloc([]const u8, count);
+        var i: u32 = 0;
+        for (programs) |entry| {
+            if (entry != .command) continue;
+            const name = entry.command.name;
+            if (contains(&.{ "js", "fs" }, name)) return error.Unsupported;
+            names[i] = try gpa.dupe(u8, name);
+            commands[i] = entry.command;
+            commands[i].name = names[i];
+            i += 1;
+        }
+        assert(i == count);
+        assert(names.len == commands.len);
+        try validate(names);
+        shared.commands = commands;
+        return names;
+    }
+
     fn install(gpa: Allocator, io: Io, options: Create, defaults: bool) Admission!Os {
         var js: ?JavaScriptOptions = null;
         var files = false;
         for (options.programs) |entry| switch (entry) {
+            .command => {},
             .js => |opts| if (js != null) return error.Unsupported else {
                 js = opts;
             },
@@ -1266,6 +1308,7 @@ pub const Os = struct {
             .host = .{ .tool = program.tool, .context = program.context },
             .js = undefined,
             .has_js = js != null,
+            .commands = &.{},
         };
         errdefer shared.arena.deinit();
         errdefer if (shared.tree) |*tree| tree.deinit();
@@ -1282,6 +1325,7 @@ pub const Os = struct {
             .shared = shared,
             .files = files,
             .grants = .{
+                .commands = try freeze(shared, options.programs),
                 .languages = if (js != null) &.{"js"} else &.{},
                 .host_tools = try copy(shared.arena.allocator(), program.tools),
             },
@@ -1295,6 +1339,7 @@ pub const Os = struct {
         return .{
             .js = &shared.js,
             .fs = root.fs,
+            .command = root.command,
             .capabilities = root.capabilities,
             .owner = shared,
         };
@@ -1304,10 +1349,11 @@ pub const Os = struct {
         const policy = scoped.policy();
         const shared = policy.shared;
         // Cell.budget adds an interval. Zero means unbounded, so reject it on cell entry.
-        const checks = (policy.fuel / 10_000) -| 1;
+        const checks = (policy.limits.fuel / 10_000) -| 1;
         var limits = program.limits;
         limits.max_checks = @min(checks, Limits.cap(limits.max_checks orelse 0, checks));
-        limits.memory_bytes = @min(policy.memory, limits.memory_bytes orelse policy.memory);
+        const memory = policy.limits.memory_bytes;
+        limits.memory_bytes = @min(memory, limits.memory_bytes orelse memory);
         var host = shared.host;
         host.on_event = program.on_event;
         return .{
@@ -1360,6 +1406,7 @@ pub const Os = struct {
     pub const View = struct {
         fs: *const Files,
         js: *const Scoped,
+        command: *const Command,
         capabilities: Capabilities,
 
         pub fn scope(self: View, options: Scope) Admission!View {
@@ -1372,8 +1419,7 @@ pub const Os = struct {
         grants: Capabilities,
         files: bool,
         access: volume.Access = .{},
-        fuel: u64 = 10_000_000_000,
-        memory: u32 = 64 << 20,
+        limits: kernel.Limits = .{ .fuel = 10_000_000_000, .memory_bytes = 64 << 20 },
 
         fn subset(allowed: Names, requested: ?Names) Admission!Names {
             const names = requested orelse return allowed;
@@ -1386,33 +1432,50 @@ pub const Os = struct {
             if (self.shared.closed.isSet()) return error.Closed;
             var child = self;
             if (options.programs) |names| {
-                const allowed: Names = if (!self.files)
-                    self.grants.languages
-                else if (self.grants.languages.len > 0)
-                    &.{ "js", "fs" }
-                else
-                    &.{"fs"};
-                _ = try subset(allowed, names);
+                try validate(names);
+                for (names) |name| {
+                    if (self.files and std.mem.eql(u8, name, "fs")) continue;
+                    if (contains(self.grants.languages, name)) continue;
+                    if (!contains(self.grants.commands, name)) return error.Denied;
+                }
                 child.files = contains(names, "fs");
                 if (!contains(names, "js")) child.grants.languages = &.{};
             }
             child.grants.host_tools = try subset(self.grants.host_tools, options.tools);
-            child.fuel = options.limits.fuel orelse self.fuel;
-            child.memory = options.limits.memory_bytes orelse self.memory;
-            if (child.fuel == 0 or child.fuel > self.fuel) return error.Limit;
+            inline for (@typeInfo(Budget).@"struct".field_names) |name| {
+                if (@field(options.limits, name)) |value| {
+                    if (value > @field(self.limits, name)) return error.Limit;
+                    @field(child.limits, name) = value;
+                }
+            }
+            if (child.limits.fuel == 0 or child.limits.pipe_bytes == 0) return error.Limit;
             // The Node image and the collector's reserve exceed 1 MiB before guest code runs.
-            if (child.memory < 2 << 20 or child.memory > self.memory) return error.Limit;
+            if (child.limits.memory_bytes < 2 << 20 and child.grants.languages.len > 0)
+                return error.Limit;
+            if (options.permissions) |p| {
+                child.limits.read = contains(p.read, "/tmp");
+                child.limits.write = contains(p.write, "/tmp");
+                if (child.limits.read and !self.limits.read) return error.Denied;
+                if (child.limits.write and !self.limits.write) return error.Denied;
+            }
             return child;
         }
 
-        fn view(self: Policy, options: Scope) Admission!View {
+        fn derive(self: Policy, gpa: Allocator, options: Scope) Admission!*Policy {
             self.shared.mutex.lockUncancelable(self.shared.io);
             defer self.shared.mutex.unlock(self.shared.io);
-            const gpa = self.shared.arena.allocator();
             var narrowed = try self.narrow(options);
+            if (options.programs) |names| {
+                const commands = try gpa.alloc([]const u8, names.len);
+                var count: u32 = 0;
+                for (self.grants.commands) |name| {
+                    if (!contains(names, name)) continue;
+                    commands[count] = name;
+                    count += 1;
+                }
+                narrowed.grants.commands = commands[0..count];
+            }
             if (options.cwd != null or options.permissions != null) {
-                const tree = if (self.shared.tree) |*t| t else return error.Unsupported;
-                if (!self.files) return error.Denied;
                 var read: [volume.max_roots]u8 = undefined;
                 var write: [volume.max_roots]u8 = undefined;
                 const a = if (options.permissions) |p|
@@ -1424,7 +1487,14 @@ pub const Os = struct {
                 else
                     self.access.write;
                 const path = options.cwd orelse self.access.cwd;
-                _ = try tree.apply(self.access, .{ .op = .scope, .path = path, .a = a, .b = b });
+                if (self.shared.tree) |*tree| {
+                    _ = try tree.apply(self.access, .{
+                        .op = .scope,
+                        .path = path,
+                        .a = a,
+                        .b = b,
+                    });
+                } else if (options.cwd != null or a.len != 0 or b.len != 0) return error.Denied;
                 if (options.cwd != null) narrowed.access.cwd = try gpa.dupe(u8, path);
                 if (options.permissions != null) {
                     narrowed.access.read = try gpa.dupe(u8, a);
@@ -1434,18 +1504,157 @@ pub const Os = struct {
             const child = try gpa.create(Policy);
             child.* = narrowed;
             if (options.tools) |names| child.grants.host_tools = try copy(gpa, names);
-            return .{ .js = @ptrCast(child), .fs = @ptrCast(child), .capabilities = child.grants };
+            assert(child.grants.commands.len <= self.grants.commands.len);
+            assert(child.grants.host_tools.len <= self.grants.host_tools.len);
+            return child;
+        }
+
+        fn view(self: Policy, options: Scope) Admission!View {
+            const child = try self.derive(self.shared.arena.allocator(), options);
+            return .{
+                .js = @ptrCast(child),
+                .fs = @ptrCast(child),
+                .command = @ptrCast(child),
+                .capabilities = child.grants,
+            };
         }
 
         fn roots(buf: []u8, names: Names) Admission![]const u8 {
             var out = Io.Writer.fixed(buf);
-            for (names, 0..) |path, i| {
+            for (names) |path| {
+                if (std.mem.eql(u8, path, "/tmp")) continue;
                 if (path.len == 0 or std.mem.findScalar(u8, path, 0) != null)
                     return error.InvalidPath;
-                if (i != 0) out.writeByte(0) catch return error.Limit;
+                if (out.buffered().len != 0) out.writeByte(0) catch return error.Limit;
                 out.writeAll(path) catch return error.Limit;
             }
             return out.buffered();
+        }
+    };
+
+    pub const Command = opaque {
+        pub const Request = struct {
+            name: []const u8,
+            args: Names = &.{},
+            stdin: []const u8 = "",
+        };
+
+        /// The job borrows the owner until Job.deinit. No adapter runs during admission.
+        pub fn spawn(self: *const Command, request: Request) Admission!*Job {
+            const child: *const Policy = @ptrCast(@alignCast(self));
+            const shared = child.shared;
+            if (shared.closed.isSet()) return error.Closed;
+            var arena = Arena.init(shared.allocator);
+            errdefer arena.deinit();
+            const gpa = arena.allocator();
+            if (request.name.len == 0) return error.Unsupported;
+            if (!contains(child.grants.commands, request.name)) {
+                for (shared.commands) |entry| {
+                    if (std.mem.eql(u8, entry.name, request.name)) return error.Denied;
+                }
+                return error.NotFound;
+            }
+            // K1: give descendants only the handlers admitted for this run.
+            const programs = try gpa.alloc(kernel.Program, child.grants.commands.len);
+            var count: u32 = 0;
+            for (shared.commands) |entry| {
+                if (!contains(child.grants.commands, entry.name)) continue;
+                programs[count] = entry;
+                count += 1;
+            }
+            assert(count > 0);
+            assert(programs.len == count);
+            const state = try gpa.create(Job.State);
+            const raw = try kernel.Job.init(shared.allocator, programs, .{
+                .name = request.name,
+                .args = request.args,
+                .stdin = request.stdin,
+            }, child.limits);
+            state.* = .{ .arena = arena, .raw = raw, .shared = shared };
+            return @ptrCast(state);
+        }
+
+        /// The receipt owns both streams and survives owner teardown. Release it with deinit.
+        pub fn exec(self: *const Command, request: Request) Admission!CommandReceipt {
+            const job = try self.spawn(request);
+            defer job.deinit();
+            const result = job.wait();
+            const gpa = job.state().shared.allocator;
+            const stdout = try gpa.dupe(u8, result.stdout);
+            errdefer gpa.free(stdout);
+            return .{
+                .allocator = gpa,
+                .status = result.status,
+                .code = result.code,
+                .stdout = stdout,
+                .stderr = try gpa.dupe(u8, result.stderr),
+                .truncated = result.truncated,
+                .fuel = result.fuel,
+            };
+        }
+    };
+
+    pub const CommandReceipt = struct {
+        allocator: Allocator,
+        status: @FieldType(kernel.Result, "status"),
+        code: ?u8,
+        stdout: []const u8,
+        stderr: []const u8,
+        truncated: bool,
+        fuel: u64,
+
+        pub fn deinit(self: *CommandReceipt) void {
+            self.allocator.free(self.stdout);
+            self.allocator.free(self.stderr);
+            self.* = undefined;
+        }
+    };
+
+    /// Wait and cancel return the same terminal result, borrowed until deinit.
+    pub const Job = opaque {
+        const State = struct {
+            arena: Arena,
+            raw: *kernel.Job,
+            shared: *Shared,
+            mutex: Io.Mutex = .init,
+        };
+
+        fn state(self: *Job) *Job.State {
+            return @ptrCast(@alignCast(self));
+        }
+
+        pub fn wait(self: *Job) kernel.Result {
+            const s = self.state();
+            // K5: close can stop the tree between any two bounded polls.
+            while (true) {
+                s.mutex.lockUncancelable(s.shared.io);
+                defer s.mutex.unlock(s.shared.io);
+                if (s.shared.closed.isSet()) return s.raw.cancel();
+                if (!s.raw.step()) return s.raw.wait();
+                // A runnable sibling must not delay a denial or leave an uncertain write.
+                for (0..s.raw.image.processes.len) |slot| {
+                    const file = s.raw.pending(@intCast(slot)) orelse continue;
+                    const resumed = s.raw.complete(@intCast(slot), file.id, .denied);
+                    assert(resumed);
+                    assert(s.raw.pending(@intCast(slot)) == null);
+                }
+            }
+        }
+
+        pub fn cancel(self: *Job) kernel.Result {
+            const s = self.state();
+            s.mutex.lockUncancelable(s.shared.io);
+            defer s.mutex.unlock(s.shared.io);
+            return s.raw.cancel();
+        }
+
+        /// Finish all callers before releasing the job and its borrowed streams.
+        pub fn deinit(self: *Job) void {
+            const s = self.state();
+            _ = s.raw.cancel();
+            s.raw.deinit();
+            var arena = s.arena;
+            arena.deinit();
         }
     };
 
@@ -1668,7 +1877,7 @@ pub const Os = struct {
                 try copy(scratch.allocator(), names)
             else
                 child.grants.host_tools;
-            const raw = try backend.Cell.openIsolated(child.memory, child.fuel);
+            const raw = try backend.Cell.openIsolated(child.limits.memory_bytes, child.limits.fuel);
             var cell = try Cell.init(.{
                 .allocator = shared.allocator,
                 .shared = shared,

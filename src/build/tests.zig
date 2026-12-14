@@ -73,7 +73,7 @@ fn rust(b: *Build, toolchain: *Step) void {
     const build = command(b, &.{
         "cargo", "build", "--locked", "--release", "--target", target,
     });
-    for ([_][]const u8{ "cell", "files" }) |name| {
+    for ([_][]const u8{ "cell", "files", "jobs" }) |name| {
         native.dependOn(&command(b, &.{ "cargo", "run", "--locked", "--example", name }).step);
         build.addArgs(&.{ "--example", name });
     }
@@ -120,9 +120,10 @@ fn hosts(b: *Build, wasm_opt: []const u8, toolchain: *Step) void {
     const parity = command(b, &.{ "node", "tests/sdk/parity.ts" });
     parity.step.dependOn(&build.step);
     parity.step.dependOn(&b.top_level_steps.get("sdk-parity").?.step);
-    const driver = command(b, &.{ "cargo", "build", "--locked", "--example", "parity" });
+    const driver = command(b, &.{ "cargo", "build", "--locked", "--example", "parity", "--example", "jobs" });
     driver.step.dependOn(toolchain);
     parity.step.dependOn(&driver.step);
+    parity.step.dependOn(&b.top_level_steps.get("jobs-example").?.step);
     b.step("test:sdk:conformance", "Exchange snapshots across three SDKs").dependOn(&parity.step);
     const crash = command(b, &.{ "node", "tests/sdk/crash.ts" });
     crash.step.dependOn(&build.step);

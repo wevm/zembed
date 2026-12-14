@@ -1,0 +1,29 @@
+/** Check command installation, poll types and receipt narrowing. @module */
+import { type Command, Os } from 'zembed'
+import { Os as Lite } from 'zembed/lite'
+import { command, fs, javascript } from 'zembed/programs'
+
+const ok = command({
+  name: 'ok',
+  run(ctx) {
+    expectTypeOf(ctx).toEqualTypeOf<Command.Context>()
+    return { code: 0, type: 'exit' }
+  },
+})
+await using empty = await Os.create()
+expectTypeOf(empty).not.toHaveProperty('command')
+await using os = await Lite.create({ programs: [ok] })
+expectTypeOf(os).not.toHaveProperty('fs')
+expectTypeOf(os).not.toHaveProperty('js')
+await using full = await Os.create({ programs: [javascript(), ok, fs()] })
+expectTypeOf(full.scope({}).command).toEqualTypeOf(os.command)
+const result = await os.command.spawn({ name: 'ok' }).wait()
+if (result.status === 'exited') expectTypeOf(result.code).toEqualTypeOf<number>()
+else {
+  // @ts-expect-error A non-exit receipt has no code.
+  void result.code
+}
+// @ts-expect-error A poll must finish synchronously.
+command({ name: 'async', run: async () => ({ type: 'yield' }) })
+// @ts-expect-error Commands take bytes, never implicit text input.
+await os.command.exec({ name: 'ok', stdin: 'text' })

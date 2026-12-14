@@ -8,6 +8,16 @@ import * as child from 'node:child_process'
 import { Os, type State } from '../../bindings/ts/dist/index.js'
 import { javascript } from '../../bindings/ts/dist/programs/index.js'
 
+// The same literal argument produces three binary bytes, a diagnostic and a nonzero exit.
+for (const [exe, ...args] of [
+  ['zig-out/bin/example-jobs'],
+  ['target/debug/examples/jobs'],
+  [process.execPath, '--import', './bindings/ts/scripts/resolve.ts', 'bindings/ts/examples/jobs.ts'],
+]) {
+  assert.ok(exe)
+  assert.equal(child.execFileSync(exe, args, { encoding: 'utf8' }), '3 bytes, stderr: note, exit: 7\n')
+}
+
 await using os = await Os.create({ programs: [javascript({ typescript: true })] })
 const cases = [
   {

@@ -390,6 +390,7 @@ fn machine_scopes_and_stops() -> Result<(), os::HostError> {
     assert_eq!(
         bare.capabilities(),
         &os::Capabilities {
+            commands: vec![],
             languages: vec!["js".into()],
             host_tools: vec![],
         }
@@ -452,6 +453,7 @@ fn machine_limits_differ_from_guest_errors() -> Result<(), os::HostError> {
         limits: os::Limits {
             fuel: Some(100_000),
             memory_bytes: Some(2 << 20),
+            ..Default::default()
         },
         ..Default::default()
     })?;

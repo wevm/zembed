@@ -1,0 +1,251 @@
+/** Drive real cooperative jobs through both public entrypoints. @module */
+import { Os } from 'zembed'
+import { Os as Lite } from 'zembed/lite'
+import { command } from 'zembed/programs'
+
+const empty = { stderr: new Uint8Array(), stdout: new Uint8Array(), truncated: false }
+const cat = command({
+  name: 'cat',
+  run(ctx) {
+    if (ctx.state[65535] === 0) {
+      ctx.state[65535] = 1
+      return { size: 1, type: 'read' }
+    }
+    if (ctx.eof) return { code: Number(ctx.args[0] ?? 0), type: 'exit' }
+    ctx.state[65535] = 0
+    return { bytes: ctx.input, type: 'stdout' }
+  },
+})
+const pipe = command({
+  name: 'pipe',
+  run(ctx) {
+    if (!ctx.initial) return { code: ctx.code, type: 'exit' }
+    return { commands: [{ name: 'cat' }, { args: ['7'], name: 'cat' }], type: 'pipeline' }
+  },
+})
+
+describe('command', () => {
+  test('rejects empty, duplicate and reserved names', async () => {
+    const error = new Os.HostError('unsupported')
+    expect(() => command({ ...cat, name: '' })).toThrow(error)
+    await expect(Lite.create({ programs: [cat, cat] })).rejects.toThrow(error)
+    await expect(Lite.create({ programs: [command({ ...cat, name: 'fs' })] })).rejects.toThrow(
+      error,
+    )
+  })
+
+  test('captures registrations and never grants a guest tool', async () => {
+    const programs = [cat]
+    const owner = Os.create({ programs })
+    programs[0] = pipe
+    await using os = await owner
+    expect(os.capabilities).toStrictEqual({ commands: ['cat'], hostTools: [], languages: ['js'] })
+    expect(await os.js.exec({ source: 'await tools.cat()' })).toStrictEqual({
+      output: [],
+      reason: 'permission-denied',
+      status: 'failed',
+    })
+    await expect(os.command.exec({ name: 'pipe' })).rejects.toThrow(new Os.HostError('not-found'))
+    await expect(os.command.exec({ name: 'sh' })).rejects.toThrow(new Os.HostError('not-found'))
+  })
+})
+
+describe('spawn', () => {
+  test('owns input and output across two jobs, cancellation and owner close', async () => {
+    await using os = await Lite.create({ programs: [cat, pipe] })
+    const stdin = Uint8Array.of(255, 0)
+    const job = os.command.spawn({ name: 'pipe', stdin })
+    stdin.fill(42)
+    const pending = os.command.spawn({ name: 'cat' })
+    const result = await job.wait()
+    // Two parent polls plus six per stage: three reads, two writes and an exit.
+    expect(result).toStrictEqual({
+      ...empty,
+      code: 7,
+      fuel: 14,
+      status: 'exited',
+      stdout: Uint8Array.of(255, 0),
+    })
+    expect(await job.cancel()).toBe(result)
+    await os.close()
+    expect(await pending.wait()).toStrictEqual({ ...empty, fuel: 0, status: 'cancelled' })
+    expect(await pending.cancel()).toBe(await pending.wait())
+    expect(() => os.command.spawn({ name: 'cat' })).toThrow(new Os.HostError('closed'))
+    expect(result.stdout).toStrictEqual(Uint8Array.of(255, 0))
+  })
+
+  test('narrows nested grants and fuel across descendants', async () => {
+    await using os = await Lite.create({ programs: [cat, pipe] })
+    const limits = { fuel: 3, memoryBytes: 16 << 20 }
+    const view = os.scope({ limits })
+    const programs = ['pipe']
+    const restricted = view.scope({ programs })
+    programs.push('cat')
+    expect(restricted.capabilities.commands).toStrictEqual(['pipe'])
+    expect(() => restricted.scope({ programs })).toThrow(new Os.HostError('denied'))
+    expect(() => restricted.command.spawn({ name: 'cat' })).toThrow(new Os.HostError('denied'))
+    expect(await restricted.command.exec({ name: 'pipe' })).toStrictEqual({
+      ...empty,
+      fuel: 1,
+      status: 'failed',
+    })
+    for (const limits of [{ fuel: 4 }, { memoryBytes: (16 << 20) + 1 }])
+      expect(() => view.scope({ limits })).toThrow(new Os.HostError('limit'))
+    const tiny = view.scope({ limits: { memoryBytes: 1 } })
+    expect(() => tiny.command.spawn({ name: 'cat' })).toThrow(new Os.HostError('limit'))
+    expect(await view.command.exec({ name: 'pipe' })).toStrictEqual({
+      ...empty,
+      fuel: 3,
+      status: 'limited',
+    })
+  })
+
+  test('cancels before dispatch and rejects oversized admission', async () => {
+    await using os = await Lite.create({ programs: [cat] })
+    const job = os.command.spawn({ name: 'cat' })
+    expect(await job.cancel()).toStrictEqual({ ...empty, fuel: 0, status: 'cancelled' })
+    for (const length of [65537, 256 << 10])
+      expect(() => os.command.spawn({ name: 'cat', stdin: new Uint8Array(length) })).toThrow(
+        new Os.HostError('limit'),
+      )
+    expect(() => os.command.spawn({ args: ['\ud800'], name: 'cat' })).toThrow(
+      new Os.HostError('invalid-text'),
+    )
+  })
+})
+
+describe('exec', () => {
+  test('isolates scratch bytes across jobs and denies paths outside the scratch root', async () => {
+    const scratch = command({
+      name: 'scratch',
+      run(ctx) {
+        const path = ctx.args[0] ?? '/tmp/item'
+        const id = (ctx.state[0] ?? 0) + 1
+        ctx.state[0] = id
+        if (ctx.reply?.type === 'denied') return { code: id, type: 'exit' }
+        if (id === 1) return { id, kind: 'read', path, type: 'file' }
+        if (id === 2 && ctx.reply?.type === 'missing')
+          return { data: Uint8Array.of(255), id, kind: 'write', path, type: 'file' }
+        if (id === 3 && ctx.reply?.type === 'ok')
+          return { data: Uint8Array.of(0), id, kind: 'append', path, type: 'file' }
+        if (id === 4 && ctx.reply?.type === 'ok') return { id, kind: 'read', path, type: 'file' }
+        if (id === 5 && ctx.reply?.type === 'ok') return { bytes: ctx.reply.bytes, type: 'stdout' }
+        if (id === 6) return { code: 0, type: 'exit' }
+        return { type: 'fail' }
+      },
+    })
+    await using os = await Os.create({ files: { '/work/x': 'private' }, programs: [scratch] })
+    const input = { name: 'scratch' }
+    const success = { ...empty, code: 0, fuel: 6, status: 'exited', stdout: Uint8Array.of(255, 0) }
+    expect(await os.command.exec(input)).toStrictEqual(success)
+    const tmp = os.scope({ permissions: { read: ['/tmp'], write: ['/tmp'] } })
+    expect(await tmp.command.exec(input)).toStrictEqual(success)
+    await expect(tmp.fs.readFile({ path: 'x' })).rejects.toThrow(new Os.HostError('denied'))
+    const denied = { ...empty, code: 2, fuel: 2, status: 'exited' }
+    for (const path of ['/tmp/../x', '/work/x', '/tmp/.'])
+      expect(await os.command.exec({ ...input, args: [path] })).toStrictEqual(denied)
+    const read = tmp.scope({ permissions: { read: ['/tmp'] } })
+    expect(await read.command.exec(input)).toStrictEqual({ ...denied, code: 3, fuel: 3 })
+    const none = read.scope({ permissions: {} })
+    expect(await none.scope({}).command.exec(input)).toStrictEqual(denied)
+    expect(() => none.scope({ permissions: { read: ['/tmp'] } })).toThrow(
+      new Os.HostError('denied'),
+    )
+    await using bare = await Lite.create({ permissions: {}, programs: [scratch] })
+    expect(await bare.command.exec(input)).toStrictEqual(denied)
+  })
+
+  test('bounds pipe writes, output retention and transfers independently', async () => {
+    const write = command({
+      name: 'write',
+      run(ctx) {
+        if (ctx.initial) return { bytes: Uint8Array.of(1, 2), type: 'stdout' }
+        return { code: ctx.count, type: 'exit' }
+      },
+    })
+    const pipeline = command({
+      name: 'pipeline',
+      run(ctx) {
+        if (!ctx.initial) return { code: ctx.code, type: 'exit' }
+        return { commands: [{ name: 'write' }, { name: 'cat' }], type: 'pipeline' }
+      },
+    })
+    await using os = await Lite.create({ programs: [cat, pipeline, write] })
+    const view = os.scope({ limits: { ioBytes: 3, outputBytes: 1, pipeBytes: 1 } })
+    expect(await view.command.exec({ name: 'pipeline' })).toStrictEqual({
+      ...empty,
+      code: 0,
+      fuel: 8,
+      status: 'exited',
+      stdout: Uint8Array.of(1),
+    })
+    expect(await view.command.exec({ name: 'write' })).toStrictEqual({
+      code: 2,
+      fuel: 2,
+      status: 'exited',
+      stderr: new Uint8Array(),
+      stdout: Uint8Array.of(1),
+      truncated: true,
+    })
+    const limited = view.scope({ limits: { ioBytes: 1 } })
+    expect(await limited.command.exec({ name: 'write' })).toStrictEqual({
+      ...empty,
+      fuel: 1,
+      status: 'limited',
+    })
+    for (const limits of [{ ioBytes: 4 }, { outputBytes: 2 }, { pipeBytes: 2 }, { pipeBytes: 0 }])
+      expect(() => view.scope({ limits })).toThrow(new Os.HostError('limit'))
+  })
+
+  test('preserves literal arguments, byte streams, acknowledgements and nonzero exit', async () => {
+    const report = command({
+      name: 'report',
+      run(ctx) {
+        if (ctx.name !== 'report' || ctx.args[0] !== 'a | β' || ctx.broken) return { type: 'fail' }
+        if (ctx.initial) return { bytes: Uint8Array.of(255, 0, 65), type: 'stdout' }
+        if (ctx.count === 3) return { bytes: new TextEncoder().encode('note'), type: 'stderr' }
+        return { code: 7, type: 'exit' }
+      },
+    })
+    await using os = await Lite.create({ limits: { fuel: 3 }, programs: [report] })
+    const args = ['a | β']
+    const job = os.command.spawn({ args, name: 'report' })
+    args[0] = 'changed'
+    expect(await job.wait()).toStrictEqual({
+      code: 7,
+      fuel: 3,
+      status: 'exited',
+      stderr: new TextEncoder().encode('note'),
+      stdout: Uint8Array.of(255, 0, 65),
+      truncated: false,
+    })
+  })
+
+  test('distinguishes failed handlers, truncation and fuel exhaustion', async () => {
+    const run = command({
+      name: 'run',
+      run(ctx) {
+        if (ctx.args[0] === 'throw') throw new Error('private')
+        if (ctx.args[0] === 'bad') return { size: -1, type: 'read' }
+        if (ctx.args[0] === 'fail') return { type: 'fail' }
+        if (ctx.initial) return { bytes: new Uint8Array(65536), type: 'stdout' }
+        if (ctx.count === 65536) return { bytes: Uint8Array.of(1), type: 'stdout' }
+        return { type: 'yield' }
+      },
+    })
+    await using os = await Lite.create({ limits: { fuel: 3 }, programs: [run] })
+    for (const arg of ['throw', 'bad', 'fail'])
+      expect(await os.command.exec({ args: [arg], name: 'run' })).toStrictEqual({
+        ...empty,
+        fuel: 1,
+        status: 'failed',
+      })
+    expect(await os.command.exec({ name: 'run' })).toStrictEqual({
+      ...empty,
+      fuel: 3,
+      status: 'limited',
+      stdout: new Uint8Array(65536),
+      truncated: true,
+    })
+  })
+})

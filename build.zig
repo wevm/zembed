@@ -55,6 +55,11 @@ const models = [_]struct { name: []const u8, dir: []const u8 }{
 };
 
 const packets = [_]Packet{
+    // Each graph records its own pipe capacity.
+    .{ .name = "jobpipes", .dir = "specs/core/006-jobs", .labs = &.{
+        .{ .config = "jobpipes", .args = &.{} },
+        .{ .config = "jobpipes-one", .args = &.{} },
+    }, .module = "src/kernel/pipe.zig" },
     // The arguments are each config's `Budget` and `Slice`.
     .{ .name = "cellrun", .dir = "specs/javascript/018-cells", .labs = &.{
         .{ .config = "cellrun-lab", .args = &.{ "3", "1" } },
@@ -161,12 +166,18 @@ pub fn build(b: *std.Build) void {
             .{ .name = "cellrun", .module = b.createModule(.{ .root_source_file = b.path("src/cell/cellrun.zig"), .target = target, .optimize = optimize }) },
         },
     });
+    const kernel = b.addModule("kernel", .{
+        .root_source_file = b.path("src/kernel/root.zig"),
+        .target = target,
+        .optimize = optimize,
+    });
     const sdk = b.addModule("sdk", .{
         .root_source_file = b.path("src/sdk/root.zig"),
         .target = target,
         .optimize = optimize,
         .imports = &.{
             .{ .name = "backend", .module = cell },
+            .{ .name = "kernel", .module = kernel },
             .{ .name = "files", .module = b.createModule(.{ .root_source_file = b.path("src/files/volume.zig") }) },
         },
     });
@@ -217,6 +228,25 @@ pub fn build(b: *std.Build) void {
     fs_step.dependOn(&b.addInstallBinFile(fs_wasm, "zembed-fs.wasm").step);
     wasm_step.dependOn(fs_step);
     b.addNamedLazyPath("zembed-fs.wasm", fs_wasm);
+    const jobs = b.addExecutable(.{ .name = "zembed-jobs", .root_module = b.createModule(.{
+        .root_source_file = b.path("src/kernel/bridge.zig"),
+        .target = b.resolveTargetQuery(.{ .cpu_arch = .wasm32, .os_tag = .freestanding }),
+        .optimize = .ReleaseSmall,
+        .single_threaded = true,
+        .strip = true,
+        .unwind_tables = .none,
+    }) });
+    jobs.entry = .disabled;
+    jobs.rdynamic = true;
+    jobs.stack_size = 128 << 10;
+    const compact = b.addSystemCommand(&.{ wasm_opt, "-Oz", "--strip-debug", "--strip-producers", "--all-features" });
+    compact.addArtifactArg(jobs);
+    compact.addArg("-o");
+    const jobs_wasm = compact.addOutputFileArg("zembed-jobs.wasm");
+    const jobs_step = b.step("wasm-jobs", "Build the standalone command scheduler");
+    jobs_step.dependOn(&b.addInstallBinFile(jobs_wasm, "zembed-jobs.wasm").step);
+    wasm_step.dependOn(jobs_step);
+    b.addNamedLazyPath("zembed-jobs.wasm", jobs_wasm);
     // A consumer installs the module under its own name: `dependency.namedLazyPath("zembed-cell.wasm")`.
     b.addNamedLazyPath("zembed-cell.wasm", cell_wasm);
 
@@ -234,6 +264,7 @@ pub fn build(b: *std.Build) void {
             .strip = strip,
             .imports = &.{
                 .{ .name = "backend", .module = cell },
+                .{ .name = "jobs_bridge", .module = b.createModule(.{ .root_source_file = b.path("src/kernel/bridge.zig") }) },
                 .{ .name = "fs_bridge", .module = b.createModule(.{ .root_source_file = b.path("src/files/bridge.zig") }) },
             },
         }),
@@ -276,10 +307,24 @@ pub fn build(b: *std.Build) void {
 
     // Each program in examples/, built against the public modules and run.
     const examples = b.step("examples", "Build and run each example");
-    for ([_][]const u8{ "evaluate", "cell", "sdk", "os", "files", "hello" }) |name| {
+    const test_jobs = b.step("test-jobs", "Simulate job schedules and process loss");
+    const schedules = b.addExecutable(.{ .name = "job-schedules", .root_module = b.createModule(.{
+        .root_source_file = b.path("specs/core/006-jobs/dst/main.zig"),
+        .target = target,
+        .optimize = optimize,
+        .imports = &.{.{ .name = "kernel", .module = kernel }},
+    }) });
+    test_jobs.dependOn(&parallel(b.addRunArtifact(schedules)).step);
+    examples.dependOn(test_jobs);
+    for ([_][]const u8{ "evaluate", "cell", "sdk", "os", "files", "hello", "jobs" }) |name| {
         const exe = b.addExecutable(.{ .name = b.fmt("example-{s}", .{name}), .root_module = b.createModule(.{ .root_source_file = b.path(b.fmt("examples/{s}.zig", .{name})), .target = target, .optimize = optimize, .imports = &.{ .{ .name = "zembed", .module = zembed }, .{ .name = "cell", .module = cell }, .{ .name = "sdk", .module = sdk } } }) });
         check.dependOn(&exe.step);
         examples.dependOn(&parallel(b.addRunArtifact(exe)).step);
+        if (std.mem.eql(u8, name, "jobs")) {
+            b.step("jobs-example", "Install the job transcript host").dependOn(
+                &b.addInstallArtifact(exe, .{}).step,
+            );
+        }
     }
 
     // Each case of tests/js on the engine against its recorded replies, ReleaseSafe whatever the

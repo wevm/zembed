@@ -1,0 +1,33 @@
+{
+  "file": "src/kernel/pipe.zig",
+  "code": [
+    {
+      "id": "full",
+      "breaks": "P1",
+      "find": "if (self.len == self.capacity) return error.WouldBlock;",
+      "replace": "if (self.len == self.capacity) return 0;",
+      "check": ["test-jobs"]
+    },
+    {
+      "id": "corrupt",
+      "breaks": "P2",
+      "find": "self.len -= n;",
+      "replace": "self.len -= n; out[0] = 255;",
+      "check": ["test-jobs"]
+    },
+    {
+      "id": "early",
+      "breaks": "P3",
+      "find": "if (out.len == 0 or self.reader_closed) return 0;",
+      "replace": "if (out.len == 0 or self.reader_closed or self.writer_closed) return 0;",
+      "check": ["test-jobs"]
+    },
+    {
+      "id": "ignore",
+      "breaks": "P4",
+      "find": "if (self.reader_closed or self.writer_closed) return error.BrokenPipe;",
+      "replace": "if (self.writer_closed) return error.BrokenPipe;",
+      "check": ["test-jobs"]
+    }
+  ]
+}

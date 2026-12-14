@@ -1,5 +1,6 @@
-//! Scoped JavaScript and private files. Dropping the owner closes its views.
+//! Scoped commands, JavaScript and private files. Dropping the owner closes its views.
 pub mod files;
+pub mod jobs;
 use crate::{
     Call, Cell, Error, Event, ExecOptions, Language, Output, Status, Tool, ToolError, Value, native,
 };
@@ -17,9 +18,18 @@ use std::{
 pub struct Program(ProgramKind);
 
 enum ProgramKind {
+    Command(String, jobs::Handler),
     JavaScript(Box<JavaScriptOptions>),
     // Keep the volume constructor out of JavaScript-only binaries.
     Filesystem(fn(Arc<Shared>, Create) -> Result<files::Files, HostError>),
+}
+
+/// Register a trusted command. Each poll must return promptly, without blocking the kernel.
+pub fn command(
+    name: impl Into<String>,
+    run: impl Fn(jobs::Context<'_>) -> jobs::Action + Send + Sync + 'static,
+) -> Program {
+    Program(ProgramKind::Command(name.into(), Box::new(run)))
 }
 
 /// Register the private filesystem. Use [`Os::create_lite`] to omit JavaScript.
@@ -82,8 +92,14 @@ pub struct Limits {
     /// Positive fuel units including setup. Defaults to ten billion. Manual cells and
     /// sessions need at least 20,000 and round down to multiples of 10,000.
     pub fuel: Option<u64>,
-    /// Guest heap bytes, between 2 and 64 MiB to fit all three built-in images.
+    /// Memory ceiling in bytes. Views with JavaScript need at least 2 MiB.
     pub memory_bytes: Option<u32>,
+    /// Bytes per pipe. Defaults to 4096 and must be positive.
+    pub pipe_bytes: Option<u32>,
+    /// Retained bytes per output stream. Defaults to 65536.
+    pub output_bytes: Option<u32>,
+    /// Total job I/O across descendants. Defaults to 64 MiB.
+    pub io_bytes: Option<u64>,
 }
 
 /// Configure shipped programs and freeze the machine's grants.
@@ -95,7 +111,7 @@ pub struct Create {
     pub files: Vec<(String, Vec<u8>)>,
     /// Directory for relative paths. Defaults to /work.
     pub cwd: Option<String>,
-    /// Private reads and writes by default.
+    /// Private reads and writes by default. Explicit grants must list `/tmp` for job scratch.
     pub permissions: Option<files::Permissions>,
     /// Initial ceilings.
     pub limits: Limits,
@@ -259,7 +275,7 @@ pub enum HostError {
     InvalidRange,
     /// Invalid UTF-8 or an empty edit pattern.
     InvalidText,
-    /// A file or parent directory does not exist.
+    /// A command, file or parent directory does not exist.
     NotFound,
     /// Zero, too small or expanded resource limit.
     Limit,
@@ -280,6 +296,8 @@ impl std::error::Error for HostError {}
 /// The effective grants of one immutable view.
 #[derive(Debug, PartialEq, Eq)]
 pub struct Capabilities {
+    /// Direct commands in registration order.
+    pub commands: Vec<String>,
     /// Allowed interpreters.
     pub languages: Vec<String>,
     /// Granted names in the host registry.
@@ -292,14 +310,104 @@ struct Grants {
     files: bool,
     fuel: u64,
     memory: u32,
+    jobs: JobLimits,
+}
+
+#[derive(Clone, Copy)]
+pub(crate) struct JobLimits {
+    pub pipe: u32,
+    pub output: u32,
+    pub io: u32,
+    pub read: bool,
+    pub write: bool,
+}
+
+impl Default for JobLimits {
+    fn default() -> Self {
+        Self {
+            pipe: 4096,
+            output: 65536,
+            io: 64 << 20,
+            read: true,
+            write: true,
+        }
+    }
+}
+
+impl JobLimits {
+    // The job owns /tmp. The volume sees only the remaining roots, even for empty grants.
+    fn restrict(
+        &mut self,
+        permissions: &mut Option<files::Permissions>,
+        files: bool,
+    ) -> Result<(), HostError> {
+        let Some(roots) = permissions else {
+            return Ok(());
+        };
+        for (paths, grant) in [
+            (&mut roots.read, &mut self.read),
+            (&mut roots.write, &mut self.write),
+        ] {
+            let requested = paths.iter().any(|path| path == "/tmp");
+            if requested && !*grant {
+                return Err(HostError::Denied);
+            }
+            *grant = requested;
+            paths.retain(|path| path != "/tmp");
+        }
+        if !files && roots.read.is_empty() && roots.write.is_empty() {
+            *permissions = None;
+        }
+        Ok(())
+    }
 }
 
 impl Grants {
+    fn initial(
+        options: &mut Create,
+        files: bool,
+        capabilities: Capabilities,
+    ) -> Result<Self, HostError> {
+        let mut jobs = JobLimits::default();
+        if !capabilities.commands.is_empty() {
+            jobs.restrict(&mut options.permissions, files)?;
+        }
+        if !files
+            && (!options.files.is_empty() || options.cwd.is_some() || options.permissions.is_some())
+        {
+            return Err(HostError::Unsupported);
+        }
+        Self {
+            capabilities: Arc::new(capabilities),
+            files,
+            jobs,
+            fuel: 10_000_000_000,
+            memory: 64 << 20,
+        }
+        .narrow(Scope {
+            limits: options.limits,
+            ..Scope::default()
+        })
+    }
+
+    fn cell_limits(&self, mut limits: crate::Limits) -> crate::Limits {
+        // Cell.budget adds an interval. A zero result cannot express a finite ceiling.
+        let checks = (self.fuel / 10_000).saturating_sub(1);
+        limits.max_checks = if limits.max_checks == 0 {
+            checks
+        } else {
+            limits.max_checks.min(checks)
+        };
+        limits.memory_bytes = limits.memory_bytes.min(u64::from(self.memory));
+        limits
+    }
+
     fn narrow(&self, options: Scope) -> Result<Self, HostError> {
         let mut child = self.clone();
         if options.programs.is_some() || options.tools.is_some() {
             let base = &self.capabilities;
             let mut installed = base.languages.clone();
+            installed.extend_from_slice(&base.commands);
             if self.files {
                 installed.push("fs".into());
             }
@@ -319,18 +427,34 @@ impl Grants {
                     return Err(HostError::Denied);
                 }
             }
-            let mut languages = options.programs.unwrap_or(installed);
-            child.files = languages.iter().any(|p| p == "fs");
-            languages.retain(|p| p != "fs");
+            let programs = options.programs.unwrap_or(installed);
+            child.files = programs.iter().any(|p| p == "fs");
+            let keep = |names: &[String]| {
+                names
+                    .iter()
+                    .filter(|p| programs.contains(p))
+                    .cloned()
+                    .collect()
+            };
             child.capabilities = Arc::new(Capabilities {
-                languages,
+                commands: keep(&base.commands),
+                languages: keep(&base.languages),
                 host_tools: options.tools.unwrap_or_else(|| base.host_tools.clone()),
             });
         }
         child.fuel = options.limits.fuel.unwrap_or(self.fuel);
         child.memory = options.limits.memory_bytes.unwrap_or(self.memory);
+        child.jobs.pipe = options.limits.pipe_bytes.unwrap_or(self.jobs.pipe);
+        child.jobs.output = options.limits.output_bytes.unwrap_or(self.jobs.output);
+        if let Some(io) = options.limits.io_bytes {
+            child.jobs.io = u32::try_from(io).map_err(|_overflow| HostError::Limit)?;
+        }
         if !(1..=self.fuel).contains(&child.fuel)
-            || !(2 << 20..=self.memory).contains(&child.memory)
+            || child.memory > self.memory
+            || !(1..=self.jobs.pipe).contains(&child.jobs.pipe)
+            || child.jobs.output > self.jobs.output
+            || child.jobs.io > self.jobs.io
+            || (child.memory < 2 << 20 && !child.capabilities.languages.is_empty())
         {
             return Err(HostError::Limit);
         }
@@ -347,6 +471,7 @@ struct Active {
 }
 
 pub(crate) struct Shared {
+    commands: BTreeMap<String, jobs::Handler>,
     pub(crate) tools: BTreeMap<String, Mutex<Tool<'static>>>,
     active: Mutex<Active>,
 }
@@ -466,10 +591,19 @@ impl Os {
     }
 
     fn install<const DEFAULTS: bool>(mut options: Create) -> Result<Self, HostError> {
+        let mut commands = BTreeMap::new();
+        let mut names = Vec::new();
         let mut js = None;
         let mut files = None;
         for Program(program) in std::mem::take(&mut options.programs) {
             match program {
+                ProgramKind::Command(name, run) => {
+                    if matches!(name.as_str(), "" | "js" | "fs") || commands.contains_key(&name) {
+                        return Err(HostError::Unsupported);
+                    }
+                    names.push(name.clone());
+                    commands.insert(name, run);
+                }
                 ProgramKind::JavaScript(value) if js.is_none() => js = Some(value),
                 ProgramKind::Filesystem(install) if files.is_none() => files = Some(install),
                 _ => return Err(HostError::Unsupported),
@@ -477,11 +611,6 @@ impl Os {
         }
         if DEFAULTS {
             files.get_or_insert(files::Files::install);
-        }
-        if files.is_none()
-            && (!options.files.is_empty() || options.cwd.is_some() || options.permissions.is_some())
-        {
-            return Err(HostError::Unsupported);
         }
         let languages = if DEFAULTS || js.is_some() {
             vec!["js".into()]
@@ -493,29 +622,18 @@ impl Os {
         if tools.contains_key("") {
             return Err(HostError::Unsupported);
         }
-        let grants = Grants {
-            capabilities: Arc::new(Capabilities {
+        let grants = Grants::initial(
+            &mut options,
+            files.is_some(),
+            Capabilities {
+                commands: names,
                 languages,
                 host_tools: tools.keys().cloned().collect(),
-            }),
-            files: files.is_some(),
-            fuel: 10_000_000_000,
-            memory: 64 << 20,
-        }
-        .narrow(Scope {
-            limits: options.limits,
-            ..Scope::default()
-        })?;
-        let mut limits = program.limits;
-        // Cell.budget adds an interval. A zero result cannot express a finite ceiling.
-        let checks = (grants.fuel / 10_000).saturating_sub(1);
-        limits.max_checks = if limits.max_checks == 0 {
-            checks
-        } else {
-            limits.max_checks.min(checks)
-        };
-        limits.memory_bytes = limits.memory_bytes.min(u64::from(grants.memory));
+            },
+        )?;
+        let limits = grants.cell_limits(program.limits);
         let shared = Arc::new(Shared {
+            commands,
             tools: tools
                 .into_iter()
                 .map(|(name, tool)| (name, Mutex::new(tool)))
@@ -529,6 +647,7 @@ impl Os {
         Ok(Self {
             js: JavaScript {
                 view: View {
+                    command: jobs::Commands::new(&shared, &grants),
                     fs,
                     js: Scoped { shared, grants },
                 },
@@ -569,6 +688,8 @@ impl Drop for Os {
 
 /// A view can only narrow its own grants.
 pub struct View {
+    /// Direct commands with this view's grants.
+    pub command: jobs::Commands,
     /// Private files. Unregistered and disabled programs deny calls.
     pub fs: files::Files,
     /// Scoped JavaScript interpreter.
@@ -590,15 +711,23 @@ impl View {
             return Err(HostError::Closed);
         }
         let Scope {
-            cwd, permissions, ..
+            cwd,
+            mut permissions,
+            ..
         } = options;
-        let grants = self.js.grants.narrow(Scope {
+        let mut grants = self.js.grants.narrow(Scope {
             programs: options.programs,
             tools: options.tools,
             limits: options.limits,
             ..Scope::default()
         })?;
+        if !self.js.shared.commands.is_empty() {
+            grants
+                .jobs
+                .restrict(&mut permissions, self.js.grants.files)?;
+        }
         Ok(Self {
+            command: jobs::Commands::new(&self.js.shared, &grants),
             fs: self.fs.scope(cwd, permissions, grants.files)?,
             js: Scoped {
                 shared: Arc::clone(&self.js.shared),
