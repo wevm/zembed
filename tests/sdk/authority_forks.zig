@@ -56,7 +56,7 @@ pub fn main(init: std.process.Init) !void {
     const entry = try entries.next() orelse return error.MissingEntry;
     try equal("/work/a", entry.path);
     try equal("A", entry.before orelse return error.MissingBefore);
-    try equal("AX", entry.after);
+    try equal("AX", entry.after orelse return error.MissingAfter);
     try expect(try entries.next() == null);
 
     var other = try sdk.Os.createLite(init.gpa, init.io, .{
