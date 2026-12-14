@@ -30,6 +30,8 @@ Carry the lookup revision through the blob wait. Publish conditionally at that r
 
 Create takes the whole file, even an empty one. After journal lookup, check absence and the lookup revision in the same transaction as publication. An empty file counts as present. An exact saved create replays even when the path now exists.
 
+Journal a missing read as `NotFound` before delivery. If a peer creates the file before recovery, the original read ID still returns `NotFound` under M5. Only a fresh read may observe the new file. Otherwise recovery could turn a conditional create into a replacement.
+
 Bulk executes in order with stable per-file IDs. On recovery, reconcile the same ordered list. Confirm the saved prefix before dispatch of the next fresh file. Stop at a conflict or bare intent. Bulk promises no multi-file atomicity or handle pinning.
 
 ## Laws and invariants

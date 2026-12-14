@@ -218,14 +218,21 @@ fn creations(init: std.process.Init) !void {
     try equal("B", worker.file.slice());
     try expect(worker.file.revision == 2);
 
-    var raced = Worker{ .file = .{ .revision = 0, .len = 0 }, .delayed = true };
+    var raced = Worker{ .file = .{ .revision = 0, .len = 0 } };
     var peer_os = try sdk.Os.createLite(init.gpa, init.io, .{
         .programs = &.{sdk.fs()},
         .mount = .{ .binding = original, .worker = raced.adapter(), .grants = writer },
     });
     defer peer_os.deinit();
-    try fails(error.Conflict, (try peer_os.mount()).execute(other, &out));
-    try fails(error.Conflict, (try peer_os.mount()).execute(other, &out));
+    const before = try peer_os.mount();
+    try fails(error.NotFound, before.execute(read, &out));
+    raced.delayed = true;
+    try fails(error.Conflict, before.execute(other, &out));
+    const recovered = try peer_os.mount();
+    try fails(error.NotFound, recovered.execute(read, &out));
+    try fails(error.Conflict, recovered.execute(other, &out));
+    const now: M.Request = .{ .id = "now", .op = .read, .path = "/w/log" };
+    try equal("B", (try recovered.execute(now, &out)).bytes);
     try equal("B", raced.file.slice());
     try expect(raced.file.revision == 1);
 }
@@ -385,7 +392,10 @@ const Worker = struct {
                     if (!entry.saved and entry.request.op != .read) return error.Uncertain;
                 }
             }
-            if (r.op == .read and observed.revision == 0) return error.NotFound;
+            if (r.op == .read and observed.revision == 0) {
+                try self.save(r, error.NotFound);
+                return error.NotFound;
+            }
             var next = observed;
             if (r.op == .replace) next.len = 0;
             if (next.len + r.bytes.len > out.len) return error.Limit;

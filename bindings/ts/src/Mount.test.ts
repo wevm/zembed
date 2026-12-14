@@ -197,19 +197,24 @@ describe('execute', () => {
       const path = Path.join(dir, 'worker.db')
       const create = { ...a, op: 'create' } as const
       const conflict = new Mount.MountError('conflict')
+      const missing = new Mount.MountError('not-found')
+      const lookup = { ...read, id: 'lookup' }
       {
         using db = new DatabaseSync(path)
-        const journal = worker(db, (point) => {
-          if (point === 'intent') db.prepare('INSERT INTO files VALUES(?,?,1)').run(a.path, b.bytes)
+        const journal = worker(db, (point, id) => {
+          if (point === 'intent' && id === create.id)
+            db.prepare('INSERT INTO files VALUES(?,?,1)').run(a.path, b.bytes)
         })
         await using os = await open(journal)
         const session = await os.mount()
+        await expect(session.execute(lookup)).rejects.toThrow(missing)
         await expect(session.execute(create)).rejects.toThrow(conflict)
       }
 
       using db = new DatabaseSync(path)
       await using os = await open(worker(db))
       const session = await os.mount()
+      await expect(session.execute(lookup)).rejects.toThrow(missing)
       await expect(session.execute({ ...create, path: b.path })).rejects.toThrow(conflict)
       await expect(session.execute(create)).rejects.toThrow(conflict)
       expect(await session.execute(read)).toStrictEqual({ bytes: Uint8Array.of(66), revision: 1 })

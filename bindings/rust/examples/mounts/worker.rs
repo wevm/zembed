@@ -69,7 +69,15 @@ impl Worker for Workspace {
         }
         let current = state.files.get(&request.path);
         let reply = match request.op {
-            Op::Read => current.ok_or(Error::NotFound)?.clone(),
+            Op::Read => {
+                let Some(file) = current else {
+                    state
+                        .journal
+                        .insert(request.id.clone(), (request.clone(), Err(Error::NotFound)));
+                    return Err(Error::NotFound);
+                };
+                file.clone()
+            }
             Op::Create if current.is_some() => {
                 state
                     .journal

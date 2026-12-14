@@ -460,6 +460,30 @@ fn guard_before_dispatch() -> ResultTest {
 }
 
 #[test]
+fn missing_read_survives_a_peer_create() -> ResultTest {
+    let os = Os::create_lite(options(Arc::new(worker::Workspace::default())))?;
+    let lookup = Request {
+        op: Op::Read,
+        bytes: vec![],
+        ..append("lookup")
+    };
+    assert_eq!(os.mount()?.execute(&lookup), Err(Error::NotFound));
+    os.mount()?.execute(&Request {
+        op: Op::Create,
+        bytes: b"B".to_vec(),
+        ..append("peer")
+    })?;
+    let next = os.mount()?;
+    assert_eq!(next.execute(&lookup), Err(Error::NotFound));
+    let fresh = Request {
+        id: "fresh".into(),
+        ..lookup
+    };
+    assert_eq!(next.execute(&fresh)?.bytes, b"B");
+    Ok(())
+}
+
+#[test]
 fn create_replays_the_original_file_without_overwriting_edits() -> ResultTest {
     let os = Os::create_lite(options(Arc::new(worker::Workspace::default())))?;
     let first = os.mount()?;
