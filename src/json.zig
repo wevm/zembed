@@ -1175,7 +1175,7 @@ fn toJsonOf(vm: *Vm, v: Value, sink: *Sink) Error!vm_mod.Found {
         if (vm.heap.strLen(p.key) != "toJSON".len) continue;
         if (!vm.heap.strEql(p.key, sink.to_json)) continue;
         if (p.flags & vm_mod.prop_accessor != 0) return .{ .accessor = p.value };
-        return .{ .value = p.value };
+        return .{ .value = vm_mod.dataValue(vm, p) };
     };
     if (o.proto == 0) return .{ .value = .undefined };
     for (sink.protos) |c| if (c.at == o.proto) return c.found;
@@ -1443,7 +1443,7 @@ fn nextChild(
             if (vm.heap.isSym(p.key)) continue;
             assert(p.flags & vm_mod.prop_accessor == 0);
             k = p.key;
-            raw = p.value;
+            raw = vm_mod.dataValue(vm, p);
         } else {
             k = try vm_mod.toKey(vm, vm.elements(level.keys)[i]);
             const proxied = vm.obj(level.v).class == .proxy;

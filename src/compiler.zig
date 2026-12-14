@@ -54,6 +54,7 @@ pub const Error = error{ OutOfMemory, NeedGc, Syntax };
 pub const Kind = enum {
     module,
     script,
+    classic_script,
     typescript_module,
     async_script,
     typescript_async_script,
@@ -87,13 +88,16 @@ const DeclKind = enum { let, @"const", @"var", param, function, this, internal, 
 const Decl = struct {
     name: []const u8,
     kind: DeclKind,
+    ordinary_function: bool = false,
+    function_name: bool = false,
+    init_at: u32 = std.math.maxInt(u32),
     captured: bool = false,
     used: bool = false,
     /// A binding in the realm's object or declarative environment instead of a frame slot.
     global: bool = false,
 };
 
-const Access = enum { get, set, typeof, init };
+const Access = enum { get, set, typeof, base, delete };
 
 const Ref = struct {
     name: []const u8,
@@ -107,6 +111,8 @@ const Ref = struct {
     lhs: u32 = none,
 };
 
+const Lookup = struct { scope: *Scope, env: *Scope, name: []const u8, skip: u32, miss: u32 };
+
 const Scope = struct {
     func: *Func,
     parent: ?*Scope,
@@ -119,6 +125,10 @@ const Scope = struct {
     /// Code offset of the entry jump, or `none`.
     entry: u32 = none,
     hoisted: std.ArrayList(Hoisted) = .empty,
+    block_functions: std.ArrayList(BlockFunction) = .empty,
+    eval_sites: std.ArrayList(*Func) = .empty,
+    with_object: ?[]const u8 = null,
+    eval_object: bool = false,
     /// Whether this scope is the function's outermost.
     is_body: bool = false,
     /// Whether this scope holds the `var` and function declarations of a body whose parameters
@@ -200,7 +210,8 @@ fn isEnv(decl: Decl) bool {
 
 /// A module request: the specifier and the `type` attribute, or an attribute zembed does not
 /// serve, which fails at load.
-const Request = struct { specifier: []const u16, type: ?[]const u16, unsupported: bool };
+const Phase = enum { evaluation, deferred, source };
+const Request = struct { specifier: []const u16, type: ?[]const u16, unsupported: bool, phase: Phase };
 /// `name` null imports the namespace.
 const ImportEntry = struct { decl: u16, request: u16, name: ?[]const u16 };
 const PendingExport = struct { name: []const u16, local: []const u8, at: u32 };
@@ -210,6 +221,10 @@ const IndirectExport = struct { name: []const u16, request: u16, import_name: ?[
 
 const Cap = struct {
     name: []const u8,
+    readonly: bool = false,
+    function_name: bool = false,
+    blocks_var: bool = false,
+    catch_binding: bool = false,
     /// The parent's declaration (`from_cap` false) or the parent's capture index.
     source: u16 = 0,
     from_cap: bool = false,
@@ -254,8 +269,12 @@ const Try = struct {
     depth: u32,
 };
 
+const BlockFunction = struct { block: *Scope, name: []const u8, store: u32 };
+
 const Func = struct {
     parent: ?*Func,
+    non_strict: bool = false,
+    strict_region: bool = false,
     index: u16,
     name: []const u16 = &.{},
     code: std.ArrayList(u8) = .empty,
@@ -289,6 +308,7 @@ const Func = struct {
     /// declaration once a reference makes it.
     args_at: u32 = no_args,
     args_decl: ?u16 = null,
+    lookups: std.ArrayList(Lookup) = .empty,
     /// The prologue's room for `new.target`, which `useNewTarget` fills, or `no_args`.
     new_target_at: u32 = no_args,
     new_target_decl: ?u16 = null,
@@ -343,6 +363,7 @@ pub const Compiler = struct {
     typed: bool = false,
     // A return annotation at the start of a ternary arm competes with its colon.
     arm_start: ?u32 = null,
+    for_separator: ?u32 = null,
     // Lookahead restores the lexer but never refunds its work.
     type_work: u32 = 0,
     // Half-open source interval where no `<` can start type arguments, even after rewind.
@@ -351,6 +372,9 @@ pub const Compiler = struct {
     /// become properties of the global object.
     is_script: bool = false,
     sloppy_eval: bool = false,
+    eval_scope: u32 = 0,
+    with_depth: u32 = 0,
+    eval_environment: ?u16 = null,
     /// The private names of each class body being parsed, innermost last.
     privates: std.ArrayList(*Privates) = .empty,
     /// The decoded text of the current token when it is an identifier with escapes.
@@ -381,13 +405,13 @@ pub const Compiler = struct {
     strings: [2]std.StringHashMapUnmanaged(u32) = .{ .empty, .empty },
 
     fn sloppy(c: *Compiler) bool {
-        if (c.dynamic) |d| return d.sloppy_this and c.func.index == 1;
-        return c.sloppy_eval and c.func.parent == null;
+        return c.func.non_strict;
     }
 
     fn reservedName(c: *Compiler, name: []const u8) bool {
         if (c.sloppy()) {
-            if (c.func.is_generator and same(name, "yield")) return true;
+            if (same(name, "yield") and (c.func.is_generator or
+                (c.func.is_arrow and c.func.in_params and c.func.parent != null and c.func.parent.?.is_generator))) return true;
             for (strict_words) |word| if (same(name, word)) return false;
         }
         return isReserved(name);
@@ -561,7 +585,7 @@ pub const Compiler = struct {
 
     pub fn utf16(c: *Compiler, text: []const u8) Error![]const u16 {
         var out: std.ArrayList(u16) = .empty;
-        var it: heap_mod.Utf8 = .{ .bytes = text };
+        var it: heap_mod.Utf8 = .{ .bytes = text, .source = true };
         while (it.next()) |cp| {
             if (cp >= 0x10000) {
                 try out.appendSlice(c.alloc(), &.{
@@ -598,13 +622,26 @@ pub const Compiler = struct {
     pub fn declare(c: *Compiler, s: *Scope, name: []const u8, kind: DeclKind, at: u32) Error!u16 {
         const func = s.func;
         assert(kind != .assign);
+        if (s.parent == null and c.eval_scope != 0 and func.non_strict and (kind == .@"var" or kind == .function)) {
+            for (func.caps.items) |cap| {
+                if (cap.blocks_var and same(cap.name, name)) return c.fail(at, "invalid redefinition of lexical identifier");
+            }
+        }
         if (modules) if (c.exporting) |names| if (s.parent == null and func.parent == null and isEnvName(name)) {
             try names.append(c.alloc(), name);
         };
         // A pattern parameter's slot has no name, so two of them never clash.
         if (name.len > 0) if (s.names.get(name)) |d| {
             const old = func.decls.items[d].kind;
-            if (kind == .@"var" and (old == .@"var" or old == .param)) return d;
+            if (func.args_decl == d and kind == .function) {
+                @memset(func.code.items[func.args_at..][0..4], @backingInt(Op.nop));
+                func.args_decl = null;
+                func.decls.items[d].kind = .function;
+                return d;
+            }
+            if (func.args_decl == d and kind == .@"var") return d;
+            if (old == .param and (kind == .function or kind == .@"var")) return d;
+            if (kind == .@"var" and old == .@"var") return d;
             // A function's top level holds its functions as `var`s, which may repeat. In a block
             // and at a module's top level a function is lexical (ECMA-262 16.2.1.1).
             const holds = s.is_body or s.holds_vars;
@@ -622,7 +659,7 @@ pub const Compiler = struct {
             if (s.parent.?.names.get(name)) |d| {
                 const old = func.decls.items[d].kind;
                 const message = redefinition(s, kind, .param);
-                if (old == .param or old == .let) return c.fail(c.tok.start, message);
+                if (old == .param or (old == .let and func.args_decl != d)) return c.fail(c.tok.start, message);
             }
         }
         if (name.len > 0) try c.checkLexical(s, name, kind);
@@ -645,7 +682,8 @@ pub const Compiler = struct {
             .get => .ref_get,
             .set => .ref_set,
             .typeof => .ref_get,
-            .init => unreachable,
+            .delete => .delete_global,
+            .base => unreachable,
         };
         if (c.refs.items.len >= std.math.maxInt(u16)) {
             // Ref indices travel in a u16 operand until resolution.
@@ -682,6 +720,9 @@ pub const Compiler = struct {
     fn usePrivate(c: *Compiler, name: []const u8, at: u32) Error!void {
         // A lone `#`, as in a misplaced `#!` or `this.# x`, names no field.
         if (name.len < 2) return c.fail(at, "invalid private name");
+        if (c.eval_scope != 0) {
+            for (c.funcs.items[0].caps.items) |cap| if (same(name, cap.name)) return;
+        }
         if (c.privates.items.len == 0) return c.fail(at, c.printMessage("undefined private field '{s}'", .{name}));
         const top = c.privates.items[c.privates.items.len - 1];
         try top.used.append(c.alloc(), .{ .name = name, .at = at });
@@ -745,8 +786,29 @@ pub const Compiler = struct {
 
     /// Emits the initialization of declaration `decl` from the top of the stack.
     pub fn emitInit(c: *Compiler, decl: u16) Error!void {
+        if (c.eval_environment) |env| {
+            const d = c.func.decls.items[decl];
+            if (c.func.parent == null and c.func.non_strict and
+                (d.kind == .@"var" or (d.kind == .function and c.scope.is_body)))
+            {
+                if (c.existingVar(d.name)) |cap| return c.emitU16(.set_cap, cap);
+                try c.emitU16(.get_cap, env);
+                try c.emit(.swap);
+                try c.emitU16(.set_field, try c.nameConst(d.name));
+                return c.emit(.pop);
+            }
+        }
+        c.func.decls.items[decl].init_at = @intCast(c.func.code.items.len);
         try c.emitU16(.ref_init, decl);
         assert(decl < c.func.decls.items.len);
+    }
+
+    // Captures outside the caller's variable environment must not absorb a new var.
+    fn existingVar(c: *Compiler, name: []const u8) ?u16 {
+        for (c.func.caps.items[0..c.eval_environment.?], 0..) |cap, i| {
+            if (same(cap.name, name)) return @intCast(i);
+        }
+        return null;
     }
 
     /// Closes the innermost scope: binds the refs to its declarations, moves the others out,
@@ -754,14 +816,153 @@ pub const Compiler = struct {
     pub fn closeScope(c: *Compiler) Error!void {
         const s = c.scope;
         assert(s.func == c.func);
+        for (s.block_functions.items) |candidate| try c.bindBlockFunction(s, candidate);
+        if (s.parent == null and c.eval_environment != null and s.func.non_strict) {
+            for (s.decls.items) |id| {
+                const d = s.func.decls.items[id];
+                if (d.kind == .@"var" or d.kind == .function) _ = s.names.remove(d.name);
+            }
+        }
+        for (s.eval_sites.items) |site| try c.captureScope(s, site);
         for (s.refs.items) |index| try c.resolve(s, index);
         try c.emitEntry(s);
         c.scope = s.parent orelse s;
         if (s.parent == null) assert(s.is_body);
     }
 
+    // Direct eval can name a binding that appears later in the block. Record the same
+    // slot descriptors a closure would use, from the innermost scope outwards.
+    fn captureScope(c: *Compiler, scope: *Scope, site: *Func) Error!void {
+        var path: std.ArrayList(*Func) = .empty;
+        var outer = site.parent.?;
+        while (outer != scope.func) : (outer = outer.parent.?) try path.append(c.alloc(), outer);
+        for (scope.decls.items) |id| {
+            const d = &scope.func.decls.items[id];
+            if (d.global or !isEnvName(d.name)) continue;
+            if (d.kind == .this) {
+                if (!same(d.name, new_target) and !site.parent.?.is_arrow and !site.lexical_call) continue;
+                d.used = true;
+            }
+            if (scope.names.get(d.name) != id) continue;
+            for (site.caps.items) |cap| {
+                if (same(cap.name, d.name)) break;
+            } else {
+                d.captured = true;
+                const lexical = d.kind == .let or d.kind == .@"const";
+                try c.evalBinding(site, path.items, .{
+                    .name = d.name,
+                    .source = id,
+                    .resolved = true,
+                    .readonly = d.kind == .@"const",
+                    .function_name = d.function_name,
+                    .catch_binding = scope.catch_param == id,
+                    .blocks_var = path.items.len == 0 and (site.in_params or
+                        (lexical and scope.func.args_decl != id and scope.catch_param != id)),
+                });
+            }
+        }
+        if (scope.with_object != null and scope.names.contains(scope.with_object.?) and
+            (!scope.eval_object or path.items.len == 0))
+        {
+            const name = scope.with_object.?;
+            const id = scope.names.get(name).?;
+            scope.func.decls.items[id].captured = true;
+            try c.evalBinding(site, path.items, .{ .name = name, .source = id, .resolved = true });
+        }
+        if (scope.parent) |parent| {
+            try parent.eval_sites.append(c.alloc(), site);
+        } else if (c.eval_scope != 0) {
+            for (scope.func.caps.items, 0..) |cap, i| {
+                for (site.caps.items) |local| {
+                    if (same(local.name, cap.name)) break;
+                } else try c.evalBinding(site, path.items, .{ .name = cap.name, .source = @intCast(i), .from_cap = true, .resolved = true, .readonly = cap.readonly, .function_name = cap.function_name });
+            }
+        }
+    }
+
+    fn evalBinding(c: *Compiler, site: *Func, path: []const *Func, binding: Cap) Error!void {
+        var cap = binding;
+        var depth = path.len;
+        while (depth > 0) {
+            depth -= 1;
+            const f = path[depth];
+            for (f.caps.items, 0..) |existing, i| {
+                if (same(existing.name, cap.name)) {
+                    cap.source = @intCast(i);
+                    break;
+                }
+            } else {
+                if (f.caps.items.len >= std.math.maxInt(u16)) return c.fail(f.pos, "too many captures");
+                try f.caps.append(c.alloc(), cap);
+                cap.source = @intCast(f.caps.items.len - 1);
+            }
+            cap.from_cap = true;
+        }
+        if (site.caps.items.len >= std.math.maxInt(u16)) return c.fail(site.pos, "too many captures");
+        try site.caps.append(c.alloc(), cap);
+        const flags = @as(u8, @intFromBool(binding.catch_binding)) * 8 +
+            @as(u8, @intFromBool(binding.function_name)) * 4 +
+            @as(u8, @intFromBool(binding.blocks_var)) * 2 + @intFromBool(binding.readonly);
+        try site.consts.append(c.alloc(), .{ .number = @floatFromInt(flags) });
+    }
+
+    // Annex B.3.2 checks the hypothetical var after all lexical declarations are known.
+    fn bindBlockFunction(c: *Compiler, body: *Scope, candidate: BlockFunction) Error!void {
+        const name = candidate.name;
+        var scope = candidate.block.parent.?;
+        while (scope != body) : (scope = scope.parent.?) {
+            if (scope.names.get(name)) |id| if (scope.catch_param != id) return;
+        }
+        // FunctionDeclarationInstantiation checks formal names, not the extra implicit
+        // arguments binding. Reuse that binding when the block declaration executes.
+        const implicit = if (same(name, "arguments")) body.func.args_decl else null;
+        if (body.holds_vars) {
+            if (body.parent.?.names.get(name)) |id| if (id != implicit) return;
+        }
+        if (body.parent == null and c.eval_environment != null) {
+            for (body.func.caps.items) |cap| {
+                if (cap.blocks_var and same(cap.name, name)) return;
+            }
+        }
+        if (body.names.get(name)) |id| switch (body.func.decls.items[id].kind) {
+            .@"var", .function => {},
+            .let => if (id != implicit) return,
+            else => return,
+        };
+        const d = body.names.get(name) orelse implicit orelse try c.declare(body, name, .@"var", c.tok.start);
+        const code = body.func.code.items;
+        if (body.parent == null and c.eval_environment != null) {
+            // Reuse the eval variable store, including writes to a caller's parameter.
+            const end = c.here();
+            const depth = c.func.depth;
+            c.func.depth = 1;
+            try c.emitInit(d);
+            const bytes = body.func.code.items;
+            assert(bytes.len - end <= 8);
+            @memcpy(bytes[candidate.store..][0 .. bytes.len - end], bytes[end..]);
+            body.func.code.shrinkRetainingCapacity(end);
+            c.func.depth = depth;
+            return;
+        }
+        code[candidate.store] = @backingInt(Op.ref_init);
+        std.mem.writeInt(u16, code[candidate.store + 1 ..][0..2], d, .little);
+    }
+
     fn resolve(c: *Compiler, s: *Scope, index: u32) Error!void {
         const ref = c.refs.items[index];
+        if (ref.access == .delete) {
+            // A lexical reference cannot be deleted. Do not read its value, even in the TDZ.
+            const code = ref.func.code.items[ref.at..];
+            if (s.names.get(ref.name)) |id| {
+                if (!s.func.decls.items[id].global) {
+                    code[0] = @backingInt(Op.push_false);
+                    @memset(code[1..3], @backingInt(Op.nop));
+                    return;
+                }
+            } else if (s.parent) |parent| return parent.refs.append(c.alloc(), index);
+            std.mem.writeInt(u16, code[1..3], try c.withFunc(ref.func, ref.name), .little);
+            return;
+        }
         if (s.names.get(ref.name)) |d| {
             const decl = &s.func.decls.items[d];
             assert(std.mem.eql(u8, decl.name, ref.name));
@@ -774,6 +975,8 @@ pub const Compiler = struct {
                 assert(ref.func == s.func);
                 const placeholder: Op = @fromBackingInt(ref.func.code.items[ref.at]);
                 const is_write = ref.access == .set;
+                // Only the checked store distinguishes an assignment from initialization.
+                if (is_write and decl.kind == .let and ref.at < decl.init_at) decl.captured = true;
                 const op: Op = if (is_write and decl.kind == .@"const") .throw_const_assign else if (placeholder == .typeof_global) .ref_get else placeholder;
                 ref.func.code.items[ref.at] = @backingInt(op);
                 if (op == .throw_const_assign) {
@@ -781,6 +984,22 @@ pub const Compiler = struct {
                 } else std.mem.writeInt(u16, ref.func.code.items[ref.at + 1 ..][0..2], d, .little);
             }
             return;
+        }
+        if (s.parent == null and c.eval_scope != 0) {
+            for (s.func.caps.items, 0..) |cap, i| {
+                if (!same(cap.name, ref.name)) continue;
+                const capture_index: u16 = @intCast(i);
+                if (ref.is_cap) {
+                    ref.func.caps.items[ref.cap] = .{ .name = ref.name, .source = capture_index, .from_cap = true, .resolved = true };
+                } else {
+                    const code = ref.func.code.items;
+                    const is_write = ref.access == .set;
+                    code[ref.at] = @backingInt(@as(Op, if (is_write) .set_cap else .get_cap));
+                    if (is_write) try ref.func.cap_writes.append(c.alloc(), ref.at);
+                    std.mem.writeInt(u16, code[ref.at + 1 ..][0..2], capture_index, .little);
+                }
+                return;
+            }
         }
         const parent = s.parent orelse return c.resolveGlobal(ref);
         if (s.is_body) {
@@ -913,6 +1132,21 @@ pub const Compiler = struct {
             } else if (decl.global) {
                 const create: Op = if (decl.kind == .let) .declare_let else .declare_const;
                 try c.emitU16(create, try c.nameConst(decl.name));
+            } else if (s.parent == null and c.eval_environment != null and s.func.non_strict and
+                (decl.kind == .@"var" or decl.kind == .function))
+            {
+                // A catch parameter receives the initializer but does not own the var.
+                if (c.existingVar(decl.name)) |id| if (!s.func.caps.items[id].catch_binding) continue;
+                const key = try c.nameConst(decl.name);
+                try c.emitU16(.push_const, key);
+                try c.emitU16(.get_cap, c.eval_environment.?);
+                try c.emit(.in);
+                const present = try c.emitJump(.jump_true);
+                try c.emitU16(.get_cap, c.eval_environment.?);
+                try c.emit(.push_undefined);
+                try c.emitU16(.set_field, key);
+                try c.emit(.pop);
+                c.patch(present);
             } else if (decl.kind == .@"var") {
                 // A captured `var` lives in a box, which the entry makes before it holds
                 // `undefined`, or the value of the parameter it repeats (10.2.11 step 28.f).
@@ -954,6 +1188,13 @@ pub const Compiler = struct {
     /// scope of `f` has closed and its captures are known.
     pub fn finish(c: *Compiler, f: *Func) Error!void {
         const code = f.code.items;
+        if (f.args_decl != null and f.non_strict and f.simple) {
+            code[f.args_at] = @backingInt(Op.mapped_args);
+            // Only the last occurrence of a duplicate parameter owns a binding.
+            for (f.decls.items[0..f.nparams], 0..) |*param, i| {
+                if (f.body.?.names.get(param.name) == @as(u16, @intCast(i))) param.captured = true;
+            }
+        }
         var pc: u32 = 0;
         while (pc < code.len) {
             const op: Op = @fromBackingInt(code[pc]);
@@ -1037,24 +1278,39 @@ pub const Compiler = struct {
             if (f.code.items[at] == @backingInt(Op.set_global)) continue;
             assert(f.code.items[at] == @backingInt(Op.set_cap));
             const index = std.mem.readInt(u16, f.code.items[at + 1 ..][0..2], .little);
-            if (!capIsConst(f, index)) continue;
+            switch (captureWrite(f, index)) {
+                .write => continue,
+                .ignore => {
+                    f.code.items[at] = @backingInt(Op.pop);
+                    @memset(f.code.items[at + 1 ..][0..2], @backingInt(Op.nop));
+                    continue;
+                },
+                .reject => {},
+            }
             const name = try c.withFunc(f, f.caps.items[index].name);
             f.code.items[at] = @backingInt(Op.throw_const_assign);
             std.mem.writeInt(u16, f.code.items[at + 1 ..][0..2], name, .little);
         }
     }
 
-    /// Whether capture `index` of `f` reaches a `const` declaration through the captures of
-    /// the functions that enclose it.
-    fn capIsConst(f: *Func, index: u16) bool {
+    /// Named function expressions have a non-strict immutable binding (ECMA-262 15.2.5).
+    fn captureWrite(f: *Func, index: u16) enum { write, ignore, reject } {
         var func = f;
         var i = index;
         var depth: u32 = 0;
         while (depth < 1 << 16) : (depth += 1) {
             const cap = func.caps.items[i];
-            if (!cap.resolved or cap.source == std.math.maxInt(u16)) return false;
+            if (!cap.resolved or cap.source == std.math.maxInt(u16)) return .write;
+            if (func.parent == null) {
+                if (cap.function_name and f.non_strict) return .ignore;
+                return if (cap.readonly) .reject else .write;
+            }
             const outer = func.body.?.parent.?.func;
-            if (!cap.from_cap) return outer.decls.items[cap.source].kind == .@"const";
+            if (!cap.from_cap) {
+                const d = outer.decls.items[cap.source];
+                if (d.function_name and f.non_strict) return .ignore;
+                return if (d.kind == .@"const") .reject else .write;
+            }
             func = outer;
             i = cap.source;
         }
@@ -1062,6 +1318,17 @@ pub const Compiler = struct {
     }
 
     fn writeFunc(c: *Compiler, f: *Func, cells: []const u32) Error!u32 {
+        // A declaration later in the body shadows the outer object environment even
+        // before the declaration runs. Only the ordinary lexical fallback may execute.
+        for (f.lookups.items) |lookup| {
+            var scope = lookup.scope;
+            while (scope != lookup.env) : (scope = scope.parent.?) {
+                if (!scope.names.contains(lookup.name)) continue;
+                const delta = lookup.miss - lookup.skip - 4;
+                std.mem.writeInt(u32, f.code.items[lookup.skip..][0..4], delta, .little);
+                break;
+            }
+        }
         try c.patchConstCaps(f);
         try peephole.optimize(c.alloc(), &f.code, &f.lines);
         const regs = @import("registers.zig");
@@ -1155,12 +1422,12 @@ pub const Compiler = struct {
             .text_end = f.text_end,
             .text = c.text_cell,
         };
-        // A dynamic function without `"use strict"` binds `this` as sloppy code does
-        // (`vm.code_sloppy_this`).
-        const is_dynamic = f.parent != null and f.parent.?.parent == null;
-        if (c.dynamic) |d| if (d.sloppy_this and is_dynamic) {
-            cell.flags |= (1 << 10) | (1 << 14);
-        };
+        // Only an eval site's metadata needs the enclosing field restriction.
+        if (f.is_initializer and !f.is_method) cell.flags |= 1 << 13;
+        if (f.non_strict) {
+            cell.flags |= 1 << 14;
+            if (f.parent != null and !f.is_arrow) cell.flags |= 1 << 10;
+        }
         return at;
     }
 };
@@ -1169,7 +1436,8 @@ pub const Compiler = struct {
 /// of the object and key on the stack. A `value` is already on the stack.
 const Target = union(enum) {
     value,
-    name: struct { name: []const u8, at: u32, grouped: bool = false },
+    call_result,
+    name: struct { name: []const u8, at: u32, grouped: bool = false, resolved: bool = false },
     field: u16,
     elem,
     /// Parentheses preserve the receiver, but end the short-circuit region.
@@ -1261,7 +1529,7 @@ fn isReserved(name: []const u8) bool {
 /// this checks inline before comparing the rest.
 /// Whether strict code may not bind or assign `name`: `eval` and `arguments`.
 fn strictReserved(name: []const u8) bool {
-    return same(name, "eval") or same(name, "arguments");
+    return same(name, "eval") or same(name, "arguments") or isReserved(name);
 }
 
 inline fn same(a: []const u8, b: []const u8) bool {
@@ -1963,7 +2231,7 @@ const Parser = struct {
     /// A function's own name, held to `bindingName`'s rules, with the text for
     /// `eval` and `arguments`.
     fn functionName(p: Parser) Error![]const u8 {
-        if (strictReserved(p.text())) {
+        if (!p.c.sloppy() and strictReserved(p.text())) {
             return p.c.fail(p.c.tok.start, "invalid function name in strict code");
         }
         return p.bindingName();
@@ -2094,18 +2362,21 @@ pub fn compile(
         .type_work = if (typescript) @as(u32, @intCast(src.len)) *| 16 +| 256 else 0,
         .is_script = kind.isScript(),
     };
+    c.lex.module = c.is_module;
     defer c.arena.deinit();
     const p: Parser = .{ .c = &c };
     try p.advance();
     if (!typescript and c.typed) return c.fail(0, "TypeScript unavailable");
     // A turn's closures can outlive the host's input and their source slot. Retain one
     // copy on the heap with the code, as for dynamic functions and linked modules.
-    if (c.is_script and kind != .script) {
+    const async_top = kind != .script and kind != .classic_script;
+    if (c.is_script and async_top) {
         c.text_cell = try heap.rawCell(.bytes, @intCast(src.len));
         heap.header(c.text_cell).len = @intCast(src.len);
         @memcpy(heap.raw(u8, c.text_cell)[0..src.len], src);
     }
-    const top = try openTop(&c, kind != .script);
+    const top = try openTop(&c, async_top);
+    top.non_strict = kind == .classic_script and !useStrict(src);
     while (c.tok.kind != .eof) try statement(p);
     try c.emit(.push_undefined);
     try c.emit(.ret);
@@ -2156,6 +2427,7 @@ pub fn compileModule(
         .is_module = true,
         .referrer = referrer,
     };
+    c.lex.module = true;
     defer c.arena.deinit();
     return moduleTop(&c, meta) catch |err| {
         // A printed message lives in the arena, which the deferred `deinit` frees.
@@ -2250,7 +2522,12 @@ fn writeMeta(c: *Compiler, top: *const Func, out: *std.ArrayList(u8)) Error!void
         try jsonString(gpa, out, r.specifier);
         try out.append(gpa, ',');
         if (r.type) |t| try jsonString(gpa, out, t) else try out.appendSlice(gpa, "null");
-        try out.appendSlice(gpa, if (r.unsupported) ",true]" else ",false]");
+        try out.appendSlice(gpa, if (r.unsupported) ",true" else ",false");
+        try out.appendSlice(gpa, switch (r.phase) {
+            .evaluation => "]",
+            .deferred => ",true]",
+            .source => ",false,true]",
+        });
     }
     try out.appendSlice(gpa, "],\"imports\":[");
     for (m.imports.items, 0..) |e, i| {
@@ -2374,9 +2651,8 @@ pub fn compileFunction(
 }
 
 /// Compiles indirect eval or a host script. Only a script shares lexical declarations.
-/// Strict eval keeps all declarations local to the call. The top function returns
-/// the value of the last expression statement it ran. Statements that ECMA-262 gives an empty
-/// completion, such as an `if` whose test fails, leave the previous value.
+/// Strict eval keeps all declarations local to the call. Empty statements preserve
+/// the previous value. Control statements apply UpdateEmpty with undefined.
 pub fn compileEval(
     gpa: std.mem.Allocator,
     heap: *Heap,
@@ -2385,6 +2661,7 @@ pub fn compileEval(
     text: u32,
     message: []u8,
     script: bool,
+    eval_scope: u32,
 ) Error!u32 {
     var c: Compiler = .{
         .gpa = gpa,
@@ -2397,7 +2674,8 @@ pub fn compileEval(
         .text_cell = text,
         .completion = true,
         .is_script = script,
-        .sloppy_eval = !useStrict(src),
+        .sloppy_eval = eval_scope == 0 and !useStrict(src),
+        .eval_scope = eval_scope,
     };
     defer c.arena.deinit();
     return evalTop(&c) catch |err| {
@@ -2415,10 +2693,61 @@ fn evalTop(c: *Compiler) Error!u32 {
     const p: Parser = .{ .c = c };
     try p.advance();
     const top = try openTop(c, false);
+    top.non_strict = c.sloppy_eval;
+    if (c.eval_scope != 0) {
+        const scope = c.heap.code(c.eval_scope);
+        top.non_strict = scope.flags & (1 << 14) != 0 and !useStrict(c.lex.src);
+        top.is_method = scope.flags & (1 << 3) != 0;
+        top.is_initializer = scope.flags & (1 << 13) != 0;
+        if (top.is_initializer) top.is_method = true;
+        top.lexical_super = top.is_method;
+        // A direct eval in a derived constructor shares its receiver box like an arrow.
+        top.lexical_call = scope.flags & (1 << 12) != 0;
+        top.is_arrow = top.lexical_call;
+        const names = c.heap.raw(Value, scope.names);
+        const descriptors = c.heap.raw(u32, scope.caps);
+        const flags = c.heap.raw(Value, scope.consts);
+        for (0..scope.ncaps) |i| {
+            var text: std.Io.Writer.Allocating = .init(c.alloc());
+            c.heap.writeUtf8(names[i].payload(), &text.writer) catch return error.OutOfMemory;
+            if (same(text.written(), "this")) _ = top.body.?.names.remove("this");
+            if (c.eval_environment == null and std.mem.startsWith(u8, text.written(), "%eval:")) {
+                c.eval_environment = @intCast(i);
+                top.body.?.with_object = text.written();
+                top.body.?.eval_object = true;
+                c.with_depth += 1;
+            }
+            try top.caps.append(c.alloc(), .{
+                .name = text.written(),
+                .source = @intCast(descriptors[i] >> 1),
+                .from_cap = descriptors[i] & 1 != 0,
+                .readonly = @mod(flags[i].asNumber(), 2) == 1,
+                .blocks_var = @mod(flags[i].asNumber(), 4) >= 2,
+                .function_name = @mod(flags[i].asNumber(), 8) >= 4,
+                .catch_binding = flags[i].asNumber() >= 8,
+                .resolved = true,
+            });
+        }
+        // A script block adds lexical captures but no variable environment of its own.
+        c.sloppy_eval = top.non_strict and c.eval_environment == null;
+    }
     const d = try c.declare(top.body.?, "%completion", .let, 0);
     try c.emit(.push_undefined);
     try c.emitInit(d);
+    var i = top.caps.items.len;
+    while (i > 0) {
+        i -= 1;
+        const cap = top.caps.items[i];
+        const eval_object = std.mem.startsWith(u8, cap.name, "%eval:");
+        if (eval_object and c.eval_environment.? == i) continue;
+        if (!eval_object and !std.mem.startsWith(u8, cap.name, "%with")) continue;
+        const scope = try c.openScope(false);
+        scope.with_object = cap.name;
+        scope.eval_object = eval_object;
+        c.with_depth += 1;
+    }
     while (c.tok.kind != .eof) try statement(p);
+    while (c.scope != top.body.?) try c.closeScope();
     try c.emitRef("%completion", .get);
     try c.emit(.ret);
     try c.closeScope();
@@ -2426,8 +2755,7 @@ fn evalTop(c: *Compiler) Error!u32 {
     assert(c.nesting == 0);
     const cells = try c.writeCells();
     // A script's `this` is the global object even when the host calls it as a method.
-    c.heap.code(cells[0]).flags |= 1 << 13;
-    if (c.sloppy_eval) c.heap.code(cells[0]).flags |= 1 << 14;
+    if (c.eval_scope == 0) c.heap.code(cells[0]).flags |= 1 << 13;
     if (!c.is_script) c.heap.code(cells[0]).flags |= 1 << 15;
     return cells[0];
 }
@@ -2436,6 +2764,7 @@ fn dynamicTop(c: *Compiler) Error!u32 {
     const p: Parser = .{ .c = c };
     try p.advance();
     const top = try openTop(c, false);
+    top.non_strict = c.dynamic.?.sloppy_this;
     const start = c.tok.start;
     const loc = c.tok.loc;
     const is_async = c.dynamic.?.is_async;
@@ -2603,12 +2932,12 @@ fn statement(p: Parser) Error!void {
         if (!p.is("class")) return c.fail(c.tok.start, "decorators must be followed by a class");
         try classDeclaration(p, true);
     } else if ((c.tok.kind == .ident or c.tok.kind == .escaped_ident) and
-        !isReserved(p.text()) and nextIs(p, ":"))
+        !c.reservedName(p.text()) and nextIs(p, ":"))
     {
         try labeledStatement(p);
     } else if (c.tok.kind == .ident) {
         const word = p.text();
-        if (std.mem.eql(u8, word, "let") or std.mem.eql(u8, word, "const") or
+        if (letDeclaration(p) or std.mem.eql(u8, word, "const") or
             std.mem.eql(u8, word, "var"))
         {
             try declaration(p);
@@ -2648,13 +2977,16 @@ fn statement(p: Parser) Error!void {
             try p.expect("(");
             try expression(p);
             try p.expect(")");
-            try c.emit(.to_object);
-            try c.emit(.pop);
-            // An empty body resolves no names against the object environment.
-            if (!try p.eat(";")) {
-                try p.expect("{");
-                try p.expect("}");
-            }
+            try c.emit(.with_object);
+            try resetCompletion(p);
+            const scope = try c.openScope(false);
+            const hidden = try c.alloc().print("%with{d}", .{c.tok.start});
+            scope.with_object = hidden;
+            try c.emitInit(try c.declare(scope, hidden, .let, c.tok.start));
+            c.with_depth += 1;
+            try substatement(p);
+            c.with_depth -= 1;
+            try c.closeScope();
         } else if (std.mem.eql(u8, word, "class")) {
             try classDeclaration(p, false);
         } else if (same(word, "import") or same(word, "export")) {
@@ -2692,6 +3024,9 @@ fn importMeta(p: Parser) Error!Target {
     const c = p.c;
     try p.advance();
     try p.expect(".");
+    if (p.is("defer")) return importCall(p, .import_defer);
+    if (p.is("source")) return importCall(p, .import_source);
+    if (!c.is_module) return p.unexpected();
     if (c.tok.kind != .ident or !same(p.text(), "meta")) return p.unexpected();
     try p.advance();
     if (c.meta.meta_decl == null) {
@@ -2707,7 +3042,7 @@ fn importMeta(p: Parser) Error!Target {
 
 /// `import(specifier [, options])` (ECMA-262 13.3.10): `[specifier, options, referrer] ->
 /// [promise]`, where the referrer is the key of the module the call is in, or null.
-fn importCall(p: Parser) Error!Target {
+fn importCall(p: Parser, op: Op) Error!Target {
     const c = p.c;
     try p.advance();
     try p.expect("(");
@@ -2719,7 +3054,7 @@ fn importCall(p: Parser) Error!Target {
     } else try c.emit(.push_undefined);
     try p.expect(")");
     if (c.referrer) |r| try c.emitU16(.push_const, try c.nameConst(r)) else try c.emit(.push_null);
-    try c.emit(.import_call);
+    try c.emit(op);
     return .value;
 }
 
@@ -2762,11 +3097,23 @@ fn moduleImport(p: Parser) Error!void {
         return p.semicolon();
     }
     var bindings: std.ArrayList(ImportBinding) = .empty;
+    const deferred = p.is("defer") and nextIs(p, "*");
+    if (deferred) try p.advance();
+    if (p.is("source") and !nextIs(p, ",")) {
+        const saved = p.save();
+        try p.advance();
+        if (nextIs(p, "from")) {
+            const at = c.tok.start;
+            const local = try p.bindingName();
+            return importFrom(p, &.{.{ .local = local, .name = try c.utf16("default"), .at = at }}, .source);
+        }
+        p.restore(saved);
+    }
     if (!p.is("{") and !p.is("*")) {
         const at = c.tok.start;
         const local = try p.bindingName();
         try bindings.append(c.alloc(), .{ .local = local, .name = try c.utf16("default"), .at = at });
-        if (!try p.eat(",")) return importFrom(p, bindings.items);
+        if (!try p.eat(",")) return importFrom(p, bindings.items, .evaluation);
         if (!p.is("{") and !p.is("*")) return p.unexpected();
     }
     if (try p.eat("*")) {
@@ -2774,15 +3121,15 @@ fn moduleImport(p: Parser) Error!void {
         const at = c.tok.start;
         try bindings.append(c.alloc(), .{ .local = try p.bindingName(), .name = null, .at = at });
     } else try namedImports(p, &bindings);
-    return importFrom(p, bindings.items);
+    return importFrom(p, bindings.items, if (deferred) .deferred else .evaluation);
 }
 
 /// `from 'specifier'` and the end of an import declaration, which binds `bindings` as
 /// immutable declarations of the module's top level.
-fn importFrom(p: Parser, bindings: []const ImportBinding) Error!void {
+fn importFrom(p: Parser, bindings: []const ImportBinding, phase: Phase) Error!void {
     const c = p.c;
     try expectWord(p, "from");
-    const request = try moduleRequest(p);
+    const request = try phasedRequest(p, phase);
     try p.semicolon();
     assert(request < c.meta.requests.items.len);
     const top = c.funcs.items[0].body.?;
@@ -2853,12 +3200,16 @@ fn exportName(p: Parser) Error![]const u16 {
 /// The module specifier at the current token and its `with` clause: the index of the
 /// request, which repeats share (ECMA-262 16.2.1.3, ModuleRequests).
 fn moduleRequest(p: Parser) Error!u16 {
+    return phasedRequest(p, .evaluation);
+}
+
+fn phasedRequest(p: Parser, phase: Phase) Error!u16 {
     const c = p.c;
-    var request: Request = .{ .specifier = try stringToken(p), .type = null, .unsupported = false };
+    var request: Request = .{ .specifier = try stringToken(p), .type = null, .unsupported = false, .phase = phase };
     if (p.is("with")) try attributes(p, &request);
     for (c.meta.requests.items, 0..) |r, i| {
         if (!std.mem.eql(u16, r.specifier, request.specifier)) continue;
-        if (r.unsupported != request.unsupported) continue;
+        if (r.unsupported != request.unsupported or r.phase != phase) continue;
         const same_type = if (r.type) |t| (request.type != null and std.mem.eql(u16, t, request.type.?)) else request.type == null;
         if (same_type) return @intCast(i);
     }
@@ -3050,13 +3401,27 @@ fn isAsyncFunction(p: Parser) bool {
 
 fn block(p: Parser) Error!void {
     try p.expect("{");
+    if (try p.eat("}")) return;
     _ = try p.c.openScope(false);
     try statementList(p);
     try p.c.closeScope();
     try p.expect("}");
 }
 
-/// `let`, `const`, or `var` with one or more bindings.
+/// In a non-strict script `let` can also start an expression.
+fn letDeclaration(p: Parser) bool {
+    if (!p.is("let")) return false;
+    if (!p.c.sloppy()) return true;
+    const saved = p.save();
+    defer p.restore(saved);
+    p.advance() catch {
+        p.forget(saved);
+        return false;
+    };
+    return p.is("[") or p.is("{") or p.c.tok.kind == .escaped_ident or
+        (p.c.tok.kind == .ident and !p.is("in") and !p.is("instanceof"));
+}
+
 fn declaration(p: Parser) Error!void {
     const word = p.text();
     const kind: DeclKind = if (word[0] == 'l') .let else if (word[0] == 'c') .@"const" else .@"var";
@@ -3080,6 +3445,16 @@ fn declaration(p: Parser) Error!void {
             try Ts.annotation(p);
         }
         if (try p.eat("=")) {
+            if (kind == .@"var" and p.c.with_depth != 0) {
+                const at = t.start;
+                _ = try p.c.declare(bindingScope(p, kind), name, kind, at);
+                const target = try resolveTarget(p.c, .{ .name = .{ .name = name, .at = at } });
+                if (simple) try namedValue(p, name) else try assignment(p);
+                try store(p, target);
+                try p.c.emit(.pop);
+                if (!try p.eat(",")) break;
+                continue;
+            }
             if (simple) try namedValue(p, name) else try assignment(p);
         } else if (kind == .@"const") {
             return p.c.fail(p.c.tok.start, "missing initializer for variable");
@@ -3177,18 +3552,35 @@ fn bindingScope(p: Parser, kind: DeclKind) *Scope {
     return s;
 }
 
+/// Annex B.3.4 hoists the var but assigns through the innermost catch parameter.
+fn bindName(p: Parser, name: []const u8, kind: DeclKind, at: u32) Error!void {
+    const c = p.c;
+    if ((kind == .let or kind == .@"const") and same(name, "let")) return c.fail(at, "invalid lexical binding");
+    const target = bindingScope(p, kind);
+    const d = try c.declare(target, name, kind, at);
+    if (kind == .@"var" and try objectRef(c, name, .set, false)) return c.emit(.pop);
+    var scope = c.scope;
+    while (scope != target) : (scope = scope.parent.?) {
+        assert(kind == .@"var");
+        assert(scope.func == c.func);
+        if (scope.catch_param) |id| {
+            if (same(c.func.decls.items[id].name, name)) return c.emitU16(.ref_set, id);
+        }
+    }
+    try c.emitInit(d);
+}
+
 /// Binds the value on the stack to a pattern, declaring its names as `kind`, and pops it.
 fn bindPattern(p: Parser, kind: DeclKind) Error!void {
     const c = p.c;
     try c.enter();
     defer c.leave();
+    if (kind == .assign and !(try nestedTarget(p))) return assignTarget(p);
     if (p.is("[")) return arrayPattern(p, kind);
     if (p.is("{")) return objectPattern(p, kind);
-    if (kind == .assign) return assignTarget(p);
     const at = c.tok.start;
     const name = try p.bindingNameOf(kind == .param);
-    const d = try c.declare(bindingScope(p, kind), name, kind, at);
-    try c.emitInit(d);
+    try bindName(p, name, kind, at);
 }
 
 /// Stores the value on the stack into the target an assignment pattern names, and pops it.
@@ -3202,7 +3594,7 @@ fn assignTarget(p: Parser) Error!void {
             try c.emit(.rot3);
             try c.emit(.rot3);
         },
-        .value, .optional => return c.fail(c.tok.start, "invalid destructuring target"),
+        .value, .call_result, .optional => return c.fail(c.tok.start, "invalid destructuring target"),
     }
     try store(p, t);
     try c.emit(.pop);
@@ -3327,7 +3719,17 @@ fn bindElement(p: Parser, kind: DeclKind, source: ElementSource) Error!void {
     var target: ?Target = null;
     var saved: [2]u16 = undefined;
     var count: u32 = 0;
-    if (kind == .assign and !try nestedTarget(p)) {
+    if (kind == .@"var" and c.with_depth != 0 and c.tok.kind == .ident and source != .rest) {
+        const at = c.tok.start;
+        const name = try p.bindingName();
+        _ = try c.declare(bindingScope(p, kind), name, kind, at);
+        target = try resolveTarget(c, .{ .name = .{ .name = name, .at = at } });
+        if (target.?.name.resolved) {
+            count = 1;
+            saved[0] = try c.declare(c.scope, "", .internal, 0);
+            try c.emitInit(saved[0]);
+        }
+    } else if (kind == .assign and !try nestedTarget(p)) {
         // A plain identifier produces no code before the step that captures `next`.
         if (source == .step or source == .rest) {
             const simple = c.tok.kind == .ident and
@@ -3369,8 +3771,7 @@ fn bindElement(p: Parser, kind: DeclKind, source: ElementSource) Error!void {
     const at = p.c.tok.start;
     const name = try p.bindingName();
     try defaultValue(p, name);
-    const d = try p.c.declare(bindingScope(p, kind), name, kind, at);
-    try p.c.emitInit(d);
+    try bindName(p, name, kind, at);
 }
 
 /// Whether the object pattern after its `{` ends in a rest element.
@@ -3410,7 +3811,7 @@ fn objectPattern(p: Parser, kind: DeclKind) Error!void {
         if (try p.eat("[")) {
             try assignment(p);
             try p.expect("]");
-            if (kind == .assign or has_rest) try c.emit(.to_property_key);
+            if (kind == .assign or has_rest or c.with_depth != 0) try c.emit(.to_property_key);
             if (has_rest) {
                 // `obj obj key` to `key obj obj key`, which keeps the key for the rest.
                 try c.emit(.dup);
@@ -3430,12 +3831,12 @@ fn objectPattern(p: Parser, kind: DeclKind) Error!void {
                 if (!is_name) return p.unexpected();
                 const name = c.lex.src[at..c.prev_end];
                 // The engine names every shorthand `eval` or `arguments` a destructuring target.
-                if (strictReserved(name)) {
+                if (!c.sloppy() and strictReserved(name)) {
                     return c.fail(c.tok.start, "invalid destructuring target");
                 }
                 // ECMA-262 14.3.3 and 13.15.5: a shorthand binds an identifier, never a
                 // reserved word, and `await` only where it is no keyword.
-                if (isReserved(name) or (same(name, "await") and awaitReserved(c))) {
+                if (c.reservedName(name) or (same(name, "await") and awaitReserved(c))) {
                     return c.fail(at, "invalid destructuring target");
                 }
                 try defaultValue(p, name);
@@ -3443,8 +3844,7 @@ fn objectPattern(p: Parser, kind: DeclKind) Error!void {
                     try store(p, .{ .name = .{ .name = name, .at = at } });
                     try c.emit(.pop);
                 } else {
-                    const d = try c.declare(bindingScope(p, kind), name, kind, at);
-                    try c.emitInit(d);
+                    try bindName(p, name, kind, at);
                 }
             }
         }
@@ -3471,37 +3871,63 @@ fn propertyKey(p: Parser) Error!u16 {
     return key;
 }
 
+// ECMA-262 UpdateEmpty, as in djs 21eda41a, compiler/stmt.rs. Reset outside the loop
+// so an empty iteration preserves the last value from an earlier iteration.
+fn resetCompletion(p: Parser) Error!void {
+    if (!p.c.completion or p.c.func.parent != null) return;
+    try p.c.emit(.push_undefined);
+    try p.c.emitRef("%completion", .set);
+}
+
 fn ifStatement(p: Parser) Error!void {
     const c = p.c;
+    try resetCompletion(p);
     try p.advance();
     try p.expect("(");
     try expression(p);
     try p.expect(")");
     const skip = try c.emitJump(.jump_false);
-    try substatement(p);
+    try ifBranch(p);
     if (p.is("else")) {
         try p.advance();
         const over = try c.emitJump(.jump);
         c.patch(skip);
-        try substatement(p);
+        try ifBranch(p);
         c.patch(over);
     } else c.patch(skip);
+}
+
+fn ifBranch(p: Parser) Error!void {
+    if (!p.c.sloppy() or !p.is("function") or nextIs(p, "*")) return substatement(p);
+    _ = try p.c.openScope(false);
+    try statement(p);
+    try p.c.closeScope();
 }
 
 /// Whether a declaration starts here, which a single-statement context refuses (ECMA-262 14.6,
 /// 14.7, and 14.13): `let`, `const`, a function, a class, or an async function.
 fn declarationStarts(p: Parser) bool {
-    if (p.is("let") or p.is("const") or p.is("function") or p.is("class")) return true;
+    if (p.is("let")) return !p.c.sloppy() or nextIs(p, "[");
+    if (p.is("const") or p.is("function") or p.is("class")) return true;
     return p.is("async") and isAsyncFunction(p);
 }
 
 /// A statement in the body of `if`, a loop, or a label: a lexical declaration needs a block.
 fn substatement(p: Parser) Error!void {
+    if (p.c.sloppy() and p.c.tok.kind == .ident and nextIs(p, ":")) {
+        const saved = p.save();
+        while (p.c.tok.kind == .ident and nextIs(p, ":")) {
+            try p.advance();
+            try p.advance();
+        }
+        if (p.is("function")) return p.c.fail(p.c.tok.start, "invalid labelled function");
+        p.restore(saved);
+    }
     if (declarationStarts(p)) {
         return p.c.fail(p.c.tok.start, "lexical declaration cannot appear in a single-statement context");
     }
     _ = try p.c.openScope(false);
-    try statement(p);
+    if (p.is("let")) try expressionStatement(p) else try statement(p);
     try p.c.closeScope();
 }
 
@@ -3525,6 +3951,7 @@ fn popLoop(p: Parser, loop: *Loop, continue_target: u32) void {
 
 fn whileStatement(p: Parser) Error!void {
     const c = p.c;
+    try resetCompletion(p);
     try p.advance();
     const top = c.here();
     try p.expect("(");
@@ -3540,6 +3967,7 @@ fn whileStatement(p: Parser) Error!void {
 
 fn doStatement(p: Parser) Error!void {
     const c = p.c;
+    try resetCompletion(p);
     try p.advance();
     const top = c.here();
     const loop = try pushLoop(p, 0, false);
@@ -3558,6 +3986,7 @@ fn doStatement(p: Parser) Error!void {
 
 fn forStatement(p: Parser) Error!void {
     const c = p.c;
+    try resetCompletion(p);
     const loc = c.tok.loc;
     try p.advance();
     if (p.is("await")) {
@@ -3588,11 +4017,35 @@ fn forStatement(p: Parser) Error!void {
         try c.closeScope();
         return;
     }
-    if (p.is("let") or p.is("const") or p.is("var")) {
+    if (letDeclaration(p) or p.is("const") or p.is("var")) {
         kind = if (p.is("let")) .let else if (p.is("const")) .@"const" else .@"var";
         try p.advance();
         const binding = p.save();
         try skipPattern(p);
+        if (p.is("=")) {
+            try p.advance();
+            const init = p.save();
+            if (try forTargetAhead(p) and p.is("in")) {
+                if (!c.sloppy() or kind != .@"var" or binding.tok.kind != .ident)
+                    return c.fail(c.tok.start, "invalid for-in initializer");
+                const previous = c.for_separator;
+                c.for_separator = c.tok.start;
+                p.restore(init);
+                try namedValue(p, c.lex.src[binding.tok.start..binding.tok.end]);
+                c.for_separator = previous;
+                if (!p.is("in")) return p.unexpected();
+                const end = p.save();
+                p.restore(binding);
+                try bindPattern(p, .@"var");
+                p.restore(end);
+                try forEach(p, binding, .@"var", loc);
+                return c.closeScope();
+            }
+            p.restore(start);
+            try forInit(p);
+            try forClassic(p, head);
+            return c.closeScope();
+        }
         if (p.is("of") or p.is("in")) {
             try forEach(p, binding, kind.?, loc);
             try c.closeScope();
@@ -3603,7 +4056,7 @@ fn forStatement(p: Parser) Error!void {
         try forClassic(p, head);
         try c.closeScope();
         return;
-    } else if (c.tok.kind == .ident and !isReserved(p.text())) {
+    } else if (c.tok.kind == .ident and !c.reservedName(p.text())) {
         const binding = p.save();
         const is_async = p.is("async");
         _ = try p.identName();
@@ -3617,7 +4070,9 @@ fn forStatement(p: Parser) Error!void {
     }
     p.restore(start);
     // Any other target, such as `o[k]`, `a.b`, or `[x, y]`, ends at a top-level `of` or `in`.
+    const starts_let = p.is("let");
     if (try forTargetAhead(p)) {
+        if (starts_let and p.is("of")) return c.fail(c.tok.start, "invalid for-of left-hand side");
         try forEach(p, start, .assign, loc);
         try c.closeScope();
         return;
@@ -3630,7 +4085,13 @@ fn forStatement(p: Parser) Error!void {
 
 fn forInit(p: Parser) Error!void {
     if (try p.eat(";")) return;
-    if (p.is("let") or p.is("const") or p.is("var")) {
+    if (letDeclaration(p) or p.is("const") or p.is("var")) {
+        const start = p.save();
+        const previous = p.c.for_separator;
+        defer p.c.for_separator = previous;
+        while (!try forTargetAhead(p) and p.is("=")) try p.advance();
+        if (p.is("in")) p.c.for_separator = p.c.tok.start;
+        p.restore(start);
         try declaration(p);
     } else {
         try expression(p);
@@ -3722,7 +4183,7 @@ fn forTargetAhead(p: Parser) Error!bool {
 /// member or name that parentheses may wrap, as in `for ((o.p) of xs)`.
 fn forAssign(p: Parser) Error!void {
     const c = p.c;
-    if (p.is("[") or p.is("{")) return bindPattern(p, .assign);
+    if (try nestedTarget(p)) return bindPattern(p, .assign);
     try c.enter();
     defer c.leave();
     var parens: u32 = 0;
@@ -3735,6 +4196,11 @@ fn forAssign(p: Parser) Error!void {
         .elem, .super_field => {
             try c.emit(.rot3);
             try c.emit(.rot3);
+        },
+        .call_result => {
+            try c.emit(.throw_call_target);
+            try c.emit(.pop);
+            return c.emit(.pop);
         },
         .value, .optional => return c.fail(c.tok.start, "invalid for in/of left hand-side"),
     }
@@ -3767,7 +4233,7 @@ fn forEach(p: Parser, binding: Saved, kind: ?DeclKind, loc: u32) Error!void {
     if (kind == .assign) try forAssign(p) else if (kind) |k| try bindPattern(p, k) else {
         const at = c.tok.start;
         const name = try p.identName();
-        if (strictReserved(name)) return c.fail(at, "invalid lvalue in strict mode");
+        if (!c.sloppy() and strictReserved(name)) return c.fail(at, "invalid lvalue in strict mode");
         try c.emitRef(name, .set);
     }
     // The right side captures distinct bindings that never leave the temporal dead zone.
@@ -4095,8 +4561,9 @@ fn labeledStatement(p: Parser) Error!void {
     try p.expect(":");
     // ECMA-262 14.13.1: strict code has no labelled function declarations, and a label never
     // takes a lexical declaration.
-    if (p.is("function")) return c.fail(c.tok.start, "function declarations can't be labelled");
-    if (declarationStarts(p)) {
+    if (p.is("function")) {
+        if (!c.sloppy() or nextIs(p, "*")) return c.fail(c.tok.start, "function declarations can't be labelled");
+    } else if (declarationStarts(p)) {
         const message = "lexical declaration cannot appear in a single-statement context";
         return c.fail(c.tok.start, message);
     }
@@ -4105,7 +4572,7 @@ fn labeledStatement(p: Parser) Error!void {
     if (takes) return statement(p);
     const loop = try pushLoop(p, 0, false);
     loop.is_label = true;
-    try statement(p);
+    if (p.is("let")) try expressionStatement(p) else try statement(p);
     popLoop(p, loop, c.here());
 }
 
@@ -4134,6 +4601,7 @@ fn leaveTries(p: Parser, outer: u32, from: u32) Error!void {
 
 fn tryStatement(p: Parser) Error!void {
     const c = p.c;
+    try resetCompletion(p);
     try p.advance();
     const finally_jumps = try c.alloc().create(Jumps);
     finally_jumps.* = .empty;
@@ -4153,6 +4621,7 @@ fn tryStatement(p: Parser) Error!void {
     c.patch(catch_handler);
     c.func.depth += 1;
     if (p.is("catch")) {
+        try resetCompletion(p);
         try p.advance();
         try catchClause(p);
     } else try c.emit(.throw);
@@ -4165,7 +4634,14 @@ fn tryStatement(p: Parser) Error!void {
     try c.emitU8(.push_i8, 0);
     c.patch(finally_handler);
     for (finally_jumps.items) |j| c.patch(j);
+    // Only a normal exit from finally restores the try or catch value.
+    const save = c.completion and c.func.parent == null;
+    if (save) {
+        try c.emitRef("%completion", .get);
+        try resetCompletion(p);
+    }
     try block(p);
+    if (save) try c.emitRef("%completion", .set);
     try c.emit(.finally_end);
 }
 
@@ -4196,7 +4672,11 @@ fn catchClause(p: Parser) Error!void {
     const scope = try c.openScope(false);
     if (try p.eat("(")) {
         const simple = c.tok.kind == .ident;
-        try bindPattern(p, .let);
+        if (simple) {
+            const at = c.tok.start;
+            const name = try p.bindingName();
+            try c.emitInit(try c.declare(scope, name, .let, at));
+        } else try bindPattern(p, .let);
         if (typescript and c.typed) try Ts.annotation(p);
         if (simple and scope.decls.items.len == 1) scope.catch_param = scope.decls.items[0];
         try p.expect(")");
@@ -4213,6 +4693,7 @@ fn catchClause(p: Parser) Error!void {
 
 fn switchStatement(p: Parser) Error!void {
     const c = p.c;
+    try resetCompletion(p);
     try p.advance();
     try p.expect("(");
     try expression(p);
@@ -4262,17 +4743,87 @@ fn expression(p: Parser) Error!void {
     }
 }
 
+// Object Environment Records resolve from inside out. The fallback remains a normal
+// lexical reference, including when a closure outlives the `with` statement.
+fn objectRef(c: *Compiler, name: []const u8, access: Access, method: bool) Error!bool {
+    if (c.with_depth == 0) return false;
+    var scope: ?*Scope = c.scope;
+    var exits: std.ArrayList(u32) = .empty;
+    const depth = c.func.depth;
+    environments: while (scope) |s| : (scope = s.parent) {
+        if (s.names.get(name)) |id| {
+            const kind = s.func.decls.items[id].kind;
+            if (s.parent != null or !s.eval_object or !s.func.non_strict or
+                (kind != .@"var" and kind != .function)) break;
+        }
+        const hidden = s.with_object orelse continue;
+        if (s.func.parent == null and c.eval_scope != 0) {
+            // Eval captures arrive innermost first. A nearer local shadows this object.
+            for (s.func.caps.items) |cap| {
+                if (same(cap.name, hidden)) break;
+                if (same(cap.name, name)) break :environments;
+            }
+        }
+        const skip = if (s != c.scope) try c.emitJump(.jump) else null;
+        const key = try c.nameConst(name);
+        try c.emitRef(hidden, .get);
+        try c.emitU16(.push_const, key);
+        try c.emit(.with_has);
+        const miss = try c.emitJump(.jump_false);
+        if (method and s.eval_object) try c.emit(.push_undefined);
+        try c.emitRef(hidden, .get);
+        switch (access) {
+            .get, .typeof => {
+                if (method and !s.eval_object) try c.emit(.dup);
+                try c.emitU16(.push_const, key);
+                try c.emit(.with_get);
+            },
+            .delete => try c.emitU16(.delete_field, key),
+            .set => {
+                try c.emit(.swap);
+                try c.emitU16(.push_const, key);
+                try c.emit(.with_set);
+            },
+            .base => {},
+        }
+        try exits.append(c.alloc(), try c.emitJump(.jump));
+        c.func.depth = depth;
+        c.patch(miss);
+        if (skip) |at| try c.func.lookups.append(c.alloc(), .{
+            .scope = c.scope,
+            .env = s,
+            .name = name,
+            .skip = at,
+            .miss = c.here(),
+        });
+    }
+    if (exits.items.len == 0) return false;
+    if (method) try c.emit(.push_undefined);
+    if (access == .set) try c.emit(.dup);
+    if (access == .base) try c.emit(.push_undefined) else try c.emitRef(name, access);
+    for (exits.items) |exit| c.patch(exit);
+    return true;
+}
+
+// Resolve before the getter or right-hand side can change the environment. An undefined
+// base selects the ordinary lexical store, even if eval introduces a closer binding.
+fn resolveTarget(c: *Compiler, target: Target) Error!Target {
+    var t = target;
+    if (t == .name) t.name.resolved = try objectRef(c, t.name.name, .base, false);
+    return t;
+}
+
 fn materialize(p: Parser, t: Target) Error!void {
     const c = p.c;
     switch (t) {
-        .value => {},
+        .value, .call_result => {},
         .optional => |ref| {
             if (ref.field) |k| try c.emitU16(.get_field, k) else try c.emit(.get_elem);
             for (ref.exits) |j| c.patch(j);
         },
         .name => |n| {
             try c.mark(n.at);
-            try c.emitRef(n.name, .get);
+            if (!try objectRef(c, n.name, .get, false)) try c.emitRef(n.name, .get);
         },
         .field => |k| try c.emitU16(.get_field, k),
         .elem => try c.emit(.get_elem),
@@ -4333,10 +4884,22 @@ fn assignmentRest(p: Parser, t: Target) Error!void {
     assert(c.nesting > 0);
     if (c.tok.kind != .punct) return materialize(p, t);
     const op = p.text();
+    // Annex B evaluates the call and throws before the right side runs.
+    if (t == .call_result) {
+        const assign = for (compound) |entry| {
+            if (same(op, entry[0])) break true;
+        } else same(op, "=");
+        if (assign) {
+            try p.advance();
+            try c.emit(.throw_call_target);
+            try c.emit(.pop);
+            return assignment(p);
+        }
+    }
     if (std.mem.eql(u8, op, "=")) {
         try p.advance();
         if (t == .value or t == .optional) return c.fail(c.tok.start, "invalid assignment left-hand side");
-        if (t == .name and !c.sloppy() and !c.scope.names.contains(t.name.name)) {
+        if (t == .name and c.with_depth == 0 and !c.sloppy() and !c.scope.names.contains(t.name.name)) {
             const lhs = c.here();
             try c.emitU16(.skip2, 0);
             c.func.depth += 1;
@@ -4346,22 +4909,24 @@ fn assignmentRest(p: Parser, t: Target) Error!void {
             c.refs.items[c.refs.items.len - 1].lhs = lhs;
             return;
         }
+        const target = try resolveTarget(c, t);
         if (t == .name and !t.name.grouped) try namedValue(p, t.name.name) else try assignment(p);
-        return store(p, t);
+        return store(p, target);
     }
     for (compound) |entry| {
         if (!std.mem.eql(u8, op, entry[0])) continue;
         try p.advance();
         if (t == .value or t == .optional) return c.fail(c.tok.start, "invalid assignment left-hand side");
-        try loadForUpdate(p, t);
+        const target = try resolveTarget(c, t);
+        try loadForUpdate(p, target);
         try assignment(p);
         try c.emit(entry[1]);
-        return store(p, t);
+        return store(p, target);
     }
     if (std.mem.eql(u8, op, "??=") or std.mem.eql(u8, op, "||=") or std.mem.eql(u8, op, "&&=")) {
         try p.advance();
-        if (t == .value or t == .optional) return c.fail(c.tok.start, "invalid assignment left-hand side");
-        return logicalAssign(p, t, op[0]);
+        if (t == .value or t == .call_result or t == .optional) return c.fail(c.tok.start, "invalid assignment left-hand side");
+        return logicalAssign(p, try resolveTarget(c, t), op[0]);
     }
     return materialize(p, t);
 }
@@ -4370,8 +4935,19 @@ fn assignmentRest(p: Parser, t: Target) Error!void {
 fn loadForUpdate(p: Parser, t: Target) Error!void {
     const c = p.c;
     switch (t) {
-        .value, .optional => unreachable,
-        .name => try materialize(p, t),
+        .value, .call_result, .optional => unreachable,
+        .name => |n| {
+            if (!n.resolved) return materialize(p, t);
+            const lexical = try c.emitJump(.jump_nullish_keep);
+            try c.emit(.dup);
+            try c.emitU16(.push_const, try c.nameConst(n.name));
+            try c.emit(.with_get);
+            const done = try c.emitJump(.jump);
+            c.patch(lexical);
+            c.func.depth -= 1;
+            try c.emitRef(n.name, .get);
+            c.patch(done);
+        },
         .field => |k| {
             try c.emit(.dup);
             try c.emitU16(.get_field, k);
@@ -4396,16 +4972,37 @@ fn loadForUpdate(p: Parser, t: Target) Error!void {
 fn store(p: Parser, t: Target) Error!void {
     const c = p.c;
     switch (t) {
-        .value, .optional => unreachable,
+        .value, .call_result, .optional => unreachable,
         .name => |n| {
             // Strict code assigns neither `eval` nor `arguments` (ECMA-262 13.15.1).
             if (!c.sloppy() and strictReserved(n.name)) return c.fail(c.tok.start, "invalid lvalue in strict mode");
+            if (n.resolved) {
+                try c.emit(.swap);
+                const lexical = try c.emitJump(.jump_nullish_keep);
+                try c.emit(.swap);
+                const key = try c.nameConst(n.name);
+                try c.emitU16(.push_const, key);
+                try c.emit(.with_set);
+                const done = try c.emitJump(.jump);
+                c.patch(lexical);
+                c.func.depth += 1;
+                try c.emit(.pop);
+                try c.emit(.dup);
+                try c.emitRef(n.name, .set);
+                c.patch(done);
+                return;
+            }
+            if (try objectRef(c, n.name, .set, false)) return;
             try c.emit(.dup);
             try c.mark(n.at);
             try c.emitRef(n.name, .set);
         },
-        .field => |k| try c.emitU16(.set_field, k),
-        .elem => try c.emit(.set_elem),
+        .field => |k| if (c.func.strict_region) {
+            try c.emitU16(.push_const, k);
+            try c.emit(.swap);
+            try c.emit(.strict_set);
+        } else try c.emitU16(.set_field, k),
+        .elem => try c.emit(if (c.func.strict_region) .strict_set else .set_elem),
         .private => |name| {
             try c.emitRef(name, .get);
             try c.emit(.set_private);
@@ -4434,6 +5031,7 @@ fn logicalAssign(p: Parser, t: Target, kind: u8) Error!void {
     c.patch(skip);
     // The kept value sits above the reference's object and key, which it replaces.
     const extra: u32 = switch (t) {
+        .name => |n| @intFromBool(n.resolved),
         .field, .private => 1,
         .elem, .super_field => 2,
         else => 0,
@@ -4480,6 +5078,7 @@ fn conditional(p: Parser) Error!Target {
 }
 
 fn findBinop(p: Parser) ?BinOp {
+    if (p.c.for_separator == p.c.tok.start) return null;
     const k = p.c.tok.kind;
     if (k != .punct and k != .ident) return null;
     const s = p.text();
@@ -4598,7 +5197,11 @@ fn unary(p: Parser) Error!Target {
         }
         if (t.kind == .punct and (std.mem.eql(u8, s, "++") or std.mem.eql(u8, s, "--"))) {
             try p.advance();
-            const target = try unary(p);
+            const target = try resolveTarget(c, try unary(p));
+            if (target == .call_result) {
+                try c.emit(.throw_call_target);
+                return .value;
+            }
             if (target == .value or target == .optional)
                 return c.fail(c.tok.start, "invalid increment/decrement operand");
             try loadForUpdate(p, target);
@@ -4617,7 +5220,7 @@ fn typeofExpr(p: Parser) Error!Target {
     const t = try unary(p);
     if (t == .name) {
         try c.mark(t.name.at);
-        try c.emitRef(t.name.name, .typeof);
+        if (!try objectRef(c, t.name.name, .typeof, false)) try c.emitRef(t.name.name, .typeof);
     } else try materialize(p, t);
     try c.emit(.typeof);
     return .value;
@@ -4637,10 +5240,13 @@ fn deleteExpr(p: Parser) Error!Target {
             try c.emit(.pop);
             try c.emit(.push_true);
         },
-        .name => return c.fail(c.tok.start, "cannot delete a direct reference in strict mode"),
+        .name => |name| {
+            if (!c.sloppy()) return c.fail(c.tok.start, "cannot delete a direct reference in strict mode");
+            if (!try objectRef(c, name.name, .delete, false)) try c.emitRef(name.name, .delete);
+        },
         .private => return c.fail(c.tok.start, "cannot delete a private class field"),
         .super_field => try c.emit(.delete_super),
-        .value => {
+        .value, .call_result => {
             try c.emit(.pop);
             try c.emit(.push_true);
         },
@@ -4650,17 +5256,23 @@ fn deleteExpr(p: Parser) Error!Target {
 
 fn postfix(p: Parser) Error!Target {
     const c = p.c;
-    const t = try callMember(p);
+    var t = try callMember(p);
     if (c.tok.kind != .punct or c.tok.newline or !(p.is("++") or p.is("--"))) return t;
     if (t == .value or t == .optional)
         return c.fail(c.tok.start, "invalid increment/decrement operand");
     const inc = p.is("++");
     try p.advance();
+    if (t == .call_result) {
+        try c.emit(.throw_call_target);
+        return .value;
+    }
+    t = try resolveTarget(c, t);
     try loadForUpdate(p, t);
     try c.emit(.to_numeric);
     switch (t) {
         .name => {
             try c.emit(.dup);
+            if (t.name.resolved) try c.emit(.rot3);
             try c.emit(if (inc) .inc else .dec);
             try store(p, t);
             try c.emit(.pop);
@@ -4679,7 +5291,7 @@ fn postfix(p: Parser) Error!Target {
             try store(p, t);
             try c.emit(.pop);
         },
-        .value, .optional => unreachable,
+        .value, .call_result, .optional => unreachable,
     }
     return .value;
 }
@@ -4709,7 +5321,7 @@ fn callMember(p: Parser) Error!Target {
             } else t = .{ .field = try memberName(p) };
         } else if (try p.eat("?.")) {
             if (typescript and c.typed and p.is("<")) try Ts.callTypes(p);
-            if (p.is("(") and t != .value and t != .name) {
+            if (p.is("(") and t != .value and t != .name and t != .call_result) {
                 try optionalMethodCall(p, t, &chain);
                 t = .value;
                 continue;
@@ -4735,7 +5347,7 @@ fn callMember(p: Parser) Error!Target {
             t = .elem;
         } else if (p.is("(")) {
             try call(p, t);
-            t = .value;
+            t = if (c.sloppy()) .call_result else .value;
         } else if (c.tok.kind == .template_full or c.tok.kind == .template_head) {
             // ECMA-262 13.3.1.1: an optional chain is never a template's tag.
             if (chain.items.len > 0) return c.fail(c.tok.start, "invalid optional chain tag");
@@ -4782,6 +5394,30 @@ fn memberName(p: Parser) Error!u16 {
 
 fn call(p: Parser, t: Target) Error!void {
     const method = try callee(p, t);
+    const c = p.c;
+    if (t == .name and same(t.name.name, "eval") and (!c.sloppy() or c.scope.parent != null or c.eval_scope != 0)) {
+        const site = try c.newFunc(c.func);
+        var owner = c.func;
+        while (owner.is_arrow and owner.parent != null) {
+            owner.lexical_super = true;
+            owner = owner.parent.?;
+        }
+        if (!owner.is_initializer) try c.useArguments();
+        if (owner.new_target_at != no_args) try useNewTarget(c, owner);
+        site.is_initializer = owner.is_initializer;
+        site.is_method = !owner.is_initializer and (owner.is_method or owner.is_class);
+        if (owner.is_derived or owner.lexical_call) {
+            site.lexical_call = true;
+            var current = c.func;
+            while (current != owner) : (current = current.parent.?) current.lexical_call = true;
+        }
+        site.non_strict = c.sloppy();
+        site.in_params = c.func.in_params;
+        site.max_depth = 1;
+        try site.code.appendSlice(c.alloc(), &.{ @backingInt(Op.push_undefined), @backingInt(Op.ret) });
+        try c.scope.eval_sites.append(c.alloc(), site);
+        try c.emitU16(.strict_eval, try c.addConst(.{ .func = site.index }));
+    }
     try callArgs(p, method);
 }
 
@@ -4803,10 +5439,11 @@ fn callee(p: Parser, t: Target) Error!bool {
         .field => |k| try c.emitU16(.get_method, k),
         .elem => try c.emit(.get_method_elem),
         .name => {
+            if (try objectRef(c, t.name.name, .get, true)) return true;
             try materialize(p, t);
             return false;
         },
-        .value => return false,
+        .value, .call_result => return false,
         .private => |name| {
             try c.emit(.dup);
             try c.emitRef(name, .get);
@@ -4852,7 +5489,7 @@ fn taggedTemplate(p: Parser, t: Target) Error!void {
     try c.emit(.pop);
     try c.emitU16(.push_const, site);
     for (chunks.items) |body| {
-        const cooked = decodeEscapes(c, body, c.tok.start) catch |err| {
+        const cooked = decodeEscapes(c, body, c.tok.start, false) catch |err| {
             if (err != error.Syntax) return err;
             p.forget(saved);
             try c.emit(.push_undefined);
@@ -4974,15 +5611,23 @@ fn newExpression(p: Parser) Error!Target {
         if (!p.is("target")) return c.fail(c.tok.start, "expecting target");
         var f: ?*Func = c.func;
         while (f != null and f.?.is_arrow) f = f.?.parent;
-        if (f == null or f.?.parent == null) return c.fail(c.tok.start, "new.target only allowed within functions");
-        try useNewTarget(c, f.?);
+        if (f == null or f.?.parent == null) {
+            for (c.funcs.items[0].caps.items) |cap| {
+                if (same(cap.name, new_target)) break;
+            } else return c.fail(c.tok.start, "new.target only allowed within functions");
+        } else try useNewTarget(c, f.?);
         try p.advance();
         try c.emitRef(new_target, .get);
         return .value;
     }
     try c.mark(c.tok.loc);
     // `import(...)` is no MemberExpression, so `new` takes none (ECMA-262 13.3).
-    if (modules and p.is("import") and nextIs(p, "(")) return c.fail(c.tok.start, "invalid use of 'import'");
+    if (modules and p.is("import")) {
+        const saved = p.save();
+        defer p.restore(saved);
+        try p.advance();
+        if (!p.is(".") or !nextIs(p, "meta")) return c.fail(c.tok.start, "invalid use of 'import'");
+    }
     var t: Target = if (p.is("new")) try newExpression(p) else try primary(p);
     while (true) {
         if (try p.eat(".")) {
@@ -5000,6 +5645,7 @@ fn newExpression(p: Parser) Error!Target {
     }
     try materialize(p, t);
     if (typescript and c.typed and p.is("<")) try Ts.callTypes(p);
+    if (p.is("?.")) return c.fail(c.tok.start, "invalid optional chain in constructor");
     if (!p.is("(")) {
         try c.emitU8(.new, 0);
         return .value;
@@ -5033,7 +5679,7 @@ fn arrowAhead(p: Parser) Error!?bool {
         if (!p.is("(")) return null;
     }
     if (c.tok.kind == .ident) {
-        if (isReserved(p.text())) return null;
+        if (c.reservedName(p.text())) return null;
         try p.advance();
         return if (p.is("=>") and !c.tok.newline) is_async else null;
     }
@@ -5077,7 +5723,11 @@ fn primary(p: Parser) Error!Target {
             try p.advance();
         },
         .string => {
-            try c.emitU16(.push_const, try c.addConst(.{ .string = try decodeString(c, p.text()) }));
+            const units = try decodeString(c, p.text());
+            // Leave space for names when a large literal fills the constant pool.
+            if (units.len == 1 and c.func.consts.items.len >= 1 << 15) {
+                try c.emitU16(.push_unit, units[0]);
+            } else try c.emitU16(.push_const, try c.addConst(.{ .string = units }));
             try p.advance();
         },
         .template_full, .template_head => try template(p),
@@ -5151,7 +5801,7 @@ fn identPrimary(p: Parser) Error!Target {
     const c = p.c;
     const t = c.tok;
     const s = p.text();
-    if (t.kind == .escaped_ident and isReserved(s)) return p.escapedReserved();
+    if (t.kind == .escaped_ident and c.reservedName(s)) return p.escapedReserved();
     if (t.kind == .escaped_ident and awaitReserved(c) and same(s, "await")) {
         return c.fail(t.start, "invalid use of 'await'");
     }
@@ -5191,8 +5841,8 @@ fn identPrimary(p: Parser) Error!Target {
     if (t.kind == .ident and std.mem.eql(u8, s, "super")) return superExpression(p);
     if (t.kind == .ident and c.reservedName(s)) {
         if (std.mem.eql(u8, s, "import")) {
-            if (modules and c.is_module and nextIs(p, ".")) return importMeta(p);
-            if ((modules or c.image_import) and nextIs(p, "(")) return importCall(p);
+            if (modules and nextIs(p, ".")) return importMeta(p);
+            if ((modules or c.image_import) and nextIs(p, "(")) return importCall(p, .import_call);
             return c.fail(t.start, "unsupported syntax");
         }
         return p.unexpectedInExpression();
@@ -5214,9 +5864,13 @@ fn superExpression(p: Parser) Error!Target {
         f = f.parent.?;
     }
     if (p.is("(")) {
-        if (!f.is_derived) return c.fail(at, "super() is only valid in a derived class constructor");
+        if (!f.is_derived and !f.lexical_call) return c.fail(at, "super() is only valid in a derived class constructor");
+        try c.emit(.super_constructor);
         if (try arguments(p, true)) |n| try c.emitU8(.super_call, n) else try c.emit(.super_call_spread);
         try c.emit(.super_done);
+        try c.emit(.swap);
+        try c.emit(.pop);
+        if (f.lexical_call) return .value;
         if (c.func == f) {
             try c.emit(.dup);
             try c.emitInit(f.this_decl.?);
@@ -5263,7 +5917,7 @@ fn template(p: Parser) Error!void {
         const raw = p.text();
         const is_tail = t.kind == .template_full;
         const body = raw[1 .. raw.len - @as(u32, if (is_tail) 1 else 2)];
-        const cooked = try decodeEscapes(c, body, t.start);
+        const cooked = try decodeEscapes(c, body, t.start, false);
         if (first or cooked.len > 0) {
             try c.emitU16(.push_const, try c.addConst(.{ .string = cooked }));
             if (!first) try c.emit(.add);
@@ -5314,6 +5968,11 @@ fn arrayLiteral(p: Parser) Error!void {
     var n: u32 = 0;
     var spread = false;
     while (!p.is("]")) {
+        // Bound the live operand stack even for literals larger than a frame.
+        if (!spread and n == 256) {
+            try c.emitU16(.make_array, @intCast(n));
+            spread = true;
+        }
         if (p.is(",")) {
             try p.advance();
             try c.emit(.push_hole);
@@ -5329,7 +5988,6 @@ fn arrayLiteral(p: Parser) Error!void {
             try assignment(p);
             if (spread) try c.emit(.array_append) else n += 1;
         }
-        if (n >= std.math.maxInt(u16)) return c.fail(c.tok.start, "too many elements");
         if (!p.is("]")) try p.expect(",");
     }
     try p.expect("]");
@@ -5420,6 +6078,7 @@ fn property(p: Parser, data_key: *?u16) Error!bool {
                 .start = t.start,
                 .loc = c.tok.loc,
                 .kind = .method,
+                .object_method = true,
                 .is_async = is_async,
                 .is_generator = is_generator,
                 .accessor = kind,
@@ -5445,6 +6104,7 @@ fn property(p: Parser, data_key: *?u16) Error!bool {
             .start = t.start,
             .loc = name_tok.loc,
             .kind = .method,
+            .object_method = true,
             .is_async = is_async,
             .is_generator = is_generator,
             .name = fn_name,
@@ -5456,9 +6116,9 @@ fn property(p: Parser, data_key: *?u16) Error!bool {
     }
     if (name_tok.kind == .ident and (p.is(",") or p.is("}"))) {
         // ECMA-262 13.2.5.1: a shorthand names an IdentifierReference, never a reserved word.
-        const keyword = isReserved(name) or (same(name, "await") and awaitReserved(c));
+        const keyword = c.reservedName(name) or (same(name, "await") and awaitReserved(c));
         if (keyword) return c.fail(name_tok.start, "invalid shorthand property");
-        try c.emitRef(name, .get);
+        if (!try objectRef(c, name, .get, false)) try c.emitRef(name, .get);
         try c.emitU16(.define_field, key);
         data_key.* = key;
         return false;
@@ -5466,7 +6126,14 @@ fn property(p: Parser, data_key: *?u16) Error!bool {
     const is_proto = std.mem.eql(u8, name, "__proto__") or std.mem.eql(u8, name, "'__proto__'") or
         std.mem.eql(u8, name, "\"__proto__\"");
     try p.expect(":");
-    if (!is_proto and name_tok.kind == .ident) try namedValue(p, name) else try assignment(p);
+    if (!is_proto and name_tok.kind != .ident) {
+        // Use the decoded key, including numeric canonicalization and string escapes.
+        try c.emitU16(.push_const, key);
+        try namedValue(p, "");
+        try c.emit(.define_elem);
+        return false;
+    }
+    if (!is_proto) try namedValue(p, name) else try assignment(p);
     // `__proto__: v` sets the prototype (ECMA-262 PropertyDefinitionEvaluation).
     if (is_proto) {
         try c.emit(.set_proto);
@@ -5484,6 +6151,7 @@ const FnOptions = struct {
     /// The start token's location (`Token.loc`).
     loc: u32,
     kind: FnKind,
+    object_method: bool = false,
     is_async: bool = false,
     is_generator: bool = false,
     is_derived: bool = false,
@@ -5502,8 +6170,25 @@ fn functionDeclaration(p: Parser, is_async: bool, start: u32) Error!void {
     const name = try p.functionName();
     if (typescript and c.typed and !is_generator and try Ts.signature(p)) return;
     const k = try function(p, .{ .start = start, .loc = loc, .kind = .declaration, .is_async = is_async, .is_generator = is_generator, .name = name });
-    const d = try c.declare(c.scope, name, .function, at);
+    const ordinary = !is_async and !is_generator;
+    const old = c.scope.names.get(name);
+    const d = if (ordinary and c.sloppy() and old != null and c.func.decls.items[old.?].ordinary_function)
+        old.?
+    else
+        try c.declare(c.scope, name, .function, at);
+    c.func.decls.items[d].ordinary_function = ordinary;
     try c.scope.hoisted.append(c.alloc(), .{ .decl = d, .func = k });
+    if (c.sloppy() and !is_async and !is_generator and !c.scope.is_body and !c.scope.holds_vars) {
+        const body = bindingScope(p, .@"var");
+        try c.emitU16(.ref_get, d);
+        try body.block_functions.append(c.alloc(), .{ .block = c.scope, .name = name, .store = c.here() });
+        try c.emit(.pop);
+        try c.emit(.nop);
+        try c.emit(.nop);
+        if (body.parent == null and c.eval_environment != null) {
+            for (0..5) |_| try c.emit(.nop);
+        }
+    }
 }
 
 /// Compiles a function expression and pushes its closure. A named one sees its own name in a
@@ -5521,6 +6206,7 @@ fn functionExpression(p: Parser, options: FnOptions) Error!void {
     if (!named) return c.emitU16(.make_closure, try function(p, options));
     const scope = try c.openScope(false);
     const d = try c.declare(scope, name, .@"const", at);
+    c.func.decls.items[d].function_name = true;
     try c.emitU16(.make_closure, try function(p, options));
     try c.emit(.dup);
     try c.emitInit(d);
@@ -5540,11 +6226,13 @@ fn function(p: Parser, options: FnOptions) Error!u16 {
         // enclosing one (ECMA-262 15.2, 15.5, and 15.8, BindingIdentifier of each).
         const own_await = c.tok.kind == .ident and same(p.text(), "await") and
             !c.is_module and !options.is_async;
-        if (own_await) {
+        if (own_await or (c.sloppy() and !is_generator and p.is("yield"))) {
             named = p.text();
             try p.advance();
         } else if (options.is_async and p.is("await")) {
             return c.fail(c.tok.start, "invalid use of 'await'");
+        } else if (is_generator and p.is("yield")) {
+            return c.fail(c.tok.start, "invalid use of 'yield'");
         } else if (c.tok.kind == .ident and !p.is("(")) named = try p.functionName();
     }
     const parent = c.func;
@@ -5553,6 +6241,7 @@ fn function(p: Parser, options: FnOptions) Error!u16 {
     f.is_arrow = options.kind == .arrow;
     f.is_method = options.kind == .method;
     f.is_class = options.kind == .constructor;
+    f.non_strict = parent.non_strict and !f.is_class and (!f.is_method or options.object_method);
     f.is_derived = options.is_derived;
     f.pos = options.loc;
     f.is_async = options.is_async;
@@ -5584,16 +6273,20 @@ fn function(p: Parser, options: FnOptions) Error!u16 {
         // A default derived constructor forwards the argument list without consulting @@iterator.
         assert(f.is_derived);
         assert(f.has_rest);
+        try c.emit(.super_constructor);
         try c.emitRef("args", .get);
         try c.emit(.super_call_spread);
         try c.emit(.super_done);
         try c.emit(.pop);
+        try c.emit(.pop);
     }
     try functionBody(p, f);
+    if (!f.non_strict and strictReserved(named)) return c.fail(options.start, "invalid function name in strict code");
     f.text_end = c.prev_end;
     if (took_hint) c.hinted = .{ .func = f, .end = f.text_end };
     const body_end = f.code.items.len;
     try c.closeScope();
+    if (body.eval_object) c.with_depth -= 1;
     // A generator's `return` resumes at its code's final `ret` (`generator.finalRet`), so one
     // follows the body scope's entry block when the scope emitted one.
     if (f.is_generator and f.code.items.len != body_end) {
@@ -5603,6 +6296,18 @@ fn function(p: Parser, options: FnOptions) Error!u16 {
     c.func = parent;
     c.scope = parent_scope;
     return c.addConst(.{ .func = f.index });
+}
+
+// Closures created before a sloppy direct eval must also observe its new bindings.
+fn prepareEval(c: *Compiler, body: *Scope) Error!void {
+    if (!c.sloppy() or std.mem.indexOf(u8, c.lex.src[c.tok.start..], "eval") == null) return;
+    const name = try c.alloc().print("%eval:{d}", .{body.func.index});
+    const id = try c.declare(body, name, .internal, 0);
+    body.with_object = name;
+    body.eval_object = true;
+    c.with_depth += 1;
+    try c.emit(.eval_environment);
+    try c.emitInit(id);
 }
 
 /// Declares the parameters, emits the prologue and the defaults and patterns.
@@ -5615,6 +6320,7 @@ fn functionHead(p: Parser, f: *Func, body: *Scope) Error!void {
         f.length = 1;
         try c.emitU16(.ref_param, 0);
         body.entry = try c.emitJump(.jump);
+        try prepareEval(c, body);
         return;
     }
     try p.expect("(");
@@ -5658,7 +6364,7 @@ fn functionHead(p: Parser, f: *Func, body: *Scope) Error!void {
         if (counting) f.length = n + 1;
         if (!p.is(")")) try p.expect(",");
     }
-    if (duplicate and !f.simple) return c.fail(c.tok.start, "duplicate parameter name");
+    if (duplicate and (!f.simple or f.is_arrow or f.is_method)) return c.fail(c.tok.start, "duplicate parameter name");
     f.nparams = n;
     if (!f.is_arrow) {
         f.this_decl = try c.declare(body, "this", .this, c.tok.start);
@@ -5678,6 +6384,7 @@ fn functionHead(p: Parser, f: *Func, body: *Scope) Error!void {
         try c.emit(.nop);
     }
     p.restore(list);
+    try prepareEval(c, body);
     try initializeParameters(p, f, body);
 }
 
@@ -5788,6 +6495,15 @@ fn functionBody(p: Parser, f: *Func) Error!void {
     }
     try p.expect("{");
     // ECMA-262 15.2.1: a body with a "use strict" directive needs simple parameters.
+    if (f.non_strict and c.tok.kind == .string and useStrict(c.lex.src[c.tok.start..])) {
+        f.non_strict = false;
+        for (f.decls.items[0..f.nparams], 0..) |param, i| {
+            if (strictReserved(param.name)) return c.fail(c.tok.start, "invalid argument name in strict code");
+            if (param.name.len > 0 and f.body.?.names.get(param.name).? != i) {
+                return c.fail(c.tok.start, "duplicate parameter name");
+            }
+        }
+    }
     if (!f.simple and c.tok.kind == .string and useStrict(c.lex.src[c.tok.start..])) {
         return c.fail(c.tok.start, "\"use strict\" not allowed in function with default or destructuring parameter");
     }
@@ -5850,7 +6566,7 @@ fn decorator(p: Parser) Error!void {
         // A parenthesized member expression keeps its object as the receiver, as a
         // parenthesized callee does.
         t = try primary(p);
-    } else if ((c.tok.kind == .ident and !isReserved(p.text())) or c.tok.kind == .escaped_ident) {
+    } else if ((c.tok.kind == .ident and !c.reservedName(p.text())) or c.tok.kind == .escaped_ident) {
         t = try primary(p);
         while (try p.eat(".")) {
             try materialize(p, t);
@@ -5896,7 +6612,6 @@ const Initializer = struct {
             const f = try c.newFunc(c.func);
             f.is_method = true;
             f.is_initializer = true;
-            f.static_block = awaitReserved(c);
             f.pos = std.math.maxInt(u32);
             const body = try c.alloc().create(Scope);
             body.* = .{ .func = f, .parent = class_scope, .is_body = true };
@@ -6012,6 +6727,14 @@ const Member = struct {
 /// caller binds the name outside. Inside, the name is a constant binding of its own scope.
 fn classExpression(p: Parser, outer_name: []const u8, decorated: bool) Error!void {
     const c = p.c;
+    const outer = c.func;
+    const non_strict = outer.non_strict;
+    // Class keys and heritage expressions run in the enclosing frame, even in loose code.
+    const region = outer.strict_region;
+    outer.strict_region = region or non_strict;
+    defer outer.strict_region = region;
+    outer.non_strict = false;
+    defer outer.non_strict = non_strict;
     const start = c.tok.start;
     const loc = c.tok.loc;
     try p.expect("class");
@@ -6498,7 +7221,7 @@ fn classField(p: Parser, ctx: ElementContext, m: Member) Error!void {
     if (typescript and c.typed) try Ts.fieldType(p);
     try c.emitRef("this", .get);
     if (!private) try c.emitU16(.push_const, k);
-    if (try p.eat("=")) try namedValue(p, name) else try c.emit(.push_undefined);
+    if (try p.eat("=")) try namedValue(p, if (private) name else "") else try c.emit(.push_undefined);
     try fieldInits(c, rec);
     if (private) {
         try c.emitRef(name, .get);
@@ -6898,7 +7621,14 @@ fn numberValue(c: *Compiler, text: []const u8) Error!f64 {
         return x;
     }
     if (digits.len > 1 and digits[0] == '0' and lexer.isDigit(digits[1])) {
-        return c.fail(c.tok.start, "Octal literals are not allowed in strict mode");
+        if (!c.sloppy() or std.mem.indexOfScalar(u8, text, '_') != null)
+            return c.fail(c.tok.start, "Octal literals are not allowed in strict mode");
+        var value: f64 = 0;
+        for (digits) |d| {
+            if (d == '8' or d == '9') break;
+            if (d < '0' or d > '7') return c.fail(c.tok.start, "invalid octal literal");
+            value = value * 8 + @as(f64, @floatFromInt(d - '0'));
+        } else return value;
     }
     return std.fmt.parseFloat(f64, digits) catch c.fail(c.tok.start, "invalid number literal");
 }
@@ -7002,11 +7732,11 @@ fn hexDigits(text: []const u8) ?u32 {
 
 fn decodeString(c: *Compiler, text: []const u8) Error![]const u16 {
     assert(text.len >= 2);
-    return decodeEscapes(c, text[1 .. text.len - 1], c.tok.start);
+    return decodeEscapes(c, text[1 .. text.len - 1], c.tok.start, c.sloppy());
 }
 
 /// Decodes escapes in string or template characters to UTF-16 code units.
-fn decodeEscapes(c: *Compiler, text: []const u8, at: u32) Error![]const u16 {
+fn decodeEscapes(c: *Compiler, text: []const u8, at: u32, legacy: bool) Error![]const u16 {
     var out: std.ArrayList(u16) = .empty;
     var i: u32 = 0;
     while (i < text.len) {
@@ -7024,7 +7754,16 @@ fn decodeEscapes(c: *Compiler, text: []const u8, at: u32) Error![]const u16 {
         }
         i += 1;
         if (i >= text.len) return c.fail(at, "unexpected end of string");
-        i = try escape(c, text, i, &out, at);
+        if (legacy and text[i] >= '0' and text[i] <= '7') {
+            const end = @min(text.len, i + @as(u32, if (text[i] <= '3') 3 else 2));
+            var unit: u16 = 0;
+            while (i < end and text[i] >= '0' and text[i] <= '7') : (i += 1)
+                unit = unit * 8 + (text[i] - '0');
+            try out.append(c.alloc(), unit);
+        } else if (legacy and (text[i] == '8' or text[i] == '9')) {
+            try out.append(c.alloc(), text[i]);
+            i += 1;
+        } else i = try escape(c, text, i, &out, at);
     }
     assert(i == text.len);
     return out.items;

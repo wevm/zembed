@@ -128,10 +128,8 @@ pub fn collect(vm: *Vm) void {
 }
 
 /// Visits every root reference.
-fn roots(ctx: *Ctx) void {
-    const vm = ctx.vm;
-    for (vm.stack[0..vm.sp]) |*v| value(ctx, v);
-    for (vm.frames[0..vm.fp]) |*f| {
+fn traceFrames(ctx: *Ctx, frames: []vm_mod.Frame) void {
+    for (frames) |*f| {
         ref(ctx, &f.closure);
         ref(ctx, &f.code);
         value(ctx, &f.this);
@@ -141,6 +139,18 @@ fn roots(ctx: *Ctx) void {
         ref(ctx, &f.promise);
         ref(ctx, &f.derived);
     }
+}
+
+fn roots(ctx: *Ctx) void {
+    const vm = ctx.vm;
+    for (vm.stack[0..vm.sp]) |*v| value(ctx, v);
+    traceFrames(ctx, vm.frames[0..vm.fp]);
+    for (vm.agents) |*agent| {
+        for (agent.stack) |*v| value(ctx, v);
+        traceFrames(ctx, agent.frames);
+        value(ctx, &agent.exception);
+    }
+    value(ctx, &vm.entry);
     inline for (@typeInfo(vm_mod.Realm).@"struct".field_names) |name|
         ref(ctx, &@field(vm.realm, name));
     ref(ctx, &vm.jobs);
@@ -394,6 +404,7 @@ fn fields(ctx: *Ctx, at: u32) void {
 
 fn objectFields(ctx: *Ctx, at: u32) void {
     const o = ctx.vm.heap.obj(at);
+    if (o.class == .closure or o.class == .native or o.class == .regexp) ref(ctx, &o.pad2);
     ref(ctx, &o.proto);
     if (o.props != 0 and o.props == at + heap_mod.inline_props) return inlineProps(ctx, at);
     ref(ctx, &o.props);

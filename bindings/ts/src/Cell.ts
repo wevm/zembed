@@ -142,6 +142,8 @@ export type Sandbox = {
   clock?: { monotonic: () => number; wall: () => number }
   /** Names to copy into the synthetic environment at start. */
   env?: readonly string[]
+  /** Synchronous string requests from a custom image. Return undefined to deny a request. */
+  exchange?: (request: string) => string | undefined
   /** Synchronous workspace. File payloads use base64. Reads return kind and optional data. */
   fs?: {
     /** A scoped provider must complete mutations before returning. */

@@ -35,7 +35,11 @@ function inside(name: string, roots: readonly string[] = []) {
 function grants(input: Sandbox, base?: Sandbox): Sandbox {
   const result: Sandbox = {}
   for (const key of Object.keys(input)) {
-    if (!['fs', 'net', 'env', 'clock', 'random'].includes(key)) deny()
+    if (!['fs', 'net', 'env', 'clock', 'random', 'exchange'].includes(key)) deny()
+  }
+  if (input.exchange !== undefined) {
+    if (typeof input.exchange !== 'function' || (base && input.exchange !== base.exchange)) deny()
+    result.exchange = input.exchange
   }
   if (input.fs) {
     const { provider, read = [], write = [] } = input.fs
@@ -217,6 +221,11 @@ export function dispatch(policy: Sandbox, request: unknown): Json {
     return { connected: !!policy.fs, env, append: true }
   }
   if (op === 'fs' && policy.fs) return file(policy.fs, input)
+  if (op === 'exchange' && policy.exchange && typeof input === 'string') {
+    const reply = policy.exchange(input)
+    if (typeof reply !== 'string') deny()
+    return reply
+  }
   if (
     op === 'bytes' &&
     typeof input === 'number' &&

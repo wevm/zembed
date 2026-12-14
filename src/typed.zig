@@ -31,6 +31,7 @@ const arg = builtins.arg;
 pub const buffer_resizable: u32 = 1;
 pub const buffer_detached: u32 = 2;
 pub const buffer_immutable: u32 = 4;
+const buffer_shared: u32 = 8;
 pub const view_tracking: u32 = 1;
 
 /// The buffer limit is 2 GiB. The heap may impose a smaller bound.
@@ -360,8 +361,49 @@ pub fn newBuffer(vm: *Vm, len: u64, max: ?u64) Error!Value {
     return b;
 }
 
+pub fn shared(vm: *Vm, value: Value) bool {
+    return value.isObject() and vm.obj(value).class == .array_buffer and vm.obj(value).d & buffer_shared != 0;
+}
+
+fn isShared(vm: *Vm, _: Value, args: []const Value) Error!Value {
+    return Value.boolean(shared(vm, arg(args, 0)));
+}
+
+fn isBuffer(vm: *Vm, _: Value, args: []const Value) Error!Value {
+    const value = arg(args, 0);
+    return Value.boolean(value.isObject() and vm.obj(value).class == .array_buffer);
+}
+
+// Only the realm's constructor can brand a fresh buffer, before a view can observe it.
+fn shareBuffer(vm: *Vm, _: Value, args: []const Value) Error!Value {
+    const b = try thisBuffer(vm, arg(args, 0));
+    vm.obj(b).d |= buffer_shared;
+    return b;
+}
+
+fn sharedInfo(vm: *Vm, _: Value, args: []const Value) Error!Value {
+    const b = arg(args, 0);
+    if (!shared(vm, b)) return vm.throwType("SharedArrayBuffer object expected", .{});
+    const o = vm.obj(b);
+    if (arg(args, 1) == .true) return Value.boolean(o.d & buffer_resizable != 0);
+    if (arg(args, 1) == .false) return num(o.c);
+    return num(o.b);
+}
+
+fn growBuffer(vm: *Vm, _: Value, args: []const Value) Error!Value {
+    const b = arg(args, 0);
+    assert(shared(vm, b));
+    const len = try toIndex(vm, arg(args, 1));
+    const o = vm.obj(b);
+    assert(o.d & buffer_resizable != 0);
+    if (len < o.b or len > o.c) return vm.throwError(vm.realm.range_error, "invalid array buffer length");
+    // The backing store starts zeroed and a shared buffer cannot shrink.
+    o.b = @intCast(len);
+    return .undefined;
+}
+
 fn thisBuffer(vm: *Vm, this: Value) Error!Value {
-    if (!this.isObject() or vm.obj(this).class != .array_buffer) {
+    if (!this.isObject() or vm.obj(this).class != .array_buffer or shared(vm, this)) {
         return vm.throwType("ArrayBuffer object expected", .{});
     }
     return this;
@@ -531,6 +573,7 @@ fn nativeSpecies(vm: *Vm, o: Value, default_id: u32) Error!?u32 {
     };
     if (c == .undefined) return default_id;
     if (!c.isObject() or vm.obj(c).class != .native) return null;
+    if (vm.obj(c).pad2 != vm.realm.active) return null;
     const found = try vm_mod.lookup(vm, c, vm.realm.sym_species);
     if (found != .accessor) return null;
     const g = vm.obj(found.accessor).value;
@@ -630,7 +673,7 @@ fn construct(vm: *Vm, kind: Kind, args: []const Value) Error!Value {
         .array_buffer => {
             if (try argsNeedJs(vm, args, 1)) return vm.slowPath(slow);
             const offset = try toIndex(vm, arg(args, 1));
-            if (vm.obj(src).d & buffer_detached != 0) return detached(vm);
+            if (offset % kind.size() != 0) return vm.throwError(vm.realm.range_error, "invalid offset");
             const len: ?u64 = if (arg(args, 2) == .undefined) null else try toIndex(vm, arg(args, 2));
             return viewOn(vm, kind, src, offset, len);
         },
@@ -1002,6 +1045,8 @@ fn sortBytes(kind: Kind, bytes: []u8) void {
         }
 
         pub noinline fn swap(c: @This(), i: usize, j: usize) void {
+            // Partition can swap a pivot with itself. A memcpy needs disjoint ranges.
+            if (i == j) return;
             const size = c.kind.size();
             var tmp: [8]u8 = undefined;
             @memcpy(tmp[0..size], c.bytes[i * size ..][0..size]);
@@ -1550,6 +1595,11 @@ pub const table = [_]builtins.Native{
     .{ .path = "DataView.prototype.get byteLength", .len = 0, .f = viewByteLength },
     .{ .path = "DataView.prototype.get byteOffset", .len = 0, .f = viewByteOffset },
 } ++ viewMethods() ++ [_]builtins.Native{
+    .{ .path = "__intrinsics.shareBuffer", .len = 1, .f = shareBuffer },
+    .{ .path = "__intrinsics.isShared", .len = 1, .f = isShared },
+    .{ .path = "__intrinsics.isBuffer", .len = 1, .f = isBuffer },
+    .{ .path = "__intrinsics.sharedInfo", .len = 2, .f = sharedInfo },
+    .{ .path = "__intrinsics.growBuffer", .len = 2, .f = growBuffer },
     .{ .path = "__intrinsics.typedLength", .len = 1, .f = typedLength },
     .{ .path = "__intrinsics.subarrayArgs", .len = 3, .f = subarrayArgs },
     .{ .path = "__intrinsics.typedKind", .len = 1, .f = typedKind },

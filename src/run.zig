@@ -33,14 +33,16 @@ const Status = vm_mod.Status;
 /// Steps until the frame count returns to `floor`. A frame flagged `host` leaves its result on
 /// the stack.
 pub fn run(vm: *Vm, floor: u32) Status {
+    defer if (vm.fp == 0) vm.selectRealm(0);
     // A slow property read leaves fast dispatch but does not end the surrounding loop.
     var back_edges: u6 = 0;
     while (vm.fp > floor) {
+        if (vm.realm.primary != 0) vm.selectRealm(vm.heap.obj(vm.frame().closure).pad2);
         // `fast` may enter and leave frames, so the bytecode is read again after it.
         // Retry the single interrupted instruction. Fast dispatch can otherwise run past
         // its completion and pause with a stale retry flag in the next frame.
         const portable = builtin.cpu.arch.isWasm();
-        switch (if (portable or vm.gc_retry) Exit.step else fast(vm, code(vm), floor, &back_edges)) {
+        switch (if (portable or vm.gc_retry or vm.realm.primary != 0) Exit.step else fast(vm, code(vm), floor, &back_edges)) {
             .step => {},
             .collect => {
                 gc.collect(vm);
@@ -860,6 +862,8 @@ fn fast(vm: *Vm, entry: []const u8, floor: u32, back_edges: *u6) Exit {
                 if (threaded) guard = EntryGuard.decode(vm, shape);
             }
             const c = shape;
+            // Keep short traces intact. Deep calls share portable dispatch's frame reuse.
+            if (vm.fp >= 32 and returnsCall(bytes, pc + bc.size(op))) return .step;
             if (vm.fp >= vm.frames.len) return .step;
             if (args + c.nslots + c.stack + 16 >= vm.stack.len) return .step;
             if (vm.fuel == 0) return .out_of_fuel;
@@ -1201,6 +1205,10 @@ fn step(vm: *Vm, bytes: []const u8, pc: u32, back_edges: *u6) Error!void {
     const target: u32 = @intCast(@as(i64, next) + rel);
     switch (op) {
         .nop, .skip2, .debugger, .this_check => {},
+        .push_unit => {
+            vm.stack[end] = Value.string(try vm.heap.utf16(&.{@intCast(u)}));
+            vm.sp = end + 1;
+        },
         .push_undefined, .push_hole, .push_null, .push_true, .push_false, .push_i8, .push_const, .push_resume, .dup => {
             vm.stack[end] = switch (op) {
                 .push_undefined => .undefined,
@@ -1272,7 +1280,7 @@ fn step(vm: *Vm, bytes: []const u8, pc: u32, back_edges: *u6) Error!void {
             vm.nh -= 1;
         },
         .finally_end => return finallyEnd(vm, end, next),
-        .make_class, .define_member, .define_member_elem, .set_fields, .super_call => {
+        .make_class, .define_member, .define_member_elem, .set_fields, .super_call, .super_constructor => {
             if (try members.op(vm, end, op, u, extra, next)) return;
         },
         .heritage, .super_base, .set_super, .delete_super, .define_public, .name_property => {
@@ -1677,12 +1685,34 @@ pub fn call(vm: *Vm, fn_at: u32, argc: u32, has_this: bool, is_new: bool, next: 
     }
     if (o.class == .proxy) return callProxy(vm, callee, this, ret_sp, fn_at + 1, argc, is_new, next);
     if (is_new) return construct(vm, callee, callee, null, ret_sp, fn_at + 1, argc, next);
+    const parent = vm.frame();
+    const excluded = vm_mod.code_async | vm_mod.code_generator | vm_mod.code_async_gen |
+        vm_mod.code_sloppy_this | vm_mod.code_sloppy | vm_mod.code_global_this;
+    const tail = vm.fp >= 32 and parent.flags == 0 and parent.handlers == vm.nh and
+        vm.heap.code(parent.code).flags & excluded == 0 and
+        vm.heap.code(o.a).flags & vm_mod.code_class == 0 and returnsCall(code(vm), next);
     try enter(vm, callee, this, ret_sp, fn_at + 1, argc, 0);
+    // Only move slots after entry succeeds. A collection retries the original call.
+    if (tail) {
+        const child = vm.frame();
+        const n = vm.sp - child.base;
+        assert(parent.base <= child.base);
+        @memmove(vm.stack[parent.base..][0..n], vm.stack[child.base..][0..n]);
+        child.base = parent.base;
+        child.ret_sp = parent.ret_sp;
+        parent.* = child.*;
+        vm.sp = parent.base + n;
+        vm.fp -= 1;
+        return;
+    }
     const caller = &vm.frames[vm.fp - 2];
     const pc = caller.pc;
     caller.pc = next;
     // The engine throws this inside the constructor's frame, so its stack names the class.
     if (vm.heap.code(o.a).flags & vm_mod.code_class != 0) {
+        const previous = vm.realm.active;
+        vm.selectRealm(o.pad2);
+        defer vm.selectRealm(previous);
         const err = vm.throwType("class constructors must be invoked with 'new'", .{});
         if (err == error.NeedGc) {
             // Retry the call, never the constructor body. Entry left the arguments intact.
@@ -1692,6 +1722,18 @@ pub fn call(vm: *Vm, fn_at: u32, argc: u32, has_this: bool, is_new: bool, next: 
         }
         return err;
     }
+}
+
+// Conditional expressions can end a tail call with a jump to the common return.
+fn returnsCall(bytes: []const u8, next: u32) bool {
+    var pc = next;
+    while (pc < bytes.len) {
+        if (bytes[pc] != @backingInt(Op.jump)) return bytes[pc] == @backingInt(Op.ret);
+        const delta = i32At(bytes, pc + 1);
+        if (delta < 0) return false;
+        pc += 5 + @as(u32, @intCast(delta));
+    }
+    return false;
 }
 
 /// Calls or constructs proxy `p` through `builtins.js`'s `proxyCall` or `proxyConstruct`, with
@@ -1724,7 +1766,12 @@ pub fn construct(vm: *Vm, callee: Value, new_target: Value, prototype: ?Value, r
         this = if (flags & vm_mod.code_shared_this != 0) try ops.newBox(vm, .hole) else .hole;
     } else {
         const proto = prototype orelse try vm_mod.getProp(vm, new_target, try vm.key("prototype"));
-        const parent = if (proto.isObject()) proto.payload() else vm.realm.object;
+        const parent = if (proto.isObject()) proto.payload() else blk: {
+            const previous = vm.realm.active;
+            vm.selectRealm(try @import("natives.zig").functionRealm(vm, new_target));
+            defer vm.selectRealm(previous);
+            break :blk vm.realm.object;
+        };
         this = try vm.newObject(parent, .plain);
     }
     const init = vm.obj(callee).d;
@@ -1809,6 +1856,9 @@ const max_bound_depth = 64;
 pub fn enter(vm: *Vm, callee: Value, this: Value, ret_sp: u32, args: u32, argc: u32, flags: u8) Error!void {
     if (vm.obj(callee).class == .proxy) return enterProxy(vm, callee, this, ret_sp, args, argc, flags);
     const o = vm.obj(callee);
+    const previous = vm.realm.active;
+    vm.selectRealm(o.pad2);
+    defer vm.selectRealm(previous);
     const c = vm.heap.code(o.a);
     const nslots: u32 = c.nslots;
     if (vm.fp >= vm.frames.len or args + nslots + c.stack + 16 >= vm.stack.len) {
@@ -1819,6 +1869,8 @@ pub fn enter(vm: *Vm, callee: Value, this: Value, ret_sp: u32, args: u32, argc: 
     const sloppy = c.flags & vm_mod.code_sloppy_this != 0 and !this.isObject() and this != .hole;
     const bound_this: Value = if (c.flags & vm_mod.code_global_this != 0)
         Value.object(vm.realm.global)
+    else if (c.flags & vm_mod.code_eval != 0)
+        vm.frame().this
     else if (!sloppy) this else if (this.isNullish())
         Value.object(vm.realm.global)
     else
@@ -1831,7 +1883,7 @@ pub fn enter(vm: *Vm, callee: Value, this: Value, ret_sp: u32, args: u32, argc: 
         rest = try vm.newArray(n);
         @memcpy(vm.elements(rest), vm.stack[args + first ..][0..n]);
     }
-    const args_obj: Value = if (c.flags & vm_mod.code_arguments != 0)
+    const args_obj: Value = if (c.flags & (vm_mod.code_arguments | vm_mod.code_sloppy_this) != 0)
         try builtins.argumentsObject(vm, vm.stack[args..][0..argc])
     else
         .undefined;
@@ -1928,6 +1980,10 @@ pub fn doReturn(vm: *Vm, value: Value) Error!void {
         const derived = f.code != 0 and vm.heap.code(f.code).flags & vm_mod.code_derived != 0;
         // Constructor result checks occur outside the body's catch clauses.
         vm.nh = f.handlers;
+        if (derived) {
+            const caller = if (vm.fp > 1) vm.frames[vm.fp - 2].closure else 0;
+            vm.selectRealm(if (caller == 0) 0 else vm.heap.obj(caller).pad2);
+        }
         if (derived and value != .undefined) {
             return vm.throwType("derived class constructor must return an object or undefined", .{});
         }

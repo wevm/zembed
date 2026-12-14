@@ -704,6 +704,15 @@ pub const Heap = struct {
 
     /// Writes string `at` as UTF-8, with each lone surrogate as U+FFFD.
     pub fn writeUtf8(heap: *Heap, at: u32, out: *std.Io.Writer) std.Io.Writer.Error!void {
+        return heap.writeText(at, out, false);
+    }
+
+    /// Dynamic JavaScript source must preserve lone UTF-16 code units on its way to the lexer.
+    pub fn writeSource(heap: *Heap, at: u32, out: *std.Io.Writer) std.Io.Writer.Error!void {
+        return heap.writeText(at, out, true);
+    }
+
+    fn writeText(heap: *Heap, at: u32, out: *std.Io.Writer, source: bool) std.Io.Writer.Error!void {
         const n = heap.strLen(at);
         if (!heap.strWide(at)) {
             const bytes = heap.narrow(at);
@@ -727,7 +736,9 @@ pub const Heap = struct {
                 try writeCodePoint(out, cp);
                 i += 1;
             } else if (u >= 0xD800 and u < 0xE000) {
-                try writeCodePoint(out, 0xFFFD);
+                var buf: [3]u8 = undefined;
+                const len = std.unicode.wtf8Encode(if (source) u else 0xFFFD, &buf) catch unreachable;
+                try out.writeAll(buf[0..len]);
             } else try writeCodePoint(out, u);
         }
     }
@@ -743,6 +754,7 @@ pub fn writeCodePoint(out: *std.Io.Writer, cp: u21) std.Io.Writer.Error!void {
 /// A lenient UTF-8 decoder: each invalid byte decodes as U+FFFD.
 pub const Utf8 = struct {
     bytes: []const u8,
+    source: bool = false,
     at: usize = 0,
 
     pub fn next(it: *Utf8) ?u21 {
@@ -756,7 +768,8 @@ pub const Utf8 = struct {
             it.at += 1;
             return 0xFFFD;
         }
-        const cp = std.unicode.utf8Decode(it.bytes[it.at..][0..n]) catch {
+        const bytes = it.bytes[it.at..][0..n];
+        const cp = (if (it.source) std.unicode.wtf8Decode(bytes) else std.unicode.utf8Decode(bytes)) catch {
             it.at += 1;
             return 0xFFFD;
         };

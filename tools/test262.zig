@@ -5,11 +5,13 @@
 //! djs pins, `7ab7fafa0003f73fc85c1b95d88094d33f7eb8bd`. The skip rules below copy that file.
 //!
 //! Each test runs in a fresh realm restored from the realm image, as a Code Mode cell starts, in
-//! strict script code, or as a module for `flags: [module]`. The harness files go first, then
+//! strict script code unless marked `noStrict` or `raw`, or as a module for `flags: [module]`.
+//! With `--all`, unflagged scripts must also pass as classic scripts in a fresh realm.
+//! The harness files go first, then
 //! the test. `print` and a `$262` with `global`, `detachArrayBuffer`, and `evalScript` are the
 //! host's. A test fails on an uncaught exception, on a negative test that does not throw its
 //! error type in its phase, on an async test that prints no `Test262:AsyncTestComplete`, or after
-//! 200 million units of fuel, or 20 s without a result.
+//! 200 million units of fuel, or 20 s without a result in one script mode.
 //!
 //! Workers run the tests in child processes, so a crash fails one test and the run goes on.
 //! `tests/test262/zembed-failures.txt` lists every failing test with its first error line. The run
@@ -19,7 +21,8 @@
 //! `timed out` may fail either way. `--update` rewrites the list. `--shard I/N` runs every Nth test from the Ith,
 //! so CI splits the run across jobs.
 //!
-//! test262 ROOT EXPECTED [--update] [--only PREFIX] [--jobs N] [--shard I/N]
+//! `--all` runs each file once, including djs's exclusions. It never updates the active list.
+//! test262 ROOT EXPECTED [--all | --update] [--only PREFIX] [--jobs N] [--shard I/N]
 //! test262 --worker ROOT LIST OUT
 //! test262 --test ROOT TEST
 const std = @import("std");
@@ -71,7 +74,8 @@ const host_prelude =
     \\    }
     \\    return 'value\n' + String(e)
     \\  })
-    \\  hidden('__t262_watch', (p) => p.then(() => log('#ok'), (e) => log('#err ' + __t262_name(e))))
+    \\  const then = Function.prototype.call.bind(Promise.prototype.then)
+    \\  hidden('__t262_watch', (p) => then(p, () => log('#ok'), (e) => log('#err ' + __t262_name(e))))
     \\  Object.defineProperty(globalThis, 'print', {
     \\    value: (...a) => { log(a.join(' ')) }, writable: true, configurable: true,
     \\  })
@@ -80,6 +84,14 @@ const host_prelude =
     \\      global: globalThis,
     \\      gc() {},
     \\      agent: {},
+    \\      createRealm() {
+    \\        const realm = this.makeRealm()
+    \\        realm.detachArrayBuffer = this.detachArrayBuffer
+    \\        realm.makeRealm = this.makeRealm
+    \\        realm.createRealm = this.createRealm
+    \\        realm.global.$262 = realm
+    \\        return realm
+    \\      },
     \\      detachArrayBuffer(b) { if (!detached.call(b)) transfer.call(b, 0) },
     \\    },
     \\    writable: true, configurable: true,
@@ -104,14 +116,14 @@ pub fn main(init: std.process.Init) !void {
     const arena = init.arena.allocator();
     const args = try init.minimal.args.toSlice(arena);
     if (args.len >= 5 and std.mem.eql(u8, args[1], "--worker")) {
-        return worker(init.io, arena, args[2], args[3], args[4]);
+        return worker(init.io, arena, args[2], args[3], args[4], args.len > 5 and std.mem.eql(u8, args[5], "--all"));
     }
     if (args.len == 3 and std.mem.eql(u8, args[1], "--script")) return script(init.io, arena, args[2]);
     if (args.len == 4 and std.mem.eql(u8, args[1], "--test")) {
         var cache: std.StringHashMapUnmanaged([]const u8) = .empty;
         var one: ?cell_mod.Cell = null;
         defer if (one) |*c| c.close();
-        const r = try runTest(init.io, arena, arena, args[2], args[3], &cache, &one);
+        const r = try runTest(init.io, arena, arena, args[2], args[3], &cache, &one, true, null);
         std.debug.print("{s}\n", .{if (r.len == 0) "pass" else r});
         return;
     }
@@ -122,6 +134,7 @@ pub fn main(init: std.process.Init) !void {
     var options: Options = .{ .root = args[1], .expected = args[2], .self = args[0] };
     var i: usize = 3;
     while (i < args.len) : (i += 1) {
+        if (std.mem.eql(u8, args[i], "--all")) options.all = true;
         if (std.mem.eql(u8, args[i], "--update")) options.update = true;
         if (std.mem.eql(u8, args[i], "--only") and i + 1 < args.len) options.only = args[i + 1];
         if (std.mem.eql(u8, args[i], "--jobs") and i + 1 < args.len) {
@@ -144,6 +157,7 @@ const Options = struct {
     root: []const u8,
     expected: []const u8,
     self: []const u8,
+    all: bool = false,
     update: bool = false,
     only: []const u8 = "",
     jobs: u32 = 4,
@@ -155,15 +169,15 @@ const Options = struct {
 fn drive(io: std.Io, arena: std.mem.Allocator, options: Options) !bool {
     const implied = try impliedFeatures(io, arena, options.root);
     const all = try activeTests(io, arena, options, implied);
-    if (options.only.len == 0) try checkSelection(all.items);
+    if (options.only.len == 0) try checkSelection(all.items, options.all);
     // A shard keeps every Nth test, and an update needs the whole run.
-    if (options.update and (options.shard_count != 1 or options.only.len != 0))
+    if (options.update and (options.all or options.shard_count != 1 or options.only.len != 0))
         return error.PartialUpdate;
     var tests: std.ArrayList([]const u8) = .empty;
     for (all.items, 0..) |path, index| {
         if (index % options.shard_count == options.shard_index) try tests.append(arena, path);
     }
-    std.debug.print("test262: {d} active tests\n", .{tests.items.len});
+    std.debug.print("test262: {d} tests\n", .{tests.items.len});
     const results = try runWorkers(io, arena, options, tests.items);
     assert(results.len == tests.items.len);
     var failures: std.ArrayList(u8) = .empty;
@@ -174,6 +188,10 @@ fn drive(io: std.Io, arena: std.mem.Allocator, options: Options) !bool {
         try failures.print(arena, "{s}: {s}\n", .{ path, r });
     }
     std.debug.print("test262: {d} pass, {d} fail\n", .{ tests.items.len - failed, failed });
+    if (options.all) {
+        std.debug.print("{s}", .{failures.items});
+        return failed == 0;
+    }
     if (options.update) {
         try std.Io.Dir.cwd().writeFile(io, .{ .sub_path = options.expected, .data = failures.items });
         return true;
@@ -181,15 +199,18 @@ fn drive(io: std.Io, arena: std.mem.Allocator, options: Options) !bool {
     return compare(io, arena, options, tests.items, results);
 }
 
-/// Pin all 39,365 sorted paths before sharding. Equal counts can hide a missing test.
-fn checkSelection(paths: []const []const u8) !void {
+/// Pin the sorted paths before sharding. Equal counts can hide a missing test.
+fn checkSelection(paths: []const []const u8, all: bool) !void {
     var hash = std.crypto.hash.sha2.Sha256.init(.{});
     for (paths) |path| {
         hash.update(path);
         hash.update("\n");
     }
     const digest = std.fmt.bytesToHex(hash.finalResult(), .lower);
-    const expected = "314ef29e1eef6a8d40fa946f01e531fa3633f88ade6715f29de20dac2eb5f88d";
+    const expected = if (all)
+        "a173759868152da02c9fe8f862dbddf2f88f4a0d7bddf89be8e9172e9b9d0a3e"
+    else
+        "314ef29e1eef6a8d40fa946f01e531fa3633f88ade6715f29de20dac2eb5f88d";
     if (!std.mem.eql(u8, &digest, expected)) return error.ActiveTestsChanged;
 }
 
@@ -354,7 +375,7 @@ fn activeTests(io: std.Io, arena: std.mem.Allocator, options: Options, implied: 
         const a = scratch.allocator();
         const text = try dir.readFileAlloc(io, entry.path, a, .limited(16 << 20));
         const meta = try parseMeta(a, text);
-        if (skipped(entry.path, text, meta, implied)) continue;
+        if (!options.all and skipped(entry.path, text, meta, implied)) continue;
         try out.append(arena, try arena.dupe(u8, entry.path));
     }
     std.mem.sort([]const u8, out.items, {}, lessThan);
@@ -445,7 +466,8 @@ fn startWorker(io: std.Io, arena: std.mem.Allocator, options: Options, tests: []
     var text: std.ArrayList(u8) = .empty;
     for (tests) |t| try text.print(arena, "{s}\n", .{t});
     try std.Io.Dir.cwd().writeFile(io, .{ .sub_path = list, .data = text.items });
-    const child = try std.process.spawn(io, .{ .argv = &.{ options.self, "--worker", options.root, list, out } });
+    const argv = [_][]const u8{ options.self, "--worker", options.root, list, out, "--all" };
+    const child = try std.process.spawn(io, .{ .argv = if (options.all) &argv else argv[0..5] });
     return child.id.?;
 }
 
@@ -475,7 +497,7 @@ fn collect(io: std.Io, arena: std.mem.Allocator, out: []const u8, tests: []const
 
 /// Runs each test in `list` and appends `+` or `- REASON` to `out` after each, flushed, so a
 /// crash leaves every finished result behind.
-fn worker(io: std.Io, arena: std.mem.Allocator, root: []const u8, list: []const u8, out: []const u8) !void {
+fn worker(io: std.Io, arena: std.mem.Allocator, root: []const u8, list: []const u8, out: []const u8, all: bool) !void {
     const names = try std.Io.Dir.cwd().readFileAlloc(io, list, arena, .limited(64 << 20));
     var file = try std.Io.Dir.cwd().createFile(io, out, .{});
     defer file.close(io);
@@ -492,7 +514,7 @@ fn worker(io: std.Io, arena: std.mem.Allocator, root: []const u8, list: []const 
     while (lines.next()) |rel| {
         if (rel.len == 0) continue;
         _ = scratch.reset(.retain_capacity);
-        const reason = runTest(io, arena, scratch.allocator(), root, rel, &harness, &cell) catch |err|
+        const reason = runTest(io, arena, scratch.allocator(), root, rel, &harness, &cell, all, &w.interface) catch |err|
             @errorName(err);
         if (reason.len == 0) try w.interface.writeAll("+\n") else {
             const first = reason[0 .. std.mem.indexOfScalar(u8, reason, '\n') orelse reason.len];
@@ -519,6 +541,8 @@ fn runTest(
     rel: []const u8,
     cache: *std.StringHashMapUnmanaged([]const u8),
     cell: *?cell_mod.Cell,
+    all: bool,
+    progress: ?*std.Io.Writer,
 ) ![]const u8 {
     const path = try std.fs.path.join(a, &.{ root, "test", rel });
     const text = try std.Io.Dir.cwd().readFileAlloc(io, path, a, .limited(16 << 20));
@@ -526,14 +550,26 @@ fn runTest(
     var src: std.ArrayList(u8) = .empty;
     const module = meta.has("module");
     if (!meta.has("raw")) {
-        if (!module) try src.appendSlice(a, "'use strict';\n");
         for ([_][]const u8{ "assert.js", "sta.js" }) |h| try src.appendSlice(a, try harnessFile(io, arena, root, h, cache));
         if (meta.has("async")) try src.appendSlice(a, try harnessFile(io, arena, root, "doneprintHandle.js", cache));
         for (meta.includes) |h| try src.appendSlice(a, try harnessFile(io, arena, root, h, cache));
     }
-    // A module test runs its harness as a script first, so modules it imports see `assert`.
-    const harness_len = src.items.len;
-    try src.appendSlice(a, text);
+    const classic = meta.has("noStrict") or meta.has("raw");
+    const first = try runVariant(io, a, path, rel, text, src.items, meta, cell, classic);
+    if (first.len != 0 or !all or module or classic or meta.has("onlyStrict")) return first;
+    // A blank line resets the watchdog for the second realm. Only a verdict advances collect.
+    if (progress) |writer| {
+        try writer.writeByte('\n');
+        try writer.flush();
+    }
+    const second = try runVariant(io, a, path, rel, text, src.items, meta, cell, true);
+    if (second.len != 0) return a.print("classic: {s}", .{second});
+    return "";
+}
+
+fn runVariant(io: std.Io, a: std.mem.Allocator, path: []const u8, rel: []const u8, text: []const u8, harness: []const u8, meta: Meta, cell: *?cell_mod.Cell, classic: bool) ![]const u8 {
+    const module = meta.has("module");
+    // Test directives affect only the test, never the harness functions that call eval.
     if (cell.*) |*c| c.recycle() catch {
         c.close();
         cell.* = null;
@@ -545,7 +581,7 @@ fn runTest(
     const vm = cell.*.?.vm;
     vm.fuel = std.math.maxInt(u64);
     vm.sources[1] = .{ .name = "<host>", .text = host_prelude };
-    vm.sources[2] = .{ .name = rel, .text = src.items };
+    vm.sources[2] = .{ .name = rel, .text = text };
     const imports = module or std.mem.indexOf(u8, text, "import") != null;
     if (imports and js.module.enable(vm, a) != .value) return "modules failed to start";
     var files: Files = .{ .io = io, .a = a, .entry = path, .entry_src = text };
@@ -553,10 +589,28 @@ fn runTest(
     js.module.setLoader(vm, &loader);
     if (js.evaluate(vm, a, host_prelude, .script, 1) != .value) return "host prelude failed";
     try installScript(vm);
+    var agents: [17]js.vm.Agent = @splat(.{});
+    defer vm.agents = &.{};
+    const can_block = !meta.has("CanBlockIsFalse");
+    if (!can_block or std.mem.indexOf(u8, text, "$262.agent") != null or
+        std.mem.indexOf(u8, harness, "$262.agent") != null)
+    {
+        vm.agents = &agents;
+        const setup = "globalThis.__setupAgents = " ++ @embedFile("agents.js");
+        if (js.evaluate(vm, a, setup, .script, 1) != .value) return "agent setup failed";
+        const start = try global(vm, "__setupAgents");
+        const park = try js.vm.getProp(vm, Value.object(vm.realm.js), try vm.key("installPark"));
+        const transfer = try js.builtins.newNative(vm, js.builtins.nativeId("%transferAgent"));
+        const tick = js.call(vm, start, .undefined, &.{ transfer, park, Value.boolean(can_block) });
+        if (tick != .value) return "agent initialization failed";
+        vm.extra_roots[0] = tick.value;
+    }
     vm.fuel = fuel;
-    if (!module) return judge(a, vm, meta, module, js.evaluate(vm, a, src.items, .script, 2));
-    if (harness_len > 0 and js.evaluate(vm, a, src.items[0..harness_len], .script, 2) != .value) {
+    if (harness.len > 0 and js.evaluate(vm, a, harness, .classic_script, 1) != .value) {
         return "harness failed";
+    }
+    if (!module) {
+        return judge(a, vm, meta, module, js.evaluate(vm, a, text, if (classic) .classic_script else .script, 2));
     }
     // Loading combines parsing and linking. Check the entry alone before a negative link test.
     if (std.mem.eql(u8, meta.negative_phase, "parse") or
@@ -595,6 +649,7 @@ const Files = struct {
 
     fn resolve(ctx: *anyopaque, specifier: []const u8, referrer: ?[]const u8) ?[]const u8 {
         const f: *Files = @ptrCast(@alignCast(ctx));
+        if (std.mem.eql(u8, specifier, "<module source>")) return "test262:empty.wasm";
         // The entry names itself, from the current directory, as a relative root gives it.
         if (referrer == null and std.mem.eql(u8, specifier, f.entry)) {
             return std.fs.path.resolve(f.a, &.{specifier}) catch null;
@@ -607,14 +662,53 @@ const Files = struct {
 
     fn load(ctx: *anyopaque, key: []const u8) ?[]const u8 {
         const f: *Files = @ptrCast(@alignCast(ctx));
+        if (std.mem.eql(u8, key, "test262:empty.wasm")) return "\x00asm\x01\x00\x00\x00";
         const entry = std.fs.path.resolve(f.a, &.{f.entry}) catch return null;
         if (std.mem.eql(u8, key, entry)) return f.entry_src;
         return std.Io.Dir.cwd().readFileAlloc(f.io, key, f.a, .limited(16 << 20)) catch null;
     }
 };
 
+/// Save only live slots. Workers share a heap but never another agent's stack.
+fn schedule(a: std.mem.Allocator, vm: *Vm, initial: js.Outcome) !js.Outcome {
+    var id: u32 = 0;
+    var outcome = initial;
+    while (vm.transfer != null or id != 0) {
+        const next = vm.transfer orelse 0;
+        if (vm.transfer != null) {
+            if (outcome != .out_of_fuel) return error.AgentDidNotPause;
+            vm.agents[id] = .{
+                .stack = try a.dupe(Value, vm.stack[0..vm.sp]),
+                .frames = try a.dupe(js.vm.Frame, vm.frames[0..vm.fp]),
+                .handlers = try a.dupe(js.vm.Handler, vm.handlers[0..vm.nh]),
+                .paused = vm.paused,
+                .exception = vm.exception,
+            };
+            vm.fuel = vm.remaining;
+            vm.transfer = null;
+        } else if (outcome != .value) return outcome;
+        id = next;
+        const saved = vm.agents[id];
+        vm.agents[id] = .{};
+        vm.selectRealm(0);
+        vm.sp = @intCast(saved.stack.len);
+        vm.fp = @intCast(saved.frames.len);
+        vm.nh = @intCast(saved.handlers.len);
+        @memcpy(vm.stack[0..vm.sp], saved.stack);
+        @memcpy(vm.frames[0..vm.fp], saved.frames);
+        @memcpy(vm.handlers[0..vm.nh], saved.handlers);
+        vm.paused = saved.paused;
+        vm.exception = saved.exception;
+        const entry = vm.entry;
+        vm.entry = .undefined;
+        outcome = if (vm.fp == 0) js.call(vm, entry, .undefined, &.{}) else js.proceed(vm);
+    }
+    return outcome;
+}
+
 /// Decides a test's result from how its source ended and what it printed.
-fn judge(a: std.mem.Allocator, vm: *Vm, meta: Meta, module: bool, outcome: js.Outcome) ![]const u8 {
+fn judge(a: std.mem.Allocator, vm: *Vm, meta: Meta, module: bool, initial: js.Outcome) ![]const u8 {
+    const outcome = try schedule(a, vm, initial);
     const negative = meta.negative_type.len > 0;
     const runtime = negative and std.mem.eql(u8, meta.negative_phase, "runtime");
     switch (outcome) {
@@ -640,9 +734,15 @@ fn judge(a: std.mem.Allocator, vm: *Vm, meta: Meta, module: bool, outcome: js.Ou
         },
     }
     vm.fuel = fuel;
-    switch (js.runJobs(vm)) {
-        .out_of_fuel => return "ran out of fuel in jobs",
-        else => {},
+    while (true) {
+        if (js.runJobs(vm) == .out_of_fuel) {
+            if (vm.transfer == null) return "ran out of fuel in jobs";
+            if (try schedule(a, vm, .out_of_fuel) != .value) return "agent job failed";
+        }
+        if (vm.agents.len == 0) break;
+        const tick = try schedule(a, vm, js.call(vm, vm.extra_roots[0], .undefined, &.{}));
+        if (tick != .value) return "agent timer failed";
+        if (tick.value == Value.boolean(false)) break;
     }
     const log = try printed(a, vm);
     if (module) {
@@ -671,8 +771,17 @@ fn restLine(t: []const u8) []const u8 {
 
 fn installScript(vm: *Vm) !void {
     const host = try global(vm, "$262");
+    if (vm.realm.modules != 0) {
+        const key = try vm.key("AbstractModuleSource");
+        const ctor = try js.vm.getProp(vm, Value.object(vm.realm.modules), key);
+        try js.vm.setOwn(vm, host, key, ctor, 0);
+    }
+    const create = try js.vm.getProp(vm, Value.object(vm.realm.js), try vm.key("createRealm"));
+    try js.vm.setOwn(vm, host, try vm.key("makeRealm"), create, 0);
     const f = try js.builtins.newNative(vm, js.builtins.nativeId("%evalScript"));
     try js.vm.setOwn(vm, host, try vm.key("evalScript"), f, 0);
+    const dda = try js.builtins.newNative(vm, js.builtins.nativeId("%IsHTMLDDA"));
+    try js.vm.setOwn(vm, host, try vm.key("IsHTMLDDA"), dda, 0);
 }
 
 fn global(vm: *Vm, name: []const u8) !Value {

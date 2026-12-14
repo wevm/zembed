@@ -2800,6 +2800,8 @@ const Vm = struct {
     fn same(vm: *const Vm, a: u32, b: u32, width: u32, icase: bool) bool {
         assert(a + width <= vm.s.len);
         assert(b + width <= vm.s.len);
+        // A Unicode backreference cannot consume only half of a surrogate pair.
+        if (vm.s.alignStart(b) != b or vm.s.alignStart(b + width) != b + width) return false;
         var i: u32 = 0;
         while (i < width) {
             const ca = vm.charWithin(a + i, a + width);

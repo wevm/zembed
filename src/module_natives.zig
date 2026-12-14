@@ -32,6 +32,7 @@ pub const names = [_][]const u8{
     "boxSet",
     "closure",
     "fetch",
+    "lockNamespace",
     "newBox",
     "resolve",
     "source",
@@ -42,6 +43,7 @@ pub const table = if (compiler.modules) [_]Native{
     .{ .path = "%modules.boxSet", .len = 2, .f = boxSet },
     .{ .path = "%modules.closure", .len = 3, .f = closure },
     .{ .path = "%modules.fetch", .len = 1, .f = fetch },
+    .{ .path = "%modules.lockNamespace", .len = 1, .f = lockNamespace },
     .{ .path = "%modules.newBox", .len = 1, .f = newBox },
     .{ .path = "%modules.resolve", .len = 2, .f = resolve },
     .{ .path = "%modules.source", .len = 1, .f = sourceOf },
@@ -50,6 +52,14 @@ pub const table = if (compiler.modules) [_]Native{
 comptime {
     if (compiler.modules) for (names, table) |n, t|
         assert(std.mem.eql(u8, t.path["%modules.".len..], n));
+}
+
+// Private fields attach to the namespace itself and bypass its proxy traps.
+fn lockNamespace(vm: *Vm, _: Value, args: []const Value) Error!Value {
+    assert(args.len == 1);
+    assert(vm_mod.isProxy(vm, args[0]));
+    vm.obj(args[0]).lock |= heap_mod.lock_closed;
+    return args[0];
 }
 
 /// `newBox(v)`: a box holding `v`, or an uninitialized one without an argument.
@@ -196,6 +206,13 @@ fn sourceOf(vm: *Vm, this: Value, args: []const Value) Error!Value {
     var key_buf: [1024]u8 = undefined;
     const key = try text(vm, arg(args, 0), &key_buf);
     const src = loader.load(loader.ctx, key) orelse return loadError(vm, key);
+    if (arg(args, 1) == .true) {
+        const typed = @import("typed.zig");
+        const buffer = try typed.newBuffer(vm, src.len, null);
+        @memcpy(typed.bufferBytes(vm, buffer), src);
+        vm.obj(buffer).d |= typed.buffer_immutable;
+        return typed.viewOn(vm, .uint8, buffer, 0, src.len);
+    }
     return Value.string(try vm.heap.utf8(src));
 }
 
@@ -225,10 +242,15 @@ fn text(vm: *Vm, v: Value, buf: []u8) Error![]const u8 {
 
 /// The `import_call` instruction: `[specifier, options, referrer] -> [promise]`, which
 /// `modules.js` or the custom image's closed set of modules serves.
-pub fn importCall(vm: *Vm, end: u32, next: u32) Error!bool {
+pub fn importCall(vm: *Vm, end: u32, next: u32, op: @import("bytecode.zig").Op) Error!bool {
     if (vm.realm.modules == 0) return vm.throwType("modules are not enabled", .{});
     const args = [_]Value{
-        Value.number(3),
+        Value.number(switch (op) {
+            .import_call => 3,
+            .import_defer => 4,
+            .import_source => 5,
+            else => unreachable,
+        }),
         vm.stack[end - 3],
         vm.stack[end - 2],
         vm.stack[end - 1],

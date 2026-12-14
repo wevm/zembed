@@ -20,6 +20,7 @@ import { encoding } from './web/encoding.mjs'
 import { fetch } from './web/fetch.mjs'
 import { formdata } from './web/formdata.mjs'
 import { url } from './web/url.mjs'
+import { wasm as webAssembly } from './web/wasm.mjs'
 
 const [, , lib, binary, wasm, entropy] = process.argv
 const hosts = open(lib, binary, wasm, entropy)
@@ -34,6 +35,7 @@ if (lib !== 'esnext') {
   fetch(check, hosts.withEntropy)
   formdata(check)
   url(check)
+  webAssembly(check)
   matrices(check, lib)
   hosts.replay()
   process.stderr.write(`${callbacks} WPT callbacks passed\n`)

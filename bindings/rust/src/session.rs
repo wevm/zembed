@@ -127,6 +127,7 @@ impl<'r> Sessions<'r> {
                 read: Some(vec![]),
                 write: Some(vec![]),
                 bytes: Some(false),
+                exchange: Some(false),
                 ..Grants::default()
             },
         )

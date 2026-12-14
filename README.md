@@ -121,6 +121,11 @@ const result = await os.js.exec({ source: 'text(6 * 7)' })
 console.log(result.output)
 ```
 
+Within [one cell](examples/os.zig), views of a `SharedArrayBuffer` share bytes.
+`Atomics.waitAsync` can wake on a later job. Cells do not share memory with each other.
+The Web and Node images also run [WebAssembly modules](src/lib/README.md) as guest JavaScript.
+The optional [Intl and Temporal image](src/lib/intl/README.md) adds locale data, calendars and time zones.
+
 #### Session events
 
 Register listeners once for all `session.exec` turns. The [TypeScript](bindings/ts/examples/basic.ts), [Zig](examples/sdk.zig) and [Rust](bindings/rust/examples/events.rs) drivers notify listeners in registration order before tools run. Only tool handlers supply answers.

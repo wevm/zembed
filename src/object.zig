@@ -79,7 +79,7 @@ pub fn own(vm: *Vm, v: Value, k: u32) Error!?Own {
     if (vm_mod.findOwn(vm, v.payload(), k)) |i| {
         const p = vm_mod.props(vm, v.payload())[i];
         if (p.flags & vm_mod.prop_private != 0) return null;
-        return .{ .value = p.value, .flags = p.flags };
+        return .{ .value = vm_mod.dataValue(vm, p), .flags = p.flags };
     }
     return virtual(vm, v, k);
 }
@@ -293,7 +293,7 @@ fn defineLength(vm: *Vm, target: Value, d: Desc) Error!void {
     if (fixed and d.writable == true) return refuse(vm);
     if (new_len) |len| {
         if (fixed and len != vm.obj(target).b) return refuse(vm);
-        if (!fixed) vm_mod.setArrayLength(vm, target, len) catch |err| {
+        if (!fixed) vm_mod.setArrayLength(vm, target, len, true) catch |err| {
             // A shrink that stopped at a fixed element still applies writable: false.
             if (err == error.Throw and d.writable == false) vm.obj(target).bits |= heap_mod.length_readonly;
             return err;
@@ -318,7 +318,7 @@ fn ordinary(vm: *Vm, target: Value, k: u32, d: Desc, current: ?Own) Error!void {
     if (!enumerable) flags |= vm_mod.prop_hidden;
     if (!configurable) flags |= vm_mod.prop_nonconfig;
     if (d.isAccessor()) {
-        flags &= ~(vm_mod.prop_readonly | vm_mod.prop_accessor);
+        flags &= ~(vm_mod.prop_readonly | vm_mod.prop_accessor | vm_mod.prop_mapped);
         return vm_mod.defineAccessor(vm, target, k, d.get, d.set, flags);
     }
     if (was_accessor and d.value == null and d.writable == null) {
@@ -328,6 +328,16 @@ fn ordinary(vm: *Vm, target: Value, k: u32, d: Desc, current: ?Own) Error!void {
     const writable = d.writable orelse (!was_accessor and old.flags & vm_mod.prop_readonly == 0);
     if (writable) flags &= ~vm_mod.prop_readonly else flags |= vm_mod.prop_readonly;
     const value = d.value orelse (if (was_accessor) .undefined else old.value);
+    if (flags & vm_mod.prop_mapped != 0) {
+        const index = vm_mod.findOwn(vm, target.payload(), k).?;
+        const p = &vm_mod.props(vm, target.payload())[index];
+        vm.obj(p.value).value = value;
+        if (writable) {
+            p.flags = flags;
+            return;
+        }
+        flags &= ~vm_mod.prop_mapped;
+    }
     try vm_mod.setOwn(vm, target, k, value, flags);
 }
 
@@ -402,13 +412,22 @@ fn setLock(vm: *Vm, args: []const Value, lock: u8, prop_flags: u32) Error!Value 
     const v = arg(args, 0);
     if (!v.isObject()) return v;
     // Sealing or freezing makes each element non-configurable, which a typed array refuses.
-    if (typed.isTyped(vm, v) and vm.obj(vm.obj(v).value).d & typed.buffer_resizable != 0) {
-        return vm.throwType("resizable typed array", .{});
+    if (typed.isTyped(vm, v)) {
+        const view = vm.obj(v);
+        const fixed_shared = view.d & typed.view_tracking == 0 and typed.shared(vm, view.value);
+        if (!fixed_shared and vm.obj(view.value).d & typed.buffer_resizable != 0)
+            return vm.throwType("resizable typed array", .{});
     }
     const elements = typed.isTyped(vm, v) and typed.length(vm, v) > 0;
+    // SetIntegrityLevel prevents extensions before it tries to change any descriptors.
+    vm.obj(v).lock |= heap_mod.lock_closed;
     if (elements and prop_flags != 0) return vm.throwType("invalid descriptor flags", .{});
     for (vm_mod.props(vm, v.payload())) |*p| {
         if (p.flags & vm_mod.prop_private != 0) continue;
+        if (prop_flags & vm_mod.prop_readonly != 0 and p.flags & vm_mod.prop_mapped != 0) {
+            p.value = vm_mod.dataValue(vm, p.*);
+            p.flags &= ~vm_mod.prop_mapped;
+        }
         p.flags |= prop_flags & vm_mod.prop_nonconfig;
         if (p.flags & vm_mod.prop_accessor == 0) p.flags |= prop_flags & vm_mod.prop_readonly;
     }
@@ -522,6 +541,7 @@ fn defineGetter(comptime setter: bool) builtins.Fn {
                 return vm.throwType(if (setter) "Setter must be a function" else "Getter must be a function", .{});
             }
             if (!this.isObject()) return .undefined;
+            if (vm_mod.isProxy(vm, this)) return vm.slowPath(if (setter) "defineSetter" else "defineGetter");
             const k = try vm_mod.toKey(vm, arg(args, 0));
             const d: Desc = if (setter) .{ .set = fn_value, .enumerable = true, .configurable = true } else .{ .get = fn_value, .enumerable = true, .configurable = true };
             try define(vm, this, k, d);
@@ -536,6 +556,8 @@ fn lookupGetter(comptime setter: bool) builtins.Fn {
     return struct {
         fn f(vm: *Vm, this: Value, args: []const Value) Error!Value {
             if (this.isNullish()) return vm.throwType("Cannot convert undefined or null to object", .{});
+            if (vm_mod.chainProxy(vm, this) != null)
+                return vm.slowPath(if (setter) "lookupSetter" else "lookupGetter");
             const k = try vm_mod.toKey(vm, arg(args, 0));
             var at = @import("natives.zig").protoOf(vm, this);
             if (this.isObject()) at = this;
@@ -572,7 +594,8 @@ fn propertyIsEnumerable(vm: *Vm, this: Value, args: []const Value) Error!Value {
     if (arg(args, 0).isObject()) return vm.slowPath("propertyIsEnumerable");
     const k = try vm_mod.toKey(vm, arg(args, 0));
     if (this.isNullish()) return vm.throwType("Cannot convert undefined or null to object", .{});
-    if (!this.isObject()) return .false;
-    const p = try own(vm, this, k) orelse return .false;
+    const receiver = if (this.isString()) try vm_mod.box(vm, this) else this;
+    if (!receiver.isObject()) return .false;
+    const p = try own(vm, receiver, k) orelse return .false;
     return Value.boolean(p.flags & vm_mod.prop_hidden == 0);
 }

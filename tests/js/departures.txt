@@ -1,3 +1,5 @@
 # Cases of tests/js where the engine departs from its recorded replies, quickjs-ng's, on purpose,
 # one per line: the case name, then the reason. jsdiff requires each to differ (tools/jsdiff.zig, --departures).
-surface the engine has no SharedArrayBuffer or Atomics, since cells are single-threaded, and has Symbol.metadata, Promise.allKeyed, and Promise.allSettledKeyed, which quickjs-ng lacks
+math Math.exp(1) rounds to Math.E as in Test262 staging/sm/Math/exp-exact.js, one ulp below quickjs-ng
+paren-targets sloppy assignments to calls throw ReferenceError at execution instead of SyntaxError at parse time
+surface the engine adds ShadowRealm, legacy RegExp statics, Symbol.metadata, Promise.allKeyed and Promise.allSettledKeyed

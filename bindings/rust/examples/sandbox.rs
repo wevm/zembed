@@ -16,14 +16,17 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         bytes.fill(7);
         true
     }));
+    program.sandbox.exchange = Some(Arc::new(|request| (request == "read").then(|| "ok".into())));
     let os = Os::with_program(program)?;
     for bytes in [None, Some(false)] {
         let mut options = SpawnOptions::from(
             "text(performance.now());
+            try { text(__zembedHost('exchange', 'read')) } catch { text('denied') }
             try { text(crypto.getRandomValues(new Uint8Array(1))[0]) }
             catch { text('denied') }",
         );
         options.sandbox.bytes = bytes;
+        options.sandbox.exchange = bytes;
         let cell = os.js.spawn(options)?;
         let state = cell.state();
         let draw = if bytes.is_none() { "7" } else { "denied" };
@@ -32,6 +35,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             state.events,
             [
                 Event::Output(Output::Text("42".into())),
+                Event::Output(Output::Text(
+                    if bytes.is_none() { "ok" } else { "denied" }.into()
+                )),
                 Event::Output(Output::Text(draw.into())),
             ]
         );

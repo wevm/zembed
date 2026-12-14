@@ -178,10 +178,9 @@ fn expInline(x: f64, xtail: f64, bias: u64) f64 {
     return fma(scale, tmp, scale);
 }
 
-/// Returns e^x for finite x with explicit fused operations.
-fn exp(x: f64) f64 {
-    assert(std.math.isFinite(x));
-    assert(x < 1024.0);
+/// Returns e^x with explicit fused operations, including the correctly rounded Math.E.
+pub fn exp(x: f64) f64 {
+    if (std.math.isNan(x)) return x;
     const r = expInline(x, 0.0, 0);
     assert(r >= 0.0);
     return r;

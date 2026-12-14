@@ -122,7 +122,10 @@ const Group = struct {
         }
         if (offset > limit) return error.GroupTooLarge;
         var buf = Writer.Allocating.init(arena);
-        try lz.compressImage(arena, raw.written(), &buf.writer);
+        // Large data tables contain long repeats. Avoid pricing every suffix of each run.
+        if (raw.written().len > 1 << 20) {
+            try lz.compress(arena, raw.written(), &buf.writer, 64);
+        } else try lz.compressImage(arena, raw.written(), &buf.writer);
         try w.writeInt(u32, end, .little);
         try w.writeInt(u32, offset, .little);
         try w.writeInt(u32, @intCast(buf.written().len), .little);
@@ -168,6 +171,9 @@ pub fn encode(arena: std.mem.Allocator, data: []u8, w: *Writer) !void {
     try w.writeInt(u32, at, .little);
     try w.writeInt(u32, frozen, .little);
     var group = Group{ .columns = @splat(Writer.Allocating.init(arena)) };
+    // Suffix costs and hash chains belong to one group, not the entire image.
+    var scratch = std.heap.ArenaAllocator.init(arena);
+    defer scratch.deinit();
     at = 16;
     var start = at;
     var prev: Kind = .string;
@@ -175,25 +181,28 @@ pub fn encode(arena: std.mem.Allocator, data: []u8, w: *Writer) !void {
         const h = ptr(heap.Header, data, at);
         // Host scripts can exceed the compact columns. Preserve those blocks verbatim.
         const kind = kinds[at / 16];
+        const payload = if (kind == .instructions) 2 * h.len else h.len;
+        const exact = h.size == std.mem.alignForward(u32, payload + 16, 16);
         const compact = switch (kind) {
-            .lines, .values => h.len / 8 <= 255,
-            .string, .symbol => h.len <= 255 and (h.flags == 0 or h.flags == 2),
+            .lines, .values => exact and h.len / 8 <= 255,
+            .string, .symbol => exact and h.len <= 255 and (h.flags == 0 or h.flags == 2),
             .raw => h.size - 16 <= 65535,
-            .instructions => h.len <= 65535,
+            .instructions => exact and h.len <= 65535,
             else => true,
         };
         const k = if (compact) kind else .other;
         const strings_end = (prev == .string or prev == .symbol) and k != .symbol and k != .string;
         const full = at - start + h.size + count * 4 > limit;
         if (at != start and (full or at == frozen or (k == .code and prev != .code) or strings_end)) {
-            try group.flush(arena, w, at, limit);
+            try group.flush(scratch.allocator(), w, at, limit);
+            _ = scratch.reset(.retain_capacity);
             start = at;
         }
         try group.append(k, h.*, data[at + 16 .. at + h.size]);
         prev = k;
         at += h.size;
     }
-    try group.flush(arena, w, at, limit);
+    try group.flush(scratch.allocator(), w, at, limit);
 }
 
 inline fn take(p: *[*]const u8, comptime T: type) T {

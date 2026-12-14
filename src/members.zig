@@ -52,6 +52,9 @@ pub fn op(vm: *Vm, end: u32, o: Op, u: u16, extra: u8, next: u32) Error!bool {
         },
         .define_member => {
             const k = constant(vm, u).payload();
+            const method = vm.stack[end - 1];
+            if (vm.heap.strLen(vm.heap.code(vm.obj(method).a).name) == 0)
+                try nameMethod(vm, method, k, extra & 3);
             try defineMember(vm, vm.stack[end - 2], k, vm.stack[end - 1], extra);
             vm.sp = end - 1;
         },
@@ -66,6 +69,10 @@ pub fn op(vm: *Vm, end: u32, o: Op, u: u16, extra: u8, next: u32) Error!bool {
             vm.obj(init).value = vm.stack[end - 1];
             vm.obj(vm.stack[end - 2]).d = init.payload();
         },
+        .super_constructor => {
+            const parent = vm.obj(constructor(vm).closure).proto;
+            vm.land(end, if (parent == 0) .null else Value.object(parent));
+        },
         .super_call => return superCall(vm, end, extra, next),
         .super_call_spread => return superSpread(vm, end, next),
         .super_done => return superDone(vm, end, next),
@@ -76,7 +83,10 @@ pub fn op(vm: *Vm, end: u32, o: Op, u: u16, extra: u8, next: u32) Error!bool {
             vm.land(end, if (proto == 0) .null else Value.object(proto));
         },
         .get_super => return getSuper(vm, end, next),
-        .set_super => return ops.callSlow(vm, "superSet", vm.stack[end - 4 .. end], end - 4, next),
+        .set_super => {
+            const strict = vm.heap.code(vm.frame().code).flags & vm_mod.code_sloppy == 0;
+            return ops.callSlow(vm, if (strict) "superSet" else "superSetLoose", vm.stack[end - 4 .. end], end - 4, next);
+        },
         .delete_super => return vm.throwError(vm.realm.reference_error, "cannot delete super property"),
         .define_public => {
             const target = vm.stack[end - 3];
@@ -227,15 +237,14 @@ fn constructor(vm: *Vm) Constructor {
 /// `super(args)`: constructs the parent class with the lexical `new.target`.
 fn superCall(vm: *Vm, end: u32, argc: u32, next: u32) Error!bool {
     const f = constructor(vm);
-    const parent = vm.obj(f.closure).proto;
     const at = end - argc;
-    if (parent == 0 or !isConstructor(vm, Value.object(parent))) {
+    const p = vm.stack[at - 1];
+    if (!p.isObject() or !isConstructor(vm, p)) {
         return vm.throwType("parent class must be constructor", .{});
     }
-    const p = Value.object(parent);
-    if (vm.obj(p).class == .proxy) {
+    if (vm.obj(p).class == .proxy or vm_mod.isProxy(vm, f.new_target)) {
         const args = try ops.literalArray(vm, vm.stack[at..end]);
-        return ops.callSlow(vm, "proxyConstruct", &.{ p, args, f.new_target }, at, next);
+        return ops.callSlow(vm, "constructParent", &.{ p, args, f.new_target }, at, next);
     }
     if (vm.obj(p).class == .native) {
         vm.from_super = true;
@@ -277,12 +286,15 @@ fn superDone(vm: *Vm, end: u32, next: u32) Error!bool {
     if (binding.* != .hole)
         return vm.throwError(vm.realm.reference_error, "this can be initialized only once");
     const closure = vm.obj(f.closure);
-    const parent = closure.proto;
+    const parent = vm.stack[end - 2];
     var proto: ?Value = null;
-    if (parent != 0 and vm.heap.obj(parent).class == .native and obj.isObject()) {
+    if (vm.obj(parent).class == .native and obj.isObject() and !vm_mod.isProxy(vm, f.new_target)) {
         proto = try vm_mod.getProp(vm, f.new_target, try vm.key("prototype"));
     }
     if (proto) |p| {
+        // Annex B disables legacy RegExp features at construction, independent of later
+        // prototype changes. RegExp reserves c for this marker.
+        if (vm.obj(obj).class == .regexp) vm.obj(obj).c = 1;
         if (p.isObject()) vm.obj(obj).proto = p.payload();
     }
     binding.* = obj;
@@ -340,7 +352,12 @@ pub fn deliver(
 /// stack `[v]` below its frame, which keeps `v` as the assignment's value.
 pub fn callSetter(vm: *Vm, acc: Value, base: Value, v: Value, ret_sp: u32, next: u32) Error!bool {
     const setter = vm.obj(acc).a;
-    if (setter == 0) return vm.throwType("no setter for property", .{});
+    if (setter == 0) {
+        if (vm.heap.code(vm.frame().code).flags & vm_mod.code_sloppy == 0)
+            return vm.throwType("no setter for property", .{});
+        vm.land(ret_sp, v);
+        return false;
+    }
     // The assignment's result replaces the receiver. A call that needs a collection runs the
     // instruction again, which reads the receiver there (`zig build sim -Dseed=1047`).
     const receiver = vm.stack[ret_sp];

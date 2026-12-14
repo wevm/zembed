@@ -113,9 +113,10 @@ const Program = struct {
                     h.obj(constants[u].payload()).class == .plain and
                     h.obj(constants[u].payload()).proto == 0)),
             .get_global, .set_global, .typeof_global, .get_field, .set_field, .get_method, .delete_field, .define_field, .init_field, .define_method, .throw_const_assign, .declare_global, .define_global, .define_member, .new_private => u < constants.len and constants[u].isString(),
-            .check_var, .check_function, .check_lexical, .declare_let, .declare_const, .init_lexical, .has_global => u < constants.len and constants[u].isString(),
-            .make_closure, .make_class, .set_fields => u < constants.len and constants[u].isObject() and
-                h.header(constants[u].payload()).kind == .code and p.captures(h, h.code(constants[u].payload())),
+            .check_var, .check_function, .check_lexical, .declare_let, .declare_const, .init_lexical, .has_global, .delete_global => u < constants.len and constants[u].isString(),
+            .strict_eval, .make_closure, .make_class, .set_fields => u < constants.len and constants[u].isObject() and
+                h.header(constants[u].payload()).kind == .code and p.captures(h, h.code(constants[u].payload())) and
+                (op != .strict_eval or evalSite(h, h.code(constants[u].payload()))),
             .make_regexp => u + 2 < constants.len and constants[u].isObject() and
                 raw(h, constants[u].payload(), .bytes) and constants[u + 1].isString() and constants[u + 2].isString(),
             .decorate => b[pc + 1] < 4,
@@ -124,6 +125,21 @@ const Program = struct {
             .ref_get, .ref_set, .ref_init, .ref_entry, .ref_copy, .ref_param, .ref_this => false,
             else => true,
         };
+    }
+
+    fn evalSite(h: *heap.Heap, child: *const heap.Code) bool {
+        if (child.nslots != 0 or load(h, child) == null) return false;
+        if (h.header(child.consts).len / 8 != child.ncaps) return false;
+        const flags = h.raw(heap.Value, child.consts);
+        const names = h.raw(heap.Value, child.names);
+        const descriptors = h.raw(u32, child.caps);
+        for (0..child.ncaps) |i| {
+            if (!names[i].isString() or descriptors[i] == invalid) return false;
+            if (!flags[i].isNumber()) return false;
+            const flag = flags[i].asNumber();
+            if (!(flag >= 0 and flag <= 15 and @trunc(flag) == flag)) return false;
+        }
+        return true;
     }
 
     fn captures(p: Program, h: *heap.Heap, child: *const heap.Code) bool {
