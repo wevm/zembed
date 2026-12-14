@@ -10,4 +10,17 @@ pub fn build(b: *std.Build) void {
         .cpu_model = .baseline,
     });
     @import("build.zig").build(b);
+
+    // CI copies this build file to both revisions. Link each driver to that revision's SDK.
+    const files = b.addExecutable(.{
+        .name = "bench-files",
+        .root_module = b.createModule(.{
+            .root_source_file = b.path("bench/files.zig"),
+            .target = b.graph.host,
+            .optimize = .ReleaseSafe,
+            .imports = &.{.{ .name = "sdk", .module = b.modules.get("sdk").? }},
+        }),
+    });
+    const tools = b.top_level_steps.get("metric-tools").?;
+    tools.step.dependOn(&b.addInstallArtifact(files, .{}).step);
 }

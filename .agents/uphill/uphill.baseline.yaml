@@ -18,6 +18,35 @@ cells:
   thaw: { target: 8ms }
   wasm-size: { target: 275kB }
 
+# Round up the median of seven warm batches on Linux x86-64 at c36c110.
+files:
+  warm:
+    read-64-64kiB: { target: 0.06us }
+    read-64k-64kiB: { target: 1.8us }
+    copy-64k-64kiB: { target: 1.6us }
+    replace-64kiB: { target: 1.5us }
+    append-64-64kiB: { target: 0.06us }
+    read-64-8192kiB: { target: 0.06us }
+    read-64k-8192kiB: { target: 2.6us }
+    shift-64k-8192kiB: { target: 2.6us }
+    copy-64k-8192kiB: { target: 2.6us }
+    replace-8192kiB: { target: 620us }
+    append-64-8192kiB: { target: 0.06us }
+    read-line-64kiB: { target: 0.11us }
+    read-edit-64kiB: { target: 0.2us }
+    resize-first-64kiB: { target: 0.5us }
+    append-stream-64kiB: { target: 0.08us }
+    replace-line-64kiB: { target: 2.1us }
+    replace-utf8-64kiB: { target: 6.7us }
+    replace-invalid-64kiB: { target: 6.5us }
+    read-line-8192kiB: { target: 0.12us }
+    read-edit-8192kiB: { target: 0.22us }
+    resize-first-8192kiB: { target: 0.5us }
+    append-stream-8192kiB: { target: 0.09us }
+    replace-line-8192kiB: { target: 740us }
+    replace-utf8-8192kiB: { target: 1.5ms }
+    replace-invalid-8192kiB: { target: 1.5ms }
+
 # Rounded up from Linux x86-64 runs of the suite at 7886009. Compare like items in pairs.
 benchmarks:
   native:

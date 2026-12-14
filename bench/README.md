@@ -205,7 +205,12 @@ Each workload has [wall time and peak RSS targets](../.agents/uphill/uphill.base
 
 Uphill compares each item in eight alternating pairs. CI flags time or RSS increases of at least 20% with agreement in seven pairs, missing measurements or process targets and any bundle growth.
 
-The PR comment covers Cells, Benchmarks and Wasm. Open Benchmarks in the HTML report and expand a metric for individual workloads. The Source metrics job compares the other categories and uploads its report separately. Main records all categories in one note.
+Private filesystem tracks 25 medians from [the Zig SDK driver](files.zig) at 64 KiB and 8 MiB.
+Each median covers seven warm batches. The copy controls use the same offsets and destination
+as aligned 64 KiB reads. Run `npx --yes uphill@0.0.14 --compare HEAD files` for this category alone.
+
+The PR comment covers Cells, Benchmarks, Private filesystem and Wasm. The Source metrics job
+compares the other categories and uploads its report separately. Main records all categories in one note.
 
 CI runs isolated Wasm processes on a separate runner. It alternates revisions in Uphill's order and appends one sample per revision per round. Both revisions use the same benchmark driver and their own engines.
 

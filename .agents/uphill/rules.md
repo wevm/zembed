@@ -22,6 +22,12 @@ Cells on each JavaScript engine: startup, CPU on fixed workloads, memory, nested
 - Thaw a snapshot and continue the cell at once. At most 8 ms.
 - Keep the cell's wasm small. Link only the builtins a cell uses, and build with `wasm-opt -Oz`. At most 275 kB.
 
+## Private filesystem
+
+Measure warm file operations through the Zig SDK against a memory copy.
+
+- Keep the median cost of each file operation within its budget.
+
 ## Benchmarks
 
 Compare peak RSS, wall time and execution for each script, session and snapshot on native and Wasm hosts.

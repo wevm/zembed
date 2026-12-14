@@ -57,6 +57,23 @@ cells:
   # The cell's wasm module, gzip level 9.
   wasm-size: { title: "Cell wasm download", weight: 5, description: "Keep the cell's wasm small. Link only the builtins a cell uses, and build with `wasm-opt -Oz`." }
 
+files:
+  title: "Private filesystem"
+  description: "Measure warm file operations through the Zig SDK against a memory copy."
+  run: |
+    set -e
+    if [ -n "$METRIC_TOOLS" ]; then
+      rows=$("$METRIC_TOOLS/$(git rev-parse HEAD)/bin/bench-files" 2>&1)
+    else
+      rows=$("${ZIG:-zig}" build bench-files -Doptimize=ReleaseSafe 2>&1)
+    fi
+    printf '%s\n' "$rows" | awk '$1 == "zembed" && $5 == "ns/op" {
+      printf "warm %s-%skiB %.4fus\n", $3, $2, $4 / 1000
+    }' >> "$UPHILL_METRICS"
+  warm:
+    title: "Warm operation"
+    description: "Keep the median cost of each file operation within its budget."
+
 benchmarks:
   title: "Benchmarks"
   description: "Compare peak RSS, wall time and execution for each script, session and snapshot on native and Wasm hosts."

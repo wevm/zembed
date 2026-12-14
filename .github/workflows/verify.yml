@@ -139,7 +139,8 @@ jobs:
           BASE: ${{ github.event.pull_request.base.sha }}
         run: |
           build() {
-            "$ZIG" build --build-file metrics.zig metric-tools -j4 -Dwasm-opt="$WASM_OPT" \
+            "$ZIG" build --build-file metrics.zig metric-tools -j4 -Doptimize=ReleaseSafe \
+              -Dwasm-opt="$WASM_OPT" \
               -p "$RUNNER_TEMP/programs/$(git rev-parse HEAD)"
           }
           build
@@ -250,7 +251,7 @@ jobs:
           BASE: ${{ github.event.pull_request.base.sha }}
         run: |
           export PATH="$(dirname "$ZIG"):$PATH"
-          yq -i 'del(.cells, .benchmarks, .wasm)' .agents/uphill/uphill.yaml
+          yq -i 'del(.cells, .benchmarks, .files, .wasm)' .agents/uphill/uphill.yaml
           npx --yes uphill@0.0.14 --compare "$BASE"
           cat .uphill/comment.md >> "$GITHUB_STEP_SUMMARY"
 
@@ -322,7 +323,7 @@ jobs:
           mkdir "$RUNNER_TEMP/programs"
           tar -C "$RUNNER_TEMP/programs" -xf "$RUNNER_TEMP/programs.tar"
           if [[ $GITHUB_EVENT_NAME == pull_request ]]; then
-            yq -i 'pick(["timeout", "cells", "benchmarks", "wasm"])' .agents/uphill/uphill.yaml
+            yq -i 'pick(["timeout", "cells", "benchmarks", "files", "wasm"])' .agents/uphill/uphill.yaml
           else
             # Main records every category in one note. Cargo invokes zig by name.
             echo "$(dirname "$ZIG")" >> "$GITHUB_PATH"
