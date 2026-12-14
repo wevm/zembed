@@ -102,8 +102,14 @@ never claim the worker. The first live request fences earlier claims.
 `>>` can create a file. `>` reads an existing revision and replaces it conditionally.
 If the lookup reports a missing file, `>` requires a worker that can create it atomically.
 If a peer creates the file first, the script stops with a conflict and preserves the peer's bytes.
-The worker cannot list or remove files through the shell. A lost reply stops the
-script without a retry, even when the worker already committed the write.
+A lost reply stops the script without a retry, even if the worker committed the write.
+
+`ls /w` needs `read` and `list`. `rm -f /w/log` needs `read`, `write` and `remove`.
+Removal checks the revision from the lookup. Neither command runs in a pipeline.
+
+Python commands in the list share the worker claim. `open('/w/log', 'w')` truncates
+at the observed revision or creates an absent file. Each later write appends separately.
+Direct `py.exec` and `py.command` calls keep their private filesystem.
 
 > **Distinguish scripts from jobs.**
 >

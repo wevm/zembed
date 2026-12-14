@@ -1,4 +1,11 @@
-# Private lists match, mounted lists diverge
+# Private and mounted lists match the captured workspace
+
+At `bbf3237`, the ReleaseSafe probe matched all 116 local scripts on both `/work` and `/w`.
+Both modes refused all 34 Hand calls before any effect. The replay used trial one from
+`results/replay.jsonl` in the archive below and compared exit, both streams and all five files.
+The mounted probe uses a memory worker. This comparison covers neither crash recovery nor timing.
+
+## The baseline missed 104 mounted scripts
 
 At `445d3b5930a00ed067e9681adbeb94fe53bc4cc9`, the private shell matched all 116 local
 scripts from Nanocode's `workspace_stack`. The mount matched 12. Both shells refused all
