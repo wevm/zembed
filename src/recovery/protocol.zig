@@ -1,4 +1,4 @@
-//! Recovery.tla, R1 to R6. Decide ownership and reservation transitions for one job.
+//! Recovery.tla, R1 to R7. Decide ownership and reservation transitions for one job.
 //! The host fences owners and charges any outstanding reservation before takeover.
 const assert = @import("std").debug.assert;
 
@@ -25,7 +25,7 @@ pub fn step(state: State, event: Event) ?State {
         // R2. A clean release needs no takeover.
         .suspend_job => if (state == .ready) .released else return null,
         .claim => if (state == .released) .ready else return null,
-        // R3. The replacement owner must reserve anew.
+        // R3. Reclaim ordinary work only. R7 routes accepted file requests to finish.
         .takeover => if (state == .ready or state == .reserved) .ready else return null,
         // R4. The receipt seals the record.
         .finish => if (state == .reserved) .terminal else return null,
@@ -36,6 +36,29 @@ pub fn step(state: State, event: Event) ?State {
     assert(state != .terminal);
     assert(next != .idle);
     return next;
+}
+
+pub const FileEvent = union(enum) { reserve, advance, approve: u32, settle: u32, takeover };
+pub const FilePlan = enum { reserve, advance, dispatch, settle, claim, uncertain };
+
+/// R7. The host checks the binding and exact approval bytes before it passes the request ID.
+/// Only a fresh commit of dispatch permits one send. Reading a reservation never permits one.
+pub fn file(state: State, pending: ?u32, event: FileEvent) ?FilePlan {
+    const plan: FilePlan = switch (event) {
+        .reserve => if (state == .ready and pending == null) .reserve else return null,
+        .advance => if (state == .reserved and pending == null) .advance else return null,
+        .approve => |id| if (state == .ready and pending == id) .dispatch else return null,
+        .settle => |id| if (state == .reserved and pending == id) .settle else return null,
+        .takeover => switch (state) {
+            .ready => .claim,
+            .reserved => if (pending != null) .uncertain else .claim,
+            else => return null,
+        },
+    };
+    assert(state != .terminal);
+    if (plan == .dispatch) assert(state == .ready);
+    if (plan == .uncertain) assert(state == .reserved);
+    return plan;
 }
 
 /// R6. Only the next receipt can advance a fully recorded batch.
