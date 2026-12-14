@@ -1,5 +1,187 @@
 # Changelog
 
+## 0.8.0
+
+### Features
+
+- Added named session event listeners across the SDKs.
+- Replaced listen with named session subscriptions.
+- Added session event listeners to the three SDKs.
+
+### Breaking changes
+
+- Added a private filesystem to Os in Zig, Rust and TypeScript.
+
+## 0.7.5
+
+- Added the searchable zembed user manual.
+- Illustrated research and document rejected optimizations.
+
+## 0.7.4
+
+- Recovered register window experiments and researched for 24 chapters.
+- Named the problems and results in 17 research papers.
+
+## 0.7.3
+
+- Ran Verify through native Zig test groups.
+
+## 0.7.2
+
+- Led each research paper with the design and its tradeoffs.
+
+## 0.7.1
+
+- Exercised Code Mode recovery across seeded process kills.
+- Led the Code Mode overview with snapshot recovery.
+- Separated the Code Mode script from harness setup.
+- Removed the filesystem API comparison from the README.
+- Defined the programs and compared the filesystem proposal with agentOS.
+- Bound guarded edits to the file range and volume revision.
+
+## 0.7.0
+
+### Breaking changes
+
+- Made Os the sole SDK entry point for JavaScript.
+
+## 0.6.7
+
+### Features
+
+- Defined the Os contracts and ran scoped JavaScript in Zig, Rust and TypeScript (#12).
+
+## 0.6.6
+
+- Added prior art to the spec template.
+
+## 0.6.5
+
+### Features
+
+- Set native and Wasm wall time and peak RSS targets (#11).
+
+## 0.6.4
+
+### Features
+
+- Tracked peak RSS and walled time for every native and Wasm workload (#10).
+
+## 0.6.3
+
+- Separated PR source checks from Uphill timings (#9).
+
+## 0.6.2
+
+- Built Uphill tools for baseline x86-64 (#8).
+
+## 0.6.1
+
+### Features
+
+- Tracked native and Wasm workloads and bundled sizes in Uphill (#7).
+
+## 0.6.0
+
+### Breaking changes
+
+- Added persistent sessions and rename run and started to exec and spawn (#6).
+
+## 0.5.1
+
+### Fixes
+
+- Validated Unicode hosts and kept Web iterators live.
+- Encoded opaque path spaces and exposed POSIX imports and timer promises.
+
+## 0.5.0
+
+### Breaking changes
+
+- Added web and node images and runtime sandbox grants.
+
+## 0.4.3
+
+### Features
+
+- Exposed native SHA-256 to trusted setup scripts.
+- Supported large host bundles and built-in imports.
+
+## 0.4.2
+
+### Features
+
+- Built custom JavaScript images for native and Wasm cells.
+
+## 0.4.1
+
+### Features
+
+- Accelerated numeric loops in freestanding Wasm cells.
+- Supported bare Wasm in the Rust SDK.
+
+## 0.4.0
+
+### Features
+
+- Reduced array writes and traced leaf cells without a stack entry.
+
+### Fixes
+
+- Trimmed macOS release I/O and exercised computed super in type parity.
+
+### Breaking changes
+
+- Passed the pinned Test262 active suite.
+
+## 0.3.0
+
+### Breaking changes
+
+- Renamed remaining engine references to zembed.
+
+## 0.2.1
+
+- Canceled superseded main checks and serialize SDK releases (#3).
+
+## 0.2.0
+
+### Features
+
+- Reused space before live typed array stores.
+- Refreshed Code Mode measurements and overlaid engine comparisons.
+
+### Breaking changes
+
+- Reported omitted tool arguments directly to SDK hosts.
+
+## 0.1.0
+
+### Breaking changes
+
+- Reused Rust cell buffers and streamline ordered SDK reports.
+
+## 0.0.1
+
+### Features
+
+- Batched byte stores and reused the previous large buffer footprint.
+- Fused strided byte sums within the current fuel slice.
+- Added Zig, TypeScript and Rust cell SDKs.
+- Kept numeric typed array access in fast dispatch.
+- Collected before large buffers and limited growth for rotating objects.
+- Skipped repeated type probes in comparison chains.
+- Batched snapshot hash links in groups of eight.
+- Folded exact series and accelerated byte and JSON array sums.
+- Extended type erasure and gated compiler parity.
+- Compiled erasable TypeScript in opt-in modules.
+- Reused prepared modules across changes to session state.
+- Reused compiled modules and accelerated loops and tool waits.
+
+### Fixes
+
+- Retained the adopted promise across await retries.
+
 ## Initial engine
 
 - Added the JavaScript engine, its cell, and their verification suites.
