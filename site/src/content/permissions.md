@@ -6,7 +6,9 @@ Omit `tools`, `programs` or a limit to inherit it. Pass an empty list to remove 
 
 ![The owner sets the ceiling. A view can only narrow it, and one run can narrow it again.](/scope.svg)
 
-**Example: read-only access.** The owner can read and clear a build log. The view keeps only `read`. One run drops that tool too.
+`tools` restricts guest callbacks, independently of `os.fs`. To restrict private files, pass `permissions` on the view. Changing `cwd` changes how relative paths resolve without restricting absolute paths.
+
+**Example: restrict log tools.** The owner can read a build log and count its entries. The view keeps only `read`. One run drops that tool too.
 
 ```js
 // Remove one tool for the view and the other for one run.
@@ -16,7 +18,7 @@ import { javascript } from 'zembed/programs'
 const lines = ['a.ts: error']
 await using os = await Os.create({
   programs: [javascript({
-    tools: { read: () => lines, clear: () => lines.splice(0) },
+    tools: { read: () => lines, count: () => lines.length },
   })],
 })
 const reader = os.scope({ tools: ['read'] })
@@ -29,7 +31,17 @@ console.log(result)
 ```
 
 ```zig
-// Start with read and clear registered on the owner.
+// Register both tools before narrowing access.
+const Log = struct {
+    fn call(_: ?*anyopaque, _: std.Io, request: sdk.Call) std.Io.Cancelable!sdk.Answer {
+        if (std.mem.eql(u8, request.tool, "count")) return .{ .value = "1" };
+        return .{ .value = "[\"a.ts: error\"]" };
+    }
+};
+var os = try sdk.Os.create(init.gpa, init.io, .{
+    .programs = &.{sdk.javascript(.{ .tools = &.{ "read", "count" }, .tool = Log.call })},
+});
+defer os.deinit();
 const reader = try os.scope(.{ .tools = &.{"read"} });
 var result = try reader.js.exec(.{
     .source = "text(await tools.read())",
@@ -40,7 +52,10 @@ std.debug.assert(result.status.failed == .permission_denied);
 ```
 
 ```rust
-// Start with read and clear registered on the owner.
+// Chain closures to register both tools on one program.
+let os = Os::with_program(os::JavaScriptOptions::default()
+    .tool("read", |_, _| async { Ok(zembed::json!(["a.ts: error"])) })
+    .tool("count", |_, _| async { Ok(zembed::json!(1)) }))?;
 let reader = os.scope(os::Scope::default().tools(vec!["read".into()]))?;
 let result = reader.js.exec(os::Exec::from("text(await tools.read())").tools(vec![])).await?;
 assert_eq!(result.status, os::Outcome::Failed(os::Reason::PermissionDenied));
@@ -48,7 +63,7 @@ assert_eq!(result.status, os::Outcome::Failed(os::Reason::PermissionDenied));
 
 The view reports `languages: ['js']` and `hostTools: ['read']`. The run fails with `permission-denied` because `tools: []` removes the last tool for this run. A later run on `reader` can still call `read`.
 
-Calling `reader.scope({ tools: ['clear'] })` throws `Os.HostError` with code `denied`.
+Calling `reader.scope({ tools: ['count'] })` throws `Os.HostError` with code `denied`.
 
 > **Two policies**
 >

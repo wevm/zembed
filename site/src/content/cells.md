@@ -1,6 +1,6 @@
 # JavaScript
 
-Run modules through `os.js`. The default JavaScript program supplies the interpreter and [libraries](#libraries). Register `javascript({ tools })` to add [host tools](#tools). Manual cells and session turns also support [TypeScript](#typescript) syntax.
+In Code Mode, the agent writes a JavaScript module that combines [host tools](#tools). The harness registers `javascript({ tools })` and runs the module through `os.js`. The program supplies the interpreter and [libraries](#libraries). Manual cells and session turns also support [TypeScript](#typescript) syntax.
 
 A cell holds one execution of a module. Each call to `os.js.exec` creates a fresh cell, runs it to completion and releases it.
 
@@ -49,4 +49,4 @@ The second module emits `["undefined",0]`. It cannot read the first module’s `
 
 > **Ownership**
 >
-> A view exposes only fresh runs and further scopes. Keep the owner for sessions, manual cells, restore and shutdown.
+> A view can run fresh JavaScript, access [private files](#files) and create narrower views within its grants. Keep the owner for sessions, manual cells, restore and shutdown.

@@ -43,4 +43,4 @@ The example prints `65`, the first byte of the UTF-8 encoding of `A`. The same g
 
 > **Bundlers**
 >
-> The package ships three library variants, each with JavaScript and TypeScript builds. Supply a compiled `WebAssembly.Module` as `module` when the host handles loading.
+> The package ships three library variants, each with JavaScript and TypeScript builds. Supply a compiled `WebAssembly.Module` as `module` when the host handles loading. The separate `zembed/zembed-fs.wasm` module goes to `fs({ module })`. A [files-only machine](#files) needs no JavaScript image.

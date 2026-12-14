@@ -19,4 +19,4 @@ The first reply carries a `lookup` call with ID `1` and input `"7"` as JSON text
 
 > **Wire limits**
 >
-> Each input line may occupy up to 16 MiB. The process omits snapshots larger than 8 MiB before base64 encoding. [Process protocol](https://github.com/wevm/zembed/tree/f602298/specs/javascript/018-cells)
+> Each input line may occupy up to 16 MiB. The process omits snapshots larger than 8 MiB before base64 encoding. [Process protocol](https://github.com/wevm/zembed/tree/c36c110/specs/javascript/018-cells)

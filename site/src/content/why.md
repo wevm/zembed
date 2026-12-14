@@ -12,4 +12,4 @@ zembed separates the freedom to write code from the authority to run it. The age
 
 > **Division of work**
 >
-> The [machine specification](https://github.com/wevm/zembed/tree/f602298/specs/core/000-overview) leaves model calls, approvals and tool schemas with the agent harness.
+> The [machine specification](https://github.com/wevm/zembed/tree/c36c110/specs/core/000-overview) leaves model calls, approvals and tool schemas with the agent harness.

@@ -1,4 +1,6 @@
-# Files and network
+# Guest files and network
+
+A guest workspace routes Node file requests to a host provider. It does not mount the machine’s [private files](#files), even when both use paths under `/work`.
 
 Set `sandbox` on the JavaScript program for manual cells and sessions. A fresh `os.js.exec` does not inherit these grants. In the TypeScript SDK, pass `sandbox: {}` at creation to remove file and network access from one session.
 
@@ -10,7 +12,7 @@ In a Node image, supply `sandbox.fs.provider` for synchronous file requests. Def
 |Change contents|`write` or `append` with `path` and `data`.|
 |Change the tree|`mkdir` or `remove` with `path`. A `rename` carries `from` and `to`.|
 
-Check resolved targets, including symlinks and both ends of a rename. Finish a mutation before returning. The guest’s private files do not grant access to files on the host.
+Check resolved targets, including symlinks and both ends of a rename. Finish a mutation before returning.
 
 In Zig and Rust, `Sandbox` supplies the workspace callback, `cwd`, environment values and path lists. Omitted fields in `Grants` inherit access. Use empty lists to remove names or paths, and false to disable individual data sources.
 
@@ -91,4 +93,4 @@ The cell emits `42`. The provider never opens a host file.
 
 > **Environment**
 >
-> In the TypeScript Node image, `sandbox.env` names the host variables to copy at start. Keep the list narrow. The [SDK integration examples](https://github.com/wevm/zembed/tree/f602298/bindings/ts/src/Cell.test.ts) include real workspace operations.
+> In the TypeScript Node image, `sandbox.env` names the host variables to copy at start. Keep the list narrow. The [SDK integration examples](https://github.com/wevm/zembed/blob/c36c110/bindings/ts/src/Cell.test.ts) include real workspace operations.

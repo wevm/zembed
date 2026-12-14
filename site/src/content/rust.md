@@ -4,7 +4,9 @@ Use a Rust toolchain with edition 2024 support and Zig 0.17.1 on `PATH`. The cra
 
 Start with `Os::new()?` or register a [tool](#tools) with `Os::with_tool(name, handler)?`. For several tools, chain `.tool(name, handler)` on `os::JavaScriptOptions::default()` and pass the result to `Os::with_program`.
 
-Pass source directly to `exec` and `spawn` on the JavaScript program or a session. For a custom ceiling, pass `os::Exec::from(source).fuel(100_000)` to `os.js.exec`.
+`Os::create` accepts `os::Create` for machine limits, file seeds and program registrations. `Os::create_lite` takes the same options without defaults. `Os::with_program` keeps the other default program.
+
+Pass source directly to `exec` and `spawn` on the JavaScript program or a session. For a custom ceiling, pass `os::Exec::from(source).fuel(100_000)` to `os.js.exec`. Use `os.js.new_session()?` for default session options.
 
 Await `os.js.exec` on the application executor and check `os::Outcome::Exited(0)` before using the output. Call `os.close()` to stop the machine.
 
@@ -23,10 +25,10 @@ On `wasm32-unknown-unknown`, call `WasmHost::install` before opening cells. Supp
 cargo run --example os
 ```
 
-The [Rust host](https://github.com/wevm/zembed/blob/main/bindings/rust/examples/os.rs) registers `price` with `Os::with_tool`. The handler returns a future for `json!(21)`. The program prints `[Text("42")]`.
+The [Rust host](https://github.com/wevm/zembed/blob/c36c110/bindings/rust/examples/os.rs) registers `price` with `Os::with_tool`. The handler returns a future for `json!(21)`. The program prints `[Text("42")]`.
 
-The [session example](https://github.com/wevm/zembed/blob/main/bindings/rust/examples/session.rs) runs several turns in one realm. The [cell example](https://github.com/wevm/zembed/blob/main/bindings/rust/examples/cell.rs) resumes a pending call manually.
+The [session example](https://github.com/wevm/zembed/blob/c36c110/bindings/rust/examples/session.rs) runs several turns in one realm. The [cell example](https://github.com/wevm/zembed/blob/c36c110/bindings/rust/examples/cell.rs) resumes a pending call manually.
 
 > **Tool lifetime**
 >
-> A tool that waits on I/O needs an executor that wakes the pending future.
+> The closure takes a `u32` call ID and a JSON value. Both the `FnMut` closure and its future require `Send + 'static`. Move owned inputs into `async move`. The SDK boxes the future. A tool that waits on I/O needs an executor that wakes it.

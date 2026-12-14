@@ -4,7 +4,7 @@
 
 **Which programs can I install?** The [OS](#os) includes JavaScript and a private filesystem by default. Lite installs only the programs the host registers. Shell and Python belong to the [proposed design](#machine).
 
-**When should tasks share a machine?** Use views when tasks share the same programs and lifetime but need different permissions. Views can share state through host tools. A program defines which variables persist between runs.
+**When should tasks share a machine?** Views share [private files](#files) and host tools within their grants. Use separate owners for independent volumes. Use a [session](#sessions) to keep JavaScript variables between turns.
 
 **Can a script read my files?** A default machine has no host filesystem grant. An installed callback can read anything its host allows. Enforce access inside each handler, even when the caller has a scope.
 

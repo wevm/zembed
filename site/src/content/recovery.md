@@ -8,7 +8,9 @@ The snapshot describes the cell. Only the application can establish whether an e
 
 ![Match the snapshot to the journal. A recorded outcome resumes the call. Missing outcomes require reconciliation.](/recovery.svg)
 
-**Example: resume a waiting turn.** The host records a refusal before the worker stops. The replacement worker restores the session and delivers that refusal without calling the service again.
+Restoring a session does not reattach [listeners](#events) or restore [private files](#files). Rebuild host state separately. If output reached a consumer after the last checkpoint, the same output can appear again. Track delivery independently of tool completion.
+
+**Example: resume a waiting turn.** Assume the journal contains a refusal. The host restores the session and delivers that refusal without calling the service again. The example keeps the checkpoint in memory.
 
 ```js
 // Save the session while a request is pending.
@@ -68,8 +70,10 @@ assert_eq!(active.state().pending.first().map(zembed::Call::id), Some(id));
 assert_eq!(active.reject(id, "Declined")?.status, zembed::Status::Failed);
 ```
 
-The guest does not catch the refusal, so the turn ends with `failed`. The example keeps one ID in memory. A durable host must also verify the run, operation and input.
+The guest does not catch the refusal, so the turn ends with `failed`. A durable host must also verify the run, operation and input.
+
+**Example: a crash after an append.** In the [process recovery suite](https://github.com/wevm/zembed/blob/c36c110/tests/sdk/crash.ts), a worker appends `42` to a host file and records the reply. A peer appends `B` while the worker is down. Delivering the recorded reply preserves `42B`. Repeating the append produces `42B42`. Restoring old file contents loses `B`.
 
 > **Application contract**
 >
-> The [host contract](https://github.com/wevm/zembed/tree/f602298/specs/javascript/032-sandbox) assigns durable records, tenant identity and snapshot authentication to the application. The SDK does not provide a database.
+> The [host contract](https://github.com/wevm/zembed/tree/c36c110/specs/javascript/032-sandbox) assigns durable records, tenant identity and snapshot authentication to the application. The SDK does not provide a database.

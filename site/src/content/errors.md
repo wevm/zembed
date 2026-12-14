@@ -67,4 +67,4 @@ The output still contains `before`. The reason is `guest`.
 
 > **Diagnostics**
 >
-> Use `error.stack` when present. The guest cannot inspect the original exception thrown inside a host handler. [Host errors](https://github.com/wevm/zembed/tree/f602298/bindings/ts/src/Errors.ts)
+> Use `error.stack` when present. The guest cannot inspect the original exception thrown inside a host handler. [Host errors](https://github.com/wevm/zembed/blob/c36c110/bindings/ts/src/Errors.ts)

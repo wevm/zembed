@@ -4,7 +4,7 @@ Register a function under the name the guest will call. The function accepts one
 
 In JavaScript, the handler’s second argument carries the cell-local `id` and an abort `signal`. Zig passes `sdk.Call` and cancellable `Io`. Rust passes the ID and a JSON value to a closure that returns a future.
 
-If a handler throws or rejects, the guest can catch `Tool failed`. The original host exception stays private. A call to an ungranted name instead ends a fresh run with `permission-denied`.
+If a JavaScript handler throws or rejects, the guest can catch `Tool failed`. The original host exception stays private. Zig and Rust handlers can return guest-visible messages through `sdk.Answer.message` and `ToolError`. A call to an ungranted name ends a fresh run with `permission-denied`.
 
 **Example: extract failing files from a build log.**
 

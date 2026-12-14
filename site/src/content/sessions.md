@@ -107,4 +107,4 @@ The new session emits `42`. The checkpoint preserves the closure and its variabl
 
 > **Object identity**
 >
-> Two variables may refer to one object. The [checkpoint research](https://github.com/wevm/zembed/tree/f602298/specs/javascript/018-cells/research) shows why saving each variable as separate JSON would change the answer.
+> Two variables may refer to one object. The [checkpoint research](https://github.com/wevm/zembed/tree/c36c110/specs/javascript/018-cells/research) shows why saving each variable as separate JSON would change the answer.

@@ -14,7 +14,7 @@ echo '{"id":"a","source":"text(ledger.add(7))"}' \
   | zig-out/ledger/bin/zembed-cell
 ```
 
-The [ledger](https://github.com/wevm/zembed/tree/f602298/examples/image.js) starts at five. The cell adds seven and emits `12`.
+The [ledger](https://github.com/wevm/zembed/blob/c36c110/examples/image.js) starts at five. The cell adds seven and emits `12`.
 
 > **Build limits**
 >

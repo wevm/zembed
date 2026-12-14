@@ -8,4 +8,4 @@ Transfer the raw bytes through the SDK, then supply the receiving host’s provi
 
 > **Migration**
 >
-> The [cross-host suite](https://github.com/wevm/zembed/tree/f602298/tests/sdk/parity.ts) exercises transfers between TypeScript, Zig and Rust. The process protocol uses base64 for its transport.
+> The [cross-host suite](https://github.com/wevm/zembed/blob/c36c110/tests/sdk/parity.ts) exercises transfers between TypeScript, Zig and Rust. The process protocol uses base64 for its transport.

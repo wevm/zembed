@@ -13,6 +13,7 @@
     "errors"
   ],
   "Programs": [
+    "files",
     "cells",
     "typescript",
     "tools",

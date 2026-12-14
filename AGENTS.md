@@ -385,7 +385,7 @@ Apply its writing rules, not its dictionary.
 - **Usage examples.** Each TypeScript example must stand alone. Include imports, `await using os = await Os.create({ ... })` with inline options and the program or tool call. Copy each `zig` block verbatim from a program in `examples/`.
 - Keep a paragraph to one topic. In a record, at most six sentences. In a guide or README, two or three sentences and at most 50 words.
 - Use bullets for enumerable content, tables for comparisons and mappings, and a numbered list for steps. Start each item of a list of topics with a bold label.
-- Check facts against the code. Update docs and doc comments in the same change as the behavior, and run each example.
+- For every change, check whether `site/` needs an update. Amend affected pages and doc comments in the same change. Run each example against its SDK.
 - Omit comments from the README Usage and Programs examples. Start other code blocks with a comment, except JSON and diagrams.
 
 ## Commits

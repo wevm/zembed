@@ -6,4 +6,4 @@ A snapshot captures the active frames. When a nested call resumes, the caller st
 
 > **Further reading**
 >
-> [Register stack](https://github.com/wevm/zembed/tree/f602298/specs/javascript/005-register-stack) and [function calls](https://github.com/wevm/zembed/tree/f602298/specs/javascript/006-function-calls).
+> [Register stack](https://github.com/wevm/zembed/tree/c36c110/specs/javascript/005-register-stack) and [function calls](https://github.com/wevm/zembed/tree/c36c110/specs/javascript/006-function-calls).

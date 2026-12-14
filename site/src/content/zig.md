@@ -15,7 +15,7 @@ Add the dependency with `zig fetch --save git+https://github.com/wevm/zembed.git
 zig build examples
 ```
 
-The [OS example](https://github.com/wevm/zembed/blob/f602298/examples/os.zig) registers `price` and `hold`. These lines from `main` restrict the view to one tool.
+The [OS example](https://github.com/wevm/zembed/blob/c36c110/examples/os.zig) registers `price` and `hold`. These lines from `main` restrict the view to one tool.
 
 ```zig
     // Drop hold before sharing the view.
@@ -28,4 +28,4 @@ The tool returns `.value = "21"`. Those two bytes encode a JSON number. The prog
 
 > **Manual cells**
 >
-> The [SDK example](https://github.com/wevm/zembed/blob/f602298/examples/sdk.zig) covers manual calls and snapshots.
+> The [SDK example](https://github.com/wevm/zembed/blob/c36c110/examples/sdk.zig) covers manual calls and snapshots.

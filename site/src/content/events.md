@@ -6,6 +6,8 @@ In JavaScript, `on` and `addEventListener` return an unsubscribe function. Both 
 
 To observe every effect, use `'event'` in JavaScript, `.all` in Zig or `EventKind::All` in Rust. Removal takes effect immediately. Additions start with the next event. Session teardown releases listeners. Snapshots omit them. Manual turns expose events through their state instead.
 
+Zig returns a listener ID for `session.off(id)`. Keep its context alive until removal. Rust removes the listener when its subscription guard drops. Session listeners own their captures (`Send + 'static`). A per-turn `on_event` hook can borrow local data.
+
 The final `output` array contains only text and images. `stored` contains this turn’s writes.
 
 |Event|Payload|
@@ -65,8 +67,10 @@ var os = try sdk.Os.create(init.gpa, init.io, .{
 defer os.deinit();
 var session = try os.js.session.create(.{});
 defer session.deinit();
-const id = try session.on(.all, null, Host.observe);
+const id = try session.on(.tool, null, Host.observe);
 defer session.off(id);
+const text_id = try session.on(.text, null, Host.observe);
+defer session.off(text_id);
 var pair = try session.exec(.{
     .source = "text(await Promise.all([tools.echo(6), tools.echo(14)]))",
 });
@@ -75,35 +79,22 @@ std.debug.print("{s}\n", .{pair.output[0].text});
 ```
 
 ```rust
-// Observe a turn through its event handler.
-use zembed::ExecOptions;
+// Keep both subscriptions alive until the turn finishes.
+use zembed::EventKind;
 let os = Os::with_tool("echo", |_, input| async move { Ok(input) })?;
 let mut session = os.js.new_session()?;
-let pair = session.exec(
-    ExecOptions::from("text(await Promise.all([tools.echo(6), tools.echo(14)]))")
-        .on_event(|event| {
-            use std::io::Write;
-            let _ = writeln!(std::io::stderr(), "{event:?}");
-        }),
-).await?;
+let observe = |event: &zembed::Event| {
+    use std::io::Write;
+    let _ = writeln!(std::io::stderr(), "{event:?}");
+};
+let calls = session.on(EventKind::Tool, observe);
+let output = session.on(EventKind::Text, observe);
+let pair = session.exec("text(await Promise.all([tools.echo(6), tools.echo(14)]))").await?;
+drop((calls, output));
 assert_eq!(pair.output, [zembed::Output::Text("[6,14]".into())]);
 ```
 
 The host observes two calls followed by one text item. The handlers can overlap. `Promise.all` preserves input order, so the text contains `[6,14]`.
-
-In Rust, keep the subscription guard across turns. Session listeners own their captures (`Send + 'static`). Use the per-turn hook above to borrow local data instead.
-
-```rust
-// Drop the guard to stop observing future events.
-let os = zembed::Os::new()?;
-let mut session = os.js.new_session()?;
-let subscription = session.on(zembed::EventKind::Text, |event| {
-    use std::io::Write;
-    let _ = writeln!(std::io::stderr(), "{event:?}");
-});
-session.exec("text(42)").await?;
-drop(subscription);
-```
 
 > **Output limits**
 >

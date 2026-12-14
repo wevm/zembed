@@ -1,6 +1,6 @@
 # Stored values
 
-Seed a session with JSON values in `stored`. Guest code reads a copy with `load` and records a change with `store`. A missing key returns `undefined`.
+Stored values belong to one JavaScript session. They do not create [private files](#files) or write to a database. Seed a session with JSON values in `stored`. Guest code reads a copy with `load` and records a change with `store`. A missing key returns `undefined`.
 
 `result.stored` contains only the last write to each key in the current turn. Merge these writes into the application store to retain untouched keys.
 

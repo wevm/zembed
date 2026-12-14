@@ -6,4 +6,4 @@ The engine still charges for the calls and branches the loop takes. Application 
 
 > **Further reading**
 >
-> [Transient tiering](https://github.com/wevm/zembed/tree/f602298/specs/javascript/014-transient-tiering), [fuel](https://github.com/wevm/zembed/tree/f602298/specs/javascript/013-fuel) and the [engine specification index](https://github.com/wevm/zembed/tree/f602298/specs).
+> [Transient tiering](https://github.com/wevm/zembed/tree/c36c110/specs/javascript/014-transient-tiering), [fuel](https://github.com/wevm/zembed/tree/c36c110/specs/javascript/013-fuel) and the [engine specification index](https://github.com/wevm/zembed/tree/c36c110/specs).

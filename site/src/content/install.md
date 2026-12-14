@@ -2,7 +2,7 @@
 
 The application that runs an agent is its **harness**. The harness calls `Os.create` to create a machine inside the application. It chooses the programs, connects them to host tools and sets limits on memory and computation.
 
-One machine can serve many tasks. The harness keeps the [owner](#os) and gives each task a [view](#permissions) of the machine. A view can remove tools or lower limits. It cannot grant access the owner withheld.
+The default machine includes [JavaScript](#cells) for Code Mode and [private files](#files) for the host. The harness keeps the [owner](#os) and passes each task a [view](#permissions). A view can remove access or lower limits. It cannot grant access the owner withheld.
 
 **Example: run JavaScript.** Install the SDK for Node.js 24 or later, or follow the [Zig](#zig) or [Rust](#rust) setup for a native host.
 

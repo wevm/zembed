@@ -8,4 +8,4 @@ Use an image for common startup code, `stored` for explicit data transfer and a 
 
 > **Memory**
 >
-> Within the starting image, snapshots record changed 16-byte blocks. They store newly allocated objects separately. [Shared realms](https://github.com/wevm/zembed/tree/f602298/specs/javascript/008-shared-realms)
+> Within the starting image, snapshots record changed 16-byte blocks. They store newly allocated objects separately. [Shared realms](https://github.com/wevm/zembed/tree/c36c110/specs/javascript/008-shared-realms)

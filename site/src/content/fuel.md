@@ -41,4 +41,4 @@ The run stops at its own ceiling of 21,000 units and reports `fuel`.
 
 > **Restore**
 >
-> A lower ceiling counts past work. The [fuel research](https://github.com/wevm/zembed/tree/f602298/specs/javascript/032-sandbox/research) explains the arithmetic.
+> A lower ceiling counts past work. The [fuel research](https://github.com/wevm/zembed/tree/c36c110/specs/javascript/032-sandbox/research) explains the arithmetic.
