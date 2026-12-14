@@ -271,17 +271,18 @@ These results use `0a8d8d0` plus the strided byte reduction. The [29-script comp
 ### Filesystem performance
 
 Each host replaces an **8 MiB in-memory file** by path, alternating two input buffers.
-The table compares median times on one Linux x86-64 core against the fastest alternative
-in each host’s trials.
+The table shows median times on one Linux x86-64 core.
+The last column divides the lowest competing median in each row by zembed’s before rounding.
 
-| Host | zembed | Alternative | Alternative time | Speedup |
-| :--- | ---: | :--- | ---: | ---: |
-| Zig | 553 µs | LatticeDB MemoryVfs | 956 µs | 1.73× |
-| Rust | 619 µs | Wasmer `virtual-fs` | 896 µs | 1.45× |
-| Node.js (Wasm) | 686 µs | Node VFS | 2,816 µs | 4.10× |
-| Bun (Wasm) | 899 µs | memfs | 1,449 µs | 1.61× |
+| Host | zembed | LatticeDB MemoryVfs | Wasmer `virtual-fs` | Node VFS | memfs | Zembed vs best |
+| :--- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Zig | 553 µs | 956 µs | N/A | N/A | N/A | 1.73× |
+| Rust | 619 µs | N/A | 896 µs | N/A | N/A | 1.45× |
+| Node.js (Wasm) | 686 µs | N/A | N/A | 2,816 µs | 4,020 µs | 4.10× |
+| Bun (Wasm) | 899 µs | N/A | N/A | N/A | 1,449 µs | 1.61× |
 
 Native and Wasm runs use different inputs, so compare times within each row.
+N/A means the benchmark has no comparable result for that host.
 The [filesystem benchmarks](bench/README.md#private-filesystem) also cover 64 KiB files,
 range reads, appends and versioned edits.
 
