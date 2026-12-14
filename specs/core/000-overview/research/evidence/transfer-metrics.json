@@ -1,0 +1,764 @@
+{
+  "metadata": {
+    "arch": "x64",
+    "cpu": "Intel(R) Xeon(R) Processor @ 2.60GHz",
+    "logicalCpus": 4,
+    "available": 4,
+    "kernel": "6.1.190+",
+    "memoryBytes": 8343121920,
+    "node": "v26.13.1",
+    "files": [
+      {
+        "file": "zig-out/bin/transfer",
+        "bytes": 2495848
+      },
+      {
+        "file": "target/release/transfer-rust",
+        "bytes": 3313984
+      },
+      {
+        "file": "tests/sdk/transfer-wasm.ts",
+        "bytes": 2232
+      },
+      {
+        "file": "zig-out/bin/transfer-worker",
+        "bytes": 2946920
+      },
+      {
+        "file": "../../../../../../../../usr/local/bin/node",
+        "bytes": 150348872
+      },
+      {
+        "file": "bindings/ts/dist/internal/zembed-cell.wasm",
+        "bytes": 778911
+      }
+    ],
+    "perfArgs": [
+      "stat",
+      "-x",
+      ";",
+      "-e",
+      "cycles:u,instructions:u",
+      "--"
+    ],
+    "perfError": null,
+    "rounds": 9,
+    "source": "text(await tools.calculate() + '/' + await tools.read())",
+    "warmups": 1
+  },
+  "counters": {
+    "zig.start": "<not supported>;;cycles:u;0;100.00;;\n<not supported>;;instructions:u;0;100.00;;",
+    "rust.start": "<not supported>;;cycles:u;0;100.00;;\n<not supported>;;instructions:u;0;100.00;;",
+    "ts.start": "<not supported>;;cycles:u;0;100.00;;\n<not supported>;;instructions:u;0;100.00;;",
+    "worker.calculate": "<not supported>;;cycles:u;0;100.00;;\n<not supported>;;instructions:u;0;100.00;;",
+    "zig.resume": "<not supported>;;cycles:u;0;100.00;;\n<not supported>;;instructions:u;0;100.00;;",
+    "rust.resume": "<not supported>;;cycles:u;0;100.00;;\n<not supported>;;instructions:u;0;100.00;;",
+    "ts.resume": "<not supported>;;cycles:u;0;100.00;;\n<not supported>;;instructions:u;0;100.00;;"
+  },
+  "samples": [
+    {
+      "round": 1,
+      "name": "rust.start",
+      "elapsedNs": 2103288,
+      "cpuUs": 1998,
+      "peakRssKiB": 5244,
+      "bytes": 14704,
+      "tscTicks": 5467366,
+      "minorFaults": 222,
+      "majorFaults": 0
+    },
+    {
+      "round": 1,
+      "name": "ts.start",
+      "elapsedNs": 122414855,
+      "cpuUs": 151463,
+      "peakRssKiB": 83636,
+      "bytes": 14766,
+      "tscTicks": 318273876,
+      "minorFaults": 12703,
+      "majorFaults": 0
+    },
+    {
+      "round": 1,
+      "name": "zig.start",
+      "elapsedNs": 1282112,
+      "cpuUs": 1208,
+      "peakRssKiB": 3284,
+      "bytes": 14822,
+      "tscTicks": 3330520,
+      "minorFaults": 217,
+      "majorFaults": 0
+    },
+    {
+      "round": 1,
+      "name": "worker.calculate",
+      "elapsedNs": 4102549,
+      "cpuUs": 4033,
+      "peakRssKiB": 9748,
+      "bytes": 2,
+      "tscTicks": 10665202,
+      "minorFaults": 2196,
+      "majorFaults": 0
+    },
+    {
+      "round": 1,
+      "name": "zig.resume",
+      "elapsedNs": 1939687,
+      "cpuUs": 1873,
+      "peakRssKiB": 3100,
+      "bytes": 6,
+      "tscTicks": 5041020,
+      "minorFaults": 184,
+      "majorFaults": 0
+    },
+    {
+      "round": 1,
+      "name": "rust.resume",
+      "elapsedNs": 2514319,
+      "cpuUs": 2333,
+      "peakRssKiB": 4968,
+      "bytes": 6,
+      "tscTicks": 6535528,
+      "minorFaults": 189,
+      "majorFaults": 0
+    },
+    {
+      "round": 1,
+      "name": "ts.resume",
+      "elapsedNs": 126768756,
+      "cpuUs": 158665,
+      "peakRssKiB": 84308,
+      "bytes": 6,
+      "tscTicks": 329594042,
+      "minorFaults": 12822,
+      "majorFaults": 0
+    },
+    {
+      "round": 2,
+      "name": "ts.start",
+      "elapsedNs": 122184886,
+      "cpuUs": 160023,
+      "peakRssKiB": 84620,
+      "bytes": 14766,
+      "tscTicks": 317676128,
+      "minorFaults": 12704,
+      "majorFaults": 0
+    },
+    {
+      "round": 2,
+      "name": "zig.start",
+      "elapsedNs": 1509458,
+      "cpuUs": 1406,
+      "peakRssKiB": 3284,
+      "bytes": 14822,
+      "tscTicks": 3922336,
+      "minorFaults": 216,
+      "majorFaults": 0
+    },
+    {
+      "round": 2,
+      "name": "rust.start",
+      "elapsedNs": 2100563,
+      "cpuUs": 2006,
+      "peakRssKiB": 5060,
+      "bytes": 14704,
+      "tscTicks": 5458776,
+      "minorFaults": 217,
+      "majorFaults": 0
+    },
+    {
+      "round": 2,
+      "name": "worker.calculate",
+      "elapsedNs": 4427863,
+      "cpuUs": 4338,
+      "peakRssKiB": 9748,
+      "bytes": 2,
+      "tscTicks": 11509752,
+      "minorFaults": 2195,
+      "majorFaults": 0
+    },
+    {
+      "round": 2,
+      "name": "zig.resume",
+      "elapsedNs": 2201208,
+      "cpuUs": 2110,
+      "peakRssKiB": 3100,
+      "bytes": 6,
+      "tscTicks": 5719076,
+      "minorFaults": 183,
+      "majorFaults": 0
+    },
+    {
+      "round": 2,
+      "name": "rust.resume",
+      "elapsedNs": 2838169,
+      "cpuUs": 2680,
+      "peakRssKiB": 4924,
+      "bytes": 6,
+      "tscTicks": 7377270,
+      "minorFaults": 191,
+      "majorFaults": 0
+    },
+    {
+      "round": 2,
+      "name": "ts.resume",
+      "elapsedNs": 138133902,
+      "cpuUs": 188790,
+      "peakRssKiB": 84432,
+      "bytes": 6,
+      "tscTicks": 359144276,
+      "minorFaults": 13022,
+      "majorFaults": 0
+    },
+    {
+      "round": 3,
+      "name": "zig.start",
+      "elapsedNs": 2133677,
+      "cpuUs": 2053,
+      "peakRssKiB": 3284,
+      "bytes": 14822,
+      "tscTicks": 5545784,
+      "minorFaults": 216,
+      "majorFaults": 0
+    },
+    {
+      "round": 3,
+      "name": "rust.start",
+      "elapsedNs": 2136747,
+      "cpuUs": 2067,
+      "peakRssKiB": 5280,
+      "bytes": 14704,
+      "tscTicks": 5554614,
+      "minorFaults": 226,
+      "majorFaults": 0
+    },
+    {
+      "round": 3,
+      "name": "ts.start",
+      "elapsedNs": 124888208,
+      "cpuUs": 156841,
+      "peakRssKiB": 84292,
+      "bytes": 14766,
+      "tscTicks": 324704936,
+      "minorFaults": 12687,
+      "majorFaults": 0
+    },
+    {
+      "round": 3,
+      "name": "worker.calculate",
+      "elapsedNs": 4497228,
+      "cpuUs": 4412,
+      "peakRssKiB": 9744,
+      "bytes": 2,
+      "tscTicks": 11690138,
+      "minorFaults": 2196,
+      "majorFaults": 0
+    },
+    {
+      "round": 3,
+      "name": "rust.resume",
+      "elapsedNs": 3690219,
+      "cpuUs": 3604,
+      "peakRssKiB": 4960,
+      "bytes": 6,
+      "tscTicks": 9591652,
+      "minorFaults": 192,
+      "majorFaults": 0
+    },
+    {
+      "round": 3,
+      "name": "ts.resume",
+      "elapsedNs": 149823370,
+      "cpuUs": 193697,
+      "peakRssKiB": 82896,
+      "bytes": 6,
+      "tscTicks": 389536652,
+      "minorFaults": 12962,
+      "majorFaults": 0
+    },
+    {
+      "round": 3,
+      "name": "zig.resume",
+      "elapsedNs": 3471113,
+      "cpuUs": 2469,
+      "peakRssKiB": 3100,
+      "bytes": 6,
+      "tscTicks": 9022688,
+      "minorFaults": 183,
+      "majorFaults": 0
+    },
+    {
+      "round": 4,
+      "name": "rust.start",
+      "elapsedNs": 2324129,
+      "cpuUs": 2218,
+      "peakRssKiB": 5148,
+      "bytes": 14704,
+      "tscTicks": 6040488,
+      "minorFaults": 220,
+      "majorFaults": 0
+    },
+    {
+      "round": 4,
+      "name": "ts.start",
+      "elapsedNs": 122159963,
+      "cpuUs": 154873,
+      "peakRssKiB": 83756,
+      "bytes": 14766,
+      "tscTicks": 317611560,
+      "minorFaults": 12699,
+      "majorFaults": 0
+    },
+    {
+      "round": 4,
+      "name": "zig.start",
+      "elapsedNs": 1573435,
+      "cpuUs": 1400,
+      "peakRssKiB": 3280,
+      "bytes": 14822,
+      "tscTicks": 4088774,
+      "minorFaults": 215,
+      "majorFaults": 0
+    },
+    {
+      "round": 4,
+      "name": "worker.calculate",
+      "elapsedNs": 4703057,
+      "cpuUs": 4634,
+      "peakRssKiB": 9748,
+      "bytes": 2,
+      "tscTicks": 12226110,
+      "minorFaults": 2196,
+      "majorFaults": 0
+    },
+    {
+      "round": 4,
+      "name": "rust.resume",
+      "elapsedNs": 2705724,
+      "cpuUs": 2636,
+      "peakRssKiB": 4892,
+      "bytes": 6,
+      "tscTicks": 7033682,
+      "minorFaults": 189,
+      "majorFaults": 0
+    },
+    {
+      "round": 4,
+      "name": "ts.resume",
+      "elapsedNs": 129571746,
+      "cpuUs": 171545,
+      "peakRssKiB": 81852,
+      "bytes": 6,
+      "tscTicks": 336881936,
+      "minorFaults": 12894,
+      "majorFaults": 0
+    },
+    {
+      "round": 4,
+      "name": "zig.resume",
+      "elapsedNs": 2147846,
+      "cpuUs": 2069,
+      "peakRssKiB": 3100,
+      "bytes": 6,
+      "tscTicks": 5583372,
+      "minorFaults": 185,
+      "majorFaults": 0
+    },
+    {
+      "round": 5,
+      "name": "ts.start",
+      "elapsedNs": 118994261,
+      "cpuUs": 150900,
+      "peakRssKiB": 83928,
+      "bytes": 14766,
+      "tscTicks": 309381864,
+      "minorFaults": 12745,
+      "majorFaults": 0
+    },
+    {
+      "round": 5,
+      "name": "zig.start",
+      "elapsedNs": 1068482,
+      "cpuUs": 991,
+      "peakRssKiB": 3280,
+      "bytes": 14822,
+      "tscTicks": 2777044,
+      "minorFaults": 215,
+      "majorFaults": 0
+    },
+    {
+      "round": 5,
+      "name": "rust.start",
+      "elapsedNs": 2053672,
+      "cpuUs": 1970,
+      "peakRssKiB": 5096,
+      "bytes": 14704,
+      "tscTicks": 5337872,
+      "minorFaults": 218,
+      "majorFaults": 0
+    },
+    {
+      "round": 5,
+      "name": "worker.calculate",
+      "elapsedNs": 4537561,
+      "cpuUs": 4473,
+      "peakRssKiB": 9748,
+      "bytes": 2,
+      "tscTicks": 11796766,
+      "minorFaults": 2197,
+      "majorFaults": 0
+    },
+    {
+      "round": 5,
+      "name": "rust.resume",
+      "elapsedNs": 2488284,
+      "cpuUs": 2421,
+      "peakRssKiB": 4912,
+      "bytes": 6,
+      "tscTicks": 6467196,
+      "minorFaults": 189,
+      "majorFaults": 0
+    },
+    {
+      "round": 5,
+      "name": "ts.resume",
+      "elapsedNs": 122222699,
+      "cpuUs": 158819,
+      "peakRssKiB": 84016,
+      "bytes": 6,
+      "tscTicks": 317774670,
+      "minorFaults": 12810,
+      "majorFaults": 1
+    },
+    {
+      "round": 5,
+      "name": "zig.resume",
+      "elapsedNs": 2034256,
+      "cpuUs": 1957,
+      "peakRssKiB": 3100,
+      "bytes": 6,
+      "tscTicks": 5287754,
+      "minorFaults": 183,
+      "majorFaults": 0
+    },
+    {
+      "round": 6,
+      "name": "zig.start",
+      "elapsedNs": 1412204,
+      "cpuUs": 1320,
+      "peakRssKiB": 3280,
+      "bytes": 14822,
+      "tscTicks": 3670472,
+      "minorFaults": 216,
+      "majorFaults": 0
+    },
+    {
+      "round": 6,
+      "name": "rust.start",
+      "elapsedNs": 1883781,
+      "cpuUs": 1783,
+      "peakRssKiB": 5180,
+      "bytes": 14704,
+      "tscTicks": 4896420,
+      "minorFaults": 219,
+      "majorFaults": 0
+    },
+    {
+      "round": 6,
+      "name": "ts.start",
+      "elapsedNs": 131317997,
+      "cpuUs": 168996,
+      "peakRssKiB": 84448,
+      "bytes": 14766,
+      "tscTicks": 341422588,
+      "minorFaults": 12727,
+      "majorFaults": 0
+    },
+    {
+      "round": 6,
+      "name": "worker.calculate",
+      "elapsedNs": 3817060,
+      "cpuUs": 3752,
+      "peakRssKiB": 9748,
+      "bytes": 2,
+      "tscTicks": 9923264,
+      "minorFaults": 2198,
+      "majorFaults": 0
+    },
+    {
+      "round": 6,
+      "name": "ts.resume",
+      "elapsedNs": 121985588,
+      "cpuUs": 155136,
+      "peakRssKiB": 84312,
+      "bytes": 6,
+      "tscTicks": 317159114,
+      "minorFaults": 12993,
+      "majorFaults": 0
+    },
+    {
+      "round": 6,
+      "name": "zig.resume",
+      "elapsedNs": 2080642,
+      "cpuUs": 2008,
+      "peakRssKiB": 3104,
+      "bytes": 6,
+      "tscTicks": 5408820,
+      "minorFaults": 183,
+      "majorFaults": 0
+    },
+    {
+      "round": 6,
+      "name": "rust.resume",
+      "elapsedNs": 2566967,
+      "cpuUs": 2500,
+      "peakRssKiB": 5024,
+      "bytes": 6,
+      "tscTicks": 6672046,
+      "minorFaults": 191,
+      "majorFaults": 0
+    },
+    {
+      "round": 7,
+      "name": "rust.start",
+      "elapsedNs": 1834935,
+      "cpuUs": 1771,
+      "peakRssKiB": 5300,
+      "bytes": 14704,
+      "tscTicks": 4769974,
+      "minorFaults": 221,
+      "majorFaults": 0
+    },
+    {
+      "round": 7,
+      "name": "ts.start",
+      "elapsedNs": 120410950,
+      "cpuUs": 157973,
+      "peakRssKiB": 84580,
+      "bytes": 14766,
+      "tscTicks": 313064800,
+      "minorFaults": 12885,
+      "majorFaults": 0
+    },
+    {
+      "round": 7,
+      "name": "zig.start",
+      "elapsedNs": 1584536,
+      "cpuUs": 1484,
+      "peakRssKiB": 3280,
+      "bytes": 14822,
+      "tscTicks": 4117514,
+      "minorFaults": 215,
+      "majorFaults": 0
+    },
+    {
+      "round": 7,
+      "name": "worker.calculate",
+      "elapsedNs": 4294838,
+      "cpuUs": 4224,
+      "peakRssKiB": 9748,
+      "bytes": 2,
+      "tscTicks": 11164602,
+      "minorFaults": 2196,
+      "majorFaults": 0
+    },
+    {
+      "round": 7,
+      "name": "ts.resume",
+      "elapsedNs": 119257765,
+      "cpuUs": 159561,
+      "peakRssKiB": 84936,
+      "bytes": 6,
+      "tscTicks": 310066138,
+      "minorFaults": 12983,
+      "majorFaults": 0
+    },
+    {
+      "round": 7,
+      "name": "zig.resume",
+      "elapsedNs": 2138655,
+      "cpuUs": 2067,
+      "peakRssKiB": 3104,
+      "bytes": 6,
+      "tscTicks": 5558418,
+      "minorFaults": 182,
+      "majorFaults": 0
+    },
+    {
+      "round": 7,
+      "name": "rust.resume",
+      "elapsedNs": 3046634,
+      "cpuUs": 2815,
+      "peakRssKiB": 5052,
+      "bytes": 6,
+      "tscTicks": 7920122,
+      "minorFaults": 194,
+      "majorFaults": 0
+    },
+    {
+      "round": 8,
+      "name": "ts.start",
+      "elapsedNs": 128267405,
+      "cpuUs": 158397,
+      "peakRssKiB": 84208,
+      "bytes": 14766,
+      "tscTicks": 333491464,
+      "minorFaults": 12825,
+      "majorFaults": 0
+    },
+    {
+      "round": 8,
+      "name": "zig.start",
+      "elapsedNs": 1435024,
+      "cpuUs": 1319,
+      "peakRssKiB": 3348,
+      "bytes": 14822,
+      "tscTicks": 3729500,
+      "minorFaults": 215,
+      "majorFaults": 0
+    },
+    {
+      "round": 8,
+      "name": "rust.start",
+      "elapsedNs": 2105220,
+      "cpuUs": 2037,
+      "peakRssKiB": 5192,
+      "bytes": 14704,
+      "tscTicks": 5472424,
+      "minorFaults": 221,
+      "majorFaults": 0
+    },
+    {
+      "round": 8,
+      "name": "worker.calculate",
+      "elapsedNs": 4644040,
+      "cpuUs": 4559,
+      "peakRssKiB": 9748,
+      "bytes": 2,
+      "tscTicks": 12072464,
+      "minorFaults": 2198,
+      "majorFaults": 0
+    },
+    {
+      "round": 8,
+      "name": "ts.resume",
+      "elapsedNs": 126324192,
+      "cpuUs": 163390,
+      "peakRssKiB": 82436,
+      "bytes": 6,
+      "tscTicks": 328438062,
+      "minorFaults": 12845,
+      "majorFaults": 0
+    },
+    {
+      "round": 8,
+      "name": "zig.resume",
+      "elapsedNs": 2169315,
+      "cpuUs": 2077,
+      "peakRssKiB": 3100,
+      "bytes": 6,
+      "tscTicks": 5637966,
+      "minorFaults": 183,
+      "majorFaults": 0
+    },
+    {
+      "round": 8,
+      "name": "rust.resume",
+      "elapsedNs": 3137585,
+      "cpuUs": 2629,
+      "peakRssKiB": 4928,
+      "bytes": 6,
+      "tscTicks": 8155360,
+      "minorFaults": 192,
+      "majorFaults": 0
+    },
+    {
+      "round": 9,
+      "name": "zig.start",
+      "elapsedNs": 1515270,
+      "cpuUs": 1438,
+      "peakRssKiB": 3344,
+      "bytes": 14822,
+      "tscTicks": 3938622,
+      "minorFaults": 215,
+      "majorFaults": 0
+    },
+    {
+      "round": 9,
+      "name": "rust.start",
+      "elapsedNs": 2035656,
+      "cpuUs": 1961,
+      "peakRssKiB": 5276,
+      "bytes": 14704,
+      "tscTicks": 5291588,
+      "minorFaults": 222,
+      "majorFaults": 0
+    },
+    {
+      "round": 9,
+      "name": "ts.start",
+      "elapsedNs": 122739371,
+      "cpuUs": 157556,
+      "peakRssKiB": 84052,
+      "bytes": 14766,
+      "tscTicks": 319117738,
+      "minorFaults": 12697,
+      "majorFaults": 0
+    },
+    {
+      "round": 9,
+      "name": "worker.calculate",
+      "elapsedNs": 4253371,
+      "cpuUs": 4101,
+      "peakRssKiB": 9748,
+      "bytes": 2,
+      "tscTicks": 11057494,
+      "minorFaults": 2198,
+      "majorFaults": 0
+    },
+    {
+      "round": 9,
+      "name": "zig.resume",
+      "elapsedNs": 2084925,
+      "cpuUs": 1964,
+      "peakRssKiB": 3100,
+      "bytes": 6,
+      "tscTicks": 5419050,
+      "minorFaults": 185,
+      "majorFaults": 0
+    },
+    {
+      "round": 9,
+      "name": "rust.resume",
+      "elapsedNs": 2687814,
+      "cpuUs": 2538,
+      "peakRssKiB": 5144,
+      "bytes": 6,
+      "tscTicks": 6986298,
+      "minorFaults": 193,
+      "majorFaults": 0
+    },
+    {
+      "round": 9,
+      "name": "ts.resume",
+      "elapsedNs": 127957602,
+      "cpuUs": 168859,
+      "peakRssKiB": 82984,
+      "bytes": 6,
+      "tscTicks": 332686052,
+      "minorFaults": 13001,
+      "majorFaults": 0
+    }
+  ],
+  "writers": [
+    "rust",
+    "ts",
+    "zig",
+    "rust",
+    "ts",
+    "zig",
+    "rust",
+    "ts",
+    "zig"
+  ]
+}
