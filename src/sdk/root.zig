@@ -3,6 +3,7 @@
 const std = @import("std");
 const backend = @import("backend");
 const volume = @import("files");
+const python_vm = @import("python_vm");
 const assert = std.debug.assert;
 const Allocator = std.mem.Allocator;
 const Io = std.Io;
@@ -1131,6 +1132,11 @@ pub fn fs() Os.Program {
     return .fs;
 }
 
+/// Install the Python interpreter without granting file access.
+pub fn python() Os.Program {
+    return .py;
+}
+
 /// A machine owns its programs. Only the owner can create sessions and restore snapshots.
 /// Close requests cancellation. Await active calls before deinit, which invalidates all borrows.
 pub const Os = struct {
@@ -1155,7 +1161,7 @@ pub const Os = struct {
         active: std.DoublyLinkedList = .{},
     };
 
-    pub const Program = union(enum) { js: JavaScriptOptions, fs };
+    pub const Program = union(enum) { js: JavaScriptOptions, fs, py };
     pub const Permissions = struct { read: Names = &.{}, write: Names = &.{} };
     pub const Seed = struct { path: []const u8, data: []const u8 };
 
@@ -1241,12 +1247,16 @@ pub const Os = struct {
     fn install(gpa: Allocator, io: Io, options: Create, defaults: bool) Admission!Os {
         var js: ?JavaScriptOptions = null;
         var files = false;
+        var has_py = false;
         for (options.programs) |entry| switch (entry) {
             .js => |opts| if (js != null) return error.Unsupported else {
                 js = opts;
             },
             .fs => if (files) return error.Unsupported else {
                 files = true;
+            },
+            .py => if (has_py) return error.Unsupported else {
+                has_py = true;
             },
         };
         if (defaults) {
@@ -1282,7 +1292,7 @@ pub const Os = struct {
             .shared = shared,
             .files = files,
             .grants = .{
-                .languages = if (js != null) &.{"js"} else &.{},
+                .languages = languages(js != null, has_py),
                 .host_tools = try copy(shared.arena.allocator(), program.tools),
             },
         };
@@ -1332,6 +1342,11 @@ pub const Os = struct {
         return self.js.scoped.policy().view(options);
     }
 
+    /// The interpreter borrows this owner's policy until deinit.
+    pub fn py(self: Os) *const Python {
+        return @ptrCast(self.js.scoped);
+    }
+
     pub fn close(self: Os) void {
         const shared = self.owner;
         shared.mutex.lockUncancelable(shared.io);
@@ -1365,7 +1380,17 @@ pub const Os = struct {
         pub fn scope(self: View, options: Scope) Admission!View {
             return self.js.policy().view(options);
         }
+
+        /// The interpreter borrows this view's policy until the owner calls deinit.
+        pub fn py(self: View) *const Python {
+            return @ptrCast(self.js);
+        }
     };
+
+    fn languages(js: bool, has_py: bool) Names {
+        if (js) return if (has_py) &.{ "js", "py" } else &.{"js"};
+        return if (has_py) &.{"py"} else &.{};
+    }
 
     const Policy = struct {
         shared: *Shared,
@@ -1386,15 +1411,13 @@ pub const Os = struct {
             if (self.shared.closed.isSet()) return error.Closed;
             var child = self;
             if (options.programs) |names| {
-                const allowed: Names = if (!self.files)
-                    self.grants.languages
-                else if (self.grants.languages.len > 0)
-                    &.{ "js", "fs" }
-                else
-                    &.{"fs"};
-                _ = try subset(allowed, names);
+                try validate(names);
+                for (names) |name| {
+                    if (self.files and std.mem.eql(u8, name, "fs")) continue;
+                    if (!contains(self.grants.languages, name)) return error.Denied;
+                }
                 child.files = contains(names, "fs");
-                if (!contains(names, "js")) child.grants.languages = &.{};
+                child.grants.languages = languages(contains(names, "js"), contains(names, "py"));
             }
             child.grants.host_tools = try subset(self.grants.host_tools, options.tools);
             child.fuel = options.limits.fuel orelse self.fuel;
@@ -1500,13 +1523,18 @@ pub const Os = struct {
         }
 
         fn call(self: *const Files, request: volume.Request) Admission!volume.Reply {
-            const p = self.policy();
-            const owner = p.shared;
+            const owner = self.policy().shared;
             owner.mutex.lockUncancelable(owner.io);
             defer owner.mutex.unlock(owner.io);
-            if (owner.closed.isSet()) return error.Closed;
+            return self.callLocked(request);
+        }
+
+        fn callLocked(self: *const Files, request: volume.Request) Admission!volume.Reply {
+            const p = self.policy();
+            if (p.shared.closed.isSet()) return error.Closed;
             if (!p.files) return error.Denied;
-            return owner.tree.?.apply(p.access, request);
+            assert(p.shared.tree != null);
+            return p.shared.tree.?.apply(p.access, request);
         }
 
         /// Read at most buffer.len bytes. A range past EOF returns an empty slice.
@@ -1606,6 +1634,137 @@ pub const Os = struct {
         }
     };
 
+    /// Each invocation runs in a new machine with only this view's private file grants.
+    pub const Python = opaque {
+        const RunError = Admission || Io.Cancelable || python_vm.Error;
+        const defaults: python_vm.Options = .{ .argv = &.{} };
+
+        pub const Source = struct {
+            source: []const u8,
+            stdin: []const u8 = "",
+            args: Names = &.{},
+            packages: Names = &.{},
+            fuel: ?u64 = null,
+        };
+        pub const Command = struct {
+            argv: Names,
+            stdin: []const u8 = "",
+            packages: Names = &.{},
+            fuel: ?u64 = null,
+        };
+        pub const Execution = struct {
+            stdout: []const u8,
+            stderr: []const u8,
+            code: u8,
+            allocator: Allocator,
+
+            pub fn deinit(self: *Execution) void {
+                self.allocator.free(self.stdout);
+                self.allocator.free(self.stderr);
+                self.* = undefined;
+            }
+        };
+
+        /// Run source as python3 -c. The caller owns both streams until Execution.deinit.
+        pub fn exec(self: *const Python, options: Source) RunError!Execution {
+            const files: *const Files = @ptrCast(self);
+            const policy = files.policy();
+            const room = policy.memory -| @sizeOf(python_vm.Machine);
+            if (options.args.len +| 3 > room / @sizeOf([]const u8)) return error.Limit;
+            const gpa = policy.shared.allocator;
+            const argv = try gpa.alloc([]const u8, options.args.len + 3);
+            defer gpa.free(argv);
+            argv[0..3].* = .{ "python3", "-c", options.source };
+            @memcpy(argv[3..], options.args);
+            return self.command(.{
+                .argv = argv,
+                .stdin = options.stdin,
+                .packages = options.packages,
+                .fuel = options.fuel,
+            });
+        }
+
+        /// Include python or python3 in argv. Omitted fuel uses at most ten million units.
+        /// The caller owns both streams until Execution.deinit.
+        pub fn command(self: *const Python, options: Command) RunError!Execution {
+            const files: *const Files = @ptrCast(self);
+            const policy = files.policy();
+            const shared = policy.shared;
+            if (shared.closed.isSet()) return error.Closed;
+            if (!contains(policy.grants.languages, "py")) return error.Denied;
+            if (options.argv.len == 0 or !contains(&.{ "python", "python3" }, options.argv[0]))
+                return error.Unsupported;
+            const fuel = options.fuel orelse @min(defaults.fuel, policy.fuel);
+            if (fuel == 0 or fuel > policy.fuel) return error.Limit;
+            if (policy.memory < @sizeOf(python_vm.Machine)) return error.Limit;
+            try shared.io.checkCancel();
+            const gpa = shared.allocator;
+            const machine = try gpa.create(python_vm.Machine);
+            defer gpa.destroy(machine);
+            try machine.init(.{
+                .argv = options.argv,
+                .stdin = options.stdin,
+                .packages = options.packages,
+                .fuel = fuel,
+            });
+            // Each pause or file request costs fuel. Allow one final stop at zero.
+            var stops: u64 = 0;
+            while (stops <= fuel) : (stops += 1) {
+                try shared.io.checkCancel();
+                if (shared.closed.isSet()) return error.Closed;
+                switch (machine.run(10_000)) {
+                    .paused => continue,
+                    .request => |request| {
+                        // A read borrows volume pages until resume consumes the reply.
+                        shared.mutex.lockUncancelable(shared.io);
+                        defer shared.mutex.unlock(shared.io);
+                        const reply: python_vm.Reply = fileRequest(files, request) catch |err|
+                            switch (err) {
+                                error.NotFound => .missing,
+                                error.Denied, error.InvalidPath => .denied,
+                                error.Closed, error.OutOfMemory, error.Limit => return err,
+                                else => .uncertain,
+                            };
+                        try machine.@"resume"(request.id, reply);
+                    },
+                    .done => |result| {
+                        const stdout = try gpa.dupe(u8, result.stdout);
+                        errdefer gpa.free(stdout);
+                        return .{
+                            .allocator = gpa,
+                            .stdout = stdout,
+                            .stderr = try gpa.dupe(u8, result.stderr),
+                            .code = result.code,
+                        };
+                    },
+                }
+            }
+            return error.Limit;
+        }
+
+        fn fileRequest(files: *const Files, request: python_vm.Request) Admission!python_vm.Reply {
+            assert(request.id != 0);
+            var input: volume.Request = .{
+                .op = switch (request.kind) {
+                    .read => .text,
+                    .write => .put,
+                    .append => .append,
+                },
+                .path = request.path,
+                .a = request.data,
+                .start = 1,
+                .end = std.math.maxInt(u32),
+            };
+            const reply = try files.callLocked(input);
+            if (reply.status == .conflict) {
+                assert(input.op == .put);
+                input.op = .overwrite;
+                _ = try files.callLocked(input);
+            }
+            return .{ .ok = reply.data };
+        }
+    };
+
     pub const JavaScript = struct {
         scoped: *const Scoped,
         session: Sessions,
@@ -1659,7 +1818,7 @@ pub const Os = struct {
                 .tools = options.tools,
                 .limits = options.limits,
             });
-            if (child.grants.languages.len == 0) return error.Denied;
+            if (!contains(child.grants.languages, "js")) return error.Denied;
             const shared = child.shared;
             try shared.io.checkCancel();
             var scratch = Arena.init(shared.allocator);
