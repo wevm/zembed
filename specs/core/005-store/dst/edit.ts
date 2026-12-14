@@ -10,7 +10,7 @@ import * as Store from './sqlite.ts'
 
 type Edit = {
   caller: 'a' | 'b'
-  ifVersion: number
+  file: { path: string; version: number; startByte: number; endByte: number; whole: boolean }
   newText: string
   oldText: string
   sequence: number
@@ -23,7 +23,11 @@ type Receipt = {
 type Head = { root: string; slots: Partial<Record<Edit['caller'], Receipt>>; version: number }
 
 const id = 'default'
-const edit: Edit = { caller: 'a', ifVersion: 1, newText: 'X', oldText: 'A', sequence: 1 }
+const edit: Edit = {
+  caller: 'a',
+  file: { path: '/work/log', version: 1, startByte: 0, endByte: 1, whole: true },
+  newText: 'X', oldText: 'A', sequence: 1,
+}
 
 async function stage(store: Os.Store, text: string) {
   const data = Buffer.from(text)
@@ -42,11 +46,12 @@ async function load(store: Os.Store) {
 
 // Each caller owns one slot. The next sequence acknowledges the previous result.
 async function submit(store: Os.Store, request: Edit & { cut?: string }) {
-  const { caller, ifVersion, newText, oldText, sequence } = request
+  const { caller, file, newText, oldText, sequence } = request
   const { head, text, token } = await load(store)
   const saved = head.slots[caller]
   const input = Store.digest(Buffer.from(JSON.stringify([
-    id, caller, sequence, 'edit', '/work/log', ifVersion, oldText, newText,
+    id, caller, sequence, 'edit', file.path, file.version,
+    file.startByte, file.endByte, file.whole, oldText, newText,
   ])))
   if (saved && sequence === saved.sequence) {
     if (input !== saved.input) return { status: 'mismatch' }
@@ -56,7 +61,7 @@ async function submit(store: Os.Store, request: Edit & { cut?: string }) {
   if (sequence !== (saved?.sequence ?? 0) + 1) return { status: 'gap' }
 
   // All fixtures have one exact match at their requested revision.
-  const fresh = head.version === ifVersion
+  const fresh = head.version === file.version
   if (fresh) {
     assert.equal(text, oldText)
     head.root = await stage(store, newText)
@@ -100,11 +105,11 @@ async function check(file: string, cut: string) {
       const peer = await submit(store, { ...edit, caller: 'b', sequence: sequence++ })
       assert.deepEqual(peer, { status: 'committed', version: 2 })
     }
-    for (const [ifVersion, oldText, newText] of [[2, 'X', 'Y'], [3, 'Y', 'A']] as const) {
+    for (const [version, oldText, newText] of [[2, 'X', 'Y'], [3, 'Y', 'A']] as const) {
       const peer = await submit(store, {
-        caller: 'b', sequence: sequence++, ifVersion, oldText, newText,
+        caller: 'b', sequence: sequence++, file: { ...edit.file, version }, oldText, newText,
       })
-      assert.deepEqual(peer, { status: 'committed', version: ifVersion + 1 })
+      assert.deepEqual(peer, { status: 'committed', version: version + 1 })
     }
 
     // File bytes, revision, token and available comparison proofs cannot identify who wrote X.
@@ -118,12 +123,19 @@ async function check(file: string, cut: string) {
     assert.deepEqual([after.text, after.head.version], ['A', 4])
     assert.equal(after.token, cut === 'staged' ? '5' : '4')
     assert.deepEqual(await submit(store, edit), result)
-    assert.deepEqual(await submit(store, { ...edit, ifVersion: 4 }), { status: 'mismatch' })
+    for (const change of [
+      { version: 4 }, { path: '/work/other' }, { startByte: 1 }, { endByte: 2 }, { whole: false },
+    ]) {
+      const retry = await submit(store, { ...edit, file: { ...edit.file, ...change } })
+      assert.deepEqual(retry, { status: 'mismatch' })
+    }
     assert.deepEqual(await submit(store, { ...edit, newText: 'Z' }), { status: 'mismatch' })
     assert.deepEqual(await submit(store, { ...edit, sequence: 3 }), { status: 'gap' })
     assert.deepEqual(await load(store), after)
 
-    const next = await submit(store, { ...edit, ifVersion: 4, sequence: 2, newText: 'Z' })
+    const next = await submit(store, {
+      ...edit, file: { ...edit.file, version: 4 }, sequence: 2, newText: 'Z',
+    })
     assert.deepEqual(next, { status: 'committed', version: 5 })
     assert.deepEqual(await submit(store, edit), { status: 'retired' })
     assert.equal((await load(store)).text, 'Z')

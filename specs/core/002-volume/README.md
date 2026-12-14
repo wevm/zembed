@@ -51,7 +51,7 @@ Never reuse a revision within a binding. A version neither authorizes work nor n
 Compare the original revision and install all changes in one store transition. A conflict
 leaves the tree and file revision unchanged. Unrelated writes can cause conflicts.
 
-Keep the caller's `ifVersion` separate from the worker's lookup. A missing blob can force a
+Keep the caller's expected version separate from the worker's lookup. A missing blob can force a
 second lookup. It cannot change the caller's condition. If a peer appends `B` to `A` before
 that lookup, an edit prepared against `A` must return `conflict` and leave `AB` intact.
 
@@ -84,21 +84,36 @@ Register `fs()` from `zembed/programs` to expose `os.fs` to the harness. Its
 [byte operations](../003-files/README.md#addressing-and-rights) and text methods share
 one directory, resolver, budget and permission policy. Neither path needs an interpreter.
 
-`readFile` returns bytes. `readText` returns a bounded window and a version for guarded edits.
-Reject invalid UTF-8 for text operations. Preserve untouched bytes, including line endings.
-Use one-based line numbers and half-open byte ranges.
+`readFile` returns bytes. `readText` returns `{ file, text, startLine, lineCount, truncated }`.
+Use one-based lines and half-open byte ranges. Reject invalid UTF-8 for text operations.
+Preserve untouched bytes, including line endings.
+
+`file` records the absolute virtual path, volume version and returned range as `path`, `version`,
+`startByte` and `endByte`. It carries no text, handle or authority. The harness can save it
+across turns. A different working directory cannot redirect the edit.
+
+`file.whole` means the range covers the entire file. `truncated` means a limit cut the requested
+range short. A successful one-line read can have both flags false. Validate the range and
+coverage against the original revision. Never trust a flag as proof of a prior read.
 
 | `os.fs` method | Contract |
 | --- | --- |
-| `readText` | Return the text, actual line range, truncation and the whole view's version. |
+| `readText({ path, startLine, lineCount })` | Return a bounded window. Omit both line options to request the whole file. |
+| `edit({ file, oldText, newText })` | Replace one nonempty exact match within the returned range. Only a whole file permits `replaceAll: true`. |
+| `writeText({ path, text })` | Create only. If the path exists at commit, return `conflict`. |
+| `writeText({ file, text })` | Replace only after a whole-file read at the same version. |
+| `applyPatch({ path, ifVersion, patch })` | Use `file.version` for the entire volume. Resolve all paths and plan every hunk before one atomic commit. |
 | `glob` | Return paths in byte order. Do not descend through links by default. |
 | `grep` | Search for literal text. Order results by path and byte offset. Return line and byte range. |
-| `writeText` | Require create-only or an expected version for replacement. Check absence at commit. |
-| `edit` | Require the version and nonempty exact old text. Reject zero or multiple matches unless the latter uses `replaceAll`. |
-| `applyPatch` | Resolve all paths on one volume and one revision. Plan every hunk before one atomic commit. |
 
-For a new edit, check the version before matching and again at commit. Match nonoverlapping occurrences
-from left to right on the original input. Distinguish `no-match`, `ambiguous` and `invalid-patch`.
+Reject a second path or version alongside `file`. Check the calling view's permissions on the
+resolved target at use. For a new edit, check `file.version` before matching and again at commit.
+Never refresh it implicitly.
+
+Match nonoverlapping occurrences from left to right on the original range. Return `no-match`
+for none and `ambiguous` for multiple matches without `replaceAll`. A malformed patch returns
+`invalid-patch`. Reject incomplete references for whole-file operations before mutation.
+
 A walk bounds entries, scanned bytes and results separately. Report truncation. A live search
 can span revisions and never supplies a commit precondition.
 
@@ -223,6 +238,9 @@ node "$consumer/files.ts"
 
 | Mandatory end-to-end test | Required observation after a fresh open |
 | --- | --- |
+| Read only line two of `A\nA`, then edit `A` to `X` | Only `A\nX`. Refuse whole-file replacement and `replaceAll` with the partial reference. |
+| Read `log` in one directory and submit the reference from another | Only the original path can change. A read-only view cannot use the reference to write. |
+| Two callers create the same path with `writeText` | One commit and one conflict. Preserve the winner's bytes. |
 | Prepare `A` to `X`, append `B`, release the edit | `conflict` and `AB`. Only a new read and edit may produce `XB`. |
 | Lose a private edit reply, change the file twice, then retry | Return the original result. Deny a revoked caller. Reject the same identity with changed input. |
 | Pause the blob request before and after it obtains `A`. Commit `AB` before release. | A reload returns `AB` at the new revision. A held `A` retains the old revision. |

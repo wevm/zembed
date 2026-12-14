@@ -157,8 +157,8 @@ result N. Accepting N+1 retires N and replaces its slot in the same head change.
 
 1. Check ownership and current authority over the original target before disclosing a receipt.
 2. For the saved sequence, compare the exact input before checking the current file version.
-   Bind the operation, volume, path, original `ifVersion`, edit bytes and options. Return the
-   saved result on a match or reject with `mismatch`.
+   Bind the operation, volume, original `file` reference, edit bytes and options. Include the
+   path, version, byte range and coverage. Return the saved result on a match or reject with `mismatch`.
 3. Reject older numbers as `retired` and skipped numbers as `gap`. Never wrap the sequence
    or reassign a stream identity.
 4. For the next sequence, require an idle machine. Check the caller's version and stage any new blocks.
@@ -166,8 +166,8 @@ result N. Accepting N+1 retires N and replaces its slot in the same head change.
    its answer and advances only the store token. A lost swap race commits no receipt for the loser.
 
 If the swap reply disappears, reload and check the slot again. Only a new request can use a
-new `ifVersion`. Bound the number of streams and bytes per slot. Refuse new work on exhaustion
-rather than evict an unacknowledged answer or forget the last sequence.
+different file reference. Bound the number of streams and bytes per slot. Refuse new work on
+exhaustion rather than evict an unacknowledged answer or forget the last sequence.
 
 [Linux NFS][nfs] checks a slot and sequence. [RFC 8881 §2.10.6.5][persistent] requires a
 persistent session to store its reply atomically with the operation. Here one slot per stream
@@ -273,8 +273,9 @@ for token 1 expires. The caller retries its request for `A` to `X` at revision 1
 | After commit, before reply | Caller | `committed` at revision 2 | 4, from the saved receipt |
 
 Neither retry changes the file. Checking the version first or saving the receipt separately
-loses the second answer. The probe also rejects changed input, skipped numbers and retired requests.
-It does not exercise authentication or races between edit submitters.
+loses the second answer. Changing the path, version, either byte offset or the whole-file flag
+returns `mismatch`. The probe also rejects skipped numbers and retired requests. It does not
+exercise authentication, range validation or races between edit submitters.
 
 Build the [native and Wasm hosts](../002-volume/README.md#verification) first. The [cell probe](dst/cells.ts)
 saves a JS snapshot at a pending append and kills the driver. Six schedules start on each
