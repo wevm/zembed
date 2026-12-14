@@ -310,12 +310,13 @@ Citation keys:
 - **Registration.** Register programs through `programs`, including `program()` for custom actions. Keep `tools` for manual cell settlement.
 - **One engine.** Keep execution, fuel, snapshot validation and call state in Zig. Bindings translate the wire format and drive the host. Never dispatch an outstanding call again on restore.
 - **Reply order.** When a host checkpoints queued results, save their delivery order and cursor with the cell. Sorting by call ID can change the winner of `Promise.race` and the next tool call, even when every call receives the right value.
-- **One comparison.** Drive the public APIs with the same cell sources, limits and host replies. Compare each stop, output, pending call and stored value. Name any normalization and explain why it preserves the contract. Test snapshot transfer across hosts, not just round trips on one host.
+- **Shared conformance.** Ship each new or changed sandbox primitive with shared success and failure cases in the same change. Extend [the SDK suite](tests/sdk/parity.ts) across TypeScript, Zig and Rust. Exercise each affected public path. Manual settlement does not test automatic dispatch.
+- **One comparison.** Use identical sources, limits and host replies. Compare each stop, output, pending call, stored value and host effect. At a limit, check both sides of the boundary and which effects never ran. Explain each normalization. Test snapshot transfer across hosts, not just round trips on one host.
 - **Examples.** Pair each shared feature with runnable examples in `examples/`, `bindings/ts/examples/` and `bindings/rust/examples/`. Show the call through `Sandbox` in the README. Copy whole lines from the examples.
 - **Uphill.** Apply the language rules in `.agents/uphill/rules.md` to their own bindings. Run `npx --yes uphill@0.0.14` from the root with Bun, Cargo, Clippy and rustfmt available. The TypeScript pack reads the Git index. The Rust pack requires a root Cargo workspace with `bindings/rust` as a member.
 
 ```sh
-# Build all three hosts from the root and check all nine snapshot paths.
+# Check shared execution cases and all nine snapshot paths from the repository root.
 zig build test:sdk:conformance
 ```
 
