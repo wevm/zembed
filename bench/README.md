@@ -9,17 +9,28 @@ The [per-program tables](programs.md) compare private files, shell, Python and i
 with alternatives on each workload. They count unique wins and ties for CPU, elapsed time and peak RSS.
 The tables use the recorded samples. The quick CI check below measures the candidate alone.
 
+The [utility tables](utils/results.md) compare 87 jobs with host commands and 66 with BusyBox.
+Zembed used less CPU than all 87 host commands. BusyBox used less CPU in 48 cases and less
+peak memory in 65. Each [sample](utils/programs.csv) includes process startup.
+
+| Workload | Alternatives | Result |
+| --- | --- | --- |
+| [Publish a reviewed fork](forks/results.md) | SQLite in memory | Zembed led all six CPU and wall medians. |
+| [Mounted files](mounts/nanocode/results.md) | Direct Nanocode | Direct access skipped receipt sync and led all 12 CPU and wall medians. |
+| [Two cat jobs](jobs/pairs.md) | BusyBox, dash with GNU cat | BusyBox used less peak memory at all three sizes. |
+| [Resume a pipeline](recovery/pairs.md) | Node with V8 serialization and SQLite | Node won CPU and wall for 50 machines. |
+| [Loopback downloads and Git](network/programs.md) | curl, Wget, Git | Native clients won every cold comparison with the Node SDK. |
+
 The [mixed workload](os/README.md) compares Zig, Rust and Wasm with Nanocode and Linux.
 It measures cold and warm passes, resume and concurrent bursts separately.
 
-These results use `ff7c136` on a shared four-vCPU Linux x86-64 orb with a 2.60 GHz Xeon.
+The older controls below use `ff7c136` on a shared four-vCPU Linux x86-64 orb with a 2.60 GHz Xeon.
 Each section pins its subjects to one CPU. Other cores ran builds and measurements.
 The links include commands, controls, losses and raw data. Each row compares medians within one workload.
 
 | Program | Workload | Zembed | Control | Loss or limit |
 | --- | --- | ---: | ---: | --- |
 | [File tools](files-tools.md) | One owner, literal grep | 256 µs | Node 1,052 µs | Setup took 13.02 vs 1.50 ms. Node used less peak RSS at every width. |
-| [Forks](forks/README.md) | Warm 4 KiB publication, 50 sessions | 6.995 µs | SQLite 10.946 µs | Two individual wall losses. Neither subject commits to disk. |
 | [Jobs](jobs/README.md) | Warm 50-session batch, 64 KiB each | 2.349 ms | Pipe 0.700 ms, copy 0.241 ms | Both controls used less CPU and live RSS in all 246 comparisons. |
 | [Shell](shell/README.md) | One numeric pipeline, spawn to exit | 0.490 ms | psh 2.223 ms | Dash was smaller and cheaper per extra command list. |
 | [Python libraries](pylib/README.md) | Cold JSON CPU | Native 1.582 ms, Node/Wasm 90.804 ms | CPython 25.226 ms, Nanocode CLI 74.071 ms | Node/Wasm also lost on JSON and dot RSS. |
