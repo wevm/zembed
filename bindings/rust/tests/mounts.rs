@@ -327,10 +327,11 @@ fn shell_drops_failed_effects_without_retry_or_fallback() -> ResultTest {
     config.programs.push(os::sh());
     let os = Arc::new(Os::create_lite(config)?);
     // A leaked continuation exhausts all eight native slots before the next script.
+    // Link does not opt in to atomic creation. Only the lookup may reach it.
     for _ in 0..8 {
         assert_eq!(
             os.sh.exec("printf X > /w/log"),
-            Err(os::HostError::Mount(Error::NotFound))
+            Err(os::HostError::Mount(Error::Unsupported))
         );
     }
     *link.fault.lock().map_err(|_| Error::Unavailable)? = Some(Fault::Disconnect);
