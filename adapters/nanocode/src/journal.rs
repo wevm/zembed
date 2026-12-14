@@ -18,6 +18,10 @@ struct Claim {
     identity: [String; 4],
     epoch: u32,
     write: bool,
+    #[serde(default)]
+    remove: bool,
+    #[serde(default)]
+    list: bool,
     limit: u32,
     remaining: u64,
     inflight: Option<String>,
@@ -52,6 +56,8 @@ pub(super) fn provision(
         identity,
         epoch: 0,
         write: false,
+        remove: false,
+        list: false,
         limit: 0,
         remaining: budget,
         inflight: None,
@@ -146,19 +152,21 @@ impl<'a> Locked<'a> {
         }
         if cached != Some(self.claim.epoch) {
             // A zero limit belongs to the host. No mount can claim or use this epoch.
-            self.advance(false, 0)?;
+            self.advance(Grants::new(0))?;
         }
         Ok(self.claim.epoch)
     }
 
     pub(super) fn claim(mut self, grants: Grants) -> Result<u32, Error> {
-        self.advance(grants.write, grants.max_bytes)
+        self.advance(grants)
     }
 
-    fn advance(&mut self, write: bool, limit: u32) -> Result<u32, Error> {
+    fn advance(&mut self, grants: Grants) -> Result<u32, Error> {
         self.claim.epoch = self.claim.epoch.checked_add(1).ok_or(Error::Limit)?;
-        self.claim.write = write;
-        self.claim.limit = limit;
+        self.claim.write = grants.write;
+        self.claim.remove = grants.remove;
+        self.claim.list = grants.list;
+        self.claim.limit = grants.max_bytes;
         self.persist()?;
         Ok(self.claim.epoch)
     }
@@ -178,6 +186,8 @@ impl<'a> Locked<'a> {
         Ok(Grants {
             read: true,
             write: self.claim.write,
+            remove: self.claim.remove,
+            list: self.claim.list,
             max_bytes: self.claim.limit,
         })
     }

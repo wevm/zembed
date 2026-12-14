@@ -15,6 +15,7 @@ import type { Changes, Entry, Owner } from '../Forks.js'
 import * as Mount from '../Mount.js'
 import { HostError, type Limits, type Store } from '../Os.js'
 import type { Inspection, Reason, Shell } from '../Shell.js'
+import * as Live from './Mount.js'
 import type { Mounted, ShellCommand } from './Python.js'
 import * as Checkpoint from './Shell.js'
 import type * as Stored from './Stored.js'
@@ -651,7 +652,7 @@ function shellCall(machine: Machine, request: shellCall.Request) {
   input[0] = 2
   input[1] = Number(execute)
   input[2] = Number(files)
-  input[3] = live?.grants.read ? 1 | (Number(!!live.grants.write) << 1) : 0
+  input[3] = live ? Live.rights(live.grants) : 0
   if (python !== undefined) input[4] = python ? 2 : 1
   view.setUint32(5, limits.memoryBytes, true)
   view.setBigUint64(9, BigInt(limits.fuel), true)
@@ -701,13 +702,20 @@ function frame(token: number, data?: Uint8Array) {
   return input
 }
 
-type Delivery = { bytes: Uint8Array; op: 'append' | 'read' | 'replace' | 'write'; path: string }
+type Delivery = {
+  bytes: Uint8Array
+  op: 'append' | 'list' | 'read' | 'remove' | 'replace' | 'write'
+  path: string
+}
 
 function shellDelivery(request: object): Delivery {
   if (!('op' in request && 'path' in request && 'bytes' in request))
     throw new HostError('unsupported')
   const { op, path } = request
-  if (typeof path !== 'string' || (op !== 'append' && op !== 'read' && op !== 'replace'))
+  if (
+    typeof path !== 'string' ||
+    (op !== 'append' && op !== 'list' && op !== 'read' && op !== 'remove' && op !== 'replace')
+  )
     throw new HostError('unsupported')
 
   return { bytes: Checkpoint.stream(request.bytes), op, path }
@@ -716,17 +724,19 @@ function shellDelivery(request: object): Delivery {
 async function deliver(session: Mount.Session, request: Delivery) {
   const { bytes, op, path } = request
   const empty = new Uint8Array()
-  if (op === 'replace' || op === 'write') {
+  if (op === 'remove' || op === 'replace' || op === 'write') {
     const read = await session
       .execute({ bytes: empty, id: crypto.randomUUID(), op: 'read', path })
       .catch((error: unknown) => {
         if (error instanceof Mount.MountError && error.code === 'not-found') return undefined
         throw error
       })
+    if (!read && op === 'remove') return empty
     const id = crypto.randomUUID()
+    const action = op === 'write' ? 'replace' : op
     const receipt = await session.execute(
       read
-        ? { bytes, expectedRevision: read.revision, id, op: 'replace', path }
+        ? { bytes, expectedRevision: read.revision, id, op: action, path }
         : { bytes, id, op: 'create', path },
     )
     if (receipt.bytes.length !== bytes.length || !bytes.every((b, i) => b === receipt.bytes[i]))
@@ -734,7 +744,7 @@ async function deliver(session: Mount.Session, request: Delivery) {
     return empty
   }
   const result = await session.execute({ bytes, id: crypto.randomUUID(), op, path })
-  if (op === 'read') return result.bytes
+  if (op === 'list' || op === 'read') return result.bytes
   const start = result.bytes.length - bytes.length
   if (!bytes.every((b, i) => b === result.bytes[start + i])) throw new Mount.MountError('invalid')
   return empty

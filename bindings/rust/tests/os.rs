@@ -25,7 +25,7 @@ fn mount_grants_no_guest_tools() -> Result<(), os::HostError> {
             grants: Grants {
                 read: true,
                 write: true,
-                max_bytes: 16,
+                ..Grants::new(16)
             },
             worker,
         }),

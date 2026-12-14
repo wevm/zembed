@@ -26,6 +26,8 @@ struct Link {
 enum Fault {
     Rebind,
     Oversize,
+    Bytes(Vec<u8>),
+    MissingOnRemove,
     Disconnect,
     Close(std::sync::Weak<Os>),
     Python(std::sync::Weak<Os>),
@@ -54,9 +56,15 @@ impl Worker for Link {
             .map_err(|_| Error::Unavailable)?
             .push(request.id.clone());
         let mut reply = self.workspace.execute(epoch, request)?;
-        match self.fault.lock().map_err(|_| Error::Unavailable)?.take() {
+        let mut fault = self.fault.lock().map_err(|_| Error::Unavailable)?;
+        match fault.take() {
             Some(Fault::Rebind) => self.rebound.store(true, SeqCst),
             Some(Fault::Oversize) => reply.bytes.push(0),
+            Some(Fault::Bytes(bytes)) => reply.bytes = bytes,
+            Some(Fault::MissingOnRemove) if request.op == Op::Read => {
+                *fault = Some(Fault::MissingOnRemove);
+            }
+            Some(Fault::MissingOnRemove) => return Err(Error::NotFound),
             Some(Fault::Disconnect) => return Err(Error::Unavailable),
             Some(Fault::Close(owner)) => owner.upgrade().ok_or(Error::Closed)?.close(),
             Some(Fault::Python(owner)) => {
@@ -78,7 +86,7 @@ fn options(worker: Arc<dyn Worker>) -> os::Create {
             grants: Grants {
                 read: true,
                 write: true,
-                max_bytes: 4,
+                ..Grants::new(4)
             },
             worker,
         }),
@@ -338,6 +346,177 @@ fn shell_claims_once_and_resumes_across_effects() -> ResultTest {
     Ok(())
 }
 
+fn namespace(worker: Arc<dyn Worker>, max_bytes: u32) -> Result<Os, os::HostError> {
+    let mut config = options(worker);
+    config.programs.push(os::sh());
+    let grants = &mut config.mount.as_mut().ok_or(os::HostError::Denied)?.grants;
+    grants.list = true;
+    grants.remove = true;
+    grants.max_bytes = max_bytes;
+    Os::create_lite(config)
+}
+
+#[test]
+fn shell_checks_list_and_remove_before_claim() -> ResultTest {
+    let link = Arc::new(Link::default());
+    let os = namespace(link.clone(), 5)?;
+    let plain = Grants {
+        read: true,
+        write: true,
+        ..Grants::new(5)
+    };
+    let child = os.scope(os::Scope {
+        mount: Some(plain),
+        ..Default::default()
+    })?;
+    for (command, wider) in [
+        (
+            "ls /w",
+            Grants {
+                list: true,
+                ..plain
+            },
+        ),
+        (
+            "rm -f /w/a",
+            Grants {
+                remove: true,
+                ..plain
+            },
+        ),
+    ] {
+        assert_eq!(child.sh.exec(command), Err(os::HostError::Denied));
+        assert!(matches!(
+            child.scope(os::Scope {
+                mount: Some(wider),
+                ..Default::default()
+            }),
+            Err(os::HostError::Denied)
+        ));
+    }
+    assert!(
+        link.claims
+            .lock()
+            .map_err(|_| Error::Unavailable)?
+            .is_empty()
+    );
+    let session = child.mount()?;
+    for (op, expected_revision) in [(Op::List, None), (Op::Remove, Some(1))] {
+        let request = Request {
+            op,
+            expected_revision,
+            bytes: vec![],
+            ..append("denied")
+        };
+        assert_eq!(session.execute(&request), Err(Error::Denied));
+    }
+    Ok(())
+}
+
+#[test]
+fn shell_lists_visible_children_and_removes_at_the_read_revision() -> ResultTest {
+    let link = Arc::new(Link::default());
+    let os = namespace(link.clone(), 5)?;
+    let seed = os.mount()?;
+    let paths = [
+        "/w/d/é",
+        "/w/d/a",
+        "/w/d/.secret",
+        "/w/.hidden",
+        "/w/z",
+        "/w/z",
+    ];
+    for (index, path) in paths.into_iter().enumerate() {
+        seed.execute(&Request {
+            path: path.into(),
+            ..append(&index.to_string())
+        })?;
+    }
+    let grants = Grants {
+        read: true,
+        list: true,
+        ..Grants::new(5)
+    };
+    let reader = os.scope(os::Scope {
+        mount: Some(grants),
+        ..Default::default()
+    })?;
+    assert_eq!(
+        reader.sh.exec("ls /w; ls /w/d")?.stdout,
+        "d\nz\na\né\n".as_bytes()
+    );
+    assert_eq!(reader.sh.exec("rm -f /w/z"), Err(os::HostError::Denied));
+    let small = reader.scope(os::Scope {
+        mount: Some(Grants {
+            max_bytes: 4,
+            ..grants
+        }),
+        ..Default::default()
+    })?;
+    assert_eq!(
+        small.sh.exec("ls /w/d"),
+        Err(os::HostError::Mount(Error::Limit))
+    );
+    assert_eq!(
+        os.sh.exec("rm -f /w/z; rm -f /w/z; ls /w")?,
+        os::shell::Output {
+            stdout: b"d\n".to_vec(),
+            stderr: vec![],
+            exit_code: 0
+        }
+    );
+    *link.fault.lock().map_err(|_| Error::Unavailable)? = Some(Fault::MissingOnRemove);
+    assert_eq!(
+        os.sh.exec("rm -f /w/d/a"),
+        Err(os::HostError::Mount(Error::NotFound))
+    );
+    Ok(())
+}
+
+#[test]
+fn session_checks_listing_and_removal_receipts() -> ResultTest {
+    let link = Arc::new(Link::default());
+    let os = namespace(link.clone(), 65_537)?;
+    let session = os.mount()?;
+    let list = Request {
+        op: Op::List,
+        path: "/w".into(),
+        bytes: vec![],
+        ..append("list")
+    };
+    for bytes in ["z\na\n", "a\na\n", "a/b\n", ".hidden\n", "a"] {
+        *link.fault.lock().map_err(|_| Error::Unavailable)? = Some(Fault::Bytes(bytes.into()));
+        assert_eq!(session.execute(&list), Err(Error::Invalid));
+    }
+    *link.fault.lock().map_err(|_| Error::Unavailable)? = Some(Fault::Bytes(vec![0; 65_537]));
+    assert_eq!(session.execute(&list), Err(Error::Limit));
+    let original = session.execute(&append("first"))?;
+    let remove = Request {
+        op: Op::Remove,
+        expected_revision: Some(original.revision),
+        bytes: vec![],
+        ..append("remove")
+    };
+    *link.fault.lock().map_err(|_| Error::Unavailable)? = Some(Fault::Oversize);
+    assert_eq!(session.execute(&remove), Err(Error::Invalid));
+    session.execute(&append("recreate"))?;
+    assert_eq!(
+        session.execute(&remove)?,
+        Reply {
+            bytes: vec![],
+            revision: 2
+        }
+    );
+    assert_eq!(
+        session.execute(&Request {
+            id: "stale".into(),
+            ..remove
+        }),
+        Err(Error::Conflict)
+    );
+    Ok(())
+}
+
 #[test]
 fn shell_drops_failed_effects_without_retry_or_fallback() -> ResultTest {
     let link = Arc::new(Link::default());
@@ -504,7 +683,7 @@ fn missing_read_survives_a_peer_create() -> ResultTest {
 
 #[test]
 fn create_replays_the_original_file_without_overwriting_edits() -> ResultTest {
-    let os = Os::create_lite(options(Arc::new(worker::Workspace::default())))?;
+    let os = namespace(Arc::new(worker::Workspace::default()), 4)?;
     let first = os.mount()?;
     let create = Request {
         op: Op::Create,
@@ -534,10 +713,34 @@ fn create_replays_the_original_file_without_overwriting_edits() -> ResultTest {
         next.execute(&Request {
             op: Op::Read,
             id: "read".into(),
-            ..create
+            ..create.clone()
         })?,
         current
     );
+    next.execute(&Request {
+        op: Op::Remove,
+        id: "remove".into(),
+        expected_revision: Some(current.revision),
+        ..create.clone()
+    })?;
+    // Neither a saved conflict nor a saved success can recreate the removed file.
+    assert_eq!(next.execute(&other), Err(Error::Conflict));
+    assert_eq!(next.execute(&create)?, original);
+    let missing = Request {
+        op: Op::Read,
+        id: "removed".into(),
+        ..create.clone()
+    };
+    assert_eq!(next.execute(&missing), Err(Error::NotFound));
+    assert_eq!(
+        next.execute(&Request {
+            id: "fresh".into(),
+            ..create
+        })?
+        .revision,
+        4
+    );
+    assert_eq!(next.execute(&missing), Err(Error::NotFound));
     assert_eq!(
         next.execute(&Request {
             op: Op::Create,

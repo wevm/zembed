@@ -362,13 +362,17 @@ function restrict(base: Grants, options: Scope): Grants {
 }
 
 function rights(input: Mount.Grants, base?: Mount.Grants) {
-  keys(input, ['maxBytes', 'read', 'write'])
-  const { maxBytes, read = false, write = false } = input
-  if (typeof read !== 'boolean' || typeof write !== 'boolean') throw new HostError('unsupported')
-  if (base && ((read && !base.read) || (write && !base.write))) throw new HostError('denied')
+  const fields = ['list', 'read', 'remove', 'write'] as const
+  keys(input, ['maxBytes', ...fields])
+  const { list = false, maxBytes, read = false, remove = false, write = false } = input
+  const grants = { list, maxBytes, read, remove, write }
+  for (const field of fields) {
+    if (typeof grants[field] !== 'boolean') throw new HostError('unsupported')
+    if (base && grants[field] && !base[field]) throw new HostError('denied')
+  }
   if (!Number.isInteger(maxBytes) || maxBytes <= 0 || maxBytes > (base?.maxBytes ?? 16 << 20))
     throw new HostError('limit')
-  return Object.freeze({ maxBytes, read, write })
+  return Object.freeze(grants)
 }
 
 function registration(options: Mount.Options) {
@@ -427,6 +431,7 @@ function view(machine: Machine, grants: Grants): Installed {
     if (!grants.mount || !machine.guard) throw new Mount.MountError('denied')
     return Live.claim(grants.mount, {
       check: machine.guard.check,
+      checkReply: machine.guard.checkReply,
       signal: machine.controller.signal,
     })
   }

@@ -245,6 +245,68 @@ describe('execute', () => {
     expect(rows.map((row) => row.id)).toStrictEqual(['a'])
   })
 
+  test('requires separate listing and removal grants even for a writer', async () => {
+    using db = new DatabaseSync(':memory:')
+    await using os = await open(worker(db))
+    const session = await os.mount()
+    for (const field of ['list', 'remove'])
+      expect(() => os.scope({ mount: { ...grants, [field]: true } })).toThrow(
+        new Os.HostError('denied'),
+      )
+    await expect(session.execute({ ...read, op: 'list', path: '/w' })).rejects.toThrow(denied)
+    await expect(session.execute({ ...read, expectedRevision: 1, op: 'remove' })).rejects.toThrow(
+      denied,
+    )
+    expect(db.prepare('SELECT * FROM journal').all()).toStrictEqual([])
+  })
+
+  test('checks original listings and removal receipts on every delivery', async () => {
+    using db = new DatabaseSync(':memory:')
+    const access = { ...grants, list: true, maxBytes: 65537, remove: true }
+    await using os = await Os.create({
+      mounts: { '/w': { binding, grants: access, worker: worker(db) } },
+      programs: [fs()],
+    })
+    const session = await os.mount()
+    const list = { ...read, id: 'ls', op: 'list', path: '/w' } as const
+    const remove = { ...read, expectedRevision: 1, id: 'rm', op: 'remove' } as const
+    const invalid = new Mount.MountError('invalid')
+    const limit = new Mount.MountError('limit')
+    await expect(session.execute({ ...remove, expectedRevision: 0 })).rejects.toThrow(invalid)
+    await expect(session.execute({ ...list, bytes: a.bytes })).rejects.toThrow(invalid)
+    await session.execute(a)
+    const create = { ...a, id: 'occupied', op: 'create' } as const
+    const conflict = new Mount.MountError('conflict')
+    await expect(session.execute(create)).rejects.toThrow(conflict)
+    const listing = await session.execute(list)
+    expect(listing.bytes).toStrictEqual(Uint8Array.of(97, 10))
+    expect(await session.execute(remove)).toStrictEqual({ bytes: new Uint8Array(), revision: 2 })
+    expect(await session.execute(list)).toStrictEqual(listing)
+    await expect(session.execute(create)).rejects.toThrow(conflict)
+    expect(await session.execute({ ...create, id: 'again' })).toStrictEqual({
+      bytes: Uint8Array.of(65),
+      revision: 3,
+    })
+    await expect(session.execute({ ...remove, id: 'stale' })).rejects.toThrow(conflict)
+
+    const damage = db.prepare('UPDATE journal SET bytes=? WHERE id=?')
+    damage.run(a.bytes, remove.id)
+    await expect(session.execute(remove)).rejects.toThrow(invalid)
+    for (const text of ['a', '.x\n', 'a/b\n', 'b\na\n', 'a\na\n']) {
+      damage.run(Buffer.from(text), list.id)
+      await expect(session.execute(list)).rejects.toThrow(invalid)
+    }
+    damage.run(Uint8Array.of(255, 10), list.id)
+    await expect(session.execute(list)).rejects.toThrow(invalid)
+    const full = Buffer.from(Array.from({ length: 8192 }, (_, i) => `${1000000 + i}\n`).join(''))
+    damage.run(full, list.id)
+    expect((await session.execute(list)).bytes.length).toBe(65536)
+    damage.run(new Uint8Array(65537), list.id)
+    await expect(session.execute(list)).rejects.toThrow(limit)
+    const reader = await os.scope({ mount: { list: true, maxBytes: 1, read: true } }).mount()
+    await expect(reader.execute({ ...list, id: 'limited' })).rejects.toThrow(limit)
+  })
+
   test('bounds the guard slab by UTF-8 bytes, not UTF-16 code units', async () => {
     using db = new DatabaseSync(':memory:')
     await using os = await open(worker(db))
@@ -266,7 +328,7 @@ describe('execute', () => {
     for (const path of ['/w//x', '/w/../a', '/w/a/', '/w/./a', '/w/a\\b', '/w/a\0'])
       await expect(session.execute({ ...a, path })).rejects.toThrow(new Mount.MountError('invalid'))
     await expect(session.execute({ ...a, path: '/work/a' })).rejects.toThrow(denied)
-    // @ts-expect-error Only replacements may carry revisions on the wire.
+    // @ts-expect-error Appends take no revision.
     await expect(session.execute({ ...a, expectedRevision: 1 })).rejects.toThrow(
       new Mount.MountError('invalid'),
     )

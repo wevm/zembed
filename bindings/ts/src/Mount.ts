@@ -14,10 +14,14 @@ export type Binding = {
 
 /** Replace all grants together. */
 export type Grants = {
+  /** Permit directory listings with read access. @default false */
+  readonly list?: boolean
   /** Maximum request and reply bytes per file, at most 16 MiB. */
   readonly maxBytes: number
   /** Permit delivery of file contents. @default false */
   readonly read?: boolean
+  /** Permit removal with read and write access. @default false */
+  readonly remove?: boolean
   /** Permit mutations with read access. @default false */
   readonly write?: boolean
 }
@@ -34,32 +38,32 @@ export type Options = {
 
 /** Exact result at the effect's original position. */
 export type Reply = {
-  /** Contents after the operation. */
+  /** File contents, empty for removal, or sorted unique visible direct UTF-8 names with LF each. */
   readonly bytes: Uint8Array
-  /** Positive u32 file revision. */
+  /** Positive u32 revision. */
   readonly revision: number
 }
 
 /** Reuse an id only for the exact same request on the original binding. */
 export type Request = {
-  /** Empty for reads. */
+  /** Empty for reads, listings and removals. */
   readonly bytes: Uint8Array
   /** Stable per-effect identity across process restarts. */
   readonly id: string
-  /** Absolute canonical path below /w. */
+  /** Absolute canonical path below /w. Listings also accept /w itself. */
   readonly path: string
 } & (
   | {
-      /** Only replacements take a revision. */
+      /** Only replacements and removals take a revision. */
       readonly expectedRevision?: never
-      /** Create requires an absent file. Even an empty file causes a conflict. */
-      readonly op: 'append' | 'create' | 'read'
+      /** Create requires an absent file. Listings must fit both maxBytes and 65536 bytes. */
+      readonly op: 'append' | 'create' | 'list' | 'read'
     }
   | {
       /** Positive revision from the last observation. */
       readonly expectedRevision: number
-      /** Replace only at the observed revision. */
-      readonly op: 'replace'
+      /** Remove or replace only at the observed revision. */
+      readonly op: 'remove' | 'replace'
     }
 )
 

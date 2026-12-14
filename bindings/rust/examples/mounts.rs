@@ -16,7 +16,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         grants: Grants {
             read: true,
             write: true,
-            max_bytes: 1024,
+            ..Grants::new(1024)
         },
     };
     let open = || {

@@ -458,6 +458,61 @@ cat /w/a`
     expect((await os.sh.exec({ source: 'cat /w/a' })).stdout).toStrictEqual(Uint8Array.of(66, 67))
   })
 
+  test('lists direct visible names and removes only the observed file', async () => {
+    using db = new DatabaseSync(':memory:')
+    const access = { ...grants, list: true, remove: true }
+    await using os = await Os.create({
+      mounts: { '/w': { binding, grants: access, worker: worker(db) } },
+      programs: [fs(), sh()],
+    })
+    const writer = os.scope({ mount: grants })
+    for (const source of ['ls /w', 'rm -f /w/z'])
+      await expect(writer.sh.exec({ source })).rejects.toThrow(denied)
+    const reader = os.scope({ mount: { ...access, write: false } })
+    await expect(reader.sh.exec({ source: 'rm -f /w/z' })).rejects.toThrow(denied)
+    expect(db.prepare('SELECT epoch FROM owner').get()?.epoch).toBe(0)
+
+    const source = [
+      'printf a >> /w/z',
+      'printf b >> /w/z',
+      'printf c >> /w/.hidden',
+      'printf d >> /w/dir/é',
+      'printf e >> /w/dir/a',
+      'ls /w',
+      'rm -f /w/z',
+      'rm -f /w/z',
+      'ls /w',
+    ].join('; ')
+    expect(await os.sh.exec({ source })).toStrictEqual({
+      exitCode: 0,
+      stderr: new Uint8Array(),
+      stdout: new TextEncoder().encode('dir\nz\ndir\n'),
+    })
+    expect(await reader.sh.exec({ source: 'ls /w/dir' })).toStrictEqual({
+      exitCode: 0,
+      stderr: new Uint8Array(),
+      stdout: new TextEncoder().encode('a\né\n'),
+    })
+  })
+
+  test('propagates a file loss between lookup and removal', async () => {
+    using db = new DatabaseSync(':memory:')
+    const access = { ...grants, remove: true }
+    const journal = worker(db, (point, id) => {
+      if (point !== 'published') return
+      const row = db
+        .prepare("SELECT json_extract(input,'$[1]') AS op FROM journal WHERE id=?")
+        .get(id)
+      if (row?.op === 'read') db.exec('UPDATE files SET bytes=NULL')
+    })
+    await using os = await Os.create({
+      mounts: { '/w': { binding, grants: access, worker: journal } },
+      programs: [fs(), sh()],
+    })
+    const source = 'printf A >> /w/a; rm -f /w/a'
+    await expect(os.sh.exec({ source })).rejects.toThrow(new Mount.MountError('not-found'))
+  })
+
   test('denies a read-only write before a claim or a worker effect', async () => {
     using db = new DatabaseSync(':memory:')
     await using os = await Os.create({

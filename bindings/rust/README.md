@@ -31,6 +31,10 @@ The [live shell example](examples/live.rs) registers `os::fs()`, `os::sh()` and 
 `os.sh.exec` claims the worker once on the first live request, which fences earlier sessions.
 Worker errors stop the script without a retry or rollback.
 
+`Grants::new` disables `list` and `remove`. Enable `read` and `list` for `ls /w` or `ls /w/dir`.
+Listings contain sorted, unique visible names and fit both `max_bytes` and 65,536 bytes.
+`rm -f /w/a` requires `read`, `write` and `remove`. It ignores a missing file only on the initial read.
+
 ```rust
     // Append creates the file. Replacement requires an existing revision.
     let source = "printf A >> /w/a; cat /w/a; printf B > /w/a; cat /w/a";

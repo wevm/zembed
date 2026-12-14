@@ -24,7 +24,7 @@ use zembed_nanocode::Workspace;
 pub(crate) const GRANTS: Grants = Grants {
     read: true,
     write: true,
-    max_bytes: 65536,
+    ..Grants::new(65536)
 };
 
 // The simulator stores /w/file as w/file. The adapter normally mounts the store root.

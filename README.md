@@ -155,6 +155,9 @@ try {
 
 With `fs()` and a [live mount](specs/core/008-mounts/), `printf A >> /w/log; cat /w/log` uses one worker claim. The [TypeScript](bindings/ts/examples/live.ts), [Zig](examples/mounts.zig) and [Rust](bindings/rust/examples/live.rs) examples grant read and write separately from `sh()`.
 
+`ls /w` needs `read` and `list`. It returns sorted visible names within the mount limit and 64 KiB.
+`rm -f /w/log` needs `read`, `write` and `remove`. The worker checks the observed revision before removal.
+
 For [stored shell lists](specs/shell/009-recovery/), call `view.sh.advance({ job, source, store })` until it returns a result. The [TypeScript](bindings/ts/examples/shell-checkpoint.ts), [Zig](examples/mounts.zig) and [Rust](bindings/rust/examples/shell_transfer.rs) examples use a checkpoint store and the worker's exact journal.
 
 ```ts

@@ -26,6 +26,19 @@ even if another path changed. The worker never retries create as append.
 Both journals replay the saved success or conflict without another manifest lookup. If the
 commit acknowledgement disappears before the worker records a result, replay returns `Uncertain`.
 
+## Directory listings and file removal
+
+`List` requires `read` and `list`. It returns sorted direct names with a newline after each.
+The adapter skips dot names, links and names outside the mount path or listing rules.
+Results above 65,536 bytes or the claim limit fail with `Limit` instead of a partial list.
+
+An untouched store has revision zero. Its root listing returns `Unsupported` rather than invent
+a revision. An empty directory at a positive revision returns an empty list.
+
+`Remove` requires `read`, `write` and `remove`. It deletes one regular file at the exact
+manifest revision and returns empty bytes at the next revision. Both operations use the same
+receipts as reads and writes. Claims without the new fields grant neither operation.
+
 ## Runtime handoff
 
 Keep one [handoff](../../bench/mounts/sim/stack.rs) per private runtime. Its factory must

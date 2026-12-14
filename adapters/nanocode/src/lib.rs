@@ -122,11 +122,11 @@ impl Workspace {
         for _ in 0..2 {
             let head = block_on(self.store.load(&self.binding.workspace)).map_err(unavailable)?;
             let revision = u32::try_from(head.version()).map_err(limit_error)?;
-            if request
-                .expected_revision
-                .is_some_and(|expected| expected != revision)
-            {
+            if request.expected_revision.is_some_and(|n| n != revision) {
                 return Err(Error::Conflict);
+            }
+            if request.op == Op::List {
+                return self.list(&head, path, revision, limit);
             }
             let (mut bytes, mode) = match head.get(path) {
                 None if matches!(request.op, Op::Append | Op::Create) => (Vec::new(), 0o644),
@@ -140,6 +140,13 @@ impl Workspace {
                     link: None,
                     ..
                 }) => {
+                    if request.op == Op::Remove {
+                        let op = nanocode_workspace_fs::Op::Remove {
+                            path: path.into(),
+                            recursive: false,
+                        };
+                        return self.commit(owner, &head, op, None);
+                    }
                     if request.op == Op::Replace {
                         (Vec::new(), *mode)
                     } else {
@@ -175,6 +182,42 @@ impl Workspace {
         Err(Error::Conflict)
     }
 
+    fn list(&self, head: &Manifest, path: &str, revision: u32, limit: u32) -> Result<Reply, Error> {
+        if !path.is_empty() && !head.get(path).ok_or(Error::NotFound)?.is_dir() {
+            return Err(Error::Unsupported);
+        }
+        // A pristine store has no nonzero revision to put in the receipt.
+        if revision == 0 {
+            return Err(Error::Unsupported);
+        }
+        let prefix = if path.is_empty() {
+            String::new()
+        } else {
+            format!("{path}/")
+        };
+        let mut bytes = Vec::new();
+        // Iterate the ordered manifest directly. Collecting all children bypasses the byte cap.
+        for (key, entry) in head.entries().range(prefix.clone()..) {
+            let Some(name) = key.strip_prefix(&prefix) else {
+                break;
+            };
+            if name.starts_with('.')
+                || name.contains(['/', '\\'])
+                || name.chars().any(char::is_control)
+                || key.len() > self.caps.path_bytes.min(4096 - 3)
+                || !matches!(entry, Entry::Dir { .. } | Entry::File { link: None, .. })
+            {
+                continue;
+            }
+            if bytes.len() + name.len() + 1 > limit as usize {
+                return Err(Error::Limit);
+            }
+            bytes.extend_from_slice(name.as_bytes());
+            bytes.push(b'\n');
+        }
+        Ok(Reply { bytes, revision })
+    }
+
     fn put(
         &self,
         owner: &journal::Locked<'_>,
@@ -183,7 +226,6 @@ impl Workspace {
         mode: u32,
         bytes: Vec<u8>,
     ) -> Result<Reply, Error> {
-        let revision = u32::try_from(head.version() + 1).map_err(limit_error)?;
         let blob = Blob::new(bytes.into());
         let now = SystemTime::now()
             .duration_since(SystemTime::UNIX_EPOCH)
@@ -195,16 +237,27 @@ impl Workspace {
             mode,
             mtime_ns: i64::try_from(now.as_nanos()).map_err(limit_error)?,
         };
+        self.commit(owner, head, op, Some(blob))
+    }
+
+    fn commit(
+        &self,
+        owner: &journal::Locked<'_>,
+        head: &Manifest,
+        op: nanocode_workspace_fs::Op,
+        blob: Option<Blob>,
+    ) -> Result<Reply, Error> {
+        let revision = u32::try_from(head.version() + 1).map_err(limit_error)?;
         let change = head
             .apply(head.version(), &[op], &self.caps)
             .map_err(|reason| refused(&reason))?;
-        let batch = Batch::new(change, |_| Some(blob.clone())).map_err(unavailable)?;
+        let batch = Batch::new(change, |_| blob.clone()).map_err(unavailable)?;
         debug_assert_eq!(batch.change().base, head.version());
         debug_assert_eq!(batch.change().version, u64::from(revision));
         owner.before_commit()?;
         match block_on(self.store.commit(&self.binding.workspace, &batch)) {
             Ok(n) if n == u64::from(revision) => Ok(Reply {
-                bytes: blob.bytes().to_vec(),
+                bytes: blob.map_or_else(Vec::new, |content| content.bytes().to_vec()),
                 revision,
             }),
             Err(Failure::Refused(reason)) => Err(refused(&reason)),
@@ -245,7 +298,12 @@ impl Worker for Workspace {
         if expected != &self.binding {
             return Err(Error::Binding);
         }
-        if !grants.read || !self.ceiling.read || (grants.write && !self.ceiling.write) {
+        if !grants.read
+            || !self.ceiling.read
+            || (grants.write && !self.ceiling.write)
+            || (grants.remove && !self.ceiling.remove)
+            || (grants.list && !self.ceiling.list)
+        {
             return Err(Error::Denied);
         }
         if !(1..=self.ceiling.max_bytes.min(16 << 20)).contains(&grants.max_bytes) {
@@ -259,14 +317,24 @@ impl Worker for Workspace {
         let mut grants = owner.grants(epoch)?;
         grants.read &= self.ceiling.read;
         grants.write &= self.ceiling.write;
+        grants.remove &= self.ceiling.remove;
+        grants.list &= self.ceiling.list;
         grants.max_bytes = grants.max_bytes.min(self.ceiling.max_bytes);
         grants.check(request)?;
-        let path = request.path.strip_prefix("/w/").ok_or(Error::Denied)?;
+        let path = match request.path.as_str() {
+            "/w" if request.op == Op::List => "",
+            path => path.strip_prefix("/w/").ok_or(Error::Denied)?,
+        };
         if path.len() > self.caps.path_bytes {
             return Err(Error::Limit);
         }
-        owner.run(request, grants.max_bytes, |locked| {
-            self.dispatch(locked, path, request, grants.max_bytes)
+        let limit = match request.op {
+            Op::List => grants.max_bytes.min(65536),
+            Op::Remove => 0,
+            _ => grants.max_bytes,
+        };
+        owner.run(request, limit, |locked| {
+            self.dispatch(locked, path, request, limit)
         })
     }
 }

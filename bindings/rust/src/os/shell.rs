@@ -173,10 +173,7 @@ impl Shell {
                 return Err(HostError::Limit);
             }
         }
-        let rights = self
-            .mount
-            .as_ref()
-            .map_or(0, |m| 1 | (u8::from(m.grants.write) << 1));
+        let rights = self.mount.as_ref().map_or(0, |m| m.grants.rights());
         let python = if self.grants.allows("py") {
             2
         } else {

@@ -28,6 +28,8 @@ const CAPS: Caps = Caps {
 const GRANTS: Grants = Grants {
     read: true,
     write: true,
+    remove: true,
+    list: true,
     max_bytes: 1024,
 };
 
@@ -228,6 +230,103 @@ fn reply(bytes: &[u8], revision: u32) -> Reply {
         bytes: bytes.into(),
         revision,
     }
+}
+
+#[test]
+fn namespace_receipts_survive_reopen() -> Result<(), Error> {
+    for host in [
+        Host::new("namespace")?,
+        Host::configured("namespace-gated", Some(Arc::default()), 128 << 20)?,
+    ] {
+        let os = host.os()?;
+        let session = os.mount()?;
+        for name in ["file", "dir/é", "dir/b", "dir/.hidden", "dir/sub/item"] {
+            session.execute(&Request {
+                path: format!("/w/{name}"),
+                ..append(name, b"A")
+            })?;
+        }
+        let root = Request {
+            path: "/w".into(),
+            op: Op::List,
+            ..read("root")
+        };
+        let nested = Request {
+            id: "nested".into(),
+            path: "/w/dir".into(),
+            ..root.clone()
+        };
+        assert_eq!(
+            session.execute(&nested)?,
+            reply("b\nsub\né\n".as_bytes(), 5)
+        );
+        let remove = Request {
+            op: Op::Remove,
+            expected_revision: Some(5),
+            ..read("remove")
+        };
+        let stale = Request {
+            id: "stale".into(),
+            expected_revision: Some(4),
+            ..remove.clone()
+        };
+        assert_eq!(session.execute(&stale), Err(Error::Conflict));
+        assert_eq!(session.execute(&root)?, reply(b"dir\nfile\n", 5));
+        assert_eq!(session.execute(&remove)?, reply(b"", 6));
+        assert_eq!(session.execute(&read("gone")), Err(Error::NotFound));
+        session.execute(&append("again", b"B"))?;
+        let reopened = host.os()?;
+        let next = reopened.mount()?;
+        assert_eq!(next.execute(&remove)?, reply(b"", 6));
+        assert_eq!(next.execute(&root)?, reply(b"dir\nfile\n", 5));
+        assert_eq!(next.execute(&read("remove")), Err(Error::Conflict));
+        host.check(b"B", 7)?;
+        let worker = host.worker();
+        let narrow = Grants {
+            write: false,
+            remove: false,
+            max_bytes: 8,
+            ..GRANTS
+        };
+        let epoch = worker.claim(&binding(), narrow)?;
+        assert_eq!(worker.execute(epoch, &remove), Err(Error::Denied));
+        assert_eq!(worker.execute(epoch, &root), Err(Error::Limit));
+        let fresh = Request {
+            id: "small".into(),
+            ..root
+        };
+        assert_eq!(worker.execute(epoch, &fresh), Err(Error::Limit));
+    }
+    Ok(())
+}
+
+#[test]
+fn legacy_claim_denies_namespace_operations() -> Result<(), Error> {
+    let host = Host::new("legacy")?;
+    let worker = host.worker();
+    let epoch = worker.claim(&binding(), GRANTS)?;
+    worker.execute(epoch, &append("seed", b"A"))?;
+    let path = host.dir.join("claim");
+    let mut claim: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(&path).map_err(unavailable)?).map_err(unavailable)?;
+    let fields = claim.as_object_mut().ok_or(Error::Invalid)?;
+    fields.remove("list");
+    fields.remove("remove");
+    std::fs::write(path, claim.to_string()).map_err(unavailable)?;
+    let root = Request {
+        op: Op::List,
+        path: "/w".into(),
+        ..read("root")
+    };
+    let remove = Request {
+        op: Op::Remove,
+        expected_revision: Some(1),
+        ..read("remove")
+    };
+    assert_eq!(worker.execute(epoch, &root), Err(Error::Denied));
+    assert_eq!(worker.execute(epoch, &remove), Err(Error::Denied));
+    assert_eq!(worker.execute(epoch, &read("ok"))?, reply(b"A", 1));
+    Ok(())
 }
 
 #[test]

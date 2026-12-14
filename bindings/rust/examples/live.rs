@@ -18,6 +18,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             grants: Grants {
                 read: true,
                 write: true,
+                remove: true,
+                list: true,
                 max_bytes: 1024,
             },
         }),
@@ -28,6 +30,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let result = os.sh.exec(source)?;
     assert_eq!(result.stdout, b"AB");
     assert_eq!(result.exit_code, 0);
+    // Removal checks the revision. A second removal finds no file.
+    let cleanup = os.sh.exec("ls /w; rm -f /w/a; rm -f /w/a; ls /w")?;
+    assert_eq!(cleanup.stdout, b"a\n");
+    assert_eq!(cleanup.exit_code, 0);
     writeln!(
         std::io::stdout(),
         "{}",

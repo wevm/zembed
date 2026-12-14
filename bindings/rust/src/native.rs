@@ -396,6 +396,7 @@ pub(crate) fn plan(input: &[u8]) -> Option<Vec<u8>> {
 
 // SAFETY: Signatures match src/mount/bridge.zig and src/files/bridge.zig.
 unsafe extern "C" {
+    fn zfs_mount_reply(op: u32, ptr: *const u8, len: u32) -> u32;
     fn zfs_mount_check(
         path: *const u8,
         len: u32,
@@ -491,19 +492,29 @@ pub(crate) fn mount_check(
     use mount::Error;
     let len = u32::try_from(path.len()).map_err(|_| Error::Limit)?;
     let size = u32::try_from(bytes.len()).map_err(|_| Error::Limit)?;
-    let rights = u32::from(grants.read) | (u32::from(grants.write) << 1);
     // SAFETY: The guard only reads len bytes of this live immutable string and retains no pointer.
     let status = unsafe {
         zfs_mount_check(
             path.as_ptr(),
             len,
             op as u32,
-            rights,
+            u32::from(grants.rights()),
             size,
             grants.max_bytes,
             revision.unwrap_or(0),
         )
     };
+    mount_status(status)
+}
+
+pub(crate) fn mount_reply(op: mount::Op, bytes: &[u8]) -> Result<(), mount::Error> {
+    let len = u32::try_from(bytes.len()).map_err(|_| mount::Error::Limit)?;
+    // SAFETY: The guard borrows only these len immutable bytes for this call.
+    mount_status(unsafe { zfs_mount_reply(op as u32, bytes.as_ptr(), len) })
+}
+
+fn mount_status(status: u32) -> Result<(), mount::Error> {
+    use mount::Error;
     match status {
         0 => Ok(()),
         1 => Err(Error::Denied),

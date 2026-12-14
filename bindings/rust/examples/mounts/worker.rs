@@ -1,5 +1,8 @@
 //! A single workspace for the life of this process. A durable worker persists the same state.
-use std::{collections::BTreeMap, sync::Mutex};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    sync::Mutex,
+};
 use zembed::os::mount::{Binding, Error, Grants, Op, Reply, Request, Worker};
 
 #[derive(Default)]
@@ -13,7 +16,42 @@ pub(crate) struct State {
     pub race: bool,
     grants: Option<Grants>,
     pub files: BTreeMap<String, Reply>,
+    // A recreated file must not accept a revision from its predecessor.
+    removed: BTreeMap<String, u32>,
     pub journal: BTreeMap<String, (Request, Result<Reply, Error>)>,
+}
+
+impl State {
+    fn list(&self, path: &str, limit: usize) -> Result<Reply, Error> {
+        let prefix = format!("{path}/");
+        let mut names = BTreeSet::new();
+        let mut size = 0;
+        for file in self.files.keys() {
+            let Some(child) = file.strip_prefix(&prefix) else {
+                continue;
+            };
+            let name = child.split_once('/').map_or(child, |(name, _)| name);
+            if name.starts_with('.') || !names.insert(name) {
+                continue;
+            }
+            if name.bytes().any(|byte| byte.is_ascii_control()) {
+                return Err(Error::Invalid);
+            }
+            size += name.len() + 1;
+            if size > limit.min(65_536) {
+                return Err(Error::Limit);
+            }
+        }
+        let mut bytes = Vec::with_capacity(size);
+        for name in names {
+            bytes.extend_from_slice(name.as_bytes());
+            bytes.push(b'\n');
+        }
+        Ok(Reply {
+            bytes,
+            revision: self.epoch,
+        })
+    }
 }
 
 impl Worker for Workspace {
@@ -88,10 +126,10 @@ impl Workspace {
             }
             return Ok(reply.clone());
         }
-        if request.op != Op::Read
+        if !matches!(request.op, Op::Read | Op::List)
             && state.journal.values().any(|(pending, reply)| {
                 matches!(reply, Err(Error::Uncertain))
-                    && pending.op != Op::Read
+                    && !matches!(pending.op, Op::Read | Op::List)
                     && pending.path == request.path
             })
         {
@@ -108,16 +146,25 @@ impl Workspace {
                 };
                 file.clone()
             }
+            Op::List => state.list(&request.path, limit)?,
             Op::Create if current.is_some() => {
                 state
                     .journal
                     .insert(request.id.clone(), (request.clone(), Err(Error::Conflict)));
                 return Err(Error::Conflict);
             }
-            Op::Append | Op::Create | Op::Replace => {
-                let revision = current.map_or(0, |file| file.revision);
-                if request.op == Op::Replace && request.expected_revision != Some(revision) {
-                    return Err(Error::Conflict);
+            Op::Append | Op::Create | Op::Replace | Op::Remove => {
+                let revision = current
+                    .map(|file| file.revision)
+                    .or_else(|| state.removed.get(&request.path).copied())
+                    .unwrap_or(0);
+                if matches!(request.op, Op::Replace | Op::Remove) {
+                    if request.expected_revision != Some(revision) {
+                        return Err(Error::Conflict);
+                    }
+                    if current.is_none() {
+                        return Err(Error::NotFound);
+                    }
                 }
                 let mut bytes = match (request.op, current) {
                     (Op::Append, Some(file)) => file.bytes.clone(),
@@ -137,7 +184,11 @@ impl Workspace {
             return Err(Error::Limit);
         }
         // This lock publishes files and receipts together. No caller can observe a partial commit.
-        if request.op != Op::Read {
+        if request.op == Op::Remove {
+            state.files.remove(&request.path);
+            state.removed.insert(request.path.clone(), reply.revision);
+        } else if matches!(request.op, Op::Append | Op::Create | Op::Replace) {
+            state.removed.remove(&request.path);
             state.files.insert(request.path.clone(), reply.clone());
         }
         state

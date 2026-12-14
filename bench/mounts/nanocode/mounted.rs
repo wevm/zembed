@@ -22,7 +22,7 @@ fn open(owner: &Owner, fresh: bool) -> Result<Os> {
     let grants = Grants {
         read: true,
         write: true,
-        max_bytes: 4096,
+        ..Grants::new(4096)
     };
     let worker = Workspace::new(
         owner.store.clone(),

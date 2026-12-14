@@ -23,6 +23,8 @@ const CAPS: Caps = Caps {
 const GRANTS: Grants = Grants {
     read: true,
     write: true,
+    remove: true,
+    list: true,
     max_bytes: 1024,
 };
 
@@ -206,5 +208,23 @@ fn shared_worker() -> Result<(), Error> {
     );
     check(store.as_ref(), &x);
     eprintln!("reopened: seed receipt A@1, both clients read X at store revision 4");
+    let root = Request {
+        path: "/w".into(),
+        op: Op::List,
+        ..read("root")
+    };
+    assert_eq!(session.execute(&root)?, reply(b"file\n", 4));
+    let remove = Request {
+        op: Op::Remove,
+        expected_revision: Some(x.revision),
+        ..read("remove")
+    };
+    assert_eq!(session.execute(&remove)?, reply(b"", 5));
+    assert_eq!(block_on(peer(store).read(b"/file")).unwrap(), None);
+    let empty = Request {
+        id: "empty".into(),
+        ..root
+    };
+    assert_eq!(session.execute(&empty)?, reply(b"", 5));
     Ok(())
 }

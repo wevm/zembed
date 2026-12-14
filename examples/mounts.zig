@@ -13,6 +13,13 @@ const original: M.Binding = .{
 };
 const writer: M.Grants = .{ .read = true, .write = true, .max_bytes = 16 };
 const initial: M.Request = .{ .id = "b", .path = "/w/log", .op = .create, .bytes = "AB" };
+const directory: M.Grants = .{
+    .read = true,
+    .write = true,
+    .list = true,
+    .remove = true,
+    .max_bytes = 16,
+};
 const read: M.Request = .{ .id = "read", .path = "/w/log", .op = .read };
 
 pub fn main(init: std.process.Init) !void {
@@ -77,6 +84,7 @@ pub fn main(init: std.process.Init) !void {
     try schedules(init);
     try liveShell(init);
     try storedShell(init);
+    try namespace(init);
     os.close();
     try fails(error.Closed, current.execute(read, &out));
     var line: [80]u8 = undefined;
@@ -214,6 +222,47 @@ fn liveShell(init: std.process.Init) !void {
     try fails(error.Unavailable, os.sh.exec(.{ .source = "printf C >> /w/log; printf D >> /w/log" }));
     try equal("ABC", worker.file.slice());
     try expect(worker.used == 3);
+}
+
+fn namespace(init: std.process.Init) !void {
+    var worker = Worker{};
+    var os = try sdk.Os.createLite(init.gpa, init.io, .{
+        .programs = &.{ sdk.fs(), sdk.sh() },
+        .mount = .{ .binding = original, .worker = worker.adapter(), .grants = directory },
+    });
+    defer os.deinit();
+    const plain = try os.scope(.{ .mount = writer });
+    try fails(error.Denied, plain.scope(.{ .mount = directory }));
+    try fails(error.Denied, plain.sh.exec(.{ .source = "printf X >> /w/log; ls /w" }));
+    try fails(error.Denied, plain.sh.exec(.{ .source = "cat /w/log; rm -f /w/log" }));
+    try fails(error.Unsupported, os.sh.exec(.{ .source = "ls /w > out" }));
+    try expect(worker.epoch == 0);
+    const small = try os.scope(.{ .mount = .{ .list = true, .read = true, .max_bytes = 3 } });
+    try fails(error.Limit, small.sh.exec(.{ .source = "ls /w" }));
+    const session = try os.mount();
+    var buf: [16]u8 = undefined;
+    const original_revision = (try session.execute(read, &buf)).revision;
+    try worker.peer('B');
+    try fails(error.Conflict, session.execute(.{
+        .id = "stale",
+        .op = .remove,
+        .path = "/w/log",
+        .expected_revision = original_revision,
+    }, &buf));
+    var result = try os.sh.exec(.{
+        .source = "ls /w; cat /w/log; rm -f /w/log && rm -f /w/log; ls /w; printf C",
+    });
+    defer result.deinit();
+    try equal("log\nABC", result.stdout);
+    try expect(!worker.present);
+    try expect(worker.file.revision == original_revision + 2);
+    const current = try os.mount();
+    try fails(error.NotFound, current.execute(.{
+        .id = "replace",
+        .op = .replace,
+        .path = "/w/log",
+        .expected_revision = worker.file.revision,
+    }, &buf));
 }
 
 fn probe(ctx: *sdk.kernel.Context) sdk.kernel.Action {
@@ -379,6 +428,7 @@ const Worker = struct {
     epoch: u32 = 0,
     grants: M.Grants = .{ .max_bytes = 16 },
     file: File = .{},
+    present: bool = true,
     journal: [16]Entry = undefined,
     calls: u32 = 0,
     used: u32 = 0,
@@ -403,7 +453,7 @@ const Worker = struct {
         const self: *Worker = @ptrCast(@alignCast(ctx));
         if (!expected.matches(self.actual)) return error.Denied;
         if (self.epoch == std.math.maxInt(u32)) return error.Limit;
-        self.grants = try writer.narrow(grants);
+        self.grants = try directory.narrow(grants);
         self.epoch += 1;
         return self.epoch;
     }
@@ -417,8 +467,12 @@ const Worker = struct {
 
     fn execute(ctx: *anyopaque, _: std.Io, epoch: u32, r: M.Request, out: []u8) M.Error!M.Reply {
         const self: *Worker = @ptrCast(@alignCast(ctx));
-        if (!self.grants.read or (r.op != .read and !self.grants.write)) return error.Denied;
-        if (!std.mem.eql(u8, r.path, "/w/log")) return error.NotFound;
+        const listing = r.op == .list;
+        const mutation = r.op != .read and !listing;
+        if (!self.grants.read or (mutation and !self.grants.write)) return error.Denied;
+        if (listing and !self.grants.list) return error.Denied;
+        if (r.op == .remove and !self.grants.remove) return error.Denied;
+        if (!std.mem.eql(u8, r.path, if (listing) "/w" else "/w/log")) return error.NotFound;
         if (self.view) |os| {
             // A worker may enter the same owner while the shell waits.
             var buf: [16]u8 = undefined;
@@ -448,12 +502,11 @@ const Worker = struct {
                 record,
                 (r.expected_revision orelse observed.revision) == self.file.revision,
                 switch (r.op) {
-                    .read, .replace => .replace,
+                    .read, .replace, .list, .remove => .replace,
                     .append => .append,
                     .create => .create,
-                    .remove, .list => return error.Unsupported,
                 },
-                self.file.revision != 0,
+                self.present and self.file.revision != 0,
             )) {
                 .reject_binding => return error.Denied,
                 .fenced => return error.Fenced,
@@ -469,23 +522,32 @@ const Worker = struct {
                 .retry => continue,
                 .commit => {},
             }
-            if (r.op != .read and prior == null) {
+            if (!self.present and (r.op == .remove or r.op == .replace))
+                return error.NotFound;
+            if (mutation and prior == null) {
                 for (self.journal[0..self.used]) |entry| {
-                    if (!entry.saved and entry.request.op != .read) return error.Uncertain;
+                    if (!entry.saved and entry.request.op != .read and entry.request.op != .list) return error.Uncertain;
                 }
             }
-            if (r.op == .read and observed.revision == 0) {
+            if (r.op == .read and (!self.present or observed.revision == 0)) {
                 try self.save(r, error.NotFound);
                 return error.NotFound;
             }
             var next = observed;
-            if (r.op == .replace) next.len = 0;
+            if (r.op == .replace or r.op == .remove) next.len = 0;
+            if (listing) {
+                next.len = if (self.present and observed.revision != 0) 4 else 0;
+                @memcpy(next.data[0..4], "log\n");
+            }
             if (next.len + r.bytes.len > out.len) return error.Limit;
             @memcpy(next.data[next.len..][0..r.bytes.len], r.bytes);
             next.len += @intCast(r.bytes.len);
-            if (r.op != .read) next.revision += 1;
+            if (mutation) next.revision += 1;
             try self.save(r, next);
-            self.file = next;
+            if (mutation) {
+                self.file = next;
+                self.present = r.op != .remove;
+            }
             if (self.lose) return error.Unavailable;
             return next.deliver(out);
         }
@@ -501,7 +563,7 @@ const Worker = struct {
         @memcpy(entry.bytes[0..r.bytes.len], r.bytes);
         entry.request.id = entry.id[0..r.id.len];
         entry.request.bytes = entry.bytes[0..r.bytes.len];
-        entry.request.path = "/w/log";
+        entry.request.path = if (r.op == .list) "/w" else "/w/log";
         self.used += 1;
     }
 };

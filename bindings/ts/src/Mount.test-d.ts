@@ -16,6 +16,9 @@ const create = { bytes: new Uint8Array(), id: 'new', op: 'create', path: '/w/a' 
 expectTypeOf(session.execute(create)).toEqualTypeOf<Promise<Mount.Reply>>()
 // @ts-expect-error Create cannot carry an observed revision.
 await session.execute({ ...create, expectedRevision: 1 })
+await session.execute({ bytes: new Uint8Array(), id: 'ls', op: 'list', path: '/w' })
+// @ts-expect-error A blind removal could delete another writer's file.
+await session.execute({ bytes: new Uint8Array(), id: 'rm', op: 'remove', path: '/w/a' })
 // @ts-expect-error A blind replace could overwrite another writer.
 await session.execute({ bytes: new Uint8Array(), id: 'a', op: 'replace', path: '/w/a' })
 // @ts-expect-error A view cannot expand to an unbounded workspace.

@@ -18,11 +18,15 @@ Os + fs + grant -> claim(binding, grants) -> epoch
 
 Installation claims nothing. A claim compares tenant, provider, workspace and incarnation against the authenticated provider before it advances the epoch. A revision change alone does not change identity. A worker must reject exhausted epochs without wrapping.
 
-Every scope inherits or reduces read, write and byte grants. Removing `fs` removes the mount. Read requires read access. Append, replace and create require both rights because their replies contain file bytes. Neither private permissions nor a tool name grants a mount.
+Every scope inherits or reduces read, write, remove, list and byte grants. Removing `fs` removes the mount. Read requires read access. Append, replace and create require read and write because their replies contain file bytes. Neither private permissions nor a tool name grants a mount.
 
-The wire assigns read `0`, append `1`, replace `2` and create `3`. It reserves `4` for remove and `5` for list. Neither operation exists yet. A `Worker` must explicitly opt in with `supports_create`. Otherwise the host rejects create as unsupported before dispatch.
+The wire assigns read `0`, append `1`, replace `2`, create `3`, remove `4` and list `5`. A `Worker` must explicitly opt in with `supports_create`. Otherwise the host rejects create as unsupported before dispatch.
 
-The [guard](../../../src/mount/root.zig) accepts canonical UTF-8 paths below `/w/` up to 4096 bytes. It rejects empty, dot and parent components, NUL and backslash. A positive cap up to 16 MiB bounds each request body and reply. Only replace takes a positive expected revision.
+The [guard](../../../src/mount/root.zig) accepts canonical UTF-8 paths below `/w/` up to 4096 bytes. It rejects empty, dot and parent components, NUL and backslash. A positive cap up to 16 MiB bounds each request body and reply. Replace and remove require a positive expected revision.
+
+List requires read and list. Only list accepts `/w` itself. Return each visible direct child once in UTF-8 byte order with a final LF per name. Return zero bytes for an empty directory. Reject overflow beyond the grant or 64 KiB without truncation.
+
+Remove requires read, write and remove. Return zero bytes on success. Never reuse a revision after removal. For `rm -f`, only a missing file at the initial lookup counts as success without publication. The [finite walk](lean/namespace.zig) checks the request masks and bounds.
 
 The worker checks its own authority and the epoch at publication and receipt lookup. Key each effect by binding and nonempty ID. Match path, operation, bytes and expected revision exactly. Never equate two requests by file contents alone.
 

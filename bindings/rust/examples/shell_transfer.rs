@@ -67,7 +67,9 @@ impl Worker for Pipe {
         let op = match request.op {
             Op::Append => "append",
             Op::Create => "create",
+            Op::List => "list",
             Op::Read => "read",
+            Op::Remove => "remove",
             Op::Replace => "replace",
         };
         let bytes = std::str::from_utf8(&request.bytes).map_err(|_| Error::Invalid)?;
@@ -162,7 +164,7 @@ fn run() -> Result<Output, AdvanceError> {
             grants: Grants {
                 read: true,
                 write,
-                max_bytes: 128,
+                ..Grants::new(128)
             },
         }),
         ..Default::default()

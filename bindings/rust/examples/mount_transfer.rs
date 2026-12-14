@@ -47,7 +47,7 @@ impl Worker for Pipe {
         let op = match request.op {
             Op::Append => "append",
             Op::Read => "read",
-            Op::Create | Op::Replace => return Err(Error::Unsupported),
+            Op::Create | Op::Replace | Op::Remove | Op::List => return Err(Error::Unsupported),
         };
         let bytes = std::str::from_utf8(&request.bytes).map_err(|_| Error::Invalid)?;
         let response = rpc(&format!(
@@ -66,7 +66,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let grants = Grants {
         read: true,
         write: true,
-        max_bytes: 16,
+        ..Grants::new(16)
     };
     let os = Os::create_lite(os::Create {
         programs: vec![os::fs()],

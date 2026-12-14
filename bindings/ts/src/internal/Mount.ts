@@ -2,12 +2,21 @@
 import { MountError, type Options, type Reply, type Request, type Session } from '../Mount.js'
 import * as Wasm from './Wasm.js'
 
+const listLimit = 65536
+const operations = { read: 0, append: 1, replace: 2, create: 3, remove: 4, list: 5 }
 const pathLimit = 4096
 
 type Exports = {
   memory: WebAssembly.Memory
   zfs_mount_check(...args: number[]): number
   zfs_mount_input(): number
+  zfs_mount_reply(op: number, ptr: number, len: number): number
+}
+
+/** Encode the mount rights for both the shell and the worker guard. */
+export function rights(grants: Options['grants']) {
+  if (!grants.read) return 0
+  return 1 | (grants.write ? 2 : 0) | (grants.remove ? 4 : 0) | (grants.list ? 8 : 0)
 }
 
 /** One static input slab per machine, shared by all of its scoped sessions. */
@@ -25,14 +34,20 @@ export async function create() {
       const status = wasm.zfs_mount_check(
         ptr,
         path.length,
-        { read: 0, append: 1, replace: 2, create: 3 }[request.op],
-        Number(!!grants.read) | (Number(!!grants.write) << 1),
+        operations[request.op],
+        rights(grants),
         request.bytes.length,
         grants.maxBytes,
         request.expectedRevision ?? 0,
       )
       if (status !== 0)
         throw new MountError((['denied', 'invalid', 'limit'] as const)[status - 1] ?? 'unsupported')
+    },
+    checkReply(op: Request['op'], bytes: Uint8Array) {
+      if (!wasm) throw new MountError('closed')
+      new Uint8Array(wasm.memory.buffer, ptr, bytes.length).set(bytes)
+      const status = wasm.zfs_mount_reply(operations[op], ptr, bytes.length)
+      if (status !== 0) throw new MountError(status === 3 ? 'limit' : 'invalid')
     },
     close() {
       wasm = undefined
@@ -67,10 +82,10 @@ function snapshot(input: Request, limit: number): Request {
   )
     throw new MountError('invalid')
   if (path.length > pathLimit) throw new MountError('limit')
-  if (op !== 'append' && op !== 'create' && op !== 'read' && op !== 'replace')
-    throw new MountError('unsupported')
+  if (typeof op !== 'string' || !Object.hasOwn(operations, op)) throw new MountError('unsupported')
   const value = { bytes: copy(bytes, limit), id, path }
-  if (op === 'replace') return { ...value, expectedRevision: positive(expectedRevision), op }
+  if (op === 'remove' || op === 'replace')
+    return { ...value, expectedRevision: positive(expectedRevision), op }
   if (expectedRevision !== undefined) throw new MountError('invalid')
   return { ...value, op }
 }
@@ -102,9 +117,15 @@ export async function claim(options: Options, host: claim.Host): Promise<Session
     host.check(grants, request)
     if (request.op === 'create' && worker.supportsCreate !== true)
       throw new MountError('unsupported')
+    const { op } = request
+    const bounded = op === 'list' || op === 'remove'
     const reply = await worker.execute(epoch, request)
     if (!reply) throw new MountError('invalid')
-    const bytes = copy(reply.bytes, grants.maxBytes)
+    const bytes = copy(
+      reply.bytes,
+      bounded ? Math.min(grants.maxBytes, listLimit) : grants.maxBytes,
+    )
+    if (bounded) host.checkReply(op, bytes)
     const revision = positive(reply.revision)
     await verify()
     return { bytes, revision }
@@ -134,6 +155,7 @@ export async function claim(options: Options, host: claim.Host): Promise<Session
 declare namespace claim {
   type Host = {
     check(grants: Options['grants'], request: Omit<Request, 'id'>): void
+    checkReply(op: Request['op'], bytes: Uint8Array): void
     signal: AbortSignal
   }
 }

@@ -17,11 +17,16 @@ pub struct Binding {
 
 /// An immutable ceiling for one view.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[expect(clippy::struct_excessive_bools, reason = "Each right is independent.")]
 pub struct Grants {
     /// Permit reads and receipt delivery.
     pub read: bool,
     /// Permit mutations with read access.
     pub write: bool,
+    /// Permit removal with read and write access.
+    pub remove: bool,
+    /// Permit directory listings with read access.
+    pub list: bool,
     /// Bound each input and result separately, from one byte through 16 MiB.
     pub max_bytes: u32,
 }
@@ -32,8 +37,17 @@ impl Grants {
         Self {
             read: false,
             write: false,
+            remove: false,
+            list: false,
             max_bytes,
         }
+    }
+
+    pub(crate) fn rights(self) -> u8 {
+        u8::from(self.read)
+            | (u8::from(self.write) << 1)
+            | (u8::from(self.remove) << 2)
+            | (u8::from(self.list) << 3)
     }
 
     /// Check an effect against this ceiling before worker lookup or dispatch.
@@ -70,6 +84,10 @@ pub enum Op {
     Replace = 2,
     /// Create a file only if the path is absent.
     Create = 3,
+    /// Delete only at the caller's observed revision.
+    Remove = 4,
+    /// List visible direct children of a directory.
+    List = 5,
 }
 
 /// One immutable effect. Resume with all fields unchanged.
@@ -77,20 +95,20 @@ pub enum Op {
 pub struct Request {
     /// Stable per-file effect identifier within the binding. The shell reserves `sh:`.
     pub id: String,
-    /// Canonical absolute file name below /w.
+    /// Canonical absolute path below /w, or /w itself for a listing.
     pub path: String,
     /// Operation to perform.
     pub op: Op,
-    /// Empty for reads, suffix for append, whole file (even empty) for create or replace.
+    /// Suffix for append, whole file for create or replace, empty otherwise.
     pub bytes: Vec<u8>,
-    /// Nonzero revision for replacement, absent for all other operations.
+    /// Nonzero revision for replacement or removal, absent otherwise.
     pub expected_revision: Option<u32>,
 }
 
 /// Original file bytes and revision at the effect, not at replay time.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Reply {
-    /// Whole file after the operation.
+    /// Whole file, empty for removal, or sorted unique visible UTF-8 names with trailing LFs.
     pub bytes: Vec<u8>,
     /// Worker revision, never zero.
     pub revision: u32,
@@ -185,7 +203,7 @@ impl Mount {
     }
 
     pub(super) fn narrow(&self, grants: Grants) -> Result<Self, HostError> {
-        if grants.read && !self.grants.read || grants.write && !self.grants.write {
+        if grants.rights() & !self.grants.rights() != 0 {
             return Err(HostError::Denied);
         }
         if !(1..=self.grants.max_bytes).contains(&grants.max_bytes) {
@@ -270,7 +288,7 @@ impl<'a> Script<'a> {
             self.sequence = self.sequence.checked_add(1).ok_or(Error::Limit)?;
             Ok::<_, Error>(format!("sh:{}:{}", session.epoch, self.sequence))
         };
-        let expected_revision = if op == Op::Replace {
+        let expected_revision = if matches!(op, Op::Replace | Op::Remove) {
             let current = session.execute(&Request {
                 id: next_id()?,
                 op: Op::Read,
@@ -279,6 +297,7 @@ impl<'a> Script<'a> {
                 expected_revision: None,
             });
             match current {
+                Err(Error::NotFound) if op == Op::Remove => return Ok(Some(vec![])),
                 // A peer creation must conflict, never turn the write into an append.
                 Err(Error::NotFound) => {
                     op = Op::Create;
@@ -305,7 +324,11 @@ impl<'a> Script<'a> {
         {
             return Err(Error::Invalid);
         }
-        Ok(Some(if op == Op::Read { reply.bytes } else { vec![] }))
+        Ok(Some(if matches!(op, Op::Read | Op::List) {
+            reply.bytes
+        } else {
+            vec![]
+        }))
     }
 }
 
@@ -346,6 +369,9 @@ impl<'a> Session<'a> {
         }
         if reply.revision == 0 {
             return Err(Error::Invalid);
+        }
+        if matches!(request.op, Op::List | Op::Remove) {
+            native::mount_reply(request.op, &reply.bytes)?;
         }
         Ok(reply)
     }
