@@ -40,9 +40,8 @@ fn create() -> Result<Os> {
 fn reader(view: &os::View) -> Result<os::View> {
     Ok(view.scope(os::Scope {
         permissions: Some(Permissions {
-            net: vec![],
             read: vec!["/work".into()],
-            write: vec![],
+            ..Default::default()
         }),
         ..Default::default()
     })?)
