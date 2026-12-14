@@ -636,10 +636,17 @@ pub fn build(b: *std.Build) void {
     // cells build ReleaseSafe and stripped, as `zembed-cell` ships, whatever the command line's mode.
     const runner = hostTool(b, "cell-metrics", "bench/cells.zig", &.{});
     const snap = hostTool(b, "cell-snap", "bench/cell_snap.zig", &.{.{ .name = "backend", .module = host_cell }});
+    const binaries = b.step("metric-tools", "Install the programs Uphill runs in paired rounds");
+    for ([_]*std.Build.Step.Compile{ runner, diff_zembed, snap }) |exe| {
+        binaries.dependOn(&b.addInstallArtifact(exe, .{}).step);
+    }
+    binaries.dependOn(wasm_step);
+    binaries.dependOn(typed_step);
     const cell_metrics_run = b.addRunArtifact(runner);
+    const metrics = b.addRunArtifact(runner);
     const bench = b.addRunArtifact(runner);
     const smoke = parallel(b.addRunArtifact(runner));
-    for ([_]*std.Build.Step.Run{ cell_metrics_run, bench, smoke }) |run| {
+    for ([_]*std.Build.Step.Run{ cell_metrics_run, metrics, bench, smoke }) |run| {
         run.addArg("--zembed");
         run.addArtifactArg(diff_zembed);
         run.addArg("--snap");
@@ -647,6 +654,9 @@ pub fn build(b: *std.Build) void {
         run.setCwd(b.path("."));
         run.has_side_effects = true;
     }
+    metrics.addArg("--execution");
+    metrics.addFileArg(cell_wasm);
+    b.step("bench-metrics", "Time native and Wasm benchmarks for Uphill").dependOn(&metrics.step);
     bench.addArgs(&.{ "--bench", "3" });
     bench.addPassthruArgs();
     b.step("bench", "Compare workload time and peak memory on local JS engines").dependOn(&bench.step);

@@ -17,3 +17,91 @@ cells:
   snapshot-size: { target: 600kB }
   thaw: { target: 8ms }
   wasm-size: { target: 275kB }
+
+# Rounded up from Linux x86-64 runs of the suite at 7886009. Compare like items in pairs.
+benchmarks:
+  native:
+    app-shapes-1: { target: 2ms }
+    app-shapes-2: { target: 2ms }
+    app-shapes-4: { target: 2ms }
+    app-schema: { target: 9ms }
+    app-generator: { target: 2ms }
+    array-pipeline: { target: 9ms }
+    array-stack: { target: 2ms }
+    micro-float: { target: 3.5ms }
+    micro-properties: { target: 4.5ms }
+    micro-closures: { target: 1.5ms }
+    micro-utf16: { target: 2ms }
+    memory-map-churn: { target: 15ms }
+    memory-live-1000: { target: 1.2ms }
+    memory-live-10000: { target: 2.5ms }
+    memory-live-100000: { target: 11ms }
+    memory-u8-1MiB: { target: 1.5ms }
+    memory-u8-4MiB: { target: 3ms }
+    memory-u8-16MiB: { target: 10ms }
+    stream-batches: { target: 145ms }
+    stream-pages: { target: 35ms }
+    stream-search: { target: 6ms }
+    session-cold: { target: 600us }
+    session-warm: { target: 3.5ms }
+    session-numeric: { target: 600us }
+    session-heap: { target: 2.5ms }
+    session-sequential: { target: 3ms }
+    session-parallel: { target: 2ms }
+    session-yield: { target: 600us }
+    session-store: { target: 3.5ms }
+    session-journal: { target: 5ms }
+    session-loops: { target: 1.2ms }
+    session-objects: { target: 32ms }
+    session-tools: { target: 45ms }
+    session-store-long: { target: 30ms }
+    snapshot-write: { target: 18ms }
+  wasm-exec:
+    cell-start: { target: 10ms }
+    cpu-loop: { target: 850ms }
+    cpu-calls: { target: 40ms }
+    cpu-json: { target: 75ms }
+    cpu-regexp: { target: 30ms }
+    cpu-strings: { target: 60ms }
+    cpu-objects: { target: 1500ms }
+    cpu-promises: { target: 22ms }
+    app-shapes-1: { target: 90ms }
+    app-shapes-2: { target: 100ms }
+    app-shapes-4: { target: 105ms }
+    app-schema: { target: 180ms }
+    app-generator: { target: 50ms }
+    array-pipeline: { target: 215ms }
+    array-stack: { target: 65ms }
+    micro-float: { target: 75ms }
+    micro-properties: { target: 125ms }
+    micro-closures: { target: 24ms }
+    micro-utf16: { target: 10ms }
+    memory-map-churn: { target: 70ms }
+    memory-live-1000: { target: 900us }
+    memory-live-10000: { target: 7ms }
+    memory-live-100000: { target: 65ms }
+    memory-u8-1MiB: { target: 1.5ms }
+    memory-u8-4MiB: { target: 2.5ms }
+    memory-u8-16MiB: { target: 8ms }
+    stream-batches: { target: 800ms }
+    stream-pages: { target: 135ms }
+    stream-search: { target: 245ms }
+    session-cold: { target: 300us }
+    session-warm: { target: 8ms }
+    session-numeric: { target: 65ms }
+    session-heap: { target: 8ms }
+    session-sequential: { target: 2.5ms }
+    session-parallel: { target: 2ms }
+    session-yield: { target: 200us }
+    session-store: { target: 8.5ms }
+    session-journal: { target: 9ms }
+    session-loops: { target: 1200ms }
+    session-objects: { target: 150ms }
+    session-tools: { target: 40ms }
+    session-store-long: { target: 75ms }
+    snapshot-write: { target: 65ms }
+    snapshot-thaw: { target: 8ms }
+
+wasm:
+  js-bytes: { baseline: 779216B, target: 780000B }
+  ts-bytes: { baseline: 795959B, target: 796000B }

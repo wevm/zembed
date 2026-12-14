@@ -73,11 +73,10 @@ pub fn run(io: std.Io, argv: []const []const u8, row: Row) !Sample {
     var output: [1024]u8 = undefined;
     var reader = child.stdout.?.readerStreaming(io, &input);
     var writer = child.stdin.?.writerStreaming(io, &output);
-    var session = Session{ .in = &reader.interface, .out = &writer.interface };
-    for (0..row.cells) |i| try session.cell(row, @intCast(i));
+    try drive(&reader.interface, &writer.interface, row);
     child.stdin.?.close(io);
     child.stdin = null;
-    if (try session.in.takeDelimiter('\n') != null) return error.ExtraReply;
+    if (try reader.interface.takeDelimiter('\n') != null) return error.ExtraReply;
     const term = try child.wait(io);
     if (term != .exited or term.exited != 0) return error.CellFailed;
     const rss = child.resource_usage_statistics.getMaxRss() orelse return error.MissingPeakRss;
@@ -86,6 +85,11 @@ pub fn run(io: std.Io, argv: []const []const u8, row: Row) !Sample {
         .cpu_ms = try cpuMs(child),
         .rss_mib = @as(f64, @floatFromInt(rss)) / (1 << 20),
     };
+}
+
+pub fn drive(in: *std.Io.Reader, out: *std.Io.Writer, row: Row) !void {
+    var session = Session{ .in = in, .out = out };
+    for (0..row.cells) |i| try session.cell(row, @intCast(i));
 }
 
 pub fn cpuMs(child: std.process.Child) !f64 {

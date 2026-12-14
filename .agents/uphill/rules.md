@@ -22,6 +22,20 @@ Cells on each JavaScript engine: startup, CPU on fixed workloads, memory, nested
 - Thaw a snapshot and continue the cell at once. At most 8 ms.
 - Keep the cell's wasm small. Link only the builtins a cell uses, and build with `wasm-opt -Oz`. At most 275 kB.
 
+## Benchmarks
+
+Time each checked script, session and snapshot against its own target. Cells owns native startup, CPU scripts and thaw.
+
+- Keep native elapsed time and session CPU within each workload's budget.
+- Run each workload in the shipped Wasm cell within its budget. Exclude Node startup and host waits.
+
+## Wasm
+
+Count the bytes in each optimized module before compression. Cells tracks the gzip download.
+
+- Keep the JavaScript module within its byte budget. At most 780 kB.
+- Keep the module with both parsers within its byte budget. At most 796 kB.
+
 ## Correctness
 
 - Keep each file parseable without syntax recovery.

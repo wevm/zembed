@@ -1,4 +1,4 @@
-# zembed's metrics, scored by Uphill (wevm/uphill). The `cells` category is zembed's own:
+# zembed's metrics, scored by Uphill (wevm/uphill). Cells keeps its historical series:
 # `zig build cell-metrics` runs the same cells on the engine and, once CELL_METRICS_ARGS names
 # their binaries, djs and ibex, and writes one subject per engine, such as
 # `zembed: cell-start 1.56ms`. Uphill runs it 5 times and takes the median of each time and peak
@@ -12,7 +12,7 @@
 # `uphill check` fails while rules.md is out of date.
 #
 # Targets and accepted values live in uphill.baseline.yaml beside this file. Each target is the
-# best engine's value. Explain any target change in the commit body.
+# best engine's value for Cells. Benchmarks uses per-case times and Wasm uses bench/budgets.zon.
 timeout: 20m
 
 cells:
@@ -21,7 +21,12 @@ cells:
   # A single engine shares the packs' default subject. Keep names for engine comparisons.
   run: |
     set -e
-    "${ZIG:-zig}" build cell-metrics -Dwasm-opt="${WASM_OPT:-wasm-opt}" $CELL_METRICS_ARGS
+    if [ -n "$METRIC_TOOLS" ] && [ -z "$CELL_METRICS_ARGS" ]; then
+      bin="$METRIC_TOOLS/$(git rev-parse HEAD)/bin"
+      "$bin/cell-metrics" --zembed "$bin/zembed-cell" --snap "$bin/cell-snap" --wasm "zembed=$bin/zembed-cell.wasm"
+    else
+      "${ZIG:-zig}" build cell-metrics -j4 -Dwasm-opt="${WASM_OPT:-wasm-opt}" $CELL_METRICS_ARGS
+    fi
     if [ -z "$CELL_METRICS_ARGS" ]; then
       sed -i.bak 's/^zembed: //' "$UPHILL_METRICS"
       rm "$UPHILL_METRICS.bak"
@@ -51,6 +56,41 @@ cells:
   thaw: { title: "Thaw and finish", weight: 5, description: "Thaw a snapshot and continue the cell at once." }
   # The cell's wasm module, gzip level 9.
   wasm-size: { title: "Cell wasm download", weight: 5, description: "Keep the cell's wasm small. Link only the builtins a cell uses, and build with `wasm-opt -Oz`." }
+
+benchmarks:
+  title: "Benchmarks"
+  description: "Time each checked script, session and snapshot against its own target. Cells owns native startup, CPU scripts and thaw."
+  run: |
+    set -e
+    if [ -n "$METRIC_TOOLS" ]; then
+      bin="$METRIC_TOOLS/$(git rev-parse HEAD)/bin"
+      "$bin/cell-metrics" --zembed "$bin/zembed-cell" --snap "$bin/cell-snap" --execution "$bin/zembed-cell.wasm"
+    else
+      "${ZIG:-zig}" build bench-metrics -j4 -Dwasm-opt="${WASM_OPT:-wasm-opt}"
+    fi
+  native:
+    title: "Native execution"
+    description: "Keep native elapsed time and session CPU within each workload's budget."
+  wasm-exec:
+    title: "Wasm execution"
+    description: "Run each workload in the shipped Wasm cell within its budget. Exclude Node startup and host waits."
+
+wasm:
+  title: "Wasm"
+  description: "Count the bytes in each optimized module before compression. Cells tracks the gzip download."
+  run: |
+    set -e
+    if [ -n "$METRIC_TOOLS" ]; then
+      bin="$METRIC_TOOLS/$(git rev-parse HEAD)/bin"
+    else
+      "${ZIG:-zig}" build wasm wasm-ts -j4 -Dwasm-opt="${WASM_OPT:-wasm-opt}"
+      bin=zig-out/bin
+    fi
+    js=$(wc -c < "$bin/zembed-cell.wasm")
+    ts=$(wc -c < "$bin/zembed-cell-ts.wasm")
+    printf 'js-bytes %dB\nts-bytes %dB\n' "$js" "$ts" >> "$UPHILL_METRICS"
+  js-bytes: { title: "JavaScript bundle", description: "Keep the JavaScript module within its byte budget." }
+  ts-bytes: { title: "TypeScript bundle", description: "Keep the module with both parsers within its byte budget." }
 
 # The packs' categories merge with these by name. Each `false` drops a pack metric that misreads
 # zembed or contradicts AGENTS.md, for the reason above it.
