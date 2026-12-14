@@ -16,6 +16,11 @@ const drivers = {
   zig: ['zig-out/bin/transfer'],
 } as const
 type Host = keyof typeof drivers
+const workers = {
+  rust: ['target/release/transfer-worker'],
+  wasm: [process.execPath, 'tests/sdk/transfer-worker.ts'],
+  zig: ['zig-out/bin/transfer-worker'],
+} as const
 const hosts = Object.keys(drivers) as Host[]
 const source = `text(await tools.calculate() + '/' + await tools.read())`
 const options = { killSignal: 'SIGKILL', maxBuffer: 8 << 20, timeout: 15_000 } as const
@@ -28,8 +33,9 @@ function run(host: Host, request: { args: string[]; input: Uint8Array }) {
   })
 }
 
-function worker(...args: string[]) {
-  return child.execFileSync('zig-out/bin/transfer-worker', args, { ...options, encoding: 'utf8' })
+function worker(host: Host, args: string[]) {
+  const [program, ...prefix] = workers[host]
+  return child.execFileSync(program, [...prefix, ...args], { ...options, encoding: 'utf8' })
 }
 
 function key(job: string, snapshot: Uint8Array) {
@@ -77,7 +83,7 @@ async function crash(db: DatabaseSync, plan: { from: Host; cut: string; dir: str
       CREATE TABLE delivery(identity TEXT PRIMARY KEY, snapshot BLOB);
       CREATE TABLE terminal(job TEXT PRIMARY KEY, answer TEXT)`)
     db.prepare('INSERT INTO intent VALUES (?, ?, ?)').run(job, snapshot, identity)
-    const answer = dispatch(db, identity)
+    const answer = dispatch(db, { host: plan.from, identity })
     assert.equal(answer, '42')
     if (plan.cut !== 'append') {
       const id = plan.cut === 'foreign' ? key(crypto.randomUUID(), snapshot) : identity
@@ -98,10 +104,10 @@ function log(db: DatabaseSync) {
   return value as string
 }
 
-function dispatch(db: DatabaseSync, identity: string) {
-  db.prepare('INSERT INTO dispatch VALUES (?)').run(identity)
+function dispatch(db: DatabaseSync, request: { host: Host; identity: string }) {
+  db.prepare('INSERT INTO dispatch VALUES (?)').run(request.identity)
   const prior = db.prepare('SELECT log FROM volume').get()
-  const answer = prior ? worker('calculate', log(db)) : worker('calculate')
+  const answer = worker(request.host, prior ? ['calculate', log(db)] : ['calculate'])
   db.prepare(prior ? 'UPDATE volume SET log=?' : 'INSERT INTO volume VALUES (?)').run(answer)
   return answer
 }
@@ -123,7 +129,7 @@ function deliver(db: DatabaseSync, policy: Policy) {
   const input = row.snapshot
   if (!receipt) return run(policy.host, { args: ['inspect'], input }).toString()
   assert.ok(typeof receipt.answer === 'string')
-  const answer = policy.replay ? dispatch(db, identity) : receipt.answer
+  const answer = policy.replay ? dispatch(db, { host: policy.host, identity }) : receipt.answer
   const wait = run(policy.host, { args: ['deliver', answer], input })
   db.prepare('INSERT INTO delivery VALUES (?, ?)').run(identity, wait)
   return wait
@@ -141,7 +147,7 @@ function recover(db: DatabaseSync, policy: Policy) {
     typeof wait === 'string'
       ? wait
       : run(policy.host, {
-          args: ['finish', worker('read', log(db))],
+          args: ['finish', worker(policy.host, ['read', log(db)])],
           input: wait,
         }).toString()
   db.prepare('INSERT INTO terminal VALUES (?, ?)').run(row.job, result)
@@ -163,7 +169,7 @@ function check(from: Host, plan: { to: Host; cut: string }) {
   const signal = kill(file, from, cut)
   if (cut === 'delivered') kill(file, to, 'read-wait')
   const peer = new DatabaseSync(file)
-  peer.prepare('UPDATE volume SET log=?').run(worker('peer', log(peer)))
+  peer.prepare('UPDATE volume SET log=?').run(worker(to, ['peer', log(peer)]))
   peer.close()
   using db = new DatabaseSync(file)
   assert.equal(log(db), '42B')
@@ -185,9 +191,9 @@ function check(from: Host, plan: { to: Host; cut: string }) {
 }
 
 async function authority() {
-  assert.equal(worker('authority'), 'ok')
+  assert.equal(worker('zig', ['authority']), 'ok')
   await using owner = await Os.create({
-    programs: [javascript({ tools: { calculate: () => worker('calculate') } })],
+    programs: [javascript({ tools: { calculate: () => worker('wasm', ['calculate']) } })],
   })
   const job = { source: 'text(await tools.calculate())' }
   const denied = owner.scope({ tools: [] }).scope({})
