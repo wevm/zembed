@@ -17,11 +17,11 @@
 
 ## Overview
 
-Zembed is an embeddable sandbox for agent code. By default, agents can read and write files in the sandbox’s private `/work` directory without access to host files or the network.
+Zembed is an embeddable sandbox for agents. A sandbox combines [programs](#programs) that let an agent run code, work with files and call [actions](#register-an-action) the application provides.
 
-The host application uses the TypeScript, Zig or Rust SDK to choose which [actions](#register-an-action) each task can call and [set resource limits](#scope-a-task-and-set-limits). In **Code Mode**, an agent combines those actions in JavaScript or erasable TypeScript and returns only the result the model needs.
+An application can use the TypeScript, Zig or Rust SDK to register programs, configure the [filesystem](#filesystem) and [set permissions and resource limits](#scope-a-task-and-set-limits) for each task.
 
-Before upgrading, finish pending cells on the old build. The new guest image rejects old cell snapshots. Follow the [migration guide](site/src/content/migration.md).
+For example, the [JavaScript program](#javascript) enables **Code Mode**. The agent writes a single script that calls several actions and returns only the result the model needs.
 
 ## Quick Prompt
 
