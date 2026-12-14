@@ -25,7 +25,7 @@ pub const Request = struct {
 pub const Reply = union(enum) { ok: Bytes, missing, denied, uncertain };
 pub const Result = struct { stdout: Bytes, stderr: Bytes, code: u8 };
 pub const Stop = union(enum) { paused, request: Request, done: Result };
-const Wait = union(enum) { script, source: Bytes, read: *v.File, result: Value };
+const Wait = union(enum) { script, source: Bytes, read: *v.File, exists, result: Value };
 const Names = struct {
     items: [128]v.Entry = undefined,
     len: u32 = 0,
@@ -106,7 +106,24 @@ pub const Machine = struct {
 
     /// Keep the machine at a stable address. All returned slices expire at the next init.
     pub fn init(self: *Machine, options: Options) Error!void {
-        self.* = .{ .fuel = options.fuel };
+        // Reset every live prefix without faulting in untouched heap and stack pages.
+        self.fuel = options.fuel;
+        self.pc = 0;
+        self.code.len = 0;
+        self.sp = 0;
+        self.depth = 0;
+        self.hp = 0;
+        self.fp = 0;
+        self.count = 1;
+        self.argv = &.{};
+        self.stdin = "";
+        self.packages = &.{};
+        self.plot = null;
+        self.stdout.len = 0;
+        self.stderr.len = 0;
+        self.status = null;
+        self.ticket = .{};
+        self.reduction = null;
         self.arena = .init(&self.heap);
         self.alloc = self.arena.allocator();
         self.modules[0] = .{ .name = "__main__" };
@@ -188,6 +205,7 @@ pub const Machine = struct {
     }
 
     fn finish(self: *Machine, reply: Reply) Error!void {
+        if (self.wait == .exists and reply == .missing) return self.push(.{ .boolean = false });
         const bytes = switch (reply) {
             .denied => return error.PermissionError,
             .missing => return if (self.wait == .source) error.ModuleNotFoundError else error.FileNotFoundError,
@@ -195,6 +213,7 @@ pub const Machine = struct {
             .ok => |data| data,
         };
         switch (self.wait) {
+            .exists => try self.push(.{ .boolean = true }),
             .script => try self.compile(bytes, 0),
             .source => |name| {
                 if (self.count == self.modules.len) return error.LimitExceeded;
@@ -266,18 +285,30 @@ pub const Machine = struct {
             if (self.fuel <= floor) return .paused;
             self.fuel -= 1;
             if (self.reduction) |*sum| {
-                self.reduce(sum) catch |err| self.fail(err);
-            } else self.step() catch |err| self.fail(err);
+                self.reduce(sum, floor) catch |err| self.fail(err);
+            } else self.step(floor) catch |err| self.fail(err);
         }
         if (self.ticket.pending) return .{ .request = self.request };
         return .{ .done = .{ .stdout = self.stdout.buf[0..self.stdout.len], .stderr = self.stderr.buf[0..self.stderr.len], .code = self.status.? } };
     }
 
-    fn reduce(self: *Machine, sum: *Reduction) Error!void {
+    fn reduce(self: *Machine, sum: *Reduction, floor: u64) Error!void {
         if (sum.pos == sum.len) {
             const total = sum.total;
             self.reduction = null;
             return self.push(total);
+        }
+        if (sum.input == .range and sum.total == .int) {
+            const n = @min(self.fuel - floor + 1, @as(u64, @intCast(sum.len - sum.pos)));
+            var item = (try ops.index(sum.input, .{ .int = sum.pos })).int;
+            // The final step can cross i64 only after the last item has been consumed.
+            for (0..@as(u32, @intCast(@min(n, 65536)))) |i| {
+                if (i != 0) self.fuel -= 1;
+                sum.total.int = std.math.add(i64, sum.total.int, item) catch return error.OverflowError;
+                sum.pos += 1;
+                item +%= sum.input.range.step;
+            }
+            return;
         }
         const item = try ops.index(sum.input, .{ .int = sum.pos });
         sum.total = try ops.binary(self, "+", sum.total, item);
@@ -300,7 +331,7 @@ pub const Machine = struct {
         return (try self.take(1))[0];
     }
 
-    fn step(self: *Machine) Error!void {
+    fn step(self: *Machine, floor: u64) Error!void {
         if (self.pc >= self.code.len) return error.RuntimeError;
         const ins = self.code.instructions[self.pc];
         self.pc += 1;
@@ -356,12 +387,73 @@ pub const Machine = struct {
                     self.pc = arg;
                     return;
                 }
+                if (self.fuel - floor >= 6 and try self.accumulate(it, floor)) {
+                    try self.push(top);
+                    self.pc -= 1;
+                    return;
+                }
                 try self.push(top);
                 try self.push(try ops.index(it.input, .{ .int = it.pos }));
                 it.pos += 1;
             },
             else => try self.control(ins),
         }
+    }
+
+    // Fuse complete integer additions only. Fall back before the first overflowing add
+    // so an exception observes the exact loop variable, stack and fuel of the slow path.
+    fn accumulate(self: *Machine, it: *v.Iterator, floor: u64) Error!bool {
+        if (it.input != .range and it.input != .list) return false;
+        const convert = it.input == .list;
+        const add: u32 = if (convert) 5 else 3;
+        if (self.pc + add + 3 > self.code.len or self.sp + 4 > self.stack.len) return false;
+        const body = self.code.instructions[self.pc..self.code.len];
+        if (body[0].op != .store or body[1].op != .load or body[2].op != .load or
+            body[add].op != .binary or !eq(body[add].text, "+") or body[add + 1].op != .store or
+            body[add + 2].op != .jump or body[add + 2].arg != self.pc - 1) return false;
+        const key = body[0].text;
+        const total = body[1].text;
+        if (!eq(body[add + 1].text, total) or eq(key, total)) return false;
+        const frame = &self.frames[self.depth];
+        if (frame.function) return false;
+        const names = &self.modules[frame.globals].names;
+        const initial = names.get(total) orelse return false;
+        if (initial != .int) return false;
+        if (convert) {
+            if (!eq(body[2].text, "int") or eq(key, "int") or names.get("int") != null or
+                body[3].op != .load or !eq(body[3].text, key) or body[4].op != .call or
+                body[4].arg != 1 or body[4].text.len != 0) return false;
+            var sum = initial.int;
+            const first = it.pos;
+            var left = self.fuel - floor + 1;
+            while (it.pos < it.len) : (it.pos += 1) {
+                const value = it.input.list[@intCast(it.pos)];
+                if (value != .str or value.str.len + 9 > left) break;
+                const n = ops.toInt(value) catch break;
+                sum = std.math.add(i64, sum, n) catch break;
+                left -= value.str.len + 9;
+            }
+            if (it.pos == first) return false;
+            try names.put(key, it.input.list[@intCast(it.pos - 1)]);
+            try names.put(total, .{ .int = sum });
+            self.fuel = floor + left;
+            return true;
+        }
+        if (!eq(body[2].text, key)) return false;
+        const budget = (self.fuel - floor + 1) / 7;
+        const end = it.pos + @as(i64, @intCast(@min(budget, @as(u64, @intCast(it.len - it.pos)), 65536)));
+        var item = (try ops.index(it.input, .{ .int = it.pos })).int;
+        var sum = initial.int;
+        const start_pos = it.pos;
+        while (it.pos < end) : (it.pos += 1) {
+            sum = std.math.add(i64, sum, item) catch break;
+            item +%= it.input.range.step;
+        }
+        if (it.pos == start_pos) return false;
+        try names.put(key, .{ .int = item -% it.input.range.step });
+        try names.put(total, .{ .int = sum });
+        self.fuel -= @as(u64, @intCast(it.pos - start_pos)) * 7 - 1;
+        return true;
     }
 
     fn control(self: *Machine, ins: bc.Instruction) Error!void {
@@ -459,6 +551,8 @@ pub const Machine = struct {
             for (self.modules[1..self.count]) |*module| {
                 if (eq(receiver.module, module.name)) return self.push(module.names.get(name) orelse return error.AttributeError);
             }
+            if (eq(receiver.module, "os") and eq(name, "path"))
+                return self.push(.{ .module = "os.path" });
             if (eq(receiver.module, "sys")) {
                 if (eq(name, "argv")) return self.push(.{ .list = self.argv });
                 if (eq(name, "stdin") or eq(name, "stdout") or eq(name, "stderr")) return self.push(.{ .stream = name });

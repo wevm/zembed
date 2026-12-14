@@ -27,8 +27,8 @@ The D laws cover delivery transitions. Status: pending jxom approval.
 
 - **D1. A pending request blocks another issue.** Inv `Exclusive`. Mutation `spec:overwrite`, `code:overwrite`. Test `lab:python`.
 - **D2. IDs increase by one until exhaustion.** Inv `Fresh`. Mutation `spec:wrap`, `code:wrap`. Test `lab:python`.
-- **D3. Only the pending ID can succeed.** Inv `Matches`. Mutation `spec:wrong`, `code:wrong`. Test `lab:python`.
-- **D4. A reply cannot succeed twice.** Inv `Once`. Mutation `spec:duplicate`, `code:duplicate`. Test `lab:python`.
+- **D3. Only the pending ID can succeed.** Inv `Matches`. Mutation `spec:wrong`, `code:wrong`. Test `sim:python`.
+- **D4. A reply cannot succeed twice.** Inv `Once`. Mutation `spec:duplicate`, `code:duplicate`. Test `sim:python`.
 
 ## Alternatives
 

@@ -473,7 +473,7 @@ pub fn format(ctx: anytype, a: Value, repr: bool) Error![]const u8 {
     }
 }
 
-fn toInt(a: Value) Error!i64 {
+pub fn toInt(a: Value) Error!i64 {
     switch (a) {
         .str => |s| return std.fmt.parseInt(i64, std.mem.trim(u8, s, spaces), 10) catch |err|
             return if (err == error.Overflow) error.OverflowError else error.ValueError,

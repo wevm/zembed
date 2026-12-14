@@ -13,7 +13,7 @@ fn eq(a: Bytes, b: Bytes) bool {
 }
 
 pub fn available(ctx: anytype, name: Bytes) Error!bool {
-    if (eq(name, "sys")) return true;
+    if (eq(name, "sys") or eq(name, "os") or eq(name, "os.path")) return true;
     const root = std.mem.sliceTo(name, '.');
     if (eq(root, "numpy") or eq(root, "pandas") or eq(root, "matplotlib")) {
         for (ctx.packages) |package| {
@@ -25,7 +25,10 @@ pub fn available(ctx: anytype, name: Bytes) Error!bool {
 }
 
 pub fn lookup(name: Bytes) Error!Value {
-    const names = [_]Bytes{ "print", "sum", "int", "str", "float", "len", "range", "list", "min", "max", "abs", "bool", "open", "input", "map", "repr", "round", "sorted" };
+    const names = [_]Bytes{
+        "abs", "all", "any", "bool", "dict", "float", "input", "int",  "len", "list",
+        "map", "max", "min", "open", "pow",  "print", "range", "repr", "str", "sum",
+    };
     for (names) |key| if (eq(key, name)) return .{ .builtin = name };
     const errors = [_]Error{ error.ValueError, error.TypeError, error.RuntimeError, error.IndexError, error.KeyError, error.FileNotFoundError, error.PermissionError, error.AssertionError, error.ZeroDivisionError, error.ImportError, error.NameError, error.OverflowError };
     for (errors) |err| if (eq(name, @errorName(err))) return .{ .exception = err };
@@ -95,6 +98,8 @@ fn method(ctx: anytype, a: Value, name: Bytes, args: []const Value) Error!void {
         .module => |module| return moduleCall(ctx, module, name, args),
         .file => |file| {
             if (file.closed) return error.ValueError;
+            // The host acknowledges each write before the guest can call flush.
+            if (eq(name, "flush") and args.len == 0) return ctx.push(.none);
             if (eq(name, "close") and args.len == 0) {
                 file.closed = true;
                 return ctx.push(.none);
@@ -140,6 +145,10 @@ fn method(ctx: anytype, a: Value, name: Bytes, args: []const Value) Error!void {
 }
 
 fn moduleCall(ctx: anytype, module: Bytes, name: Bytes, args: []const Value) Error!void {
+    if (eq(module, "os.path") and eq(name, "exists")) {
+        if (args.len != 1 or args[0] != .str) return error.TypeError;
+        return ctx.issue(.read, args[0].str, "", .exists);
+    }
     if (eq(module, "sys")) {
         if (!eq(name, "exit")) return error.AttributeError;
         if (args.len > 1) return error.TypeError;
