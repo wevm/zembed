@@ -36,6 +36,9 @@ fn drive(buf: []u8, op: u32, input: []const u8, cut: u32) !u32 {
     _ = try host.call(op, input, 3);
     var lost: u32 = 0;
     for (0..32) |i| {
+        // The wire image contains only the header, three fixed frames with cursors and stdin.
+        try expect(host.len == 180 + 37 + input.len);
+        try std.testing.expectEqualSlices(u8, input, host.head[217..host.len]);
         const receipt = try host.call(6, "", 0);
         const used = std.mem.readInt(u32, receipt[1..5], .little);
         try expect(used == i + lost);

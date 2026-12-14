@@ -55,6 +55,18 @@ The [lab](../../../tests/labs/recovery_lab.zig) walks all 252 edges in 36 model 
 
 The [simulation](../../../tests/sim/recovery.zig) cuts both programs at reservations and checkpoints. The [transfer test](dst/transfer.ts) compares suspended heads and resumed output across nine SDK pairs. The [cell probe](../005-store/dst/order.ts) separately checks 36 delivery schedules.
 
+The SQLite crash test kills the owner before it acknowledges either the first output or the next reservation. Both recover `A` and finish with `AB`. Only the lost reservation adds a charge, for totals of 12 and 13.
+
+The [effect probe](../005-store/dst/cells.ts) tests the separate cell journal on native and Wasm. A crash after append but before receipt leaves `AB` and reports `uncertain`. Only a recorded receipt permits delivery. No stored pipeline dispatches an external effect.
+
+### Unused storage stays off the wire
+
+Kernel revisions `8a84bbb` and `d13f7fe` produced identical heads on native and Wasm. Each run filled unused ABI bytes with `0x55` or `0xaa`. Each program copied inputs of 4096, 0, 1, 2, 3, 255 and 4095 bytes in that order.
+
+Each input byte at index `i` equals `(151*i + 65) mod 256`. Machine `m` ran job `j` with grants 3 and fuel 64. Each poll followed a release, claim and reservation. The check ran `cat` before `pipe`.
+
+All eight runs produced 436 heads each. SHA-256 over concatenated heads: `86e31dc872205351030f3d0040a4103c9487a826b97ba3958f9315197a5994e4`. The `d13f7fe` kernel also passed all 140 cuts. This comparison tests wire stability, not every possible uninitialized read.
+
 ```sh
 # Run from the repository root with the pinned tools.
 zig build sim-recovery trace -Dpackets=recovery
@@ -62,6 +74,9 @@ zig build spec lab mutate -Dpackets=recovery -Dtla2tools="$JAR"
 zig build mutants -Dpackets=recovery
 zig build proofs -Dlean="$(which lean)"
 zig build test:sdk:conformance
+node specs/core/005-store/dst/cells.ts
+node specs/core/005-store/dst/order.ts
+pnpm --dir bindings/ts test --run src/Recovery.test.ts
 ```
 
 ## References

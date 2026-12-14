@@ -173,13 +173,13 @@ describe('restore', () => {
     await expect(os.spawn(cat)).rejects.toMatchObject({ code: 'ownership-lost' })
   })
 
-  test('charges the reservation once after SIGKILL and SQLite reopen', async () => {
+  test.each(['output', 'reservation'])('recovers unacknowledged %s after SIGKILL', async (cut) => {
     const dir = Fs.mkdtempSync(Path.join(import.meta.dirname, 'recovery-'))
     try {
       const path = Path.join(dir, 'owner.sqlite')
       const child = Child.spawnSync(
         process.execPath,
-        ['--import', './scripts/resolve.ts', 'test/RecoveryKill.ts', path],
+        ['--import', './scripts/resolve.ts', 'test/RecoveryKill.ts', path, cut],
         { encoding: 'utf8', timeout: 5000 },
       )
       expect(child.signal, child.stderr).toBe('SIGKILL')
@@ -188,7 +188,7 @@ describe('restore', () => {
       await expect(Os.restore(options)).rejects.toMatchObject({ code: 'busy' })
       const next = await Os.restore({ ...options, takeover: true })
       expect(await next.getJob('copy')).toStrictEqual({
-        fuel: 6,
+        fuel: cut === 'output' ? 5 : 6,
         status: 'running',
         stdout: Uint8Array.of(65),
       })
@@ -196,7 +196,7 @@ describe('restore', () => {
       await control.spawn(pipe)
       const baseline = await control.wait('copy')
       expect(await next.wait('copy')).toStrictEqual({
-        fuel: baseline.fuel + 1,
+        fuel: baseline.fuel + Number(cut === 'reservation'),
         status: 'exited',
         stdout: pipe.stdin,
       })
