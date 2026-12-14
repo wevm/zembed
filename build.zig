@@ -319,6 +319,21 @@ pub fn build(b: *std.Build) void {
         &b.addRunArtifact(file_bench).step,
     );
 
+    const workload = b.createModule(.{
+        .root_source_file = b.path("examples/programs.zig"),
+        .imports = &.{.{ .name = "sdk", .module = sdk }},
+    });
+    const os_bench = b.addExecutable(.{ .name = "bench-os", .root_module = b.createModule(.{
+        .root_source_file = b.path("bench/os/native.zig"),
+        .target = target,
+        .optimize = optimize,
+        .strip = true,
+        .imports = &.{ .{ .name = "sdk", .module = sdk }, .{ .name = "workload", .module = workload } },
+    }) });
+    b.step("bench-os", "Install the Linux SDK workload").dependOn(
+        &b.addInstallArtifact(os_bench, .{}).step,
+    );
+
     // Each program in examples/, built against the public modules and run.
     const examples = b.step("examples", "Build and run each example");
     const utils = b.addModule("utils", .{
