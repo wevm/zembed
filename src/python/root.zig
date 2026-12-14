@@ -6,6 +6,7 @@ const bc = @import("code.zig");
 const compiler = @import("compiler.zig");
 const ops = @import("ops.zig");
 const calls = @import("calls.zig");
+const stream = @import("stream.zig");
 const delivery = @import("delivery.zig");
 pub const continuation = @import("continuation.zig");
 const Value = v.Value;
@@ -229,11 +230,26 @@ pub const Machine = struct {
             .read => |file| {
                 if (bytes.len > 65536) return error.LimitExceeded;
                 try self.charge(bytes.len);
-                file.data = try self.alloc.dupe(u8, bytes);
+                file.data = try self.fileText(bytes);
                 try self.push(.{ .file = file });
             },
             .result => |value| try self.push(value),
         }
+    }
+
+    // Text files use universal newlines. A pipe on Unix keeps carriage returns.
+    fn fileText(self: *Machine, bytes: Bytes) Error!Bytes {
+        const text = try self.alloc.dupe(u8, bytes);
+        var end = std.mem.indexOfScalar(u8, text, '\r') orelse return text;
+        var cr = false;
+        for (text[end..]) |c| {
+            if (!cr or c != '\n') {
+                text[end] = if (c == '\r') '\n' else c;
+                end += 1;
+            }
+            cr = c == '\r';
+        }
+        return text[0..end];
     }
 
     fn enter(self: *Machine, owner: u32) Error!void {
@@ -376,24 +392,28 @@ pub const Machine = struct {
             },
             .iter => {
                 const value = try self.pop();
+                // Text streams are their own iterators. Aliases must share one cursor.
+                if (value == .file or value == .stream) return self.push(value);
                 const iter = try self.alloc.create(v.Iterator);
                 iter.* = .{ .input = value, .len = try ops.len(value) };
                 try self.push(.{ .iterator = iter });
             },
             .next => {
                 const top = try self.pop();
-                if (top != .iterator) return error.TypeError;
-                const it = top.iterator;
-                if (it.pos == it.len) {
+                const cursor = if (top == .iterator) null else try stream.cursor(self, top);
+                const done = if (cursor) |rest| rest.len == 0 else top.iterator.pos == top.iterator.len;
+                if (done) {
                     self.pc = arg;
                     return;
                 }
-                if (self.fuel - floor >= 6 and try self.accumulate(it, floor)) {
+                if (self.fuel - floor >= 6 and try self.accumulate(top, cursor, floor)) {
                     try self.push(top);
                     self.pc -= 1;
                     return;
                 }
                 try self.push(top);
+                if (cursor) |rest| return self.push(.{ .str = try stream.line(self, rest) });
+                const it = top.iterator;
                 try self.push(try ops.index(it.input, .{ .int = it.pos }));
                 it.pos += 1;
             },
@@ -403,9 +423,9 @@ pub const Machine = struct {
 
     // Fuse complete integer additions only. Fall back before the first overflowing add
     // so an exception observes the exact loop variable, stack and fuel of the slow path.
-    fn accumulate(self: *Machine, it: *v.Iterator, floor: u64) Error!bool {
-        if (it.input != .range and it.input != .list) return false;
-        const convert = it.input == .list;
+    fn accumulate(self: *Machine, top: Value, cursor: ?*Bytes, floor: u64) Error!bool {
+        if (cursor == null and top.iterator.input != .range and top.iterator.input != .list) return false;
+        const convert = cursor != null or top.iterator.input == .list;
         const add: u32 = if (convert) 5 else 3;
         if (self.pc + add + 3 > self.code.len or self.sp + 4 > self.stack.len) return false;
         const body = self.code.instructions[self.pc..self.code.len];
@@ -425,22 +445,34 @@ pub const Machine = struct {
                 body[3].op != .load or !eq(body[3].text, key) or body[4].op != .call or
                 body[4].arg != 1 or body[4].text.len != 0) return false;
             var sum = initial.int;
-            const first = it.pos;
             var left = self.fuel - floor + 1;
-            while (it.pos < it.len) : (it.pos += 1) {
-                const value = it.input.list[@intCast(it.pos)];
-                if (value != .str or value.str.len + 9 > left) break;
+            var last: ?Value = null;
+            while (left >= 9) {
+                const value: Value = if (cursor) |rest|
+                    stream.peekNumericLine(rest.*, left - 9) orelse break
+                else blk: {
+                    const it = top.iterator;
+                    if (it.pos == it.len) break;
+                    const item = it.input.list[@intCast(it.pos)];
+                    if (item != .str or item.str.len + 9 > left) break;
+                    break :blk item;
+                };
                 const n = ops.toInt(value) catch break;
                 sum = std.math.add(i64, sum, n) catch break;
+                if (cursor) |rest| {
+                    rest.* = rest.*[value.str.len..];
+                    left -= value.str.len;
+                } else top.iterator.pos += 1;
+                last = value;
                 left -= value.str.len + 9;
             }
-            if (it.pos == first) return false;
-            try names.put(key, it.input.list[@intCast(it.pos - 1)]);
+            try names.put(key, last orelse return false);
             try names.put(total, .{ .int = sum });
             self.fuel = floor + left;
             return true;
         }
         if (!eq(body[2].text, key)) return false;
+        const it = top.iterator;
         const budget = (self.fuel - floor + 1) / 7;
         const end = it.pos + @as(i64, @intCast(@min(budget, @as(u64, @intCast(it.len - it.pos)), 65536)));
         var item = (try ops.index(it.input, .{ .int = it.pos })).int;

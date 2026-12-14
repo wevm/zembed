@@ -8,11 +8,19 @@ const equal = std.testing.expectEqualStrings;
 fn pipeline(ctx: *kernel.Context) kernel.Action {
     if (!ctx.initial) return .{ .exit = ctx.code };
     return .{ .pipeline = &.{
-        .{ .name = "python", .args = &.{ "-c", "print('abcdefghij')" } },
+        .{ .name = "python", .args = &.{ "-c", "print('abcde\\nfghij\\n\\nlast')" } },
         .{ .name = "python3", .args = &.{
             "-c",
             \\import sys
-            \\sys.stdout.write(sys.stdin.read())
+            \\print(sys.stdin.read(2), input('rest: '))
+            \\sys.stdout.write(sys.stdin.readline(2))
+            \\for line in sys.stdin:
+            \\    sys.stdout.write(line)
+            \\print(len(sys.stdin.readlines()))
+            \\try:
+            \\    input('end: ')
+            \\except EOFError:
+            \\    print('eof')
             \\sys.stderr.write(sys.argv[1])
             \\sys.exit(7)
             ,
@@ -68,11 +76,11 @@ fn cancellation(gpa: std.mem.Allocator) !void {
 
 pub fn main(init: std.process.Init) !void {
     const gpa = init.gpa;
-    // A three-byte pipe splits the eleven-byte write at unequal boundaries.
+    // A three-byte pipe splits lines across reads.
     try run(gpa, .{
         .request = .{ .name = "pipe" },
         .limits = .{ .pipe_bytes = 3 },
-        .stdout = "abcdefghij\n",
+        .stdout = "rest: ab cde\nfghij\n\nlast\n0\nend: eof\n",
         .stderr = "note",
         .code = 7,
     });
@@ -82,6 +90,17 @@ pub fn main(init: std.process.Init) !void {
         \\print(open('/tmp/a').read())
     };
     try run(gpa, .{ .request = files, .stdout = "ab\n" });
+    try run(gpa, .{
+        .request = .{ .name = "python", .stdin =
+        \\open('/tmp/lines', 'w').write('abc\n\nlast')
+        \\f = open('/tmp/lines')
+        \\print(f.readline(1), f.read(1))
+        \\for line in f:
+        \\    print('line:', line)
+        \\print(len(f.readlines()))
+        },
+        .stdout = "a b\nline: c\n\nline: \n\nline: last\n0\n",
+    });
     for ([_]kernel.Limits{ .{ .read = false }, .{ .write = false } }) |limits| {
         try run(gpa, .{
             .request = files,

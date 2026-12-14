@@ -47,6 +47,30 @@ memory with OS files, so they measure different storage costs and provide no dur
 Two of seven optimized loop pairs had negative CPU differences. The warm loop estimate is noisy.
 The first RustPython `pin` run had a negative median difference. `before.txt` omits that estimate.
 
+## Line input
+
+The [stream samples](streams.csv) compare fresh processes on CPU 2 under the same limits and pins.
+Each engine reads identical bytes and prints one total. `lines` sums 512 integers per block.
+`jsonl` parses 64 JSON records per block and skips 32 blank lines.
+
+| Median CPU and peak RSS | Zembed | CPython | Embedded RustPython |
+| --- | ---: | ---: | ---: |
+| Lines, one block | 0.269 ms | 10.203 ms | 22.145 ms |
+| Lines, one block RSS | 765,952 B | 8,884,224 B | 24,248,320 B |
+| Lines, extra block | 11.281 µs | 59.375 µs | 670.000 µs |
+| JSONL, one block | 0.355 ms | 18.390 ms | 50.981 ms |
+| JSONL, one block RSS | 786,432 B | 10,592,256 B | 28,647,424 B |
+| JSONL, extra block | 41.750 µs | 58.750 µs | 733.750 µs |
+
+The [unfused run](unfused.csv) took 81.813 µs per extra numeric block.
+Batching complete additions cut that estimate to 11.281 µs. JSONL estimates vary with startup noise.
+Zembed's executable took 640,488 bytes against CPython's 6,832,784 and RustPython's 73,463,960.
+The separate Python Wasm image took 180,982 bytes.
+
+The JSONL workload adapts [cell-stats.py](https://github.com/nanocodexyz/nanocode/blob/3bd6e6f9e1b4343e962145e738f57ea18c12ac04/scripts/cell-stats.py#L69-L81).
+It sums one numeric field instead of retaining all rows. The benchmark does not run the full script.
+Set `RUSTPYTHON` to the absolute path of the pinned executable for `node tests/python/run.ts`.
+
 ## Reproduce
 
 Use Zig 0.17.1 and Rust 1.100.1. Start at the Zembed root with a fresh sibling scratch directory.
@@ -93,7 +117,8 @@ peak RSS bytes from Linux `wait4`. The runner excludes source generation and out
 - **Warm.** `warm` estimates CPU per extra iteration within one script. Each pair contributes
   `(batch CPU - single CPU) / (batch count - 1)`. Only positive medians produce a metric.
   Small differences near startup noise need caution. `batch-rss` measures the entire batch peak.
-- **Scope.** Both scripts use the same outer loop. A batch reads stdin once and repeats the
+- **Streams.** `lines` and `jsonl` consume one pipe in one pass. The batch sends 33 numeric blocks or nine JSONL blocks.
+- **Scope.** Other scripts use the same outer loop. A batch reads stdin once and repeats the
   reduction, including splitting and conversion. Each iteration prints its result. Warm excludes
   new command dispatch and does not measure interpreter pooling or fresh module namespaces.
 

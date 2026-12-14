@@ -5,6 +5,11 @@ const equal = std.testing.expectEqual;
 const same = std.testing.expectEqualStrings;
 
 const scripts = [_][]const u8{
+    "import sys\ns=3\nfor line in sys.stdin:\n    s+=int(line)\nprint(s,line)",
+    "import sys\nfor line in sys.stdin:\n    print(line,sys.stdin.read(1))",
+    "import sys\ns=9223372036854775790\ntry:\n    for line in sys.stdin:\n        s+=int(line)\nexcept OverflowError:\n    print(s,line,input())",
+    "import sys\ns=0\nint=len\nfor line in sys.stdin:\n    s+=int(line)\nprint(s,line)",
+    "for line in open('value'):\n    print(line)",
     "s=3\nfor i in range(31,-50,-3):\n    s += i\nprint(s,i)",
     "s=0\nfor i in range(-2,40):\n    s=s+i\nprint(s,i)",
     "s=0\nfor s in range(5):\n    s+=s\nprint(s)",
@@ -49,7 +54,11 @@ pub fn main(init: std.process.Init) !void {
         const slice = random.intRangeAtMost(u64, 2, 500);
         const fuel = if (seed % 2 == 0) 2048 else random.intRangeAtMost(u64, 1, 410);
         for (scripts) |script| {
-            const options: py.Options = .{ .argv = &.{ "python3", "-c", script }, .fuel = fuel };
+            const options: py.Options = .{
+                .argv = &.{ "python3", "-c", script },
+                .fuel = fuel,
+                .stdin = "11\n31\n-9",
+            };
             const reference = try run(slow, options, 1);
             const candidate = try run(fast, options, slice);
             errdefer std.debug.print("seed {d}, script {s}\n", .{ seed, script });
