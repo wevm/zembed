@@ -73,5 +73,6 @@ fn mounted_crash(inner: Arc<MemStore>, contents: &Contents, planned: u8) -> Resu
     assert_eq!(fresh.commits.load(Ordering::SeqCst), 0);
     let files = one(open(fresh), &mut rng)??;
     assert_eq!(one(readable(files), &mut rng)??, expected);
+    drop(recovered);
     probe.report(&format!(" plan={planned}"))
 }

@@ -103,15 +103,32 @@ workspace commit. A takeover during a blob read fences the writer. The gate and 
 share no atomic operation. All owners must hold the same directory lock through publication.
 Do not allow independent gate claims or remote writers to bypass this lock for takeover.
 
+## Private SQLite gates
+
+Enable `sqlite` only for a dedicated log on a blocking host thread. Open `sqlite::Home`
+in an existing private directory and pass `home.store()` to `Workspace::with_gates`.
+Use one binding and a stable database path. Never replace the database under open handles.
+
+Run each job to completion under the same journal lock across all processes. Never abandon
+a queued operation. Drop all owners and store handles before `home.close()`. If a handle
+remains, release it and retry close before reopening. The [simulator](../../bench/mounts/sim/mounts.rs)
+shows this lifecycle.
+
+The reader runs Nanocode's standalone tip query on a fresh WAL snapshot per check. It caches
+the statement, never the result. SQLite uses a 256 KiB cache target, no mmap and a 10 s busy
+timeout. Nanocode still decodes the tip and runs all writes with full synchronization.
+
 ## Integration evidence
 
-`cargo test --locked --offline -j2` ran fourteen cases on Linux. Two writes produced four
+`cargo test --locked --offline` ran 18 cases on Linux. Two writes produced four
 `MemoryGates` appends. Replay returned `AB` at revision 1 without another append. A new
 read returned `ABC` at revision 2. A lost intent acknowledgment left the workspace at revision 0.
 
 Both modes refused a fresh ID after an ambiguous workspace commit. Both retried the same
 append after a 2-byte grant grew to 1,024 bytes. The cases reopen workers, not processes.
-They cover `MemoryGates` and `MemStore`. A gate takeover fences the runtime even when
+They cover `MemoryGates` and `MemStore`. With `--all-features`, a nineteenth case compares
+SQLite tips with a separate Nanocode connection before creation and at heads 0, 2, 4 and 6.
+A gate takeover fences the runtime even when
 the local claim stays unchanged. The [process checks](../../bench/mounts/sim/) exercise
 SQLite persistence and live takeover. Neither suite covers power loss or distributed leases.
 

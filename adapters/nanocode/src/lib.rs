@@ -3,6 +3,8 @@
 //! The runtime workspace Job API has neither an observed revision nor a conditional put.
 
 mod journal;
+#[cfg(feature = "sqlite")]
+pub mod sqlite;
 
 use nanocode_gatelog::{GateStore, Session};
 use nanocode_sync::block_on;

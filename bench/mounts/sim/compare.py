@@ -33,7 +33,7 @@ def overlay(tree):
     splice(crate / 'Cargo.toml', 'zembed.workspace = true', rust)
     sim = tree / 'bin/nanocode-sim'
     splice(sim / 'Cargo.toml', '[lints]',
-           rust + '\nzembed-nanocode = { path = "../zembed-nanocode" }\n\n[lints]')
+           rust + '\nzembed-nanocode = { path = "../zembed-nanocode", features = ["sqlite"] }\n\n[lints]')
     src = sim / 'src'
     splice(src / 'main.rs', 'mod agents;', 'mod mounts;\nmod agents;')
     main = 'fn main() -> ExitCode {'

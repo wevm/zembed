@@ -15,7 +15,7 @@ Use Linux, GNU time, Zig 0.17.1 and Rust 1.100.1. Populate Cargo's registry cach
 python3 bench/mounts/sim/compare.py ../nano ../comparison
 # Compare the same jobs with and without the handoff.
 python3 bench/mounts/sim/cost.py ../comparison/mounted
-# Pair guarded jobs with a separate build from 74e1c05.
+# Pair guarded jobs with a separate build from e470039.
 python3 bench/mounts/sim/cost.py ../comparison/mounted --before ../previous/mounted
 ```
 
@@ -34,9 +34,9 @@ Keep the claim directory private. Run each authorized job to completion under it
 Never share clones or bypass the lock. Reopen SQLite without a manual gate claim.
 The adapter checks the persisted head and restores the writer slot through `open_live`.
 
-Within one process, retain the `Sqlite` handle and await `close` before reopening the
+Within one process, retain `sqlite::Home` and call `close` before reopening the
 same file. Dropping `home_gates` alone let SQLite stall in `findReusableFd` against
-`unixIsSharingShmNode` during WAL close. The process cuts use `home_gates` directly.
+`unixIsSharingShmNode` during WAL close. The process cuts also use `sqlite::Home`.
 
 ## Observations
 
@@ -79,17 +79,17 @@ loss on a local filesystem. They do not model power loss or remote failover.
 
 GNU time measured one serial run per row on Linux x86-64, Intel Xeon 2.60 GHz. CPU sums user
 and system time. Cargo used the unoptimized dev profile without debug info or incremental
-builds. The simulator binary grew from 522,261,720 to 530,052,352 bytes.
+builds. The simulator binary grew from 522,261,720 to 531,528,000 bytes.
 The mounted simulator at `74e1c05` measured 530,002,160 bytes.
 
 | Scenario | Checks | Wall s | CPU s | Peak KiB |
 | --- | --- | ---: | ---: | ---: |
-| Stack | Upstream | 16.97 | 17.36 | 251960 |
-| Stack | With mount | 69.50 | 56.88 | 263884 |
-| Crash | Upstream | 98.59 | 98.39 | 158712 |
-| Crash | With mount | 99.54 | 98.81 | 167744 |
+| Stack | Upstream | 17.72 | 18.06 | 251656 |
+| Stack | With mount | 69.74 | 56.63 | 262164 |
+| Crash | Upstream | 103.27 | 102.78 | 159236 |
+| Crash | With mount | 102.68 | 101.72 | 166408 |
 
-Both rows with mounts cost more time and memory. They add checks, SQLite syncs and full
+Both rows with mounts used more memory. Stack took longer. They add checks, SQLite syncs and full
 journal scans to the original work. They do not measure equivalent runtime replacements.
 The [direct store comparison](../nanocode/) measures edits separately with a local journal.
 
@@ -114,6 +114,25 @@ Separate `Instant` probes in `Locked::open` at `74e1c05` averaged 3.9 µs for di
 open and lock, 34.8 µs for claim load and validation, and 97.9 µs for the gate check.
 These means cover 10,000 warm reads. The paired binaries omit the probes.
 
-Six more pairs on the new binary measured 55.3 µs unguarded versus 170.2 µs guarded.
-The unguarded path assumes no other writer. A cached session saves a hash, but each job
-still reads the claim and queries SQLite through Nanocode's gate thread.
+Six more pairs at `e461a51` measured 55.3 µs unguarded versus 170.2 µs guarded.
+
+## A local SQLite reader saves one queue round trip
+
+Six alternating pairs compared the queued reader at `e470039` with [the private reader](../../../adapters/nanocode/src/sqlite.rs).
+Both take the directory lock and validate the claim and current tip on each job. Both use
+Nanocode's query, decoder and writer. The dev binary grew from 530,139,776 to 531,528,000 bytes.
+
+| Guarded median | Wall µs per job | CPU µs per job | Peak KiB |
+| --- | ---: | ---: | ---: |
+| 10,000 reads, queued | 179.930 | 176.965 | 62632 |
+| 10,000 reads, local | 123.684 | 122.943 | 62674 |
+| 64 replacements and reads, queued | 10833.263 | 6630.867 | 63368 |
+| 64 replacements and reads, local | 10500.389 | 6542.367 | 63758 |
+
+Reads won all six pairs on wall and CPU time. Replacements won four. Median paired peak
+RSS rose by 28 KiB for reads and 116 KiB for replacements. The cost probe measures process
+exit without an explicit close. The recovery scenarios close before each clean restart.
+
+Six separate pairs compared the same binary without ownership checks. Guarded reads took
+121.483 µs versus 55.461 µs. Guarded replacements and reads took 11.412 ms versus 10.187 ms
+with manual reopen. Neither shortcut protects against another writer.

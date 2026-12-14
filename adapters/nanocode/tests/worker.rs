@@ -139,7 +139,7 @@ impl Store for Interleave {
 struct Host {
     data: Arc<Interleave>,
     dir: PathBuf,
-    gates: Option<Arc<MemoryGates>>,
+    gates: Option<Arc<dyn GateStore>>,
 }
 
 impl Drop for Host {
@@ -154,18 +154,25 @@ impl Host {
     }
 
     fn configured(name: &str, gates: Option<Arc<MemoryGates>>, budget: u64) -> Result<Self, Error> {
-        let dir = PathBuf::from(env!("CARGO_TARGET_TMPDIR"))
-            .join(format!("{}-{name}", std::process::id()));
-        std::fs::create_dir(&dir).map_err(unavailable)?;
-        let host = Self {
-            data: Arc::default(),
-            dir,
-            gates,
-        };
+        let host = Self::private(name, gates.map(|store| store as Arc<dyn GateStore>))?;
         host.worker()
             .provision_with_budget(budget)
             .map_err(unavailable)?;
         Ok(host)
+    }
+
+    fn private(name: &str, gates: Option<Arc<dyn GateStore>>) -> Result<Self, Error> {
+        let dir = PathBuf::from(env!("CARGO_TARGET_TMPDIR"))
+            .join(format!("{}-{name}", std::process::id()));
+        let mut builder = std::fs::DirBuilder::new();
+        #[cfg(unix)]
+        std::os::unix::fs::DirBuilderExt::mode(&mut builder, 0o700);
+        builder.create(&dir).map_err(unavailable)?;
+        Ok(Self {
+            data: Arc::default(),
+            dir,
+            gates,
+        })
     }
 
     fn worker(&self) -> Workspace {
@@ -396,6 +403,70 @@ fn unchanged_claim_cannot_hide_gate_takeover() -> Result<(), Error> {
     assert_eq!(gates.meter().appends, 0);
     assert_eq!(runtime.run(|()| Ok(())), Err(Error::Fenced));
     Ok(())
+}
+
+#[cfg(feature = "sqlite")]
+#[test]
+fn sqlite_handoff_observes_external_gate_with_unchanged_claim() -> Result<(), Error> {
+    use nanocode_gatelog::SqlGates;
+    use nanocode_store_sqlite::{GATES, Sqlite, Synchronous};
+    use zembed_nanocode::sqlite::Home;
+
+    let db = Host::private("sqlite-home", None)?;
+    let mut home = Home::open(&db.dir).map_err(unavailable)?;
+    let connection =
+        Arc::new(Sqlite::open(&db.dir.join(GATES), Synchronous::Full).map_err(unavailable)?);
+    let gates = Arc::new(block_on(SqlGates::sole(connection.clone())).map_err(unavailable)?);
+    let missing = Session::new("unclaimed");
+    assert_eq!(block_on(gates.tip(&missing)).map_err(unavailable)?, None);
+    assert_eq!(
+        block_on(home.store().tip(&missing)).map_err(unavailable)?,
+        None
+    );
+    {
+        let host = Host::private("sqlite-journal", Some(home.store()))?;
+        assert!(home.close().is_err());
+        host.worker().provision().map_err(unavailable)?;
+        let session = gate_session(&host)?;
+        let check_tip = |last| {
+            let expected = block_on(gates.tip(&session))
+                .map_err(unavailable)?
+                .ok_or(Error::Binding)?;
+            assert_eq!(expected.head.last, last);
+            assert_eq!(expected.check.is_some(), last != 0);
+            assert_eq!(
+                block_on(home.store().tip(&session)).map_err(unavailable)?,
+                Some(expected)
+            );
+            Ok::<_, Error>(())
+        };
+        check_tip(0)?;
+        let os = host.os()?;
+        let mount = os.mount()?;
+        assert_eq!(mount.execute(&append("one", b"A"))?, reply(b"A", 1));
+        check_tip(2)?;
+        assert_eq!(mount.execute(&append("two", b"B"))?, reply(b"AB", 2));
+        check_tip(4)?;
+
+        let mut runtime = host.worker().handoff(|| Ok::<_, Error>(()));
+        runtime.run(|()| Ok(()))??;
+        // Deliberately bypass the shared journal lock without changing the gate epoch.
+        let claim = host.dir.join("claim");
+        let saved = std::fs::read(&claim).map_err(unavailable)?;
+        let peer = db.dir.join("peer");
+        std::fs::create_dir(&peer).map_err(unavailable)?;
+        std::fs::write(peer.join("claim"), &saved).map_err(unavailable)?;
+        let writer = Workspace::new(host.data.clone(), binding(), CAPS, GRANTS, peer)
+            .with_gates(gates.clone());
+        let epoch = writer.claim(&binding(), GRANTS)?;
+        assert_eq!(writer.execute(epoch, &read("peer"))?, reply(b"AB", 2));
+        assert_eq!(std::fs::read(claim).map_err(unavailable)?, saved);
+        assert_eq!(runtime.run(|()| Ok(())), Err(Error::Uncertain));
+        check_tip(6)?;
+    }
+    drop(gates);
+    block_on(connection.close()).map_err(unavailable)?;
+    home.close().map_err(unavailable)
 }
 
 #[test]

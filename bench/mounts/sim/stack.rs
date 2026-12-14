@@ -124,5 +124,6 @@ fn mounted_replay(
     assert_eq!(fresh.bytes, b"Y");
     assert!(fresh.revision > written.revision);
     assert_eq!(mounts.appends()?, before + 2);
+    drop(owner);
     mounts.report("")
 }

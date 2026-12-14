@@ -72,7 +72,7 @@ fn loss_file(sql: &SqlStore, revision: u64, bytes: &[u8]) -> Result<(), String> 
 
 pub(crate) fn loss(mode: &str) -> Result<(), String> {
     use crate::mounts::{GRANTS, Subtree};
-    use nanocode_store_sqlite::{Sqlite, Synchronous, home_gates};
+    use nanocode_store_sqlite::{Sqlite, Synchronous};
     use zembed::os::mount::Binding;
 
     let (case, reopen) = match mode {
@@ -101,7 +101,7 @@ pub(crate) fn loss(mode: &str) -> Result<(), String> {
     }
     .map_err(|e| e.to_string())?;
     let sql = Arc::new(SqlStore::open(Arc::new(db), &schema));
-    let gates = block_on(home_gates(&dir)).map_err(|e| e.to_string())?;
+    let mut home = zembed_nanocode::sqlite::Home::open(&dir).map_err(|e| e.to_string())?;
     let binding = Binding {
         tenant: "sim".into(),
         provider: "nanocode".into(),
@@ -110,7 +110,7 @@ pub(crate) fn loss(mode: &str) -> Result<(), String> {
     };
     let worker = |store: Arc<dyn Store>| {
         zembed_nanocode::Workspace::new(store, binding.clone(), CAPS, GRANTS, owner.clone())
-            .with_gates(gates.clone())
+            .with_gates(home.store())
     };
     let store = Arc::new(LossStore {
         sql: sql.clone(),
@@ -122,7 +122,15 @@ pub(crate) fn loss(mode: &str) -> Result<(), String> {
     if !reopen {
         subtree.0.provision().map_err(|e| e.to_string())?;
     }
-    loss_run(mode, &store, subtree, &owner, gates.as_ref(), worker(sql))
+    loss_run(
+        mode,
+        &store,
+        subtree,
+        &owner,
+        home.store().as_ref(),
+        worker(sql),
+    )?;
+    home.close().map_err(|e| e.to_string())
 }
 
 fn loss_mount(subtree: crate::mounts::Subtree) -> Result<zembed::Os, String> {

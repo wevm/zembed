@@ -9,6 +9,7 @@ nanocode-workspace-fs = { git = "https://github.com/nanocodexyz/nanocode", rev =
 nanocode-sync = { git = "https://github.com/nanocodexyz/nanocode", rev = "3bd6e6f9e1b4343e962145e738f57ea18c12ac04" }
 nanocode-durability-core = { git = "https://github.com/nanocodexyz/nanocode", rev = "3bd6e6f9e1b4343e962145e738f57ea18c12ac04" }
 nanocode-gatelog = { git = "https://github.com/nanocodexyz/nanocode", rev = "3bd6e6f9e1b4343e962145e738f57ea18c12ac04" }
+nanocode-store-sqlite = { git = "https://github.com/nanocodexyz/nanocode", rev = "3bd6e6f9e1b4343e962145e738f57ea18c12ac04" }
 zembed = { path = "../../bindings/rust" }
 serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["raw_value"] }
@@ -20,11 +21,16 @@ edition = "2024"
 rust-version.workspace = true
 publish = false
 
+[features]
+sqlite = ["dep:nanocode-store-sqlite", "dep:rusqlite"]
+
 [dependencies]
 nanocode-durability-core.workspace = true
 nanocode-gatelog.workspace = true
+nanocode-store-sqlite = { workspace = true, optional = true }
 nanocode-workspace-fs.workspace = true
 nanocode-sync.workspace = true
+rusqlite = { version = "0.38", optional = true }
 serde.workspace = true
 serde_json.workspace = true
 zembed.workspace = true
