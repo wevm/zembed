@@ -95,6 +95,38 @@ describe('diff', () => {
 })
 
 describe('apply', () => {
+  test('reviews removals and refuses publication until the last parent handle closes', async () => {
+    await using os = await Os.create({
+      files: { '/work/empty': '', '/work/src/z': 'Z' },
+      programs: [fs()],
+    })
+    await using branch = await os.fork()
+    await branch.fs.rm({ path: 'empty' })
+    await branch.fs.rename({ path: 'src/z', to: 'a' })
+    const changes = await branch.diff()
+    const z = encoder.encode('Z')
+    expect(changes.entries).toStrictEqual([
+      { path: encoder.encode('/work/a'), before: null, after: z },
+      { path: encoder.encode('/work/empty'), before: new Uint8Array(), after: null },
+      { path: encoder.encode('/work/src/z'), before: z, after: null },
+    ])
+    await branch.fs.rm({ path: 'a' })
+    const handle = await os.fs.open({ path: 'src/z' })
+    const copy = await handle.dup()
+    await handle.close()
+    await expect(os.apply({ changes })).rejects.toThrow(new Os.HostError('unsupported'))
+    expect(await copy.read({ length: 1 })).toStrictEqual(z)
+    await copy.close()
+    expect(await os.apply({ changes })).toStrictEqual({ status: 'committed' })
+    expect(await os.fs.readFile({ path: 'a' })).toStrictEqual(z)
+    for (const path of ['empty', 'src/z'])
+      await expect(os.fs.readFile({ path })).rejects.toThrow(new Os.HostError('not-found'))
+    await using next = await os.fork()
+    await next.fs.rm({ path: 'a' })
+    expect(await os.apply({ changes: await next.diff() })).toStrictEqual({ status: 'committed' })
+    await expect(os.fs.open({ path: 'a' })).rejects.toThrow(new Os.HostError('not-found'))
+  })
+
   test('publishes X after a later Y, edits to the public bytes and branch disposal', async () => {
     await using os = await Os.create({ files: { '/work/a': 'A' }, programs: [fs()] })
     await using branch = await os.fork()

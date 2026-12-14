@@ -40,7 +40,7 @@ const Native = struct {
         const entry = try entries.next() orelse return error.Missing;
         if (!std.mem.eql(u8, path, entry.path)) return error.Path;
         if (!std.mem.eql(u8, before, entry.before orelse return error.Missing)) return error.Base;
-        if (!std.mem.eql(u8, after, entry.after)) return error.Change;
+        if (!std.mem.eql(u8, after, entry.after orelse return error.Change)) return error.Change;
         if (try entries.next() != null) return error.Extra;
         const result = try store.os.apply(.{ .changes = changes });
         if (result != .committed) return error.Conflict;

@@ -29,6 +29,15 @@ expectTypeOf(Lite.create({ programs: [javascript(), fs()] })).toEqualTypeOf<Prom
 expectTypeOf(both.js).toEqualTypeOf(os.js)
 expectTypeOf(both.scope({}).fs).toEqualTypeOf(disk.fs)
 const { file } = await disk.fs.readText({ path: 'log' })
+const handle = await disk.fs.open({ path: 'log' })
+expectTypeOf(handle).not.toHaveProperty('id')
+expectTypeOf(await handle.dup()).toEqualTypeOf(handle)
+expectTypeOf(await handle.read({ length: 1, offset: 0n })).toEqualTypeOf<Uint8Array>()
+// @ts-expect-error The issuing view binds the handle, not an application id.
+await handle.read({ id: 1, length: 1 })
+await handle.close()
+// @ts-expect-error Patches require the version of an observation.
+await disk.fs.applyPatch({ patch: '', path: '/work' })
 // @ts-expect-error Replacement requires a whole-file observation.
 await disk.fs.writeText({ file, text: '' })
 // @ts-expect-error A second path cannot redirect a guarded edit.

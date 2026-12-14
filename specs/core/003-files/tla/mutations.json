@@ -1,0 +1,48 @@
+{
+  "about": "The files lab and the private volume example must catch each descriptor or path fault.",
+  "file": "src/files/volume.zig",
+  "code": [
+    {
+      "id": "reopen",
+      "breaks": "F1",
+      "find": "const slot = cursor.entry.slot;",
+      "replace": "const slot = self.names.get(cursor.entry.name) orelse return error.NotFound;",
+      "check": ["examples"]
+    },
+    {
+      "id": "freeze",
+      "breaks": "F2",
+      "find": "            const status = try self.change(&self.files.items[e.slot], r);",
+      "replace": "            if (r.op == .overwrite and self.hasOpenHandles()) {\n                _ = try self.move(access, e, .{ .op = .rm, .path = path });\n                return .{ .path = try self.insert(path, r.input()), .revision = self.revision };\n            }\n            const status = try self.change(&self.files.items[e.slot], r);",
+      "check": ["examples"]
+    },
+    {
+      "id": "copy",
+      "breaks": "F3",
+      "find": "            const reply = try self.register(cursor);\n            cursor.refs += 1;\n            return reply;",
+      "replace": "            return self.open(cursor.entry);",
+      "check": ["examples"]
+    },
+    {
+      "id": "merge",
+      "breaks": "F4",
+      "find": "        const cursor = try self.space.gpa.create(Cursor);",
+      "replace": "        var it = self.descriptors.valueIterator();\n        while (it.next()) |existing| {\n            const shared = existing.*;\n            if (shared.entry.slot != entry.slot) continue;\n            const reply = try self.register(shared);\n            shared.refs += 1;\n            return reply;\n        }\n        const cursor = try self.space.gpa.create(Cursor);",
+      "check": ["examples"]
+    },
+    {
+      "id": "escape",
+      "breaks": "F5",
+      "find": "if (!allows(access.write, dest)) return error.Denied;",
+      "replace": "if (!allows(access.write, source.name)) return error.Denied;",
+      "check": ["examples"]
+    },
+    {
+      "id": "early",
+      "breaks": "F6",
+      "find": "while (it.next()) |cursor| if (cursor.*.entry.slot == slot) return;",
+      "replace": "while (it.next()) |cursor| if (cursor.*.entry.slot == slot and cursor.*.refs > 1) return;",
+      "check": ["examples"]
+    }
+  ]
+}

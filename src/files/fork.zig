@@ -52,7 +52,7 @@ const Cursor = struct {
     }
 };
 
-pub const Entry = struct { path: Bytes, before: ?Bytes, after: Bytes };
+pub const Entry = struct { path: Bytes, before: ?Bytes, after: ?Bytes };
 
 /// Views borrow from a review until its owner releases it.
 pub const Iterator = struct {
@@ -66,7 +66,7 @@ pub const Iterator = struct {
         var cursor: Cursor = .{ .rest = data };
         const revision = try cursor.number();
         const count = try cursor.number();
-        if (revision == 0 or count > 16384) return error.InvalidRange;
+        if (revision == 0 or count > 2 * files.max_entries) return error.InvalidRange;
         return .{ .cursor = cursor, .left = count, .revision = revision };
     }
 
@@ -76,15 +76,27 @@ pub const Iterator = struct {
             return null;
         }
         const path = try self.cursor.required();
-        if (!less({}, self.previous, path)) return error.InvalidPath;
+        if (!std.mem.lessThan(u8, self.previous, path)) return error.InvalidPath;
         self.previous = path;
         self.left -= 1;
-        return .{ .path = path, .before = try self.cursor.field(), .after = try self.cursor.required() };
+        const before = try self.cursor.field();
+        const after = try self.cursor.field();
+        if (before == null and after == null) return error.InvalidRange;
+        return .{ .path = path, .before = before, .after = after };
     }
 };
 
-fn less(_: void, a: Bytes, b: Bytes) bool {
-    return std.mem.lessThan(u8, a, b);
+// The directory prefix belongs only to private checkpoints, never to a review.
+fn checkpoint(data: Bytes, stage: ?*Volume) Error!Iterator {
+    if (data.len > limit) return error.Limit;
+    var cursor: Cursor = .{ .rest = data };
+    const dirs = try cursor.number();
+    if (dirs > files.max_entries) return error.Limit;
+    for (0..dirs) |_| {
+        const path = try cursor.required();
+        if (stage) |tree| try tree.seedDirectory(path);
+    }
+    return Iterator.init(cursor.rest);
 }
 
 fn read(tree: *Volume, path: Bytes) Error!Bytes {
@@ -106,43 +118,37 @@ pub fn encode(tree: *Volume, access: files.Access, base: ?Bytes) Error![]u8 {
         }
     }
     const gpa = tree.space.gpa;
-    const paths = try gpa.alloc(Bytes, tree.names.count());
-    defer gpa.free(paths);
-    var n: u32 = 0;
-    var names = tree.names.iterator();
-    while (names.next()) |entry| {
-        if (entry.value_ptr.* == absent) continue;
-        paths[n] = entry.key_ptr.*;
-        n += 1;
-    }
-    // Names are unique. Heap sort needs neither stable ordering nor a merge buffer.
-    std.sort.heap(Bytes, paths[0..n], {}, less);
     var record: Record = .{ .gpa = gpa };
     defer record.data.deinit(gpa);
-    var it = if (base) |data| try Iterator.init(data) else null;
+    if (base == null) {
+        try record.number(tree.names.count() - @as(u32, @intCast(tree.ordered.items.len)));
+        var names = tree.names.iterator();
+        while (names.next()) |entry| {
+            if (entry.value_ptr.* == absent) try record.field(entry.key_ptr.*);
+        }
+    }
+    var it = if (base) |data| try checkpoint(data, null) else null;
     try record.number(if (it) |i| i.revision else tree.revision);
+    const at = record.data.items.len;
     try record.number(0);
     var count: u32 = 0;
     var old = if (it) |*i| try i.next() else null;
-    for (paths[0..n]) |path| {
-        const after = try read(tree, path);
-        const before = if (old) |e| switch (std.mem.order(u8, e.path, path)) {
-            .lt => return error.Unsupported,
-            .eq => blk: {
-                old = try it.?.next();
-                if (std.mem.eql(u8, e.after, after)) continue;
-                break :blk e.after;
-            },
-            .gt => null,
-        } else null;
+    var current = tree.ordered.items;
+    while (old != null or current.len != 0) {
+        const order = if (old == null) .gt else if (current.len == 0) .lt else std.mem.order(u8, old.?.path, current[0].name);
+        const path = if (order == .lt) old.?.path else current[0].name;
+        const before = if (order == .gt) null else old.?.after orelse return error.InvalidRange;
+        const after = if (order == .lt) null else try read(tree, path);
+        if (order != .gt) old = try it.?.next();
+        if (order != .lt) current = current[1..];
+        if (order == .eq and std.mem.eql(u8, before.?, after.?)) continue;
         if (base != null and !files.allows(access.read, path)) return error.Denied;
         try record.field(path);
         if (before) |bytes| try record.field(bytes) else try record.number(absent);
-        try record.field(after);
+        if (after) |bytes| try record.field(bytes) else try record.number(absent);
         count += 1;
     }
-    if (old != null) return error.Unsupported;
-    std.mem.writeInt(u32, record.data.items[4..8], count, .little);
+    std.mem.writeInt(u32, record.data.items[at..][0..4], count, .little);
     return record.data.toOwnedSlice(gpa);
 }
 
@@ -151,10 +157,10 @@ pub fn load(tree: *Volume, data: Bytes) Error!void {
     if (tree.revision != 1 or tree.names.count() != 0) return error.Unsupported;
     var stage = Volume.init(tree.space.gpa);
     errdefer stage.deinit();
-    var it = try Iterator.init(data);
+    var it = try checkpoint(data, &stage);
     while (try it.next()) |entry| {
         if (entry.before != null) return error.InvalidRange;
-        _ = try stage.apply(.{}, .{ .op = .seed, .path = entry.path, .a = entry.after });
+        _ = try stage.apply(.{}, .{ .op = .seed, .path = entry.path, .a = entry.after.? });
     }
     stage.revision = it.revision;
     tree.deinit();
@@ -176,6 +182,7 @@ pub fn apply(tree: *Volume, access: files.Access, data: Bytes) Error!files.Reply
         .publish => {},
     }
     if (it.left == 0) return .{ .revision = tree.revision };
+    if (tree.hasOpenHandles()) return error.Unsupported;
     if (tree.revision == absent) return error.Limit;
     // The volume already reserves a single write before it changes any bytes.
     if (it.left == 1) return write(tree, access, (try it.next()).?);
@@ -185,14 +192,29 @@ pub fn apply(tree: *Volume, access: files.Access, data: Bytes) Error!files.Reply
     defer stage.deinit();
     try load(&stage, image);
     stage.revision = 1;
-    while (try it.next()) |entry| {
-        const result = try write(&stage, access, entry);
-        if (result.status != .ok) return result;
+    stage.next_descriptor = tree.next_descriptor;
+    stage.name_bytes = tree.name_bytes;
+    // Release slots before creating new names, even when a destination sorts first.
+    for ([_]bool{ true, false }) |remove| {
+        var pass = it;
+        while (try pass.next()) |entry| {
+            if ((entry.after == null) != remove) continue;
+            const result = try write(&stage, access, entry);
+            if (result.status != .ok) return result;
+        }
     }
     stage.revision = tree.revision + 1;
     // Zig file references borrow names until owner teardown, even after publication.
-    var keys = tree.names.keyIterator();
-    while (keys.next()) |key| std.mem.swap(Bytes, key, stage.names.getKeyPtr(key.*).?);
+    try stage.retired.ensureUnusedCapacity(tree.space.gpa, tree.retired.items.len);
+    for (stage.retired.items) |*key| std.mem.swap(Bytes, key, tree.names.getKeyPtr(key.*).?);
+    stage.retired.appendSliceAssumeCapacity(tree.retired.items);
+    tree.retired.clearRetainingCapacity();
+    for (stage.ordered.items) |*entry| {
+        if (tree.names.getKeyPtr(entry.name)) |key| {
+            std.mem.swap(Bytes, key, stage.names.getKeyPtr(entry.name).?);
+            entry.name = stage.names.getKey(entry.name).?;
+        }
+    }
     stage.last = .{ .name = "", .slot = 0 };
     std.mem.swap(Volume, tree, &stage);
     return .{ .revision = tree.revision };
@@ -202,9 +224,10 @@ fn write(tree: *Volume, access: files.Access, entry: Entry) Error!files.Reply {
     if (entry.before) |bytes| {
         if (!std.mem.eql(u8, bytes, try read(tree, entry.path))) return .{ .status = .conflict };
     }
+    const after = entry.after orelse return tree.apply(access, .{ .op = .rm, .path = entry.path });
     return tree.apply(access, .{
         .op = if (entry.before == null) .put else .overwrite,
         .path = entry.path,
-        .a = entry.after,
+        .a = after,
     });
 }

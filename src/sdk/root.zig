@@ -1882,6 +1882,45 @@ pub const Os = struct {
             new_text: []const u8,
             replace_all: bool = false,
         };
+        pub const Path = struct { path: []const u8 };
+        pub const Rename = struct { path: []const u8, to: []const u8 };
+        pub const Glob = struct {
+            arena: Allocator,
+            path: []const u8,
+            pattern: []const u8,
+            max_entries: u32 = 16384,
+            max_bytes: u32 = 64 << 20,
+            max_results: u32 = 4096,
+        };
+        pub const Grep = struct {
+            arena: Allocator,
+            path: []const u8,
+            text: []const u8,
+            max_entries: u32 = 16384,
+            max_bytes: u32 = 64 << 20,
+            max_results: u32 = 4096,
+        };
+        pub const Match = struct {
+            path: []const u8,
+            line: u32,
+            start_byte: u32,
+            end_byte: u32,
+        };
+        pub const Paths = struct { paths: Names, truncated: bool };
+        pub const Matches = struct { matches: []const Match, truncated: bool };
+        pub const Patch = struct {
+            arena: Allocator,
+            path: []const u8,
+            if_version: Version,
+            patch: []const u8,
+        };
+        /// A patch can commit several paths. Single-file commits keep their inline path.
+        pub const PatchCommit = union(enum) {
+            committed: struct { paths: Names, version: Version },
+            conflict,
+            invalid_patch,
+            no_match,
+        };
 
         fn policy(self: *const Files) *const Policy {
             return @ptrCast(@alignCast(self));
@@ -1891,16 +1930,178 @@ pub const Os = struct {
             const owner = self.policy().shared;
             owner.mutex.lockUncancelable(owner.io);
             defer owner.mutex.unlock(owner.io);
-            return self.callLocked(request);
+            return self.locked(request);
         }
 
-        fn callLocked(self: *const Files, request: volume.Request) Admission!volume.Reply {
+        fn locked(self: *const Files, request: volume.Request) Admission!volume.Reply {
             const p = self.policy();
-            if (p.shared.closed.isSet()) return error.Closed;
+            const owner = p.shared;
+            if (owner.closed.isSet()) return error.Closed;
             if (!p.files) return error.Denied;
             assert(p.shared.tree != null);
             return p.shared.tree.?.apply(p.access, request);
         }
+
+        // The volume produces complete records. Its scratch expires on the next call.
+        const Records = struct {
+            bytes: []const u8,
+
+            fn number(self: *Records) u32 {
+                assert(self.bytes.len >= 4);
+                const value = std.mem.readInt(u32, self.bytes[0..4], .little);
+                self.bytes = self.bytes[4..];
+                return value;
+            }
+
+            fn path(self: *Records, arena: Allocator) Admission![]const u8 {
+                const size = self.number();
+                assert(size <= volume.max_path);
+                assert(size <= self.bytes.len);
+                const name = try arena.dupe(u8, self.bytes[0..size]);
+                self.bytes = self.bytes[size..];
+                return name;
+            }
+        };
+
+        /// The caller's arena owns the path list and each path, independent of this view.
+        pub fn glob(self: *const Files, options: Glob) Admission!Paths {
+            const owner = self.policy().shared;
+            owner.mutex.lockUncancelable(owner.io);
+            defer owner.mutex.unlock(owner.io);
+            const reply = try self.locked(.{
+                .op = .glob,
+                .path = options.path,
+                .a = options.pattern,
+                .revision = options.max_entries,
+                .start = options.max_bytes,
+                .end = options.max_results,
+            });
+            assert(reply.count <= options.max_results);
+            const paths = try options.arena.alloc([]const u8, reply.count);
+            var records: Records = .{ .bytes = reply.data };
+            for (paths) |*path| path.* = try records.path(options.arena);
+            assert(records.bytes.len == 0);
+            return .{ .paths = paths, .truncated = !reply.whole };
+        }
+
+        /// The caller's arena owns the matches, including their absolute paths.
+        pub fn grep(self: *const Files, options: Grep) Admission!Matches {
+            const owner = self.policy().shared;
+            owner.mutex.lockUncancelable(owner.io);
+            defer owner.mutex.unlock(owner.io);
+            const reply = try self.locked(.{
+                .op = .grep,
+                .path = options.path,
+                .a = options.text,
+                .revision = options.max_entries,
+                .start = options.max_bytes,
+                .end = options.max_results,
+            });
+            assert(reply.count <= options.max_results);
+            const matches = try options.arena.alloc(Match, reply.count);
+            var records: Records = .{ .bytes = reply.data };
+            for (matches) |*match| {
+                match.* = .{
+                    .path = try records.path(options.arena),
+                    .line = records.number(),
+                    .start_byte = records.number(),
+                    .end_byte = records.number(),
+                };
+            }
+            assert(records.bytes.len == 0);
+            return .{ .matches = matches, .truncated = !reply.whole };
+        }
+
+        /// The arena owns the list. The machine owns the names until deinit.
+        pub fn applyPatch(self: *const Files, options: Patch) Admission!PatchCommit {
+            const owner = self.policy().shared;
+            owner.mutex.lockUncancelable(owner.io);
+            defer owner.mutex.unlock(owner.io);
+            // Reserve the largest possible reply before publication. No fallible work follows it.
+            const paths = try options.arena.alloc([]const u8, 256);
+            const version = options.if_version;
+            const reply = try self.locked(.{
+                .op = .patch,
+                .path = options.path,
+                .revision = if (std.mem.eql(u8, &owner.identity, &version.machine))
+                    version.revision
+                else
+                    0,
+                .a = options.patch,
+            });
+            switch (reply.status) {
+                .conflict => return .conflict,
+                .invalid_patch => return .invalid_patch,
+                .no_match => return .no_match,
+                .ambiguous => unreachable,
+                .ok => {},
+            }
+            assert(reply.paths.len == reply.count);
+            assert(reply.count <= paths.len);
+            @memcpy(paths[0..reply.count], reply.paths);
+            return .{ .committed = .{
+                .paths = paths[0..reply.count],
+                .version = .{ .machine = owner.identity, .revision = reply.revision },
+            } };
+        }
+
+        pub fn rename(self: *const Files, options: Rename) Admission!void {
+            _ = try self.call(.{ .op = .rename, .path = options.path, .a = options.to });
+        }
+
+        pub fn rm(self: *const Files, options: Path) Admission!void {
+            _ = try self.call(.{ .op = .rm, .path = options.path });
+        }
+
+        /// The handle borrows this view until close. Close each open and each dup separately.
+        pub fn open(self: *const Files, options: Path) Admission!Handle {
+            const reply = try self.call(.{ .op = .open, .path = options.path });
+            assert(reply.count != 0);
+            return .{ .view = self, .id = @fromBackingInt(reply.count) };
+        }
+
+        /// Copying a handle does not duplicate it. Closing one copy invalidates all copies.
+        pub const Handle = struct {
+            view: *const Files,
+            id: enum(u32) { _ },
+
+            pub const Range = struct { buffer: []u8, offset: ?u64 = null };
+
+            /// The buffer sets the length and owns the result. An offset leaves the cursor alone.
+            pub fn read(self: Handle, options: Range) Admission![]const u8 {
+                const reply = try self.view.call(.{
+                    .op = .read_handle,
+                    .path = "",
+                    .revision = @backingInt(self.id),
+                    .whole = options.offset != null,
+                    .start = @intCast(@min(options.offset orelse 0, volume.max_file)),
+                    .end = @intCast(@min(options.buffer.len, volume.max_file)),
+                    .output = .{ .buffer = options.buffer },
+                });
+                assert(reply.data.len <= options.buffer.len);
+                return reply.data;
+            }
+
+            /// The new handle shares the original cursor but has an independent lifetime.
+            pub fn dup(self: Handle) Admission!Handle {
+                const reply = try self.view.call(.{
+                    .op = .dup,
+                    .path = "",
+                    .revision = @backingInt(self.id),
+                });
+                assert(reply.count != 0);
+                assert(reply.count != @backingInt(self.id));
+                return .{ .view = self.view, .id = @fromBackingInt(reply.count) };
+            }
+
+            pub fn close(self: Handle) Admission!void {
+                _ = try self.view.call(.{
+                    .op = .close,
+                    .path = "",
+                    .revision = @backingInt(self.id),
+                });
+            }
+        };
 
         /// Read at most buffer.len bytes. A range past EOF returns an empty slice.
         pub fn readFile(self: *const Files, options: Read) Admission![]const u8 {
@@ -1959,6 +2160,7 @@ pub const Os = struct {
                 .conflict => .conflict,
                 .no_match => .no_match,
                 .ambiguous => .ambiguous,
+                .invalid_patch => unreachable,
             };
         }
 
@@ -2120,11 +2322,11 @@ pub const Os = struct {
                 .start = 1,
                 .end = std.math.maxInt(u32),
             };
-            const reply = try files.callLocked(input);
+            const reply = try files.locked(input);
             if (reply.status == .conflict) {
                 assert(input.op == .put);
                 input.op = .overwrite;
-                _ = try files.callLocked(input);
+                _ = try files.locked(input);
             }
             return .{ .ok = reply.data };
         }

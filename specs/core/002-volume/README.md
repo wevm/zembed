@@ -13,8 +13,9 @@ with the new revision. Repeating a stale replacement loses the same write.
 ### Current SDK
 
 The [private volume](../../../src/files/volume.zig) serves `readFile`, `writeFile`, `appendFile`,
-`readText`, `writeText` and `edit`. Only `fs()` installs it. The rest of this chapter also
-describes proposed mounts, search, patches and recovery.
+`readText`, `writeText`, `edit`, `glob`, `grep` and `applyPatch`. Register `fs()` for direct access.
+[File identity](../003-files/README.md) covers open handles and [forks](../007-forks/README.md)
+cover publication. This chapter also describes proposed mounts and recovery.
 
 Seed absolute paths with `files` at creation. Seeds create their parent directories. Other
 writes require an existing parent. Relative names start at `cwd`, which defaults to `/work`.

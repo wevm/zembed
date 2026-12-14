@@ -43,5 +43,20 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     os.fs.write_file(b"note", b"A", Mode::Replace)?;
     assert_eq!(os.apply(&later)?, Apply::Conflict);
     assert_eq!(os.fs.read_file(b"note", None)?, b"A");
+    let moved = os.fork()?;
+    moved.fs.rename(b"note", b"a")?;
+    let review = moved.diff()?;
+    let [_, removed] = review.entries.as_slice() else {
+        return Err(os::HostError::Unsupported.into());
+    };
+    assert_eq!(removed.before.as_deref(), Some(&b"A"[..]));
+    assert_eq!(removed.after, None);
+    let file = os.fs.open(b"note")?;
+    assert_eq!(os.apply(&review), Err(os::HostError::Unsupported));
+    assert_eq!(file.read(1, None)?, b"A");
+    file.close()?;
+    assert!(matches!(os.apply(&review)?, Apply::Committed { .. }));
+    assert_eq!(os.fs.read_file(b"note", None), Err(os::HostError::NotFound));
+    assert_eq!(os.fs.read_file(b"a", None)?, b"A");
     Ok(())
 }

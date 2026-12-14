@@ -23,7 +23,7 @@ pub fn main(init: std.process.Init) !void {
     var entries = changes.entries();
     const entry = (try entries.next()).?;
     try equal("A", entry.before.?);
-    try equal("X", entry.after);
+    try equal("X", entry.after.?);
     try expect(try entries.next() == null);
     try equal("A", (try os.fs.readText(log)).text);
     try equal("Y", (try branch.fs.readText(log)).text);
@@ -36,8 +36,41 @@ pub fn main(init: std.process.Init) !void {
     try expect(try os.apply(.{ .changes = changes }) == .conflict);
     try equal("A", (try os.fs.readText(log)).text);
     try checkGrants(init, changes);
+    try checkRemoval(init);
     try simulate(init);
     try std.Io.File.stdout().writeStreamingAll(init.io, "review X, branch Y, parent X, ABA conflict\n");
+}
+
+fn checkRemoval(init: std.process.Init) !void {
+    var os = try sdk.Os.createLite(init.gpa, init.io, .{
+        .programs = &.{sdk.fs()},
+        .files = &.{ .{ .path = "/work/d/z", .data = "Z" }, .{ .path = "/work/b", .data = "B" } },
+    });
+    defer os.deinit();
+    var buf: [8]u8 = undefined;
+    const retired = try os.fs.readText(.{ .path = "b", .buffer = &buf });
+    try os.fs.rm(.{ .path = "b" });
+    const source = try os.fs.readText(.{ .path = "d/z", .buffer = &buf });
+    var branch = try os.fork();
+    defer branch.deinit();
+    try branch.fs.rename(.{ .path = "d/z", .to = "a" });
+    var review = try branch.diff();
+    defer review.deinit();
+    const handle = try os.fs.open(.{ .path = "d/z" });
+    try denied(error.Unsupported, os.apply(.{ .changes = review }));
+    try equal("Z", try handle.read(.{ .buffer = &buf }));
+    try handle.close();
+    try expect(try os.apply(.{ .changes = review }) == .committed);
+    try denied(error.NotFound, os.fs.open(.{ .path = "d/z" }));
+    const fresh = try os.fs.open(.{ .path = "a" });
+    defer fresh.close() catch unreachable;
+    try denied(error.NotFound, handle.read(.{ .buffer = &buf }));
+    try equal("Z", try fresh.read(.{ .buffer = &buf }));
+    var next = try os.fork();
+    defer next.deinit();
+    _ = try next.fs.appendFile(.{ .path = "d/new", .data = "N" });
+    try equal("/work/b", retired.file.path);
+    try equal("/work/d/z", source.file.path);
 }
 
 fn replace(fs: *const sdk.Os.Files, data: []const u8) !void {

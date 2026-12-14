@@ -14,6 +14,11 @@ Fork the published private tree at one parent revision. Bind the base to the par
 Keep branch writes private. A diff records the base revision and owns the before and after
 bytes for each changed path. A later diff creates another record.
 
+Compare the ordered files against the checkpoint. An absent after value records deletion.
+The checkpoint retains empty directories. The review contains no descriptor or cursor.
+Refuse a nonempty publication with `unsupported` while the parent holds any handle.
+Carry the descriptor counter and borrowed names across a staged swap.
+
 ```text
 Parent at base  ------> current parent ----> revision and rights gate
      |                                                |

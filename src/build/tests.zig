@@ -120,14 +120,26 @@ fn hosts(b: *Build, wasm_opt: []const u8, toolchain: *Step) void {
     const parity = command(b, &.{ "node", "tests/sdk/parity.ts" });
     parity.step.dependOn(&build.step);
     parity.step.dependOn(&b.top_level_steps.get("sdk-parity").?.step);
-    const driver = command(b, &.{ "cargo", "build", "--locked", "--example", "parity", "--example", "fork", "--example", "jobs" });
+    const driver = command(b, &.{ "cargo", "build", "--locked", "--example", "parity", "--example", "files", "--example", "fork", "--example", "jobs" });
     driver.step.dependOn(toolchain);
     parity.step.dependOn(&driver.step);
     parity.step.dependOn(&b.top_level_steps.get("jobs-example").?.step);
-    b.step("test:sdk:conformance", "Exchange snapshots across three SDKs").dependOn(&parity.step);
+    const conformance = b.step("test:sdk:conformance", "Compare files and snapshots across three SDKs");
+    conformance.dependOn(&parity.step);
+    const files = command(b, &.{
+        "node", "specs/core/003-files/dst/parity.ts", "zig-out/bin/example-files", "target/debug/examples/files",
+    });
+    files.step.dependOn(&parity.step);
+    conformance.dependOn(&files.step);
     const crash = command(b, &.{ "node", "tests/sdk/crash.ts" });
     crash.step.dependOn(&build.step);
-    b.step("test:crash", "Recover Code Mode calls across process kills").dependOn(&crash.step);
+    const crashes = b.step("test:crash", "Check Code Mode recovery and private file isolation");
+    crashes.dependOn(&crash.step);
+    const isolation = command(b, &.{
+        "node", "--import", "./bindings/ts/scripts/resolve.ts", "specs/core/003-files/dst/crash.ts",
+    });
+    isolation.step.dependOn(&build.step);
+    crashes.dependOn(&isolation.step);
 
     const sim = b.step("test:sdk:simulation", "Simulate volumes, handoff and storage");
     const types = b.addSystemCommand(&.{ ts ++ "/node_modules/.bin/tsc", "-p", store });

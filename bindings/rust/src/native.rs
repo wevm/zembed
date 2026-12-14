@@ -314,7 +314,7 @@ impl Volume {
                 },
             )
         };
-        if raw.status > 3 {
+        if raw.status > 3 && raw.status != 16 {
             return Err(raw.error());
         }
         if data.capacity() > 0 {
