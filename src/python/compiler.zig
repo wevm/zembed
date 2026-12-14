@@ -35,7 +35,10 @@ const Block = struct {
 };
 
 const Expr = struct {
-    state: enum { prefix, tail, group, unary, binary, logic, index, items, key, value } = .prefix,
+    state: enum { prefix, tail, group, unary, binary, logic, index, items, key, value, iterable, filter } = .prefix,
+    scope: u32 = 0,
+    next: u32 = 0,
+    collect: u32 = 0,
     min: u8 = 1,
     compared: bool = false,
     text: Bytes = "",
@@ -171,8 +174,7 @@ const Parser = struct {
             return .{ .kind = .loop, .start = start, .patch = at };
         }
         if (try p.take("for")) {
-            const target = try p.name();
-            try p.expect("in");
+            const target = try p.loopTarget();
             try p.expression();
             try p.op(.iter);
             const at = p.code.len;
@@ -321,22 +323,31 @@ const Parser = struct {
         const begin = p.code.len;
         try p.expression();
         if (!try p.take("if")) return;
-        const end = p.code.len;
-        try p.op(.jump);
-        const code = &p.code.instructions;
-        @memmove(code[begin + 1 .. end + 1], code[begin..end]);
-        for (code[begin + 1 .. end + 1]) |*inst| {
-            if (inst.op == .jump_false or inst.op == .jump) inst.arg += 1;
-        }
+        try p.insertJump(begin);
         const exit = p.code.len;
         try p.op(.jump);
-        code[begin] = .{ .op = .jump, .arg = p.code.len, .line = p.token.line };
+        p.patch(begin);
         try p.expression();
         try p.expect("else");
         try p.emit(.{ .op = .jump_false, .arg = p.code.len + 2 });
         try p.emit(.{ .op = .jump, .arg = begin + 1 });
         try p.expression();
         p.patch(exit);
+    }
+
+    fn insertJump(p: *Parser, begin: u32) Error!void {
+        const end = p.code.len;
+        try p.op(.jump);
+        const code = &p.code.instructions;
+        @memmove(code[begin + 1 .. end + 1], code[begin..end]);
+        for (code[begin + 1 .. end + 1]) |*inst| switch (inst.op) {
+            .jump_false, .jump, .next, .begin_comp, .collect_list, .collect_dict => inst.arg += 1,
+            .bind_comp => if (inst.arg != 0) {
+                inst.arg += 1;
+            },
+            else => {},
+        };
+        code[begin] = .{ .op = .jump, .line = p.token.line };
     }
 
     fn moduleName(p: *Parser) Error!Bytes {
@@ -383,15 +394,24 @@ const Parser = struct {
                     }
                 },
                 .items, .value => {
-                    f.count += 1;
-                    if (try p.take(",")) {
+                    if (f.count == 0 and f.build != .call and try p.take("for")) {
+                        try p.insertJump(f.mark);
+                        f.collect = p.code.len;
+                        try p.op(if (f.build == .dict) .collect_dict else .collect_list);
+                        p.patch(f.mark);
+                        try p.compTarget(f);
+                        f.mark += 1;
+                    } else if (try p.take(",")) {
+                        f.count += 1;
                         min = try p.item(f);
                     } else {
+                        f.count += 1;
                         try p.expect(f.close());
                         try p.build(f);
                         continue;
                     }
                 },
+                .iterable, .filter => if (!try p.clause(f)) continue,
                 .key => {
                     try p.expect(":");
                     f.state = .value;
@@ -419,6 +439,51 @@ const Parser = struct {
         }
     }
 
+    fn loopTarget(p: *Parser) Error!Bytes {
+        const name_text = try p.name();
+        if (eq(name_text, "__debug__")) return error.SyntaxError;
+        try p.expect("in");
+        return name_text;
+    }
+
+    fn compTarget(p: *Parser, f: *Expr) Error!void {
+        f.text = try p.loopTarget();
+        f.state = .iterable;
+    }
+
+    // Only the first iterable runs outside the scope. Exhausting any inner iterator
+    // advances its parent directly, without evaluating the element or later filters.
+    fn clause(p: *Parser, f: *Expr) Error!bool {
+        const code = &p.code.instructions;
+        if (f.state == .iterable) {
+            try p.op(.iter);
+            if (f.scope == 0) {
+                f.scope = p.code.len;
+                try p.op(.begin_comp);
+            }
+            const parent = f.next;
+            f.next = p.code.len;
+            try p.emit(.{ .op = .next, .arg = parent });
+            const previous = code[f.scope].arg;
+            p.patch(f.scope);
+            try p.emit(.{ .op = .bind_comp, .text = f.text, .arg = previous });
+        } else try p.emit(.{ .op = .jump_false, .arg = f.next });
+        if (try p.take("for")) {
+            try p.compTarget(f);
+        } else if (try p.take("if")) {
+            f.state = .filter;
+        } else {
+            try p.expect(f.close());
+            try p.emit(.{ .op = .jump, .arg = f.mark });
+            code[f.collect].arg = f.next;
+            p.patch(f.scope + 1);
+            try p.emit(.{ .op = .end_comp, .arg = @intFromBool(f.build == .dict) });
+            f.state = .tail;
+            return false;
+        }
+        return true;
+    }
+
     fn prefix(p: *Parser, f: *Expr) Error!u8 {
         const tok = p.token;
         const text = tok.text;
@@ -434,6 +499,7 @@ const Parser = struct {
             return 1;
         }
         if (try p.take("[") or try p.take("{")) {
+            f.mark = p.code.len;
             f.build = if (eq(text, "[")) .list else .dict;
             return p.item(f);
         }

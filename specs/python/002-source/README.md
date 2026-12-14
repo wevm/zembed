@@ -16,7 +16,8 @@ Use ASCII identifiers, spaces for indentation, single-line quoted strings and de
 Expressions include calls, attributes, indexing, arithmetic, comparisons, short-circuit logic, lists and dictionaries.
 
 Statements include assignment, imports, conditionals, loops, functions, returns, exceptions and file contexts.
-The compiler excludes classes, comprehensions, closures and arbitrary keyword arguments. `print` accepts `file`.
+List and dictionary comprehensions accept successive `for name in iterable` and `if condition` clauses.
+The compiler excludes classes, generators, closures and arbitrary keyword arguments. `print` accepts `file`.
 
 ## Laws and invariants
 

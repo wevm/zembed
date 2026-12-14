@@ -52,4 +52,9 @@ pub const Op = enum {
     enter_with, // Peek file and register it for cleanup on exit, exception or return.
     exit_with, // Close and unregister innermost file. No operand stack effect.
     halt, // End this module.
+    begin_comp, // Arg links the last target in this lexical scope.
+    bind_comp, // Arg links the previous target, or zero.
+    collect_list, // Append the element and jump to the innermost iterator.
+    collect_dict, // Insert the pair and jump to the innermost iterator.
+    end_comp, // Restore the enclosing frame and push the collection.
 };
