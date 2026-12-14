@@ -33,9 +33,7 @@ await using sandbox = await Sandbox.create({
     },
   } } })],
 })
-const cell = sandbox.js.spawn({
-  source: `text(require('fs').readFileSync('/work/count', 'utf8'))`,
-})
+const cell = sandbox.js.spawn(`text(require('fs').readFileSync('/work/count', 'utf8'))`)
 try {
   console.log(cell.state.events)
 } finally {
@@ -63,9 +61,7 @@ var sandbox = try sdk.Sandbox.create(init.gpa, init.io, .{
     } })},
 });
 defer sandbox.deinit();
-var cell = try sandbox.js.spawn(.{
-    .source = "text(require('fs').readFileSync('/work/count', 'utf8'))",
-});
+var cell = try sandbox.js.spawn("text(require('fs').readFileSync('/work/count', 'utf8'))", .{});
 defer cell.deinit();
 std.debug.print("{s}\n", .{cell.state().events[0].output.text});
 ```

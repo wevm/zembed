@@ -7,7 +7,12 @@ await using sandbox = await Sandbox.create({
 })
 
 console.log(await sandbox.market.price()) // 21
-const result = await sandbox.js.exec({
-  source: 'const n: number = await sandbox.market.price(); text(2 * n)',
-})
+const result = await sandbox.js.exec('const n: number = await sandbox.market.price(); text(2 * n)')
 console.log(result.output)
+
+// Give the child only JavaScript. Its output stays in its receipt.
+const nested = await sandbox.js.exec(`
+  const child = await sandbox.js.exec('text(6 * 7)', { tools: ['js'] })
+  text(child.output[0].text)
+`)
+console.log(nested.output)

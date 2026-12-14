@@ -15,15 +15,13 @@ await using sandbox = await Sandbox.create({
   tools: [tool({ name: 'market', actions: { price: () => 21 } })],
 })
 console.log(await sandbox.market.price())
-const result = await sandbox.js.exec({
-  source: `
+const result = await sandbox.js.exec(`
     const total: number = 2 * await sandbox.market.price()
     const path = 'quote'
     await sandbox.fs.writeText({ path, text: String(total) })
     const quote = await sandbox.fs.readText({ path })
     if (!quote.truncated) text(quote.text)
-  `,
-})
+  `)
 console.log(result.output)
 ```
 
@@ -41,13 +39,14 @@ var sandbox = try sdk.Sandbox.create(init.gpa, init.io, .{
     })},
 });
 defer sandbox.deinit();
-var result = try sandbox.js.exec(.{ .source =
+const source =
     \\const total = 2 * await sandbox.market.price()
     \\const path = 'quote'
     \\await sandbox.fs.writeText({ path, text: String(total) })
     \\const quote = await sandbox.fs.readText({ path })
     \\if (!quote.truncated) text(quote.text)
-});
+;
+var result = try sandbox.js.exec(source, .{});
 defer result.deinit();
 std.debug.print("{s}\n", .{result.output[0].text});
 ```
@@ -70,3 +69,25 @@ The guest emits `42`. Guest `readText` returns only `text` and `truncated`. Gues
 > **Tool grants**
 >
 > A [scope](#permissions) grants a whole tool. Put actions that need different grants in separate tools.
+
+## Delegate to a fresh JavaScript cell
+
+An automatic guest can run another script. A handler uses `context.sandbox.js.exec` for the same operation. Use that handle instead of the owner to preserve the task’s grants and cancellation.
+
+```js
+// Return only the child’s answer. This child cannot call the filesystem or market.
+const nested = await sandbox.js.exec(`
+  const child = await sandbox.js.exec('text(6 * 7)', { tools: ['js'] })
+  if (child.status === 'exited') text(child.output[0].text)
+  else text(child.status)
+`)
+console.log(nested.output)
+```
+
+The child starts with fresh globals. It shares the caller’s private files if it retains `fs`. Its receipt goes only to the caller. A failed child does not roll back writes.
+
+Each action or interpreter call adds one level, up to 16. The tree shares 256 calls and 16 MiB of output. A parent that prints a child’s output spends those bytes again.
+
+Each child can borrow at most half the caller’s remaining fuel. Unspent fuel returns when the child closes. Live guest heaps count against every enclosing memory limit. A new child needs at least 2 MiB free. These limits exclude host allocations and VM bookkeeping.
+
+Only fresh execution supports delegation from a handler. The handle expires when the handler returns. A guest cannot open sessions or snapshot a live call tree.

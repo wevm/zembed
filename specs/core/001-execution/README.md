@@ -27,7 +27,7 @@ The handler must validate inputs and enforce policy on any host resources it use
 ```text
 owner.scope(options) -> view.scope(options) -> narrower view
                            |
-                           +-- js.exec({ source, tools, limits })
+                           +-- js.exec(source, { tools, limits })
                                 |
                                 +-- reject invalid request -> host error
                                 +-- fresh cell -> granted calls -> result
@@ -56,7 +56,7 @@ Guest `sandbox.fs.readText({ path })` returns only `text` and `truncated`.
 
 ### JavaScript sessions
 
-`sandbox.js.exec({ source })` starts with fresh globals. It accepts erasable TypeScript by
+`sandbox.js.exec(source)` starts with fresh globals. It accepts erasable TypeScript by
 default. `javascript({ typescript: false })` disables it. Manual cells and session turns require
 `language: 'ts'` for TypeScript.
 
@@ -67,6 +67,23 @@ and settles pending calls with `resolve` or `reject`. Manual settlement uses `to
 `sandbox.js.restore` restores an independent cell. `sandbox.js.session.restore` restores an idle,
 paused or waiting session. An unfinished turn appears as `session.current` without dispatch.
 Reject another turn with `busy` until it ends. A snapshot grants no new [authority](../../javascript/032-sandbox/README.md).
+
+### Nested JavaScript
+
+Pass the source string first to `exec` and `spawn`. TypeScript accepts optional settings second.
+Zig requires the second argument. Rust uses `exec_with` and `spawn_with` for explicit options.
+
+At a wait, a guest or its handler can call `sandbox.js.exec(source, options)` on its scoped sandbox.
+Start a separate cell. Never enter a live VM from a synchronous callback. Keep the private volume,
+effective grants and cancellation ancestry. Deliver the child's receipt only to its immediate caller.
+
+Count each child as one call and one level. Share the 16 MiB output allowance across the tree.
+Each parked cell keeps its occupied heap and a 64 KiB emergency reserve. A child needs at least
+2 MiB free within every ancestor's heap ceiling. The ceiling excludes host buffers and VM stacks.
+
+A child borrows at most half the available fuel at admission, subject to its own ceiling.
+The parent keeps the rest for settlement and concurrent work. Return unspent fuel when the last
+reference closes. Never restore fuel that a failed or cancelled child spent.
 
 ### Cancellation
 

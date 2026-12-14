@@ -95,16 +95,16 @@ const wasm: Worker = (scenario, snapshot) => {
   if ('next' in scenario) {
     const session = snapshot ? os.js.session.restore({ snapshot }) : os.js.session.create()
     try {
-      const turn = session.spawn(snapshot ? { source: scenario.next } : {
-        language: 'ts', source: scenario.source,
+      const turn = snapshot ? session.spawn(scenario.next) : session.spawn(scenario.source, {
+        language: 'ts',
       })
       return { bytes: snapshot ? new Uint8Array() : session.snapshot(), line: describe(turn.state) }
     } finally {
       session.close()
     }
   }
-  const cell = snapshot ? os.js.restore({ snapshot }) : os.js.spawn({
-    language: 'ts', limits: { slice: scenario.slice }, source: scenario.source,
+  const cell = snapshot ? os.js.restore({ snapshot }) : os.js.spawn(scenario.source, {
+    language: 'ts', limits: { slice: scenario.slice },
   })
   try {
     let line = describe(cell.state)
@@ -150,8 +150,8 @@ process.stdout.write(`Differential (3): ${cases.length} scenarios across all nin
 const source = 'text(42)'
 const session = os.js.session.create()
 try {
-  await assert.rejects(session.exec({ tools: [], source }), { code: 'denied' })
-  assert.deepEqual(await session.exec({ tools: ['js'], source }), {
+  await assert.rejects(session.exec(source, { tools: [] }), { code: 'denied' })
+  assert.deepEqual(await session.exec(source, { tools: ['js'] }), {
     output: [{ type: 'text', text: '42' }], status: 'done', stored: {},
   })
 } finally {
@@ -171,9 +171,86 @@ for (const n of [256, 255]) {
   for (const path of [rust, zig])
     child.execFileSync(path, ['--admission', source, script], { input: '', timeout: 10000 })
   await using box = await Sandbox.create()
-  assert.deepEqual(await box.js.exec({ source: script }), {
+  assert.deepEqual(await box.js.exec(script), {
     limit: 'operations', output: [{ type: 'text', text: 'before' }], status: 'limited',
   })
   assert.equal((await box.fs.writeText({ path: 'partial', text: 'ok' })).status, 'committed')
 }
 process.stdout.write('Differential (3): session grants and two action budget boundaries.\n')
+
+// Read the next hop from the private volume to keep the source size constant.
+const hop = `const body = (await sandbox.fs.readText({path:'hop'})).text
+  const child = await sandbox.js.exec(n === 15 ? "await sandbox.js.exec('text(42)')" :
+    'const n=' + (n+1) + ';' + body)
+  text(child.limit ? [n, child.limit] : child.output[0].text)`
+// Child output belongs to its caller. Only the private volume crosses the realm boundary.
+const nested = [
+  {
+    source: `const body = ${JSON.stringify(hop)}
+      await sandbox.fs.writeText({path:'hop', text:body})
+      text((await sandbox.js.exec('const n=1;' + body)).output[0].text)`,
+    expected: '[15,"operations"]',
+  },
+  {
+    // Each loop spends roughly 40k. The second loan falls below that after the first.
+    source: `const child = await sandbox.js.exec(\`
+      const body = 'for(let i=0;i<20000;i++);'
+      const first = await sandbox.js.exec(body)
+      const second = await sandbox.js.exec(body)
+      text([first.status, second.limit])
+    \`, {limits:{fuel:100000}})
+    text(child.output[0].text)`,
+    expected: '["exited","fuel"]',
+  },
+  {
+    source: `const children = await Promise.all([
+      sandbox.js.exec('for(let i=0;i<10000;i++);text(1)'), sandbox.js.exec('text(2)')])
+      text(children.map(child => child.output[0].text))`,
+    expected: '["1","2"]',
+  },
+  {
+    source: `globalThis.secret = 99
+      const child = await sandbox.js.exec(\`
+        await sandbox.fs.writeText({ path: 'child', text: '21' })
+        text(typeof globalThis.secret)
+      \`)
+      const file = await sandbox.fs.readText({path:'child'})
+      text([child.status, child.code, child.output[0].text, Number(file.text) * 2])`,
+    expected: '["exited",0,"undefined",42]',
+  },
+  {
+    source: `const child = await sandbox.js.exec(\`
+      const blocked = await sandbox.js.exec("await sandbox.fs.readText({path:'denied'})")
+      text(blocked.reason)
+    \`, { tools: ['js'] })
+    text(child.output[0].text)`,
+    expected: 'permission-denied',
+  },
+  {
+    source: `const short = await sandbox.js.exec('for (;;) {}', { limits: { fuel: 21000 } })
+      const next = await sandbox.js.exec('text(42)')
+      text([short.status, short.limit, next.output[0].text])`,
+    expected: '["limited","fuel","42"]',
+  },
+  {
+    // A live 2 MiB cell leaves less than the minimum heap for its own child.
+    source: `const child = await sandbox.js.exec(\`
+      const grandchild = await sandbox.js.exec('text(42)')
+      text(grandchild.limit)
+    \`, { limits: { memoryBytes: 2 << 20 } })
+    text(child.output[0].text)`,
+    expected: 'memoryBytes',
+  },
+]
+for (const entry of nested) {
+  for (const path of [rust, zig]) {
+    const answer = child.execFileSync(path, ['--nested', entry.source], {
+      encoding: 'utf8', input: '', timeout: 10000,
+    })
+    assert.equal(answer.trimEnd(), entry.expected, `${path}: ${entry.source}`)
+  }
+  assert.deepEqual(await os.js.exec(entry.source), {
+    code: 0, output: [{ text: entry.expected, type: 'text' }], status: 'exited',
+  })
+}
+process.stdout.write(`Differential (3): ${nested.length} nested execution cases.\n`)

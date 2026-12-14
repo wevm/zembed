@@ -55,22 +55,11 @@ pub struct TurnLimits {
 
 /// A new module in an existing realm.
 #[derive(Debug, Default, Clone, Copy)]
-pub struct TurnOptions<'a> {
-    /// UTF-8 source code.
-    pub source: &'a str,
+pub struct TurnOptions {
     /// JavaScript by default.
     pub language: Language,
     /// Optional reductions to the session's per-turn budgets.
     pub limits: TurnLimits,
-}
-
-impl<'a> From<&'a str> for TurnOptions<'a> {
-    fn from(source: &'a str) -> Self {
-        Self {
-            source,
-            ..Self::default()
-        }
-    }
 }
 
 /// Session operations under the owner's grants.
@@ -195,17 +184,26 @@ impl Session<'_> {
     ///
     /// # Errors
     /// Returns an error on an unavailable session, cancellation, report or timer failure.
-    pub async fn exec<'a, 's>(
+    pub async fn exec(&mut self, source: &str) -> Result<ExecResult, Error> {
+        self.exec_with(source, ExecOptions::default()).await
+    }
+
+    /// Drive one turn with explicit settings and callbacks.
+    ///
+    /// # Errors
+    /// Returns an error on an unavailable session, cancellation, report or timer failure.
+    pub async fn exec_with(
         &mut self,
-        options: impl Into<ExecOptions<'a, TurnOptions<'s>>>,
+        source: &str,
+        mut options: ExecOptions<'_>,
     ) -> Result<ExecResult, Error> {
-        let mut options = options.into();
         run::interrupt(options.cancel.take(), async {
             if options.spawn.limits.slice == 0 && self.limits.slice == 0 {
                 options.spawn.limits.slice = 10_000;
             }
-            let mut run = self.runtime.session_run(options.tools.take())?;
-            self.begin(options.spawn)?;
+            let limits = self.turn_limits(options.spawn);
+            let mut run = self.runtime.session_run(options.tools.take(), limits)?;
+            self.begin(source, options.spawn)?;
             let shared = &self.runtime.shared;
             let result = shared
                 .drive_session(run.drive(&mut self.cell, options, Some(&mut self.listeners)))
@@ -218,23 +216,24 @@ impl Session<'_> {
         .await
     }
 
-    fn begin(&mut self, options: TurnOptions<'_>) -> Result<(), Error> {
+    fn turn_limits(&self, options: TurnOptions) -> Limits {
+        Limits {
+            max_checks: budget(options.limits.max_checks, self.limits.max_checks),
+            slice: budget(options.limits.slice, self.limits.slice),
+            ..self.limits
+        }
+    }
+
+    fn begin(&mut self, source: &str, options: TurnOptions) -> Result<(), Error> {
         self.runtime.check()?;
         if !matches!(self.phase, Phase::Idle) {
             return Err(Error::SessionUnavailable);
         }
-        let limits = Limits {
-            max_checks: budget(options.limits.max_checks, self.limits.max_checks),
-            slice: budget(options.limits.slice, self.limits.slice),
-            ..self.limits
-        };
+        let limits = self.turn_limits(options);
         // Only a terminal engine stop can release the session, even if a future never returns.
         self.phase = Phase::Unavailable;
         self.cell.recover_pending = false;
-        let status = self
-            .cell
-            .handle
-            .turn(options.source, options.language, limits)?;
+        let status = self.cell.handle.turn(source, options.language, limits)?;
         self.cell.update(status)?;
         Ok(())
     }
@@ -243,8 +242,16 @@ impl Session<'_> {
     ///
     /// # Errors
     /// Returns an error on an unavailable session or invalid report.
-    pub fn spawn<'a>(&mut self, options: impl Into<TurnOptions<'a>>) -> Result<Turn<'_>, Error> {
-        self.begin(options.into())?;
+    pub fn spawn(&mut self, source: &str) -> Result<Turn<'_>, Error> {
+        self.spawn_with(source, TurnOptions::default())
+    }
+
+    /// Start a manual turn with explicit settings.
+    ///
+    /// # Errors
+    /// Returns an error on an unavailable session or invalid report.
+    pub fn spawn_with(&mut self, source: &str, options: TurnOptions) -> Result<Turn<'_>, Error> {
+        self.begin(source, options)?;
         Ok(Turn {
             cell: &mut self.cell,
             phase: &mut self.phase,

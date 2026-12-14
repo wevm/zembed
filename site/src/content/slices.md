@@ -11,14 +11,11 @@ A positive `slice` returns control to the host after a fixed amount of interpret
 import { Sandbox } from 'zembed'
 
 await using sandbox = await Sandbox.create()
-const sum = sandbox.js.spawn({
-  limits: { slice: 1001, maxChecks: 100 },
-  source: `
+const sum = sandbox.js.spawn(`
     let n = 0
     for (let i = 1; i <= 10000; i++) n += i
     text(n)
-  `,
-})
+  `, { limits: { slice: 1001, maxChecks: 100 } })
 try {
   let state = sum.state
   console.log(state.status)
@@ -32,10 +29,7 @@ try {
 
 ```zig
 // Each call advances the same loop.
-var sum = try sandbox.js.spawn(.{
-    .limits = .{ .slice = 1001, .max_checks = 100 },
-    .source = "let n=0; for(let i=1;i<=10000;i++) n+=i; text(n)",
-});
+var sum = try sandbox.js.spawn("let n=0; for(let i=1;i<=10000;i++) n+=i; text(n)", .{ .limits = .{ .slice = 1001, .max_checks = 100 } });
 defer sum.deinit();
 while (sum.state().status == .paused) try sum.proceed();
 std.debug.print("{s}\n", .{sum.state().events[0].output.text});
@@ -43,8 +37,7 @@ std.debug.print("{s}\n", .{sum.state().events[0].output.text});
 
 ```rust
 // Drain the output once, after the last slice.
-let mut sum = sandbox.js.spawn(
-    zembed::SpawnOptions::from("let n=0; for(let i=1;i<=10000;i++) n+=i; text(n)")
+let mut sum = sandbox.js.spawn_with("let n=0; for(let i=1;i<=10000;i++) n+=i; text(n)", zembed::SpawnOptions::default()
         .slice(1001)
         .max_checks(100),
 )?;

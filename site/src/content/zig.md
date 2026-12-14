@@ -20,7 +20,7 @@ After registering the [market tool](#tools), restrict the view to `js` and `mark
 ```zig
 // Drop access to the private filesystem.
 const view = try sandbox.scope(.{ .tools = &.{ "js", "market" } });
-var result = try view.js.exec(.{ .source = "text(2 * await sandbox.market.price())" });
+var result = try view.js.exec("text(2 * await sandbox.market.price())", .{});
 defer result.deinit();
 std.debug.print("{s}\n", .{result.output[0].text});
 ```

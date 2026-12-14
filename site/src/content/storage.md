@@ -15,13 +15,9 @@ const session = sandbox.js.session.create({
   stored: { count: 41, unit: 'files' },
 })
 try {
-  const first = await session.exec({
-    source: `store('count', load('count') + 1)`,
-  })
+  const first = await session.exec(`store('count', load('count') + 1)`)
   console.log(first.stored)
-  const next = await session.exec({
-    source: `text([load('count'), load('unit')])`,
-  })
+  const next = await session.exec(`text([load('count'), load('unit')])`)
   console.log(next.output, next.stored)
 } finally {
   session.close()
@@ -35,10 +31,10 @@ var session = try sandbox.js.session.create(.{ .stored = &.{
     .{ .key = "unit", .value = "\"files\"" },
 } });
 defer session.deinit();
-var first = try session.exec(.{ .source = "store('count', load('count') + 1)" });
+var first = try session.exec("store('count', load('count') + 1)", .{});
 defer first.deinit();
 std.debug.assert(first.stored.len == 1);
-var next = try session.exec(.{ .source = "text([load('count'), load('unit')])" });
+var next = try session.exec("text([load('count'), load('unit')])", .{});
 defer next.deinit();
 std.debug.print("{s}\n", .{next.output[0].text});
 ```

@@ -89,8 +89,6 @@ pub type Stored = BTreeMap<String, Value>;
 /// Inputs for one module with optional top-level await.
 #[derive(Debug, Clone)]
 pub struct SpawnOptions<'a> {
-    /// UTF-8 source code.
-    pub source: &'a str,
     /// JavaScript by default.
     pub language: Language,
     /// Heap and execution budgets. Fields at their defaults inherit tool limits.
@@ -109,7 +107,6 @@ pub struct SpawnOptions<'a> {
 impl Default for SpawnOptions<'_> {
     fn default() -> Self {
         Self {
-            source: "",
             language: Language::Js,
             limits: Limits::default(),
             #[cfg(feature = "web")]
@@ -117,15 +114,6 @@ impl Default for SpawnOptions<'_> {
             stored: Stored::new(),
             all_tools: None,
             storage_bytes: 1 << 20,
-        }
-    }
-}
-
-impl<'a> From<&'a str> for SpawnOptions<'a> {
-    fn from(source: &'a str) -> Self {
-        Self {
-            source,
-            ..Self::default()
         }
     }
 }
@@ -337,8 +325,16 @@ impl sandbox::JavaScript {
     ///
     /// # Errors
     /// Returns an error on allocation or report decoding failure.
-    pub fn spawn<'a>(&self, options: impl Into<SpawnOptions<'a>>) -> Result<Cell, Error> {
-        self.spawn_reusing(options.into(), None)
+    pub fn spawn(&self, source: &str) -> Result<Cell, Error> {
+        self.spawn_with(source, SpawnOptions::default())
+    }
+
+    /// Run a module with explicit settings and manual settlement.
+    ///
+    /// # Errors
+    /// Returns an error on allocation or report decoding failure.
+    pub fn spawn_with(&self, source: &str, options: SpawnOptions<'_>) -> Result<Cell, Error> {
+        self.spawn_reusing(source, options, None)
     }
 
     /// Discard a previous cell and reuse its allocation when the limits match.
@@ -347,6 +343,7 @@ impl sandbox::JavaScript {
     /// Returns an error on allocation or report decoding failure.
     pub fn spawn_reusing(
         &self,
+        source: &str,
         options: SpawnOptions<'_>,
         previous: Option<Cell>,
     ) -> Result<Cell, Error> {
@@ -359,7 +356,7 @@ impl sandbox::JavaScript {
             sandbox: options.sandbox,
         };
         let (mut handle, context) = self.allocate(options_for_cell, previous)?;
-        let status = handle.spawn(options.source, options.language, &context)?;
+        let status = handle.spawn(source, options.language, &context)?;
         let mut cell = Cell::new(handle, Some(Arc::clone(&self.shared)));
         cell.update(status)?;
         Ok(cell)

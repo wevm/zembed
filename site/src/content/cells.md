@@ -20,20 +20,16 @@ Each fresh run starts with clean globals, zero clocks and the same random seed. 
 import { Sandbox } from 'zembed'
 
 await using sandbox = await Sandbox.create()
-await sandbox.js.exec({ source: 'globalThis.count = 2' })
-const next = await sandbox.js.exec({
-  source: 'text([typeof count, Date.now()])',
-})
+await sandbox.js.exec('globalThis.count = 2')
+const next = await sandbox.js.exec('text([typeof count, Date.now()])')
 console.log(next.output)
 ```
 
 ```zig
 // Each exec starts a fresh module.
-var first = try sandbox.js.exec(.{ .source = "globalThis.count = 2" });
+var first = try sandbox.js.exec("globalThis.count = 2", .{});
 defer first.deinit();
-var next = try sandbox.js.exec(.{
-    .source = "text([typeof count, Date.now()])",
-});
+var next = try sandbox.js.exec("text([typeof count, Date.now()])", .{});
 defer next.deinit();
 std.debug.print("{s}\n", .{next.output[0].text});
 ```

@@ -1,21 +1,12 @@
-//! Calculate a total with one market action.
+//! Run one script with the default sandbox.
 const std = @import("std");
 const sdk = @import("sdk");
 
 pub fn main(init: std.process.Init) !void {
-    var sandbox = try sdk.Sandbox.create(init.gpa, init.io, .{
-        .tools = &.{sdk.tool(.{
-            .name = "market",
-            .actions = &.{.{ .name = "price", .run = price }},
-        })},
-    });
+    var sandbox = try sdk.Sandbox.create(init.gpa, init.io, .{});
     defer sandbox.deinit();
 
-    var result = try sandbox.js.exec(.{ .source = "text(2 * await sandbox.market.price())" });
+    var result = try sandbox.js.exec("text(6 * 7)", .{});
     defer result.deinit();
     std.debug.print("{s}\n", .{result.output[0].text});
-}
-
-fn price(_: ?*anyopaque, _: std.Io, _: sdk.Invocation) std.Io.Cancelable!sdk.Answer {
-    return .{ .value = "21" };
 }

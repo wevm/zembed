@@ -60,10 +60,18 @@ os.scope({ permissions: { run: ['js'] } })
 // @ts-expect-error Only the owner can close.
 await view.close()
 // @ts-expect-error A run cannot replace the tool registry.
-await view.js.exec({ source: '', tools: {} })
+await view.js.exec('', { tools: {} })
 // @ts-expect-error The interpreter accepts source, not a command.
 await view.js.exec({ command: 'js' })
-const result = await view.js.exec({ source: 'text(42)' })
+// @ts-expect-error Source cannot appear in the options.
+await os.js.exec('', { source: '' })
+// @ts-expect-error A view requires positional source.
+await view.js.exec({ source: '' })
+declare const invocation: import('zembed/tools').Invocation
+expectTypeOf(invocation.sandbox.js.exec('')).toEqualTypeOf<Promise<Sandbox.Result>>()
+// @ts-expect-error Nested calls have no session methods.
+invocation.sandbox.js.session.create()
+const result = await view.js.exec('text(42)')
 if (result.status === 'exited') expectTypeOf(result.code).toEqualTypeOf<0>()
 if (result.status === 'failed') {
   expectTypeOf(result.reason).toEqualTypeOf<'guest' | 'permission-denied'>()

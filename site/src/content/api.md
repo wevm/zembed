@@ -27,7 +27,7 @@ The tabs name the host language. JavaScript examples use the TypeScript SDK. Nat
 
 Every session factory supports `create` and `restore`. A session supports `exec`, `spawn` and `snapshot`. A cell or manual turn supports `proceed`, `resolve`, `reject` and `snapshot`. Zig returns `void` on success. Read `state()` again after each step.
 
-**JavaScript and TypeScript.** Import `Sandbox` and `Errors` from `zembed` and `javascript` and `tool` from `zembed/tools`. `addEventListener` and `removeEventListener` alias `on` and `off`. Other methods with arguments take one options object. Only a view exposes `revoke`.
+**JavaScript and TypeScript.** Import `Sandbox` and `Errors` from `zembed` and `javascript` and `tool` from `zembed/tools`. `addEventListener` and `removeEventListener` alias `on` and `off`. Use `exec(source, options?)` and `spawn(source, options?)` on JavaScript and sessions. Only a view exposes `revoke`.
 
 |Owner or view|Contract|
 |---|---|
@@ -64,9 +64,9 @@ Use `Options` for a cell, `SessionOptions` for a realm and `TurnOptions` for one
 
 **Rust.** [The crate](https://github.com/wevm/zembed/tree/main/bindings/rust/src) separates `sandbox::HostError` at admission from `sandbox::Outcome` on a receipt. Cells and sessions return `zembed::Error`. An action returns JSON or an `ActionError`. Convert a guest-facing message with `Err(message.into())`.
 
-Pass `&str` to `exec` or `spawn` for JavaScript with inherited limits. For fresh runs, customize `sandbox::Exec::from(source)` or `SpawnOptions::from(source)`. Start a session with `js.new_session()` or pass `SessionOptions` to `js.session().create`.
+Pass `&str` to `exec` or `spawn` for JavaScript with inherited limits. To pass options, use `exec_with(source, options)` or `spawn_with(source, options)`. Start a session with `js.new_session()` or pass `SessionOptions` to `js.session().create`.
 
-For manual turns, `TurnOptions` selects source, language and `TurnLimits`. For automatic turns, `ExecOptions::from(source).on_event(handler)` observes each effect. Read output, stored writes and guest errors from `ExecResult`.
+For manual turns, `TurnOptions` selects language and `TurnLimits`. For automatic turns, `ExecOptions::default().on_event(handler)` observes each effect. Read output, stored writes and guest errors from `ExecResult`.
 
 > **Declarations**
 >

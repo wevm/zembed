@@ -24,15 +24,23 @@ session.on('event', (item) => expectTypeOf(item).toEqualTypeOf<CellEvent>())
 session.on('message', () => {})
 // @ts-expect-error A text listener cannot handle timer events.
 session.off('timer', (item: Extract<CellEvent, { type: 'text' }>) => void item.text)
+expectTypeOf(os.js.spawn('')).toEqualTypeOf<Cell>()
+expectTypeOf(session.spawn('')).toEqualTypeOf<Cell>()
+// @ts-expect-error Only positional source is valid.
+os.js.spawn({ source: '' })
+// @ts-expect-error Sessions reject duplicate sources.
+session.spawn('', { source: '' })
+// @ts-expect-error Automatic turns also require positional source.
+session.exec({ source: '' })
 // @ts-expect-error Heap size belongs to the session.
-session.spawn({ source: '', limits: { memoryBytes: 1 << 20 } })
-expectTypeOf(session.exec({ tools: ['market'], source: '' })).toEqualTypeOf<Promise<Result>>()
+session.spawn('', { limits: { memoryBytes: 1 << 20 } })
+expectTypeOf(session.exec('', { tools: ['market'] })).toEqualTypeOf<Promise<Result>>()
 // @ts-expect-error Manual turns do not dispatch tools.
-session.spawn({ source: '', tools: [] })
+session.spawn('', { tools: [] })
 // @ts-expect-error Sessions cannot install handlers.
-await session.exec({ source: '', tools: {} })
+await session.exec('', { tools: {} })
 // @ts-expect-error Tool grants take names, not callbacks.
-await session.exec({ source: '', tools: { price: () => 21 } })
+await session.exec('', { tools: { price: () => 21 } })
 
 declare const event: CellEvent
 if (event.type === 'tool') {

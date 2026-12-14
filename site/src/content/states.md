@@ -26,9 +26,7 @@ import { Sandbox } from 'zembed'
 await using sandbox = await Sandbox.create()
 const session = sandbox.js.session.create()
 try {
-  const turn = session.spawn({
-    source: 'globalThis.approved = await tools.approve(42)',
-  })
+  const turn = session.spawn('globalThis.approved = await tools.approve(42)')
   try {
     const call = turn.state.pending[0]
     if (call?.type !== 'tool' || call.name !== 'approve')
@@ -38,7 +36,7 @@ try {
   } finally {
     turn.close()
   }
-  console.log((await session.exec({ source: 'text(approved)' })).output)
+  console.log((await session.exec('text(approved)')).output)
 } finally {
   session.close()
 }
@@ -49,16 +47,14 @@ try {
 var session = try sandbox.js.session.create(.{});
 defer session.deinit();
 {
-    var turn = try session.spawn(.{
-        .source = "globalThis.approved = await tools.approve(42)",
-    });
+    var turn = try session.spawn("globalThis.approved = await tools.approve(42)", .{});
     defer turn.deinit();
     const call = turn.state().pending[0];
     if (!std.mem.eql(u8, call.tool, "approve")) return error.Unexpected;
     const ok = std.mem.eql(u8, call.input, "42");
     try turn.resolve(.{ .id = call.id, .value = if (ok) "true" else "false" });
 }
-var next = try session.exec(.{ .source = "text(approved)" });
+var next = try session.exec("text(approved)", .{});
 defer next.deinit();
 std.debug.print("{s}\n", .{next.output[0].text});
 ```

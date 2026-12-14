@@ -342,6 +342,10 @@ impl From<&[u8]> for Bytes {
 unsafe extern "C" {
     fn zembed_open(out: *mut *mut c_void, limits: Limits) -> i32;
     fn zembed_isolated(memory: u32, fuel: u64) -> *mut c_void;
+    fn zembed_share(cell: *mut c_void) -> *mut c_void;
+    fn zembed_tree(memory: u32, fuel: u64) -> *mut c_void;
+    fn zembed_release(tree: *mut c_void);
+    fn zembed_child(out: *mut *mut c_void, tree: *mut c_void, memory: u32, fuel: u64) -> i32;
     fn zembed_limit(cell: *const c_void) -> u32;
     #[cfg(feature = "web")]
     fn zcc_set_host(
@@ -420,6 +424,50 @@ unsafe extern "C" fn answer(
     .unwrap_or(0)
 }
 
+pub(crate) struct Tree(*mut c_void);
+
+// SAFETY: The engine synchronizes shared limits and reference counts across cells.
+unsafe impl Send for Tree {}
+
+impl Drop for Tree {
+    fn drop(&mut self) {
+        // SAFETY: Each constructor transfers one reference. Children own separate references.
+        unsafe { zembed_release(self.0) };
+    }
+}
+
+impl Tree {
+    pub(crate) fn new(memory: u32, fuel: u64) -> Result<Self, Error> {
+        // SAFETY: The bridge returns null or a new owned reference, with no borrowed buffers.
+        let tree = unsafe { zembed_tree(memory, fuel) };
+        if tree.is_null() {
+            return Err(Error::Open);
+        }
+        Ok(Self(tree))
+    }
+
+    pub(crate) fn child(
+        &self,
+        memory: u32,
+        fuel: u64,
+    ) -> Result<Result<Handle, crate::sandbox::Limit>, Error> {
+        let mut ptr = ptr::null_mut();
+        // SAFETY: The tree stays live during allocation. Only success initializes the output
+        // with an exclusively owned cell, which retains its own reference to the tree.
+        match unsafe { zembed_child(&raw mut ptr, self.0, memory, fuel) } {
+            0 => Ok(Ok(Handle::bind(
+                ptr,
+                None,
+                #[cfg(feature = "web")]
+                JavaScriptSandbox::default(),
+            ))),
+            1 => Ok(Err(crate::sandbox::Limit::Fuel)),
+            2 => Ok(Err(crate::sandbox::Limit::MemoryBytes)),
+            _ => Err(Error::Open),
+        }
+    }
+}
+
 pub(crate) struct Handle(*mut c_void, #[cfg(feature = "web")] Arc<JavaScriptSandbox>);
 
 // SAFETY: The engine owns its buffers and retains no thread-local references. Access stays exclusive.
@@ -433,6 +481,16 @@ impl Drop for Handle {
 }
 
 impl Handle {
+    pub(crate) fn share(&mut self) -> Result<Tree, Error> {
+        // SAFETY: Exclusive access keeps the cell live. The bridge retains the tree before
+        // returning, so neither closing this cell nor a later turn invalidates it.
+        let tree = unsafe { zembed_share(self.0) };
+        if tree.is_null() {
+            return Err(Error::Open);
+        }
+        Ok(Tree(tree))
+    }
+
     fn bind(
         ptr: *mut c_void,
         spare: Option<Self>,

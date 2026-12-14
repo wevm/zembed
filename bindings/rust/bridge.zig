@@ -62,6 +62,35 @@ export fn zembed_isolated(memory: u32, fuel: u64) ?*Cell {
     return cell;
 }
 
+// The host keeps a reference across concurrent calls and cancellation of the root.
+export fn zembed_share(cell: *Cell) ?*Cell.Tree {
+    const tree = cell.share() catch return null;
+    tree.retain();
+    return tree;
+}
+
+export fn zembed_tree(memory: u32, fuel: u64) ?*Cell.Tree {
+    return Cell.Tree.create(memory, fuel) catch null;
+}
+
+export fn zembed_release(tree: *Cell.Tree) void {
+    tree.release();
+}
+
+export fn zembed_child(out: **Cell, tree: *Cell.Tree, memory: u32, fuel: u64) i32 {
+    const cell = pages.create(Cell) catch return 2;
+    cell.* = Cell.openChild(tree, memory, fuel) catch |err| {
+        pages.destroy(cell);
+        return switch (err) {
+            error.NoFuel => 1,
+            error.OutOfMemory => 2,
+            else => -1,
+        };
+    };
+    out.* = cell;
+    return 0;
+}
+
 export fn zembed_limit(cell: *const Cell) u32 {
     return @backingInt(cell.limit);
 }

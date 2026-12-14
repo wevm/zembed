@@ -7,6 +7,13 @@ pub fn main(init: std.process.Init) !void {
     const args = try init.minimal.args.toSlice(arena);
     var box = try sdk.Sandbox.create(init.gpa, init.io, .{ .tools = &.{sdk.javascript(.{})} });
     defer box.deinit();
+    if (args.len == 3 and std.mem.eql(u8, args[1], "--nested")) {
+        var receipt = try box.js.exec(args[2], .{});
+        defer receipt.deinit();
+        if (receipt.status != .exited or receipt.output.len == 0 or receipt.output[0] != .text)
+            return error.Unexpected;
+        return std.Io.File.stdout().writeStreamingAll(init.io, receipt.output[0].text);
+    }
     if (args.len == 4 and std.mem.eql(u8, args[1], "--admission"))
         return admission(box, args[2], args[3]);
     var stdin = std.Io.File.stdin().readerStreaming(init.io, &.{});
@@ -17,8 +24,7 @@ pub fn main(init: std.process.Init) !void {
         else
             try box.js.session.restore(input);
         defer session.deinit();
-        const turn = try session.spawn(.{
-            .source = if (input.len == 0) args[1] else args[3],
+        const turn = try session.spawn(if (input.len == 0) args[1] else args[3], .{
             .language = if (input.len == 0) .ts else .js,
         });
         var buffer: [4096]u8 = undefined;
@@ -28,8 +34,7 @@ pub fn main(init: std.process.Init) !void {
         if (input.len == 0) try session.snapshot(&stdout.interface);
         return stdout.interface.flush();
     }
-    var cell = if (input.len == 0) try box.js.spawn(.{
-        .source = args[1],
+    var cell = if (input.len == 0) try box.js.spawn(args[1], .{
         .language = .ts,
         .limits = .{ .slice = try std.fmt.parseInt(u64, args[2], 10) },
     }) else try box.js.restore(input);
@@ -65,14 +70,14 @@ pub fn main(init: std.process.Init) !void {
 fn admission(box: sdk.Sandbox, source: []const u8, script: []const u8) !void {
     var session = try box.js.session.create(.{});
     defer session.deinit();
-    try std.testing.expectError(error.Denied, session.exec(.{ .tools = &.{}, .source = source }));
-    var allowed = try session.exec(.{ .tools = &.{"js"}, .source = source });
+    try std.testing.expectError(error.Denied, session.exec(source, .{ .tools = &.{} }));
+    var allowed = try session.exec(source, .{ .tools = &.{"js"} });
     defer allowed.deinit();
     try std.testing.expect(allowed.status == .done);
     try std.testing.expectEqual(1, allowed.output.len);
     try std.testing.expectEqualStrings("42", allowed.output[0].text);
 
-    var result = try box.js.exec(.{ .source = script });
+    var result = try box.js.exec(script, .{});
     defer result.deinit();
     try std.testing.expect(result.status == .limited);
     try std.testing.expect(result.status.limited == .operations);

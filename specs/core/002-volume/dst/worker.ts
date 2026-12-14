@@ -65,7 +65,7 @@ async function prepare(view: Observation, useNative: boolean) {
   }
 
   await using machine = await Sandbox.create({ tools: [javascript()] })
-  const cell = machine.js.spawn({ source })
+  const cell = machine.js.spawn(source)
   try {
     assert.deepEqual(cell.state.pending, [
       { id: 1, input: '/w/log', name: 'readVersioned', type: 'tool' },

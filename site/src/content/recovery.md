@@ -16,7 +16,7 @@ import { Sandbox } from 'zembed'
 
 await using sandbox = await Sandbox.create()
 const session = sandbox.js.session.create()
-const turn = session.spawn({ source: 'await tools.approve()' })
+const turn = session.spawn('await tools.approve()')
 const id = turn.state.pending[0].id
 const snapshot = session.snapshot()
 session.close()
@@ -38,7 +38,7 @@ defer bytes.deinit();
 const id = save: {
     var session = try sandbox.js.session.create(.{});
     defer session.deinit();
-    var turn = try session.spawn(.{ .source = "await tools.approve()" });
+    var turn = try session.spawn("await tools.approve()", .{});
     defer turn.deinit();
     try turn.snapshot(&bytes.writer);
     break :save turn.state().pending[0].id;

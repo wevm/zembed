@@ -15,10 +15,12 @@ fn main() -> io::Result<()> {
         .scope(sandbox::Scope::default().tools(vec!["js".into(), "market".into()]))
         .map_err(io::Error::other)?;
     assert_eq!(view.capabilities().permissions, None);
-    let mut run = pin!(
-        view.js
-            .exec("const n: number = await sandbox.market.price(); text(2 * n)")
-    );
+    let mut run = pin!(view.js.exec_with(
+        "const n: number = await sandbox.market.price();
+             const child = await sandbox.js.exec(`text(2 * ${n})`, {tools: ['js']});
+             text(child.output[0].text)",
+        sandbox::Exec::default().fuel(100_000),
+    ));
     // This action resolves immediately. Applications await the run on their executor.
     for _ in 0..16 {
         if let Poll::Ready(result) = run.as_mut().poll(&mut Context::from_waker(Waker::noop())) {

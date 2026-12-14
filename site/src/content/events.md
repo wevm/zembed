@@ -33,11 +33,9 @@ const unsubscribe = session.on('tool', event => console.log(event.name))
 const print = event => console.log(event.text)
 session.addEventListener('text', print)
 try {
-  const pair = await session.exec({
-    source: `text(await Promise.all([
+  const pair = await session.exec(`text(await Promise.all([
       sandbox.data.echo(6), sandbox.data.echo(14)
-    ]))`,
-  })
+    ]))`)
   console.log(pair.output)
 } finally {
   unsubscribe()
@@ -67,9 +65,7 @@ var session = try sandbox.js.session.create(.{});
 defer session.deinit();
 const id = try session.on(.all, null, Host.observe);
 defer session.off(id);
-var pair = try session.exec(.{
-    .source = "text(await Promise.all([sandbox.data.echo(6), sandbox.data.echo(14)]))",
-});
+var pair = try session.exec("text(await Promise.all([sandbox.data.echo(6), sandbox.data.echo(14)]))", .{});
 defer pair.deinit();
 std.debug.print("{s}\n", .{pair.output[0].text});
 ```
@@ -81,8 +77,7 @@ let sandbox = Sandbox::with_tool(
     sandbox::tool("data").action("echo", |_, input| async move { Ok(input) }),
 )?;
 let mut session = sandbox.js.new_session()?;
-let pair = session.exec(
-    ExecOptions::from("text(await Promise.all([sandbox.data.echo(6), sandbox.data.echo(14)]))")
+let pair = session.exec_with("text(await Promise.all([sandbox.data.echo(6), sandbox.data.echo(14)]))", ExecOptions::default()
         .on_event(|event| {
             use std::io::Write;
             let _ = writeln!(std::io::stderr(), "{event:?}");

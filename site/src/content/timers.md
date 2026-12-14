@@ -13,12 +13,10 @@ import { Sandbox } from 'zembed'
 await using sandbox = await Sandbox.create()
 const session = sandbox.js.session.create()
 try {
-  const timed = await session.exec({
-    source: `
+  const timed = await session.exec(`
       await new Promise(r => setTimeout(r, 1))
       text('ready')
-    `,
-  })
+    `)
   console.log(timed.output)
 } finally {
   session.close()
@@ -29,9 +27,7 @@ try {
 // The native driver schedules the callback.
 var session = try sandbox.js.session.create(.{});
 defer session.deinit();
-var result = try session.exec(.{
-    .source = "await new Promise(r => setTimeout(r, 1)); text('ready')",
-});
+var result = try session.exec("await new Promise(r => setTimeout(r, 1)); text('ready')", .{});
 defer result.deinit();
 std.debug.print("{s}\n", .{result.output[0].text});
 ```

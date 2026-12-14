@@ -13,11 +13,21 @@ use zembed::{
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let sandbox = Sandbox::new()?;
     let mut out = io::stdout().lock();
-    let mut input = Vec::new();
-    io::stdin().take(8 << 20).read_to_end(&mut input)?;
     let mut args = std::env::args().skip(1);
     let source = args.next();
     let slice = args.next();
+    if source.as_deref() == Some("--nested") {
+        let result = drive(sandbox.js.exec(&slice.ok_or("missing source")?))??;
+        let (sandbox::Outcome::Exited(0), Some(Output::Text(text))) =
+            (result.status, result.output.first())
+        else {
+            return Err("expected a successful text result".into());
+        };
+        write!(out, "{text}")?;
+        return Ok(());
+    }
+    let mut input = Vec::new();
+    io::stdin().take(8 << 20).read_to_end(&mut input)?;
     if let Some(next) = args.next() {
         if source.as_deref() == Some("--admission") {
             return admission(&sandbox, &slice.ok_or("missing source")?, &next);
@@ -27,22 +37,24 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         } else {
             sandbox.js.session().restore(&input)?
         };
-        let turn = session.spawn(TurnOptions {
-            source: if input.is_empty() {
+        let turn = session.spawn_with(
+            if input.is_empty() {
                 source.as_deref().ok_or("missing source")?
             } else {
                 &next
             },
-            language: if input.is_empty() {
-                Language::Ts
-            } else {
-                Language::Js
+            TurnOptions {
+                language: if input.is_empty() {
+                    Language::Ts
+                } else {
+                    Language::Js
+                },
+                limits: TurnLimits {
+                    slice: slice.ok_or("missing slice")?.parse()?,
+                    max_checks: 0,
+                },
             },
-            limits: TurnLimits {
-                slice: slice.ok_or("missing slice")?.parse()?,
-                max_checks: 0,
-            },
-        })?;
+        )?;
         describe(turn.state(), &mut out)?;
         drop(turn);
         writeln!(out)?;
@@ -52,8 +64,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         return Ok(());
     }
     if input.is_empty() {
-        let mut cell = sandbox.js.spawn(
-            SpawnOptions::from(source.as_deref().ok_or("missing source")?)
+        let mut cell = sandbox.js.spawn_with(
+            source.as_deref().ok_or("missing source")?,
+            SpawnOptions::default()
                 .language(Language::Ts)
                 .slice(slice.ok_or("missing slice")?.parse()?),
         )?;
@@ -100,15 +113,21 @@ fn admission(
     script: &str,
 ) -> Result<(), Box<dyn std::error::Error>> {
     let mut session = sandbox.js.new_session()?;
-    let denied = drive(session.exec(ExecOptions {
-        tools: Some(vec![]),
-        ..ExecOptions::from(source)
-    }))?;
+    let denied = drive(session.exec_with(
+        source,
+        ExecOptions {
+            tools: Some(vec![]),
+            ..ExecOptions::default()
+        },
+    ))?;
     assert_eq!(denied, Err(Error::Denied));
-    let allowed = drive(session.exec(ExecOptions {
-        tools: Some(vec!["js".into()]),
-        ..ExecOptions::from(source)
-    }))??;
+    let allowed = drive(session.exec_with(
+        source,
+        ExecOptions {
+            tools: Some(vec!["js".into()]),
+            ..ExecOptions::default()
+        },
+    ))??;
     assert_eq!(allowed.status, Status::Done);
     assert_eq!(allowed.output, [Output::Text("42".into())]);
 

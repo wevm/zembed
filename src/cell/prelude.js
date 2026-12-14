@@ -1,11 +1,9 @@
-// Cell globals. See cell.zig for the host protocol.
 globalThis.__zc_boot = function (g, exit, slot, callHost, settle) {
   'use strict'
   let pending = []
   const waiters = new Map()
   slot[12] = waiters
   let output = []
-  // Each load returns a fresh copy.
   const values = new Map()
   let writes = []
   const slots = new Map()
@@ -16,12 +14,18 @@ globalThis.__zc_boot = function (g, exit, slot, callHost, settle) {
     if (data.ordered) {
       order = []
       g.sandbox = new Proxy({}, {
-        get(_, program) {
-          if (typeof program !== 'string' || program === 'then' || program.includes('.')) return
+        get(_, tool) {
+          if (typeof tool !== 'string' || tool === 'then' || tool.includes('.')) return
           return new Proxy({}, {
             get(_, action) {
               if (typeof action !== 'string' || action === 'then' || action.includes('.')) return
-              return slot[8][program + '.' + action]
+              const call = slot[8][tool + '.' + action]
+              if (tool !== 'js' || action !== 'exec') return call
+              return (source, options = {}) => {
+                if (typeof source !== 'string' || !options || typeof options !== 'object' ||
+                    Array.isArray(options) || 'source' in options) throw new TypeError('Invalid js.exec')
+                return call({ ...options, source })
+              }
             },
           })
         },
@@ -38,8 +42,6 @@ globalThis.__zc_boot = function (g, exit, slot, callHost, settle) {
   const dropped = new Set()
   let nextTimeout = 1
 
-  // Slot: id, tool, serialized input, promise, reported, mixed batch, store key and value,
-  // tools proxy, last method name and closure, and next call id.
   const overlap = () => {
     slot[5] = true
     if (slot[0] !== undefined) {
@@ -163,13 +165,11 @@ globalThis.__zc_boot = function (g, exit, slot, callHost, settle) {
         const invoke = (input) => {
           const id = slot[11]++
           try {
-            // run.zig charges five fuel units for this success path.
             const promise = callHost(id, name, input)
             if (promise) return promise
             if (order && input === undefined) {
               const empty = callHost(id, name, null)
               if (empty) {
-                // An empty input slot distinguishes omission from serialized null.
                 slot[2] = undefined
                 return empty
               }
@@ -191,7 +191,6 @@ globalThis.__zc_boot = function (g, exit, slot, callHost, settle) {
     },
   )
   slot[8] = g.tools
-  // Reserve the global in enumeration order, even when the host supplies no tools.
   g.ALL_TOOLS = []
   g.text = (value) => {
     slot[5] = true
@@ -200,7 +199,6 @@ globalThis.__zc_boot = function (g, exit, slot, callHost, settle) {
     output.push({ text, type: 'text' })
   }
   g.image = image
-  // A thaw replays all writes.
   const own = new Map()
   g.store = (key, value) => {
     if (typeof key === 'symbol') throw new TypeError('store key must be a string')

@@ -15,14 +15,13 @@ fn main() -> io::Result<()> {
     let tools = serde_json::value::to_raw_value(&["count"])?;
     let mut cell = sandbox
         .js
-        .spawn(
-            SpawnOptions::from(
-                "const n: number = await tools[ALL_TOOLS[0]]({path: 'src'});
+        .spawn_with(
+            "const n: number = await tools[ALL_TOOLS[0]]({path: 'src'});
              let total = 0; for (let i = 1; i <= n; i++) total += i; text(total)",
-            )
-            .language(Language::Ts)
-            .all_tools(&tools)
-            .slice(1001),
+            SpawnOptions::default()
+                .language(Language::Ts)
+                .all_tools(&tools)
+                .slice(1001),
         )
         .map_err(io::Error::other)?;
     let snapshot = cell.snapshot().map_err(io::Error::other)?;

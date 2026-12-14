@@ -4,7 +4,7 @@
  */
 import type {
   Call,
-  Cells,
+  Cell,
   exec as automatic,
   Json,
   Output,
@@ -14,11 +14,20 @@ import type {
 } from '../Cell.js'
 
 type Reply = { id: number; value: Json } | { id: number; message: string }
-type Run = automatic.Options & {
-  admit?: (call: Call) => boolean
-  onLimit?: (limit: 'operations' | 'outputBytes') => void
+/** Dispatch and resource accounting for one automatic turn and its descendants. */
+export type Batch = {
+  /** Reserve the call before dispatching any member of its batch. */
+  admit(call: Call): 'guest' | 'operations' | 'permission-denied' | undefined
+  /** Host handlers under the turn's grants. */
   routes: Readonly<Record<string, ActionHandler>>
+  /** Shared output count and borrowed Wasm budget. */
+  shared: { charges: { output: number }; tree: number }
 }
+type Run = automatic.Options &
+  Batch & {
+    onFailure?: (reason: 'guest' | 'permission-denied') => void
+    onLimit?: (limit: 'operations' | 'outputBytes') => void
+  }
 
 const encoder = new TextEncoder()
 const maxOutput = 16 << 20
@@ -131,18 +140,17 @@ function queue(options: Run) {
 }
 
 /** Keep the event loop responsive between slices and cancel unfinished work on exit. */
-export async function run(spawn: Cells['spawn'], options: Run): Promise<Result> {
+export async function run(spawn: (slice: number) => Cell, options: Run): Promise<Result> {
   const { limits, signal } = options
   signal?.throwIfAborted()
   const stored = new Map<string, Json>()
   const output: Output[] = []
-  let bytes = 0
   function fail(limit: 'operations' | 'outputBytes', message: string): Result {
     options.onLimit?.(limit)
     return { error: { message }, output, status: 'failed', stored: Object.fromEntries(stored) }
   }
   const slice = limits?.slice ?? 0
-  const cell = spawn({ ...options, limits: { ...limits, slice: slice === 0 ? 10_000 : slice } })
+  const cell = spawn(slice || 10_000)
   let work: ReturnType<typeof queue> | undefined
   let nextYield = performance.now() + 4
   try {
@@ -150,13 +158,22 @@ export async function run(spawn: Cells['spawn'], options: Run): Promise<Result> 
       const { error, events, pending, status } = cell.state
       for (const event of events) {
         // Reserve the entire batch before dispatch. The guest cannot catch a host limit.
-        if ((event.type === 'tool' || event.type === 'timer') && options.admit?.(event) === false)
-          return fail('operations', 'Action budget exhausted.')
+        if (pending.length <= 256 && (event.type === 'tool' || event.type === 'timer')) {
+          const refusal = options.admit(event)
+          if (refusal === 'operations') return fail(refusal, 'Action budget exhausted.')
+          if (refusal) {
+            options.onFailure?.(refusal)
+            const error = { message: 'Tool call refused.' }
+            return { error, output, status: 'failed', stored: Object.fromEntries(stored) }
+          }
+        }
         options.onEvent?.(event)
         if (event.type === 'text' || event.type === 'image') {
           const value = event.type === 'text' ? event.text : event.dataUrl
-          bytes += Math.max(1, encoder.encode(value).length)
-          if (bytes > maxOutput) return fail('outputBytes', 'Output exceeds 16 MiB.')
+          const bytes = Math.max(1, encoder.encode(value).length)
+          if (bytes > maxOutput - options.shared.charges.output)
+            return fail('outputBytes', 'Output exceeds 16 MiB.')
+          options.shared.charges.output += bytes
           output.push(event)
         }
         if (event.type === 'store') stored.set(event.key, event.value)

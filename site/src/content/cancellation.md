@@ -14,33 +14,30 @@ import { Sandbox } from 'zembed'
 
 await using sandbox = await Sandbox.create()
 const stop = new AbortController()
-const run = sandbox.js.exec({
-  signal: stop.signal,
-  source: 'for (;;) {}',
-})
+const run = sandbox.js.exec('for (;;) {}', { signal: stop.signal })
 stop.abort()
 console.log((await run).status)
-console.log((await sandbox.js.exec({ source: 'text(1)' })).status)
+console.log((await sandbox.js.exec('text(1)')).status)
 ```
 
 ```zig
 // Cancel the task rather than closing its owner.
 var run = try init.io.concurrent(sdk.Sandbox.JavaScript.exec, .{
-    sandbox.js, .{ .source = "for (;;) {}" },
+    sandbox.js, "for (;;) {}", .{},
 });
 if (run.cancel(init.io)) |receipt| {
     var result = receipt;
     defer result.deinit();
     std.debug.assert(result.status == .cancelled);
 } else |err| if (err != error.Canceled) return err;
-var next = try sandbox.js.exec(.{ .source = "text(1)" });
+var next = try sandbox.js.exec("text(1)", .{});
 defer next.deinit();
 std.debug.assert(next.status == .exited);
 ```
 
 ```rust
 // A ready future cancels only the first run.
-let first = sandbox.js.exec(sandbox::Exec::from("for (;;) {}").cancel(std::future::ready(()))).await?;
+let first = sandbox.js.exec_with("for (;;) {}", sandbox::Exec::default().cancel(std::future::ready(()))).await?;
 assert_eq!(first.status, sandbox::Outcome::Cancelled);
 let next = sandbox.js.exec("text(1)").await?;
 assert_eq!(next.status, sandbox::Outcome::Exited(0));

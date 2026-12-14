@@ -50,12 +50,12 @@ describe('scope', () => {
     for (const path of ['/work/src2/x', '../src/x', '/work/src/../../etc/hosts', '/workbench/x'])
       await expect(os.fs.readFile({ path })).rejects.toThrow(denied)
     await expect(view.fs.edit({ file, oldText: 'A', newText: 'Z' })).rejects.toThrow(denied)
-    await expect(view.js.exec({ source: 'text(1)' })).rejects.toThrow(denied)
+    await expect(view.js.exec('text(1)')).rejects.toThrow(denied)
     expect(() => view.scope({ permissions: { read: ['/work/src'] } })).toThrow(denied)
     const js = os.scope({ tools: ['js'] })
     expect(() => js.scope({ tools: ['fs'] })).toThrow(denied)
     await expect(js.fs.readFile({ path: 'x' })).rejects.toThrow(denied)
-    expect(await js.js.exec({ source: 'text(typeof globalThis.fs)' })).toStrictEqual({
+    expect(await js.js.exec('text(typeof globalThis.fs)')).toStrictEqual({
       code: 0,
       output: [{ text: 'undefined', type: 'text' }],
       status: 'exited',

@@ -184,12 +184,12 @@ export type Cells = {
   /** Create or resume a realm for sequential turns. */
   session: {
     /** Allocate a fixed heap and initialize the realm. */
-    create(options?: Omit<spawn.Options, 'language' | 'source'>): Session
+    create(options?: Omit<spawn.Options, 'language'>): Session
     /** Resume a checkpoint without dispatch. Rebind grants from a trusted journal only. */
     restore(options: Restore): Session
   }
   /** Execute the module until it pauses, waits, or ends. */
-  spawn(options: spawn.Options): Cell
+  spawn(source: string, options?: spawn.Options): Cell
 }
 
 type Restore = {
@@ -201,7 +201,7 @@ type Restore = {
   snapshot: Uint8Array
 }
 
-type Turn = Pick<spawn.Options, 'language' | 'source'> & {
+type Turn = Pick<spawn.Options, 'language'> & {
   /** Restrict fuel within the session caps. Heap size stays fixed. */
   limits?: Omit<Limits, 'memoryBytes'>
 }
@@ -220,7 +220,10 @@ export type Session = {
   /** Active manual or restored turn, or undefined when idle. */
   readonly current: Cell | undefined
   /** Drive one turn exclusively. Its tool grants also restrict nested actions. */
-  exec(options: Turn & Pick<exec.Options, 'onEvent' | 'tools' | 'signal'>): Promise<Result>
+  exec(
+    source: string,
+    options?: Turn & Pick<exec.Options, 'onEvent' | 'tools' | 'signal'>,
+  ): Promise<Result>
   /** Remove the matching name and function, if present. */
   off: ListenerAction<void>
   /**
@@ -235,7 +238,7 @@ export type Session = {
   /** Copy the realm while idle, paused or waiting. */
   snapshot(): Uint8Array
   /** Begin a manual turn. Another turn must wait until this one ends. */
-  spawn(options: Turn): Cell
+  spawn(source: string, options?: Turn): Cell
 }
 
 /** Options for manual execution. */
@@ -250,8 +253,6 @@ export declare namespace spawn {
     limits?: Limits
     /** Omit to inherit the tool's built-in grants. An empty object removes access. */
     sandbox?: Sandbox
-    /** Module source with optional top-level await. */
-    source: string
     /** Room for additional writes. @default 1048576 */
     storageBytes?: number
     /** Initial values for load. */

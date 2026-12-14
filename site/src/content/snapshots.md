@@ -11,9 +11,7 @@ Authorize each manual request before dispatch.
 import { Sandbox } from 'zembed'
 
 await using sandbox = await Sandbox.create()
-const cell = sandbox.js.spawn({
-  source: `text(await tools.lookup('Ada'))`,
-})
+const cell = sandbox.js.spawn(`text(await tools.lookup('Ada'))`)
 const snapshot = (() => {
   try {
     if (cell.state.status !== 'waiting')
@@ -29,9 +27,7 @@ console.log(snapshot.byteLength)
 
 ```zig
 // Capture the wait in a host buffer.
-var cell = try sandbox.js.spawn(.{
-    .source = "text(await tools.lookup('Ada'))",
-});
+var cell = try sandbox.js.spawn("text(await tools.lookup('Ada'))", .{});
 defer cell.deinit();
 var bytes: std.Io.Writer.Allocating = .init(init.gpa);
 defer bytes.deinit();

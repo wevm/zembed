@@ -15,8 +15,8 @@ import { Sandbox } from 'zembed'
 await using sandbox = await Sandbox.create()
 const session = sandbox.js.session.create()
 try {
-  await session.exec({ source: 'globalThis.n = 41' })
-  console.log((await session.exec({ source: 'text(++n)' })).output)
+  await session.exec('globalThis.n = 41')
+  console.log((await session.exec('text(++n)')).output)
 } finally {
   session.close()
 }
@@ -26,9 +26,9 @@ try {
 // Both modules use one session.
 var session = try sandbox.js.session.create(.{});
 defer session.deinit();
-var first = try session.exec(.{ .source = "globalThis.n = 41" });
+var first = try session.exec("globalThis.n = 41", .{});
 defer first.deinit();
-var second = try session.exec(.{ .source = "text(++n)" });
+var second = try session.exec("text(++n)", .{});
 defer second.deinit();
 std.debug.print("{s}\n", .{second.output[0].text});
 ```
@@ -54,9 +54,7 @@ await using sandbox = await Sandbox.create()
 const session = sandbox.js.session.create()
 const snapshot = await (async () => {
   try {
-    const first = await session.exec({
-      source: 'let n = 41; globalThis.next = () => ++n',
-    })
+    const first = await session.exec('let n = 41; globalThis.next = () => ++n')
     if (first.status === 'failed') throw Error(first.error.message)
     return session.snapshot()
   } finally {
@@ -65,7 +63,7 @@ const snapshot = await (async () => {
 })()
 const resumed = sandbox.js.session.restore({ snapshot })
 try {
-  console.log((await resumed.exec({ source: 'text(next())' })).output)
+  console.log((await resumed.exec('text(next())')).output)
 } finally {
   resumed.close()
 }
@@ -78,15 +76,13 @@ defer bytes.deinit();
 {
     var session = try sandbox.js.session.create(.{});
     defer session.deinit();
-    var first = try session.exec(.{
-        .source = "let n = 41; globalThis.next = () => ++n",
-    });
+    var first = try session.exec("let n = 41; globalThis.next = () => ++n", .{});
     defer first.deinit();
     try session.snapshot(&bytes.writer);
 }
 var resumed = try sandbox.js.session.restore(bytes.written());
 defer resumed.deinit();
-var result = try resumed.exec(.{ .source = "text(next())" });
+var result = try resumed.exec("text(next())", .{});
 defer result.deinit();
 std.debug.print("{s}\n", .{result.output[0].text});
 ```

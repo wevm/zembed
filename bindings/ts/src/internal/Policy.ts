@@ -1,13 +1,14 @@
 /** Resolve host permissions before a guest can emit its first event. @module */
 import * as Errors from '../Errors.js'
 import type { CellOptions, exec, Json, Sandbox, ActionHandler } from '../Cell.js'
+import type { Batch } from './Driver.js'
 
 /** One tool's captured policy and owner lifetime. */
 export type Defaults = CellOptions & {
   /** Owner cancellation also interrupts a running session. */
   signal: AbortSignal
   /** Bind tool calls to one turn's grants and budget. */
-  routes(tools?: readonly string[]): Readonly<Record<string, ActionHandler>>
+  routes(options: exec.Options): Batch
 }
 
 function deny(): never {
@@ -124,10 +125,11 @@ export function resolve(base: Defaults, input: exec.Options): exec.Options {
 }
 
 /** Keep HTTPS tied to the session's narrowed policy. */
-export function routes(base: Defaults, tools?: readonly string[]) {
-  const handlers = base.routes(tools)
+export function routes(base: Defaults, options: exec.Options) {
+  const batch = base.routes(options)
   const net = base.sandbox?.net
-  return net ? { ...handlers, __zembedFetch: network(net.allow) } : handlers
+  if (net) batch.routes = { ...batch.routes, __zembedFetch: network(net.allow) }
+  return batch
 }
 
 function network(allow: readonly string[]): ActionHandler {

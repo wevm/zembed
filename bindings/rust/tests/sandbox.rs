@@ -103,15 +103,161 @@ fn nested_tools_keep_the_callers_roots_and_grants() -> Result<(), sandbox::HostE
         wait(restricted.invoke("market.read", path))?,
         json!("denied")
     );
-    let input = sandbox::Exec::from("text(await sandbox.market.read({path:'price'}))")
-        .tools(vec!["market".into(), "js".into()]);
     assert_eq!(
-        wait(owner.js.exec(input))?,
+        wait(owner.js.exec_with(
+            "text(await sandbox.market.read({path:'price'}))",
+            sandbox::Exec::default().tools(vec!["market".into(), "js".into()])
+        ))?,
         sandbox::Receipt {
             status: sandbox::Outcome::Exited(0),
             output: vec![Output::Text("denied".into())],
         }
     );
+    Ok(())
+}
+
+#[test]
+fn nested_modules_inherit_grants_and_start_fresh() -> Result<(), Box<dyn std::error::Error>> {
+    let owner = Sandbox::with_tool(
+        sandbox::tool("market").action("price", |_, _| async { Ok(json!(42)) }),
+    )?;
+    let mut session = owner.js.new_session()?;
+    let source = r"{
+        globalThis.secret = 1;
+        const script = 'text([typeof secret, await sandbox.market.price()])';
+        const ok = await sandbox.js.exec(script);
+        const denied = await sandbox.js.exec(script, {tools:['js']});
+        const failed = await sandbox.js.exec('throw 1');
+        const limited = await sandbox.js.exec('for (;;) {}', {limits:{fuel:10000}});
+        text([ok.status, ok.code, ok.output[0].type, ok.output[0].text,
+            denied.status, denied.reason, failed.status, failed.reason,
+            limited.status, limited.limit]);
+    }";
+    let expected = Output::Text(
+        json!([
+            "exited",
+            0,
+            "text",
+            r#"["undefined",42]"#,
+            "failed",
+            "permission-denied",
+            "failed",
+            "guest",
+            "limited",
+            "fuel"
+        ])
+        .to_string(),
+    );
+    assert_eq!(
+        wait(owner.js.exec(source))?,
+        sandbox::Receipt {
+            status: sandbox::Outcome::Exited(0),
+            output: vec![expected.clone()]
+        }
+    );
+    for _ in 0..2 {
+        assert_eq!(
+            wait(session.exec(source))?,
+            ExecResult {
+                status: Status::Done,
+                output: vec![expected.clone()],
+                stored: zembed::Stored::new(),
+                error: None,
+            }
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn child_validation_precedes_guest_effects() -> Result<(), sandbox::HostError> {
+    let owner = Sandbox::new()?;
+    let source = "await sandbox.fs.writeText({path:'marker',text:'bad'})";
+    for input in [
+        json!({"source":source,"tools":null}),
+        json!({"source":source,"limits":{"fuel":1.1}}),
+        json!({"source":source,"limits":{"unknown":1}}),
+        json!({"source":source,"unknown":true}),
+        json!({"source":false}),
+    ] {
+        assert_eq!(
+            wait(owner.invoke("js.exec", input)),
+            Err(sandbox::HostError::Unsupported)
+        );
+    }
+    assert_eq!(
+        wait(owner.js.exec(
+            "text('before'); await Promise.all([
+                sandbox.fs.writeText({path:'marker',text:'bad'}),
+                sandbox.js.exec('text(42)', {limits:{fuel:0}})
+            ])"
+        ))?,
+        sandbox::Receipt {
+            status: sandbox::Outcome::Failed(sandbox::Reason::Guest),
+            output: vec![],
+        }
+    );
+    assert_eq!(
+        owner.fs.read_text("marker", None),
+        Err(sandbox::HostError::NotFound)
+    );
+    let small = owner.scope(sandbox::Scope {
+        limits: sandbox::Limits {
+            memory_bytes: Some(2 << 20),
+            fuel: Some(100_000),
+        },
+        ..Default::default()
+    })?;
+    assert_eq!(
+        wait(
+            small
+                .js
+                .exec("text((await sandbox.js.exec('text(42)')).limit)")
+        )?,
+        sandbox::Receipt {
+            status: sandbox::Outcome::Exited(0),
+            output: vec![Output::Text("memoryBytes".into())]
+        }
+    );
+    Ok(())
+}
+
+#[test]
+fn scoped_js_and_guest_js_each_consume_one_level() -> Result<(), sandbox::HostError> {
+    let owner = Sandbox::with_tool(sandbox::tool("market").action(
+        "depth",
+        |call, _| async move {
+            if call.id < 14 {
+                return call
+                    .sandbox
+                    .invoke("market.depth", json!(null))
+                    .await
+                    .map_err(|e| e.to_string().into());
+            }
+            // The handler enters level 15, then the guest enters 16 and attempts 17.
+            let result = call
+                .sandbox
+                .js
+                .exec(
+                    r#"
+                        text((await sandbox.js.exec('text(42)')).output[0].text);
+                        const source = "await sandbox.js.exec('text(0)')";
+                        text((await sandbox.js.exec(source)).limit);
+                    "#,
+                )
+                .await
+                .map_err(|e| e.to_string())?;
+            assert_eq!(
+                result,
+                sandbox::Receipt {
+                    status: sandbox::Outcome::Exited(0),
+                    output: vec![Output::Text("42".into()), Output::Text("operations".into())]
+                }
+            );
+            Ok(json!(call.id))
+        },
+    ))?;
+    assert_eq!(wait(owner.invoke("market.depth", json!(null)))?, json!(14));
     Ok(())
 }
 
@@ -145,9 +291,23 @@ fn nested_actions_share_one_budget() -> Result<(), sandbox::HostError> {
                 .await
                 .map_err(|e| e.to_string().into())
         });
-    let owner = Sandbox::create_lite(sandbox::Create::default().tools(vec![tool]))?;
+    let owner =
+        Sandbox::create_lite(sandbox::Create::default().tools(vec![tool, sandbox::javascript()]))?;
     assert_eq!(wait(owner.invoke("market.batch", json!(null)))?, json!(256));
     assert_eq!(wait(owner.invoke("market.depth", json!(null)))?, json!(16));
+    // One child and its 255 calls leave no room for a sibling in the parent.
+    assert_eq!(
+        wait(owner.js.exec(
+            "const result = await sandbox.js.exec(`
+            for (let i = 0; i < 255; i++) await sandbox.market.echo(i)
+        `);
+        text(result.status); await sandbox.market.echo(256)"
+        ))?,
+        sandbox::Receipt {
+            status: sandbox::Outcome::Limited(sandbox::Limit::Operations),
+            output: vec![Output::Text("exited".into())]
+        }
+    );
     // The JSON quotes put the input and its echo four bytes over 64 MiB.
     let large = zembed::Value::String("x".repeat(32 << 20));
     assert_eq!(
@@ -325,7 +485,8 @@ fn reuse_discards_guest_state_and_preserves_order() -> Result<(), Box<dyn std::e
         .spawn("globalThis.x=7; store('n',9); await tools.left(3)")?;
     assert_eq!(prior.state().status, Status::Waiting);
     let mut next = sandbox.js.spawn_reusing(
-        SpawnOptions::from("store('n',typeof x+typeof load('n')); text(await tools.right(4))"),
+        "store('n',typeof x+typeof load('n')); text(await tools.right(4))",
+        SpawnOptions::default(),
         Some(prior),
     )?;
     let call = Call::Tool {
@@ -350,7 +511,8 @@ fn reuse_discards_guest_state_and_preserves_order() -> Result<(), Box<dyn std::e
         [Event::Output(Output::Text("42".into()))]
     );
     let limited = sandbox.js.spawn_reusing(
-        SpawnOptions::from("for (let i=0;i<100;i++) text(i)").slice(1),
+        "for (let i=0;i<100;i++) text(i)",
+        SpawnOptions::default().slice(1),
         Some(next),
     )?;
     assert_eq!(limited.state().status, Status::Paused);
@@ -364,8 +526,8 @@ fn drain_single_effects_across_reuse() -> Result<(), Box<dyn std::error::Error>>
     for label in ["é", "😃"] {
         let tools = serde_json::value::to_raw_value(&json!([label]))?;
         let mut cell = sandbox.js.spawn_reusing(
-            SpawnOptions::from(r#"store('k', await tools['a"b']({label: ALL_TOOLS[0]}))"#)
-                .all_tools(&tools),
+            r#"store('k', await tools['a"b']({label: ALL_TOOLS[0]}))"#,
+            SpawnOptions::default().all_tools(&tools),
             previous,
         )?;
         let events: Vec<_> = cell.drain_events().collect();
@@ -396,18 +558,19 @@ fn drain_single_effects_across_reuse() -> Result<(), Box<dyn std::error::Error>>
 #[test]
 fn wait_restore_and_reject() -> Result<(), Box<dyn std::error::Error>> {
     let sandbox = Sandbox::new()?;
-    let mut cell = sandbox.js.spawn(SpawnOptions {
-        language: Language::Ts,
-        stored: [("n".into(), json!(3))].into(),
-        ..SpawnOptions::from(
-            r"
+    let mut cell = sandbox.js.spawn_with(
+        r"
             const n: number = load('n'); text(n); store('n', n+1);
             const a = tools.a({n}); yield_control();
             const timer = setTimeout(() => text('bad'), 55); clearTimeout(timer);
             const b = tools.b().catch(e => e.message); text([await a, await b]);
         ",
-        )
-    })?;
+        SpawnOptions {
+            language: Language::Ts,
+            stored: [("n".into(), json!(3))].into(),
+            ..Default::default()
+        },
+    )?;
     let a = Call::Tool {
         id: 1,
         tool: "a".into(),
@@ -460,12 +623,10 @@ fn wait_restore_and_reject() -> Result<(), Box<dyn std::error::Error>> {
 #[test]
 fn paused_restore_recovers_outstanding_sibling() -> Result<(), Box<dyn std::error::Error>> {
     let sandbox = Sandbox::new()?;
-    let mut cell = sandbox.js.spawn(
-        SpawnOptions::from(
-            "text('once'); const b=tools.b(); await tools.a();
+    let mut cell = sandbox.js.spawn_with(
+        "text('once'); const b=tools.b(); await tools.a();
              for(let i=0;i<5000;i++){} text(await b)",
-        )
-        .slice(1000),
+        SpawnOptions::default().slice(1000),
     )?;
     assert_eq!(cell.state().status, Status::Waiting);
     assert_eq!(cell.resolve(2, json!(null))?.status, Status::Paused);
@@ -541,18 +702,20 @@ fn machine_scopes_and_stops() -> Result<(), sandbox::HostError> {
         Err(sandbox::HostError::Denied)
     ));
     assert_eq!(
-        wait(view.js.exec(sandbox::Exec {
-            tools: Some(vec![]),
-            source: "text(42)",
-            ..Default::default()
-        })),
+        wait(view.js.exec_with(
+            "text(42)",
+            sandbox::Exec {
+                tools: Some(vec![]),
+                ..Default::default()
+            }
+        )),
         Err(sandbox::HostError::Denied)
     );
     assert_eq!(
-        wait(
-            view.js
-                .exec(sandbox::Exec::from("await sandbox.market.price()").tools(vec!["js".into()]))
-        )?,
+        wait(view.js.exec_with(
+            "await sandbox.market.price()",
+            sandbox::Exec::default().tools(vec!["js".into()])
+        ))?,
         sandbox::Receipt {
             status: sandbox::Outcome::Failed(sandbox::Reason::PermissionDenied),
             output: vec![],
@@ -602,13 +765,16 @@ fn machine_limits_differ_from_guest_errors() -> Result<(), sandbox::HostError> {
     })?;
     for memory in [(2 << 20) - 1, (2 << 20) + 1] {
         assert_eq!(
-            wait(bare.js.exec(sandbox::Exec {
-                limits: sandbox::Limits {
-                    memory_bytes: Some(memory),
+            wait(bare.js.exec_with(
+                "",
+                sandbox::Exec {
+                    limits: sandbox::Limits {
+                        memory_bytes: Some(memory),
+                        ..Default::default()
+                    },
                     ..Default::default()
-                },
-                ..Default::default()
-            })),
+                }
+            )),
             Err(sandbox::HostError::Limit)
         );
     }
@@ -675,7 +841,11 @@ fn revoke_only_wakes_the_selected_subtree() -> Result<(), sandbox::HostError> {
     thread::scope(|scope| {
         scope.spawn(|| {
             assert_eq!(
-                wait(child.js.exec("await sandbox.market.hold()")),
+                wait(
+                    child
+                        .js
+                        .exec("await sandbox.js.exec('await sandbox.market.hold()')")
+                ),
                 Ok(sandbox::Receipt {
                     status: sandbox::Outcome::Cancelled,
                     output: vec![]
@@ -817,10 +987,7 @@ fn machine_close_interrupts_a_wait() -> Result<(), sandbox::HostError> {
         owner.close();
         owner.close();
     });
-    assert_eq!(
-        wait(view.js.exec(sandbox::Exec::default())),
-        Err(sandbox::HostError::Closed)
-    );
+    assert_eq!(wait(view.js.exec("")), Err(sandbox::HostError::Closed));
     Ok(())
 }
 
@@ -840,7 +1007,10 @@ fn session_listeners_detach_and_release_captures() -> Result<(), Box<dyn std::er
     };
     let first = session.on(zembed::EventKind::Text, observe('a'));
     let second = session.on(zembed::EventKind::All, observe('b'));
-    wait(session.exec(ExecOptions::from("store('x', 1); text(2)").on_event(observe('c'))))?;
+    wait(session.exec_with(
+        "store('x', 1); text(2)",
+        ExecOptions::default().on_event(observe('c')),
+    ))?;
     drop(first);
     wait(session.exec("text(3)"))?;
     drop(send);
@@ -876,17 +1046,16 @@ fn session_exec_preserves_bindings_and_reports_only_turn_writes()
         .create(SessionOptions::default().stored([("seed".into(), json!(3))].into()))?;
     let mut stores = Vec::new();
     let first = wait(
-        session.exec(
-            ExecOptions::from(
-                "let n: number = await sandbox.market.echo(load('seed'));
+        session.exec_with(
+            "let n: number = await sandbox.market.echo(load('seed'));
                  const bump = () => ++n; store('a', bump())",
-            )
-            .language(Language::Ts)
-            .on_event(|event| {
-                if let Event::Store { key, value } = event {
-                    stores.push((key.clone(), value.clone()));
-                }
-            }),
+            ExecOptions::default()
+                .language(Language::Ts)
+                .on_event(|event| {
+                    if let Event::Store { key, value } = event {
+                        stores.push((key.clone(), value.clone()));
+                    }
+                }),
         ),
     )?;
     assert_eq!(stores, [("a".into(), json!(4))]);
@@ -928,13 +1097,16 @@ fn session_exec_preserves_bindings_and_reports_only_turn_writes()
 fn session_restores_active_turn_without_replay() -> Result<(), Box<dyn std::error::Error>> {
     let sandbox = Sandbox::new()?;
     let mut session = sandbox.js.new_session()?;
-    let mut active = session.spawn(TurnOptions {
-        limits: TurnLimits {
-            slice: 500,
+    let mut active = session.spawn_with(
+        "let n=0; for(let i=1;i<=5000;i++) n+=i; n+=await tools.offset(1)",
+        TurnOptions {
+            limits: TurnLimits {
+                slice: 500,
+                ..Default::default()
+            },
             ..Default::default()
         },
-        ..TurnOptions::from("let n=0; for(let i=1;i<=5000;i++) n+=i; n+=await tools.offset(1)")
-    })?;
+    )?;
     assert_eq!(active.state().status, Status::Paused);
     let paused = active.snapshot()?;
     drop(active);
@@ -988,16 +1160,19 @@ fn session_exhaustion_requires_restore() -> Result<(), Box<dyn std::error::Error
         ..Default::default()
     })?;
     let before = session.snapshot()?;
-    let result = wait(session.exec(ExecOptions {
-        spawn: TurnOptions {
-            limits: TurnLimits {
-                max_checks: 100,
-                slice: 0,
+    let result = wait(session.exec_with(
+        "for(let i=0;i<50000;i++) {}",
+        ExecOptions {
+            spawn: TurnOptions {
+                limits: TurnLimits {
+                    max_checks: 100,
+                    slice: 0,
+                },
+                ..Default::default()
             },
-            ..TurnOptions::from("for(let i=0;i<50000;i++) {}")
+            ..Default::default()
         },
-        ..Default::default()
-    }))?;
+    ))?;
     assert_eq!(result.status, Status::Failed);
     assert_eq!(session.snapshot(), Err(Error::SessionUnavailable));
     assert!(matches!(session.spawn(""), Err(Error::SessionUnavailable)));
@@ -1022,10 +1197,13 @@ fn session_tools_only_narrow() -> Result<(), Box<dyn std::error::Error>> {
         (Some(vec!["js".into()]), "Unknown tool: market.echo"),
         (Some(vec!["js".into(), "market".into()]), "7"),
     ] {
-        let result = wait(session.exec(ExecOptions {
-            tools: allow,
-            ..ExecOptions::from(script)
-        }))?;
+        let result = wait(session.exec_with(
+            script,
+            ExecOptions {
+                tools: allow,
+                ..Default::default()
+            },
+        ))?;
         assert_eq!(result.status, Status::Done);
         assert_eq!(result.error, None);
         assert_eq!(result.stored, zembed::Stored::new());
@@ -1059,16 +1237,19 @@ fn machine_budgets_survive_zero_and_restore() -> Result<(), Box<dyn std::error::
     let script = "for(let i=0;i<100000;i++){} text(1)";
     for max_checks in [0, 10, Limits::default().max_checks] {
         let mut session = sandbox.js.new_session()?;
-        let result = wait(session.exec(ExecOptions {
-            spawn: TurnOptions {
-                limits: TurnLimits {
-                    max_checks,
+        let result = wait(session.exec_with(
+            script,
+            ExecOptions {
+                spawn: TurnOptions {
+                    limits: TurnLimits {
+                        max_checks,
+                        ..Default::default()
+                    },
                     ..Default::default()
                 },
-                ..TurnOptions::from(script)
+                ..Default::default()
             },
-            ..Default::default()
-        }))?;
+        ))?;
         assert_eq!(result.status, Status::Failed);
         assert_eq!(
             result.error.map(|e| e.message).as_deref(),
@@ -1083,19 +1264,25 @@ fn machine_budgets_survive_zero_and_restore() -> Result<(), Box<dyn std::error::
     let mut restored = sandbox.js.restore(&prior.snapshot()?)?;
     assert_eq!(restored.state().events, []);
     assert_eq!(restored.resolve(1, json!(null))?.status, Status::Failed);
-    let full = sandbox.js.spawn(SpawnOptions {
-        storage_bytes: 200,
-        ..SpawnOptions::from("store('x', 1)")
-    })?;
+    let full = sandbox.js.spawn_with(
+        "store('x', 1)",
+        SpawnOptions {
+            storage_bytes: 200,
+            ..Default::default()
+        },
+    )?;
     assert_eq!(full.state().status, Status::Failed);
     assert!(matches!(
-        sandbox.js.spawn(SpawnOptions {
-            limits: Limits {
-                memory_bytes: (1 << 20) - 1,
+        sandbox.js.spawn_with(
+            "",
+            SpawnOptions {
+                limits: Limits {
+                    memory_bytes: (1 << 20) - 1,
+                    ..Default::default()
+                },
                 ..Default::default()
-            },
-            ..Default::default()
-        }),
+            }
+        ),
         Err(Error::Open)
     ));
     Ok(())
@@ -1126,10 +1313,10 @@ fn synchronous_sources_follow_the_cell() -> Result<(), Box<dyn std::error::Error
         ],
         ..Default::default()
     })?;
-    let mut cell = sandbox.js.spawn(SpawnOptions::from(
+    let mut cell = sandbox.js.spawn(
         "await tools.resume(); text([Date.now(), performance.now(),
         Math.random(), crypto.getRandomValues(new Uint8Array(1))[0]])",
-    ))?;
+    )?;
     let mut restored =
         sandbox
             .js
@@ -1142,14 +1329,13 @@ fn synchronous_sources_follow_the_cell() -> Result<(), Box<dyn std::error::Error
         [Event::Output(Output::Text("[1234,17,0.25,9]".into()))]
     );
     let restricted = sandbox.js.spawn_reusing(
+        "try { crypto.getRandomValues(new Uint8Array(1)) } catch { text(Date.now()) }",
         SpawnOptions {
             sandbox: Grants {
                 bytes: Some(false),
                 ..Default::default()
             },
-            ..SpawnOptions::from(
-                "try { crypto.getRandomValues(new Uint8Array(1)) } catch { text(Date.now()) }",
-            )
+            ..Default::default()
         },
         Some(cell),
     )?;
@@ -1183,20 +1369,21 @@ fn workspace_roots_and_environment_only_narrow() -> Result<(), Box<dyn std::erro
         ],
         ..Default::default()
     })?;
-    let cell = sandbox.js.spawn(SpawnOptions {
-        sandbox: Grants {
-            env: Some(vec!["KEEP".into(), "MISSING".into()]),
-            read: Some(vec!["/".into()]),
-            write: Some(vec![]),
-            ..Default::default()
-        },
-        ..SpawnOptions::from(
-            "const fs=require('node:fs');
+    let cell = sandbox.js.spawn_with(
+        "const fs=require('node:fs');
             text([process.env.KEEP, process.env.DROP, process.env.MISSING,
                   fs.readFileSync('/work/item','utf8'), fs.existsSync('/worker')]);
             try { fs.writeFileSync('/work/item','bad') } catch { text('denied') }",
-        )
-    })?;
+        SpawnOptions {
+            sandbox: Grants {
+                env: Some(vec!["KEEP".into(), "MISSING".into()]),
+                read: Some(vec!["/".into()]),
+                write: Some(vec![]),
+                ..Default::default()
+            },
+            ..Default::default()
+        },
+    )?;
     assert_eq!(cell.state().status, Status::Done, "{:?}", cell.state());
     assert_eq!(
         cell.state().events,
@@ -1266,7 +1453,10 @@ fn output_budget_spans_reports() -> Result<(), Box<dyn std::error::Error>> {
     let mut session = sandbox.js.new_session()?;
     let result = wait(session.exec(
         "const s='x'.repeat(1048576);
-         for(let i=0;i<16;i++){text(s); await sandbox.market.next()} text('!')",
+         for(let i=0;i<16;i++){text(s); await sandbox.market.next()}
+         const child = await sandbox.js.exec('text(1)');
+         if (child.limit !== 'outputBytes') throw 'missing output cap';
+         text('!')",
     ))?;
     assert_eq!(result.status, Status::Failed);
     assert_eq!(result.output.len(), 16);
@@ -1282,16 +1472,19 @@ fn cancellation_and_limits() -> Result<(), Box<dyn std::error::Error>> {
     let sandbox = Sandbox::new()?;
     let mut first = true;
     let mut session = sandbox.js.new_session()?;
-    let result = wait(session.exec(ExecOptions {
-        cancel: Some(Box::pin(poll_fn(move |_| {
-            if std::mem::take(&mut first) {
-                Poll::Pending
-            } else {
-                Poll::Ready(())
-            }
-        }))),
-        ..ExecOptions::from("for (;;) {}")
-    }));
+    let result = wait(session.exec_with(
+        "for (;;) {}",
+        ExecOptions {
+            cancel: Some(Box::pin(poll_fn(move |_| {
+                if std::mem::take(&mut first) {
+                    Poll::Pending
+                } else {
+                    Poll::Ready(())
+                }
+            }))),
+            ..Default::default()
+        },
+    ));
     assert_eq!(result, Err(Error::Canceled));
     let mut session = sandbox.js.new_session()?;
     let result =
@@ -1309,10 +1502,13 @@ fn cancellation_and_limits() -> Result<(), Box<dyn std::error::Error>> {
         sandbox.js.spawn("setTimeout(() => {}, 4294967296)"),
         Err(Error::TimerLimit)
     ));
-    let full = sandbox.js.spawn(SpawnOptions {
-        storage_bytes: 1,
-        ..SpawnOptions::from("store('x', 1)")
-    })?;
+    let full = sandbox.js.spawn_with(
+        "store('x', 1)",
+        SpawnOptions {
+            storage_bytes: 1,
+            ..Default::default()
+        },
+    )?;
     assert_eq!(full.state().status, Status::Failed);
     assert!(
         full.state()

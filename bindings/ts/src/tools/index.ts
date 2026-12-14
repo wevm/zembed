@@ -1,5 +1,5 @@
 /** Register embedded tools without starting a cell. @module */
-import { HostError } from '../Sandbox.js'
+import { type Exec, HostError, type Result } from '../Sandbox.js'
 import type { CellOptions, Json } from '../Cell.js'
 
 /** One action can call other actions only while its caller remains active. */
@@ -8,6 +8,11 @@ export type Invocation = {
   readonly id: number
   /** Scoped actions without owner or session methods. */
   readonly sandbox: {
+    /** Run a fresh guest within the caller's grants, limits and lifetime. */
+    readonly js: {
+      /** Return a fresh execution receipt without exposing session controls. */
+      exec(source: string, options?: Exec): Promise<Result>
+    }
     /** Text operations on the caller's private volume. */
     readonly fs: {
       /** Read a UTF-8 file. */
@@ -100,7 +105,7 @@ export type JavaScript = {
  * import { javascript } from 'zembed/tools'
  *
  * await using sandbox = await Sandbox.create({ tools: [javascript()] })
- * await sandbox.js.exec({ source: 'text(6 * 7)' })
+ * await sandbox.js.exec('text(6 * 7)')
  * ```
  */
 export function javascript(options: javascript.Options = {}): JavaScript {

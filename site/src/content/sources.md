@@ -20,8 +20,8 @@ await using sandbox = await Sandbox.create({
   })],
 })
 const source = 'text([Date.now(), performance.now()])'
-console.log((await sandbox.js.exec({ source })).output)
-const cell = sandbox.js.spawn({ source })
+console.log((await sandbox.js.exec(source)).output)
+const cell = sandbox.js.spawn(source)
 try {
   console.log(cell.state.events)
 } finally {
@@ -42,9 +42,9 @@ var sandbox = try sdk.Sandbox.create(init.gpa, init.io, .{
 });
 defer sandbox.deinit();
 const source = "text([Date.now(), performance.now()])";
-var fresh = try sandbox.js.exec(.{ .source = source });
+var fresh = try sandbox.js.exec(source, .{});
 defer fresh.deinit();
-var cell = try sandbox.js.spawn(.{ .source = source });
+var cell = try sandbox.js.spawn(source, .{});
 defer cell.deinit();
 std.debug.print("{s} {s}\n", .{fresh.output[0].text, cell.state().events[0].output.text});
 ```

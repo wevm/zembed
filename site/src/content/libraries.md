@@ -18,17 +18,13 @@ import { javascript } from 'zembed/tools'
 await using sandbox = await Sandbox.create({
   tools: [javascript({ lib: ['web'] })],
 })
-const encoded = await sandbox.js.exec({
-  source: `text(new TextEncoder().encode('A')[0])`,
-})
+const encoded = await sandbox.js.exec(`text(new TextEncoder().encode('A')[0])`)
 console.log(encoded.output)
 ```
 
 ```zig
 // Build the SDK with -Dlib=web.
-var encoded = try sandbox.js.exec(.{
-    .source = "text(new TextEncoder().encode('A')[0])",
-});
+var encoded = try sandbox.js.exec("text(new TextEncoder().encode('A')[0])", .{});
 defer encoded.deinit();
 std.debug.print("{s}\n", .{encoded.output[0].text});
 ```

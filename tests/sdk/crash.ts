@@ -35,7 +35,7 @@ function append(file: string, input: string) {
 async function crash(seed: number) {
   const { cut } = schedule(seed)
   await using machine = await Sandbox.create({ tools: [javascript()] })
-  const cell = machine.js.spawn({ source: `text(await tools.append('42'))` })
+  const cell = machine.js.spawn(`text(await tools.append('42'))`)
   assert.deepEqual(cell.state, { events: [call], pending: [call], status: 'waiting' })
   const event = cell.state.events[0]
   assert.ok(event?.type === 'tool')

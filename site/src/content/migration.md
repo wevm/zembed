@@ -6,6 +6,9 @@ Replace `Os` with `Sandbox` in TypeScript, Zig and Rust. In Rust, import the `sa
 
 |Before|Now|
 |---|---|
+|`js.exec({ source, limits })`|Use `js.exec(source, { limits })`. Omit the second argument for defaults. Apply the same change to `spawn` and sessions.|
+|Zig `.spawn(.{ .source = source })`|Use `.spawn(source, .{})` or `.exec(source, .{})`.|
+|Rust `js.exec(sandbox::Exec::from(source).fuel(n))`|Use `js.exec_with(source, sandbox::Exec::default().fuel(n))`. Use `spawn_with` for manual options.|
 |Handlers in `javascript` under `tools`|Register `tool({ name: 'market', actions: { price: () => 21 } })` from `zembed/tools` beside JavaScript.|
 |Automatic guest call `tools.price()`|Call `await sandbox.market.price()` from the host or guest.|
 |Scope by tool name|Pass `tools: ['js', 'market']`. Split actions into separate tools when their grants differ.|

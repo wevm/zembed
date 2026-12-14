@@ -66,7 +66,7 @@ async function drive(host: string, options: Run): Promise<Stop> {
   if (host === 'native') return native(options)
   await using machine = await Sandbox.create({ tools: [javascript()] })
   const { snapshot, replies } = options
-  const cell = snapshot ? machine.js.restore({ snapshot }) : machine.js.spawn({ source })
+  const cell = snapshot ? machine.js.restore({ snapshot }) : machine.js.spawn(source)
   try {
     for (const reply of replies) cell.resolve(reply)
     assert.equal(cell.state.status, 'waiting')

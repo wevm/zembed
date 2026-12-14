@@ -11,12 +11,10 @@ Pass only messages the script may read. An uncaught rejection can fail the cell.
 import { Sandbox } from 'zembed'
 
 await using sandbox = await Sandbox.create()
-const request = sandbox.js.spawn({
-  source: `
+const request = sandbox.js.spawn(`
     try { await tools.lookup('Ada') }
     catch (err) { text(err.message) }
-  `,
-})
+  `)
 try {
   const call = request.state.pending[0]
   if (call?.type !== 'tool') throw Error()
@@ -31,9 +29,7 @@ try {
 
 ```zig
 // Send a public message to the guest.
-var cell = try sandbox.js.spawn(.{
-    .source = "try { await tools.lookup('Ada') } catch (e) { text(e.message) }",
-});
+var cell = try sandbox.js.spawn("try { await tools.lookup('Ada') } catch (e) { text(e.message) }", .{});
 defer cell.deinit();
 try cell.reject(.{ .id = cell.state().pending[0].id, .message = "Unavailable" });
 std.debug.print("{s}\n", .{cell.state().events[0].output.text});

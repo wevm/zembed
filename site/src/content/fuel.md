@@ -19,25 +19,20 @@ import { Sandbox } from 'zembed'
 await using sandbox = await Sandbox.create({
   limits: { fuel: 1_000_000, memoryBytes: 8 << 20 },
 })
-const result = await sandbox.js.exec({
-  limits: { fuel: 21_000 },
-  source: 'for (;;) {}',
-})
+const result = await sandbox.js.exec('for (;;) {}', { limits: { fuel: 21_000 } })
 if (result.status === 'limited') console.log(result.limit)
 ```
 
 ```zig
 // Lower the ceiling for this request only.
-var result = try sandbox.js.exec(.{
-    .source = "for (;;) {}", .limits = .{ .fuel = 21_000 },
-});
+var result = try sandbox.js.exec("for (;;) {}", .{ .limits = .{ .fuel = 21_000 } });
 defer result.deinit();
 std.debug.assert(result.status.limited == .fuel);
 ```
 
 ```rust
 // Lower the ceiling for this request only.
-let result = sandbox.js.exec(sandbox::Exec::from("for (;;) {}").fuel(21_000)).await?;
+let result = sandbox.js.exec_with("for (;;) {}", sandbox::Exec::default().fuel(21_000)).await?;
 assert_eq!(result.status, sandbox::Outcome::Limited(sandbox::Limit::Fuel));
 ```
 

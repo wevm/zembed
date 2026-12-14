@@ -13,11 +13,8 @@ import { Sandbox } from 'zembed'
 await using sandbox = await Sandbox.create()
 const session = sandbox.js.session.create()
 try {
-  await session.exec({
-    language: 'ts',
-    source: 'globalThis.total = (n: number) => n * 21',
-  })
-  console.log((await session.exec({ source: 'text(total(2))' })).output)
+  await session.exec('globalThis.total = (n: number) => n * 21', { language: 'ts' })
+  console.log((await session.exec('text(total(2))')).output)
 } finally {
   session.close()
 }
@@ -27,12 +24,9 @@ try {
 // Switch syntax without changing the realm.
 var session = try sandbox.js.session.create(.{});
 defer session.deinit();
-var first = try session.exec(.{
-    .language = .ts,
-    .source = "globalThis.total = (n: number) => n * 21",
-});
+var first = try session.exec("globalThis.total = (n: number) => n * 21", .{ .language = .ts });
 defer first.deinit();
-var next = try session.exec(.{ .source = "text(total(2))" });
+var next = try session.exec("text(total(2))", .{});
 defer next.deinit();
 std.debug.print("{s}\n", .{next.output[0].text});
 ```
@@ -41,8 +35,7 @@ std.debug.print("{s}\n", .{next.output[0].text});
 // The second turn defaults to JavaScript.
 use zembed::{ExecOptions, Language};
 let mut session = sandbox.js.new_session()?;
-session.exec(
-    ExecOptions::from("globalThis.total = (n: number) => n * 21").language(Language::Ts),
+session.exec_with("globalThis.total = (n: number) => n * 21", ExecOptions::default().language(Language::Ts),
 ).await?;
 let next = session.spawn("text(total(2))")?;
 assert_eq!(next.state().status, zembed::Status::Done);

@@ -19,15 +19,16 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     tool.sandbox.exchange = Some(Arc::new(|request| (request == "read").then(|| "ok".into())));
     let sandbox = Sandbox::with_tool(tool)?;
     for bytes in [None, Some(false)] {
-        let mut options = SpawnOptions::from(
+        let mut options = SpawnOptions::default();
+        options.sandbox.bytes = bytes;
+        options.sandbox.exchange = bytes;
+        let cell = sandbox.js.spawn_with(
             "text(performance.now());
             try { text(__zembedHost('exchange', 'read')) } catch { text('denied') }
             try { text(crypto.getRandomValues(new Uint8Array(1))[0]) }
             catch { text('denied') }",
-        );
-        options.sandbox.bytes = bytes;
-        options.sandbox.exchange = bytes;
-        let cell = sandbox.js.spawn(options)?;
+            options,
+        )?;
         let state = cell.state();
         let draw = if bytes.is_none() { "7" } else { "denied" };
         assert_eq!(state.status, Status::Done);

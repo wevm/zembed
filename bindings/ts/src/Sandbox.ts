@@ -23,12 +23,10 @@ export type Capabilities = {
   readonly languages: readonly 'js'[]
 }
 
-/** One fresh JavaScript module. */
+/** Options for a fresh JavaScript module. */
 export type Exec = Omit<Scope, 'cwd' | 'permissions'> & {
   /** Cancel before starting, between slices or during a tool wait. */
   signal?: AbortSignal
-  /** Module source with optional top-level await. */
-  source: string
 }
 
 /** Per-run ceilings. Scopes can only lower them. */
@@ -102,7 +100,7 @@ type Namespaces = {
   /** Each call starts with fresh globals, zero clocks and the same non-secret random seed. */
   readonly js: {
     /** Reject invalid requests before dispatch. Guest failures return receipts. */
-    exec(options: Exec): Promise<Result>
+    exec(source: string, options?: Exec): Promise<Result>
   }
 }
 
@@ -232,21 +230,22 @@ type Caller = {
 }
 
 const encoder = new TextEncoder()
-function budget() {
-  return { bytes: 64 << 20, calls: 256, id: 0 }
+function budget(charges = { bytes: 64 << 20, calls: 256, id: 0, output: 0 }) {
+  // Each waiting cell lends its own branch. Only the counters span all branches.
+  return { charges, tree: 0, release: undefined as (() => void) | undefined }
 }
 
 function charge(shared: Caller['budget'], value: Json) {
   const json = JSON.stringify(value)
   const bytes = /\P{ASCII}/u.test(json) ? encoder.encode(json).length : json.length
-  if (bytes > shared.bytes) return false
-  shared.bytes -= bytes
+  if (bytes > shared.charges.bytes) return false
+  shared.charges.bytes -= bytes
   return true
 }
 
 function reserve(shared: Caller['budget'], input: Json) {
-  if (!shared.calls || !charge(shared, input)) return false
-  shared.calls--
+  if (!shared.charges.calls || !charge(shared, input)) return false
+  shared.charges.calls--
   return true
 }
 
@@ -308,7 +307,7 @@ function bindAction(
     // Cancellation cannot reclaim a slot from a callback that is still running.
     if (machine.active >= 256) throw new HostError('limit')
     machine.active++
-    const id = ++shared.id
+    const id = ++shared.charges.id
     // Only an observed signal or a delegated handle needs its own cancellation source.
     let lifetime: AbortController | undefined
     let signal: AbortSignal | undefined
@@ -331,7 +330,10 @@ function bindAction(
         get sandbox() {
           if (scoped) return scoped
           const child = { budget: shared, depth, signal: childSignal() }
-          return (scoped = actions(machine, grants, child) as Invocation['sandbox'])
+          return (scoped = {
+            ...actions(machine, grants, child),
+            js: javascript(machine, grants, child),
+          } as Invocation['sandbox'])
         },
       })
       if (caller.signal.aborted || grants.revoked?.aborted) throw new HostError('closed')
@@ -341,6 +343,7 @@ function bindAction(
       machine.active--
       expired = true
       lifetime?.abort()
+      if (!parent) shared.release?.()
     }
   }
 }
@@ -361,10 +364,15 @@ function actions(machine: Machine, grants: Grants, parent?: Caller) {
   return result
 }
 
-function routes(machine: Machine, grants: Grants, admitted?: Caller['budget']) {
+function routes(
+  machine: Machine,
+  grants: Grants,
+  caller?: Pick<Caller, 'budget' | 'depth'>,
+): Driver.Batch {
   if (!grants.capabilities.languages.includes('js')) throw new HostError('denied')
   const handlers: Record<string, ActionHandler> = {}
-  const shared = admitted ?? budget()
+  const shared = budget(caller?.budget.charges)
+  const depth = caller?.depth ?? 0
   for (const { name, actions } of [
     ...machine.tools,
     { name: 'fs', actions: fileActions(grants) },
@@ -375,14 +383,90 @@ function routes(machine: Machine, grants: Grants, admitted?: Caller['budget']) {
       handlers[`${name}.${key}`] = (input, context) => {
         return invoke(input, {
           budget: shared,
-          depth: 0,
-          reserved: !!admitted,
+          depth,
+          reserved: true,
           signal: context.signal,
         })
       }
     }
   }
-  return handlers
+  handlers['js.exec'] = (input, context) => {
+    const request = guestRequest(input)
+    const parent = { budget: shared, depth, reserved: true, signal: context.signal }
+    return javascript(machine, grants, parent).exec(request.source, request.options)
+  }
+  return {
+    admit(call) {
+      // Sessions can use timers and observe unknown tool rejections in the guest.
+      if (call.type === 'timer') return caller ? 'permission-denied' : undefined
+      if (caller && !Object.hasOwn(handlers, call.name)) return 'permission-denied'
+      if (call.name === 'js.exec') {
+        try {
+          const child = restrict(grants, guestRequest(call.input).options)
+          if (!child.capabilities.languages.includes('js')) return 'permission-denied'
+        } catch (error) {
+          if (!(error instanceof HostError)) throw error
+          return error.code === 'denied' ? 'permission-denied' : 'guest'
+        }
+      }
+      if (depth >= 16 || !reserve(shared, call.input)) return 'operations'
+      return undefined
+    },
+    routes: handlers,
+    shared,
+  }
+}
+
+function guestRequest(input: Json) {
+  if (
+    !input ||
+    typeof input !== 'object' ||
+    !('source' in input) ||
+    typeof input.source !== 'string'
+  )
+    throw new HostError('unsupported')
+  keys(input, ['source', 'limits', 'tools'])
+  const { source, ...options } = input
+  // Restrict validates both optional fields before dispatch.
+  return { source, options: options as Exec }
+}
+
+function javascript(machine: Machine, grants: Grants, parent?: Caller): Namespaces['js'] {
+  return {
+    async exec(source, options = {}) {
+      if (machine.controller.signal.aborted || grants.revoked?.aborted || parent?.signal.aborted)
+        throw new HostError('closed')
+      keys(options, ['limits', 'tools', 'signal'])
+      if (
+        typeof source !== 'string' ||
+        'source' in options ||
+        (options.signal !== undefined && !(options.signal instanceof AbortSignal))
+      )
+        throw new HostError('unsupported')
+      const next = restrict(grants, options)
+      if (!next.capabilities.languages.includes('js')) throw new HostError('denied')
+      const engine = machine.engine
+      if (!engine) throw new HostError('closed')
+      const shared = parent?.budget ?? budget()
+      const depth = parent ? parent.depth + 1 : 0
+      if (parent) {
+        const { signal: _, ...input } = options
+        if (depth > 16 || (!parent.reserved && !reserve(shared, { ...input, source })))
+          throw new HostError('limit')
+        // Direct host actions have no suspended cell to lend a tree.
+        if (!shared.tree) Object.assign(shared, engine.tree(grants.limits))
+      }
+      const result = await exec(machine, {
+        ...next,
+        source,
+        signal: options.signal,
+        caller: { budget: shared, depth, signal: parent?.signal ?? machine.controller.signal },
+      })
+      if (parent && result.status !== 'cancelled' && !charge(shared, result))
+        throw new HostError('limit')
+      return result
+    },
+  }
 }
 
 function view(machine: Machine, grants: Grants): Installed {
@@ -395,20 +479,7 @@ function view(machine: Machine, grants: Grants): Installed {
       ...(files && { cwd: files.cwd, permissions: files.permissions }),
     }),
     ...(grants.files && { fs: grants.files.fs }),
-    ...(machine.engine && {
-      js: {
-        exec: async (options: Exec) => {
-          if (!machine.engine || grants.revoked?.aborted) throw new HostError('closed')
-          keys(options, ['limits', 'tools', 'signal', 'source'])
-          if (typeof options.source !== 'string') throw new HostError('unsupported')
-          return exec(machine, {
-            ...restrict(grants, options),
-            source: options.source,
-            signal: options.signal,
-          })
-        },
-      },
-    }),
+    ...(machine.engine && { js: javascript(machine, grants) }),
     scope(options) {
       if (machine.controller.signal.aborted || grants.revoked?.aborted)
         throw new HostError('closed')
@@ -429,43 +500,45 @@ function view(machine: Machine, grants: Grants): Installed {
 
 async function exec(
   machine: Machine,
-  options: Grants & { source: string; signal: AbortSignal | undefined },
+  options: Grants & { caller: Caller; source: string; signal: AbortSignal | undefined },
 ): Promise<Result> {
-  const { controller, engine } = machine
-  const { limits, source } = options
+  const { engine } = machine
+  const { caller, limits, source } = options
   if (!engine) throw new HostError('closed')
-  // Reject a missing interpreter before guest failures become execution receipts.
-  const shared = budget()
-  const handlers = routes(machine, options, shared)
-  const owner = controller.signal
+  const batch = routes(machine, options, caller)
+  const owner = caller.signal
   const scope = options.revoked ? AbortSignal.any([owner, options.revoked]) : owner
   const signal = options.signal ? AbortSignal.any([scope, options.signal]) : scope
   let limit: Extract<Result, { status: 'limited' }>['limit'] | undefined
+  let reason: Extract<Result, { status: 'failed' }>['reason'] = 'guest'
   function onLimit(value: NonNullable<typeof limit>) {
     limit = value
   }
   try {
     const { output, status } = await Driver.run(
-      () => engine.isolated({ ...limits, onLimit, source }),
+      () =>
+        engine.isolated({
+          ...limits,
+          onLimit,
+          source,
+          shared: batch.shared,
+          parent: caller.budget.tree,
+        }),
       {
-        admit(call) {
-          if (call.type === 'timer' || !Object.hasOwn(handlers, call.name))
-            throw new HostError('denied')
-          return reserve(shared, call.input)
+        ...batch,
+        onFailure(value) {
+          reason = value
         },
         onLimit,
         signal,
-        source,
-        routes: handlers,
       },
     )
     if (limit) return { limit, output, status: 'limited' }
-    if (status === 'failed') return { output, reason: 'guest', status: 'failed' }
+    if (status === 'failed') return { output, reason, status: 'failed' }
     return { code: 0, output, status: 'exited' }
   } catch (error) {
     if (signal.aborted) return { output: [], status: 'cancelled' }
-    if (error instanceof HostError && error.code === 'denied')
-      return { output: [], reason: 'permission-denied', status: 'failed' }
+    if (limit) return { limit, output: [], status: 'limited' }
     if (error instanceof Errors.HostError && error.code === 'report-limit')
       return { limit: 'outputBytes', output: [], status: 'limited' }
     throw error
@@ -484,7 +557,7 @@ async function exec(
  * await using sandbox = await Sandbox.create({
  *   tools: [tool({ name: 'market', actions: { price: () => 21 } })],
  * })
- * await sandbox.js.exec({ source: 'text(2 * await sandbox.market.price())' })
+ * await sandbox.js.exec('text(2 * await sandbox.market.price())')
  * ```
  */
 export function create<const P extends Tools = readonly []>(
@@ -636,7 +709,15 @@ async function openEngine(machine: Machine, js: JavaScript, grants: Grants) {
   const defaults = Policy.defaults({
     ...js.cells,
     signal: machine.controller.signal,
-    routes: (tools) => routes(machine, tools ? restrict(grants, { tools }) : grants),
+    routes(options) {
+      const next = options.tools ? restrict(grants, { tools: options.tools }) : { ...grants }
+      const { maxChecks, memoryBytes } = options.limits ?? {}
+      next.limits = {
+        fuel: maxChecks ? (maxChecks + 1) * 10_000 : grants.limits.fuel,
+        memoryBytes: memoryBytes ?? grants.limits.memoryBytes,
+      }
+      return routes(machine, next)
+    },
   })
   // Cell.budget includes one extra interval. Never round a sandbox ceiling up.
   const checks = Math.max(0, Math.floor(grants.limits.fuel / 10_000) - 1)
@@ -661,7 +742,7 @@ function cells(machine: Machine, grants: Grants): Cells {
       create: (input) => active().session.create(input),
       restore: (input) => active().session.restore(input),
     },
-    spawn: (input) => active().spawn(input),
+    spawn: (source, options) => active().spawn(source, options),
   }
 }
 

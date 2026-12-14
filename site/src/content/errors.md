@@ -39,18 +39,14 @@ If a run reports `The cell waits without a pending call.`, the promise has no ex
 import { Sandbox } from 'zembed'
 
 await using sandbox = await Sandbox.create()
-const failure = await sandbox.js.exec({
-  source: `text('before'); throw Error('bad input')`,
-})
+const failure = await sandbox.js.exec(`text('before'); throw Error('bad input')`)
 if (failure.status === 'failed')
   console.log(failure.output, failure.reason)
 ```
 
 ```zig
 // The receipt owns partial output until deinit.
-var failure = try sandbox.js.exec(.{
-    .source = "text('before'); throw Error('bad input')",
-});
+var failure = try sandbox.js.exec("text('before'); throw Error('bad input')", .{});
 defer failure.deinit();
 std.debug.assert(failure.status.failed == .guest);
 std.debug.assert(std.mem.eql(u8, failure.output[0].text, "before"));

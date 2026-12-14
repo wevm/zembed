@@ -15,7 +15,7 @@ Explicit native grants inherit omitted fields from the tool. Rebuild restriction
 import { Sandbox } from 'zembed'
 
 await using sandbox = await Sandbox.create()
-const original = sandbox.js.spawn({ source: `text(await tools.lookup('Ada'))` })
+const original = sandbox.js.spawn(`text(await tools.lookup('Ada'))`)
 const snapshot = (() => {
   try {
     return original.snapshot()
@@ -43,7 +43,7 @@ try {
 var bytes: std.Io.Writer.Allocating = .init(init.gpa);
 defer bytes.deinit();
 {
-    var cell = try sandbox.js.spawn(.{ .source = "text(await tools.lookup('Ada'))" });
+    var cell = try sandbox.js.spawn("text(await tools.lookup('Ada'))", .{});
     defer cell.deinit();
     try cell.snapshot(&bytes.writer);
 }

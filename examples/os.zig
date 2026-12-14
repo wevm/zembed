@@ -27,6 +27,7 @@ pub fn main(init: std.process.Init) !void {
                     .{ .name = "batch", .run = batch },
                     .{ .name = "depth", .run = depth },
                     .{ .name = "bytes", .run = bytes },
+                    .{ .name = "confirm", .run = confirm },
                 },
             }),
             sdk.tool(.{
@@ -40,9 +41,10 @@ pub fn main(init: std.process.Init) !void {
 
     // Drop jobs and private files before sharing the view.
     const view = try sandbox.scope(.{ .tools = &.{ "js", "market" } });
-    var result = try view.js.exec(.{
-        .source = "const n: number = 2; text(n * await sandbox.market.price())",
-    });
+    var result = try view.js.exec(
+        "const n: number = 2; text(n * await sandbox.market.price())",
+        .{},
+    );
     defer result.deinit();
     if (result.status != .exited or result.status.exited != 0) return error.Unexpected;
     if (result.output.len != 1 or !std.mem.eql(u8, result.output[0].text, "42"))
@@ -53,11 +55,11 @@ pub fn main(init: std.process.Init) !void {
     try stdout.interface.flush();
 
     // Two views in one cell share the same counter across a tool call.
-    var counter = try view.js.exec(.{ .source =
+    var counter = try view.js.exec(
         \\const buffer = new SharedArrayBuffer(4)
         \\Atomics.add(new Int32Array(buffer), 0, await sandbox.market.price())
         \\text(Atomics.load(new Int32Array(buffer), 0))
-    });
+    , .{});
     defer counter.deinit();
     if (counter.output.len != 1 or !std.mem.eql(u8, counter.output[0].text, "21"))
         return error.Unexpected;
@@ -76,7 +78,7 @@ fn checkClose(
     started: *std.Io.Event,
 ) !void {
     var active = try io.concurrent(sdk.Sandbox.JavaScript.exec, .{
-        sandbox.js, .{ .source = "await sandbox.jobs.hold()" },
+        sandbox.js, "await sandbox.js.exec('await sandbox.jobs.hold()')", .{},
     });
     defer if (active.cancel(io)) |receipt| {
         var owned = receipt;
@@ -89,7 +91,7 @@ fn checkClose(
     sandbox.close();
     const cancelled = try active.await(io);
     if (cancelled.status != .cancelled) return error.Unexpected;
-    if (view.js.exec(.{ .source = "text(1)" })) |_| return error.Unexpected else |err| {
+    if (view.js.exec("text(1)", .{})) |_| return error.Unexpected else |err| {
         if (err != error.Closed) return err;
     }
 }
@@ -110,7 +112,7 @@ fn checkRevocation(io: std.Io, sandbox: sdk.Sandbox, started: *std.Io.Event) !vo
     try std.testing.expectEqual(1_000_000, grants.limits.fuel);
     try std.testing.expectEqual(8 << 20, grants.limits.memory_bytes);
     var active = try io.concurrent(sdk.Sandbox.Scoped.exec, .{
-        child.js, .{ .source = "await sandbox.jobs.hold()" },
+        child.js, "await sandbox.js.exec('await sandbox.jobs.hold()')", .{},
     });
     defer if (active.cancel(io)) |receipt| {
         var owned = receipt;
@@ -124,7 +126,7 @@ fn checkRevocation(io: std.Io, sandbox: sdk.Sandbox, started: *std.Io.Event) !vo
     try std.testing.expect(cancelled.output.len == 0);
     try expectError(error.Closed, parent.scope(.{}));
     try expectError(error.Closed, child.scope(.{}));
-    try expectError(error.Closed, child.js.exec(.{ .source = "text(1)" }));
+    try expectError(error.Closed, child.js.exec("text(1)", .{}));
     try expectError(error.Closed, child.invoke(.{ .name = "market.price" }));
     var buf: [8]u8 = undefined;
     const read: sdk.Sandbox.Files.Read = .{ .path = "log", .buffer = &buf };
@@ -241,7 +243,7 @@ fn checkReuse(init: std.process.Init) !void {
     try std.testing.expectEqual(retained, allocator.allocated_bytes - allocator.freed_bytes);
     try std.testing.expectError(error.Closed, saved.view.?.invoke(invoke));
     try std.testing.expectError(error.Closed, saved.view.?.scope(.{}));
-    try std.testing.expectError(error.Closed, saved.view.?.js.exec(.{ .source = "text(1)" }));
+    try std.testing.expectError(error.Closed, saved.view.?.js.exec("text(1)", .{}));
 }
 
 fn checkScope(view: sdk.Sandbox.View) !void {
@@ -250,36 +252,35 @@ fn checkScope(view: sdk.Sandbox.View) !void {
     if (view.capabilities.tools.len != 1) return error.Unexpected;
     const disabled = try view.scope(.{ .tools = &.{} });
     if (disabled.capabilities.tools.len != 0) return error.Unexpected;
-    if (disabled.js.exec(.{ .source = "text(1)" })) |_| {
+    if (disabled.js.exec("text(1)", .{})) |_| {
         return error.Unexpected;
     } else |err| if (err != error.Denied) return err;
-    if (view.js.exec(.{ .source = "text(1)", .tools = &.{} })) |receipt| {
+    if (view.js.exec("text(1)", .{ .tools = &.{} })) |receipt| {
         var unexpected = receipt;
         unexpected.deinit();
         return error.Unexpected;
     } else |err| if (err != error.Denied) return err;
-    var once = try view.js.exec(.{
-        .source = "await sandbox.market.price()",
+    var once = try view.js.exec("await sandbox.market.price()", .{
         .tools = &.{"js"},
     });
     defer once.deinit();
     if (once.status.failed != .permission_denied) return error.Unexpected;
     const bare = try view.scope(.{ .tools = &.{"js"} });
-    var denied = try bare.js.exec(.{ .source = "await sandbox.market.price()" });
+    var denied = try bare.js.exec("await sandbox.market.price()", .{});
     defer denied.deinit();
     if (denied.status.failed != .permission_denied) return error.Unexpected;
     if (bare.scope(.{ .tools = &.{"market"} })) |_| {
         return error.Unexpected;
     } else |err| if (err != error.Denied) return err;
-    var first = try bare.js.exec(.{ .source = "globalThis.x=1" });
+    var first = try bare.js.exec("globalThis.x=1", .{});
     defer first.deinit();
-    var second = try bare.js.exec(.{ .source = "text([typeof x,Date.now(),performance.now()])" });
+    var second = try bare.js.exec("text([typeof x,Date.now(),performance.now()])", .{});
     defer second.deinit();
     if (!std.mem.eql(u8, second.output[0].text, "[\"undefined\",0,0]")) return error.Unexpected;
-    var failed = try bare.js.exec(.{ .source = "throw 'the cell ran past its step budget'" });
+    var failed = try bare.js.exec("throw 'the cell ran past its step budget'", .{});
     defer failed.deinit();
     if (failed.status.failed != .guest) return error.Unexpected;
-    var limited = try bare.js.exec(.{ .source = "for(;;){}", .limits = .{ .fuel = 21_000 } });
+    var limited = try bare.js.exec("for(;;){}", .{ .limits = .{ .fuel = 21_000 } });
     defer limited.deinit();
     if (limited.status.limited != .fuel) return error.Unexpected;
 }
@@ -296,16 +297,37 @@ fn checkTools(init: std.process.Init, sandbox: sdk.Sandbox, view: sdk.Sandbox.Vi
     try std.testing.expectEqualStrings("16", nested.value);
     const wire = try view.invoke(.{ .name = "market.bytes" });
     try std.testing.expectEqualStrings("63", wire.value);
-    var limited = try view.js.exec(.{ .source =
+    const confirmed = try view.invoke(.{ .name = "market.confirm", .input = "42" });
+    try std.testing.expectEqualStrings("42", confirmed.value);
+    var session = try sandbox.js.session.create(.{});
+    defer session.deinit();
+    var child = try session.exec(
+        \\const result = await sandbox.js.exec('text(await sandbox.market.confirm(42))')
+        \\text(result.output[0].text)
+    , .{ .tools = &.{ "js", "market" } });
+    defer child.deinit();
+    try std.testing.expect(child.status == .done);
+    try std.testing.expectEqualStrings("42", child.output[0].text);
+    // Reject the entire batch before the write when a sibling requests an invalid limit.
+    var invalid = try sandbox.js.exec(
+        \\await Promise.all([
+        \\  sandbox.fs.writeText({path: 'bad', text: 'partial'}),
+        \\  sandbox.js.exec('text(1)', {limits: {fuel: '42'}}).catch(() => 0),
+        \\])
+    , .{});
+    defer invalid.deinit();
+    try std.testing.expect(invalid.status == .failed);
+    _ = try sandbox.fs.writeFile(.{ .path = "bad", .data = "ok", .mode = .create });
+    var limited = try view.js.exec(
         \\text(await sandbox.market.batch())
         \\await sandbox.market.price()
-    });
+    , .{});
     defer limited.deinit();
     try std.testing.expect(limited.status.limited == .operations);
-    var files = try sandbox.js.exec(.{ .source =
+    var files = try sandbox.js.exec(
         \\const file = await sandbox.fs.readText({path: 'log'})
         \\await sandbox.fs.writeText({path: 'copy', text: file.text})
-    });
+    , .{});
     defer files.deinit();
     try std.testing.expect(files.status == .exited);
     var buf: [2]u8 = undefined;
@@ -315,9 +337,21 @@ fn checkTools(init: std.process.Init, sandbox: sdk.Sandbox, view: sdk.Sandbox.Vi
         .tools = &.{sdk.javascript(.{ .typescript = false })},
     });
     defer plain.deinit();
-    var typed = try plain.js.exec(.{ .source = "const n: number = 2; text(n)" });
+    var typed = try plain.js.exec("const n: number = 2; text(n)", .{});
     defer typed.deinit();
     try std.testing.expect(typed.status.failed == .guest);
+}
+
+fn confirm(_: ?*anyopaque, _: std.Io, call: sdk.Invocation) std.Io.Cancelable!sdk.Answer {
+    var result = call.sandbox.js.exec("text(2 * await sandbox.market.price())", .{}) catch |err| {
+        if (err == error.Canceled) return error.Canceled;
+        return .{ .message = @errorName(err) };
+    };
+    defer result.deinit();
+    if (result.status != .exited or result.output.len != 1 or
+        !std.mem.eql(u8, result.output[0].text, call.input))
+        return .{ .message = "Unexpected result" };
+    return .{ .value = call.input };
 }
 
 fn price(_: ?*anyopaque, _: std.Io, _: sdk.Invocation) std.Io.Cancelable!sdk.Answer {

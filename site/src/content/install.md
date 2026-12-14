@@ -17,7 +17,7 @@ Save the JavaScript example as `main.mjs` and run `node main.mjs`.
 import { Sandbox } from 'zembed'
 
 await using sandbox = await Sandbox.create()
-const result = await sandbox.js.exec({ source: 'text(6 * 7)' })
+const result = await sandbox.js.exec('text(6 * 7)')
 console.log(result.status, result.output)
 ```
 
@@ -29,7 +29,7 @@ const sdk = @import("sdk");
 pub fn main(init: std.process.Init) !void {
     var sandbox = try sdk.Sandbox.create(init.gpa, init.io, .{});
     defer sandbox.deinit();
-    var result = try sandbox.js.exec(.{ .source = "text(6 * 7)" });
+    var result = try sandbox.js.exec("text(6 * 7)", .{});
     defer result.deinit();
     std.debug.print("{s} {s}\n", .{ @tagName(result.status), result.output[0].text });
 }

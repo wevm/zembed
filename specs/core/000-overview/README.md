@@ -19,7 +19,7 @@ Host -> Sandbox.create({ tools, files, limits }) -> owner
                                      scope({ permissions, tools })
                                                        |
                                                        v
-                 fresh cell <- js.exec({ source }) <- view
+                    fresh cell <- js.exec(source) <- view
                       |                                |
                       +--> granted actions <-----------+
                       +--> private files   <-----------+

@@ -43,10 +43,10 @@ pub type EventHandler<'a> = Box<dyn FnMut(&Event) + Send + 'a>;
 
 /// Inputs and callbacks for an automatic run.
 #[derive(Default)]
-pub struct ExecOptions<'a, Input = TurnOptions<'a>> {
+pub struct ExecOptions<'a> {
     /// Inputs for the session turn.
     /// The automatic driver uses 10,000 fuel per slice when `slice` is zero.
-    pub spawn: Input,
+    pub spawn: TurnOptions,
     /// Keep only these tools for the session turn. The list must include `js`.
     pub tools: Option<Vec<String>>,
     /// Observe each effect once in emission order.
@@ -55,16 +55,7 @@ pub struct ExecOptions<'a, Input = TurnOptions<'a>> {
     pub cancel: Option<Pin<Box<dyn Future<Output = ()> + Send + 'a>>>,
 }
 
-impl<'s> From<&'s str> for ExecOptions<'_, TurnOptions<'s>> {
-    fn from(source: &'s str) -> Self {
-        Self {
-            spawn: source.into(),
-            ..Self::default()
-        }
-    }
-}
-
-impl<'a> ExecOptions<'a, TurnOptions<'_>> {
+impl<'a> ExecOptions<'a> {
     /// Choose the parser for this turn only.
     #[must_use]
     pub const fn language(mut self, language: crate::Language) -> Self {
@@ -118,10 +109,10 @@ pub(crate) async fn interrupt(
 }
 
 impl Run {
-    pub(crate) async fn drive<Input>(
+    pub(crate) async fn drive(
         &mut self,
         cell: &mut Cell,
-        mut options: ExecOptions<'_, Input>,
+        mut options: ExecOptions<'_>,
         mut listeners: Option<&mut crate::listeners::Listeners>,
     ) -> Result<ExecResult, Error> {
         let mut result = ExecResult {
@@ -131,11 +122,11 @@ impl Run {
             error: None,
         };
         let mut work = Work::default();
-        let mut room: u64 = 16 << 20;
         loop {
             // Keep the prefix before a refusal. Dispatch only after the whole report passes.
             for event in cell.state.events.drain(..) {
                 if let Event::Call(call) = &event
+                    && cell.state.pending.len() <= 256
                     && !self.admit(call)
                 {
                     return Ok(result.fail("Tool denied or operation limit exceeded."));
@@ -152,13 +143,12 @@ impl Run {
                             Output::Text(text) => text.len(),
                             Output::Image { data_url, .. } => data_url.len(),
                         };
-                        let Some(left) = room.checked_sub(size.max(1) as u64) else {
+                        if !self.output(size.max(1) as u64) {
                             self.stop = Some(crate::sandbox::Outcome::Limited(
                                 crate::sandbox::Limit::OutputBytes,
                             ));
                             return Ok(result.fail("Output exceeds 16 MiB."));
-                        };
-                        room = left;
+                        }
                         result.output.push(item);
                     }
                     Event::Store { key, value } => {
@@ -206,6 +196,7 @@ impl Run {
             {
                 return Err(Error::Timer);
             }
+            self.share(&mut cell.handle)?;
             work.dispatch(&cell.state.pending, self);
             let (id, reply) = poll_fn(|cx| work.poll(cx)).await?;
             match reply {

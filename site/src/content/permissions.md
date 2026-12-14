@@ -22,10 +22,7 @@ await using sandbox = await Sandbox.create({
 })
 const reader = sandbox.scope({ tools: ['js', 'market'] })
 const child = reader.scope({})
-const result = await child.js.exec({
-  tools: ['js'],
-  source: 'text(await sandbox.market.price())',
-})
+const result = await child.js.exec('text(await sandbox.market.price())', { tools: ['js'] })
 console.log(result.status, await child.market.price())
 reader.revoke()
 try {
@@ -52,10 +49,7 @@ var sandbox = try sdk.Sandbox.create(init.gpa, init.io, .{
 defer sandbox.deinit();
 const reader = try sandbox.scope(.{ .tools = &.{ "js", "market" } });
 const child = try reader.scope(.{});
-var result = try child.js.exec(.{
-    .tools = &.{"js"},
-    .source = "text(await sandbox.market.price())",
-});
+var result = try child.js.exec("text(await sandbox.market.price())", .{ .tools = &.{"js"} });
 defer result.deinit();
 std.debug.assert(result.status.failed == .permission_denied);
 reader.revoke();
@@ -69,8 +63,7 @@ let sandbox = Sandbox::with_tool(
 )?;
 let reader = sandbox.scope(sandbox::Scope::default().tools(vec!["js".into(), "market".into()]))?;
 let child = reader.scope(sandbox::Scope::default())?;
-let result = child.js.exec(
-    sandbox::Exec::from("text(await sandbox.market.price())").tools(vec!["js".into()]),
+let result = child.js.exec_with("text(await sandbox.market.price())", sandbox::Exec::default().tools(vec!["js".into()]),
 ).await?;
 assert_eq!(result.status, sandbox::Outcome::Failed(sandbox::Reason::PermissionDenied));
 reader.revoke();
