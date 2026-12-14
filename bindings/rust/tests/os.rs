@@ -794,26 +794,20 @@ fn machine_budgets_survive_zero_and_restore() -> Result<(), Box<dyn std::error::
 #[cfg(feature = "web")]
 #[test]
 fn synchronous_sources_follow_the_cell() -> Result<(), Box<dyn std::error::Error>> {
-    use zembed::{Clock, Grants, Sandbox};
+    use zembed::{Clock, Grants, Providers};
     let os = Os::create(os::Create {
-        programs: vec![
-            os::JavaScriptOptions {
-                sandbox: Sandbox {
-                    clock: Some(Clock {
-                        wall: Arc::new(|| 1234.0),
-                        monotonic: Arc::new(|| 17.0),
-                    }),
-                    random: Some(Arc::new(|| 0.25)),
-                    bytes: Some(Arc::new(|bytes| {
-                        bytes.fill(9);
-                        true
-                    })),
-                    ..Default::default()
-                },
-                ..Default::default()
-            }
-            .into(),
-        ],
+        providers: Providers {
+            clock: Some(Clock {
+                wall: Arc::new(|| 1234.0),
+                monotonic: Arc::new(|| 17.0),
+            }),
+            random: Some(Arc::new(|| 0.25)),
+            bytes: Some(Arc::new(|bytes| {
+                bytes.fill(9);
+                true
+            })),
+            ..Default::default()
+        },
         ..Default::default()
     })?;
     let mut cell = os.js.spawn(SpawnOptions::from(
@@ -832,7 +826,7 @@ fn synchronous_sources_follow_the_cell() -> Result<(), Box<dyn std::error::Error
     );
     let restricted = os.js.spawn_reusing(
         SpawnOptions {
-            sandbox: Grants {
+            permissions: Grants {
                 bytes: Some(false),
                 ..Default::default()
             },
@@ -852,31 +846,33 @@ fn synchronous_sources_follow_the_cell() -> Result<(), Box<dyn std::error::Error
 #[cfg(feature = "node")]
 #[test]
 fn workspace_roots_and_environment_only_narrow() -> Result<(), Box<dyn std::error::Error>> {
-    use zembed::{Grants, Sandbox};
+    use zembed::{Grants, Providers};
     let os = Os::create(os::Create {
-        programs: vec![
-            os::JavaScriptOptions {
-                sandbox: Sandbox {
-                    env: [("KEEP".into(), "yes".into()), ("DROP".into(), "no".into())].into(),
-                    read: vec!["/work".into()],
-                    write: vec!["/work".into()],
-                    fs: Some(Arc::new(|request| match request.get("path")?.as_str()? {
-                        "/work" => Some(json!({"kind":"dir"})),
-                        _ => Some(json!({"kind":"file", "data":"b2s="})),
-                    })),
-                    ..Default::default()
-                },
-                ..Default::default()
-            }
-            .into(),
-        ],
+        permissions: Some(os::Permissions {
+            env: vec!["KEEP".into()],
+            fs: Some(os::files::Permissions {
+                read: vec!["/work".into()],
+                write: vec![],
+            }),
+            ..Default::default()
+        }),
+        providers: Providers {
+            env: [("KEEP".into(), "yes".into()), ("DROP".into(), "no".into())].into(),
+            fs: Some(Arc::new(|request| match request.get("path")?.as_str()? {
+                "/work" => Some(json!({"kind":"dir"})),
+                _ => Some(json!({"kind":"file", "data":"b2s="})),
+            })),
+            ..Default::default()
+        },
         ..Default::default()
     })?;
     let cell = os.js.spawn(SpawnOptions {
-        sandbox: Grants {
-            env: Some(vec!["KEEP".into(), "MISSING".into()]),
-            read: Some(vec!["/".into()]),
-            write: Some(vec![]),
+        permissions: Grants {
+            env: Some(vec!["KEEP".into(), "DROP".into()]),
+            fs: Some(os::files::Permissions {
+                read: vec!["/".into()],
+                write: vec!["/work".into()],
+            }),
             ..Default::default()
         },
         ..SpawnOptions::from(

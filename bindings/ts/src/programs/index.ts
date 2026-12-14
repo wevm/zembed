@@ -65,8 +65,7 @@ export function javascript(options: javascript.Options = {}): JavaScript {
     typeof options !== 'object' ||
     Array.isArray(options) ||
     Object.keys(options).some(
-      (key) =>
-        !['image', 'lib', 'limits', 'module', 'sandbox', 'tools', 'typescript'].includes(key),
+      (key) => !['image', 'lib', 'limits', 'module', 'tools', 'typescript'].includes(key),
     ) ||
     (options.tools !== undefined &&
       (!options.tools || typeof options.tools !== 'object' || Array.isArray(options.tools)))

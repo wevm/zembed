@@ -13,19 +13,27 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     program.limits.max_checks = 10;
     #[cfg(feature = "node")]
     let options = {
-        program.sandbox.env = [
+        let env = [
             ("LABEL".into(), "hello".into()),
             ("OTHER".into(), "private".into()),
         ]
         .into();
-        let mut options = SessionOptions::default();
-        options.sandbox.env = Some(vec!["LABEL".into()]);
-        options
+        os::Create {
+            permissions: Some(os::Permissions {
+                env: vec!["LABEL".into()],
+                ..Default::default()
+            }),
+            providers: zembed::Providers {
+                env,
+                ..Default::default()
+            },
+            ..Default::default()
+        }
     };
     #[cfg(not(feature = "node"))]
-    let options = SessionOptions::default();
-    let os = Os::with_program(program)?;
-    let mut session = os.js.session().create(options)?;
+    let options = os::Create::default();
+    let os = Os::create(options.programs(vec![program.into()]))?;
+    let mut session = os.js.session().create(SessionOptions::default())?;
     let mut run = pin!(session.exec(if cfg!(feature = "node") {
         "text(await tools.echo(process.env.OTHER ?? process.env.LABEL))"
     } else {

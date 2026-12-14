@@ -36,13 +36,13 @@ Every session factory supports `create` and `restore`. A session supports `exec`
 |`js.exec`|Pass `source`, optional scope fields and `signal`. Await an `Os.Result`.|
 |`close()`|Owner only. Await shutdown or use `await using`.|
 
-On the owner, `javascript` accepts `tools`, `lib`, `typescript`, `module` or `image`, `sandbox` and cell `limits`. The [program declaration](https://github.com/wevm/zembed/blob/f602298/bindings/ts/src/programs/index.ts) defines these defaults.
+On the owner, `javascript` accepts `tools`, `lib`, `typescript`, `module` or `image`, and cell `limits`. Set [permissions and providers](#workspace) on `Os.create` or `Os.restore`.
 
 |Owner operation|Contract|
 |---|---|
-|`js.spawn`|Pass `source` and optionally `language`, `limits`, `allTools`, `stored`, `storageBytes` and `sandbox`. Returns a cell.|
+|`js.spawn`|Pass `source` and optionally `language`, `limits`, `allTools`, `stored`, `storageBytes` and `permissions`. Returns a cell.|
 |`js.session.create`|Same options except `source` and `language`. Returns an idle session.|
-|`js.restore`|Pass cell `snapshot` bytes and optional `limits` and `sandbox`.|
+|`js.restore`|Pass cell `snapshot` bytes and optional `limits` and `permissions`.|
 |`js.session.restore`|Same inputs for a session checkpoint. Check `current` before the next turn.|
 
 `session.spawn` takes `source`, optional `language` and turn limits (`maxChecks`, `slice`). `session.exec` adds `signal`, `onEvent` and a subset of the original handlers by name. It returns a promise for `Result`. The session fixes its heap at creation.

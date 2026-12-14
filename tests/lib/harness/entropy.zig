@@ -7,7 +7,7 @@ pub fn main(init: std.process.Init) !void {
     std.debug.assert(args.len == 2);
     var io = init.io;
     var os = try sdk.Os.create(init.gpa, io, .{
-        .programs = &.{sdk.javascript(.{ .sandbox = .{ .context = &io, .bytes = fill } })},
+        .providers = .{ .context = &io, .bytes = fill },
     });
     defer os.deinit();
     var session = try os.js.session.create(.{});

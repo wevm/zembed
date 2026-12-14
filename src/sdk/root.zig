@@ -43,7 +43,7 @@ pub const Limits = struct {
 
 /// Trusted providers for one workspace. Their context and slices must outlive every cell.
 /// Web and Node images use these providers. No process environment or filesystem leaks in.
-pub const Sandbox = struct {
+pub const Providers = struct {
     context: ?*anyopaque = null,
     cwd: ?[]const u8 = null,
     env: []const Variable = &.{},
@@ -51,8 +51,6 @@ pub const Sandbox = struct {
     /// The provider must confine symlinks and directory entries to the virtual workspace.
     /// The request and writer last only for this call.
     fs: ?*const fn (?*anyopaque, std.json.Value, *Io.Writer) bool = null,
-    read: []const []const u8 = &.{},
-    write: []const []const u8 = &.{},
     clock: ?Clock = null,
     random: ?Number = null,
     bytes: ?*const fn (?*anyopaque, []u8) bool = null,
@@ -68,8 +66,7 @@ pub const Sandbox = struct {
 /// Omitted grants inherit. Empty lists and false remove access. No grant adds a provider.
 pub const Grants = struct {
     env: ?[]const []const u8 = null,
-    read: ?[]const []const u8 = null,
-    write: ?[]const []const u8 = null,
+    fs: ?Os.Roots = null,
     clock: bool = true,
     random: bool = true,
     bytes: bool = true,
@@ -79,7 +76,8 @@ pub const Grants = struct {
 // The VM keeps this address across moves of the SDK cell. Only JSON crosses the bridge.
 const Adapter = struct {
     allocator: Allocator,
-    sandbox: Sandbox,
+    providers: Providers,
+    permissions: Os.Permissions,
     grants: Grants,
 
     fn call(
@@ -108,12 +106,12 @@ const Adapter = struct {
         input: std.json.Value,
         out: *Io.Writer,
     ) !void {
-        const s = self.sandbox;
+        const s = self.providers;
         const grants = self.grants;
         if (eql(op, "fs")) return self.workspace(input, out);
         if (eql(op, "exchange")) {
             const exchange = s.exchange orelse return error.Denied;
-            if (!grants.exchange or input != .string) return error.Denied;
+            if (!self.permissions.exchange or !grants.exchange or input != .string) return error.Denied;
             if (!exchange(s.context, input.string, out)) return error.Denied;
             return;
         }
@@ -134,6 +132,7 @@ const Adapter = struct {
             try out.print("{{\"connected\":{},\"env\":{{", .{s.fs != null});
             var comma = false;
             for (s.env) |entry| {
+                if (!Os.contains(self.permissions.env, entry.name)) continue;
                 if (grants.env) |names| {
                     for (names) |name| {
                         if (eql(name, entry.name)) break;
@@ -169,25 +168,27 @@ const Adapter = struct {
     }
 
     fn workspace(self: Adapter, input: std.json.Value, out: *Io.Writer) !void {
-        const s = self.sandbox;
+        const s = self.providers;
+        const roots = self.permissions.fs;
+        const read = if (self.grants.fs) |paths| paths.read else null;
+        const write = if (self.grants.fs) |paths| paths.write else null;
         const provider = s.fs orelse return error.Denied;
         const op = try field(input, "op");
         const rename = eql(op, "rename");
         const path = try field(input, if (rename) "from" else "path");
         if (eql(op, "read") or eql(op, "list")) {
-            if (!allowed(s.read, self.grants.read, path)) {
+            if (!allowed(roots.read, read, path)) {
                 // Traversal needs virtual ancestors, never a listing of their siblings.
                 if (eql(op, "read") and valid(path) and
-                    (ancestor(s.read, self.grants.read, path) or
-                        ancestor(s.write, self.grants.write, path)))
+                    (ancestor(roots.read, read, path) or ancestor(roots.write, write, path)))
                     return out.writeAll("{\"kind\":\"dir\"}");
                 return out.writeAll("{\"kind\":\"none\",\"entries\":[]}");
             }
         } else {
             if (!rename and !eql(op, "write") and !eql(op, "append") and
                 !eql(op, "mkdir") and !eql(op, "remove")) return error.Denied;
-            if (!allowed(s.write, self.grants.write, path)) return error.Denied;
-            if (rename and !allowed(s.write, self.grants.write, try field(input, "to")))
+            if (!allowed(roots.write, write, path)) return error.Denied;
+            if (rename and !allowed(roots.write, write, try field(input, "to")))
                 return error.Denied;
         }
         if (!provider(s.context, input, out)) return error.Denied;
@@ -318,7 +319,7 @@ pub const Options = struct {
     /// Room for writes in addition to the initial values.
     storage_bytes: ?u32 = null,
     /// A manual cell borrows these restrictions until deinit.
-    sandbox: Grants = .{},
+    permissions: Grants = .{},
 };
 
 /// The host, grants and memory stay fixed for the life of the session.
@@ -328,7 +329,7 @@ pub const SessionOptions = struct {
     stored: []const Stored = &.{},
     storage_bytes: ?u32 = null,
     host: ?Host = null,
-    sandbox: Grants = .{},
+    permissions: Grants = .{},
 };
 
 pub const TurnOptions = struct {
@@ -346,7 +347,8 @@ const CellContext = struct {
 
     const Config = struct {
         host: Host = .{},
-        sandbox: ?Sandbox = null,
+        providers: ?Providers = null,
+        permissions: Os.Permissions = .{},
         limits: Limits = .{},
         storage_bytes: ?u32 = null,
         max_report_bytes: u32 = 16 << 20,
@@ -396,7 +398,7 @@ const CellContext = struct {
             .{ storage, std.json.fmt(options.stored, .{}), options.all_tools },
         );
         defer gpa.free(context);
-        var cell = try Cell.init(scoped, try backend.Cell.open(limits), options.sandbox);
+        var cell = try Cell.init(scoped, try backend.Cell.open(limits), options.permissions);
         errdefer cell.deinit();
         if (first) |turn| {
             try cell.update(cell.raw.startWithLanguage(context, turn.source, turn.language));
@@ -509,8 +511,7 @@ pub const Sessions = struct {
     /// Use `current` to settle outstanding calls without dispatching them again.
     pub fn restore(self: Sessions, snapshot: []const u8) Error!Session {
         return self.restoreScoped(snapshot, .{
-            .read = &.{},
-            .write = &.{},
+            .fs = .{},
             .env = &.{},
             .bytes = false,
             .exchange = false,
@@ -728,9 +729,14 @@ pub const Cell = struct {
     fn init(runtime: CellContext, raw: backend.Cell, grants: Grants) Error!Cell {
         var cell: Cell = .{ .runtime = runtime, .raw = raw, .scratch = .init(runtime.allocator) };
         errdefer cell.deinit();
-        if (runtime.config.sandbox) |sandbox| {
+        if (runtime.config.providers) |providers| {
             const adapter = try runtime.allocator.create(Adapter);
-            adapter.* = .{ .allocator = runtime.allocator, .sandbox = sandbox, .grants = grants };
+            adapter.* = .{
+                .allocator = runtime.allocator,
+                .providers = providers,
+                .permissions = runtime.config.permissions,
+                .grants = grants,
+            };
             cell.adapter = adapter;
             cell.raw.setHost(adapter, Adapter.call);
         }
@@ -1170,7 +1176,14 @@ pub const Os = struct {
     };
 
     pub const Program = union(enum) { js: JavaScriptOptions, fs };
-    pub const Permissions = struct { read: Names = &.{}, write: Names = &.{} };
+    pub const Roots = struct { read: Names = &.{}, write: Names = &.{} };
+    pub const Permissions = struct {
+        read: Names = &.{},
+        write: Names = &.{},
+        fs: Roots = .{},
+        env: Names = &.{},
+        exchange: bool = false,
+    };
     pub const Seed = struct { path: []const u8, data: []const u8 };
 
     /// One Zig dispatch function serves the named tools. The machine borrows provider data.
@@ -1179,7 +1192,6 @@ pub const Os = struct {
         context: ?*anyopaque = null,
         tool: ?*const fn (?*anyopaque, Io, Call) Io.Cancelable!Answer = null,
         /// Only manual cells and sessions use these options. Fresh runs stay isolated.
-        sandbox: ?Sandbox = null,
         limits: Limits = .{},
         storage_bytes: ?u32 = null,
         max_report_bytes: u32 = 16 << 20,
@@ -1190,7 +1202,7 @@ pub const Os = struct {
     /// Each omitted list inherits its parent. An empty list disables that category.
     pub const Scope = struct {
         cwd: ?[]const u8 = null,
-        permissions: ?Permissions = null,
+        permissions: ?Roots = null,
         programs: ?Names = null,
         tools: ?Names = null,
         limits: struct { fuel: ?u64 = null, memory_bytes: ?u32 = null } = .{},
@@ -1203,6 +1215,7 @@ pub const Os = struct {
         files: []const Seed = &.{},
         cwd: ?[]const u8 = null,
         permissions: ?Permissions = null,
+        providers: ?Providers = null,
         limits: @FieldType(Scope, "limits") = .{},
     };
     pub const Exec = struct {
@@ -1325,12 +1338,16 @@ pub const Os = struct {
                 .host_tools = try copy(shared.arena.allocator(), program.tools),
             },
         };
+        const private: ?Roots = if (options.permissions) |p| blk: {
+            if (!files and p.read.len == 0 and p.write.len == 0) break :blk null;
+            break :blk .{ .read = p.read, .write = p.write };
+        } else null;
         const root = try ceiling.view(.{
             .limits = options.limits,
             .cwd = options.cwd,
-            .permissions = options.permissions,
+            .permissions = private,
         });
-        shared.js = configure(root.js, program);
+        shared.js = try configure(root.js, program, options);
         if (shared.stored) |store| try store.publish();
         return .{
             .id = if (shared.stored) |store| store.id else null,
@@ -1341,9 +1358,15 @@ pub const Os = struct {
         };
     }
 
-    fn configure(scoped: *const Scoped, program: JavaScriptOptions) JavaScript {
+    fn configure(
+        scoped: *const Scoped,
+        program: JavaScriptOptions,
+        options: Create,
+    ) Admission!JavaScript {
         const policy = scoped.policy();
         const shared = policy.shared;
+        const arena = shared.arena.allocator();
+        const permissions = options.permissions orelse Permissions{};
         // Cell.budget adds an interval. Zero means unbounded, so reject it on cell entry.
         const checks = (policy.fuel / 10_000) -| 1;
         var limits = program.limits;
@@ -1358,7 +1381,15 @@ pub const Os = struct {
                 .shared = shared,
                 .config = .{
                     .host = host,
-                    .sandbox = program.sandbox,
+                    .providers = options.providers,
+                    .permissions = .{
+                        .env = try copy(arena, permissions.env),
+                        .exchange = permissions.exchange,
+                        .fs = .{
+                            .read = try copy(arena, permissions.fs.read),
+                            .write = try copy(arena, permissions.fs.write),
+                        },
+                    },
                     .limits = limits,
                     .storage_bytes = program.storage_bytes,
                     .max_report_bytes = program.max_report_bytes,
@@ -1667,15 +1698,14 @@ pub const Os = struct {
                 .limits = options.limits,
                 .stored = options.stored,
                 .storage_bytes = options.storage_bytes,
-                .sandbox = options.sandbox,
+                .permissions = options.permissions,
             }, .{ .source = options.source, .language = options.language });
         }
 
         /// Restore outstanding calls without dispatching them or retaining the bytes.
         pub fn restore(self: *const JavaScript, snapshot: []const u8) Error!Cell {
             return self.restoreScoped(snapshot, .{
-                .read = &.{},
-                .write = &.{},
+                .fs = .{},
                 .env = &.{},
                 .bytes = false,
                 .exchange = false,
