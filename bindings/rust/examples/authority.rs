@@ -1,4 +1,9 @@
 //! Check scope inheritance and exchange restricted Node checkpoints with the other SDKs.
+#[path = "authority/forks.rs"]
+mod forks;
+#[path = "authority/jobs.rs"]
+mod jobs;
+
 use os::{
     HostError, Scope,
     files::{Commit, Permissions},
@@ -19,6 +24,11 @@ type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
 
 fn main() -> Result<()> {
     let args: Vec<_> = std::env::args().collect();
+    if args.len() == 1 {
+        jobs::run()?;
+        forks::run()?;
+        return Ok(());
+    }
     let mut out = io::stdout().lock();
     let [_, price, fuel, ambient, network] = args.as_slice() else {
         if let [_, source] = args.as_slice() {
@@ -43,6 +53,16 @@ fn main() -> Result<()> {
     files(&owner, &mut out)?;
 
     let grant = || Scope::default().tools(vec!["price".into()]);
+    let branch = owner.fork()?;
+    assert!(matches!(branch.scope(grant()), Err(HostError::Denied)));
+    for name in ["js", "sh"] {
+        let scope = Scope {
+            programs: Some(vec![name.into()]),
+            ..Scope::default()
+        };
+        assert!(matches!(branch.scope(scope), Err(HostError::Denied)));
+    }
+
     let view = owner.scope(grant())?;
     let result = run(view.js.exec(price.as_str()))?;
     assert_eq!(result.status, os::Outcome::Exited(0));

@@ -8,6 +8,10 @@ const Calls = std.atomic.Value(u32);
 
 pub fn main(init: std.process.Init) !void {
     const args = try init.minimal.args.toSlice(init.arena.allocator());
+    if (args.len == 1) {
+        try @import("authority_jobs.zig").main(init);
+        return @import("authority_forks.zig").main(init);
+    }
     if (args.len == 2) return checkpoint(init, args[1]);
     if (args.len != 5) return error.InvalidArguments;
     var buffer: [512]u8 = undefined;
@@ -32,6 +36,12 @@ pub fn main(init: std.process.Init) !void {
     defer os.deinit();
     try files(os, out);
     try python(os);
+
+    var branch = try os.fork();
+    defer branch.deinit();
+    try expectError(error.Denied, branch.scope(.{ .tools = &.{"price"} }));
+    for ([_][]const u8{ "js", "sh", "py" }) |program|
+        try expectError(error.Denied, branch.scope(.{ .programs = &.{program} }));
 
     const view = try os.scope(.{ .tools = &.{"price"} });
     var result = try view.js.exec(.{ .source = args[1] });

@@ -14,6 +14,9 @@ const loop = 'for(let i=0;i<100000;i++){}'
 const ambient = `text([process.env.ZEMBED_SAMPLE,
   require('node:fs').existsSync(${JSON.stringify(file)}), typeof fetch])`
 const network = `await fetch('https://authority.invalid/')`
+// Use a separate cell because values already copied into the guest survive a snapshot.
+const initial = `await tools.stop(process.env.ZEMBED_SAMPLE === 'green' &&
+  process.env.ZEMBED_OTHER === undefined ? 7 : 8)`
 const checkpoint = `await tools.stop(7); text([process.env.ZEMBED_SAMPLE,process.env.ZEMBED_OTHER])`
 
 // Neither denied append nor a sibling read can change A. Only the writer contributes B.
@@ -83,6 +86,11 @@ async function scopes() {
   const last = await os.fs.readText({ path })
   const output = await pipeline(os)
 
+  await using branch = await os.fork()
+  assert.throws(() => branch.scope({ tools: ['price'] }), denied)
+  for (const program of ['js', 'sh'])
+    assert.throws(() => branch.scope({ programs: [program] }), denied)
+
   const view = os.scope({ tools: ['price'] })
   const result = await view.js.exec({ source: tool })
   assert.deepEqual(result, { code: 0, output: [{ type: 'text', text: '42' }], status: 'exited' })
@@ -113,12 +121,12 @@ async function scopes() {
 
 const stop = { type: 'tool', id: 1, name: 'stop', input: 7 }
 const narrow = { env: ['ZEMBED_SAMPLE'] }
-async function wasm(snapshot?: Uint8Array) {
+async function wasm(source: string, snapshot?: Uint8Array) {
   await using os = await Os.create({
     programs: [javascript({ lib: ['node'], sandbox: { env: ['ZEMBED_SAMPLE', 'ZEMBED_OTHER'] } })],
   })
   if (!snapshot) {
-    const cell = os.js.spawn({ source: checkpoint, sandbox: narrow })
+    const cell = os.js.spawn({ source, sandbox: narrow })
     try {
       assert.equal(cell.state.status, 'waiting')
       assert.deepEqual(cell.state.events, [stop])
@@ -150,29 +158,36 @@ async function wasm(snapshot?: Uint8Array) {
 }
 
 function native(path: string) {
-  return (args: readonly string[], input: Uint8Array = new Uint8Array()) => child.execFileSync(path, args, {
-    input, maxBuffer: 8 << 20, timeout: 10_000,
-  })
+  return (args: readonly string[], input: Uint8Array = new Uint8Array()) =>
+    child.execFileSync(path, args, { input, maxBuffer: 8 << 20, timeout: 10_000 })
 }
 
 const rust = native('target/debug/examples/authority')
 const zig = native('zig-out/node/bin/sdk-authority')
+const node = native(process.execPath)
+const jobs = node(['tests/sdk/authority_jobs.ts'])
+const forks = node(['tests/sdk/authority_forks.ts'])
+assert.equal(jobs.toString().split('\n').length, 4)
+assert.equal(forks.toString().split('\n').length, 5)
+for (const host of [rust, zig]) assert.deepEqual(host([]), Buffer.concat([jobs, forks]))
+
 const args = [tool, loop, ambient, network]
 for (const [name, result] of Object.entries({
   rust: rust(args).toString(), wasm: await scopes(), zig: zig(args).toString(),
 })) assert.equal(result, expected, name)
 
 const hosts = {
-  rust: (input?: Uint8Array) => rust([checkpoint], input),
+  rust: (source: string, input?: Uint8Array) => rust([source], input),
   wasm,
-  zig: (input?: Uint8Array) => zig([checkpoint], input),
+  zig: (source: string, input?: Uint8Array) => zig([source], input),
 }
 for (const [from, start] of Object.entries(hosts)) {
-  const snapshot = await start()
+  assert.ok((await start(initial)).length > 0)
+  const snapshot = await start(checkpoint)
   assert.ok(snapshot.length > 0)
   for (const [to, restore] of Object.entries(hosts)) {
-    const result = await restore(snapshot.slice())
+    const result = await restore(checkpoint, Uint8Array.from(snapshot))
     assert.equal(Buffer.from(result).toString(), resumed, `${from} to ${to}`)
   }
 }
-process.stdout.write(`Differential (3): 17 rows per SDK, 9 snapshot pairs, 2 grants per pair.\n`)
+process.stdout.write(`Differential (3): 24 rows per SDK, 9 snapshot pairs, 2 grants per pair.\n`)
