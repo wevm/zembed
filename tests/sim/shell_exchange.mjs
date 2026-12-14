@@ -30,6 +30,10 @@ function poll(input, odd) {
   return odd ? bytes : child.stdout
 }
 
+let local = Buffer.of(0xff, 0)
+for (let i = 0; i <= 8; i++) local = poll(local, i % 2)
+assert.deepEqual(local, Buffer.from('hi'))
+
 const dir = mkdtempSync(join(tmpdir(), 'shell-exchange-'))
 const path = join(dir, 'store')
 try {

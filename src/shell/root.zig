@@ -16,6 +16,7 @@ const assert = std.debug.assert;
 
 pub const Error = runtime.Error || error{Syntax};
 pub const Options = runtime.Options;
+pub const local = @import("local.zig");
 const portable = @import("portable.zig");
 pub const Slice = portable.Request;
 pub const Step = portable.Step;

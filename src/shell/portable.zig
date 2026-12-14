@@ -128,7 +128,7 @@ const Cursor = struct {
     }
 };
 
-fn launch(state: *runtime.State, host: *pipe.Host, group: []const grammar.Command, req: Request) Error!*kernel.Job {
+pub fn launch(state: *runtime.State, host: *pipe.Host, group: []const grammar.Command, width: u32) Error!*kernel.Job {
     const gpa = state.gpa;
     host.* = .{
         .pipeline = try gpa.alloc(kernel.Stage, group.len),
@@ -146,8 +146,8 @@ fn launch(state: *runtime.State, host: *pipe.Host, group: []const grammar.Comman
     }
     const job = kernel.Job.init(gpa, &programs, .{ .name = "sh", .host = host }, .{
         .fuel = state.fuel,
-        .pipe_bytes = req.pipe_bytes,
-        .memory_bytes = req.options.memory,
+        .pipe_bytes = width,
+        .memory_bytes = state.options.memory,
     }) catch |err| switch (err) {
         error.Invalid => return error.InvalidHead,
         else => |failure| return failure,
@@ -247,7 +247,7 @@ fn step(c: *Cursor, gpa: std.mem.Allocator, cmds: []const grammar.Command, req: 
             .scratch = &.{},
         };
         var host: pipe.Host = undefined;
-        const job = try launch(&state, &host, group, req);
+        const job = try launch(&state, &host, group, req.pipe_bytes);
         defer job.deinit();
         host.id = c.id;
         if (active) try restore(job, &host, req, r);
