@@ -1,7 +1,9 @@
 //! Private Rust and Wasm driver. One exclusive handle owns each exchange buffer.
 //! All integers use little endian. Strings and byte vectors start with a u32 length.
 const std = @import("std");
-const kernel = @import("root.zig");
+const kernel = @import("kernel");
+const utils = @import("utils");
+const utility_jobs = @import("utility_jobs");
 const wasm = @import("builtin").cpu.arch.isWasm();
 const gpa = if (wasm) std.heap.wasm_allocator else std.heap.smp_allocator;
 const Bytes = []const u8;
@@ -9,6 +11,8 @@ const Invalid = error{Invalid};
 
 const Handle = struct {
     job: ?*kernel.Job,
+    file_slot: ?u32,
+    dispatched: bool,
     limits: kernel.Limits,
     buffer: [256 << 10]u8,
     names: [65536]u8,
@@ -93,6 +97,8 @@ export fn jobs_new(fuel: f64, memory_bytes: u32) ?*Handle {
     if (memory_bytes < @sizeOf(Handle) + @sizeOf(kernel.Job)) return null;
     const handle = gpa.create(Handle) catch return null;
     handle.job = null;
+    handle.file_slot = null;
+    handle.dispatched = false;
     handle.limits = .{ .fuel = @intFromFloat(fuel), .memory_bytes = memory_bytes };
     return handle;
 }
@@ -125,10 +131,20 @@ export fn jobs_start(handle: *Handle, len: u32) u32 {
     if (count > handle.programs.len) return 3;
     var names: []u8 = &handle.names;
     for (handle.programs[0..count]) |*program| {
+        const kind = r.word() catch return 1;
         const name = r.bytes() catch return 1;
         if (name.len > names.len) return 3;
         @memcpy(names[0..name.len], name);
-        program.* = .{ .name = names[0..name.len], .run = external };
+        const owned = names[0..name.len];
+        // Only a host-selected utility slot can run native code, even for a known name.
+        program.* = switch (kind) {
+            0 => .{ .name = owned, .run = external },
+            1 => if (utils.supports(owned))
+                .{ .name = owned, .run = utility_jobs.poll, .portable = true }
+            else
+                return 2,
+            else => return 1,
+        };
         names = names[name.len..];
     }
     const stage = r.stage(&handle.args[0]) catch return 1;
@@ -148,9 +164,28 @@ export fn jobs_start(handle: *Handle, len: u32) u32 {
 
 export fn jobs_next(handle: *Handle) u32 {
     const job = handle.job orelse return 2;
-    if (job.active != null) return 2;
+    if (job.active != null or handle.dispatched) return 2;
     var w = Writer{ .rest = &handle.buffer };
-    if (job.next()) |ctx| {
+    // Return control between batches even when every stage runs inside Wasm.
+    for (0..64) |_| {
+        if (handle.file_slot) |slot| {
+            const file = job.pending(slot) orelse return 2;
+            handle.dispatched = true;
+            w.word(slot);
+            w.word(file.id);
+            w.word(@backingInt(file.kind));
+            w.bytes(file.path);
+            w.bytes(file.data);
+            return 3;
+        }
+        var ctx = job.next() orelse break;
+        const program = job.programs[job.image.processes[ctx.slot].program];
+        if (program.run != external) {
+            const action = program.run(&ctx);
+            job.submit(action, ctx.used);
+            if (job.pending(ctx.slot) != null) handle.file_slot = ctx.slot;
+            continue;
+        }
         w.word(ctx.slot);
         w.word(@intFromBool(ctx.initial));
         w.word(ctx.count);
@@ -171,7 +206,7 @@ export fn jobs_next(handle: *Handle) u32 {
             .uncertain => w.word(4),
         } else w.word(0);
         return 1;
-    }
+    } else return 4;
     const result = job.wait();
     w.word(@backingInt(result.status));
     w.word(result.code orelse 0);
@@ -197,11 +232,30 @@ export fn jobs_reply(handle: *Handle, len: u32) void {
     const action = r.action(handle) catch return job.submit(.fail, 1);
     const slot = job.active orelse return;
     job.submit(if (r.rest.len == 0) action else .fail, 1);
-    if (job.pending(slot)) |file| _ = job.complete(slot, file.id, .denied);
+    if (job.pending(slot) != null) handle.file_slot = slot;
+}
+
+export fn jobs_complete(handle: *Handle, slot: u32, id: u32, tag: u32, len: u32) u32 {
+    const job = handle.job orelse return 1;
+    if (!handle.dispatched or handle.file_slot != slot or len > 65536) return 1;
+    if (tag != 1 and len != 0) return 1;
+    const reply: kernel.Reply = switch (tag) {
+        1 => .{ .ok = handle.buffer[0..len] },
+        2 => .missing,
+        3 => .denied,
+        4 => .uncertain,
+        else => return 1,
+    };
+    if (!job.complete(slot, id, reply)) return 1;
+    handle.file_slot = null;
+    handle.dispatched = false;
+    return 0;
 }
 
 export fn jobs_cancel(handle: *Handle) void {
     if (handle.job) |job| _ = job.cancel();
+    handle.file_slot = null;
+    handle.dispatched = false;
 }
 
 export fn jobs_free(handle: *Handle) void {
