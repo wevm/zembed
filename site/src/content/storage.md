@@ -9,7 +9,7 @@ import { javascript } from 'zembed/programs'
 
 await using os = await Os.create({ programs: [javascript()] })
 const session = os.js.session.create({
-  stored: { count: 41, unit: 'seats' },
+  stored: { count: 41, unit: 'files' },
 })
 try {
   const first = await session.exec({
@@ -25,7 +25,7 @@ try {
 }
 ```
 
-The first result contains only `count: 42`. The next turn emits `[42,"seats"]` and reports no writes. Merge each turn’s last write per key into the application store. Replacing everything with `first.stored` would lose `unit`.
+The first result contains only `count: 42`. The next turn emits `[42,"files"]` and reports no writes. Merge each turn’s last write per key into the application store. Replacing everything with `first.stored` would lose `unit`.
 
 > **Capacity**
 >

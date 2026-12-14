@@ -5,22 +5,26 @@
     "faq": "FAQ",
     "benchmarks": "Benchmarks"
   },
-  "OS guides": {
-    "cells": "Programs and runs",
-    "tools": "Host tools",
+  "OS": {
+    "os": "Machine and owner",
     "permissions": "Scopes and grants",
     "fuel": "Limits",
     "cancellation": "Cancellation",
     "errors": "Receipts and errors"
   },
-  "Session guides": {
-    "sessions": "Persistent sessions",
+  "Programs": {
+    "cells": "JavaScript",
     "typescript": "TypeScript",
+    "tools": "Host tools",
+    "libraries": "Libraries"
+  },
+  "JavaScript sessions": {
+    "sessions": "Persistent sessions",
     "storage": "Stored values",
     "events": "Events",
     "timers": "Timers"
   },
-  "Cell guides": {
+  "JavaScript cells": {
     "states": "Cell states",
     "slices": "Slices",
     "snapshots": "Snapshots",
@@ -29,8 +33,7 @@
     "recovery": "Recovery",
     "portability": "Portability"
   },
-  "Host environment": {
-    "libraries": "Libraries",
+  "JavaScript environment": {
     "workspace": "Files and network",
     "sources": "Clocks and data",
     "realms": "Realms",

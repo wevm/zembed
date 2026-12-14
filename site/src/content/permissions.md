@@ -1,29 +1,30 @@
 # Sharing a narrower view
 
-Let the owner reserve seats and quote prices. Give the comparison step only the lookup. A view borrows the machine and cannot close it or regain a removed tool.
+The owner can read the build log and clear it. Give the agent a view that can only read. A view borrows the machine and cannot close it or regain a removed tool.
 
 ```js
 // Remove one tool for the view and the other for one run.
 import { Os } from 'zembed'
 import { javascript } from 'zembed/programs'
 
+const lines = ['a.ts: error']
 await using os = await Os.create({
   programs: [javascript({
-    tools: { price: () => 21, reserve: () => true },
+    tools: { read: () => lines, clear: () => lines.splice(0) },
   })],
 })
-const quotes = os.scope({ tools: ['price'] })
-console.log(quotes.capabilities)
-const result = await quotes.js.exec({
-  source: 'text(await tools.price())',
+const reader = os.scope({ tools: ['read'] })
+console.log(reader.capabilities)
+const result = await reader.js.exec({
+  source: 'text(await tools.read())',
   tools: [],
 })
 console.log(result)
 ```
 
-The view reports `languages: ['js']` and `hostTools: ['price']`. The run fails with `permission-denied`. A later run on `quotes` can still call `price`.
+The view reports `languages: ['js']` and `hostTools: ['read']`. The run fails with `permission-denied` because `tools: []` removes the last tool for this run. A later run on `reader` can still call `read`.
 
-Omit `tools`, `programs` or a limit to inherit it. Pass `programs: []` to disable JavaScript. The method still exists, but `exec` rejects before the guest starts. `quotes.scope({ tools: ['reserve'] })` throws `Os.HostError` with code `denied`.
+Omit `tools`, `programs` or a limit to inherit it. Pass `programs: []` to disable JavaScript. The method still exists, but `exec` rejects before the guest starts. `reader.scope({ tools: ['clear'] })` throws `Os.HostError` with code `denied`.
 
 > **Two policies**
 >

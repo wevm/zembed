@@ -45,11 +45,11 @@ function Page() {
             <img src="/zembed.svg" width="480" height="100" alt="zembed" />
           </h1>
           <p className="lead">{Manual.description}</p>
-          {chapters.map(({ blocks, id, margin, number, title }) => (
+          {chapters.map(({ blocks, group, id, margin, number, title }) => (
             <section id={id} key={id}>
               <div>
                 <div className="line">
-                  <a href={`#${id}`}>{number}</a>
+                  <a href={`#${id}`}>{number} / {group}</a>
                   <Actions id={id} />
                 </div>
                 <h2>{title}</h2>

@@ -3,7 +3,7 @@
 Use a Rust toolchain with edition 2024 support and Zig 0.17.1 on `PATH`. The crate builds the native engine through Zig.
 
 ```sh
-# Run the quote from the zembed checkout.
+# Run the OS example from the zembed checkout.
 cargo run --example os
 ```
 

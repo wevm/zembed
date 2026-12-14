@@ -1,6 +1,6 @@
 # Why zembed
 
-An agent can compare a hundred quotes without sending a hundred prices back to the model. Give it a lookup and let a short program return just the cheapest offer. The application still decides which accounts the lookup may read.
+An agent investigating a failed build can write a short program to group errors by file. The program reads the build log through a host tool and sends only the failing files back to the model. It needs no shell or access to the rest of the workspace.
 
 The OS separates three decisions that often end up in the same tool handler.
 
@@ -10,7 +10,7 @@ The OS separates three decisions that often end up in the same tool handler.
 |How long may it run?|The machine meters [fuel and memory](#fuel). The host can cancel a slow request.|
 |What happens while it waits?|The host can save a [cell](#snapshots), release the worker and resume after approval.|
 
-For a fixed calculation, a host function may suffice. Use zembed when the agent chooses the calculation, combines several operations or needs to stop between them.
+If the application always needs the same report, a host function is enough. Use zembed when the agent decides what to compute, which tools to combine or where to pause for approval.
 
 > **Division of work**
 >

@@ -1,6 +1,8 @@
-# Programs and runs
+# JavaScript
 
-A program supplies an interpreter. A cell holds one execution of a module. Installing JavaScript once lets the host run many independent modules without reinstalling their tools.
+Install `javascript()` to run modules through `os.js`. The program supplies the interpreter, [libraries](#libraries) and [host tools](#tools). It also supports [TypeScript](#typescript) syntax for manual cells and session turns.
+
+A cell holds one execution of a module. Each call to `os.js.exec` creates a fresh cell, runs it to completion and releases it.
 
 ```js
 // Check which state crosses a run boundary.
@@ -8,9 +10,9 @@ import { Os } from 'zembed'
 import { javascript } from 'zembed/programs'
 
 await using os = await Os.create({ programs: [javascript()] })
-await os.js.exec({ source: 'globalThis.seats = 2' })
+await os.js.exec({ source: 'globalThis.count = 2' })
 const next = await os.js.exec({
-  source: 'text([typeof seats, Date.now()])',
+  source: 'text([typeof count, Date.now()])',
 })
 console.log(next.output)
 ```

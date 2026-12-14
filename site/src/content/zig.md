@@ -7,7 +7,7 @@ Use Zig 0.17.1 and expose the dependency’s `sdk` module to the host. Pass the 
 zig build examples
 ```
 
-The [OS example](https://github.com/wevm/zembed/blob/f602298/examples/os.zig) registers `price` and `hold`. These lines from `main` restrict the quote to one tool. Release the result after reading its output.
+The [OS example](https://github.com/wevm/zembed/blob/f602298/examples/os.zig) registers `price` and `hold`. These lines from `main` restrict the view to one tool. Release the result after reading its output.
 
 ```zig
     // Drop hold before sharing the view.

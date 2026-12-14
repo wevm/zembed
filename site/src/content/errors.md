@@ -1,6 +1,6 @@
 # Reading receipts and errors
 
-A fresh run returns an `Os.Result` receipt. Check `status` before using the output. A guest can print a price before it discovers a missing field.
+A fresh run returns an `Os.Result` receipt. Check `status` before using the output. A guest can emit text and then throw an exception.
 
 |Status|Meaning|
 |---|---|

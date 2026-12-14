@@ -3,27 +3,31 @@
 Register a function under the name the guest will call. The function accepts one JSON value and returns a JSON value or a promise. Validate the argument before looking up a record.
 
 ```js
-// Return only a price for the permitted product.
+// Expose the current build log and return only failing files.
 import { Os } from 'zembed'
 import { javascript } from 'zembed/programs'
 
 await using os = await Os.create({
   programs: [javascript({
     tools: {
-      price(product) {
-        if (product !== 'seat') throw Error('Unknown product')
-        return 21
+      log(build) {
+        if (build !== 'current') throw Error('Unknown build')
+        return ['a.ts: error', 'b.ts: ok', 'a.ts: error']
       },
     },
   })],
 })
-const quote = await os.js.exec({
-  source: `text(await tools.price('seat'))`,
+const result = await os.js.exec({
+  source: `
+    const log = await tools.log('current')
+    const errors = log.filter(line => line.endsWith(': error'))
+    text([...new Set(errors.map(line => line.split(':')[0]))])
+  `,
 })
-console.log(quote.output)
+console.log(result.output)
 ```
 
-The guest sees `21`. If a handler throws or rejects, the guest can catch `Tool failed`. The original host exception stays private. A call to an ungranted name instead ends a fresh run with `permission-denied`.
+The guest reads three lines and emits `["a.ts"]` once. If a handler throws or rejects, the guest can catch `Tool failed`. The original host exception stays private. A call to an ungranted name instead ends a fresh run with `permission-denied`.
 
 The handler’s second argument carries the cell-local `id` and an abort `signal`. Pass the signal to downstream requests. Keep credentials and account identity in the handler’s closure.
 

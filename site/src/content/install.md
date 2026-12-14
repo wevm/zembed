@@ -1,34 +1,28 @@
 # Getting started
 
-Suppose an agent needs a quote for two seats. It can ask for the unit price and calculate the total itself. The application keeps the price list and decides which lookups to allow.
-
-Install the TypeScript SDK with Node.js 24 or later. It includes the JavaScript interpreter as WebAssembly.
+Create a machine, install JavaScript and run a module inside it. The TypeScript SDK includes the interpreter as WebAssembly, so the machine runs inside the application without a separate process.
 
 ```sh
-# Install the SDK beside the example.
+# Install with Node.js 24 or later.
 npm install zembed@0.7.4
 ```
 
-Save this example as `quote.mjs` and run `node quote.mjs`. Each JavaScript example in this manual runs on its own.
+Save this example as `main.mjs` and run `node main.mjs`.
 
 ```js
-// Give the agent one price lookup.
+// Run JavaScript without granting access to host tools.
 import { Os } from 'zembed'
 import { javascript } from 'zembed/programs'
 
-await using os = await Os.create({
-  programs: [javascript({ tools: { price: () => 21 } })],
-})
-const result = await os.js.exec({
-  source: 'text(2 * await tools.price())',
-})
+await using os = await Os.create({ programs: [javascript()] })
+const result = await os.js.exec({ source: 'text(6 * 7)' })
 console.log(result.status, result.output)
 ```
 
-The process prints `exited` and one text item containing `42`. Only the code inside `source` runs on the embedded machine. The host runs `price` and receives the output from `text`.
+Only the code in `source` runs inside the machine. The guest calls `text` to send output to the host. Node prints `exited` and one text item containing `42`.
 
-`Os.create` returns the machine’s owner. `await using` closes it when the module ends. In a service, keep the owner alive and give each request a [narrower view](#permissions).
+Each `os.js.exec` starts with fresh globals. Use a [session](#sessions) to keep state across runs or register a [host tool](#tools) to let the guest call the application. `await using` closes the machine when the host module ends.
 
 > **Native hosts**
 >
-> The same quote runs in [Zig](#zig) and [Rust](#rust). Use the [cell process](#cli) to drive JavaScript over standard input instead.
+> Use the [Zig](#zig) or [Rust](#rust) SDK for native applications. The [cell process](#cli) accepts commands over standard input.
