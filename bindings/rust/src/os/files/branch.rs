@@ -57,6 +57,7 @@ impl Os {
             limits: Limits {
                 fuel: Some(self.js.grants.fuel),
                 memory_bytes: Some(self.js.grants.memory),
+                ..Limits::default()
             },
             ..Create::default()
         })?;

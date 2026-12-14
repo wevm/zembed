@@ -420,29 +420,49 @@ fn fork_rejects_an_oversized_record_without_truncation() -> Result<(), os::HostE
 
 #[test]
 fn fork_preserves_scope_ceilings() -> Result<(), os::HostError> {
+    let limits = os::Limits {
+        fuel: Some(100_000),
+        memory_bytes: Some(4 << 20),
+        pipe_bytes: Some(32),
+        output_bytes: Some(64),
+        io_bytes: Some(128),
+    };
     let os = Os::create(os::Create {
-        limits: os::Limits {
-            fuel: Some(100_000),
-            memory_bytes: Some(4 << 20),
-        },
+        limits,
         ..Default::default()
     })?;
     let branch = os.fork()?;
-    let scope = |fuel, memory| {
+    let scope = |limits| {
         branch.scope(os::Scope {
-            limits: os::Limits {
-                fuel: Some(fuel),
-                memory_bytes: Some(memory),
-            },
+            limits,
             ..Default::default()
         })
     };
-    scope(100_000, 4 << 20)?;
-    assert!(matches!(scope(100_001, 4 << 20), Err(os::HostError::Limit)));
-    assert!(matches!(
-        scope(100_000, (4 << 20) + 1),
-        Err(os::HostError::Limit)
-    ));
+    scope(limits)?;
+    for expanded in [
+        os::Limits {
+            fuel: Some(100_001),
+            ..limits
+        },
+        os::Limits {
+            memory_bytes: Some((4 << 20) + 1),
+            ..limits
+        },
+        os::Limits {
+            pipe_bytes: Some(33),
+            ..limits
+        },
+        os::Limits {
+            output_bytes: Some(65),
+            ..limits
+        },
+        os::Limits {
+            io_bytes: Some(129),
+            ..limits
+        },
+    ] {
+        assert!(matches!(scope(expanded), Err(os::HostError::Limit)));
+    }
     Ok(())
 }
 
@@ -455,17 +475,20 @@ fn fork_inherits_only_file_rights() -> Result<(), os::HostError> {
             write: vec!["/work/out".into()],
         }),
         programs: vec![
+            os::command("copy", |_| os::jobs::Action::Fail),
             os::JavaScriptOptions::default()
                 .tool("price", |_, _| async { Ok(json!(21)) })
                 .into(),
         ],
         ..Default::default()
     })?;
+    assert_eq!(os.capabilities().commands, ["copy"]);
     assert_eq!(os.capabilities().host_tools, ["price"]);
     let branch = os.fork()?;
     assert_eq!(
         branch.capabilities(),
         &os::Capabilities {
+            commands: vec![],
             languages: vec![],
             host_tools: vec![]
         }
@@ -750,6 +773,7 @@ fn machine_scopes_and_stops() -> Result<(), os::HostError> {
     assert_eq!(
         bare.capabilities(),
         &os::Capabilities {
+            commands: vec![],
             languages: vec!["js".into()],
             host_tools: vec![],
         }
@@ -812,6 +836,7 @@ fn machine_limits_differ_from_guest_errors() -> Result<(), os::HostError> {
         limits: os::Limits {
             fuel: Some(100_000),
             memory_bytes: Some(2 << 20),
+            ..Default::default()
         },
         ..Default::default()
     })?;

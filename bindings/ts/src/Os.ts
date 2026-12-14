@@ -1,18 +1,22 @@
 /// <reference lib="esnext.disposable" preserve="true" />
-/** Scope private files, shell scripts, JavaScript runs, cells and sessions to one owner. @module */
+/** Scope commands, private files, shell scripts and JavaScript cells to one owner. @module */
 import type { Cells, Output, Tool } from './Cell.js'
+import type { Commands } from './Command.js'
 import * as Errors from './Errors.js'
 import type { Bytes, Files, Permissions } from './Files.js'
 import type { Branch, Owner } from './Forks.js'
 import * as Driver from './internal/Driver.js'
 import * as Engine from './internal/Engine.js'
 import type * as Volume from './internal/Files.js'
+import type * as Jobs from './internal/Jobs.js'
 import * as Policy from './internal/Policy.js'
-import type { Filesystem, JavaScript, Shell as ShellProgram } from './programs/index.js'
+import type { Command, Filesystem, JavaScript, Shell as ShellProgram } from './programs/index.js'
 import type { Shell } from './Shell.js'
 
 /** Effective grants for this view. */
 export type Capabilities = {
+  /** Installed command names, absent on machines without commands. */
+  readonly commands?: readonly string[]
   /** Names of the host calls available to this view. */
   readonly hostTools: readonly string[]
   /** Interpreters this view can run. */
@@ -35,8 +39,14 @@ export type Limits = {
    * @default 10000000000
    */
   fuel?: number
-  /** Guest heap in bytes, at least 2 MiB to fit all three built-in images. @default 67108864 */
+  /** Shared transfer budget for a job and its descendants. @default 67108864 */
+  ioBytes?: number
+  /** Job memory or guest heap. JavaScript requires at least 2 MiB. @default 67108864 */
   memoryBytes?: number
+  /** Bytes to retain per command output stream. @default 65536 */
+  outputBytes?: number
+  /** Capacity of each pipe in a job, in bytes. @default 4096 */
+  pipeBytes?: number
 }
 
 /** Only the owner can close the machine. */
@@ -74,14 +84,23 @@ export type Scope = {
 }
 
 type Defaults = 'fs' | 'js'
-type Name = (Filesystem | JavaScript | ShellProgram)['name']
 type Remaining<A, B> = [] | [A] | [B] | [A, B] | [B, A]
-type Programs =
+type Builtins =
   | readonly []
   | readonly [Filesystem, ...Remaining<JavaScript, ShellProgram>]
   | readonly [JavaScript, ...Remaining<Filesystem, ShellProgram>]
   | readonly [ShellProgram, ...Remaining<Filesystem, JavaScript>]
+type Programs = readonly (Command | Filesystem | JavaScript | ShellProgram)[]
+type Valid<P extends Programs> = Extract<P[number], Command> extends never ? Builtins : Programs
+type Namespace<T> = T extends Command
+  ? 'command'
+  : T extends { name: infer N extends Name }
+    ? N
+    : never
+type Name = keyof Namespaces
 type Namespaces = {
+  /** Commands run only by registration, without access to guest tools. */
+  readonly command: Commands
   /** Private files without a JavaScript interpreter. */
   readonly fs: Files
   /** Each call starts with fresh globals, zero clocks and the same non-secret random seed. */
@@ -106,12 +125,15 @@ type Grants = {
   files?: Volume.View
   fs: boolean
   limits: Required<Limits>
+  readTmp: boolean
   shell?: readonly string[] | null
+  writeTmp: boolean
 }
 type Machine = {
   controller: AbortController
   engine: Awaited<ReturnType<typeof Engine.create>> | undefined
   fs: boolean
+  jobs?: Awaited<ReturnType<typeof Jobs.create>>
   tools: Readonly<Record<string, Tool>>
 }
 
@@ -137,26 +159,52 @@ function names(input: readonly string[], allowed: (name: string) => boolean) {
   return Object.freeze(grant)
 }
 
+// A command's /tmp belongs to its job, never to the workspace volume.
+function workspace<T extends { permissions?: Permissions }>(options: T, grants: Grants): T {
+  if (options.permissions === undefined || !grants.capabilities.commands) return options
+  keys(options.permissions, ['read', 'write'])
+  const { read = [], write = [] } = options.permissions
+  if (!Array.isArray(read) || !Array.isArray(write)) throw new HostError('unsupported')
+  const readTmp = read.includes('/tmp')
+  const writeTmp = write.includes('/tmp')
+  if ((readTmp && !grants.readTmp) || (writeTmp && !grants.writeTmp)) throw new HostError('denied')
+  grants.readTmp = readTmp
+  grants.writeTmp = writeTmp
+  const permissions = {
+    read: read.filter((root) => root !== '/tmp'),
+    write: write.filter((root) => root !== '/tmp'),
+  }
+  if (!grants.files && !grants.fs && (permissions.read.length || permissions.write.length))
+    throw new HostError('denied')
+  return { ...options, permissions }
+}
+
 function restrict(base: Grants, options: Scope): Grants {
   const { limits, programs, tools } = options
   const next = { ...base }
   if (programs !== undefined || tools !== undefined) {
-    const { hostTools, languages } = base.capabilities
+    const { commands, hostTools, languages } = base.capabilities
+    const utility = (name: string) =>
+      languages.includes('sh') && (base.shell?.includes(name) ?? base.files!.registered(name))
     const selected =
       programs === undefined
         ? undefined
         : names(programs, (name) => {
             if (name === 'fs') return base.fs
             if (name === 'js' || name === 'sh') return languages.includes(name)
-            if (!languages.includes('sh')) return false
-            return base.shell?.includes(name) ?? base.files!.registered(name)
+            return commands?.includes(name) || utility(name)
           })
     if (selected) {
       next.fs = selected.includes('fs')
       if (base.shell !== undefined)
-        next.shell = selected.filter((name) => name !== 'js' && name !== 'fs')
+        next.shell = selected.filter((name) => name === 'sh' || utility(name))
     }
     next.capabilities = Object.freeze({
+      ...(commands && {
+        commands: selected
+          ? Object.freeze(commands.filter((name) => selected.includes(name)))
+          : commands,
+      }),
       hostTools: tools === undefined ? hostTools : names(tools, (name) => hostTools.includes(name)),
       languages: selected
         ? Object.freeze(languages.filter((name) => selected.includes(name)))
@@ -164,18 +212,19 @@ function restrict(base: Grants, options: Scope): Grants {
     })
   }
   if (limits === undefined) return next
-  keys(limits, ['fuel', 'memoryBytes'])
-  const { fuel = base.limits.fuel, memoryBytes = base.limits.memoryBytes } = limits
-  if (
-    !Number.isSafeInteger(fuel) ||
-    fuel <= 0 ||
-    fuel > base.limits.fuel ||
-    !Number.isSafeInteger(memoryBytes) ||
-    memoryBytes < 2 << 20 ||
-    memoryBytes > base.limits.memoryBytes
-  )
+  const fields = ['fuel', 'ioBytes', 'memoryBytes', 'outputBytes', 'pipeBytes'] as const
+  keys(limits, fields)
+  next.limits = { ...base.limits }
+  for (const field of fields) {
+    const value = limits[field]
+    if (value === undefined) continue
+    if (!Number.isSafeInteger(value) || value < 0 || value > base.limits[field])
+      throw new HostError('limit')
+    next.limits[field] = value
+  }
+  if (!next.limits.fuel || !next.limits.pipeBytes) throw new HostError('limit')
+  if (next.capabilities.languages.length && next.limits.memoryBytes < 2 << 20)
     throw new HostError('limit')
-  next.limits = { fuel, memoryBytes }
   return next
 }
 
@@ -187,11 +236,10 @@ type Installed = Partial<Namespaces> & {
 function view(machine: Machine, grants: Grants): Installed {
   return {
     capabilities: grants.capabilities,
+    ...(machine.jobs && {
+      command: machine.jobs.view(grants.capabilities.commands ?? [], grants),
+    }),
     ...(machine.fs && grants.files && { fs: grants.files.fs }),
-    ...(grants.files &&
-      grants.shell !== undefined && {
-        sh: grants.files.shell({ files: grants.fs, limits: grants.limits, programs: grants.shell }),
-      }),
     ...(machine.engine && {
       js: {
         exec: async (options: Exec) => {
@@ -206,19 +254,28 @@ function view(machine: Machine, grants: Grants): Installed {
         },
       },
     }),
+    ...(grants.files &&
+      grants.shell !== undefined && {
+        sh: grants.files.shell({ files: grants.fs, limits: grants.limits, programs: grants.shell }),
+      }),
     scope(options) {
       if (machine.controller.signal.aborted) throw new HostError('closed')
-      keys(
-        options,
-        machine.fs
-          ? ['cwd', 'limits', 'permissions', 'programs', 'tools']
-          : ['limits', 'programs', 'tools'],
-      )
+      keys(options, [
+        ...(machine.fs ? ['cwd'] : []),
+        ...(machine.fs || machine.jobs ? ['permissions'] : []),
+        'limits',
+        'programs',
+        'tools',
+      ])
       const next = restrict(grants, options)
+      const access = workspace(options, next)
       if (grants.files) {
-        if (!grants.fs && (options.cwd !== undefined || options.permissions !== undefined))
+        if (
+          !grants.fs &&
+          (options.cwd !== undefined || (!machine.jobs && options.permissions !== undefined))
+        )
           throw new HostError('denied')
-        const files = grants.files.scope(options)
+        const files = grants.files.scope(access)
         next.files = next.fs ? files : files.scope({ permissions: {} })
       }
       return view(machine, next)
@@ -287,10 +344,11 @@ async function exec(
  * await os.js.exec({ source: 'text(2 * await tools.price())' })
  * ```
  */
-export async function create<const P extends Programs = readonly []>(
-  options: create.Options<P> = {},
-): Promise<Os<Defaults | P[number]['name']>> {
-  return (await install(options, true)) as Os<Defaults | P[number]['name']>
+export function create<const P extends Programs = readonly []>(
+  options?: create.Options<P>,
+): Promise<Os<Defaults | Namespace<P[number]>>>
+export function create(options: create.Options = {}) {
+  return install(options, true)
 }
 
 /**
@@ -306,7 +364,7 @@ export async function create<const P extends Programs = readonly []>(
 export function createLite(options?: createLite.Options<readonly []>): Promise<Os<never>>
 export function createLite<const P extends Programs>(
   options: createLite.Options<P>,
-): Promise<Os<P[number]['name']>>
+): Promise<Os<Namespace<P[number]>>>
 export function createLite(options: create.Options = {}) {
   return install(options, false)
 }
@@ -315,27 +373,54 @@ export function createLite(options: create.Options = {}) {
 export declare namespace createLite {
   /** File options require a filesystem registration. */
   type Options<P extends Programs = Programs> = Pick<create.Options, 'limits'> &
-    (P extends readonly [] ? { programs?: P } : { programs: P }) &
-    ('fs' extends P[number]['name'] ? FileOptions : {})
+    (P extends readonly [] ? { programs?: P } : { programs: P & Valid<P> }) &
+    ('fs' extends Namespace<P[number]> ? FileOptions : {}) &
+    ('command' extends Namespace<P[number]> ? Pick<FileOptions, 'permissions'> : {})
+}
+
+function registry(programs: Programs, includeDefaults: boolean) {
+  if (!Array.isArray(programs)) throw new HostError('unsupported')
+  const commands = new Map<string, Command['run']>()
+  let fs: Filesystem | undefined
+  let js: JavaScript | undefined
+  let sh: ShellProgram | undefined
+  for (const program of programs) {
+    if (!program || typeof program !== 'object') throw new HostError('unsupported')
+    if ('run' in program) {
+      keys(program, ['name', 'run'])
+      const { name, run } = program
+      if (
+        typeof name !== 'string' ||
+        !name ||
+        !name.isWellFormed() ||
+        typeof run !== 'function' ||
+        name === 'js' ||
+        name === 'fs' ||
+        name === 'sh' ||
+        commands.has(name)
+      )
+        throw new HostError('unsupported')
+      commands.set(name, run)
+    } else if (program.name === 'fs' && !fs) fs = program
+    else if (program.name === 'js' && !js) js = program
+    else if (program.name === 'sh' && !sh) sh = program
+    else throw new HostError('unsupported')
+  }
+  if (includeDefaults) {
+    js ??= { cells: {}, name: 'js', tools: {} }
+    fs ??= { name: 'fs' }
+  }
+  return { commands, fs, js, sh }
 }
 
 async function install(options: create.Options, includeDefaults: boolean) {
   keys(options, ['cwd', 'files', 'limits', 'permissions', 'programs'])
   const { programs = [] } = options
-  if (!Array.isArray(programs) || programs.length > 3) throw new HostError('unsupported')
-  let js = programs.find((p): p is JavaScript => p?.name === 'js')
-  let fs = programs.find((p): p is Filesystem => p?.name === 'fs')
-  const sh = programs.find((p): p is ShellProgram => p?.name === 'sh')
-  if (Number(!!fs) + Number(!!js) + Number(!!sh) !== programs.length)
-    throw new HostError('unsupported')
-  if (includeDefaults) {
-    js ??= { cells: {}, name: 'js', tools: {} }
-    fs ??= { name: 'fs' }
-  }
+  const { commands, fs, js, sh } = registry(programs, includeDefaults)
   if (js) keys(js, ['cells', 'name', 'tools'])
   if (sh) keys(sh, ['name'])
   if (fs) keys(fs, ['module', 'name'])
-  else keys(options, ['limits', 'programs'])
+  else keys(options, commands.size ? ['limits', 'permissions', 'programs'] : ['limits', 'programs'])
   const tools = { ...js?.tools }
   for (const [name, handler] of Object.entries(tools)) {
     if (!name || typeof handler !== 'function') throw new HostError('unsupported')
@@ -346,19 +431,30 @@ async function install(options: create.Options, includeDefaults: boolean) {
   const grants = restrict(
     {
       capabilities: Object.freeze({
+        ...(commands.size && { commands: Object.freeze([...commands.keys()]) }),
         hostTools: Object.freeze(Object.keys(tools)),
         languages: Object.freeze(languages),
       }),
       fs: !!fs,
-      limits: { fuel: 10_000_000_000, memoryBytes: 64 << 20 },
+      limits: {
+        fuel: 10_000_000_000,
+        ioBytes: 64 << 20,
+        memoryBytes: 64 << 20,
+        outputBytes: 65536,
+        pipeBytes: 4096,
+      },
+      readTmp: true,
       ...(sh && { shell: null }),
+      writeTmp: true,
     },
     options.limits === undefined ? {} : { limits: options.limits },
   )
   const machine: Machine = { controller: new AbortController(), engine: undefined, fs: !!fs, tools }
   // Snapshot grants and seed bytes before any program can suspend creation.
-  const input = (fs || sh) && structuredClone({ ...options, programs: undefined })
+  const access = workspace(options, grants)
+  const input = (fs || sh) && structuredClone({ ...access, programs: undefined })
   if (js) machine.engine = await openEngine(machine, js, grants)
+  if (commands.size) machine.jobs = await (await import('./internal/Jobs.js')).create(commands)
   const volume = input && (await (await import('./internal/Files.js')).create({ ...input, ...fs }))
   if (volume) grants.files = volume.view
   const root = view(machine, grants)
@@ -366,12 +462,13 @@ async function install(options: create.Options, includeDefaults: boolean) {
     machine.engine = undefined
     volume?.close()
     machine.controller.abort()
+    await machine.jobs?.close()
   }
   return {
     ...root,
     [Symbol.asyncDispose]: close,
     close,
-    ...(volume && forks(volume, grants.limits)),
+    ...(fs && volume && forks(volume, grants.limits)),
     ...(root.js && { js: { ...root.js, ...cells(machine, grants) } }),
   }
 }
@@ -383,7 +480,7 @@ function forks(volume: Awaited<ReturnType<typeof Volume.create>>, limits: Requir
       const branch = await volume.fork()
       const controller = new AbortController()
       const root = view(
-        { controller, engine: undefined, tools: {} },
+        { controller, engine: undefined, fs: true, tools: {} },
         {
           capabilities: Object.freeze({
             hostTools: Object.freeze([]),
@@ -392,6 +489,8 @@ function forks(volume: Awaited<ReturnType<typeof Volume.create>>, limits: Requir
           files: branch.view,
           fs: true,
           limits,
+          readTmp: false,
+          writeTmp: false,
         },
       )
       async function close() {
@@ -446,7 +545,7 @@ type FileOptions = {
   cwd?: string
   /** Seed absolute paths under /work, including their parent directories. */
   files?: Readonly<Record<string, Bytes>>
-  /** File access defaults to private reads and writes. */
+  /** File access defaults to private reads and writes. List `/tmp` for job scratch access. */
   permissions?: Permissions
 }
 
@@ -457,7 +556,7 @@ export declare namespace create {
     /** Set ceilings for every run on this machine. */
     limits?: Limits
     /** Replace matching defaults and grant registered host calls. @default [] */
-    programs?: P
+    programs?: P & Valid<P>
   }
 }
 

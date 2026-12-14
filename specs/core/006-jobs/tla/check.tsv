@@ -1,0 +1,9 @@
+# spec	config	expect
+Jobpipes	jobpipes	-
+Jobpipes	jobpipes-one	-
+Jobpipes	jobpipes-mutation-full	Prefix
+Jobpipes	jobpipes-mutation-corrupt	Fifo
+Jobpipes	jobpipes-mutation-early	Drain
+Jobpipes	jobpipes-mutation-ignore	Broken
+Jobpipes	jobpipes-witness-partial	WitnessPartial
+Jobpipes	jobpipes-witness-drain	WitnessDrain

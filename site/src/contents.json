@@ -8,6 +8,7 @@
   "OS": [
     "os",
     "forks",
+    "jobs",
     "permissions",
     "fuel",
     "cancellation",
@@ -15,6 +16,7 @@
   ],
   "Programs": [
     "cells",
+    "shell",
     "typescript",
     "tools",
     "libraries"

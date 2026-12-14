@@ -1,7 +1,8 @@
 /**
- * Hosts private files, shell scripts and JavaScript cells on WebAssembly.
+ * Hosts commands, private files, shell scripts and JavaScript cells on WebAssembly.
  * @module
  */
+export type * as Command from './Command.js'
 export * as Errors from './Errors.js'
 export type * as Files from './Files.js'
 export type * as Forks from './Forks.js'

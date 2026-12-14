@@ -12,7 +12,8 @@
 //! tools), and looks like:
 //! `- **L2. ...** Inv `Name`. Mutation `spec:x`, `code:y`. Test `jsdiff:name`.`
 //!
-//! The test is an integration test (`AGENTS.md`, Testing): `sim:NAME` in `tests/sim`, which the
+//! `sim:jobs` names the jobs chapter's driver simulation, which `test-jobs` runs.
+//! Other integration tests (`AGENTS.md`, Testing) are `sim:NAME` in `tests/sim`, which the
 //! `sim` step runs, `example:NAME` in `examples/`, `jsdiff:NAME`, a case of `tests/js/` named
 //! by the part of NAME
 //! before its first `-`, or `jsmod:NAME`, a graph in `tests/js/modules.txt`. The mutation's
@@ -149,7 +150,13 @@ pub fn main(init: std.process.Init) !void {
         }
         // Where the test is defined, and what the mutation's check must hold to run it.
         const where: struct { file: []const u8, holds: []const u8, runs: []const u8 } =
-            if (std.mem.eql(u8, kind, "sim"))
+            if (std.mem.eql(u8, test_name, "sim:jobs"))
+                .{
+                    .file = "specs/core/006-jobs/dst/main.zig",
+                    .holds = "pub fn main(",
+                    .runs = "test-jobs",
+                }
+            else if (std.mem.eql(u8, kind, "sim"))
                 .{
                     .file = try arena.print("tests/sim/{s}.zig", .{name}),
                     .holds = "",

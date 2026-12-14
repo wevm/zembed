@@ -1,6 +1,36 @@
 /** Register embedded programs without starting a cell. @module */
 import { HostError } from '../Os.js'
 import type { CellOptions, Tool } from '../Cell.js'
+import type { Action, Context } from '../Command.js'
+
+/** A trusted host callback, not a tool for guest code. */
+export type Command = {
+  /** Registered program name. */
+  readonly name: string
+  /** Return one action synchronously. Exceptions fail the job. */
+  readonly run: (context: Context) => Action
+}
+
+/**
+ * Register a command. Empty names and invalid callbacks throw `Os.HostError`.
+ * @example
+ * ```ts
+ * // Exit without any host services.
+ * import { Os } from 'zembed/lite'
+ * import { command } from 'zembed/programs'
+ * const ok = command({ name: 'ok', run: () => ({ type: 'exit', code: 0 }) })
+ * await using os = await Os.create({ programs: [ok] })
+ * await os.command.exec({ name: 'ok' })
+ * ```
+ */
+export function command(options: Command): Command {
+  if (!options || Object.keys(options).some((key) => key !== 'name' && key !== 'run'))
+    throw new HostError('unsupported')
+  const { name, run } = options
+  if (typeof name !== 'string' || !name || !name.isWellFormed() || typeof run !== 'function')
+    throw new HostError('unsupported')
+  return Object.freeze({ name, run })
+}
 
 /** The private filesystem requires no interpreter. */
 export type Filesystem = {

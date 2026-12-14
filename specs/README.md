@@ -12,6 +12,7 @@ or [JavaScript](javascript/000-overview/research/). Each paper ends with the evi
 - [003 · File identity and storage](core/003-files/README.md)
 - [004 · Publication and handoff](core/004-handoff/README.md)
 - [005 · Durable store](core/005-store/README.md)
+- [006 · Jobs and pipes](core/006-jobs/README.md)
 - [007 · Frozen fork reviews](core/007-forks/README.md)
 
 ## Programs
@@ -65,10 +66,19 @@ or [JavaScript](javascript/000-overview/research/). Each paper ends with the evi
 - [SH-007 · Shell limits](shell/007-limits/README.md)
 - [SH-008 · Host isolation](shell/008-isolation/README.md)
 - [SH-009 · Recovery boundary](shell/009-recovery/README.md)
+- [SH-011 · Selection](shell/011-selection/README.md)
+- [SH-012 · Line filters](shell/012-lines/README.md)
+- [SH-013 · Binary filters](shell/013-binary/README.md)
+- [SH-014 · Scalar utilities](shell/014-scalars/README.md)
+- [SH-015 · Write acknowledgments](shell/015-cursor/README.md)
+- [SH-016 · Named snapshot views](shell/016-view/README.md)
+- [SH-017 · File changes](shell/017-change/README.md)
+- [SH-018 · Archives](shell/018-archives/README.md)
 
 ### Python
 
 - [PY-000 · Python interpreter](python/000-overview/README.md)
+- [PY-009 · Reply delivery](python/009-delivery/README.md)
 
 ### Commands
 
