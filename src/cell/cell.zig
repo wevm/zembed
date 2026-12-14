@@ -36,6 +36,26 @@ const pages = if (is_wasm) std.heap.wasm_allocator else std.heap.page_allocator;
 const scratch = if (is_wasm) std.heap.wasm_allocator else std.heap.smp_allocator;
 const is_wasm = @import("builtin").cpu.arch.isWasm();
 const realm_image = @import("realm_image");
+const image_script = if (@hasDecl(realm_image, "scripts") and realm_image.scripts.len != 0) loadScript else null;
+
+// Only the image tool writes this stream. Guest code can select a script, never its bytes.
+fn loadScript(vm: *Vm, index: Value) js.vm.Error!Value {
+    var rest: []const u8 = realm_image.scripts;
+    var i: u32 = 0;
+    while (rest.len > 0) : (i += 1) {
+        const len = std.mem.readInt(u32, rest[0..4], .little);
+        const size = std.mem.readInt(u32, rest[4..8], .little);
+        const bytes = rest[8..][0..size];
+        rest = rest[8 + size ..];
+        if (!index.isNumber() or index.asNumber() != @as(f64, @floatFromInt(i))) continue;
+        assert(len <= 16 << 20);
+        const src = scratch.alloc(u8, len) catch return error.NeedGc;
+        defer scratch.free(src);
+        js.lz.decompress(bytes, src) catch unreachable;
+        return js.compileDeferred(vm, src);
+    }
+    return vm.throwType("invalid image script", .{});
+}
 
 pub const Limits = struct {
     memory_bytes: u64 = 64 << 20,
@@ -393,6 +413,7 @@ pub const Cell = struct {
         assert(fuel > 0);
         var cell = try create(.{ .memory_bytes = memory, .slice = 10_000, .seed = 1 }, null);
         cell.vm.compile_gpa = scratch;
+        cell.vm.image_script = image_script;
         cell.vm.random_state = 1;
         cell.fuel = fuel;
         cell.vm.fuel = fuel;
@@ -459,6 +480,7 @@ pub const Cell = struct {
         const engine = cell.vm;
         const limits = cell.limits;
         engine.compile_gpa = scratch;
+        engine.image_script = image_script;
         engine.random_state = if (limits.seed != 0) limits.seed else drawSeed();
         assert(engine.random_state != 0);
         engine.fuel = cell.fuel;
@@ -878,6 +900,7 @@ pub const Cell = struct {
         cell.vm.clock = wallClock;
         cell.vm.monotonic = monotonicClock;
         cell.vm.compile_gpa = scratch;
+        cell.vm.image_script = image_script;
         return cell;
     }
 

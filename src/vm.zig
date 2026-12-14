@@ -334,6 +334,7 @@ pub const Vm = struct {
     /// The host rebinds these after restore. No guest value contains a host address.
     sync_ctx: ?*anyopaque = null,
     sync_call: ?*const fn (?*anyopaque, [*]const u8, u32, [*]u8, u32) callconv(.c) u32 = null,
+    image_script: ?*const fn (*Vm, Value) Error!Value = null,
     /// The host's monotonic clock in milliseconds, which `performance.now()` reads, and the
     /// reading `performance.timeOrigin` holds.
     monotonic: ?*const fn () f64 = null,

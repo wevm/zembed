@@ -111,15 +111,17 @@ fn buildImages(b: *std.Build, tool: *std.Build.Step.Compile, scripts: []const st
     _ = files.addCopyFile(run.addOutputFileArg("realm.stored"), "realm.stored");
     run.addFileArg(b.path("src/cell/prelude.js"));
     _ = files.addCopyFile(run.addOutputFileArg("prelude.lz"), "prelude.lz");
+    _ = files.addCopyFile(run.addOutputFileArg("scripts.lz"), "scripts.lz");
     if (scripts.len != 0 or contract.len != 0) {
         run.addArg(contract);
         for (scripts) |script| run.addFileArg(script);
     }
     // Linux maps the stored heap copy-on-write at a whole-page offset. Wasm downloads
     // only the compressed template and expands it once per instance.
-    const stored = "const data align(16 << 10) = @embedFile(\"realm.stored\").*;\n" ++
+    const deferred = "pub const scripts = @embedFile(\"scripts.lz\");\n";
+    const stored = deferred ++ "const data align(16 << 10) = @embedFile(\"realm.stored\").*;\n" ++
         "pub const bytes: []const u8 = &data;\n";
-    const compressed = "pub const bytes = @embedFile(\"realm.img\");\n" ++
+    const compressed = deferred ++ "pub const bytes = @embedFile(\"realm.img\");\n" ++
         "pub const source = @embedFile(\"prelude.lz\");\n";
     return .{
         .stored = b.createModule(.{ .root_source_file = files.add("stored.zig", stored) }),
@@ -353,6 +355,7 @@ pub fn build(b: *std.Build) void {
         _ = reject.addOutputFileArg("realm.stored");
         reject.addFileArg(b.path("src/cell/prelude.js"));
         _ = reject.addOutputFileArg("prelude.lz");
+        _ = reject.addOutputFileArg("scripts.lz");
         reject.addArg("ledger-1");
         reject.addFileArg(invalid.add(case[0], case[1]));
         reject.expectExitCode(1);
@@ -365,7 +368,11 @@ pub fn build(b: *std.Build) void {
     wide.appendSlice(b.allocator, "globalThis.wide = x => {\n") catch @panic("OOM");
     for (0..300) |_| wide.appendSlice(b.allocator, "x++;\n") catch @panic("OOM");
     wide.appendSlice(b.allocator, "return x; };") catch @panic("OOM");
-    const setup = [_]std.Build.LazyPath{ b.path("examples/image.js"), invalid.add("wide.js", wide.items) };
+    const setup = [_]std.Build.LazyPath{
+        b.path("examples/settle.js"),
+        b.path("examples/image.js"),
+        invalid.add("wide.js", wide.items),
+    };
     const ledger = buildImages(b, jsimage, &setup, "ledger-1");
     const changed = buildImages(b, jsimage, &setup, "ledger-2");
     for ([_]*std.Build.Module{ ledger.stored, ledger.compressed, changed.stored }, 0..) |image, i| {

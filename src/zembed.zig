@@ -239,6 +239,7 @@ pub fn restore(
 
 pub const evaluate = execution.evaluate;
 pub const compile = execution.compile;
+pub const compileDeferred = execution.compileDeferred;
 pub const call = execution.call;
 
 /// Runs queued jobs until the queue is empty.

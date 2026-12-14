@@ -81,7 +81,17 @@ pub const table = [_]Native{
     .{ .path = "__intrinsics.cellSettle", .len = 3, .f = cellSettle },
     .{ .path = "%ImageSha256%", .len = 1, .f = imageSha256 },
     .{ .path = "%Sandbox%", .len = 1, .f = sandbox },
+    .{ .path = "%ImageScript%", .len = 1, .f = imageScript },
 };
+
+fn imageScript(vm: *Vm, _: Value, args: []const Value) Error!Value {
+    const load = vm.image_script orelse return vm.throwType("no deferred scripts", .{});
+    const closure = try load(vm, arg(args, 0));
+    assert(closure.isObject());
+    assert(vm.redirect == .undefined);
+    vm.redirect = closure;
+    return .object(vm.realm.global);
+}
 
 fn sandbox(vm: *Vm, _: Value, args: []const Value) Error!Value {
     const callback = vm.sync_call orelse return .undefined;

@@ -76,6 +76,29 @@ pub fn compile(
     return .{ .value = closure };
 }
 
+/// Compile inside a native call. The interpreter owns collection and retries this instruction.
+pub fn compileDeferred(engine: *Vm, src: []const u8) vm.Error!Value {
+    assert(engine.compile_gpa != null);
+    var diag: compiler.Diagnostic = .{};
+    const code = compiler.compile(
+        engine.compile_gpa.?,
+        &engine.heap,
+        src,
+        .script,
+        3,
+        engine.realm.modules != 0,
+        &diag,
+    ) catch |err| switch (err) {
+        error.Syntax => return engine.throwError(engine.realm.syntax_error, diag.message),
+        error.OutOfMemory, error.NeedGc => return error.NeedGc,
+    };
+    assert(engine.heap.code(code).ncaps == 0);
+    const closure = try newClosure(engine, code);
+    // Match eval's per-byte cost after the last allocation, including on a GC retry.
+    try @import("bigint.zig").charge(engine, src.len * 4);
+    return closure;
+}
+
 fn newClosure(engine: *Vm, code: u32) vm.Error!Value {
     const f = try engine.newObject(engine.realm.function, .closure);
     const caps = try engine.heap.rawCell(.values, 0);

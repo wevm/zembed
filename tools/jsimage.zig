@@ -6,7 +6,7 @@
 //! The cell reserves source 1 for the prelude. Both images keep its compiled function
 //! in `Realm.host` and retain the source for stack traces and Function.toString.
 //!
-//! jsimage OUT STORED PRELUDE COMPRESSED_SOURCE [CONTRACT SCRIPT...]
+//! jsimage OUT STORED PRELUDE COMPRESSED_SOURCE [DEFERRED [CONTRACT SCRIPT...]]
 const std = @import("std");
 const js = @import("js");
 const assert = std.debug.assert;
@@ -16,7 +16,7 @@ pub fn main(init: std.process.Init) !void {
     const gpa = init.gpa;
     const args = try init.minimal.args.toSlice(init.arena.allocator());
     if (args.len < 5) {
-        std.debug.print("usage: jsimage OUT STORED PRELUDE COMPRESSED_SOURCE [CONTRACT SCRIPT...]\n", .{});
+        std.debug.print("usage: jsimage OUT STORED PRELUDE COMPRESSED_SOURCE [DEFERRED [CONTRACT SCRIPT...]]\n", .{});
         std.process.exit(2);
     }
     const memory = try gpa.alignedAlloc(u8, .@"16", 64 << 20);
@@ -49,10 +49,13 @@ pub fn main(init: std.process.Init) !void {
         .value => |f| engine.realm.host = f.payload(),
         else => return error.ScriptFailed,
     }
-    if (args.len > 5) {
-        try install(engine, io, gpa, args[5..]);
+    var deferred = std.Io.Writer.Allocating.init(gpa);
+    defer deferred.deinit();
+    if (args.len > 6) {
+        try install(engine, io, gpa, args[6..], &deferred.writer);
         try stripSetupLocations(engine);
     }
+    if (args.len > 5) try std.Io.Dir.cwd().writeFile(io, .{ .sub_path = args[5], .data = deferred.written() });
     var source: std.Io.Writer.Allocating = .init(gpa);
     defer source.deinit();
     try js.lz.compressImage(gpa, script, &source.writer);
@@ -104,7 +107,7 @@ fn stripSetupLocations(engine: *js.vm.Vm) !void {
     assert(at == heap.top);
 }
 
-fn install(engine: *js.vm.Vm, io: std.Io, gpa: std.mem.Allocator, inputs: []const [:0]const u8) !void {
+fn install(engine: *js.vm.Vm, io: std.Io, gpa: std.mem.Allocator, inputs: []const [:0]const u8, deferred: *std.Io.Writer) !void {
     assert(inputs.len > 0);
     assert(engine.realm.host != 0);
     // The image tool builds one realm per process. A missing clock would silently
@@ -126,6 +129,7 @@ fn install(engine: *js.vm.Vm, io: std.Io, gpa: std.mem.Allocator, inputs: []cons
     var identity = std.crypto.hash.sha2.Sha256.init(.{});
     identity.update(inputs[0]);
     identity.update(&.{0});
+    var has_scripts = false;
     for (inputs[1..]) |path| {
         const script = try std.Io.Dir.cwd().readFileAlloc(io, path, gpa, .limited(16 << 20));
         defer gpa.free(script);
@@ -134,6 +138,22 @@ fn install(engine: *js.vm.Vm, io: std.Io, gpa: std.mem.Allocator, inputs: []cons
         identity.update(script);
         // Source 3 marks host builtins, distinct from the engine's specialized source 0.
         const compiled = js.compile(engine, gpa, script, .script, 3);
+        if (compiled == .value and std.mem.startsWith(u8, script, "// Deferred initializer.\n")) {
+            // Validate the script now, but keep its code and constants out of the template.
+            js.gc.collect(engine);
+            if (!has_scripts) {
+                const load = try js.builtins.newNative(engine, js.builtins.nativeId("%ImageScript%"));
+                try js.vm.setOwn(engine, .object(engine.realm.global), try engine.key("__zembedScript"), load, js.vm.prop_hidden);
+                has_scripts = true;
+            }
+            var packed_script = std.Io.Writer.Allocating.init(gpa);
+            defer packed_script.deinit();
+            try js.lz.compress(gpa, script, &packed_script.writer, 64);
+            try deferred.writeInt(u32, @intCast(script.len), .little);
+            try deferred.writeInt(u32, @intCast(packed_script.written().len), .little);
+            try deferred.writeAll(packed_script.written());
+            continue;
+        }
         if (compiled == .value and std.mem.startsWith(u8, script, "// Realm initializer.\n")) {
             if (engine.realm.initializers == 0)
                 engine.realm.initializers = (try engine.newArray(0)).payload();
@@ -172,6 +192,7 @@ fn install(engine: *js.vm.Vm, io: std.Io, gpa: std.mem.Allocator, inputs: []cons
     }
     // Evaluation can move both the global and its keys during collection.
     const global = js.heap.Value.object(engine.realm.global);
+    if (has_scripts) js.vm.deleteOwn(engine, global.payload(), try engine.key("__zembedScript"));
     js.vm.deleteOwn(engine, global.payload(), try engine.key(sha));
     const loader = try engine.key("__zembedImport");
     if (js.vm.findOwn(engine, global.payload(), loader) != null) {

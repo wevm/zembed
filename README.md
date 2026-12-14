@@ -126,6 +126,11 @@ Within [one cell](examples/os.zig), views of a `SharedArrayBuffer` share bytes.
 The Web and Node images also run [WebAssembly modules](src/lib/README.md) as guest JavaScript.
 The optional [Intl and Temporal image](src/lib/intl/README.md) adds locale data, calendars and time zones.
 
+#### Custom images
+
+[Defer a script](site/src/content/images.md) to keep its data outside the initial heap.
+The [ledger](examples/image.js) loads [settlement code](examples/settle.js) after a tool replies.
+
 #### Session events
 
 Register listeners once for all `session.exec` turns. The [TypeScript](bindings/ts/examples/basic.ts), [Zig](examples/sdk.zig) and [Rust](bindings/rust/examples/events.rs) drivers notify listeners in registration order before tools run. Only tool handlers supply answers.
