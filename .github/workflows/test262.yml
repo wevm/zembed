@@ -53,6 +53,7 @@ jobs:
     needs: check
     if: needs.check.outputs.revision
     permissions:
+      actions: write
       contents: write
       pull-requests: write
     runs-on: ubuntu-24.04
@@ -76,6 +77,7 @@ jobs:
         run: '"$ZIG" build test262-apply -- "$REVISION" "$ACTIVE" "$ALL"'
 
       - name: Propose update
+        id: proposal
         uses: peter-evans/create-pull-request@271a8d0340265f705b14b6d32b9829c1cb33d45e # v7.0.8
         with:
           branch: automation/test262
@@ -85,3 +87,12 @@ jobs:
             The active suite passed at [tc39/test262@${{ needs.check.outputs.revision }}](https://github.com/tc39/test262/commit/${{ needs.check.outputs.revision }}).
             The runner refreshed both path hashes without changing exclusions or expected failures.
             [Check run](${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }})
+
+      # A pull request from GITHUB_TOKEN does not reliably start Verify on its own.
+      - name: Dispatch Verify
+        if: >-
+          steps.proposal.outputs.pull-request-operation == 'created' ||
+          steps.proposal.outputs.pull-request-operation == 'updated'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh workflow run verify.yml --ref automation/test262

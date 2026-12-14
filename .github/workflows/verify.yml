@@ -3,6 +3,7 @@ on:
   push:
     branches: [main]
   pull_request:
+  workflow_dispatch:
 
 # Queue each PR separately. Main checks can overlap a release from an earlier push.
 concurrency:
@@ -21,7 +22,7 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 3
     outputs:
-      changed: ${{ steps.diff.outputs.changed }}
+      changed: ${{ github.event_name == 'workflow_dispatch' && 'true' || steps.diff.outputs.changed }}
 
     steps:
       - name: Clone repository
@@ -37,6 +38,7 @@ jobs:
 
       - name: Compare inputs
         id: diff
+        if: github.event_name != 'workflow_dispatch'
         env:
           BASE: ${{ github.event.pull_request.base.sha || github.event.before }}
         run: |
@@ -116,7 +118,8 @@ jobs:
   metric-tools:
     name: Build metrics
     needs: changes
-    if: needs.changes.outputs.changed == 'true'
+    # Dispatch runs the release checks without publishing metrics or a release.
+    if: github.event_name != 'workflow_dispatch' && needs.changes.outputs.changed == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     outputs:
