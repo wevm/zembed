@@ -88,6 +88,8 @@ Use Zig `apply` with `.request` or Rust `apply_with_request` with `Some(EditRequ
 
 After `uncertain`, close the owner and restore. Only the original review can recover its receipt. A process restart loses opaque reviews. Inspect the restored files and reconcile the outcome before requesting fresh approval. A receipt cannot recreate a branch or authorize external work.
 
+**Upgrade readers before writers.** A catalog with directory entries uses `DIR2` to preserve empty directories. New readers accept both `DIR1` and `DIR2`. Older readers cannot restore `DIR2`, so upgrade every host that shares the store before publishing directories.
+
 **Recover browser records.**
 
 `indexedDb` from `zembed/stores` opens an explicit database for one trusted tenant. Supply a stable 32-byte key from outside IndexedDB. Keep the store and key away from guests. A database name cannot isolate untrusted scripts on the same origin.
