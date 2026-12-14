@@ -41,6 +41,7 @@ uphill                             # Cells, Benchmarks, Wasm and the packs
 - `verify`, `spec`, `lab`, `mutate`, `proofs`, and `test262` fail, never skip, when a tool is missing. `tools/ci/install.sh <dir>` installs the pinned Zig, tla2tools.jar, Binaryen, and Lean with their sha256 checks and prints their paths.
 - `zig build` caches its configuration without the environment, so pass `-Dtla2tools=`, `-Dwasm-opt=`, and `-Dlean=` on the command line, as CI does.
 - CI runs on 2-vCPU Linux runners and 3-vCPU macOS runners. Every job stays under 5 minutes. Time a job on 2 cores (`taskset -c 0,1`) before adding work to it.
+- Build tools that cross Linux CI jobs with `zig build --build-file metrics.zig metric-tools`. Runners can differ in CPU features, and `-Dcpu` does not target `b.graph.host` tools.
 - Run the narrowest check while iterating. Before declaring the work ready, run `verify` and `zig build spec lab mutate -Dpackets=...` for each packet or table the change touches.
 
 ## Declaring work ready

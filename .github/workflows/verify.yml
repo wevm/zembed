@@ -191,7 +191,7 @@ jobs:
             -Dtype-oracles="$RUNNER_TEMP" -Dtype-count=16384 -Dwasm-opt="$WASM_OPT"
           "$ZIG" build type-latency -Dwasm-opt="$WASM_OPT"
 
-  # Build both revisions on one CPU model. Uphill times them together on a second runner.
+  # Build both revisions for baseline x86-64. The timing runner can have a different CPU.
   metric-tools:
     name: Build metrics
     needs: changes
@@ -218,13 +218,15 @@ jobs:
           BASE: ${{ github.event.pull_request.base.sha }}
         run: |
           build() {
-            "$ZIG" build metric-tools -j4 -Dwasm-opt="$WASM_OPT" \
+            "$ZIG" build --build-file metrics.zig metric-tools -j4 -Dwasm-opt="$WASM_OPT" \
               -p "$RUNNER_TEMP/programs/$(git rev-parse HEAD)"
           }
           build
           # Only compare revisions that implement the same benchmark protocol.
           if [[ -n $BASE ]] && git cat-file -e "$BASE:bench/execution.mjs"; then
             git worktree add --detach "$RUNNER_TEMP/base" "$BASE"
+            # Apply the same CPU policy to the base revision's own build graph.
+            cp metrics.zig "$RUNNER_TEMP/base/"
             (cd "$RUNNER_TEMP/base" && build)
             echo "base=$BASE" >> "$GITHUB_OUTPUT"
           fi
