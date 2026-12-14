@@ -4,7 +4,7 @@ const std = @import("std");
 const Error = @import("../value.zig").Error;
 const Value = @import("../value.zig").Value;
 
-const Module = enum { json, math, @"matplotlib.pyplot", numpy, pandas, statistics };
+const Module = enum { json, math, @"matplotlib.pyplot", numpy, @"os.path", pandas, posixpath, statistics };
 
 /// This reports compiled support, never permission to import a package.
 pub fn has(module: []const u8) bool {
@@ -19,6 +19,7 @@ pub fn call(ctx: anytype, module: []const u8, name: []const u8, args: []const Va
         .json => @import("json.zig").call(ctx, name, args),
         .math, .statistics => @import("math.zig").call(ctx, module, name, args),
         .numpy => @import("numpy.zig").call(ctx, name, args),
+        .@"os.path", .posixpath => @import("path.zig").call(ctx, name, args),
         .pandas => @import("pandas.zig").call(ctx, name, args),
         .@"matplotlib.pyplot" => if (std.mem.eql(u8, name, "svg"))
             @import("plot.zig").svg(ctx, args)

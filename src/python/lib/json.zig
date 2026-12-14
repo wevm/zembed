@@ -53,7 +53,7 @@ const Frame = struct {
 fn loads(ctx: anytype, input: []const u8) Error!Value {
     // Prepay the cursor's linear scans, including whitespace, escapes and number conversion.
     try ctx.charge(input.len);
-    if (!std.unicode.utf8ValidateSlice(input)) return error.ValueError;
+    if (!std.unicode.wtf8ValidateSlice(input)) return error.ValueError;
     var cursor: Cursor = .{ .rest = input };
     var stack: std.ArrayList(Frame) = .empty;
     defer stack.deinit(ctx.alloc);
