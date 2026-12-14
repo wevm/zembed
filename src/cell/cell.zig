@@ -168,7 +168,7 @@ fn mapRealm(memory: []align(16) u8) Error!?[]u8 {
 
 /// Maps `realm_heap`, which sits on whole pages of the executable (`js.stored_heap_offset`),
 /// from the executable's file. An install that renames a new file over the executable leaves
-/// the old inode mapped. A mapping whose ends differ from the embedded bytes is dropped, so a
+/// the old inode mapped. A mapping that differs from the embedded bytes is dropped, so a
 /// wrong offset or a shorter file costs a copy, never a corrupt realm.
 fn mapLinux(memory: []align(16) u8, realm_heap: []const u8) Error!?[]u8 {
     const linux = std.os.linux;
@@ -193,11 +193,7 @@ fn mapLinux(memory: []align(16) u8, realm_heap: []const u8) Error!?[]u8 {
     const private: linux.MAP = .{ .TYPE = .PRIVATE, .FIXED = true };
     const rc = linux.mmap(memory.ptr, len, rw, private, fd, @intCast(offset));
     const mapped = memory[0..realm_heap.len];
-    const edge = @min(realm_heap.len, 64);
-    if (linux.errno(rc) == .SUCCESS and
-        std.mem.eql(u8, mapped[0..edge], realm_heap[0..edge]) and
-        std.mem.eql(u8, mapped[mapped.len - edge ..], realm_heap[realm_heap.len - edge ..]))
-    {
+    if (linux.errno(rc) == .SUCCESS and std.mem.eql(u8, mapped, realm_heap)) {
         assert(rc == @intFromPtr(memory.ptr));
         return mapped;
     }
@@ -813,7 +809,30 @@ pub const Cell = struct {
         try w.writeInt(u64, cell.run.slice, .little);
         try w.writeByte(@backingInt(cell.run.phase) | if (cell.session) session_bit else 0);
         try w.writeByte(@backingInt(cell.run.stage));
-        js.snapshot.write(cell.vm, cell.gpa, w, cell.all.template) catch return error.WriteFailed;
+        // Version 13 already restores this slot from the embedded prelude after the
+        // realm hash matches. Keep the slot but omit its duplicate source bytes.
+        const embedded = cell.vm.sources[1];
+        defer cell.vm.sources[1] = embedded;
+        cell.vm.sources[1] = .{};
+        js.snapshot.writeImage(cell.vm, cell.gpa, w, cell.all.template, cell.snapshotImage()) catch
+            return error.WriteFailed;
+    }
+
+    // One immutable template per embedded module. A concurrent first reader can always
+    // take the full verifier instead of waiting for the bitmap to become visible.
+    fn snapshotImage(cell: *const Cell) ?*const js.snapshot.Image {
+        const Cache = struct {
+            const size = std.mem.readInt(u32, realm_image.bytes[8..12], .little);
+            var bits: [(size + 511) / 512]u32 = undefined;
+            var data: js.snapshot.Image = undefined;
+            var ready = std.atomic.Value(bool).init(false);
+            var claimed = std.atomic.Value(bool).init(false);
+        };
+        if (Cache.ready.load(.acquire)) return &Cache.data;
+        if (Cache.claimed.swap(true, .monotonic)) return null;
+        Cache.data = .init(cell.all.template, &Cache.bits);
+        Cache.ready.store(true, .release);
+        return &Cache.data;
     }
 
     const session_bit: u8 = 0x80;
@@ -840,7 +859,8 @@ pub const Cell = struct {
         };
         const own = cell.vm.sources;
         const backing = if (comptime linux_host) populate else null;
-        js.snapshot.readPopulated(cell.vm, cell.all, bytes[10..], backing) catch |err| switch (err) {
+        const image = cell.snapshotImage();
+        js.snapshot.readImage(cell.vm, cell.all, bytes[10..], backing, image) catch |err| switch (err) {
             error.BadSnapshot => return error.InvalidSnapshot,
             error.OutOfMemory => return error.OutOfMemory,
         };

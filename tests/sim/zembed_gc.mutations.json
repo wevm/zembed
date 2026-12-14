@@ -3,6 +3,12 @@
   "file": "src/gc.zig",
   "code": [
     {
+      "id": "unchecked_realm_edit",
+      "breaks": "a changed realm object must still reference cell starts",
+      "find": "            for (decoder.dirty[0..decoder.used]) |offset| fields(&ctx, offset);\n",
+      "replace": ""
+    },
+    {
       "id": "dead_pinned_kept",
       "breaks": "a dead realm cell left in place holds no reference",
       "find": "        h.flags = @backingInt(heap_mod.RawKind.bytes);\n",

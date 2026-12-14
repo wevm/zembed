@@ -38,6 +38,32 @@ pub const version: u32 = 13;
 /// The seed of the checksum at the end of a snapshot.
 const checksum_seed: u64 = 0x7a6a73;
 
+fn baseHash(base: []const u8) u64 {
+    return std.hash.Wyhash.hash(checksum_seed, base);
+}
+
+/// The image builder checks the embedded template before encoding it. No snapshot
+/// supplies this bitmap or its hash. Generic reads always construct their own bitmap.
+pub const Image = struct {
+    base: []const u8,
+    starts: []const u32,
+    sum: u64,
+
+    /// Both buffers must remain immutable for the lifetime of this image. Only the
+    /// verified, embedded realm qualifies as a base, never a caller's snapshot.
+    pub fn init(base: []const u8, starts: []u32) Image {
+        assert(starts.len == (base.len + 511) / 512);
+        @memset(starts, 0);
+        var at: u32 = 16;
+        while (at < base.len) {
+            starts[at / 512] |= @as(u32, 1) << @intCast(at / 16 % 32);
+            at += std.mem.readInt(u32, base[at..][4..8], .little);
+        }
+        assert(at == base.len);
+        return .{ .base = base, .starts = starts, .sum = baseHash(base) };
+    }
+};
+
 /// The scalar fields of `Vm` a snapshot keeps, in the order it writes them.
 const scalars = .{
     "sp",        "fp",              "nh",             "jobs",   "job_head",    "job_len",
@@ -56,6 +82,16 @@ pub fn write(
     gpa: std.mem.Allocator,
     writer: *std.Io.Writer,
     base: []const u8,
+) WriteError!void {
+    return writeImage(engine, gpa, writer, base, null);
+}
+
+pub fn writeImage(
+    engine: *const Vm,
+    gpa: std.mem.Allocator,
+    writer: *std.Io.Writer,
+    base: []const u8,
+    image: ?*const Image,
 ) WriteError!void {
     assert(!engine.in_native);
     assert(!engine.gc_retry);
@@ -81,7 +117,8 @@ pub fn write(
     for (engine.stack[0..engine.sp]) |v| try field(w, v);
     for (engine.frames[0..engine.fp]) |f| try field(w, f);
     for (engine.handlers[0..engine.nh]) |h| try field(w, h);
-    try w.int(u64, std.hash.Wyhash.hash(checksum_seed, base));
+    if (image) |im| assert(im.base.ptr == base.ptr and im.base.len == base.len);
+    try w.int(u64, if (image) |im| im.sum else baseHash(base));
     try writeRealm(w, engine.heap.bytes[0..engine.pinned], base, engine.heap.frozen);
     try writeRest(w, gpa, engine.heap.bytes[0..engine.heap.top], engine.pinned);
     try writer.writeInt(u64, out.hash.final(), .little);
@@ -209,9 +246,36 @@ const Words = @Vector(4, u32);
 /// the mark buffer. If the index fills, check the remaining cells in address order.
 const Decoder = struct {
     last: [slots]u32 = @splat(0),
+    image: ?*const Image,
+    dirty: [32]u32 = undefined,
+    used: u32 = 0,
     index: []u32,
     count: u32 = 0,
     rest: u32,
+
+    // Only plain objects and property payloads can change without invalidating other
+    // cells' checks. Their incoming references depend on headers, never on field values.
+    // A header edit, class change, large run set or any other kind needs the full walk.
+    fn changed(d: *Decoder, heap: *heap_mod.Heap, start: u32, len: u32) bool {
+        if (len == 0 or d.used == d.dirty.len) return false;
+        const bits = d.image.?.starts;
+        var at = start;
+        while (bits[at / 512] & (@as(u32, 1) << @intCast(at / 16 % 32)) == 0) {
+            if (at <= heap.frozen or start - at >= 4096) return false;
+            at -= 16;
+        }
+        const h = heap.header(at);
+        if (at == start or start + len > at + h.size) return false;
+        switch (h.kind) {
+            .object => if (heap.template[at + 16] != @backingInt(heap_mod.Class.plain) or
+                heap.bytes[at + 16] != @backingInt(heap_mod.Class.plain)) return false,
+            .raw => if (h.flags != @backingInt(heap_mod.RawKind.props)) return false,
+            else => return false,
+        }
+        d.dirty[d.used] = at;
+        d.used += 1;
+        return true;
+    }
 
     pub fn decode(d: *Decoder, vm: *Vm, at: u32) bool {
         const h = vm.heap.header(at);
@@ -272,6 +336,18 @@ pub fn readPopulated(
     snapshot: []const u8,
     comptime populate: ?*const fn ([]u8) void,
 ) ReadError!void {
+    return readImage(engine, buffers, snapshot, populate, null);
+}
+
+/// Only the cell's fresh, embedded jsimage template carries a prechecked prefix.
+/// A generic caller supplies no certificate, even when its template has a frozen cut.
+pub fn readImage(
+    engine: *Vm,
+    buffers: anytype,
+    snapshot: []const u8,
+    comptime populate: ?*const fn ([]u8) void,
+    image: ?*const Image,
+) ReadError!void {
     if (snapshot.len < 8) return error.BadSnapshot;
     const bytes = snapshot[0 .. snapshot.len - 8];
     const sum = std.mem.readInt(u64, snapshot[bytes.len..][0..8], .little);
@@ -304,12 +380,16 @@ pub fn readPopulated(
     for (engine.handlers[0..engine.nh]) |*h| h.* = try r.value(vm_mod.Handler);
     if (top < 16 or top > engine.heap.limit or top % 16 != 0) return error.OutOfMemory;
     _ = engine.heap.bind(buffers.template, engine.pinned) catch return error.BadSnapshot;
-    try readHeap(&r, buffers.memory[0..top], engine.pinned, &engine.heap, populate);
+    const words = (top / 16 + 31) / 32;
+    var decoder: Decoder = .{
+        .image = image,
+        .index = engine.marks[@min(words, engine.marks.len)..],
+        .rest = top,
+    };
+    try readHeap(&r, buffers.memory[0..top], engine.pinned, &engine.heap, populate, &decoder);
     engine.heap.top = top;
     if (r.at != bytes.len) return error.BadSnapshot;
     if (engine.job_head > engine.job_len or engine.realm.global == 0) return error.BadSnapshot;
-    const words = (top / 16 + 31) / 32;
-    var decoder: Decoder = .{ .index = engine.marks[@min(words, engine.marks.len)..], .rest = top };
     if (!gc.verifyHeap(engine, &decoder)) return error.BadSnapshot;
     if (!@import("restore.zig").valid(engine, decoder.index[0..decoder.count], decoder.rest))
         return error.BadSnapshot;
@@ -325,11 +405,15 @@ fn readHeap(
     pinned: u32,
     arena: *heap_mod.Heap,
     comptime populate: ?*const fn ([]u8) void,
+    decoder: *Decoder,
 ) ReadError!void {
     if (pinned > heap.len or pinned % 16 != 0) return error.BadSnapshot;
     const base_sum = try r.int(u64);
     const base = if (arena.template.len == 0) heap[0..pinned] else arena.template;
-    if (base.len != pinned or std.hash.Wyhash.hash(checksum_seed, base) != base_sum)
+    if (decoder.image) |im| {
+        if (im.base.ptr != base.ptr or im.base.len != base.len) return error.BadSnapshot;
+    }
+    if (base.len != pinned or (if (decoder.image) |im| im.sum else baseHash(base)) != base_sum)
         return error.BadSnapshot;
     const runs = try r.int(u32);
     // Each run takes at least eight bytes of the snapshot, so the loop ends with its input.
@@ -339,6 +423,7 @@ fn readHeap(
         if (start < arena.frozen or start % 16 != 0 or len > pinned or start > pinned - len)
             return error.BadSnapshot;
         @memcpy(heap[start..][0..len], try r.slice(len));
+        if (decoder.image != null and !decoder.changed(arena, start, len)) decoder.image = null;
     }
     const packed_len = try r.int(u32);
     const packed_bytes = try r.slice(packed_len);

@@ -77,7 +77,21 @@ pub fn partitionImage(vm: *Vm, scratch: []u8) void {
         @memcpy(scratch[h.forward..][0..h.size], heap.bytes[at..][0..h.size]);
     }
     @memcpy(heap.bytes[0..heap.top], scratch);
-    assert(verify(vm));
+    if (!verify(vm) or !@import("restore.zig").valid(vm, &.{}, 16))
+        @panic("invalid realm image");
+    // No snapshot run can reach the prefix. Validate it in isolation so even indirect
+    // program dependencies must name cells wholly inside the immutable image.
+    var prefix: Vm = .{
+        .heap = heap.*,
+        .marks = vm.marks,
+        .stack = &.{},
+        .frames = &.{},
+        .handlers = &.{},
+        .regexp_scratch = &.{},
+    };
+    prefix.heap.top = std.mem.readInt(u32, scratch[0..4], .little);
+    if (!verify(&prefix) or !@import("restore.zig").valid(&prefix, &.{}, 16))
+        @panic("invalid immutable realm");
 }
 
 const Ctx = struct {
@@ -659,6 +673,13 @@ pub fn verifyHeap(vm: *Vm, decoder: anytype) bool {
     const starts: ?[]u32 = if (words <= vm.marks.len) vm.marks[0..words] else null;
     if (starts == null and heap.frozen != 0) return false;
     if (starts) |bits| @memset(bits, 0);
+    if (comptime @TypeOf(decoder) != @TypeOf(null)) {
+        if (decoder.image) |image| {
+            @memcpy(starts.?[0..image.starts.len], image.starts);
+            at = vm.pinned;
+        }
+    }
+    const first = at;
     while (at < heap.top) {
         const h = heap.header(at);
         if (h.size < 16 or h.size % 16 != 0 or h.size > heap.top - at) return false;
@@ -676,7 +697,12 @@ pub fn verifyHeap(vm: *Vm, decoder: anytype) bool {
     }
     var ctx: Ctx = .{ .vm = vm, .mode = .check, .starts = starts };
     roots(&ctx);
-    at = 16;
+    if (comptime @TypeOf(decoder) != @TypeOf(null)) {
+        if (decoder.image != null) {
+            for (decoder.dirty[0..decoder.used]) |offset| fields(&ctx, offset);
+        }
+    }
+    at = first;
     while (at < heap.top) : (at += heap.header(at).size) fields(&ctx, at);
     if (starts == null) {
         at = 16;

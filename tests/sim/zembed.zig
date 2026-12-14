@@ -122,6 +122,7 @@ pub fn main(init: std.process.Init) !void {
     try recycledCalls();
     try rotatingHeap();
     try bufferResume();
+    try dirtyPrototype();
     for (first..first + seeds) |seed| {
         runSeed(init.gpa, seed, corpus.items, trace, &totals) catch |err| {
             std.debug.print("zembed sim: seed {d} failed: {s}\n", .{ seed, @errorName(err) });
@@ -169,6 +170,24 @@ fn rotatingHeap() !void {
             return error.ExcessHeap;
         }
     }
+}
+
+/// A valid checksum must not let an edited realm object point into a cell payload.
+fn dirtyPrototype() !void {
+    var cell = try Cell.open(.{});
+    defer cell.close();
+    if (cell.start(cell_mod.empty_context, "await tools.echo(1)") != .waiting) return error.Diverged;
+    const global = cell.vm.realm.global;
+    cell.vm.heap.obj(global).proto = global + 16;
+    var image: std.Io.Writer.Allocating = .init(std.heap.page_allocator);
+    defer image.deinit();
+    try cell.snapshot(&image.writer);
+    var thawed = Cell.thaw(.{}, image.written()) catch |err| switch (err) {
+        error.InvalidSnapshot => return,
+        else => return err,
+    };
+    defer thawed.close();
+    return error.InvalidPrototypeAccepted;
 }
 
 /// Stop with two live views and unused space between them. A snapshot compacts that space.
