@@ -52,13 +52,13 @@ The three SDKs share one [release](https://github.com/wevm/zembed/releases). Zig
 
 ```sh
 # TypeScript.
-npm install zembed
+npm install zembed@0.6.7
 
 # Zig. Import the dependency's `sdk` module in build.zig.
-zig fetch --save git+https://github.com/wevm/zembed.git
+zig fetch --save git+https://github.com/wevm/zembed.git#v0.6.7
 
 # Rust.
-cargo add --git https://github.com/wevm/zembed zembed
+cargo add --git https://github.com/wevm/zembed --tag v0.6.7 zembed
 ```
 
 Releases through v0.6.6 use the [standalone `Runtime`](bindings/ts/examples/basic.ts) instead of `Os`.
