@@ -4,6 +4,18 @@
 before the producer learns how many bytes the pipe accepted. An empty queue cannot distinguish
 that case from a write that never started.
 
+```text
+                       writer holds    pipe    reader has    count due
+offer AB                    AB          []         -             -
+   | accept A               AB          [A]        -             1
+   v drain A                AB          []         A             1
+------------------------ checkpoint before wake ----------------------
+   |
+   +-- trust pipe []   --> drop 0 bytes from AB --> send AB again
+   +-- trust request   --> drop 2 bytes from AB --> stop early
+   +-- trust count     --> drop 1 byte  from AB --> send B only
+```
+
 Offer `AB` to a one-byte pipe. Accept `A`, let the reader consume it, then checkpoint before
 the writer wakes. Three implementations now disagree:
 

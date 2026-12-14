@@ -4,6 +4,23 @@
 update correctly while the machine publishes an intermediate state. Killing a process at
 the acknowledgment boundary also makes a complete write look like a failure.
 
+```text
+agentOS: replace "old" with 262,147 nonzero bytes
+
+  "old" ---- commit length ----> zeros ---- commit map ----> replacement
+    ^                              ^                             ^
+    | abort first update           | abort second update         | neither
+    0 SIGKILL cuts                 1 SIGKILL cut                 5 cuts
+
+head.ts: kill at each * and reopen
+
+  partial* --> staged* --> BEGIN --> root* --> receipt* --> COMMIT*
+         |           |                   |            |           |
+         +-----------+-------------------+------------+           |
+         v                                                        v
+  root 1, no receipt                                       root 2, code 7
+```
+
 ## Separate persistence from execution recovery
 
 The experiment used the Linux x86-64 [agentOS 0.4.9 sidecar][release], its matching embedded

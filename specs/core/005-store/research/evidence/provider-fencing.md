@@ -3,6 +3,20 @@
 **The destination must reject a stale writer or the next conflicting operation must wait.**
 Head ownership, acceptance of work and the external effect can occur in three separate places.
 
+```text
+time    dispatcher          machine DB          provider DB
+  |     accept append B     old owner           A
+  |     pause               takeover            A
+  |     new owner appends C                     AC
+  v     wake old writer
+              |
+              +-- check only at dispatch --> append B --> ACB
+              |                              stale head update fails
+              |
+              +-- check in provider write transaction --> reject B --> AC
+                  (provider epoch advanced before wake)
+```
+
 ## Pause after acceptance
 
 Use separate SQLite databases for the machine and provider. Pause an accepted append of `B`

@@ -4,6 +4,26 @@ A loop that replaces a large typed array and a loop that retains every array can
 at the same rate. In the first loop, a collection can reclaim old buffers. In the second,
 each collection moves survivors without freeing much space.
 
+The same 6 MiB buffer request triggers another collection only in the
+streaming loop, assuming enough room under the hard limit.
+
+```text
+Before collection: 10 MiB above the pinned region (one block = 1 MiB)
+
+                    Stream                   Retain
+                    [####......]             [#########.]  # live, . dead
+                         |                        |
+Compact survivors        v                        v
+                    [####]                   [#########]
+Growth allowance    4 + 4/4 = 5 MiB          4 * 9 = 36 MiB
+Next threshold      4 + 5   = 9 MiB          9 + 36 = 45 MiB
+                         |                        |
+Request 6 MiB       4 + 6 > 9                9 + 6 <= 45
+                         |                        |
+                         v                        v
+                    Collect, then retry      Allocate directly
+```
+
 For a stream, collecting before the next large allocation can prevent two buffers from
 overlapping in memory. For retained data, a larger growth allowance delays the next costly
 collection. The collector uses the bytes it reclaimed to choose between these policies.
@@ -26,6 +46,30 @@ one CPU and a 64 MiB heap limit. Read child resource usage and check the output 
 
 Fixed growth cost 49% more CPU on a separate 100,000-row retention control. A smaller peak
 on a stream cannot justify that cost on long-lived objects.
+
+### The order of buffer sizes reversed the result
+
+One pilot excluded large stores from the growth calculation. Across 12 rotated runs, RSS
+fell from 62.49 to 23.09 MiB but CPU rose from 110.82 to 138.64 ms. A lower peak alone
+would have selected the slower policy.
+
+A second pilot delayed collection until usage exceeded 1.25 times the capacity term plus
+the growth window. Six pairs per pattern on Linux x86-64 gave the following CPU changes.
+
+| Sequence | Change relative to the pilot control |
+| --- | ---: |
+| Increasing sizes | −6.35% |
+| Decreasing sizes | +28.82% |
+| Fixed sizes | +85.34% |
+| Mixed small sizes | +41.04% |
+
+Waiting only until usage reached the capacity term still cost 21.20% on mixed small sizes.
+These development runs preceded the [gap experiment][reuse]. The pilot log lacks the raw
+pairs. The signs motivate testing several orders, not a precise estimate for another machine.
+
+When sizes increase, a gap that held the last buffer may never fit the next one. Fixed sizes
+can reuse exactly that space. Count moved bytes alongside CPU to distinguish that mechanism
+from the cost of clearing new storage.
 
 ### Reuse must preserve zero initialization
 

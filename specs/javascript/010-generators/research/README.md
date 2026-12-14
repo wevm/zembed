@@ -4,6 +4,27 @@ One function starts a generator. A second function resumes it inside a deeper ch
 If the generator throws after `yield`, its catch handler still needs the same operands even
 though the caller now occupies more slots.
 
+In this example, the catch slot moves from 13 to 33 while the handler
+keeps its distance from the frame base.
+
+```text
+Generator body: try { return yield 7 } catch (e) { return e + 1 }
+
+First caller: g.next()                       base 10, catch slot 13
+    |
+    v
+Saved activation: [resume after yield | registers | catch at 13 - 10 = 3]
+    |
+    +-- caller receives { value: 7, done: false }
+    |
+    v
+Deeper caller: restore at base 30            catch slot 30 + 3 = 33
+    |
+    +-- g.next(4)  --> yield returns 4      --> { value: 4, done: true }
+    |
+    +-- g.throw(4) --> catch at 33, e = 4   --> { value: 5, done: true }
+```
+
 ## Save positions relative to the activation
 
 Pinning the old stack until the generator finishes keeps absolute indices valid but retains
@@ -28,3 +49,12 @@ Run `zig build jsdiff -Djscase=async-gen-discarded` for the [queue lifetime case
 It resumes 200,000 generators and tries three invalid receivers. Run `zig build migration`
 for a [generator with a handler](../../../../tests/migration/main.zig) across a host wait.
 These checks distinguish memory retention from incorrect handler placement.
+
+The realm-wide queue table actually exhausted the predecessor's heap on that workload.
+Removing a queue only on completion would still retain a generator abandoned at `yield`.
+The consumer need never ask for another result.
+
+The alternative of adding a private field on first use had a different problem. A program
+can freeze a generator before its first request. The predecessor's reference engines refused
+that late installation. An internal slot ties the queue to the generator from construction
+without requiring a later property definition (`c4c08d96`, `DECISIONS.md`, lines 580–590).

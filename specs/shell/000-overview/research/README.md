@@ -4,6 +4,20 @@ A pipe can be empty for two reasons. The writer may still be waiting to send its
 or the reader may have consumed that byte before the writer received an acknowledgment.
 Restoring the same writer position in both cases loses or duplicates a byte.
 
+In the pipe model, the writer still needs the count after the pipe drains.
+
+```text
+Writer                  Pipe (capacity 1)       Reader output
+offer AB -------------> [A]                     empty
+wait for count          [ ] ------------------> A
+---------------- checkpoint before acknowledgment ----------------
+
+Resume rule             Next offer              Final output
+Infer zero from [ ]     AB -------------------> AAB  (duplicate A)
+Assume both fit         none -----------------> A    (missing B)
+Deliver count 1         B --------------------> AB   (exact)
+```
+
 The proposed shell would run each stage until it needs input, output space or a host result.
 When the pipe fills, the same thread can run the reader. This keeps memory bounded even
 when the producer can generate more data than the reader will consume.

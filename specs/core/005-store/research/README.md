@@ -4,6 +4,25 @@ How much state must a store replace atomically after a one-byte edit? A checkpoi
 the new workspace with the execution state and receipts that produced it. Most file data
 remains unchanged.
 
+In the SQLite prototype, a crash before commit leaves the old head intact.
+
+```text
+One byte changes: A -> B                       Reopen after a crash
+                                               --------------------
+Stage new page, leaf and root ----------------> token 1: A, no receipt
+               |
+               v
+    +-- one transaction --+
+    | replace head        |
+    |   (before witness) -+-------------------> token 1: A, no receipt
+    | record winner at 1  |
+    +----------+----------+
+               |
+             commit --------------------------> token 2: B, receipt
+               |                               and matching witness
+             reply
+```
+
 ## Separate the data from the decision
 
 A single serialized machine makes replacement easy but charges every small edit for all the

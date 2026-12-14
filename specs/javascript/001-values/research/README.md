@@ -14,6 +14,25 @@ The engine maps numeric NaNs to one pattern outside the tag range. It leaves the
 bytes alone. Rewriting the buffer instead would change what a second integer view reads.
 Normalizing both signs of zero would also go too far: `Object.is` distinguishes them.
 
+Two views read the same eight bytes here, but only the floating-point
+load needs to turn a NaN into a safe number.
+
+```text
+Buffer bits (hex)     FFF9 0005 00000020
+                              |
+             +----------------+----------------+
+             |                                 |
+       BigUint64Array                     Float64Array
+             |                                 |
+             v                                 v
+     FFF9 0005 00000020                7FF8 0000 00000000
+     original integer                  numeric NaN, no heap edge
+
+Wrong: copy the raw bits straight into a JavaScript value slot
+       FFF9   | 0005   | 00000020
+       prefix | object | heap offset 32  -> collector follows a number
+```
+
 Reference payloads hold offsets, so a host can move the arena without changing each word.
 A collection that moves an individual object still needs to repair its references.
 
@@ -22,6 +41,14 @@ A collection that moves an individual object still needs to repair its reference
 The [word layout](../../../../src/heap.zig) reserves the prefix `0xFFF9`. Its exponent bits
 are all ones and its fraction cannot be zero. This excludes finite numbers and infinities.
 The canonical NaN starts with `0x7FF8`, so it cannot intersect that prefix either.
+
+An independent check wrote `0xfff9000000000001n` through a `BigUint64Array` and read the
+same eight bytes through a `Float64Array`. Node 26.13.1 and native Zembed `4bb5d02` both
+reported `true:fff9000000000001` for the NaN test and the original integer in hexadecimal.
+
+Testing only `Number.isNaN` would accept an implementation that rewrote the source bytes.
+Testing only the integer view would accept an implementation that interpreted the loaded
+value as a tag. The two observations constrain different sides of the load.
 
 Compare the [typed array case](../../../../tests/js/typed.js#L76) with the
 [map case](../../../../tests/js/builtins.js#L133). Run `zig build jsdiff -Djscase=typed-methods`

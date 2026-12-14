@@ -4,6 +4,22 @@
 The distinction survives a snapshot. A path-only provider and a private file can therefore
 agree on every fresh open and disagree on the next byte of a resumed read.
 
+```text
+# The cursor stays at byte offset 2 across the change.
+open -> [al|pha] -> read al -> change directly or after restore
+                                  |
+             +--------------------+--------------------+
+             v                                         v
+overwrite the original                       rename over or recreate
+name -> [br|avo] <- open record              name -> [br|avo]
+                                             old  -> [al|pha]
+
+Reader policy             Overwrite          Replacement
+Follow the open record    avo                pha
+Reopen by name            avo                avo
+Freeze original content   pha                pha
+```
+
 ## Three changes separate the implementations
 
 Write `alpha`, open the file and consume `al`. Change the file, drain the descriptor and

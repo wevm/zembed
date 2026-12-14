@@ -8,6 +8,19 @@ This standalone experiment uses the original flat pages. The scan returns only a
 The host supplies the seed bytes through Wasm memory. The [packed layout](copy-costs.md)
 uses a different prototype. Do not multiply the two speedups.
 
+```text
+# One Wasm call counts one target byte in 8 MiB.
+raw       contiguous input ----------------------------> scan
+checked   grant -> path -> revision -> 2,048 pages
+  |
+  +-- pages  --> scan logical bytes in place
+  +-- chunks --> gather 16 pages -> scan 64 KiB  (128 times)
+  +-- whole  --> gather all pages -> scan 8 MiB  (once)
+
+Each path -> 4-byte count == JavaScript histogram[target]
+Hot: revisit one file.   Rotation: 12 files x 8 MiB = 96 MiB.
+```
+
 ## Compare the same calculation four ways
 
 Count occurrences of a varying byte. Call Wasm once per file. The raw control scans one

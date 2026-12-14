@@ -4,6 +4,21 @@ A file read can finish before the Python caller receives its bytes. If the host 
 that interval, the caller's frame identifies where to return but cannot supply the result.
 Repeating the read after a peer edits the file changes what the caller observes.
 
+The proposed transfer test distinguishes an old result from a fresh read.
+
+```text
+Host 1      read file --> record AB for call R --> stop before return
+                                 |                         |
+Peer                             |             append C: AB -> ABC
+                                 v                         |
+Host 2                  resume Python                      v
+                                 |                     live file
+                                 |                         |
+                     Return from R       Fresh read        |
+Use saved result          AB                 ABC <---------+
+Reopen for both           ABC (wrong)        ABC <---------+
+```
+
 The proposed interpreter would save the reason for suspension, progress within the builtin
 and the next Python instruction. The machine's effect ID would connect the suspended call
 to its [recorded result](../../../core/004-handoff/research/). An extension that hides this

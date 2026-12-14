@@ -4,6 +4,23 @@
 startup can dominate a short Wasm call. A shared process remembers its largest allocation
 even when a later workload releases all its memory.
 
+Suppose a large workload peaks at 80 MiB and a small one at 12 MiB. The operating system
+reports the highest value since process start, even after memory returns to the host.
+
+```text
+ Reuse for timing                 Isolate for peak memory
+
+ start -> warm up                 start A             start B
+             |                       |                   |
+          run A  peak 80          run A               run B
+             |                       |                   |
+          run B  peak 80          exit A              exit B
+             |                       |                   |
+          exit                    80 MiB              12 MiB
+
+ A hid B's smaller peak.          Each peak belongs to one workload.
+```
+
 Use the [benchmark method](../../../../../bench/METHOD.md) for matched inputs and independent
 output checks. Pair candidate and baseline by workload, target and round on the same CPU.
 Keep workload results separate. One slow case can disappear in an aggregate percentile.

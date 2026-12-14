@@ -145,7 +145,7 @@ Keep OS chapters in `specs/core/` without an `os-` prefix. Put interpreter chapt
 
 Keep each packet with its chapter. Keep law IDs and `-Dpackets` names independent of chapter numbers. For example, `cellrun` selects `specs/javascript/018-cells/` and `kernel` selects `specs/core/001-kernel/`.
 
-Keep the chapter in `README.md`. Put models and lab mutations in `tla/`, proofs and their checks in `lean/`, and simulation cases in `dst/`. Link shared runners under `tests/`. Use ASCII for layouts and Mermaid for flows.
+Keep the chapter in `README.md`. Put models and lab mutations in `tla/`, proofs and their checks in `lean/`, and simulation cases in `dst/`. Link shared runners under `tests/`. In spec chapters, use ASCII for layouts and Mermaid for flows.
 
 1. **`README.md` with numbered laws.** One law per line in the form `- **C1. Statement.** Inv `Name`. Mutation `spec:x`, `code:y`. Test `sim:zembed`.`, which `tools/trace.zig` parses. The test is an integration test: `sim:NAME`, `jsdiff:NAME`, or `jsmod:NAME`. A law whose bug no host can reach names `lab:NAME`. jxom approves the laws.
 2. **A TLA+ spec** (`<Packet>.tla`) whose invariants are named after the laws, with configs and expected TLC verdicts in `check.tsv`. A `-` verdict must pass. An invariant name must be the one violated. A row at large bounds ends in `deep`, so only `-Dfull` checks it. Witness configs assert a reachable state, so a vacuous spec fails.
@@ -374,6 +374,8 @@ Apply its writing rules, not its dictionary.
 - Headings use sentence case. Headings in `AGENTS.md` are short labels. No questions or gerunds.
 - **Specs.** Follow `specs/template.md`. Define observable behavior independently of test cases. Turn downstream requirements into machine or program contracts without naming or linking the consuming harness.
 - **Research.** Link the chapter's `research/README.md` under `### Research` in its references. Open the paper with the design problem, the alternatives and why one fits. Explain its tradeoffs and what would change the recommendation. Keep guarantees in the spec.
+- **Research diagrams.** Open each research paper and supporting study with a concrete ASCII diagram after the problem statement. In the paper, trace one example through the design before `## Evidence`. In a study, show the experiment and its control. Label the decision, what changes and the observable result. Distinguish proposals and rejected paths from current behavior.
+- **Diagram review.** Use a `text` fence, spaces and at most 76 columns. Read the diagram without the surrounding prose. Check arrow alignment, values and outcomes against the cited source.
 - **Evidence.** Put sources, experiments and measurements under `## Evidence` at the end of the paper. Link longer studies in `research/evidence/` from that section. Cite primary sources and revisions. Include the workload, controls, results, limits and reproduction steps. Distinguish prototypes from SDK behavior.
 - `README.md` opens with Overview, Quick Prompt, Usage, Installation, Programs and Comparison. Copy Usage from `bindings/ts/examples/os.ts` starting at the imports. Put one install command per SDK in Installation. Group comparisons by program.
 - **Programs.** Define each program in the README table. Mention Code Mode for JavaScript. List bare export names under Register. Reserve calls and use cases for examples. Mark implemented APIs with ✅ and proposed APIs with 🔜.
@@ -381,7 +383,7 @@ Apply its writing rules, not its dictionary.
 - Keep a paragraph to one topic. In a record, at most six sentences. In a guide or README, two or three sentences and at most 50 words.
 - Use bullets for enumerable content, tables for comparisons and mappings, and a numbered list for steps. Start each item of a list of topics with a bold label.
 - Check facts against the code. Update docs and doc comments in the same change as the behavior, and run each example.
-- Omit comments from the README Usage and Programs examples. Start other code blocks with a comment, except JSON.
+- Omit comments from the README Usage and Programs examples. Start other code blocks with a comment, except JSON and diagrams.
 
 ## Commits
 

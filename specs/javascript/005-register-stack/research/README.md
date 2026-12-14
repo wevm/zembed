@@ -8,6 +8,26 @@ The compiler can answer most of that question before the program runs. Every pat
 instruction must agree on the number of pending operands. Assign each operand a slot by its
 depth and each call a base in one array. Only the base changes between activations.
 
+Both calls pass `x` in the same slot, but only the method call must
+replace a receiver with the result.
+
+```text
+                     caller base = 4                 callee base = 8
+                     |                               |
+Shared slot          4       5       6       7       8
+Caller register      r0      r1      r2      r3      r4
+Callee register                                      r0
+                 +-------+-------+-------+-------+-------+
+Before f(x)      | local | local | prior |   f   |   x   |
+After return     | local | local | prior | result|
+                 +-------+-------+-------+-------+-------+
+Before obj.f(x)  | local | local |  obj  |   f   |   x   |
+After return     | local | local | result|
+                 +-------+-------+-------+
+
+Wrong: always return to slot 7 -> the method leaves obj in slot 6
+```
+
 ## A register window preserves expression order
 
 A stack interpreter discovers the next operands from a moving top. A conventional register
@@ -23,18 +43,6 @@ It keeps branch offsets stable and permits a direct lookup at a saved instructio
 costs a second read stream. A window alone removes no dispatches.
 
 ## The argument position does not determine the result position
-
-The callee starts at the first argument. Returning from `f(x)` replaces the function slot.
-Returning from `obj.f(x)` must also consume the receiver. Align the two calls so the
-function occupies slot 7 and the argument occupies slot 8. The caller starts at slot 4.
-
-| Shared slot | Caller register | Ordinary call | Method call | Callee register |
-| ---: | ---: | --- | --- | ---: |
-| 4 | 0 | Caller local | Caller local | |
-| 5 | 1 | Caller local | Caller local | |
-| 6 | 2 | Earlier operand | Receiver, then result | |
-| 7 | 3 | Function, then result | Function | |
-| 8 | 4 | Argument | Argument | 0 |
 
 Register zero names different values in the two frames. In both calls the callee starts
 at slot 8, but the ordinary call returns to slot 7 and the method returns to slot 6.

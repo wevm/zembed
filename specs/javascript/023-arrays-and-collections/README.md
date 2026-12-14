@@ -48,14 +48,17 @@ write. Mutating paths must also respect object locks.
 | Operation | Effect on the buffer and length |
 | --- | --- |
 | Replace a slot | Keep the length. Filling the last slot from a hole can trigger a scan to clear `holey`. |
-| Grow to length $n$ | Reserve space first. Mark the new interval with holes. |
-| Write at or beyond the end | Grow through the index and fill it. An append to a hole-free buffer preserves that state. |
+| Grow to length $n$ | Mark new slots within the buffer as holes. The length can exceed capacity. |
+| Write at or beyond the end | Store the value in a slot or the property table. Advance the length to the index plus one. |
 | Delete a configurable index | Remove its entry without shortening the array. |
 | Shrink to $n$ | Discard the suffix down to $n$ or stop above a nonconfigurable element. |
 
 `reserve` chooses the larger of the request and twice the old capacity, capped at $2^{28}$
-elements. Larger requests throw `RangeError`. `setIndex` also rejects an index above both
-$2^{26}$ and twice the current length. The host heap can run out first. A gap consumes real slots.
+elements. Larger buffer requests throw `RangeError`. The host heap can run out first.
+
+For writes beyond the buffer, `setIndex` checks the index against twice the capacity and
+the buffer limit. If the index reaches either bound or `sparseBuffer` reports low occupancy,
+the engine stores one indexed property before extending the length. Otherwise it grows the buffer.
 
 `length` is nonenumerable and nonconfigurable. Descriptor conversion rejects a nonintegral
 length or one outside $[0, 2^{32} - 1]$ before the attribute checks. A read-only length forbids

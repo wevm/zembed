@@ -3,6 +3,18 @@
 **A checkpoint needs the delivery order and the next position.** Matching by call ID
 prevents delivery to the wrong waiter. It does not determine which waiting promise wins.
 
+```text
+IDs 1=A, 2=B, 3=C       delivery CBA       edit = winner/order/input
+
+                       save | resume        proposed edit on call 4
+                  delivered | pending       keep order    sort pending
+cursor 0                    | C B A         C/CBA/ABC     A/ABC/ABC
+cursor 1                  C | B A           C/CBA/ABC     C/CAB/ABC
+cursor 2                C B | A             C/CBA/ABC     C/CBA/ABC
+                            ^
+                 kill after SQLite commit, switch native <-> Wasm
+```
+
 Take three calls and record distinct outcomes. A driver can observe the third completion
 first. After transfer, sorting by ID preserves the set of outcomes but changes the order
 the guest observes. A race can choose a different file edit without any duplicate dispatch.

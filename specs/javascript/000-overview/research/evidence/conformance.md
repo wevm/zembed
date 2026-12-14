@@ -4,6 +4,23 @@
 the selected paths. It follows the active set of [djs at 21eda41a][djs] against the
 [pinned Test262 revision][suite]. Changing the selection requires a separate decision.
 
+Both paths below end at 100%. Only one keeps the original questions.
+
+```text
+                  39,365 selected paths
+                38,253 pass + 1,112 fail
+                            |
+             +--------------+---------------+
+             |                              |
+    Fix the engine                  Drop failures (control)
+             |                              |
+    39,365 / 39,365                 38,253 / 38,253
+             |                              |
+      same path hash                 changed path hash
+             |                              |
+       comparable                    reject comparison
+```
+
 At [f9bc401][pass], the same 39,365 cases went from 1,112 expected failures to zero failures.
 The changes included [sparse arrays](../../../023-arrays-and-collections/research/),
 script bindings, iterator closing and observable coercion order. The result covers the active

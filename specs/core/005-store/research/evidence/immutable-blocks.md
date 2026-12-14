@@ -4,6 +4,22 @@
 The prototype added 7,944 logical object bytes and a 132-byte head. A SQLite transaction
 selected that head and recorded its witness. This is neither an on-disk format nor a disk traffic estimate.
 
+```text
+Zero-based path: line 131070 x 64 bytes = file offset 8388480
+
+  page 2047, byte 3968: A -> B    4096 bytes
+      | new digest
+      v
+  leaf 63, child 31               4 + 32 x 40 bytes    31 siblings shared
+      | new digest
+      v
+  root, child 63                  4 + 64 x 40 bytes    63 siblings shared
+      |
+      +--> [update head * --> insert witness] --> COMMIT * --> reply
+                        |                                |
+             kill: token 1, A                 kill: token 2, B
+```
+
 ## Count the changed path
 
 Generate 131,072 lines. Each holds `A`, an eight-digit zero-padded index from zero, 54 `x`

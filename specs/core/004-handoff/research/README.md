@@ -7,6 +7,21 @@ file named by the first reply can now choose a different file.
 The proposed handoff records two kinds of progress: which effects committed and which results
 the script has consumed. A replacement driver needs both to reproduce the next action.
 
+In the probe, sorting replies can change the edit even after C wins.
+
+```text
+Journal (call ID : reply)      [3:C]  [2:B]  [1:A]
+                                 |      ^
+                             consumed   cursor at transfer
+
+Resume policy      Deliver next     Proposed edit (winner/order/input)
+----------------   --------------   ----------------------------------
+Keep journal       B then A         C/CBA/ABC
+Sort by call ID    A then B         C/CAB/ABC
+                                      ^^^
+                                      Only delivery order changes.
+```
+
 ## Keep the private result and its receipt together
 
 Consider a command that replaces a file and returns its digest. If the driver dies after

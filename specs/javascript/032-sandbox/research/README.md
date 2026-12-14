@@ -4,6 +4,21 @@ A cell spends 60 units of a 100-unit budget before a checkpoint. The next host p
 units over the cell's lifetime. Capping the remaining 40 at 70 changes nothing. The cell
 can still spend 100 units in total.
 
+Each block represents ten units. The host subtracts the six spent blocks before it sets
+the new allowance.
+
+```text
+                    spent 60              saved balance 40
+                  <----------------><---------->
+ original budget  [#][#][#][#][#][#][ ][ ][ ][ ]  100
+ after restore    [#][#][#][#][#][#][ ][X][X][X]   70
+                                     ^  -------
+                               usable 10   removed 30
+
+ cap balance only   min(40, 70)      = 40  -> total 100  WRONG
+ count prior work   min(40, 70 - 60) = 10  -> total  70  OK
+```
+
 ## Apply the new ceiling to the whole history
 
 Subtract prior charges from the new ceiling, stopping at zero. Then take the smaller of
@@ -29,3 +44,15 @@ The [verdict table](../tla/check.tsv) requires `reset` to violate `Budget`. The 
 search reached 24,354 distinct states at depth 8. The [host tests](../../../../bindings/ts/src/Os.test.ts)
 check callback selection and denial before batch dispatch. Neither the model nor these tests
 establish the integrity of a host's accounting journal.
+
+### A smaller balance cannot substitute for a narrower grant
+
+Consider caching authorization by tool name across restores. A new host may expose the same
+name with a smaller scope. Checking only the name preserves the old decision even when the
+new host refuses the pending operation. Reducing the fuel cap cannot fix a single unauthorized
+dispatch that costs less than the cap.
+
+The model isolates these mistakes. `widen` must violate `Authority` and `outside` must violate
+`Scope` even if accounting remains correct. Conversely, `reset` can fail with unchanged grants.
+These are planted policy errors. The checks establish no timing advantage for either placement
+of an authorization cache.

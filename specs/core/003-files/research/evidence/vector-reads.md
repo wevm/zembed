@@ -4,6 +4,18 @@
 each excerpt costs more than copying the result. For page-sized excerpts an extra gather
 can instead cost more than it saves.
 
+```text
+# One prepared Wasm query: 64 offsets into 8 MiB, 64 bytes each.
+                         work per result             caller memory
+raw        offsets ---> copy without lookup -------> [0][1] ... [63]
+separate   offsets ---> 64 checked reads ----------> [0][1] ... [63]
+scatter    offsets ---> copy individual spans -----> [0][1] ... [63]
+fused      offsets ---> one lookup -> gather -+      [0][1] ... [63]
+                                              |       ^
+                                              +-------+ one 4 KiB copy
+Slots follow input order, not file order.
+```
+
 ## Keep result ownership fixed
 
 Prepare the offsets and destination before timing. Read 64 ranges of 64 bytes each into

@@ -4,6 +4,20 @@
 references.** This experiment estimates the cost of immutable versions. It does not measure
 RAM usage, compression or disk traffic.
 
+```text
+# Split each of 866 distinct blobs from byte zero, once per width.
+offset  0                       4096                    8192
+whole   [one digest for the entire blob ...                 ]
+4 KiB   [        4096 B        ][        4096 B        ] ...
+1 KiB   [1024][1024][1024][1024][1024][1024][1024][1024] ...
+
+each piece, including the unpadded tail
+  +-- SHA-256 new across history? -- yes --> add payload length
+  +-- every occurrence ------------------> add 32 B for the reference
+
+first tree: retain hashes, subtract both charges from the totals
+```
+
 ## Count the bytes of distinct file versions
 
 Walk the 53 first-parent commits through [db4d4e0][tip] in chronological order. The sample

@@ -4,6 +4,19 @@
 sample where the 32-entry tree beat the original flat index on both resize patterns.
 The prototypes used Zig 0.17.1 on Linux x86-64, outside the SDK release.
 
+```text
+# Each pair grows and shrinks the same 64-byte seed line.
+first: line one ----+
+                    +--> A -> BB -> A   (read and guard each edit)
+scattered: hash(i) -+
+
+First line grows by one byte. Track a later, untouched group of pages.
+flat    [earlier pages] ... [page end +1][page end +1] ...
+tree    [earlier leaves] .. [leaf end +1]
+                             |
+                             +-- local page ends stay fixed (up to 32)
+```
+
 ## Count metadata changes separately from payload copies
 
 Both layouts store up to 4 KiB per payload. Each page has 32 cumulative newline counts

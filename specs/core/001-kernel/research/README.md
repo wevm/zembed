@@ -4,6 +4,21 @@ Suppose a job stops waiting for an append and another job reuses its slot. A lat
 can confirm the append. Delivering it to the new occupant would wake the wrong job.
 Discarding it could leave a replacement host unable to determine what happened.
 
+The proposed kernel asks two questions about the same late reply.
+
+```text
+Slot 4      job A waits       cancel A       job B waits
+            ticket T1 --------> retired       ticket T2
+                 |                                |
+                 +-- append E --> late reply      |
+                                      |           |
+Can it wake a job?                    +--> T1 != T2 --> B still waits
+                                      |
+Did the append commit?                +--> receipt for E --> confirmed
+
+Wrong shortcut: match slot 4 alone --> B resumes with A's result
+```
+
 ## A continuation records where to resume
 
 A native thread preserves a call stack cheaply while its process lives. A browser cannot

@@ -3,6 +3,16 @@
 **Bound both directions of transfer.** Replacing the page index alone barely changed the
 high-water mark. The input buffer, resident pages and read buffer can all coexist.
 
+```text
+# Each row starts with a fresh 0.25 MiB instance. Values are MiB.
+                  reserve     fill 8 MiB    range reads    whole read
+flat, 8 MiB       16.25 ----> 32.5 -------> 32.625 ------> 48.625
+tree, 8 MiB       16.25 ----> 32.6875 ----> 32.8125 -----> 48.8125
+flat, 64 KiB       0.375 ---> 16.875 -----> 17 ----------> 33
+                              ^             ^              ^
+chunked input: seed + 127 appends           128 x 64 KiB   1 x 8 MiB
+```
+
 ## Measure capacity at each boundary
 
 The experiment used Node 26.13.1, Zig 0.17.1 and two private volume prototypes. Start a fresh

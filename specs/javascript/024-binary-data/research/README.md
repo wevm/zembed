@@ -4,6 +4,19 @@ A loop visits bytes 0, 4 and 8 of a ten-byte buffer. On exit its index is 12. A 
 scan that returns the end of the buffer reports 10 instead. Both scans can compute the
 same sum and still disagree on the next JavaScript statement.
 
+Each visit writes 7 and advances four bytes, even on the last step.
+
+```text
+Byte index       0  1  2  3  4  5  6  7  8  9 | outside view
+Initially        0  0  0  0  0  0  0  0  0  0 |
+Two visits       7  0  0  0  7  0  0  0  0  0 | next i = 8
+Three visits     7  0  0  0  7  0  0  0  7  0 | next i = 12
+                                         |
+                                         +-- 8 + 4 = 12
+
+Next test: 12 < 10 is false. The loop exits with i = 12.
+```
+
 ## Bound the number of iterations rather than the final index
 
 Count the visits that fit the current view and the visits the remaining fuel can pay for.
@@ -33,6 +46,15 @@ together, so it cannot isolate the cost of the stores.
 Clamping the index in the sum experiment changed `8333` to `8317` in
 [loopFuel](../../../../tests/sim/zembed.zig). All three builds returned `2484192` for 64 buffers.
 That total alone could not detect an incorrect exit index.
+
+Native Zembed `4bb5d02` and Node 26.13.1 both returned `12:7` for the opening example
+when each visit wrote 7 and the program reported the exit index and byte 8. Returning
+`10:7` would preserve the last store while giving the caller the wrong next index.
+
+A six-pair fill-only pilot measured 1.299 and 1.278 ms warm. The median of the paired
+speedups was 0.99×, with individual ratios from 0.81× to 1.24×. Dividing the two marginal
+medians would suggest a win. This pilot cannot establish one. The rotating-buffer runs also
+include allocation and reuse, which the fill-only comparison leaves out.
 
 [access]: https://github.com/wevm/zembed/commit/d3eb98282fc799071eab38ef57680b5258021f98
 [sum]: https://github.com/wevm/zembed/commit/1b4991e35030a9984dc021c880d3f3b170a2af65

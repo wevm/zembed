@@ -4,6 +4,19 @@
 allocation capacity. A borrowed view also avoids work that an independent result must perform.
 Neither is a substitute for an owned read through a fresh path lookup.
 
+```text
+# Node-style range reads from the same 8 MiB memory file.
+path   | open -> read(offset, 64 KiB) -> close | repeat per range
+held   open -> | read(offset, 64 KiB) | repeat -> close
+
+Ownership check                    Offset check
+read -> writable array             varying file bytes
+        | mutate one result          |              |
+        v                            v              v
+read again -> original bytes       read(offset) == reference slice
+                                   read(0)      != distinct slice
+```
+
 ## Read a range and then mutate it
 
 Use the [packed experiment's](copy-costs.md) three-process schedule on Node 26.13.1.

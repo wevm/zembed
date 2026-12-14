@@ -4,6 +4,24 @@ The [hybrid control][base] already executed hot arithmetic in registers. The exp
 asked whether one window convention could replace the hybrid without a slowdown above 5%
 on any measured cell workload. A comparison with a different engine cannot answer that question.
 
+The same early build beat another engine on process workloads but missed the local
+slowdown limit on a warm cell. The two comparisons answer different questions.
+
+```text
+                      Early register build
+                               |
+            +------------------+-------------------+
+            |                                      |
+      Against Ibex                        Against hybrid 25ec18d
+      21 process workloads                warm cell, 100 pairs
+            |                                      |
+      21 wins out of 21                   100 us -> 108 us
+            |                                      |
+      Faster than Ibex                    ratio interval 1.067 to 1.103
+                                                   |
+                                          above 1.05: reject
+```
+
 ## The early candidate exceeded the ceiling on two workloads
 
 The [first comparison][early] alternated 100 pairs on Linux core 2. Warm cells took 100 µs
@@ -13,6 +31,39 @@ on the hybrid and 108 µs on the candidate. The 95% interval for the paired time
 Both lower bounds exceeded 1.05. Cold start and thaw also failed to exclude a loss above
 5%. Yet this candidate beat Ibex `97a44c3` on all 21 process workloads. The two controls
 would have suggested different decisions.
+
+## Faster starts did not fix restore time
+
+The intermediate builds expose two independent costs. Retaining pages helps the next cell
+start. It does little for a reader that must establish every object boundary before it can
+resume. In particular, a faster decoder can still lose if a second walk rereads the heap.
+
+The development runs used the same hybrid control on core 2. The labels below identify
+local builds, not release tags. Ratios above one mean slower execution. Each row describes
+a whole build, so differences between rows cannot isolate a particular edit.
+
+| Build | Pairs | Change under study | Remaining problem |
+| --- | ---: | --- | --- |
+| r10 | 21 | Retain 64 KiB on recycle | Warm ratio 1.010, strings 1.064. The run reused the r9 snapshot executable. |
+| r15 | 21 | Check boundaries with a bitmap and decode differences in vectors | Restore ratio 1.151, warm 1.067. |
+| r16 | 21 | Reuse buffers and populate pages in batches | Warm reached 0.990 but restore still took 1.126 times the control. |
+| r18 | 100 | Check layout during reconstruction and index relevant cells | Restore and calls had upper bounds of 1.055 and 1.054. Neither cleared 1.05. |
+| r19 | 100 | Copy wider LZ matches and cache captured boxes | Calls reached 0.931 and restore 0.968. Regular expressions and strings remained at 1.033 and 1.030. |
+
+These are exploratory results from the December 12 cutover log. The pilot binaries and raw
+pairs do not accompany the [final record][final]. Some pilots overlapped other builds.
+Only the final comparison below supports the release decision.
+
+## More validation could reject valid cells
+
+One candidate accepted a malformed program with a fresh checksum. Another required the
+logical length of a closure's captures to match its allocation. A valid closure can have
+spare capacity. That check made simulation seed 1 fail to restore a valid cell.
+
+The two errors need opposite controls. The [edited snapshot corpus](../../../../../src/snapshot_fuzz.zig)
+tests rejection. The [host exchange](../../../../../tests/migration/check.mjs) requires acceptance
+and equal remaining fuel. A reader that rejects every unfamiliar record can pass rejection
+tests while losing the ability to resume work.
 
 ## The final comparison included 500 pairs
 

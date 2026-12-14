@@ -4,6 +4,21 @@
 root that owns one leaf that owns one page. Only the root count changes when the second
 snapshot pins the file.
 
+```text
+# Pin the 8 MiB file, then edit one byte in the penultimate line.
+before    pin --+
+                +--> root (2 refs) --> last leaf (1) --> last page (1)
+          file -+
+
+after     pin -----> old root --> old last leaf --> old last page
+                        |               |
+                    63 shared       31 shared
+                    leaves          pages in this leaf pair
+                        |               |
+          file ----> new root --> new last leaf --> edited last page
+                     1,704 B    + 520 B          + 4,164 B = 6,388 B
+```
+
 ## Count the first write after a pin
 
 The Zig prototype copied a file value and incremented one root count. It checked exclusive

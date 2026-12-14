@@ -4,6 +4,26 @@ A plain object can acquire thousands of keys in the order `0`, `1`, `2` and so o
 linear search for each successive key repeatedly crosses the same entries. Replacing the
 object with an array would change the meaning of `length` and property descriptors.
 
+Deleting the first property moves every numeric key one slot left without
+changing the value of `o[2]`.
+
+```text
+Plain object o: insert "tag", then keys "0" through "63" with o[i] = i
+
+Table slot          0       1       2       3       4      ...    64
+Before deletion   "tag"    "0"     "1"     "2"     "3"     ...   "63"
+                            ^               ^
+                            first = 1       o[2] at 1 + 2 = 3
+
+delete o.tag  -->  close the gap and discard the old run
+
+Table slot          0       1       2       3       4      ...    63
+After deletion     "0"     "1"     "2"     "3"     "4"     ...   "63"
+                    ^               ^       ^
+                    first = 0       |       stale slot 3 would return 3
+                                    +-- 0 + 2 = 2 still returns 2
+```
+
 ## Treat insertion order as a disposable index
 
 Consecutive keys at the end of a property table have predictable positions. A small cache
@@ -27,5 +47,21 @@ Run `zig build jsdiff -Djscase=numeric-property-shift`. The [case](../../../../t
 mixes indices, aliases and symbols. Removing invalidation in `deleteOwn` stopped execution
 on the first lookup after deletion. Inspect [property storage](../../../../src/vm.zig) for the
 fallback when the cache no longer applies.
+
+### A successful lookup can still allocate too much
+
+In a sort of 100,000 distinct objects, a cache keyed by object and property missed on every
+new object. A property slot can repeat across those objects even when their identities differ.
+Checking the key at the predicted slot lets unrelated objects share a prediction safely.
+
+The predecessor also put small property tables inside their owners. A three-field literal
+then took 96 bytes instead of 64 + 80 bytes. Hidden classes could also share keys and flags,
+but would have required changes across the 63 property readers. That was a design tradeoff,
+not a measured loss for hidden classes.
+
+Moving the owner now moves its table. Skipping the [collector repair](../../../../src/gc.zig#L479-L498)
+corrupted a switch value in simulation. The combined layout, index and reservation changes
+reduced peak memory from 48.7 to 27.8 MB on the object workload. The Zjs record does not
+isolate layout alone (`c4c08d96`, `DECISIONS.md`, lines 127–157 and 406–435).
 
 [record]: https://github.com/wevm/zembed/blob/ec7fd122461c86788c3b13908cf49962abe48c8f/DECISIONS.md#L102-L117

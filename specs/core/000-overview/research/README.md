@@ -4,6 +4,18 @@ Suppose a JavaScript cell pauses while a shell appends to a file. Restoring the 
 resume its computation at the pause. A fresh open should find the shell's edit, even if the
 cell resumes on another host.
 
+The Wasm experiment restored the JavaScript cell without undoing edits.
+
+```text
+JavaScript   pause at tool call --------------------> restore cell
+                     |                                     |
+                     |     shell     shell     Python      | open
+Shared file         [A] --> [AB] --> [ABC] --> [ABCP] -----+--> ABCP
+                     |
+Private copy         +---- keep A inside snapshot ------------> A
+(counterexample)                                               stale
+```
+
 ## Draw the boundary at shared decisions
 
 Copying a private workspace into each interpreter makes the cell snapshot self-contained.

@@ -7,6 +7,24 @@ The proposed filesystem separates three choices. An inode identifies the file ac
 Pages determine how much data a branch copies on a write. The requested result determines
 how much data crosses the host boundary.
 
+In the file prototype, one pointer to a page can serve two versions.
+
+```text
+After a pin                         After one byte changes
+
+Pin  ----+                          Pin  --> old root --> old leaf
+         |                                                  |
+         +--> root --> leaf --> page A                      v
+         |                      (one pointer)             page A
+File ----+                                                page B
+                                                            ^
+                                    File --> new root --> new leaf
+
+Change page A in place --> both versions read B at the edited offset
+Copy the changed path  --> pin reads A, file reads B
+                           2,047 of 2,048 pages still shared
+```
+
 ## Keep a name, an open file and a version distinct
 
 A name selects an inode, the identity of a file. An open file keeps that identity and a

@@ -3,6 +3,19 @@
 **Keep host services replaceable and the state of a wait explicit.** The proposed kernel
 can replace its driver only if it can identify both the next instruction and the reply it awaits.
 
+```text
+Kernel.tla: one reader slot, two generations
+
+wait(1) --+-- Answer(1) --------------------> open(1)
+          |
+          +-- Reuse --> wait(2) --+-- Answer(2) --> open(2)
+          |                       |
+          |                       +-- Answer(1) --> blocked by generation
+          |                            Bug = "late" --> open(2), reply = 1
+          |
+          +-- Cancel --> reader closed, writer stopped, no more Drive
+```
+
 | Source | Mechanism | Consequence for the design |
 | --- | --- | --- |
 | [Linux Kernel Library][lkl] | The host supplies threads and synchronization. | Keep the host interface. A single-threaded Wasm host cannot promise a waiting native thread. |

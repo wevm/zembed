@@ -4,6 +4,19 @@
 while a large read copies long runs of adjacent bytes. For a caller that only needs a count,
 [scan the pages directly](page-scans.md) instead.
 
+```text
+# One 64 KiB window spans 16 logical pages in the 8 MiB input.
+window (i * 7919) mod 128                             destination
+  |
+  +-- raw copy ---- [64 KiB at the same offset] ----> caller
+  +-- flat read --- [4 KiB][64 B][4 KiB] ... -------> caller
+  +-- packed read - [4 KiB][4 KiB][4 KiB] ... ------> caller
+                    ^ headers live outside the run
+
+Packed file: 42 full slabs x 48 pages + 32 pages in the last slab
+             2,005 touching pairs + 42 breaks = 2,047 pairs
+```
+
 These are warm, in-memory prototype measurements. No SDK release, host disk, persistence,
 snapshot or guest interpreter participates. The results compare complete designs. They do
 not isolate the gain from any single optimization.
