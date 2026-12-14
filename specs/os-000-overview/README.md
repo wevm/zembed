@@ -29,9 +29,9 @@ their instruction state and report work against the job's remaining budget.
 
 ```text
 One machine, with optional programs and storage:
-Harness         owner -> narrower views -> jobs and file tools
+Harness         owner -> narrower views -> program methods
 Kernel          ready queue | limits | permissions | pipes | open files
-Programs        JavaScript | shell and utilities | Python | host commands
+Programs        javascript() | sh() | python() | command() | fs()
 Host driver     callbacks | live volumes | machine store
 ```
 
@@ -45,8 +45,9 @@ The harness must enforce its own policy inside the callback.
 
 ### Workspace lifetimes
 
-[File tools](../os-002-volume/README.md) need no interpreter. They read the same files as
-programs. The [filesystem](../os-003-files/README.md) keeps an open file distinct from its
+The [filesystem program](../os-002-volume/README.md#file-surfaces) exposes `os.fs` without an
+interpreter. It shares the kernel's workspace with every other program.
+The [filesystem](../os-003-files/README.md) keeps an open file distinct from its
 name, so renaming a file cannot redirect an existing reader.
 
 | State | Owner | What survives a driver loss |
@@ -79,7 +80,7 @@ An unresolved effect yields `uncertain`. Without such an effect, a lost continua
 ## Alternatives
 
 An independent workspace per interpreter requires copying and reconciling files. A single
-mandatory interpreter makes file tools pay its startup and memory costs. A shared kernel
+mandatory interpreter makes `fs()` pay its startup and memory costs. A shared kernel
 keeps file identity and policy independent of each program's execution format.
 
 ## Verification

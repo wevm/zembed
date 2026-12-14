@@ -4,12 +4,12 @@
 
 - [OS-000 · Machine overview](os-000-overview/README.md)
 - [OS-001 · Kernel and jobs](os-001-kernel/README.md)
-- [OS-002 · Volume commits and file tools](os-002-volume/README.md)
+- [OS-002 · Volume commits and the filesystem program](os-002-volume/README.md)
 - [OS-003 · File identity and storage](os-003-files/README.md)
 - [OS-004 · Publication and handoff](os-004-handoff/README.md)
 - [OS-005 · Durable store](os-005-store/README.md)
 
-## Programs & Tools
+## Programs
 
 ### JavaScript
 
@@ -46,6 +46,7 @@
 - [JS-030 · Restore validation](js-030-restore-validation/README.md)
 - [JS-031 · Prepared modules](js-031-prepared-modules/README.md)
 - [JS-032 · Sandbox](js-032-sandbox/README.md)
+- [Host callbacks](os-001-kernel/README.md#authority)
 
 ### Shell
 
@@ -59,10 +60,9 @@
 
 - [Direct commands](os-001-kernel/README.md#direct-commands)
 
-### Tools
+### Filesystem
 
-- [Host callbacks](os-001-kernel/README.md#authority)
-- [File tools](os-002-volume/README.md#file-surfaces)
+- [`os.fs` methods](os-002-volume/README.md#file-surfaces)
 
 ---
 

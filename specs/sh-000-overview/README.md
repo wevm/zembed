@@ -9,8 +9,9 @@ make progress when one stage fills a pipe while another waits for a file.
 
 ## Design
 
-`shell()` registers `sh` and its utilities. `os.sh.exec` accepts source. Implement both the
-shell and utilities in Zig from scratch. Use the same code on native and Wasm hosts.
+`sh()` registers the [shell](https://pubs.opengroup.org/onlinepubs/9799919799/utilities/sh.html)
+and its utilities. `os.sh.exec` accepts source. Implement the shell and utilities in Zig from
+scratch. Use the same code on native and Wasm hosts.
 Document the supported syntax and options separately from Bash and GNU utility compatibility.
 
 ```text
@@ -50,7 +51,7 @@ Compare supported syntax with a pinned reference shell on defined POSIX inputs. 
 status, both output streams and final files on native and Wasm hosts.
 
 - **Descriptor order.** Redirect the producer's stdout to a file. The file receives the output and the pipe reader observes EOF.
-- **Redirection.** Sort `Zoe\nAda\n` into a private file. After exit zero, the file tools must read `Ada\nZoe\n`.
+- **Redirection.** Sort `Zoe\nAda\n` into a private file. After exit zero, `os.fs.readText` must return `Ada\nZoe\n` as text.
 - **Partial write.** Drain `A` before the producer receives its count for `AB`. The next write must offer only `B`.
 - **Denial.** Permit `sh` without `sort`. Neither a computed command name nor direct execution may run `sort`.
 

@@ -12,7 +12,7 @@
 </p>
 
 <p align="center">
-  <a href="#overview">Overview</a> · <a href="#quick-prompt">Quick Prompt</a> · <a href="#usage">Usage</a> · <a href="#installation">Installation</a> · <a href="#programs--tools">Programs & Tools</a> · <a href="#comparison">Comparison</a>
+  <a href="#overview">Overview</a> · <a href="#quick-prompt">Quick Prompt</a> · <a href="#usage">Usage</a> · <a href="#installation">Installation</a> · <a href="#programs">Programs</a> · <a href="#comparison">Comparison</a>
 </p>
 
 ## Overview
@@ -66,23 +66,19 @@ cargo add --git https://github.com/wevm/zembed zembed
 
 Releases through v0.6.6 use the [standalone `Runtime`](bindings/ts/examples/basic.ts) instead of `Os`.
 
-## Programs & Tools
+## Programs
 
-**Programs** run source code or commands. Register each program in `Os.create`, then call `exec` on its namespace. **Coming soon** marks [proposed APIs](specs/os-001-kernel/README.md#program-admission).
+Register programs in `Os.create`, then call their methods on the machine. **Coming soon** marks [proposed APIs](specs/os-001-kernel/README.md#program-admission).
 
-| Program | Register | Run | Status |
+| Program | Register | Call | Status |
 | :--- | :--- | :--- | :--- |
 | [JavaScript](#javascript) | `javascript()` | `os.js.exec({ source })` | Implemented |
-| [Shell](#shell) | `shell()` | `os.sh.exec({ source })` | Coming soon |
+| [Shell](#shell) | `sh()` | `os.sh.exec({ source })` | Coming soon |
 | [Python](#python) | `python()` | `os.python.exec({ source })` | Coming soon |
 | [Commands](#commands) | `command({ name, run })` | `os.command.exec({ name, args })` | Coming soon |
+| [Filesystem](#filesystem) | `fs()` | `os.fs.readFile({ path })` | Coming soon |
 
-**Tools** perform individual actions. Register callbacks on JavaScript for agent code to call. Register file tools on the machine for the harness to call. Adding file tools does not expose them to JavaScript.
-
-| Tool | Register | Caller | Status |
-| :--- | :--- | :--- | :--- |
-| [Host callback](#usage) | `javascript({ tools: { price } })` | JavaScript calls `await tools.price()` | Implemented |
-| [File tools](#file-tools) | `tools: [files()]` | The harness calls `os.files.read({ path })` | Coming soon |
+Use `tools` inside `javascript()` to expose [host callbacks](#usage) such as `tools.price()` to agent code. Installing another program does not expose its methods to JavaScript.
 
 ### JavaScript
 
@@ -109,9 +105,9 @@ Use pipes and redirection to combine commands in [Zembed’s shell](specs/sh-000
 ```ts
 // Coming soon. Write a greeting and read it back.
 import { Os } from 'zembed'
-import { shell } from 'zembed/programs'
+import { sh } from 'zembed/programs'
 
-const os = await Os.create({ programs: [shell()] })
+const os = await Os.create({ programs: [sh()] })
 try {
   const result = await os.sh.exec({ source: 'echo hello > message.txt && cat message.txt' })
   console.log(result.stdout)
@@ -166,23 +162,23 @@ try {
 }
 ```
 
-### File tools
+### Filesystem
 
-The [file tools](specs/os-002-volume/README.md#file-surfaces) will support `read`, `glob`, `grep`, `write`, `edit` and `applyPatch` without an interpreter. An edit checks the version from the read so it cannot overwrite a newer change.
+The proposed [filesystem program](specs/os-002-volume/README.md#file-surfaces) shares the machine’s workspace without loading an interpreter. Use `readFile` for bytes or `readText` for a window of text and its version. Pass that version to `edit` to protect newer changes.
 
 ```ts
 // Coming soon. Edit one file in the private workspace.
 import { Os } from 'zembed'
-import { files } from 'zembed/tools'
+import { fs } from 'zembed/programs'
 
 const os = await Os.create({
   files: { '/work/price.txt': '19' },
-  tools: [files()],
+  programs: [fs()],
 })
 try {
   const path = 'price.txt'
-  const { version } = await os.files.read({ path })
-  const result = await os.files.edit({ path, oldText: '19', newText: '21', ifVersion: version })
+  const { version } = await os.fs.readText({ path })
+  const result = await os.fs.edit({ path, oldText: '19', newText: '21', ifVersion: version })
   console.log(result.status)
 } finally {
   await os.close()

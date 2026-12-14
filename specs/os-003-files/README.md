@@ -19,8 +19,12 @@ Private state, indexed by a tree root and a job:
                                               -> pipe endpoint instead of a file
 ```
 
-`fs` supports `stat`, `readDir`, `readFile`, `writeFile`, `appendFile`, `mkdir`, `remove`,
-`rename`, `link`, `symlink`, `readLink` and `setMetadata`. Paths accept bytes or UTF-8 strings.
+The [filesystem program](../os-002-volume/README.md#file-surfaces) uses the names from
+[Node’s `fs`](https://nodejs.org/api/fs.html#promises-api): `stat`, `readdir`, `readFile`,
+`writeFile`, `appendFile`, `mkdir`, `rm`, `rename`, `link`, `symlink` and `readlink`.
+Zembed adds `setMetadata` and takes options objects under `os.fs`.
+
+Paths accept bytes or UTF-8 strings.
 Reject NUL. A relative path starts at the view's directory. Never consult the host cwd.
 
 Walk components under directory handles. Bound path bytes, components and link hops.
@@ -31,7 +35,7 @@ Select the mount on a component boundary. A guest absolute path starts in the vi
 namespace. A call relative to an explicit directory handle stays beneath it even with a wider
 grant. Reject an escape at the offending component, even if later components lead back inside.
 
-`stat` can follow the final link. `readLink`, unlink and replacement by rename use the entry
+`stat` can follow the final link. `readlink`, unlink and replacement by rename use the entry
 itself. Resolve both sides against one root. Revalidate before mutation. Reject directory
 cycles and cross-volume links or moves. Report `EXDEV` at the program boundary.
 

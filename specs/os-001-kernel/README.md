@@ -5,7 +5,7 @@
 ## Motivation
 
 An agent must share files across programs without sharing ambient host access. A host may need
-only file tools. An independent [cell](../js-018-cells/README.md) must still run without a kernel.
+only `fs()`. An independent [cell](../js-018-cells/README.md) must still run without a kernel.
 Neither a slow volume nor a full pipe may block the thread that can release it.
 
 ## Design
@@ -21,7 +21,7 @@ Host handles and the authority each retains:
 Os.create(options) -> owner  -> close, private fork/apply, stored id/suspend/getJob
                        | scope(options)
                        v
-                      view   -> scope, capabilities, fs, command, installed programs and tools
+                      view   -> scope, capabilities, command, installed program namespaces
                        | command.spawn({ name, args })
                        v
                       job    -> id, stdin, wait, cancel
@@ -31,9 +31,12 @@ An owner includes the view operations. Each scope produces a distinct object wit
 methods. A job handle controls only that job. Closing an owner stops its jobs, releases its
 resources and invalidates its views. Repeated close has no effect.
 
-`Os.create()` starts in an empty private `/work`. `files` seeds only that tree at creation.
-`tools: [files()]` adds [text operations](../os-002-volume/README.md) without a VM. Each job tree
-has fresh scratch space at `/tmp`. Neither directory needs a host filesystem.
+`Os.create()` starts in an empty private `/work`. The `files` option seeds only that tree at
+creation. Each job tree has fresh scratch space at `/tmp`. Neither directory needs a host filesystem.
+
+`programs: [fs()]` exposes [filesystem methods](../os-002-volume/README.md#file-surfaces)
+to the harness without a VM. The kernel owns the workspace even without `fs()`. Other programs
+can still use the workspace under their own permissions.
 
 ### Stores and mounts
 
@@ -58,11 +61,11 @@ meaning to the kernel.
 
 Registration grants access. The harness installs programs and supplies each interpreter's
 guest tools once. A host callback runs with the host's authority and must enforce its own
-policy. A host API such as `os.files` does not install a guest callback.
+policy. Installing `fs()` does not register any guest callbacks.
 
-On a scope or run, `programs` and `tools` select names from the parent. Omit either list to
-inherit it. Pass `[]` to disable only that category. Reject widening, duplicate names and
-handler substitution. Check every call in a batch before dispatching the first one.
+On a scope or run, `programs` selects installed programs and `tools` selects guest callbacks.
+Omit either list to inherit it. Pass `[]` to disable only that category. Reject widening,
+duplicate names and handler substitution. Check every call in a batch before dispatching the first one.
 
 Reserve `permissions` for `read`, `write`, `env`, `clock`, `random` and `net`. Without mounts,
 default to private files only. With mounts, require explicit permissions even for private files.
@@ -103,9 +106,10 @@ Resolve names against that registry, never the host's `PATH`. Check each utility
 | Optional registration | Entry points | Boundary |
 | --- | --- | --- |
 | [`javascript()`](../js-000-overview/README.md) | `os.js`, `js -e <source>`, optional `ts` | Each cell uses the caller's files, budget and named guest tools. |
-| [`shell()`](../sh-000-overview/README.md) | `os.sh`, `sh`, `cat`, `sort` and other declared utilities | Run Zembed's shell and utilities on kernel files and pipes. Builtins need not be direct commands. |
+| [`sh()`](../sh-000-overview/README.md) | `os.sh`, `sh`, `cat`, `sort` and other declared utilities | Run Zembed's shell and utilities on kernel files and pipes. Builtins need not be direct commands. |
 | [`python()`](../py-000-overview/README.md) | `os.python`, `python3` | Load Zembed's Python interpreter and modules separately. Advertise supported modules. |
 | `command({ name, run })` | `os.command.exec({ name, args })` | A trusted handler receives scoped streams, files, arguments and a stop signal. |
+| [`fs()`](../os-002-volume/README.md#file-surfaces) | `os.fs` | Expose byte and text operations directly. Register no command and start no process. |
 
 No pack promises GNU Bash, GNU utilities, CPython or native extension compatibility.
 Keep the interpreter and its libraries outside the kernel. A host command runs with the host's

@@ -49,7 +49,7 @@ changes for supported programs. The kernel model alone does not check Python sem
 
 - **Name binding.** Read a local before its assignment with a global of the same name. Expect `UnboundLocalError`.
 - **Continuation.** Pause a reduction after two unequal inputs. Restore on the other target and compare its result and fuel with uninterrupted execution.
-- **Shared files.** Edit `19` to `21` with the file tools. Python must read the new value and emit `42` when it doubles the number.
+- **Shared files.** Change `19` to `21` with `os.fs.edit`. Python must read the new value and emit `42` when it doubles the number.
 
 ## References
 

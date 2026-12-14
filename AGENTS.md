@@ -300,6 +300,8 @@ Citation keys:
 
 - **One release.** Each verified push to `main` releases all three SDKs. Write imperative subjects for the generated release notes. Mark a breaking change with `!` before the colon, as in `feat(cell)!: remove an option`. This bumps the minor version and resets the patch. Other pushes bump the patch. Only the tag carries the version commit.
 - **One contract.** Mirror the Zig, TypeScript and Rust APIs in the same change. Match defaults, limits, status codes, events, errors and snapshot behavior. Use each language's casing. Document language constraints in both affected modules and the commit body.
+- **Program names.** Use established Unix command names (`sh`, `grep`) and Node or Bun API names (`fs`, `readFile`, `readdir`). Match the name to the behavior. Reserve implementation names such as `bash` and `node` for compatible runtimes.
+- **Registration.** Register programs through `programs`, including `fs()` for `os.fs`. Reserve `tools` for callbacks that guest code can call.
 - **One engine.** Keep execution, fuel, snapshot validation and call state in Zig. Bindings translate the wire format and drive the host. Never dispatch an outstanding call again on restore.
 - **Reply order.** When a host checkpoints queued results, save their delivery order and cursor with the cell. Sorting by call ID can change the winner of `Promise.race` and the next tool call, even when every call receives the right value.
 - **One comparison.** Drive the public APIs with the same cell sources, limits and host replies. Compare each stop, output, pending call and stored value. Name any normalization and explain why it preserves the contract. Test snapshot transfer across hosts, not just round trips on one host.
@@ -374,7 +376,7 @@ Apply its writing rules, not its dictionary.
 ### Documents
 
 - Headings use sentence case. Numbered specs follow `specs/template.md`. Define the engine contract independently of test cases. Headings in `AGENTS.md` are short labels. No questions or gerunds.
-- `README.md` opens with Overview, Quick Prompt, Usage, Installation, Programs & Tools and Comparison. Copy Usage from `bindings/ts/examples/os.ts`. Put one install command per SDK in Installation. Label proposed APIs “Coming soon” and group comparisons by program.
+- `README.md` opens with Overview, Quick Prompt, Usage, Installation, Programs and Comparison. Copy Usage from `bindings/ts/examples/os.ts`. Put one install command per SDK in Installation. Label proposed APIs “Coming soon” and group comparisons by program.
 - **Usage examples.** Each TypeScript example must stand alone. Include imports, `Os.create` with inline options, the program or tool call and `os.close()` in `finally` in the same block. Copy each `zig` block verbatim from a program in `examples/`.
 - Keep a paragraph to one topic. In a record, at most six sentences. In a guide or README, two or three sentences and at most 50 words.
 - Use bullets for enumerable content, tables for comparisons and mappings, and a numbered list for steps. Start each item of a list of topics with a bold label.

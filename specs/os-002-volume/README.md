@@ -1,4 +1,4 @@
-# OS-002. Volume commits and file tools
+# OS-002. Volume commits and the filesystem program
 
 **A proposed volume binds bytes to the revision that supplied them and commits each guarded change against that revision.**
 
@@ -64,16 +64,20 @@ append. If a peer advances the revision during a guarded edit, return `conflict`
 
 ### File surfaces
 
-`fs` exposes byte operations. `files()` adds host operations with the same directory, resolver,
-limits and permissions. Reject invalid UTF-8 for text operations. Preserve untouched bytes,
-including line endings. Use one-based line numbers and half-open byte ranges.
+Register `fs()` from `zembed/programs` to expose `os.fs` to the harness. Its
+[byte operations](../os-003-files/README.md#addressing-and-rights) and text methods share
+one directory, resolver, budget and permission policy. Neither path needs an interpreter.
 
-| Tool | Contract |
+`readFile` returns bytes. `readText` returns a bounded window and a version for guarded edits.
+Reject invalid UTF-8 for text operations. Preserve untouched bytes, including line endings.
+Use one-based line numbers and half-open byte ranges.
+
+| `os.fs` method | Contract |
 | --- | --- |
-| `read` | Return a bounded line window, its actual range, truncation and the whole view's version. |
+| `readText` | Return the text, actual line range, truncation and the whole view's version. |
 | `glob` | Return paths in byte order. Do not descend through links by default. |
 | `grep` | Search for literal text. Order results by path and byte offset. Return line and byte range. |
-| `write` | Require create-only or an expected version for replacement. Check absence at commit. |
+| `writeText` | Require create-only or an expected version for replacement. Check absence at commit. |
 | `edit` | Require the version and nonempty exact old text. Reject zero or multiple matches unless the latter uses `replaceAll`. |
 | `applyPatch` | Resolve all paths on one volume and one revision. Plan every hunk before one atomic commit. |
 
@@ -89,7 +93,7 @@ an atomic patch. Do not expose raw writable views to an agent restricted to guar
 ### Direct private edits
 
 For a recoverable edit on an idle stored machine, the host saves the input and request identity
-before submission. The machine ID selects the workspace. The `request` field of `os.files.edit`
+before submission. The machine ID selects the workspace. The `request` field of `os.fs.edit`
 identifies the request across owners by `stream` and `sequence`. Neither grants access.
 
 Authorize the caller and target before disclosing any result. Match the [private receipt][slot]
@@ -198,8 +202,8 @@ Seed 5 catches a missing revision guard. Seed 0 catches a guessed result. Seed 1
 second dispatch. Each run checks the pending call, terminal output, dispatch log, bytes and
 revision after a fresh open. The host simulates process death, not disk loss.
 
-The [public acceptance test](../../tests/sdk/os.ts) requires the proposed file tools. The first
-change that exports `files()` must run it after the package check installs the tarball.
+The [public acceptance test](../../tests/sdk/os.ts) requires the proposed filesystem program.
+The first change that exports `fs()` must run it after the package check installs the tarball.
 Run the same transcript through Zig and Rust. The cell test cannot satisfy this gate.
 
 ```sh
