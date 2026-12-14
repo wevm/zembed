@@ -1,4 +1,4 @@
-//! Drive JavaScript and TypeScript cells through the JavaScript program on [`Sandbox`].
+//! Drive JavaScript and TypeScript cells through the JavaScript tool on [`Sandbox`].
 //! On bare Wasm, install `WasmHost` before starting cells and drive timers through `spawn`.
 mod listeners;
 mod native;
@@ -93,9 +93,9 @@ pub struct SpawnOptions<'a> {
     pub source: &'a str,
     /// JavaScript by default.
     pub language: Language,
-    /// Heap and execution budgets. Fields at their defaults inherit program limits.
+    /// Heap and execution budgets. Fields at their defaults inherit tool limits.
     pub limits: Limits,
-    /// Optional restrictions on the program's library providers.
+    /// Optional restrictions on the tool's library providers.
     #[cfg(feature = "web")]
     pub sandbox: Grants,
     /// Initial values for `load`.
@@ -281,7 +281,7 @@ pub struct State {
 pub enum Error {
     /// The machine no longer accepts operations.
     Closed,
-    /// The machine lacks the requested program.
+    /// The machine lacks the requested tool.
     Denied,
     /// The machine cannot admit a cell within the requested budget.
     Limit,
@@ -313,7 +313,7 @@ impl fmt::Display for Error {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str(match self {
             Self::Closed => "machine closed",
-            Self::Denied => "program denied",
+            Self::Denied => "tool denied",
             Self::Limit => "machine limit too low for a cell",
             Self::Open => "cannot allocate cell",
             Self::Restore => "cannot restore snapshot",

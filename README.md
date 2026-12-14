@@ -12,16 +12,16 @@
 </p>
 
 <p align="center">
-  <a href="#overview">Overview</a> · <a href="#quick-prompt">Quick Prompt</a> · <a href="#usage">Usage</a> · <a href="#installation">Installation</a> · <a href="#programs">Programs</a> · <a href="#comparison">Comparison</a>
+  <a href="#overview">Overview</a> · <a href="#quick-prompt">Quick Prompt</a> · <a href="#usage">Usage</a> · <a href="#installation">Installation</a> · <a href="#tools">Tools</a> · <a href="#comparison">Comparison</a>
 </p>
 
 ## Overview
 
-Zembed is an embeddable sandbox for agents. A sandbox combines [programs](#programs) that let an agent run code, work with files and call [actions](#register-an-action) the application provides.
+Zembed is an embeddable sandbox for agents. A sandbox combines [tools](#tools) that let an agent run code, work with files and call [actions](#register-an-action) the application provides.
 
-An application can use the TypeScript, Zig or Rust SDK to register programs, configure the filesystem and [set permissions and resource limits](site/src/content/permissions.md) for each task.
+An application can use the TypeScript, Zig or Rust SDK to register tools, configure the filesystem and [set permissions and resource limits](site/src/content/permissions.md) for each task.
 
-For example, the [JavaScript program](#usage) enables **Code Mode**. The agent writes a single script that calls several actions and returns only the result the model needs.
+For example, the [JavaScript tool](#usage) enables **Code Mode**. The agent writes a single script that calls several actions and returns only the result the model needs.
 
 ## Quick Prompt
 
@@ -49,10 +49,10 @@ The harness registers a `market.price` action. The script calls it and emits the
 
 ```ts
 import { Sandbox } from 'zembed'
-import { program } from 'zembed/programs'
+import { tool } from 'zembed/tools'
 
 await using sandbox = await Sandbox.create({
-  programs: [program({ name: 'market', actions: { price: () => 21 } })],
+  tools: [tool({ name: 'market', actions: { price: () => 21 } })],
 })
 
 console.log(await sandbox.market.price()) // 21
@@ -70,7 +70,7 @@ const sdk = @import("sdk");
 
 pub fn main(init: std.process.Init) !void {
     var sandbox = try sdk.Sandbox.create(init.gpa, init.io, .{
-        .programs = &.{sdk.program(.{
+        .tools = &.{sdk.tool(.{
             .name = "market",
             .actions = &.{.{ .name = "price", .run = price }},
         })},
@@ -112,15 +112,15 @@ cargo add --git https://github.com/wevm/zembed zembed
 In Rust, start with `let sandbox = Sandbox::new()?` and call `sandbox.js.exec("text(42)").await?`.
 Use [`sandbox.js.new_session()`](bindings/rust/examples/session.rs) to keep bindings across turns.
 
-## Programs
+## Tools
 
-Programs work together inside a sandbox. For example, a script can read a list of products, look up prices through a custom program and save the total to a file.
+Tools work together inside a sandbox. For example, a script can read a list of products, look up prices through a custom tool and save the total to a file.
 
-| Program | Description | Status |
+| Tool | Description | Status |
 | :--- | :--- | :--- |
-| [JavaScript](#usage) | An interpreter for JavaScript and erasable TypeScript that lets scripts call other sandbox programs. | Built in by default |
+| [JavaScript](#usage) | An interpreter for JavaScript and erasable TypeScript that lets scripts call other sandbox tools. | Built in by default |
 | [Filesystem](bindings/ts/examples/files.ts) | A private workspace where the application and agent can read, write and share files across runs. | Built in by default |
-| [Custom programs](#register-an-action) | Actions the application makes available to agents, such as searching a catalog or looking up a price. | Available |
+| [Custom tools](#register-an-action) | Actions the application makes available to agents, such as searching a catalog or looking up a price. | Available |
 | [Shell](specs/shell/000-overview/README.md) | A command interpreter for running utilities, connecting them with pipes and redirecting output to files. | Planned |
 | [Python](specs/python/000-overview/README.md) | A Python interpreter that runs scripts inside the sandbox without a host Python installation. | Planned |
 

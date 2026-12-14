@@ -2,7 +2,7 @@
 EXTENDS Naturals, Sequences
 CONSTANT Bug
 
-\* The same subset rule applies independently to programs, tools and resources.
+\* The same subset rule applies independently to tools and resources.
 Rights == {"read", "write"}
 Absent == {"omitted"}
 Select(parent, child) ==

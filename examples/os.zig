@@ -6,21 +6,21 @@ pub fn main(init: std.process.Init) !void {
     var full = try sdk.Sandbox.create(init.gpa, init.io, .{});
     defer full.deinit();
     try std.testing.expect(full.capabilities.languages.len == 1);
-    try std.testing.expect(full.capabilities.programs.len == 0);
+    try std.testing.expect(full.capabilities.tools.len == 0);
     _ = try full.fs.writeFile(.{ .mode = .create, .path = "log", .data = "private" });
     var empty = try sdk.Sandbox.createLite(init.gpa, init.io, .{});
     defer empty.deinit();
     try std.testing.expect(empty.capabilities.cwd == null);
     try std.testing.expect(empty.capabilities.permissions == null);
-    try std.testing.expectError(error.Denied, empty.scope(.{ .programs = &.{"fs"} }));
+    try std.testing.expectError(error.Denied, empty.scope(.{ .tools = &.{"fs"} }));
     try std.testing.expectError(error.CapabilityDenied, empty.js.session.create(.{}));
     try checkPending(init);
     try checkReuse(init);
 
     var started: std.Io.Event = .unset;
     var sandbox = try sdk.Sandbox.create(init.gpa, init.io, .{
-        .programs = &.{
-            sdk.program(.{
+        .tools = &.{
+            sdk.tool(.{
                 .name = "market",
                 .actions = &.{
                     .{ .name = "price", .run = price },
@@ -29,7 +29,7 @@ pub fn main(init: std.process.Init) !void {
                     .{ .name = "bytes", .run = bytes },
                 },
             }),
-            sdk.program(.{
+            sdk.tool(.{
                 .name = "jobs",
                 .actions = &.{.{ .name = "hold", .run = hold, .context = &started }},
             }),
@@ -39,7 +39,7 @@ pub fn main(init: std.process.Init) !void {
     _ = try sandbox.fs.writeFile(.{ .mode = .create, .path = "log", .data = "21" });
 
     // Drop jobs and private files before sharing the view.
-    const view = try sandbox.scope(.{ .programs = &.{ "js", "market" } });
+    const view = try sandbox.scope(.{ .tools = &.{ "js", "market" } });
     var result = try view.js.exec(.{
         .source = "const n: number = 2; text(n * await sandbox.market.price())",
     });
@@ -63,7 +63,7 @@ pub fn main(init: std.process.Init) !void {
         return error.Unexpected;
 
     try checkScope(view);
-    try checkPrograms(init, sandbox, view);
+    try checkTools(init, sandbox, view);
     try checkRevocation(init.io, sandbox, &started);
     started.reset();
     try checkClose(init.io, sandbox, view, &started);
@@ -173,10 +173,10 @@ fn checkPending(init: std.process.Init) !void {
     var pool: Pool = .{};
     const actions = &[_]sdk.Sandbox.Action{.{ .name = "run", .run = Pool.run, .context = &pool }};
     try std.testing.expectError(error.Unsupported, sdk.Sandbox.createLite(init.gpa, init.io, .{
-        .programs = &.{sdk.program(.{ .name = "revoke", .actions = actions })},
+        .tools = &.{sdk.tool(.{ .name = "revoke", .actions = actions })},
     }));
     var owner = try sdk.Sandbox.createLite(init.gpa, init.io, .{
-        .programs = &.{sdk.program(.{ .name = "pool", .actions = actions })},
+        .tools = &.{sdk.tool(.{ .name = "pool", .actions = actions })},
     });
     defer owner.deinit();
     const save: sdk.Sandbox.Invoke = .{ .name = "pool.run", .id = 0 };
@@ -224,7 +224,7 @@ fn checkReuse(init: std.process.Init) !void {
     var allocator = std.testing.FailingAllocator.init(init.gpa, .{});
     var owner = try sdk.Sandbox.create(allocator.allocator(), init.io, .{
         .files = &.{.{ .path = "/work/a", .data = "a" }},
-        .programs = &.{sdk.program(.{
+        .tools = &.{sdk.tool(.{
             .name = "test",
             .actions = &.{.{ .name = "save", .run = Saved.run, .context = &saved }},
         })},
@@ -247,28 +247,28 @@ fn checkReuse(init: std.process.Init) !void {
 fn checkScope(view: sdk.Sandbox.View) !void {
     try std.testing.expect(view.capabilities.cwd == null);
     try std.testing.expect(view.capabilities.permissions == null);
-    if (view.capabilities.programs.len != 1) return error.Unexpected;
-    const disabled = try view.scope(.{ .programs = &.{} });
-    if (disabled.capabilities.programs.len != 0) return error.Unexpected;
+    if (view.capabilities.tools.len != 1) return error.Unexpected;
+    const disabled = try view.scope(.{ .tools = &.{} });
+    if (disabled.capabilities.tools.len != 0) return error.Unexpected;
     if (disabled.js.exec(.{ .source = "text(1)" })) |_| {
         return error.Unexpected;
     } else |err| if (err != error.Denied) return err;
-    if (view.js.exec(.{ .source = "text(1)", .programs = &.{} })) |receipt| {
+    if (view.js.exec(.{ .source = "text(1)", .tools = &.{} })) |receipt| {
         var unexpected = receipt;
         unexpected.deinit();
         return error.Unexpected;
     } else |err| if (err != error.Denied) return err;
     var once = try view.js.exec(.{
         .source = "await sandbox.market.price()",
-        .programs = &.{"js"},
+        .tools = &.{"js"},
     });
     defer once.deinit();
     if (once.status.failed != .permission_denied) return error.Unexpected;
-    const bare = try view.scope(.{ .programs = &.{"js"} });
+    const bare = try view.scope(.{ .tools = &.{"js"} });
     var denied = try bare.js.exec(.{ .source = "await sandbox.market.price()" });
     defer denied.deinit();
     if (denied.status.failed != .permission_denied) return error.Unexpected;
-    if (bare.scope(.{ .programs = &.{"market"} })) |_| {
+    if (bare.scope(.{ .tools = &.{"market"} })) |_| {
         return error.Unexpected;
     } else |err| if (err != error.Denied) return err;
     var first = try bare.js.exec(.{ .source = "globalThis.x=1" });
@@ -284,7 +284,7 @@ fn checkScope(view: sdk.Sandbox.View) !void {
     if (limited.status.limited != .fuel) return error.Unexpected;
 }
 
-fn checkPrograms(init: std.process.Init, sandbox: sdk.Sandbox, view: sdk.Sandbox.View) !void {
+fn checkTools(init: std.process.Init, sandbox: sdk.Sandbox, view: sdk.Sandbox.View) !void {
     const expectError = std.testing.expectError;
     const native = try sandbox.invoke(.{ .name = "market.price" });
     try std.testing.expectEqualStrings("21", native.value);
@@ -312,7 +312,7 @@ fn checkPrograms(init: std.process.Init, sandbox: sdk.Sandbox, view: sdk.Sandbox
     const copy = try sandbox.fs.readFile(.{ .path = "copy", .buffer = &buf });
     try std.testing.expectEqualStrings("21", copy);
     var plain = try sdk.Sandbox.createLite(init.gpa, init.io, .{
-        .programs = &.{sdk.javascript(.{ .typescript = false })},
+        .tools = &.{sdk.javascript(.{ .typescript = false })},
     });
     defer plain.deinit();
     var typed = try plain.js.exec(.{ .source = "const n: number = 2; text(n)" });
@@ -350,7 +350,7 @@ fn depth(_: ?*anyopaque, _: std.Io, call: sdk.Invocation) std.Io.Cancelable!sdk.
 }
 
 fn batch(_: ?*anyopaque, _: std.Io, call: sdk.Invocation) std.Io.Cancelable!sdk.Answer {
-    if (call.sandbox.scope(.{ .programs = &.{"fs"} })) |_| {
+    if (call.sandbox.scope(.{ .tools = &.{"fs"} })) |_| {
         return .{ .message = "Unexpected grant" };
     } else |err| if (err != error.Denied) return .{ .message = @errorName(err) };
     // The outer action consumes one of the 256 calls.

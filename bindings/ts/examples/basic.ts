@@ -1,15 +1,15 @@
 /**
- * Run a cell with one program, then resume a separate cell from a snapshot.
+ * Run a cell with one tool, then resume a separate cell from a snapshot.
  * @module
  */
 import { Sandbox } from 'zembed'
-import { javascript, program } from 'zembed/programs'
+import { javascript, tool } from 'zembed/tools'
 
 await using sandbox = await Sandbox.create({
   limits: { fuel: 10_000_000 },
-  programs: [
+  tools: [
     javascript({ typescript: true }),
-    program({ actions: { greet: (name: string) => `Hello, ${name}!` }, name: 'welcome' }),
+    tool({ actions: { greet: (name: string) => `Hello, ${name}!` }, name: 'welcome' }),
   ],
 })
 

@@ -57,7 +57,7 @@ Admit one top-level job per stored machine at a time. Other machines can use the
 worker concurrently. Persist the job ID and exact input before acknowledging admission or
 starting work. A caller that could lose this reply supplies the ID in advance.
 
-Bind the ID to the tenant and instance. Include program and tool identities, arguments or source,
+Bind the ID to the tenant and instance. Include tool and action identities, arguments or source,
 initial stdin, directory, environment, permissions and limits in the input. Refuse new admissions rather
 than discard required evidence or reuse a retired identity.
 
@@ -74,7 +74,7 @@ publication wins a cancellation race. External effects survive either result. Ne
 job-local `/tmp` in a published tree.
 
 `fork()` pins the parent's identity, revision and published root. The branch receives local
-file rights and embedded programs only. No processes, host tools, credentials, live mounts,
+file rights and embedded tools only. No processes, host tools, credentials, live mounts,
 journal or pending effects cross. Closing a branch drops its private references.
 
 Even with mounts, `fork`, `diff` and `apply` cover `/work` alone. Start the branch in `/work`
@@ -95,7 +95,7 @@ further work against the proposed state.
 
 Capture every program frame, staged and scratch roots, ready order, descriptor generations,
 shared offsets, pipe contents, waits, pending replies, retained output and event cursor.
-Include the effective program and tool lists, resource permissions, limits, cumulative charges
+Include the effective tool lists, resource permissions, limits, cumulative charges
 and the original deadline. Require a portable continuation from each live adapter, including
 descendants, before admitting it to durable work.
 
@@ -163,7 +163,7 @@ ownership. Bind services by identity, never by position. Rebuild shared objects 
 before attaching their aliases. Reject a missing binding or an incompatible adapter before
 claiming the release. A compatible host can still claim it.
 
-Intersect saved program and tool lists with current registrations by identity. A new callback
+Intersect saved tool lists with current registrations by identity. A new callback
 cannot replace a pending binding by name. Reject a missing required binding before claiming
 ownership. A larger registry cannot grant new access to a resumed job.
 

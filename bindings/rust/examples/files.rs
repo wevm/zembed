@@ -4,7 +4,7 @@ use zembed::{Sandbox, sandbox};
 fn main() -> Result<(), sandbox::HostError> {
     let sandbox = Sandbox::create_lite(
         sandbox::Create::default()
-            .programs(vec![sandbox::fs()])
+            .tools(vec![sandbox::fs()])
             .files(vec![("/work/price.txt".into(), b"19".to_vec())]),
     )?;
     let price = sandbox.fs.read_text("price.txt", None)?;

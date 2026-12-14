@@ -1,7 +1,7 @@
 /** Measure owned Wasm range reads and versioned edits through the public SDK. @module */
 import * as assert from 'node:assert/strict'
 import { Sandbox } from 'zembed/lite'
-import { fs } from 'zembed/programs'
+import { fs } from 'zembed/tools'
 
 const encoder = new TextEncoder()
 const rounds = 4096
@@ -21,7 +21,7 @@ for (const size of [64 << 10, 8 << 20]) {
   for (let i = 0; i < size / 64; i++) encoder.encodeInto(line(i), source.subarray(i * 64))
   await using os = await Sandbox.create({
     files: { '/work/log': source },
-    programs: [fs()],
+    tools: [fs()],
   })
   const path = 'log'
   const window = { lineCount: 1, path, startLine: size / 64 - 1 }

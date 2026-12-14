@@ -15,12 +15,12 @@ the durable journal, authentication of snapshots and the mapping of providers to
 
 ### Resolve authority
 
-The default image serves `esnext`. `web` adds Web APIs and `node` includes both plus a subset of Node modules. Build with `zig build -Dlib=node`, enable the `node` Cargo feature or use `Sandbox.create({ programs: [javascript({ lib: ['node'] })] })` in TypeScript.
+The default image serves `esnext`. `web` adds Web APIs and `node` includes both plus a subset of Node modules. Build with `zig build -Dlib=node`, enable the `node` Cargo feature or use `Sandbox.create({ tools: [javascript({ lib: ['node'] })] })` in TypeScript.
 
 Node starts with private files and a synthetic environment. A workspace provider must confine resolved paths to its grants. Custom tools enforce their own policy.
 
 Registration fixes the library, image identity and available tools. Manual cells and sessions
-can narrow the program's sandbox. Fresh `sandbox.js.exec` calls never inherit sandbox providers.
+can narrow the tool's sandbox. Fresh `sandbox.js.exec` calls never inherit sandbox providers.
 Guest inputs and tool metadata confer no authority.
 
 The model treats the tool map and sandbox grants independently. The SDK always supplies a
@@ -43,7 +43,7 @@ access. Deny missing authority before invoking the host.
 
 ### Account for limits
 
-Resolve each limit separately. An omitted run field inherits the program field. Without either,
+Resolve each limit separately. An omitted run field inherits the tool field. Without either,
 use the engine default. When both specify a ceiling, apply the tighter bound. For `maxChecks`,
 zero means infinity, so zero cannot override a finite ceiling.
 
@@ -106,7 +106,7 @@ the cell. Unlimited checks permit nontermination. The model allows stuttering an
 
 ## Alternatives
 
-Library selection alone cannot express per-run restrictions. Replacing program grants at run
+Library selection alone cannot express per-run restrictions. Replacing tool grants at run
 entry lets a narrower caller add authority. Trusting saved grants alone ignores revocation.
 Retrying uncertain operations trades possible lost work for duplicate effects.
 
@@ -161,7 +161,7 @@ without replacing handlers. A denied call in a batch prevents dispatch of the en
 
 ## References
 
-- [Program options](../../../bindings/ts/src/programs/index.ts) and [cell API](../../../bindings/ts/src/Cell.ts)
+- [Tool options](../../../bindings/ts/src/tools/index.ts) and [cell API](../../../bindings/ts/src/Cell.ts)
 - [Wasm start and thaw](../../../bindings/ts/src/internal/Engine.ts)
 - [Cell fuel accounting](../../../src/cell/cell.zig) and [cell protocol](../018-cells/README.md)
 - [Realm images](../029-realm-images/README.md)

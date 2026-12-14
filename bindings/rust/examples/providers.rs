@@ -7,17 +7,17 @@ use zembed::{Clock, Event, Output, Sandbox, SpawnOptions, Status, sandbox};
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     // These fixed values suit replay, not cryptographic use.
-    let mut program = sandbox::JavaScriptOptions::default();
-    program.sandbox.clock = Some(Clock {
+    let mut tool = sandbox::JavaScriptOptions::default();
+    tool.sandbox.clock = Some(Clock {
         wall: Arc::new(|| 1_700_000_000_000.0),
         monotonic: Arc::new(|| 42.0),
     });
-    program.sandbox.bytes = Some(Arc::new(|bytes| {
+    tool.sandbox.bytes = Some(Arc::new(|bytes| {
         bytes.fill(7);
         true
     }));
-    program.sandbox.exchange = Some(Arc::new(|request| (request == "read").then(|| "ok".into())));
-    let sandbox = Sandbox::with_program(program)?;
+    tool.sandbox.exchange = Some(Arc::new(|request| (request == "read").then(|| "ok".into())));
+    let sandbox = Sandbox::with_tool(tool)?;
     for bytes in [None, Some(false)] {
         let mut options = SpawnOptions::from(
             "text(performance.now());

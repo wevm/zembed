@@ -40,7 +40,7 @@ Only `Cell.start` runs or reuses the prelude and introduces source 2, the cell m
 
 Pass `-Dimage-script` once per trusted JavaScript file, in execution order. The builder runs each script once before it records the image. Bundle module imports into a classic script first. Use `globalThis` for shared names and call `tools` only from a running cell.
 
-For Rust, set `ZEMBED_IMAGE_SCRIPTS` to absolute paths separated by the platform path separator and `ZEMBED_IMAGE_CONTRACT` to the host contract ID. For TypeScript, run `zig build wasm` with the same flags and register the compiled module with `Sandbox.create({ programs: [javascript({ image })] })`.
+For Rust, set `ZEMBED_IMAGE_SCRIPTS` to absolute paths separated by the platform path separator and `ZEMBED_IMAGE_CONTRACT` to the host contract ID. For TypeScript, run `zig build wasm` with the same flags and register the compiled module with `Sandbox.create({ tools: [javascript({ image })] })`.
 
 For a Rust library that owns the image, enable `external-image` on `zembed`. This skips the default link step. The library's `build.rs` must run `zig build rust` in `DEP_ZEMBED_ROOT` with the image flags and link the resulting static library. Only one crate can supply the image per binary.
 

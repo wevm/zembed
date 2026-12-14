@@ -160,7 +160,7 @@ export type Sandbox = {
 }
 
 /** A host tool. A throw or rejection raises `Tool failed` inside the cell. */
-export type Tool = (
+export type ActionHandler = (
   input: Json,
   options: { id: number; signal: AbortSignal },
 ) => Json | Promise<Json>
@@ -219,8 +219,8 @@ export type Session = {
   close(): void
   /** Active manual or restored turn, or undefined when idle. */
   readonly current: Cell | undefined
-  /** Drive one turn exclusively. Its program grants also restrict nested actions. */
-  exec(options: Turn & Pick<exec.Options, 'onEvent' | 'programs' | 'signal'>): Promise<Result>
+  /** Drive one turn exclusively. Its tool grants also restrict nested actions. */
+  exec(options: Turn & Pick<exec.Options, 'onEvent' | 'tools' | 'signal'>): Promise<Result>
   /** Remove the matching name and function, if present. */
   off: ListenerAction<void>
   /**
@@ -248,7 +248,7 @@ export declare namespace spawn {
     language?: 'js' | 'ts'
     /** Heap and instruction limits. */
     limits?: Limits
-    /** Omit to inherit the program's built-in grants. An empty object removes access. */
+    /** Omit to inherit the tool's built-in grants. An empty object removes access. */
     sandbox?: Sandbox
     /** Module source with optional top-level await. */
     source: string
@@ -265,8 +265,8 @@ export declare namespace exec {
   type Options = spawn.Options & {
     /** Receive each event in emission order before the driver dispatches calls. */
     onEvent?: (event: CellEvent) => void
-    /** Omit to inherit all programs. An explicit list must include `js`. */
-    programs?: readonly string[]
+    /** Omit to inherit all tools. An explicit list must include `js`. */
+    tools?: readonly string[]
     /** Interrupt waits and check cancellation between slices. */
     signal?: AbortSignal
   }

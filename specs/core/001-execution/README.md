@@ -1,6 +1,6 @@
 # 001. Sandbox execution
 
-**An owner installs programs, a view narrows access and a fresh JavaScript run returns one result under the caller's limits.**
+**An owner installs tools, a view narrows access and a fresh JavaScript run returns one result under the caller's limits.**
 
 ## Motivation
 
@@ -10,15 +10,15 @@ A late reply must not settle an unrelated request.
 
 ## Design
 
-### Program admission
+### Tool admission
 
 `Sandbox.create()` installs `javascript()` and `fs()`. An explicit registration replaces the
-matching default. `zembed/lite` installs only the listed programs. A files-only host needs no
+matching default. `zembed/lite` installs only the listed tools. A files-only host needs no
 interpreter image. Reject duplicate registrations and names that collide with built-in methods.
 
-`program({ name: 'market', actions: { price: () => 21 } })` registers `market.price`.
+`tool({ name: 'market', actions: { price: () => 21 } })` registers `market.price`.
 Host code and guest JavaScript call `sandbox.market.price()`. Check every name in a guest batch
-before invoking the first handler. Separate actions into distinct programs if they need different grants.
+before invoking the first handler. Separate actions into distinct tools if they need different grants.
 
 A handler accepts JSON input and returns a JSON value. Its invocation supplies a call ID,
 cancellation and access to the caller's permitted actions. Nested calls share the outer budget.
@@ -27,7 +27,7 @@ The handler must validate inputs and enforce policy on any host resources it use
 ```text
 owner.scope(options) -> view.scope(options) -> narrower view
                            |
-                           +-- js.exec({ source, programs, limits })
+                           +-- js.exec({ source, tools, limits })
                                 |
                                 +-- reject invalid request -> host error
                                 +-- fresh cell -> granted calls -> result
@@ -35,18 +35,18 @@ owner.scope(options) -> view.scope(options) -> narrower view
 
 ### Scope
 
-Omission inherits the parent setting. Explicit program names and file grants replace their
+Omission inherits the parent setting. Explicit tool names and file grants replace their
 respective sets. Reject expansion rather than silently adding access. A scope never installs
 handlers. A view cannot close the owner, drive manual cells or create sessions.
 
 | Option | Scope | Fresh run |
 | --- | --- | --- |
-| `programs` | Select installed names, including `js`, `fs` and custom names. `[]` denies all. | Select a subset for this call only. Running JavaScript requires `js`. |
+| `tools` | Select installed names, including `js`, `fs` and custom names. `[]` denies all. | Select a subset for this call only. Running JavaScript requires `js`. |
 | `permissions` | Restrict private `read` and `write` roots independently. `{}` grants neither. | Use the view's grants. |
 | `cwd` | Resolve relative names from this private directory, initially `/work`. A directory grants no access. | Use the view's directory. |
 | `limits` | Lower each ceiling independently. | Lower either ceiling without changing the view. |
 
-`capabilities` reports effective `languages`, custom `programs` and `limits`. With `fs`, it also
+`capabilities` reports effective `languages`, custom `tools` and `limits`. With `fs`, it also
 reports `cwd` and `permissions`. Without `fs`, it omits both. Changing caller input after creation
 must not change the grants.
 
@@ -62,7 +62,7 @@ default. `javascript({ typescript: false })` disables it. Manual cells and sessi
 
 `sandbox.js.session.create()` keeps one realm across [sequential turns](../../javascript/018-cells/README.md#session-turns).
 `sandbox.js.spawn` and `session.spawn` return manual cells. The host calls `proceed` on a pause
-and settles pending calls with `resolve` or `reject`. Manual settlement uses `tools`, not program registration.
+and settles pending calls with `resolve` or `reject`. Manual settlement uses `tools`, not tool registration.
 
 `sandbox.js.restore` restores an independent cell. `sandbox.js.session.restore` restores an idle,
 paused or waiting session. An unfinished turn appears as `session.current` without dispatch.
@@ -127,7 +127,7 @@ not an SDK stream API. K6 assumes weak fairness of the driver, including reply d
 
 ## Alternatives
 
-Treating an empty list as omission would restore every denied program. Mutating a shared
+Treating an empty list as omission would restore every denied tool. Mutating a shared
 registry per request would let concurrent callers change each other's grants. A view keeps
 the selection local while the owner retains the bindings.
 
@@ -153,7 +153,7 @@ zig build proofs -Dlean="$LEAN"
 
 ## References
 
-- [Cell driver](../../../src/cell/cellrun.zig) and [JavaScript program](../../javascript/000-overview/README.md)
+- [Cell driver](../../../src/cell/cellrun.zig) and [JavaScript tool](../../javascript/000-overview/README.md)
 - [Private volume](../002-volume/README.md) and [proposed handoff](../004-handoff/README.md)
 
 ### Prior art

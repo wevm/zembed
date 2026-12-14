@@ -10,7 +10,7 @@ could repeat an earlier effect.
 
 ## Design
 
-`python()` registers the interpreter. `sandbox.py.exec`, `python3` and `python` select the same program.
+`python()` registers the interpreter. `sandbox.py.exec`, `python3` and `python` select the same tool.
 Build the parser, compiler, virtual machine and builtins from scratch in Zig. Native and Wasm
 hosts run the same interpreter. Neither target needs a host Python installation.
 
@@ -80,7 +80,7 @@ establish package compatibility.
 
 ## References
 
-[Program admission](../../core/001-execution/README.md#program-admission) and [checkpoints](../../core/004-handoff/README.md#automatic-checkpoints)
+[Tool admission](../../core/001-execution/README.md#tool-admission) and [checkpoints](../../core/004-handoff/README.md#automatic-checkpoints)
 
 ### Prior art
 

@@ -4,9 +4,9 @@ The tabs name the host language. JavaScript examples use the TypeScript SDK. Nat
 
 |Operation|JavaScript|Zig|Rust|
 |---|---|---|---|
-|[Register](#programs)|`javascript`, `program`|`sdk.javascript`, `sdk.program`|`sandbox::javascript`, `sandbox::program`|
-|[Create](#sandbox)|`Sandbox.create`|`sdk.Sandbox.create`|`Sandbox::new`, `Sandbox::with_program`, `Sandbox::create`|
-|[Create with explicit programs only](#sandbox)|`Sandbox.create` from `zembed/lite`|`sdk.Sandbox.createLite`|`Sandbox::create_lite`|
+|[Register](#tools)|`javascript`, `tool`|`sdk.javascript`, `sdk.tool`|`sandbox::javascript`, `sandbox::tool`|
+|[Create](#sandbox)|`Sandbox.create`|`sdk.Sandbox.create`|`Sandbox::new`, `Sandbox::with_tool`, `Sandbox::create`|
+|[Create with explicit tools only](#sandbox)|`Sandbox.create` from `zembed/lite`|`sdk.Sandbox.createLite`|`Sandbox::create_lite`|
 |[Keep private files](#stores)|`memory()` or `sqlite(db, { key })`|`sdk.stores.memory` or `sdk.stores.sqlite`|`sandbox::Store::memory` or `sandbox::Store::sqlite`|
 |[Claim private files](#stores)|`Sandbox.restore`|`sdk.Sandbox.restore`|`Sandbox::restore`|
 |[Retry an edit](#stores)|`fs.edit` with `request`|`fs.edit` with `.request`|`fs.edit_with_request`|
@@ -27,15 +27,15 @@ The tabs name the host language. JavaScript examples use the TypeScript SDK. Nat
 
 Every session factory supports `create` and `restore`. A session supports `exec`, `spawn` and `snapshot`. A cell or manual turn supports `proceed`, `resolve`, `reject` and `snapshot`. Zig returns `void` on success. Read `state()` again after each step.
 
-**JavaScript and TypeScript.** Import `Sandbox` and `Errors` from `zembed` and `javascript` and `program` from `zembed/programs`. `addEventListener` and `removeEventListener` alias `on` and `off`. Other methods with arguments take one options object. Only a view exposes `revoke`.
+**JavaScript and TypeScript.** Import `Sandbox` and `Errors` from `zembed` and `javascript` and `tool` from `zembed/tools`. `addEventListener` and `removeEventListener` alias `on` and `off`. Other methods with arguments take one options object. Only a view exposes `revoke`.
 
 |Owner or view|Contract|
 |---|---|
-|`Sandbox.create`|Install JavaScript and private files. `programs` adds custom programs or replaces matching defaults. Returns a promise for the owner.|
-|`capabilities`|Read `cwd`, `permissions`, `limits`, `languages` and custom `programs`.|
-|`scope`|Set `cwd` and narrow `permissions`, `programs` or `limits`. Returns a view.|
+|`Sandbox.create`|Install JavaScript and private files. `tools` adds custom tools or replaces matching defaults. Returns a promise for the owner.|
+|`capabilities`|Read `cwd`, `permissions`, `limits`, `languages` and custom `tools`.|
+|`scope`|Set `cwd` and narrow `permissions`, `tools` or `limits`. Returns a view.|
 |`revoke()`|Expire a view and all its descendants without closing the owner.|
-|`js.exec`|Pass `source` and optional `programs`, `limits` and `signal`. Await a `Sandbox.Result`.|
+|`js.exec`|Pass `source` and optional `tools`, `limits` and `signal`. Await a `Sandbox.Result`.|
 |`close()`|Owner only. Await shutdown or use `await using`.|
 
 On the owner, `javascript` accepts `lib`, `typescript`, `module` or `image`, `sandbox` and cell `limits`. Configure [host file and network access](#workspace) with `javascript({ sandbox: ... })`.

@@ -14,7 +14,7 @@ import {
   type JavaScriptPolicy,
   type Session,
 } from 'zembed'
-import { javascript, program } from 'zembed/programs'
+import { javascript, tool } from 'zembed/tools'
 
 // Each case owns its realm, even when several cases share an image and host policy.
 async function turn(
@@ -45,13 +45,13 @@ describe('create', () => {
     const tools = { search }
     const env = ['NODE_ENV']
     await using os = await Sandbox.create({
-      programs: [
+      tools: [
         javascript({
           lib: ['web', 'node', 'web'],
           sandbox: { env },
           limits: { memoryBytes: 16 << 20, maxChecks: 4 },
         }),
-        program({ name: 'catalog', actions: tools }),
+        tool({ name: 'catalog', actions: tools }),
       ],
     })
     tools.search = () => 'changed'
@@ -61,7 +61,7 @@ describe('create', () => {
       for (const useEnv of [true, false]) {
         const result = await turn(os, {
           source,
-          ...(useTools ? {} : { programs: ['js'] }),
+          ...(useTools ? {} : { tools: ['js'] }),
           ...(useEnv ? {} : { sandbox: {} }),
         })
         expect(result).toStrictEqual({
@@ -75,9 +75,11 @@ describe('create', () => {
           status: 'done',
         })
       }
+    // @ts-expect-error Untyped callers cannot install callbacks or use a stale allowlist.
+    await expect(turn(os, { source, programs: [] })).rejects.toThrow('policy')
+    // @ts-expect-error Even registered callbacks cannot replace the list of names.
+    await expect(turn(os, { source, tools })).rejects.toThrow('policy')
     for (const options of [
-      { tools },
-      { tools: { extra: search } },
       { sandbox: { env: ['HOME'] } },
       { sandbox: { net: { allow: ['example.org'] } } },
       { limits: { maxChecks: 0 } },
@@ -87,14 +89,14 @@ describe('create', () => {
     ])
       await expect(turn(os, { source, ...options })).rejects.toThrow('policy')
     expect(
-      (await turn(os, { source, programs: ['js', 'catalog'], limits: { maxChecks: 3 } })).output,
+      (await turn(os, { source, tools: ['js', 'catalog'], limits: { maxChecks: 3 } })).output,
     ).toStrictEqual([{ type: 'text', text: '["found","test"]' }])
   })
 
   test('restricts image exchanges to the granted provider', async () => {
     const exchange = (request: string) => (request === 'read' ? 'result' : undefined)
     await using os = await Sandbox.create({
-      programs: [javascript({ lib: ['web'], sandbox: { exchange } })],
+      tools: [javascript({ lib: ['web'], sandbox: { exchange } })],
     })
     const source = `for (const request of ['read', 'write']) {
       try { text(__zembedHost('exchange', request)) } catch { text('denied') }
@@ -120,7 +122,7 @@ describe('create', () => {
       bytes: (length: number) => new Uint8Array(length).fill(17),
     }
     await using os = await Sandbox.create({
-      programs: [javascript({ lib: ['web'], sandbox: { clock, random } })],
+      tools: [javascript({ lib: ['web'], sandbox: { clock, random } })],
     })
     const cell = os.js.spawn({
       sandbox: {},
@@ -167,7 +169,7 @@ describe('create', () => {
       }
       const fs = { provider, read: ['/work'], write: ['/work'] }
       await using os = await Sandbox.create({
-        programs: [javascript({ lib: ['node'], sandbox: { fs } })],
+        tools: [javascript({ lib: ['node'], sandbox: { fs } })],
       })
       const source = `const fs=require('fs'); fs.writeFileSync('a','one'); fs.renameSync('a','b'); text(fs.readFileSync('b','utf8'))`
       expect(await turn(os, { source })).toStrictEqual({
@@ -232,7 +234,7 @@ describe('create', () => {
     const image = await WebAssembly.compile(bytes)
     const random = { number: () => 1, bytes: () => new Uint8Array(0) }
     await using os = await Sandbox.create({
-      programs: [
+      tools: [
         javascript({
           image,
           lib: ['esnext', 'web'],
@@ -241,13 +243,13 @@ describe('create', () => {
       ],
     })
     await expect(
-      Sandbox.create({ programs: [javascript({ limits: { memoryBytes: 0 } })] }),
+      Sandbox.create({ tools: [javascript({ limits: { memoryBytes: 0 } })] }),
     ).rejects.toThrow('policy')
     await expect(
-      Sandbox.create({ programs: [javascript({ limits: { memoryBytes: 2 ** 32 } })] }),
+      Sandbox.create({ tools: [javascript({ limits: { memoryBytes: 2 ** 32 } })] }),
     ).rejects.toThrow('policy')
     await expect(
-      Sandbox.create({ programs: [javascript({ limits: { maxChecks: -1 } })] }),
+      Sandbox.create({ tools: [javascript({ limits: { maxChecks: -1 } })] }),
     ).rejects.toThrow('policy')
     const bad = await turn(os, {
       sandbox: { random },
@@ -262,20 +264,20 @@ describe('create', () => {
     expect(
       (await turn(os, { source, sandbox: { net: { allow: ['other.example.org'] } } })).output,
     ).toStrictEqual([{ type: 'text', text: 'false' }])
+    await expect(Sandbox.create({ tools: [javascript({ image, module: image })] })).rejects.toThrow(
+      'policy',
+    )
+    await expect(Sandbox.create({ tools: [javascript({ image, lib: ['node'] })] })).rejects.toThrow(
+      'mismatch',
+    )
     await expect(
-      Sandbox.create({ programs: [javascript({ image, module: image })] }),
-    ).rejects.toThrow('policy')
-    await expect(
-      Sandbox.create({ programs: [javascript({ image, lib: ['node'] })] }),
-    ).rejects.toThrow('mismatch')
-    await expect(
-      Sandbox.create({ programs: [javascript({ image, sandbox: { env: ['HOME'] } })] }),
+      Sandbox.create({ tools: [javascript({ image, sandbox: { env: ['HOME'] } })] }),
     ).rejects.toThrow('compatible')
     await expect(
-      Sandbox.create({ programs: [javascript({ lib: ['bogus' as 'web'] })] }),
+      Sandbox.create({ tools: [javascript({ lib: ['bogus' as 'web'] })] }),
     ).rejects.toThrow('Unknown library')
     await expect(
-      Sandbox.create({ programs: [javascript({ sandbox: { tools: {} } as JavaScriptPolicy })] }),
+      Sandbox.create({ tools: [javascript({ sandbox: { tools: {} } as JavaScriptPolicy })] }),
     ).rejects.toThrow('policy')
     await expect(
       // @ts-expect-error Reject legacy tools on untyped calls.
@@ -286,7 +288,7 @@ describe('create', () => {
   test('selects the syntax and keeps cells independent on one supplied module', async () => {
     const bytes = await Fs.readFile(new URL('./internal/zembed-cell-ts.wasm', import.meta.url))
     await using sandbox = await Sandbox.create({
-      programs: [javascript({ module: await WebAssembly.compile(bytes) })],
+      tools: [javascript({ module: await WebAssembly.compile(bytes) })],
     })
     const cell = sandbox.js.spawn({
       language: 'ts',
@@ -313,7 +315,7 @@ describe('create', () => {
 
 describe('spawn', () => {
   test('distinguishes missing inputs from null without treating tools as a promise', async () => {
-    await using sandbox = await Sandbox.create({ programs: [javascript()] })
+    await using sandbox = await Sandbox.create({ tools: [javascript()] })
     const single = sandbox.js.spawn({ source: 'await sandbox.jobs.run(); await tools.t(null)' })
     const only = { type: 'tool', input: null, name: 'jobs.run', id: 1, omitted: true }
     expect(single.state.pending).toStrictEqual([only])
@@ -345,7 +347,7 @@ describe('spawn', () => {
   })
 
   test('orders effects and removes a timer without settling a tool', async () => {
-    await using sandbox = await Sandbox.create({ programs: [javascript({ typescript: false })] })
+    await using sandbox = await Sandbox.create({ tools: [javascript({ typescript: false })] })
     const cell = sandbox.js.spawn({
       source: `
       text('before')
@@ -397,7 +399,7 @@ describe('restore', () => {
     const sandbox = {
       fs: { read: ['/work/x'], provider: () => ({ kind: 'file', data: 'b2s=' }) },
     }
-    await using first = await Sandbox.create({ programs: [javascript({ lib: ['node'], sandbox })] })
+    await using first = await Sandbox.create({ tools: [javascript({ lib: ['node'], sandbox })] })
     const cell = first.js.spawn({
       source: `await tools.stop();
         try { text(require('fs').readFileSync('x','utf8')) } catch { text('denied') }
@@ -405,7 +407,7 @@ describe('restore', () => {
     })
     const snapshot = cell.snapshot().slice()
     cell.close()
-    await using fresh = await Sandbox.create({ programs: [javascript({ lib: ['node'], sandbox })] })
+    await using fresh = await Sandbox.create({ tools: [javascript({ lib: ['node'], sandbox })] })
     const sliced = fresh.js.restore({ snapshot, limits: { slice: 1000 } })
     try {
       expect(sliced.resolve({ id: 1, value: null }).status).toBe('paused')
@@ -430,7 +432,7 @@ describe('restore', () => {
   })
 
   test('recovers pending calls without repeating effects', async () => {
-    await using sandbox = await Sandbox.create({ programs: [javascript()] })
+    await using sandbox = await Sandbox.create({ tools: [javascript()] })
     const cell = sandbox.js.spawn({ source: `store('x',7);text(await tools.a(load('x')))` })
     const snapshot = cell.snapshot()
     cell.close()
@@ -452,7 +454,7 @@ describe('restore', () => {
   })
 
   test('recovers an older call when a paused thaw reaches its next wait', async () => {
-    await using sandbox = await Sandbox.create({ programs: [javascript()] })
+    await using sandbox = await Sandbox.create({ tools: [javascript()] })
     const cell = sandbox.js.spawn({
       limits: { slice: 1000 },
       source: `
@@ -489,8 +491,8 @@ describe('restore', () => {
 describe('exec', () => {
   test('keeps host exception details out of the guest', async () => {
     await using sandbox = await Sandbox.create({
-      programs: [
-        program({
+      tools: [
+        tool({
           name: 'storage',
           actions: {
             read: () => {
@@ -508,7 +510,7 @@ describe('exec', () => {
   })
 
   test('refuses an oversized batch before dispatch', async () => {
-    await using sandbox = await Sandbox.create({ programs: [javascript()] })
+    await using sandbox = await Sandbox.create({ tools: [javascript()] })
     expect(
       await turn(sandbox, {
         source: `
@@ -528,9 +530,9 @@ describe('exec', () => {
   test('overlaps tools, fires a timer and carries writes across waits', async () => {
     const gate = Promise.withResolvers<number>()
     await using sandbox = await Sandbox.create({
-      programs: [
+      tools: [
         javascript({ typescript: true }),
-        program({
+        tool({
           name: 'gate',
           actions: {
             first: () => gate.promise,
@@ -568,7 +570,7 @@ describe('exec', () => {
   })
 
   test('returns diagnostics for a stalled promise and a depleted budget', async () => {
-    await using sandbox = await Sandbox.create({ programs: [javascript()] })
+    await using sandbox = await Sandbox.create({ tools: [javascript()] })
     expect(await turn(sandbox, { source: 'await new Promise(()=>{})' })).toStrictEqual({
       error: { message: 'The cell waits without a pending call.' },
       output: [],
@@ -584,7 +586,7 @@ describe('exec', () => {
   })
 
   test('lets the host cancel a CPU-bound guest without a tool call', async () => {
-    await using sandbox = await Sandbox.create({ programs: [javascript()] })
+    await using sandbox = await Sandbox.create({ tools: [javascript()] })
     const controller = new AbortController()
     const result = turn(sandbox, {
       signal: controller.signal,
@@ -599,8 +601,8 @@ describe('exec', () => {
     const controller = new AbortController()
     const started = Promise.withResolvers<AbortSignal>()
     await using sandbox = await Sandbox.create({
-      programs: [
-        program({
+      tools: [
+        tool({
           name: 'gate',
           actions: {
             hold: (_input, context) => {
@@ -620,14 +622,14 @@ describe('exec', () => {
 })
 
 describe('sessions', () => {
-  test('narrows nested programs for one turn without replay on restore', async () => {
+  test('narrows nested tools for one turn without replay on restore', async () => {
     let calls = 0
-    const rates = program({ actions: { base: () => ++calls }, name: 'rates' })
-    const market = program({
+    const rates = tool({ actions: { base: () => ++calls }, name: 'rates' })
+    const market = tool({
       actions: { price: (_, context) => context.sandbox.rates!.base!() },
       name: 'market',
     })
-    await using sandbox = await Sandbox.create({ programs: [market, rates] })
+    await using sandbox = await Sandbox.create({ tools: [market, rates] })
     const session = sandbox.js.session.create()
     const source = `text(await sandbox.market.price().catch(e => e.message))`
     const snapshot = (() => {
@@ -649,12 +651,12 @@ describe('sessions', () => {
         status: 'done',
       })
       expect(calls).toBe(0)
-      await expect(restored.exec({ programs: ['missing'], source })).rejects.toThrow('denied')
-      await expect(restored.exec({ programs: ['market'], source })).rejects.toThrow('denied')
+      await expect(restored.exec({ tools: ['missing'], source })).rejects.toThrow('denied')
+      await expect(restored.exec({ tools: ['market'], source })).rejects.toThrow('denied')
       const cases = [
-        { programs: ['js', 'market'], text: 'Tool failed' },
-        { programs: ['js', 'rates'], text: 'Unknown tool: market.price' },
-        { programs: ['js', 'market', 'rates'], text: '1' },
+        { tools: ['js', 'market'], text: 'Tool failed' },
+        { tools: ['js', 'rates'], text: 'Unknown tool: market.price' },
+        { tools: ['js', 'market', 'rates'], text: '1' },
         { text: '2' },
       ]
       for (const entry of cases) {
@@ -674,8 +676,8 @@ describe('sessions', () => {
   test('delivers effects before tools and detaches each registration independently', async () => {
     const log: string[] = []
     await using sandbox = await Sandbox.create({
-      programs: [
-        program({
+      tools: [
+        tool({
           name: 'market',
           actions: {
             price(input: number) {
@@ -742,9 +744,9 @@ describe('sessions', () => {
 
   test('keeps a closure and storage across languages, waits and idle checkpoints', async () => {
     await using sandbox = await Sandbox.create({
-      programs: [
+      tools: [
         javascript({ typescript: true }),
-        program({ actions: { add: (n: number) => n + 1 }, name: 'math' }),
+        tool({ actions: { add: (n: number) => n + 1 }, name: 'math' }),
       ],
     })
     const session = sandbox.js.session.create({ allTools: ['math.add'], stored: { seed: 40 } })
@@ -790,7 +792,7 @@ describe('sessions', () => {
   })
 
   test('restores outstanding work without replay and retires old handles', async () => {
-    await using sandbox = await Sandbox.create({ programs: [javascript()] })
+    await using sandbox = await Sandbox.create({ tools: [javascript()] })
     const session = sandbox.js.session.create()
     // A dropped promise still owns work that must finish before the next turn.
     const source = `tools.ask('a').then(value => text(value))`
@@ -833,7 +835,7 @@ describe('sessions', () => {
   })
 
   test('resumes a paused turn and invalidates it on session close', async () => {
-    await using sandbox = await Sandbox.create({ programs: [javascript()] })
+    await using sandbox = await Sandbox.create({ tools: [javascript()] })
     const session = sandbox.js.session.create()
     const source = 'for(let i=0;i<10000;i++){} text(5)'
     const cell = session.spawn({ source, limits: { slice: 500 } })
@@ -855,7 +857,7 @@ describe('sessions', () => {
   })
 
   test('recovers from syntax and guest errors but requires restore after exhaustion', async () => {
-    await using sandbox = await Sandbox.create({ programs: [javascript()] })
+    await using sandbox = await Sandbox.create({ tools: [javascript()] })
     const session = sandbox.js.session.create()
     const source = 'text(globalThis.x)'
     try {
@@ -892,8 +894,8 @@ describe('sessions', () => {
   test('requires a checkpoint after cancellation during a tool wait', async () => {
     const controller = new AbortController()
     await using sandbox = await Sandbox.create({
-      programs: [
-        program({
+      tools: [
+        tool({
           name: 'gate',
           actions: {
             hold() {
@@ -920,7 +922,7 @@ describe('sessions', () => {
     }
   })
 
-  test('caps resources and programs and blocks reentry through a synchronous provider', async () => {
+  test('caps resources and tools and blocks reentry through a synchronous provider', async () => {
     const source = 'text(Date.now())'
     const wall = () => {
       expect(() => sandbox.js.spawn({ source: '' })).toThrow('busy')
@@ -928,7 +930,7 @@ describe('sessions', () => {
       return 77
     }
     await using sandbox = await Sandbox.create({
-      programs: [
+      tools: [
         javascript({
           lib: ['web'],
           sandbox: { clock: { monotonic: () => 1, wall } },

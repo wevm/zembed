@@ -6,7 +6,7 @@ Follow the [host contract](../../AGENTS.md#host-apis) and the [Uphill rules](../
 
 - **Boundary.** Keep the wasm bridge under `src/internal/`. Copy inputs, call exports, check statuses and copy outputs before another call can invalidate them. Refresh views after memory growth. Never reenter wasm from an import.
 - **Ownership.** Create the sandbox with `Sandbox.create`. Keep handles, listeners, caches and mutable state private to their owner. Release handles on success, error and cancellation. In Wasm imports, read exports through the owner. Capturing exports directly can keep linear memory alive after `close`. Test two cells on one sandbox.
-- **Capabilities.** Use web platform types and narrow host contracts. Inject programs, modules and host policy through options. Keep application tools and UI text out of the library. Derive limits from the engine or host options.
+- **Capabilities.** Use web platform types and narrow host contracts. Inject tools, modules and host policy through options. Keep application tools and UI text out of the library. Derive limits from the engine or host options.
 - **Portability.** Keep Node imports out of the portable entrypoint. Resolve bundled wasm relative to `import.meta.url`. Isolate filesystem access behind a runtime check and support a host-supplied module. Keep imports free of registration and I/O.
 - **Effects.** Await or return every promise. Explain any deliberate `void` at the call. Use `Promise.all` for independent work only. Preserve event order, call ids and cancellation reasons. Never expose secrets in errors or events.
 

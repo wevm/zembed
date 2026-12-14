@@ -5,7 +5,7 @@ import * as Path from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 import { Sandbox } from 'zembed'
 import { Sandbox as Lite } from 'zembed/lite'
-import { fs } from 'zembed/programs'
+import { fs } from 'zembed/tools'
 import { memory, sqlite } from 'zembed/stores'
 
 describe('memory', () => {
@@ -13,7 +13,7 @@ describe('memory', () => {
     const store = memory()
     await expect(Sandbox.create({ id: 'work' })).rejects.toMatchObject({ code: 'unsupported' })
     await expect(Sandbox.create({ id: '', store })).rejects.toMatchObject({ code: 'unsupported' })
-    await using os = await Lite.create({ id: 'work', programs: [fs()], store })
+    await using os = await Lite.create({ id: 'work', tools: [fs()], store })
     await expect(Sandbox.restore({ store })).rejects.toMatchObject({ code: 'not-found' })
     await expect(Sandbox.create({ id: 'work', store })).rejects.toMatchObject({
       code: 'already-exists',
@@ -28,7 +28,7 @@ describe('memory', () => {
     await writes
     await expect(os.fs.readFile({ path: 'log' })).rejects.toMatchObject({ code: 'closed' })
 
-    await using next = await Lite.restore({ id: 'work', programs: [fs()], store })
+    await using next = await Lite.restore({ id: 'work', tools: [fs()], store })
     expect(next.id).toBe('work')
     expect(await next.fs.readFile({ path: 'log' })).toStrictEqual(new Uint8Array([255, 65]))
     await using other = await Sandbox.create({ store })

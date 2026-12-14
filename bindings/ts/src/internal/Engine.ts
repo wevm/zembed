@@ -326,7 +326,7 @@ function session(handle: Owner, options: { defaults: Policy.Defaults; phase?: nu
     async exec(input) {
       const turn = exclusive(() => {
         const options = prepare(input)
-        return { ...options, tools: Policy.routes(defaults, options.programs) }
+        return { ...options, routes: Policy.routes(defaults, options.tools) }
       })
       turn.signal = turn.signal ? AbortSignal.any([defaults.signal, turn.signal]) : defaults.signal
       const notify = turn.onEvent

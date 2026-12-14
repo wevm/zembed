@@ -1,10 +1,10 @@
 /** Edit one observed file without starting an interpreter. @module */
 import { Sandbox } from 'zembed/lite'
-import { fs } from 'zembed/programs'
+import { fs } from 'zembed/tools'
 
 await using sandbox = await Sandbox.create({
   files: { '/work/price.txt': '19' },
-  programs: [fs()],
+  tools: [fs()],
 })
 
 const reader = sandbox.scope({ permissions: { read: ['/work/price.txt'] } })

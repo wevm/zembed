@@ -2,7 +2,7 @@
 
 Create a sandbox and call `sandbox.js.exec` to run a script. The script calls `text` to send a result back to the application.
 
-For the next task, [register a program](#programs), [restrict a view](#permissions) or [set resource limits](#fuel). To update an existing application, follow the [migration guide](#migration).
+For the next task, [register a tool](#tools), [restrict a view](#permissions) or [set resource limits](#fuel). To update an existing application, follow the [migration guide](#migration).
 
 **Example: run JavaScript.** Install the SDK for Node.js 24 or later, or follow the [Zig](#zig) or [Rust](#rust) setup for a native host.
 
@@ -50,6 +50,6 @@ async fn run() -> Result<(), sandbox::HostError> {
 
 The [receipt](#errors) reports `exited` with one text item, `42`. Each host releases the sandbox when the example ends.
 
-> **Host and program**
+> **Host and tool**
 >
-> The host language and the installed program are independent choices. The [Zig](#zig), [Rust](#rust) and TypeScript SDKs can all run the same JavaScript source.
+> The host language and the installed tool are independent choices. The [Zig](#zig), [Rust](#rust) and TypeScript SDKs can all run the same JavaScript source.

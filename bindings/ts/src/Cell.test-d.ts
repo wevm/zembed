@@ -1,5 +1,5 @@
 /**
- * Checks event narrowing and the program boundary.
+ * Checks event narrowing and the tool boundary.
  * @module
  */
 import type { Cell, CellEvent, Json, Sandbox, Result, Session } from 'zembed'
@@ -26,13 +26,13 @@ session.on('message', () => {})
 session.off('timer', (item: Extract<CellEvent, { type: 'text' }>) => void item.text)
 // @ts-expect-error Heap size belongs to the session.
 session.spawn({ source: '', limits: { memoryBytes: 1 << 20 } })
-expectTypeOf(session.exec({ programs: ['market'], source: '' })).toEqualTypeOf<Promise<Result>>()
-// @ts-expect-error Manual turns do not dispatch programs.
-session.spawn({ source: '', programs: [] })
+expectTypeOf(session.exec({ tools: ['market'], source: '' })).toEqualTypeOf<Promise<Result>>()
+// @ts-expect-error Manual turns do not dispatch tools.
+session.spawn({ source: '', tools: [] })
 // @ts-expect-error Sessions cannot install handlers.
 await session.exec({ source: '', tools: {} })
-// @ts-expect-error Program grants take names, not callbacks.
-await session.exec({ source: '', programs: { price: () => 21 } })
+// @ts-expect-error Tool grants take names, not callbacks.
+await session.exec({ source: '', tools: { price: () => 21 } })
 
 declare const event: CellEvent
 if (event.type === 'tool') {

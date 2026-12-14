@@ -1,4 +1,4 @@
-/** Register embedded programs without starting a cell. @module */
+/** Register embedded tools without starting a cell. @module */
 import { HostError } from '../Sandbox.js'
 import type { CellOptions, Json } from '../Cell.js'
 
@@ -26,25 +26,25 @@ export type Invocation = {
 type Handler = { run(input: Json, context: Invocation): Json | Promise<Json> }['run']
 
 /** A named set of actions. Handlers must validate guest arguments before use. */
-export type Program = {
-  /** Actions share the program's grant. */
+export type Tool = {
+  /** Actions share the tool's grant. */
   readonly actions: Readonly<Record<string, Handler>>
   /** Unique namespace on the sandbox. */
   readonly name: string
 }
 
 /**
- * Capture a program without granting host resources to its callers.
+ * Capture a tool without granting host resources to its callers.
  * @example
  * ```ts
  * import { Sandbox } from 'zembed'
- * import { program } from 'zembed/programs'
- * const market = program({ name: 'market', actions: { price: () => 21 } })
- * await using sandbox = await Sandbox.create({ programs: [market] })
+ * import { tool } from 'zembed/tools'
+ * const market = tool({ name: 'market', actions: { price: () => 21 } })
+ * await using sandbox = await Sandbox.create({ tools: [market] })
  * await sandbox.market.price()
  * ```
  */
-export function program<const P extends Program>(options: P): P {
+export function tool<const P extends Tool>(options: P): P {
   return Object.freeze({ ...options, actions: Object.freeze({ ...options.actions }) })
 }
 
@@ -61,8 +61,8 @@ export type Filesystem = {
  * @example
  * ```ts
  * import { Sandbox } from 'zembed/lite'
- * import { fs } from 'zembed/programs'
- * await using sandbox = await Sandbox.create({ programs: [fs()] })
+ * import { fs } from 'zembed/tools'
+ * await using sandbox = await Sandbox.create({ tools: [fs()] })
  * await sandbox.fs.writeText({ path: 'log', text: 'ready' })
  * ```
  */
@@ -97,9 +97,9 @@ export type JavaScript = {
  * ```ts
  * // Run without host tools.
  * import { Sandbox } from 'zembed'
- * import { javascript } from 'zembed/programs'
+ * import { javascript } from 'zembed/tools'
  *
- * await using sandbox = await Sandbox.create({ programs: [javascript()] })
+ * await using sandbox = await Sandbox.create({ tools: [javascript()] })
  * await sandbox.js.exec({ source: 'text(6 * 7)' })
  * ```
  */

@@ -7,7 +7,7 @@ import * as path from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 import * as util from 'node:util'
 import { Sandbox } from '../../../../bindings/ts/dist/index.js'
-import { javascript } from '../../../../bindings/ts/dist/programs/index.js'
+import { javascript } from '../../../../bindings/ts/dist/tools/index.js'
 import type { Store as Storage } from './Sandbox.js'
 import * as Store from './sqlite.ts'
 
@@ -41,7 +41,7 @@ async function capture(start: string) {
     assert.deepEqual(wait.report.calls, wire)
     return Buffer.from(wait.snapshot, 'base64')
   }
-  await using machine = await Sandbox.create({ programs: [javascript()] })
+  await using machine = await Sandbox.create({ tools: [javascript()] })
   const cell = machine.js.spawn({ source })
   try {
     assert.deepEqual(cell.state.pending, pending)
@@ -71,7 +71,7 @@ async function resume(snapshot: Uint8Array, options: Delivery) {
     assert.deepEqual(done.report.output, output)
     return
   }
-  await using machine = await Sandbox.create({ programs: [javascript()] })
+  await using machine = await Sandbox.create({ tools: [javascript()] })
   const cell = machine.js.restore({ snapshot })
   try {
     assert.deepEqual(cell.state.pending, pending)

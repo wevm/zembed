@@ -47,8 +47,8 @@ pub struct ExecOptions<'a, Input = TurnOptions<'a>> {
     /// Inputs for the session turn.
     /// The automatic driver uses 10,000 fuel per slice when `slice` is zero.
     pub spawn: Input,
-    /// Keep only these programs for the session turn. The list must include `js`.
-    pub programs: Option<Vec<String>>,
+    /// Keep only these tools for the session turn. The list must include `js`.
+    pub tools: Option<Vec<String>>,
     /// Observe each effect once in emission order.
     pub on_event: Option<EventHandler<'a>>,
     /// Completing this future interrupts a wait or the next slice with `Error::Canceled`.
@@ -138,7 +138,7 @@ impl Run {
                 if let Event::Call(call) = &event
                     && !self.admit(call)
                 {
-                    return Ok(result.fail("Program denied or operation limit exceeded."));
+                    return Ok(result.fail("Tool denied or operation limit exceeded."));
                 }
                 if let Some(listeners) = listeners.as_deref_mut() {
                     listeners.emit(&event);

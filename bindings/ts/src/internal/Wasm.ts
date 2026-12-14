@@ -41,7 +41,7 @@ export type Exports = {
   zcc_waiting(cell: number): number
 }
 
-/** Read one packaged program image without importing Node APIs in a browser. */
+/** Read one packaged tool image without importing Node APIs in a browser. */
 export async function compile(name: string) {
   const url = new URL(/* @vite-ignore */ name, import.meta.url)
   const fs = (

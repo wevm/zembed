@@ -101,12 +101,12 @@ fn admission(
 ) -> Result<(), Box<dyn std::error::Error>> {
     let mut session = sandbox.js.new_session()?;
     let denied = drive(session.exec(ExecOptions {
-        programs: Some(vec![]),
+        tools: Some(vec![]),
         ..ExecOptions::from(source)
     }))?;
     assert_eq!(denied, Err(Error::Denied));
     let allowed = drive(session.exec(ExecOptions {
-        programs: Some(vec!["js".into()]),
+        tools: Some(vec!["js".into()]),
         ..ExecOptions::from(source)
     }))??;
     assert_eq!(allowed.status, Status::Done);

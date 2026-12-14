@@ -6,7 +6,7 @@ Restoring a paused cell can yield empty `events` and `pending` arrays. Call `pro
 
 For a cell or session, Zig accepts `restoreScoped(bytes, grants)`. Rust accepts `restore_scoped(bytes, limits, grants)` with the `web` feature. Without it, omit the grants argument. Rust also offers `restore_with_limits(bytes, limits)` on `sandbox.js` for a standalone cell.
 
-Explicit native grants inherit omitted fields from the program. Rebuild restrictions from the authenticated journal. A plain native `restore` removes path and environment grants and disables the byte source.
+Explicit native grants inherit omitted fields from the tool. Rebuild restrictions from the authenticated journal. A plain native `restore` removes path and environment grants and disables the byte source.
 
 **Example: resolve a lookup after restore.**
 

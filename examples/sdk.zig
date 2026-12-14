@@ -1,10 +1,10 @@
-//! Resume a TypeScript cell manually and run JavaScript with a program and a timer.
+//! Resume a TypeScript cell manually and run JavaScript with a tool and a timer.
 const std = @import("std");
 const sdk = @import("sdk");
 
 pub fn main(init: std.process.Init) !void {
     var sandbox = try sdk.Sandbox.create(init.gpa, init.io, .{
-        .programs = &.{sdk.program(.{
+        .tools = &.{sdk.tool(.{
             .name = "test",
             .actions = &.{.{ .name = "echo", .run = echo }},
         })},
@@ -201,7 +201,7 @@ fn echo(_: ?*anyopaque, _: std.Io, call: sdk.Invocation) std.Io.Cancelable!sdk.A
 // Web and Node images support synchronous providers. Only Node exposes process.env.
 fn workspace(init: std.process.Init, node: bool) !void {
     var sandbox = try sdk.Sandbox.create(init.gpa, init.io, .{
-        .programs = &.{sdk.javascript(.{ .sandbox = .{
+        .tools = &.{sdk.javascript(.{ .sandbox = .{
             .env = &.{ .{ .name = "MODE", .value = "demo" }, .{ .name = "EXTRA", .value = "1" } },
             .fs = file,
             .read = &.{"/work"},
@@ -260,7 +260,7 @@ fn checkScope(sandbox: sdk.Sandbox, init: std.process.Init) !void {
     var session = try sandbox.js.session.create(.{});
     defer session.deinit();
     var scoped = try session.exec(.{
-        .programs = &.{"js"},
+        .tools = &.{"js"},
         .source = "try { await sandbox.test.echo(1) } catch { text('denied') }",
     });
     defer scoped.deinit();
@@ -281,7 +281,7 @@ fn checkScope(sandbox: sdk.Sandbox, init: std.process.Init) !void {
 
     // A checkpoint from a larger machine must respect this machine's fuel cap.
     var unrestricted = try sdk.Sandbox.create(init.gpa, init.io, .{
-        .programs = &.{sdk.javascript(.{})},
+        .tools = &.{sdk.javascript(.{})},
     });
     defer unrestricted.deinit();
     var bytes: std.Io.Writer.Allocating = .init(init.gpa);

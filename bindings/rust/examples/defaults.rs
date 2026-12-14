@@ -23,9 +23,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     };
     #[cfg(not(feature = "node"))]
     let options = SessionOptions::default();
-    let sandbox = Sandbox::create(sandbox::Create::default().programs(vec![
+    let sandbox = Sandbox::create(sandbox::Create::default().tools(vec![
         js.into(),
-        sandbox::program("market").action("echo", |_, value| async move { Ok(value) }),
+        sandbox::tool("market").action("echo", |_, value| async move { Ok(value) }),
     ]))?;
     let mut session = sandbox.js.session().create(options)?;
     let mut run = pin!(session.exec(if cfg!(feature = "node") {

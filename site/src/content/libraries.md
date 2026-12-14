@@ -13,10 +13,10 @@ Choose the smallest library that covers the script when registering JavaScript. 
 ```js
 // Select the Web library without network grants.
 import { Sandbox } from 'zembed'
-import { javascript } from 'zembed/programs'
+import { javascript } from 'zembed/tools'
 
 await using sandbox = await Sandbox.create({
-  programs: [javascript({ lib: ['web'] })],
+  tools: [javascript({ lib: ['web'] })],
 })
 const encoded = await sandbox.js.exec({
   source: `text(new TextEncoder().encode('A')[0])`,

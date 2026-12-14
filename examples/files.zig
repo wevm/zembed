@@ -8,7 +8,7 @@ const equal = std.testing.expectEqualStrings;
 pub fn main(init: std.process.Init) !void {
     var box = try sdk.Sandbox.createLite(init.gpa, init.io, .{
         .files = &.{.{ .path = "/work/log", .data = "A" }},
-        .programs = &.{sdk.fs()},
+        .tools = &.{sdk.fs()},
     });
     defer box.deinit();
     const reader = try box.scope(.{ .permissions = .{ .read = &.{"/work"} } });
@@ -70,7 +70,7 @@ pub fn main(init: std.process.Init) !void {
 fn checkReserved(init: std.process.Init) !void {
     var allocator = std.testing.FailingAllocator.init(init.gpa, .{});
     var box = try sdk.Sandbox.createLite(allocator.allocator(), init.io, .{
-        .programs = &.{sdk.fs()},
+        .tools = &.{sdk.fs()},
     });
     defer box.deinit();
     var data: [8195]u8 = @splat('x');
@@ -141,7 +141,7 @@ fn checkReplacement(init: std.process.Init) !void {
     @memcpy(input[boundary - 2 .. size], "\n🐈");
     var allocator = std.testing.FailingAllocator.init(init.gpa, .{});
     var box = try sdk.Sandbox.createLite(allocator.allocator(), init.io, .{
-        .programs = &.{sdk.fs()},
+        .tools = &.{sdk.fs()},
         .files = &.{.{ .path = "/work/a", .data = input[0..size] }},
     });
     defer box.deinit();

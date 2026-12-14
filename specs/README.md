@@ -4,10 +4,10 @@ Start with the [Sandbox overview](core/000-overview/README.md). Each chapter def
 behavior. Its research paper explains the choices and reports evidence. A model or prototype
 alone does not establish SDK support.
 
-## Sandbox and programs
+## Sandbox and tools
 
 - [000 · Sandbox overview](core/000-overview/README.md) covers ownership and state lifetime.
-- [001 · Sandbox execution](core/001-execution/README.md) defines [programs](core/001-execution/README.md#program-admission), [scope](core/001-execution/README.md#scope), [cancellation](core/001-execution/README.md#cancellation), [limits](core/001-execution/README.md#limits) and [results](core/001-execution/README.md#results).
+- [001 · Sandbox execution](core/001-execution/README.md) defines [tools](core/001-execution/README.md#tool-admission), [scope](core/001-execution/README.md#scope), [cancellation](core/001-execution/README.md#cancellation), [limits](core/001-execution/README.md#limits) and [results](core/001-execution/README.md#results).
 - [002 · Private volume](core/002-volume/README.md#current-sdk) exposes [filesystem methods](core/002-volume/README.md#file-surfaces).
 - [003 · Private storage](core/003-files/README.md#current-private-storage) describes file data and space limits.
 - [005 · Durable store](core/005-store/README.md) covers private files and edit receipts across owners.

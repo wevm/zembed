@@ -1,33 +1,31 @@
 /** Check ownership and terminal receipt narrowing. @module */
 import { Sandbox } from 'zembed'
 import { Sandbox as Lite } from 'zembed/lite'
-import { fs, javascript, program } from 'zembed/programs'
+import { fs, javascript, tool } from 'zembed/tools'
 import { memory } from 'zembed/stores'
 
 const store = memory()
 expectTypeOf(store).toEqualTypeOf<Sandbox.Store>()
-await using restored = await Lite.restore({ programs: [fs()], store })
+await using restored = await Lite.restore({ tools: [fs()], store })
 expectTypeOf(restored).not.toHaveProperty('js')
 expectTypeOf(restored.scope({})).not.toHaveProperty('store')
 // @ts-expect-error Restore requires an existing store.
 await Sandbox.restore({})
 // @ts-expect-error Only creation can seed files.
 await Sandbox.restore({ files: {}, store })
-// @ts-expect-error A stored volume needs the filesystem program.
-await Lite.restore({ programs: [javascript()], store })
+// @ts-expect-error A stored volume needs the filesystem tool.
+await Lite.restore({ tools: [javascript()], store })
 
 await using empty = await Lite.create()
 expectTypeOf(empty).not.toHaveProperty('js')
 expectTypeOf(empty).not.toHaveProperty('fs')
-await using os = await Lite.create({ programs: [javascript()] })
+await using os = await Lite.create({ tools: [javascript()] })
 expectTypeOf(os).not.toHaveProperty('fs')
-await using disk = await Lite.create({ programs: [fs()] })
+await using disk = await Lite.create({ tools: [fs()] })
 expectTypeOf(disk).not.toHaveProperty('js')
 await using both = await Sandbox.create()
-expectTypeOf(Sandbox.create({ programs: [fs()] })).toEqualTypeOf<Promise<Sandbox.Sandbox>>()
-expectTypeOf(Lite.create({ programs: [javascript(), fs()] })).toEqualTypeOf<
-  Promise<Sandbox.Sandbox>
->()
+expectTypeOf(Sandbox.create({ tools: [fs()] })).toEqualTypeOf<Promise<Sandbox.Sandbox>>()
+expectTypeOf(Lite.create({ tools: [javascript(), fs()] })).toEqualTypeOf<Promise<Sandbox.Sandbox>>()
 expectTypeOf(both.js).toEqualTypeOf(os.js)
 expectTypeOf(both.scope({}).fs).toEqualTypeOf(disk.fs)
 const { file } = await disk.fs.readText({ path: 'log' })
@@ -36,28 +34,28 @@ await disk.fs.writeText({ file, text: '' })
 // @ts-expect-error A second path cannot redirect a guarded edit.
 await disk.fs.edit({ file, oldText: 'a', newText: 'b', path: 'other' })
 if (file.whole) await disk.fs.writeText({ file, text: 'new' })
-// @ts-expect-error Each program can register only once.
-await Sandbox.create({ programs: [fs(), fs()] })
-const market = program({ actions: { price: (units: number) => units * 21 }, name: 'market' })
-await using owner = await Sandbox.create({ programs: [market] })
+// @ts-expect-error Each tool can register only once.
+await Sandbox.create({ tools: [fs(), fs()] })
+const market = tool({ actions: { price: (units: number) => units * 21 }, name: 'market' })
+await using owner = await Sandbox.create({ tools: [market] })
 expectTypeOf(owner.market.price(2)).toEqualTypeOf<Promise<number>>()
 expectTypeOf(owner.scope({}).market).toEqualTypeOf(owner.market)
 // @ts-expect-error The price action accepts a number.
 await owner.market.price('two')
 // @ts-expect-error Only registered actions exist.
 await owner.market.sell(2)
-// @ts-expect-error Views restrict programs, not tools.
-os.scope({ tools: [] })
-const view = os.scope({ programs: ['js'] })
+// @ts-expect-error Reject the former grant key.
+os.scope({ programs: [] })
+const view = os.scope({ tools: ['js'] })
 expectTypeOf(view.revoke).toEqualTypeOf<() => void>()
 expectTypeOf(os).not.toHaveProperty('revoke')
 expectTypeOf<typeof import('zembed')>().not.toHaveProperty('Runtime')
 // @ts-expect-error Only the owner can restore or drive cells.
 view.js.session.create()
 expectTypeOf(view).not.toExtend<AsyncDisposable>()
-// @ts-expect-error Only the owner can install programs.
-os.scope({ programs: [javascript()] })
-// @ts-expect-error Programs take name lists on views.
+// @ts-expect-error Only the owner can install tools.
+os.scope({ tools: [javascript()] })
+// @ts-expect-error Tools take name lists on views.
 os.scope({ permissions: { run: ['js'] } })
 // @ts-expect-error Only the owner can close.
 await view.close()

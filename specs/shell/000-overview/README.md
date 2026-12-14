@@ -28,7 +28,7 @@ parses shell syntax. Resolve each name against the owner's registry, never the h
 Reject empty, missing or conflicting names before effects. Check aliases against the same grant.
 
 `command({ name, run })` would supply a trusted host handler with scoped files, arguments,
-streams and cancellation. As with custom programs, these arguments cannot confine host code.
+streams and cancellation. As with custom tools, these arguments cannot confine host code.
 Report supported aliases, utilities and modes per target, not merely the contents of a build.
 
 ### Script inspection

@@ -1,4 +1,4 @@
-/** Install only the programs the host selects. @module */
+/** Install only the tools the host selects. @module */
 export { createLite as create, HostError, restoreLite as restore } from '../Sandbox.js'
 export type {
   Block,

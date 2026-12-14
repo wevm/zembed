@@ -77,7 +77,7 @@ impl<'a> From<&'a str> for TurnOptions<'a> {
 pub struct Sessions<'r>(&'r JavaScript);
 
 impl JavaScript {
-    /// Start an empty session with the program's limits and grants.
+    /// Start an empty session with the tool's limits and grants.
     ///
     /// # Errors
     /// Returns an error if allocation or realm initialization fails.
@@ -191,7 +191,7 @@ impl Session<'_> {
         self.listeners.add(kind, Box::new(listener))
     }
 
-    /// Drive one turn with the runtime's programs. `stored` contains only this turn's writes.
+    /// Drive one turn with the runtime's tools. `stored` contains only this turn's writes.
     ///
     /// # Errors
     /// Returns an error on an unavailable session, cancellation, report or timer failure.
@@ -204,7 +204,7 @@ impl Session<'_> {
             if options.spawn.limits.slice == 0 && self.limits.slice == 0 {
                 options.spawn.limits.slice = 10_000;
             }
-            let mut run = self.runtime.session_run(options.programs.take())?;
+            let mut run = self.runtime.session_run(options.tools.take())?;
             self.begin(options.spawn)?;
             let shared = &self.runtime.shared;
             let result = shared

@@ -11,12 +11,12 @@ const Arena = std.heap.ArenaAllocator;
 const max_pending = 256;
 const max_output = 16 << 20;
 
-/// Unset fields inherit the program limit, then the machine ceiling.
+/// Unset fields inherit the tool limit, then the machine ceiling.
 pub const Limits = struct {
     memory_bytes: ?u64 = null,
     /// Zero inherits the ceiling. Each check adds 10,000 fuel to the initial 10,000.
     max_checks: ?u64 = null,
-    /// Zero means no slicing. A program slice bounds the interval between stops.
+    /// Zero means no slicing. A tool slice bounds the interval between stops.
     slice: ?u64 = null,
     seed: ?u64 = null,
 
@@ -335,8 +335,8 @@ pub const TurnOptions = struct {
     source: []const u8,
     language: Language = .js,
     limits: struct { max_checks: ?u64 = null, slice: ?u64 = null } = .{},
-    /// Automatic turns may narrow the available programs. Include js to run the turn.
-    programs: ?Sandbox.Names = null,
+    /// Automatic turns may narrow the available tools. Include js to run the turn.
+    tools: ?Sandbox.Names = null,
     /// Only `exec` dispatches actions and events. A turn can narrow the session host.
     host: ?Host = null,
 };
@@ -459,14 +459,14 @@ const CellContext = struct {
                 if (cell.raw.session) return error.Canceled;
                 run.status = .cancelled;
                 result.status = .failed;
-                result.@"error" = .{ .message = "Program call refused." };
+                result.@"error" = .{ .message = "Tool call refused." };
                 break;
             }
             // Keep the prefix before a refusal. Dispatch only after the whole report passes.
             for (current.events) |event| {
                 if (event == .call and !run.admit(event.call)) {
                     result.status = .failed;
-                    result.@"error" = .{ .message = "Program call refused." };
+                    result.@"error" = .{ .message = "Tool call refused." };
                     break :steps;
                 }
                 if (run.session) |session| session.emit(event);
@@ -611,7 +611,7 @@ pub const Session = struct {
         var scratch = Arena.init(shared.allocator);
         defer scratch.deinit();
         const policy = try shared.js.scoped.link.snapshot(scratch.allocator(), .{
-            .programs = options.programs,
+            .tools = options.tools,
         });
         if (policy.grants.languages.len == 0) return error.Denied;
         try self.begin(options, true);
@@ -826,13 +826,13 @@ pub const Cell = struct {
     // Workers borrow these strings until settlement, even across intervening reports.
     fn remember(cell: *Cell, call: Call) Error!void {
         const gpa = cell.runtime.allocator;
-        const tool = try gpa.dupe(u8, call.tool);
-        errdefer gpa.free(tool);
+        const name = try gpa.dupe(u8, call.tool);
+        errdefer gpa.free(name);
         const input = try gpa.dupe(u8, call.input);
         errdefer gpa.free(input);
         try cell.calls.append(gpa, .{
             .id = call.id,
-            .tool = tool,
+            .tool = name,
             .input = input,
             .omitted = call.omitted,
             .timer_ms = call.timer_ms,
@@ -997,7 +997,7 @@ pub const Invocation = struct {
 
 pub const Host = struct {
     context: ?*anyopaque = null,
-    /// An explicit empty host disables automatic program dispatch.
+    /// An explicit empty host disables automatic tool dispatch.
     actions: bool = false,
     /// The control thread delivers each event once. Event slices last through this call.
     on_event: ?*const fn (?*anyopaque, Event) Io.Cancelable!void = null,
@@ -1164,21 +1164,21 @@ const Driver = struct {
 };
 
 /// Configure JavaScript cells and sessions.
-pub fn javascript(options: Sandbox.JavaScriptOptions) Sandbox.Program {
+pub fn javascript(options: Sandbox.JavaScriptOptions) Sandbox.Tool {
     return .{ .js = options };
 }
 
 /// Register named actions. The machine copies names and borrows callback contexts.
-pub fn program(options: Sandbox.Custom) Sandbox.Program {
+pub fn tool(options: Sandbox.Custom) Sandbox.Tool {
     return .{ .custom = options };
 }
 
 /// Install a private tree at /work without a host filesystem or interpreter.
-pub fn fs() Sandbox.Program {
+pub fn fs() Sandbox.Tool {
     return .fs;
 }
 
-/// A machine owns its programs. Only the owner can create sessions and restore snapshots.
+/// A machine owns its tools. Only the owner can create sessions and restore snapshots.
 /// Close requests cancellation. Await active calls before deinit, which invalidates all borrows.
 pub const Sandbox = struct {
     owner: *Shared,
@@ -1234,7 +1234,7 @@ pub const Sandbox = struct {
         }
     };
 
-    pub const Program = union(enum) { js: JavaScriptOptions, fs, custom: Custom };
+    pub const Tool = union(enum) { js: JavaScriptOptions, fs, custom: Custom };
     pub const Custom = struct { name: []const u8, actions: []const Action };
     pub const Action = struct {
         name: []const u8,
@@ -1243,7 +1243,7 @@ pub const Sandbox = struct {
         run: *const fn (?*anyopaque, Io, Invocation) Io.Cancelable!Answer,
     };
     pub const Invoke = struct {
-        /// The qualified program.action name.
+        /// The qualified tool.action name.
         name: []const u8,
         input: ?[]const u8 = null,
         id: u32 = 1,
@@ -1269,21 +1269,21 @@ pub const Sandbox = struct {
         permissions: ?Permissions = null,
         limits: struct { fuel: u64 = 10_000_000_000, memory_bytes: u32 = 64 << 20 } = .{},
         languages: Names,
-        /// Custom program names in registration order.
-        programs: Names,
+        /// Custom tool names in registration order.
+        tools: Names,
     };
     /// Each omitted list inherits its parent. An empty list disables that category.
     pub const Scope = struct {
         cwd: ?[]const u8 = null,
         permissions: ?Permissions = null,
-        programs: ?Names = null,
+        tools: ?Names = null,
         limits: struct { fuel: ?u64 = null, memory_bytes: ?u32 = null } = .{},
     };
     pub const Create = struct {
         /// The host owns the store. Only private files and edit receipts survive restore.
         store: ?*Store = null,
         id: ?[]const u8 = null,
-        programs: []const Program = &.{},
+        tools: []const Tool = &.{},
         files: []const Seed = &.{},
         cwd: ?[]const u8 = null,
         permissions: ?Permissions = null,
@@ -1291,7 +1291,7 @@ pub const Sandbox = struct {
     };
     pub const Exec = struct {
         source: []const u8,
-        programs: ?Names = null,
+        tools: ?Names = null,
         limits: @FieldType(Scope, "limits") = .{},
     };
     pub const Outcome = union(enum) {
@@ -1332,7 +1332,7 @@ pub const Sandbox = struct {
         return install(gpa, io, options, true, true);
     }
 
-    /// Install only explicit programs. An empty list grants neither files nor JavaScript.
+    /// Install only explicit tools. An empty list grants neither files nor JavaScript.
     pub fn createLite(gpa: Allocator, io: Io, options: Create) Admission!Sandbox {
         return install(gpa, io, options, false, false);
     }
@@ -1354,11 +1354,11 @@ pub const Sandbox = struct {
         }, name);
     }
 
-    fn register(shared: *Shared, programs: []const Program) Admission!Names {
+    fn register(shared: *Shared, tools: []const Tool) Admission!Names {
         const gpa = shared.arena.allocator();
         var names: std.ArrayList([]const u8) = .empty;
         var custom: std.ArrayList(Custom) = .empty;
-        for (programs) |entry| {
+        for (tools) |entry| {
             if (entry != .custom) continue;
             const spec = entry.custom;
             if (!validName(spec.name) or spec.actions.len == 0 or contains(&.{
@@ -1391,7 +1391,7 @@ pub const Sandbox = struct {
         if ((claim or options.id != null) and options.store == null) return error.Unsupported;
         var js: ?JavaScriptOptions = null;
         var files = false;
-        for (options.programs) |entry| switch (entry) {
+        for (options.tools) |entry| switch (entry) {
             .js => |opts| if (js != null) return error.Unsupported else {
                 js = opts;
             },
@@ -1417,7 +1417,7 @@ pub const Sandbox = struct {
             .has_js = js != null,
         };
         errdefer shared.arena.deinit();
-        const names = try register(shared, options.programs);
+        const names = try register(shared, options.tools);
         errdefer if (shared.tree) |*tree| tree.deinit();
         errdefer if (shared.stored) |store| store.deinit();
         if (files) {
@@ -1446,7 +1446,7 @@ pub const Sandbox = struct {
                 .cwd = if (files) "/work" else null,
                 .permissions = if (files) .{ .read = &.{"/work"}, .write = &.{"/work"} } else null,
                 .languages = if (js != null) &.{"js"} else &.{},
-                .programs = names,
+                .tools = names,
             },
         };
         const root = try ceiling.view(.{
@@ -1626,7 +1626,7 @@ pub const Sandbox = struct {
     const Policy = struct {
         shared: *Shared,
         branch: ?Link = null,
-        temporary_programs: bool = false,
+        temporary_tools: bool = false,
         meter: ?*Meter = null,
         depth: u8 = 0,
         grants: Capabilities,
@@ -1652,28 +1652,28 @@ pub const Sandbox = struct {
         fn narrow(self: Policy, gpa: Allocator, options: Scope) Admission!Policy {
             if (self.closedLocked()) return error.Closed;
             var child = self;
-            if (options.programs) |names| {
+            if (options.tools) |names| {
                 try validate(names);
                 for (names) |name| {
                     if (self.files and std.mem.eql(u8, name, "fs")) continue;
                     if (contains(self.grants.languages, name)) continue;
-                    if (!contains(self.grants.programs, name)) return error.Denied;
+                    if (!contains(self.grants.tools, name)) return error.Denied;
                 }
                 var kept: std.ArrayList([]const u8) = .empty;
-                for (self.grants.programs) |name| {
+                for (self.grants.tools) |name| {
                     if (contains(names, name)) try kept.append(gpa, name);
                 }
-                child.grants.programs = kept.items;
-                child.temporary_programs = true;
+                child.grants.tools = kept.items;
+                child.temporary_tools = true;
                 child.files = contains(names, "fs");
                 if (!child.files) {
                     child.grants.cwd = null;
                     child.grants.permissions = null;
                 }
                 if (!contains(names, "js")) child.grants.languages = &.{};
-            } else if (self.temporary_programs) {
+            } else if (self.temporary_tools) {
                 // A nested run may outlive the caller's scratch after cancellation.
-                child.grants.programs = try gpa.dupe([]const u8, self.grants.programs);
+                child.grants.tools = try gpa.dupe([]const u8, self.grants.tools);
             }
             const base = self.grants.limits;
             const fuel = options.limits.fuel orelse base.fuel;
@@ -1688,7 +1688,7 @@ pub const Sandbox = struct {
         fn view(self: Policy, options: Scope) Admission!View {
             const gpa = self.shared.arena.allocator();
             var narrowed = try self.narrow(gpa, options);
-            narrowed.temporary_programs = false;
+            narrowed.temporary_tools = false;
             if (options.cwd != null or options.permissions != null) {
                 const tree = if (self.shared.tree) |*t| t else return error.Unsupported;
                 if (!self.files) return error.Denied;
@@ -1960,7 +1960,7 @@ pub const Sandbox = struct {
             var scratch = Arena.init(shared.allocator);
             defer scratch.deinit();
             const child = try self.link.snapshot(scratch.allocator(), .{
-                .programs = options.programs,
+                .tools = options.tools,
                 .limits = options.limits,
             });
             if (child.grants.languages.len == 0) return error.Denied;
@@ -2061,7 +2061,7 @@ pub const Sandbox = struct {
             const name = call.tool[0..dot];
             if (self.policy.files and std.mem.eql(u8, call.tool, "fs.readText")) return .read;
             if (self.policy.files and std.mem.eql(u8, call.tool, "fs.writeText")) return .write;
-            if (!contains(self.policy.grants.programs, name)) return null;
+            if (!contains(self.policy.grants.tools, name)) return null;
             for (self.shared.custom) |spec| {
                 if (!std.mem.eql(u8, name, spec.name)) continue;
                 for (spec.actions) |item| {

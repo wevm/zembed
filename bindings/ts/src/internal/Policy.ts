@@ -1,13 +1,13 @@
 /** Resolve host permissions before a guest can emit its first event. @module */
 import * as Errors from '../Errors.js'
-import type { CellOptions, exec, Json, Sandbox, Tool } from '../Cell.js'
+import type { CellOptions, exec, Json, Sandbox, ActionHandler } from '../Cell.js'
 
-/** One program's captured policy and owner lifetime. */
+/** One tool's captured policy and owner lifetime. */
 export type Defaults = CellOptions & {
   /** Owner cancellation also interrupts a running session. */
   signal: AbortSignal
-  /** Bind program calls to one turn's grants and budget. */
-  routes(programs?: readonly string[]): Readonly<Record<string, Tool>>
+  /** Bind tool calls to one turn's grants and budget. */
+  routes(tools?: readonly string[]): Readonly<Record<string, ActionHandler>>
 }
 
 function deny(): never {
@@ -99,9 +99,11 @@ export function defaults(options: Defaults): Defaults {
   return config
 }
 
-/** An explicit map replaces inherited grants. Resource caps inherit field by field. */
+/** An explicit list replaces inherited grants. Resource caps inherit field by field. */
 export function resolve(base: Defaults, input: exec.Options): exec.Options {
-  if ('tools' in input) deny()
+  // Ignoring an obsolete allowlist would grant every inherited tool.
+  if ('programs' in input) deny()
+  if (input.tools !== undefined && !Array.isArray(input.tools)) deny()
   const options = { ...input }
   const limits = { ...base.limits, ...input.limits }
   if (limits.memoryBytes !== undefined && limits.memoryBytes > 0xffffffff)
@@ -122,13 +124,13 @@ export function resolve(base: Defaults, input: exec.Options): exec.Options {
 }
 
 /** Keep HTTPS tied to the session's narrowed policy. */
-export function routes(base: Defaults, programs?: readonly string[]) {
-  const tools = base.routes(programs)
+export function routes(base: Defaults, tools?: readonly string[]) {
+  const handlers = base.routes(tools)
   const net = base.sandbox?.net
-  return net ? { ...tools, __zembedFetch: network(net.allow) } : tools
+  return net ? { ...handlers, __zembedFetch: network(net.allow) } : handlers
 }
 
-function network(allow: readonly string[]): Tool {
+function network(allow: readonly string[]): ActionHandler {
   return async (input, options) => {
     if (!input || typeof input !== 'object' || !('url' in input) || typeof input.url !== 'string')
       deny()

@@ -23,10 +23,10 @@ The final `output` array contains only text and images. `stored` contains this t
 ```js
 // Listen to events in the order the cell emits them.
 import { Sandbox } from 'zembed'
-import { program } from 'zembed/programs'
+import { tool } from 'zembed/tools'
 
 await using sandbox = await Sandbox.create({
-  programs: [program({ name: 'data', actions: { echo: input => input } })],
+  tools: [tool({ name: 'data', actions: { echo: input => input } })],
 })
 const session = sandbox.js.session.create()
 const unsubscribe = session.on('tool', event => console.log(event.name))
@@ -57,7 +57,7 @@ const Host = struct {
     }
 };
 var sandbox = try sdk.Sandbox.create(init.gpa, init.io, .{
-    .programs = &.{sdk.program(.{
+    .tools = &.{sdk.tool(.{
         .name = "data",
         .actions = &.{.{ .name = "echo", .run = Host.echo }},
     })},
@@ -77,8 +77,8 @@ std.debug.print("{s}\n", .{pair.output[0].text});
 ```rust
 // Observe a turn through its event handler.
 use zembed::ExecOptions;
-let sandbox = Sandbox::with_program(
-    sandbox::program("data").action("echo", |_, input| async move { Ok(input) }),
+let sandbox = Sandbox::with_tool(
+    sandbox::tool("data").action("echo", |_, input| async move { Ok(input) }),
 )?;
 let mut session = sandbox.js.new_session()?;
 let pair = session.exec(

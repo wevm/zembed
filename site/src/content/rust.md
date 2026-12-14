@@ -2,9 +2,9 @@
 
 Use a Rust toolchain with edition 2024 support and Zig 0.17.1 on `PATH`. The crate builds the native engine through Zig.
 
-Start with `Sandbox::new()?` or add a [custom program](#programs) with `Sandbox::with_program`. Chain `.action(name, handler)` on `sandbox::program("market")` to register several actions together.
+Start with `Sandbox::new()?` or add a [custom tool](#tools) with `Sandbox::with_tool`. Chain `.action(name, handler)` on `sandbox::tool("market")` to register several actions together.
 
-Pass source directly to `exec` and `spawn` on the JavaScript program or a session. For a custom ceiling, pass `sandbox::Exec::from(source).fuel(100_000)` to `sandbox.js.exec`.
+Pass source directly to `exec` and `spawn` on the JavaScript tool or a session. For a custom ceiling, pass `sandbox::Exec::from(source).fuel(100_000)` to `sandbox.js.exec`.
 
 Await `sandbox.js.exec` on the application executor and check `sandbox::Outcome::Exited(0)` before using the output. Call `sandbox.close()` to stop the sandbox.
 
@@ -23,7 +23,7 @@ On `wasm32-unknown-unknown`, call `WasmHost::install` before opening cells. Supp
 cargo run --example sandbox
 ```
 
-The [Rust host](https://github.com/wevm/zembed/blob/main/bindings/rust/examples/sandbox.rs) registers `market.price`. The handler returns a future for `json!(21)`. The program prints `[Text("42")]`.
+The [Rust host](https://github.com/wevm/zembed/blob/main/bindings/rust/examples/sandbox.rs) registers `market.price`. The handler returns a future for `json!(21)`. The tool prints `[Text("42")]`.
 
 The [web example](https://github.com/wevm/zembed/blob/main/bindings/rust/examples/providers.rs) supplies a clock and a byte source. The [session example](https://github.com/wevm/zembed/blob/main/bindings/rust/examples/session.rs) runs several turns in one realm. The [cell example](https://github.com/wevm/zembed/blob/main/bindings/rust/examples/cell.rs) resumes a pending call manually.
 

@@ -4,7 +4,7 @@ const sdk = @import("sdk");
 
 pub fn main(init: std.process.Init) !void {
     var sandbox = try sdk.Sandbox.create(init.gpa, init.io, .{
-        .programs = &.{sdk.program(.{
+        .tools = &.{sdk.tool(.{
             .name = "market",
             .actions = &.{.{ .name = "price", .run = price }},
         })},

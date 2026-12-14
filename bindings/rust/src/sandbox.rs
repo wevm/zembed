@@ -15,8 +15,8 @@ use std::{
     task::{Poll, Waker},
 };
 
-/// Register each program once. A custom program groups its actions under one grant.
-pub struct Program(ProgramKind);
+/// Register each tool once. A custom tool groups its actions under one grant.
+pub struct Tool(ToolKind);
 
 type Handler = Box<dyn Fn(Invocation, Value) -> crate::run::ActionFuture + Send + Sync>;
 
@@ -28,7 +28,7 @@ pub struct Invocation {
     pub sandbox: Arc<View>,
 }
 
-enum ProgramKind {
+enum ToolKind {
     Custom(String, Vec<(String, Handler)>),
     Invalid,
     JavaScript(Box<JavaScriptOptions>),
@@ -37,8 +37,8 @@ enum ProgramKind {
 }
 
 /// Register the private filesystem. Use [`Sandbox::create_lite`] to omit JavaScript.
-pub fn fs() -> Program {
-    Program(ProgramKind::Filesystem(files::Files::install))
+pub fn fs() -> Tool {
+    Tool(ToolKind::Filesystem(files::Files::install))
 }
 
 /// Interpreter settings. Manual cells and sessions select their own language.
@@ -66,13 +66,13 @@ impl Default for JavaScriptOptions {
     }
 }
 
-/// Create a named program. Register at least one action before installation.
-pub fn program(name: impl Into<String>) -> Program {
-    Program(ProgramKind::Custom(name.into(), Vec::new()))
+/// Create a named tool. Register at least one action before installation.
+pub fn tool(name: impl Into<String>) -> Tool {
+    Tool(ToolKind::Custom(name.into(), Vec::new()))
 }
 
 fn valid_name(name: &str) -> bool {
-    // Match the guest proxy and the TypeScript program registry.
+    // Match the guest proxy and the TypeScript tool registry.
     !matches!(
         name,
         "" | "then"
@@ -92,9 +92,9 @@ fn valid_name(name: &str) -> bool {
         && name.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'_')
 }
 
-impl Program {
+impl Tool {
     /// Register a custom action for the invocation and JSON input. Installation rejects
-    /// duplicate names and attempts to extend a built-in program.
+    /// duplicate names and attempts to extend a built-in tool.
     /// Each call owns its future, so calls can overlap. Cancellation drops the future.
     #[must_use]
     pub fn action<F>(
@@ -105,8 +105,8 @@ impl Program {
     where
         F: Future<Output = Result<Value, ActionError>> + Send + 'static,
     {
-        let ProgramKind::Custom(_, actions) = &mut self.0 else {
-            return Self(ProgramKind::Invalid);
+        let ToolKind::Custom(_, actions) = &mut self.0 else {
+            return Self(ToolKind::Invalid);
         };
         actions.push((
             name.into(),
@@ -116,14 +116,14 @@ impl Program {
     }
 }
 
-impl From<JavaScriptOptions> for Program {
+impl From<JavaScriptOptions> for Tool {
     fn from(options: JavaScriptOptions) -> Self {
-        Self(ProgramKind::JavaScript(Box::new(options)))
+        Self(ToolKind::JavaScript(Box::new(options)))
     }
 }
 
 /// Register the built-in interpreter with default settings.
-pub fn javascript() -> Program {
+pub fn javascript() -> Tool {
     JavaScriptOptions::default().into()
 }
 
@@ -137,15 +137,15 @@ pub struct Limits {
     pub memory_bytes: Option<u32>,
 }
 
-/// Configure shipped programs and freeze the machine's grants.
+/// Configure shipped tools and freeze the machine's grants.
 #[derive(Default)]
 pub struct Create {
     /// Host-owned storage for private files and edit receipts.
     pub store: Option<Store>,
     /// Machine name within the store. Defaults to `default` for stored owners.
     pub id: Option<String>,
-    /// Explicit registrations replace matching defaults. Lite installs only these programs.
-    pub programs: Vec<Program>,
+    /// Explicit registrations replace matching defaults. Lite installs only these tools.
+    pub tools: Vec<Tool>,
     /// Seed absolute paths under /work in order. Duplicate paths fail creation.
     pub files: Vec<(String, Vec<u8>)>,
     /// Directory for relative paths. Defaults to /work.
@@ -157,10 +157,10 @@ pub struct Create {
 }
 
 impl Create {
-    /// Register the supplied programs.
+    /// Register the supplied tools.
     #[must_use]
-    pub fn programs(mut self, programs: Vec<Program>) -> Self {
-        self.programs = programs;
+    pub fn tools(mut self, tools: Vec<Tool>) -> Self {
+        self.tools = tools;
         self
     }
 
@@ -186,17 +186,17 @@ pub struct Scope {
     pub cwd: Option<String>,
     /// Restrict the private roots. Empty grants deny all file access.
     pub permissions: Option<files::Permissions>,
-    /// Keep only these programs.
-    pub programs: Option<Vec<String>>,
+    /// Keep only these tools.
+    pub tools: Option<Vec<String>>,
     /// Lower resource ceilings.
     pub limits: Limits,
 }
 
 impl Scope {
-    /// Keep only the named programs. An empty list denies all programs.
+    /// Keep only the named tools. An empty list denies all tools.
     #[must_use]
-    pub fn programs(mut self, programs: Vec<String>) -> Self {
-        self.programs = Some(programs);
+    pub fn tools(mut self, tools: Vec<String>) -> Self {
+        self.tools = Some(tools);
         self
     }
 
@@ -213,8 +213,8 @@ impl Scope {
 pub struct Exec<'a> {
     /// JavaScript source with optional TypeScript syntax by default.
     pub source: &'a str,
-    /// Keep only these programs for this invocation.
-    pub programs: Option<Vec<String>>,
+    /// Keep only these tools for this invocation.
+    pub tools: Option<Vec<String>>,
     /// Narrow resource ceilings for this invocation.
     pub limits: Limits,
     /// Completion interrupts slices and pending calls.
@@ -238,10 +238,10 @@ impl<'a> Exec<'a> {
         self
     }
 
-    /// Keep only the named programs, including `js` for this run.
+    /// Keep only the named tools, including `js` for this run.
     #[must_use]
-    pub fn programs(mut self, programs: Vec<String>) -> Self {
-        self.programs = Some(programs);
+    pub fn tools(mut self, tools: Vec<String>) -> Self {
+        self.tools = Some(tools);
         self
     }
 
@@ -300,7 +300,7 @@ pub struct Receipt {
 /// Failure to admit or drive a run.
 #[derive(Debug, PartialEq, Eq)]
 pub enum HostError {
-    /// A custom program rejected the invocation.
+    /// A custom tool rejected the invocation.
     Action(ActionError),
     /// Create found a stored machine under this name.
     AlreadyExists,
@@ -357,8 +357,8 @@ pub struct Capabilities {
     pub limits: Limits,
     /// Allowed interpreters.
     pub languages: Vec<String>,
-    /// Granted custom programs.
-    pub programs: Vec<String>,
+    /// Granted custom tools.
+    pub tools: Vec<String>,
 }
 
 #[derive(Clone)]
@@ -374,7 +374,7 @@ struct Grants {
 impl Grants {
     fn narrow(&self, options: Scope) -> Result<Self, HostError> {
         let mut child = self.clone();
-        if let Some(names) = options.programs {
+        if let Some(names) = options.tools {
             let mut seen = BTreeSet::new();
             if names
                 .iter()
@@ -386,13 +386,13 @@ impl Grants {
             if names.iter().any(|name| match name.as_str() {
                 "fs" => !self.files,
                 "js" => caps.languages.is_empty(),
-                _ => !caps.programs.contains(name),
+                _ => !caps.tools.contains(name),
             }) {
                 return Err(HostError::Denied);
             }
             child.files = seen.contains("fs");
             caps.languages.retain(|p| seen.contains(p.as_str()));
-            caps.programs.retain(|p| seen.contains(p.as_str()));
+            caps.tools.retain(|p| seen.contains(p.as_str()));
         }
         child.fuel = options.limits.fuel.unwrap_or(self.fuel);
         child.memory = options.limits.memory_bytes.unwrap_or(self.memory);
@@ -468,7 +468,7 @@ impl Shared {
     }
 }
 
-/// Sandbox owner. Views share its programs and lifetime.
+/// Sandbox owner. Views share its tools and lifetime.
 pub struct Sandbox {
     /// The selected machine name, absent without a store.
     pub id: Option<String>,
@@ -476,7 +476,7 @@ pub struct Sandbox {
     pub js: JavaScript,
 }
 
-/// The machine's JavaScript program. Views only borrow its isolated execution API.
+/// The machine's JavaScript tool. Views only borrow its isolated execution API.
 pub struct JavaScript {
     view: View,
     pub(crate) limits: crate::Limits,
@@ -514,12 +514,12 @@ impl Sandbox {
         Self::create(Create::default())
     }
 
-    /// Configure one program and keep the other defaults.
+    /// Configure one tool and keep the other defaults.
     ///
     /// # Errors
     /// Rejects invalid registrations and ceilings.
-    pub fn with_program(program: impl Into<Program>) -> Result<Self, HostError> {
-        Self::create(Create::default().programs(vec![program.into()]))
+    pub fn with_tool(tool: impl Into<Tool>) -> Result<Self, HostError> {
+        Self::create(Create::default().tools(vec![tool.into()]))
     }
 
     /// Install `js` and `fs`. Explicit registrations replace matching defaults.
@@ -537,15 +537,15 @@ impl Sandbox {
         Self::install::<true>(options, true)
     }
 
-    /// Install only explicit programs. An empty list grants neither files nor JavaScript.
+    /// Install only explicit tools. An empty list grants neither files nor JavaScript.
     ///
     /// # Errors
-    /// Rejects duplicate programs, invalid grants and file options without a filesystem.
+    /// Rejects duplicate tools, invalid grants and file options without a filesystem.
     pub fn create_lite(options: Create) -> Result<Self, HostError> {
         Self::install::<false>(options, false)
     }
 
-    /// Claim a stored volume with explicit programs only.
+    /// Claim a stored volume with explicit tools only.
     /// # Errors
     /// Requires a store, a filesystem and the original grants.
     pub fn restore_lite(options: Create) -> Result<Self, HostError> {
@@ -569,9 +569,9 @@ impl Sandbox {
         let mut files = None;
         let mut custom = Vec::new();
         let mut actions = BTreeMap::new();
-        for Program(program) in std::mem::take(&mut options.programs) {
-            match program {
-                ProgramKind::Custom(name, handlers) => {
+        for Tool(tool) in std::mem::take(&mut options.tools) {
+            match tool {
+                ToolKind::Custom(name, handlers) => {
                     if !valid_name(&name)
                         || matches!(
                             name.as_str(),
@@ -599,8 +599,8 @@ impl Sandbox {
                     }
                     custom.push(name);
                 }
-                ProgramKind::JavaScript(value) if js.is_none() => js = Some(value),
-                ProgramKind::Filesystem(install) if files.is_none() => files = Some(install),
+                ToolKind::JavaScript(value) if js.is_none() => js = Some(value),
+                ToolKind::Filesystem(install) if files.is_none() => files = Some(install),
                 _ => return Err(HostError::Unsupported),
             }
         }
@@ -620,7 +620,7 @@ impl Sandbox {
         } else {
             vec![]
         };
-        let program = js.unwrap_or_default();
+        let tool = js.unwrap_or_default();
         let grants = Grants {
             budget: None,
             depth: 0,
@@ -629,7 +629,7 @@ impl Sandbox {
                 permissions: None,
                 limits: Limits::default(),
                 languages,
-                programs: custom,
+                tools: custom,
             }),
             files: files.is_some(),
             fuel: 10_000_000_000,
@@ -639,7 +639,7 @@ impl Sandbox {
             limits: options.limits,
             ..Scope::default()
         })?;
-        let mut limits = program.limits;
+        let mut limits = tool.limits;
         // Cell.budget adds an interval. A zero result cannot express a finite ceiling.
         let checks = (grants.fuel / 10_000).saturating_sub(1);
         limits.max_checks = if limits.max_checks == 0 {
@@ -650,7 +650,7 @@ impl Sandbox {
         limits.memory_bytes = limits.memory_bytes.min(u64::from(grants.memory));
         let shared = Arc::new(Shared {
             actions,
-            language: if program.typescript {
+            language: if tool.typescript {
                 Language::Ts
             } else {
                 Language::Js
@@ -666,9 +666,9 @@ impl Sandbox {
             js: JavaScript {
                 view: View::new(shared, fs, grants),
                 limits,
-                storage_bytes: program.storage_bytes,
+                storage_bytes: tool.storage_bytes,
                 #[cfg(feature = "web")]
-                sandbox: program.sandbox,
+                sandbox: tool.sandbox,
             },
         })
     }
@@ -694,7 +694,7 @@ impl Drop for Sandbox {
 
 /// A view can only narrow its own grants.
 pub struct View {
-    /// Private files. Unregistered and disabled programs deny calls.
+    /// Private files. Unregistered and disabled tools deny calls.
     pub fs: files::Files,
     /// Scoped JavaScript interpreter.
     pub js: Scoped,
@@ -758,7 +758,7 @@ impl View {
     /// The owner admits 256 simultaneous handlers until they settle or drop.
     ///
     /// # Errors
-    /// Rejects missing programs, closed owners, exhausted budgets and failed actions.
+    /// Rejects missing tools, closed owners, exhausted budgets and failed actions.
     pub async fn invoke(&self, name: &str, input: Value) -> Result<Value, HostError> {
         self.check()?;
         let run = self.js.run(self.js.grants.clone(), false);
@@ -791,7 +791,7 @@ impl View {
             cwd, permissions, ..
         } = options;
         let grants = self.js.grants.narrow(Scope {
-            programs: options.programs,
+            tools: options.tools,
             limits: options.limits,
             ..Scope::default()
         })?;
@@ -819,7 +819,7 @@ impl Scoped {
         let mut options = options.into();
         let mut registration = Registration::start(&self.shared, &self.fs.branch)?;
         let grants = self.grants.narrow(Scope {
-            programs: options.programs,
+            tools: options.tools,
             limits: options.limits,
             ..Scope::default()
         })?;
@@ -857,11 +857,11 @@ impl Scoped {
         .await
     }
 
-    pub(crate) fn session_run(&self, programs: Option<Vec<String>>) -> Result<Run, Error> {
+    pub(crate) fn session_run(&self, tools: Option<Vec<String>>) -> Result<Run, Error> {
         let grants = self
             .grants
             .narrow(Scope {
-                programs,
+                tools,
                 ..Scope::default()
             })
             .map_err(|_| Error::Denied)?;
@@ -974,12 +974,8 @@ impl Run {
         if matches!(name, "fs.readText" | "fs.writeText") {
             return self.view.js.grants.files;
         }
-        name.split_once('.').is_some_and(|(program, _)| {
-            self.view
-                .capabilities()
-                .programs
-                .iter()
-                .any(|p| p == program)
+        name.split_once('.').is_some_and(|(tool, _)| {
+            self.view.capabilities().tools.iter().any(|p| p == tool)
                 && self.view.js.shared.actions.contains_key(name)
         })
     }

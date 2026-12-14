@@ -1,6 +1,6 @@
 # 000. Sandbox overview
 
-**A `Sandbox` lets a host share programs and private files while restricting each caller's access and execution limits.**
+**A `Sandbox` lets a host share tools and private files while restricting each caller's access and execution limits.**
 
 ## Motivation
 
@@ -14,9 +14,9 @@ custom actions at creation. It keeps the owner and delegates a [view](../001-exe
 to each caller. Views share the files, not a copy of them.
 
 ```text
-Host -> Sandbox.create({ programs, files, limits }) -> owner
+Host -> Sandbox.create({ tools, files, limits }) -> owner
                                                        |
-                                     scope({ permissions, programs })
+                                     scope({ permissions, tools })
                                                        |
                                                        v
                  fresh cell <- js.exec({ source }) <- view
@@ -25,11 +25,11 @@ Host -> Sandbox.create({ programs, files, limits }) -> owner
                       +--> private files   <-----------+
 ```
 
-### Programs
+### Tools
 
 - **[JavaScript](../../javascript/000-overview/README.md).** `sandbox.js.exec` runs one module in a fresh cell. Only the owner can drive manual cells or keep a realm across session turns.
 - **[Filesystem](../002-volume/README.md#file-surfaces).** `sandbox.fs` reads and changes private files without starting an interpreter. The host can seed `/work` at creation. No path names a host file.
-- **[Custom programs](../001-execution/README.md#program-admission).** `program()` registers named actions. Host code and guest JavaScript can call the same action. The handler runs with host authority and must enforce its own policy.
+- **[Custom tools](../001-execution/README.md#tool-admission).** `tool()` registers named actions. Host code and guest JavaScript can call the same action. The handler runs with host authority and must enforce its own policy.
 
 The host owns the agent loop, approvals and external effects. The SDK checks grants and
 [limits](../001-execution/README.md#limits), delivers calls and reports results. The standalone
@@ -39,7 +39,7 @@ Zig engine and cell also work without `Sandbox`.
 
 | State | Lifetime |
 | --- | --- |
-| Program registrations and views | One owner. Closing it stops active runs and invalidates its views. |
+| Tool registrations and views | One owner. Closing it stops active runs and invalidates its views. |
 | JavaScript globals | One fresh run or the turns of one [session](../../javascript/018-cells/README.md#session-turns). |
 | Private files | One owner by default. A [store](../005-store/README.md) retains published files and edit receipts across claims. |
 | [Cell snapshot](../../javascript/015-snapshots/README.md) | The host retains the computation separately from files and external effects. |
@@ -55,7 +55,7 @@ describe future behavior. Their models and experiments do not add SDK methods.
 
 ## Laws and invariants
 
-- **Authority.** A narrower view cannot add a program, replace a handler or extend a file grant.
+- **Authority.** A narrower view cannot add a tool, replace a handler or extend a file grant.
 - **Isolation.** A fresh run cannot read a preceding run's globals. It can read that run's private writes within its grants.
 - **Cancellation.** Stopping one run does not revoke its caller or undo a completed write.
 - **Progress.** A paused cell needs another slice. A waiting cell needs settlement or cancellation. Fuel alone cannot make a host callback return.
@@ -85,7 +85,7 @@ Alternate release builds on the same machine, one at a time. Measure cold start,
 and resume with 1, 10 and 50 concurrent sessions. Record p50 and p95 latency, CPU, peak memory,
 errors and timeouts per workload and target. Report 95% bootstrap intervals for paired differences.
 
-Measure native bytes, optimized Wasm bytes and separately loaded data for each program mix.
+Measure native bytes, optimized Wasm bytes and separately loaded data for each tool mix.
 Keep the [standalone budgets](../../../bench/budgets.zon). Check the imports of a files-only build
 for interpreter dependencies. A faster workload cannot offset a slower one.
 

@@ -91,7 +91,7 @@ Private state, indexed by a tree root and a job:
                                               -> pipe endpoint instead of a file
 ```
 
-The [filesystem program](../002-volume/README.md#file-surfaces) uses the names from
+The [filesystem tool](../002-volume/README.md#file-surfaces) uses the names from
 [Node’s `fs`](https://nodejs.org/api/fs.html#promises-api): `stat`, `readdir`, `readFile`,
 `writeFile`, `appendFile`, `mkdir`, `rm`, `rename`, `link`, `symlink` and `readlink`.
 Zembed adds `setMetadata` and takes options objects under `sandbox.fs`.

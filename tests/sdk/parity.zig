@@ -5,7 +5,7 @@ const sdk = @import("sdk");
 pub fn main(init: std.process.Init) !void {
     const arena = init.arena.allocator();
     const args = try init.minimal.args.toSlice(arena);
-    var box = try sdk.Sandbox.create(init.gpa, init.io, .{ .programs = &.{sdk.javascript(.{})} });
+    var box = try sdk.Sandbox.create(init.gpa, init.io, .{ .tools = &.{sdk.javascript(.{})} });
     defer box.deinit();
     if (args.len == 4 and std.mem.eql(u8, args[1], "--admission"))
         return admission(box, args[2], args[3]);
@@ -65,8 +65,8 @@ pub fn main(init: std.process.Init) !void {
 fn admission(box: sdk.Sandbox, source: []const u8, script: []const u8) !void {
     var session = try box.js.session.create(.{});
     defer session.deinit();
-    try std.testing.expectError(error.Denied, session.exec(.{ .programs = &.{}, .source = source }));
-    var allowed = try session.exec(.{ .programs = &.{"js"}, .source = source });
+    try std.testing.expectError(error.Denied, session.exec(.{ .tools = &.{}, .source = source }));
+    var allowed = try session.exec(.{ .tools = &.{"js"}, .source = source });
     defer allowed.deinit();
     try std.testing.expect(allowed.status == .done);
     try std.testing.expectEqual(1, allowed.output.len);

@@ -13,14 +13,14 @@ use zembed::{
 };
 
 #[test]
-fn machine_program_defaults() -> Result<(), sandbox::HostError> {
+fn machine_tool_defaults() -> Result<(), sandbox::HostError> {
     for owner in [
         Sandbox::new()?,
-        Sandbox::with_program(sandbox::fs())?,
-        Sandbox::with_program(sandbox::javascript())?,
+        Sandbox::with_tool(sandbox::fs())?,
+        Sandbox::with_tool(sandbox::javascript())?,
     ] {
         assert_eq!(owner.capabilities().languages, ["js"]);
-        assert_eq!(owner.capabilities().programs, Vec::<String>::new());
+        assert_eq!(owner.capabilities().tools, Vec::<String>::new());
         assert_eq!(
             wait(owner.js.exec("const n: number = 42; text(n)"))?.output,
             [Output::Text("42".into())]
@@ -30,7 +30,7 @@ fn machine_program_defaults() -> Result<(), sandbox::HostError> {
             .write_file(b"log", b"private", sandbox::files::Mode::Create)?;
         assert_eq!(owner.fs.read_file(b"log", None)?, b"private");
     }
-    let plain = Sandbox::with_program(sandbox::JavaScriptOptions {
+    let plain = Sandbox::with_tool(sandbox::JavaScriptOptions {
         typescript: false,
         ..Default::default()
     })?;
@@ -51,31 +51,31 @@ fn machine_program_defaults() -> Result<(), sandbox::HostError> {
 }
 
 #[test]
-fn program_registration_rejects_ambiguous_routes() {
+fn tool_registration_rejects_ambiguous_routes() {
     let echo = |_, input| async move { Ok(input) };
-    for program in [
-        sandbox::program("market"),
-        sandbox::program("fs").action("echo", echo),
-        sandbox::program("invoke").action("echo", echo),
-        sandbox::program("revoke").action("echo", echo),
-        sandbox::program("then").action("echo", echo),
-        sandbox::program("market").action("a.b", echo),
-        sandbox::program("market").action("constructor", echo),
-        sandbox::program("market")
+    for tool in [
+        sandbox::tool("market"),
+        sandbox::tool("fs").action("echo", echo),
+        sandbox::tool("invoke").action("echo", echo),
+        sandbox::tool("revoke").action("echo", echo),
+        sandbox::tool("then").action("echo", echo),
+        sandbox::tool("market").action("a.b", echo),
+        sandbox::tool("market").action("constructor", echo),
+        sandbox::tool("market")
             .action("echo", echo)
             .action("echo", echo),
         sandbox::javascript().action("echo", echo),
     ] {
         assert!(matches!(
-            Sandbox::with_program(program),
+            Sandbox::with_tool(tool),
             Err(sandbox::HostError::Unsupported)
         ));
     }
 }
 
 #[test]
-fn nested_programs_keep_the_callers_roots_and_grants() -> Result<(), sandbox::HostError> {
-    let owner = Sandbox::with_program(sandbox::program("market").action(
+fn nested_tools_keep_the_callers_roots_and_grants() -> Result<(), sandbox::HostError> {
+    let owner = Sandbox::with_tool(sandbox::tool("market").action(
         "read",
         |call, input| async move {
             let result = call.sandbox.invoke("fs.readText", input).await;
@@ -104,7 +104,7 @@ fn nested_programs_keep_the_callers_roots_and_grants() -> Result<(), sandbox::Ho
         json!("denied")
     );
     let input = sandbox::Exec::from("text(await sandbox.market.read({path:'price'}))")
-        .programs(vec!["market".into(), "js".into()]);
+        .tools(vec!["market".into(), "js".into()]);
     assert_eq!(
         wait(owner.js.exec(input))?,
         sandbox::Receipt {
@@ -117,7 +117,7 @@ fn nested_programs_keep_the_callers_roots_and_grants() -> Result<(), sandbox::Ho
 
 #[test]
 fn nested_actions_share_one_budget() -> Result<(), sandbox::HostError> {
-    let program = sandbox::program("market")
+    let tool = sandbox::tool("market")
         .action("echo", |_, value| async move { Ok(value) })
         .action("batch", |call, _| async move {
             for _ in 1..256 {
@@ -145,7 +145,7 @@ fn nested_actions_share_one_budget() -> Result<(), sandbox::HostError> {
                 .await
                 .map_err(|e| e.to_string().into())
         });
-    let owner = Sandbox::create_lite(sandbox::Create::default().programs(vec![program]))?;
+    let owner = Sandbox::create_lite(sandbox::Create::default().tools(vec![tool]))?;
     assert_eq!(wait(owner.invoke("market.batch", json!(null)))?, json!(256));
     assert_eq!(wait(owner.invoke("market.depth", json!(null)))?, json!(16));
     // The JSON quotes put the input and its echo four bytes over 64 MiB.
@@ -162,7 +162,7 @@ fn private_volume_transcript() -> Result<(), sandbox::HostError> {
     use sandbox::files::{Commit, Permissions, Target};
     let sandbox = Sandbox::create_lite(sandbox::Create {
         files: vec![("/work/log".into(), b"A".to_vec())],
-        programs: vec![sandbox::fs()],
+        tools: vec![sandbox::fs()],
         ..Default::default()
     })?;
     assert_eq!(sandbox.capabilities().languages, Vec::<String>::new());
@@ -275,7 +275,7 @@ fn private_reads_own_split_ranges_through_eof() -> Result<(), sandbox::HostError
     let contents = format!("{prefix}🦀\nlast");
     let sandbox = Sandbox::create_lite(sandbox::Create {
         files: vec![("/work/data".into(), contents.as_bytes().to_vec())],
-        programs: vec![sandbox::fs()],
+        tools: vec![sandbox::fs()],
         ..Default::default()
     })?;
     let text = sandbox.fs.read_text("data", Some((1, 1)))?;
@@ -294,7 +294,7 @@ fn private_reads_own_split_ranges_through_eof() -> Result<(), sandbox::HostError
 fn private_writers_share_one_version() -> Result<(), sandbox::HostError> {
     use sandbox::files::{Commit, Mode};
     let sandbox = Sandbox::create(sandbox::Create {
-        programs: vec![sandbox::fs(), sandbox::javascript()],
+        tools: vec![sandbox::fs(), sandbox::javascript()],
         ..Default::default()
     })?;
     sandbox.fs.write_file(b"log", b"start", Mode::Create)?;
@@ -509,7 +509,7 @@ fn wait<F: Future + Send>(future: F) -> F::Output {
 
 #[test]
 fn machine_scopes_and_stops() -> Result<(), sandbox::HostError> {
-    let sandbox = Sandbox::with_program(sandbox::program("market").action(
+    let sandbox = Sandbox::with_tool(sandbox::tool("market").action(
         "price",
         |call, input| async move {
             if input == "missing" {
@@ -519,10 +519,10 @@ fn machine_scopes_and_stops() -> Result<(), sandbox::HostError> {
         },
     ))?;
     let view = sandbox.scope(sandbox::Scope {
-        programs: Some(vec!["js".into(), "market".into()]),
+        tools: Some(vec!["js".into(), "market".into()]),
         ..Default::default()
     })?;
-    let bare = view.scope(sandbox::Scope::default().programs(vec!["js".into()]))?;
+    let bare = view.scope(sandbox::Scope::default().tools(vec!["js".into()]))?;
     assert_eq!(
         bare.capabilities(),
         &sandbox::Capabilities {
@@ -533,25 +533,26 @@ fn machine_scopes_and_stops() -> Result<(), sandbox::HostError> {
                 memory_bytes: Some(64 << 20)
             },
             languages: vec!["js".into()],
-            programs: vec![],
+            tools: vec![],
         }
     );
     assert!(matches!(
-        bare.scope(sandbox::Scope::default().programs(vec!["market".into()])),
+        bare.scope(sandbox::Scope::default().tools(vec!["market".into()])),
         Err(sandbox::HostError::Denied)
     ));
     assert_eq!(
         wait(view.js.exec(sandbox::Exec {
-            programs: Some(vec![]),
+            tools: Some(vec![]),
             source: "text(42)",
             ..Default::default()
         })),
         Err(sandbox::HostError::Denied)
     );
     assert_eq!(
-        wait(view.js.exec(
-            sandbox::Exec::from("await sandbox.market.price()").programs(vec!["js".into()])
-        ))?,
+        wait(
+            view.js
+                .exec(sandbox::Exec::from("await sandbox.market.price()").tools(vec!["js".into()]))
+        )?,
         sandbox::Receipt {
             status: sandbox::Outcome::Failed(sandbox::Reason::PermissionDenied),
             output: vec![],
@@ -636,8 +637,8 @@ fn machine_limits_differ_from_guest_errors() -> Result<(), sandbox::HostError> {
 #[test]
 fn revoke_only_wakes_the_selected_subtree() -> Result<(), sandbox::HostError> {
     let (tx, rx) = std::sync::mpsc::sync_channel(1);
-    let owner = Sandbox::with_program(
-        sandbox::program("market")
+    let owner = Sandbox::with_tool(
+        sandbox::tool("market")
             .action("hold", move |_, _| {
                 assert!(tx.try_send(()).is_ok());
                 pending()
@@ -666,7 +667,7 @@ fn revoke_only_wakes_the_selected_subtree() -> Result<(), sandbox::HostError> {
                 memory_bytes: Some(64 << 20)
             },
             languages: vec!["js".into()],
-            programs: vec!["market".into()],
+            tools: vec!["market".into()],
         }
     );
     let delayed = child.invoke("market.price", json!(null));
@@ -712,18 +713,15 @@ fn revoke_only_wakes_the_selected_subtree() -> Result<(), sandbox::HostError> {
 #[test]
 fn invocation_expires_on_return_and_drop() -> Result<(), Box<dyn std::error::Error>> {
     let (tx, rx) = std::sync::mpsc::sync_channel(1);
-    let owner = Sandbox::with_program(sandbox::program("market").action(
-        "retain",
-        move |call, hold| {
-            assert!(tx.try_send(call.sandbox).is_ok());
-            async move {
-                if hold == true {
-                    pending::<()>().await;
-                }
-                Ok(json!(21))
+    let owner = Sandbox::with_tool(sandbox::tool("market").action("retain", move |call, hold| {
+        assert!(tx.try_send(call.sandbox).is_ok());
+        async move {
+            if hold == true {
+                pending::<()>().await;
             }
-        },
-    ))?;
+            Ok(json!(21))
+        }
+    }))?;
     assert_eq!(
         wait(owner.js.exec("text(await sandbox.market.retain(false))"))?.output,
         [Output::Text("21".into())]
@@ -767,8 +765,8 @@ fn invocation_expires_on_return_and_drop() -> Result<(), Box<dyn std::error::Err
 
 #[test]
 fn pending_handlers_hold_owner_slots_until_drop() -> Result<(), sandbox::HostError> {
-    let owner = Sandbox::with_program(
-        sandbox::program("market")
+    let owner = Sandbox::with_tool(
+        sandbox::tool("market")
             .action("hold", |_, _| pending())
             .action("price", |_, _| async { Ok(json!(21)) }),
     )?;
@@ -800,7 +798,7 @@ fn pending_handlers_hold_owner_slots_until_drop() -> Result<(), sandbox::HostErr
 #[test]
 fn machine_close_interrupts_a_wait() -> Result<(), sandbox::HostError> {
     let (tx, rx) = std::sync::mpsc::sync_channel(1);
-    let owner = Sandbox::with_program(sandbox::program("market").action("hold", move |_, _| {
+    let owner = Sandbox::with_tool(sandbox::tool("market").action("hold", move |_, _| {
         assert!(tx.try_send(()).is_ok());
         pending()
     }))?;
@@ -869,8 +867,8 @@ fn session_listeners_detach_and_release_captures() -> Result<(), Box<dyn std::er
 #[test]
 fn session_exec_preserves_bindings_and_reports_only_turn_writes()
 -> Result<(), Box<dyn std::error::Error>> {
-    let sandbox = Sandbox::with_program(
-        sandbox::program("market").action("echo", |_, input| async move { Ok(input) }),
+    let sandbox = Sandbox::with_tool(
+        sandbox::tool("market").action("echo", |_, input| async move { Ok(input) }),
     )?;
     let mut session = sandbox
         .js
@@ -1012,9 +1010,9 @@ fn session_exhaustion_requires_restore() -> Result<(), Box<dyn std::error::Error
 }
 
 #[test]
-fn session_programs_only_narrow() -> Result<(), Box<dyn std::error::Error>> {
-    let sandbox = Sandbox::with_program(
-        sandbox::program("market").action("echo", |_, input| async move { Ok(input) }),
+fn session_tools_only_narrow() -> Result<(), Box<dyn std::error::Error>> {
+    let sandbox = Sandbox::with_tool(
+        sandbox::tool("market").action("echo", |_, input| async move { Ok(input) }),
     )?;
     let script = "text(await sandbox.market.echo(7).catch(e=>e.message));
                   text(await tools.other().catch(e=>e.message))";
@@ -1025,7 +1023,7 @@ fn session_programs_only_narrow() -> Result<(), Box<dyn std::error::Error>> {
         (Some(vec!["js".into(), "market".into()]), "7"),
     ] {
         let result = wait(session.exec(ExecOptions {
-            programs: allow,
+            tools: allow,
             ..ExecOptions::from(script)
         }))?;
         assert_eq!(result.status, Status::Done);
@@ -1045,7 +1043,7 @@ fn session_programs_only_narrow() -> Result<(), Box<dyn std::error::Error>> {
 #[test]
 fn machine_budgets_survive_zero_and_restore() -> Result<(), Box<dyn std::error::Error>> {
     let sandbox = Sandbox::create(sandbox::Create {
-        programs: vec![
+        tools: vec![
             sandbox::JavaScriptOptions {
                 limits: Limits {
                     max_checks: 1,
@@ -1108,7 +1106,7 @@ fn machine_budgets_survive_zero_and_restore() -> Result<(), Box<dyn std::error::
 fn synchronous_sources_follow_the_cell() -> Result<(), Box<dyn std::error::Error>> {
     use zembed::{Clock, Grants, JavaScriptSandbox};
     let sandbox = Sandbox::create(sandbox::Create {
-        programs: vec![
+        tools: vec![
             sandbox::JavaScriptOptions {
                 sandbox: JavaScriptSandbox {
                     clock: Some(Clock {
@@ -1167,7 +1165,7 @@ fn synchronous_sources_follow_the_cell() -> Result<(), Box<dyn std::error::Error
 fn workspace_roots_and_environment_only_narrow() -> Result<(), Box<dyn std::error::Error>> {
     use zembed::{Grants, JavaScriptSandbox};
     let sandbox = Sandbox::create(sandbox::Create {
-        programs: vec![
+        tools: vec![
             sandbox::JavaScriptOptions {
                 sandbox: JavaScriptSandbox {
                     env: [("KEEP".into(), "yes".into()), ("DROP".into(), "no".into())].into(),
@@ -1224,8 +1222,8 @@ fn concurrent_tools_and_timers() -> Result<(), Box<dyn std::error::Error>> {
             }
         })
     };
-    let sandbox = Sandbox::with_program(
-        sandbox::program("market")
+    let sandbox = Sandbox::with_tool(
+        sandbox::tool("market")
             .action("slow", slow)
             .action("echo", |_, input| async move { Ok(input) }),
     )?;
@@ -1262,8 +1260,8 @@ fn concurrent_tools_and_timers() -> Result<(), Box<dyn std::error::Error>> {
 
 #[test]
 fn output_budget_spans_reports() -> Result<(), Box<dyn std::error::Error>> {
-    let sandbox = Sandbox::with_program(
-        sandbox::program("market").action("next", |_, _| async { Ok(json!(null)) }),
+    let sandbox = Sandbox::with_tool(
+        sandbox::tool("market").action("next", |_, _| async { Ok(json!(null)) }),
     )?;
     let mut session = sandbox.js.new_session()?;
     let result = wait(session.exec(

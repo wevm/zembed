@@ -11,10 +11,10 @@ For repeatable recovery, keep the sequence of observations with the application 
 ```js
 // Compare a fresh run with a cell on a recorded clock.
 import { Sandbox } from 'zembed'
-import { javascript } from 'zembed/programs'
+import { javascript } from 'zembed/tools'
 
 await using sandbox = await Sandbox.create({
-  programs: [javascript({
+  tools: [javascript({
     lib: ['node'],
     sandbox: { clock: { wall: () => 111, monotonic: () => 22 } },
   })],
@@ -36,7 +36,7 @@ const Clock = struct {
     fn tick(_: ?*anyopaque) f64 { return 22; }
 };
 var sandbox = try sdk.Sandbox.create(init.gpa, init.io, .{
-    .programs = &.{sdk.javascript(.{ .sandbox = .{
+    .tools = &.{sdk.javascript(.{ .sandbox = .{
         .clock = .{ .wall = Clock.wall, .monotonic = Clock.tick },
     } })},
 });
@@ -52,11 +52,11 @@ std.debug.print("{s} {s}\n", .{fresh.output[0].text, cell.state().events[0].outp
 ```rust
 // Enable the node feature for the matching image.
 use std::sync::Arc;
-let mut program = sandbox::JavaScriptOptions::default();
-program.sandbox.clock = Some(zembed::Clock {
+let mut tool = sandbox::JavaScriptOptions::default();
+tool.sandbox.clock = Some(zembed::Clock {
     wall: Arc::new(|| 111.0), monotonic: Arc::new(|| 22.0),
 });
-let sandbox = Sandbox::with_program(program)?;
+let sandbox = Sandbox::with_tool(tool)?;
 let source = "text([Date.now(), performance.now()])";
 let fresh = sandbox.js.exec(source).await?;
 assert_eq!(fresh.output, [zembed::Output::Text("[0,0]".into())]);

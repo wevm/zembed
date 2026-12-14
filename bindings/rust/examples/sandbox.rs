@@ -8,12 +8,11 @@ use std::{
 use zembed::{Output, Sandbox, json, sandbox};
 
 fn main() -> io::Result<()> {
-    let sandbox = Sandbox::with_program(
-        sandbox::program("market").action("price", |_, _| async { Ok(json!(21)) }),
-    )
-    .map_err(io::Error::other)?;
+    let sandbox =
+        Sandbox::with_tool(sandbox::tool("market").action("price", |_, _| async { Ok(json!(21)) }))
+            .map_err(io::Error::other)?;
     let view = sandbox
-        .scope(sandbox::Scope::default().programs(vec!["js".into(), "market".into()]))
+        .scope(sandbox::Scope::default().tools(vec!["js".into(), "market".into()]))
         .map_err(io::Error::other)?;
     assert_eq!(view.capabilities().permissions, None);
     let mut run = pin!(

@@ -1,6 +1,6 @@
 # JavaScript
 
-Run modules through `sandbox.js`. The default JavaScript program supplies the interpreter and [libraries](#libraries). Register [custom programs](#programs) alongside JavaScript. Fresh runs accept erasable [TypeScript](#typescript) syntax.
+Run modules through `sandbox.js`. The default JavaScript tool supplies the interpreter and [libraries](#libraries). Register [custom tools](#tools) alongside JavaScript. Fresh runs accept erasable [TypeScript](#typescript) syntax.
 
 A cell holds one execution of a module. Each call to `sandbox.js.exec` creates a fresh cell, runs it to completion and releases it.
 
@@ -49,4 +49,4 @@ The second module emits `["undefined",0]`. It cannot read the first module’s `
 
 > **Ownership**
 >
-> A view can run fresh modules, call granted programs and narrow access further. Keep the owner for sessions, manual cells, restore and shutdown.
+> A view can run fresh modules, call granted tools and narrow access further. Keep the owner for sessions, manual cells, restore and shutdown.

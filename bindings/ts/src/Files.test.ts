@@ -1,6 +1,6 @@
 /** Exercise private files through the public Wasm SDK. @module */
 import { Sandbox } from 'zembed/lite'
-import { fs, javascript } from 'zembed/programs'
+import { fs, javascript } from 'zembed/tools'
 
 const denied = new Sandbox.HostError('denied')
 
@@ -8,7 +8,7 @@ describe('scope', () => {
   test('checks each grant on a hot path and rereads mutable path bytes', async () => {
     await using os = await Sandbox.create({
       files: { '/work/a': 'A', '/work/b': 'B' },
-      programs: [fs()],
+      tools: [fs()],
     })
     const a = os.scope({ permissions: { read: ['/work/a'], write: ['/work/a'] } })
     const b = os.scope({ permissions: { read: ['/work/b'], write: ['/work/b'] } })
@@ -24,14 +24,14 @@ describe('scope', () => {
     expect(await os.fs.readFile({ path })).toStrictEqual(new Uint8Array([66]))
   })
 
-  test('captures policy and seed data before loading either program', async () => {
+  test('captures policy and seed data before loading either tool', async () => {
     const read = ['/work/src']
     const seed = new Uint8Array([65])
     const opening = Sandbox.create({
       cwd: '/work/src',
       files: { '/work/src/x': seed, '/work/src2/x': 'B' },
       permissions: { read, write: ['/work/src'] },
-      programs: [fs(), javascript()],
+      tools: [fs(), javascript()],
     })
     read[0] = '/work'
     seed[0] = 66
@@ -39,11 +39,11 @@ describe('scope', () => {
     expect(os.capabilities).toStrictEqual({
       cwd: '/work/src',
       languages: ['js'],
-      programs: [],
+      tools: [],
       limits: { fuel: 10_000_000_000, memoryBytes: 64 << 20 },
       permissions: { read: ['/work/src'], write: ['/work/src'] },
     })
-    const view = os.scope({ permissions: { read: ['/work/src/x'] }, programs: ['fs'] })
+    const view = os.scope({ permissions: { read: ['/work/src/x'] }, tools: ['fs'] })
     const { file, text } = await view.fs.readText({ path: 'x' })
     expect(text).toBe('A')
     expect(file.path).toBe('/work/src/x')
@@ -52,8 +52,8 @@ describe('scope', () => {
     await expect(view.fs.edit({ file, oldText: 'A', newText: 'Z' })).rejects.toThrow(denied)
     await expect(view.js.exec({ source: 'text(1)' })).rejects.toThrow(denied)
     expect(() => view.scope({ permissions: { read: ['/work/src'] } })).toThrow(denied)
-    const js = os.scope({ programs: ['js'] })
-    expect(() => js.scope({ programs: ['fs'] })).toThrow(denied)
+    const js = os.scope({ tools: ['js'] })
+    expect(() => js.scope({ tools: ['fs'] })).toThrow(denied)
     await expect(js.fs.readFile({ path: 'x' })).rejects.toThrow(denied)
     expect(await js.js.exec({ source: 'text(typeof globalThis.fs)' })).toStrictEqual({
       code: 0,
@@ -63,13 +63,13 @@ describe('scope', () => {
   })
 
   test('rejects invalid seeds, missing parents and malformed paths', async () => {
-    await expect(Sandbox.create({ files: { '/tmp/bad': 'x' }, programs: [fs()] })).rejects.toThrow(
+    await expect(Sandbox.create({ files: { '/tmp/bad': 'x' }, tools: [fs()] })).rejects.toThrow(
       denied,
     )
     await expect(
-      Sandbox.create({ files: { '/work/a': 'a', '/work/a/b': 'b' }, programs: [fs()] }),
+      Sandbox.create({ files: { '/work/a': 'a', '/work/a/b': 'b' }, tools: [fs()] }),
     ).rejects.toThrow(new Sandbox.HostError('invalid-path'))
-    await using os = await Sandbox.create({ programs: [fs()] })
+    await using os = await Sandbox.create({ tools: [fs()] })
     expect('js' in os).toBe(false)
     for (const path of ['', 'a\0b', 'x//y', 'x/./y', 'x\\y'])
       await expect(os.fs.writeText({ path, text: 'x' })).rejects.toThrow(
@@ -92,7 +92,7 @@ describe('edit', () => {
     const tail = 'tail\n'.repeat(40000)
     await using os = await Sandbox.create({
       files: { '/work/doc': first + second + tail },
-      programs: [fs()],
+      tools: [fs()],
     })
 
     const line = await os.fs.readText({ path, startLine: 2, lineCount: 1 })
@@ -119,7 +119,7 @@ describe('edit', () => {
     const path = 'doc'
     await using os = await Sandbox.create({
       files: { '/work/doc': head + '猫\r\n' + tail },
-      programs: [fs()],
+      tools: [fs()],
     })
     const line = await os.fs.readText({ path, startLine: 2, lineCount: 1 })
     expect(line).toStrictEqual({
@@ -157,7 +157,7 @@ describe('edit', () => {
     const keep = 'a'.repeat(131072) + '12i6ueu'
     await using os = await Sandbox.create({
       files: { '/work/log': `${keep}:${oldText}:${oldText}` },
-      programs: [fs()],
+      tools: [fs()],
     })
     const { file } = await os.fs.readText({ path: 'log' })
     if (!file.whole) throw Error('Expected the whole file.')
@@ -168,8 +168,8 @@ describe('edit', () => {
 
   test('checks machine identity, freshness, range and coverage before changing bytes', async () => {
     const path = 'a'
-    await using os = await Sandbox.create({ files: { '/work/a': 'aaa\naaa' }, programs: [fs()] })
-    await using other = await Sandbox.create({ files: { '/work/a': 'aaa\naaa' }, programs: [fs()] })
+    await using os = await Sandbox.create({ files: { '/work/a': 'aaa\naaa' }, tools: [fs()] })
+    await using other = await Sandbox.create({ files: { '/work/a': 'aaa\naaa' }, tools: [fs()] })
     const { file } = await os.fs.readText({ path })
     if (!file.whole) throw Error('Expected the whole file.')
     const edit = { file, oldText: 'aa', newText: 'bb' }
@@ -200,7 +200,7 @@ describe('edit', () => {
   test('an absolute observation survives a change of directory, but not a racing edit', async () => {
     await using os = await Sandbox.create({
       files: { '/work/a/log': 'A', '/work/b/log': 'B' },
-      programs: [fs()],
+      tools: [fs()],
     })
     const a = os.scope({ cwd: '/work/a' })
     const b = os.scope({ cwd: '/work/b' })
@@ -218,7 +218,7 @@ describe('edit', () => {
 
 describe('readFile', () => {
   test('returns owned binary ranges, checks text separately and handles split code points', async () => {
-    await using os = await Sandbox.create({ programs: [fs()] })
+    await using os = await Sandbox.create({ tools: [fs()] })
     const path = new Uint8Array([255])
     const data = new Uint8Array([0, 255, 254])
     expect(await os.fs.writeFile({ path, data, mode: 'create' })).toStrictEqual({
@@ -266,7 +266,7 @@ describe('readFile', () => {
   })
 
   test('leaves the old observation valid when a write exceeds the file limit', async () => {
-    await using os = await Sandbox.create({ programs: [fs()] })
+    await using os = await Sandbox.create({ tools: [fs()] })
     const path = 'limit'
     await os.fs.appendFile({ path, data: 'a\n'.repeat(8 << 20) })
     const last = await os.fs.readText({ path, startLine: 8 << 20, lineCount: 1 })
@@ -290,7 +290,7 @@ describe('writeFile', () => {
   test('copies a sliced input across disjoint pages without calling the owner', async () => {
     await using os = await Sandbox.create({
       files: { '/work/log': 'old', '/work/peer': 'keep' },
-      programs: [fs()],
+      tools: [fs()],
     })
     const path = 'log'
     const { file } = await os.fs.readText({ path })

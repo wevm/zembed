@@ -2,7 +2,7 @@
 
 `sandbox.js.spawn` starts a standalone cell. `session.spawn` starts a turn in an existing realm. Both return a live cell synchronously. Inspect `cell.state` after every operation.
 
-In a manual cell, `tools` creates requests for the host to settle. No registered program runs automatically. Match the name and input, then use the pending ID to `resolve` the call or [reject it](#rejection).
+In a manual cell, `tools` creates requests for the host to settle. No registered tool runs automatically. Match the name and input, then use the pending ID to `resolve` the call or [reject it](#rejection).
 
 ![Inspect each stop. Proceed after a pause, settle a call at a wait, or release the finished cell.](/states.svg)
 

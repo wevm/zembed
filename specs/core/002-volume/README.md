@@ -1,4 +1,4 @@
-# 002. Volume commits and the filesystem program
+# 002. Volume commits and the filesystem tool
 
 **The private volume binds bytes to the revision that supplied them and commits each guarded change against that revision.**
 
@@ -27,7 +27,7 @@ its `read` and `write` roots. A guarded write requires both. A scope cannot expa
 Each successful write returns the absolute path and the new volume version. Byte writes
 return paths as bytes, even for names that lack a UTF-8 representation.
 
-One owner serializes access. The native SDKs expose both namespaces and deny uninstalled programs.
+One owner serializes access. The native SDKs expose both namespaces and deny uninstalled tools.
 TypeScript exposes only installed namespaces. Zig takes caller buffers and lends paths until
 `deinit`. Rust and TypeScript return owned bytes. A [store](../005-store/README.md) preserves
 the volume identity across claims. Copy borrowed paths before releasing a Zig owner.
@@ -102,7 +102,7 @@ and one journal, even across a change of scheduler.
 
 ### File surfaces
 
-Register `fs()` from `zembed/programs` to expose `sandbox.fs` to the harness. Its
+Register `fs()` from `zembed/tools` to expose `sandbox.fs` to the harness. Its
 [byte operations](../003-files/README.md#addressing-and-rights) and text methods share
 one directory, resolver, budget and permission policy. Neither path needs an interpreter.
 
@@ -272,7 +272,7 @@ node "$consumer/files.ts"
 | Lose a private edit reply, change the file twice, then retry | Return the original result. Deny a revoked caller. Reject the same identity with changed input. |
 | Pause the blob request before and after it obtains `A`. Commit `AB` before release. | A reload returns `AB` at the new revision. A held `A` retains the old revision. |
 | Repeat both schedules for append `C` | `ABC` via direct append and Zembed's shell `>>`, on native and Wasm. |
-| Append once, then delay a read in each program | A peer can write during the wait. The first append occurs once. No source restarts. |
+| Append once, then delay a read in each tool | A peer can write during the wait. The first append occurs once. No source restarts. |
 | Cancel one of two overlapping commands, then deliver its late reply | The peer keeps its own directory, environment and input. Only its own ticket can wake it. |
 | Transfer a binary file with one changed byte under the original digest | Reject the upload before commit. The previous file remains intact. |
 | Journal a one-file result for a three-file bulk write, then cut delivery | Resume at file two with the original creation records. No duplicate writes. |

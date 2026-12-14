@@ -2,13 +2,22 @@
  * Executes concurrent host work but delivers only one reply at each wait.
  * @module
  */
-import type { Call, Cells, exec as automatic, Json, Output, Result, State, Tool } from '../Cell.js'
+import type {
+  Call,
+  Cells,
+  exec as automatic,
+  Json,
+  Output,
+  Result,
+  State,
+  ActionHandler,
+} from '../Cell.js'
 
 type Reply = { id: number; value: Json } | { id: number; message: string }
 type Run = automatic.Options & {
   admit?: (call: Call) => boolean
   onLimit?: (limit: 'operations' | 'outputBytes') => void
-  tools: Readonly<Record<string, Tool>>
+  routes: Readonly<Record<string, ActionHandler>>
 }
 
 const encoder = new TextEncoder()
@@ -16,12 +25,12 @@ const maxOutput = 16 << 20
 
 async function invoke(
   call: Extract<Call, { type: 'tool' }>,
-  options: { signal: AbortSignal; tools: Readonly<Record<string, Tool>> },
+  options: { signal: AbortSignal; routes: Readonly<Record<string, ActionHandler>> },
 ): Promise<Reply> {
   const { id, input, name } = call
-  const { signal, tools } = options
+  const { signal, routes } = options
   try {
-    const tool = Object.hasOwn(tools, name) && tools[name]
+    const tool = Object.hasOwn(routes, name) && routes[name]
     if (typeof tool !== 'function') return { id, message: `Unknown tool: ${name}` }
     return { id, value: await tool(input, { id, signal }) }
   } catch {
@@ -49,7 +58,7 @@ function timer(delay: number, fire: () => void) {
 
 // One consumer waits on the queue, not on each promise again after every reply.
 function queue(options: Run) {
-  const { signal, tools } = options
+  const { signal, routes } = options
   const controller = new AbortController()
   const timers = new Map<number, () => void>()
   const replies: Reply[] = []
@@ -79,7 +88,7 @@ function queue(options: Run) {
       if (call.type === 'tool') {
         // Delivery runs independently of the other calls in this batch.
         active++
-        void invoke(call, { signal: controller.signal, tools }).then(finish)
+        void invoke(call, { signal: controller.signal, routes }).then(finish)
       } else if (call.type === 'timer') {
         const { id, delayMs } = call
         if (state.pending.some((item) => item.id === id))

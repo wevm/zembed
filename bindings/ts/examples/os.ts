@@ -1,9 +1,9 @@
-/** Call one program from the host and a fresh guest. @module */
+/** Call one tool from the host and a fresh guest. @module */
 import { Sandbox } from 'zembed'
-import { program } from 'zembed/programs'
+import { tool } from 'zembed/tools'
 
 await using sandbox = await Sandbox.create({
-  programs: [program({ name: 'market', actions: { price: () => 21 } })],
+  tools: [tool({ name: 'market', actions: { price: () => 21 } })],
 })
 
 console.log(await sandbox.market.price()) // 21

@@ -6,11 +6,11 @@
 import * as assert from 'node:assert/strict'
 import * as v8 from 'node:v8'
 import { Sandbox } from 'zembed/lite'
-import { fs } from 'zembed/programs'
+import { fs } from 'zembed/tools'
 
 // Count live memories in this isolated consumer. The host can retain a closed machine.
 const initial = v8.queryObjects(WebAssembly.Memory, { format: 'count' })
-const os = await Sandbox.create({ files: { '/work/log': 'A' }, programs: [fs()] })
+const os = await Sandbox.create({ files: { '/work/log': 'A' }, tools: [fs()] })
 const path = 'log'
 const reader = os.scope({ permissions: { read: ['/work'] } })
 try {

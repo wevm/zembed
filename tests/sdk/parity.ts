@@ -6,9 +6,9 @@
 import * as assert from 'node:assert/strict'
 import * as child from 'node:child_process'
 import { Sandbox, type State } from '../../bindings/ts/dist/index.js'
-import { javascript } from '../../bindings/ts/dist/programs/index.js'
+import { javascript } from '../../bindings/ts/dist/tools/index.js'
 
-await using os = await Sandbox.create({ programs: [javascript({ typescript: true })] })
+await using os = await Sandbox.create({ tools: [javascript({ typescript: true })] })
 const cases = [
   {
     source: `
@@ -150,8 +150,8 @@ process.stdout.write(`Differential (3): ${cases.length} scenarios across all nin
 const source = 'text(42)'
 const session = os.js.session.create()
 try {
-  await assert.rejects(session.exec({ programs: [], source }), { code: 'denied' })
-  assert.deepEqual(await session.exec({ programs: ['js'], source }), {
+  await assert.rejects(session.exec({ tools: [], source }), { code: 'denied' })
+  assert.deepEqual(await session.exec({ tools: ['js'], source }), {
     output: [{ type: 'text', text: '42' }], status: 'done', stored: {},
   })
 } finally {
