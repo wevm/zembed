@@ -163,7 +163,15 @@ async function runChrome(profile: string, options: Run) {
       : 'google-chrome')
   const child = Child.spawn(
     chrome,
-    ['--headless', '--no-first-run', '--remote-debugging-pipe', `--user-data-dir=${profile}`],
+    [
+      '--headless',
+      '--no-first-run',
+      '--disable-breakpad',
+      '--disable-background-timer-throttling',
+      '--disable-renderer-backgrounding',
+      '--remote-debugging-pipe',
+      `--user-data-dir=${profile}`,
+    ],
     { killSignal: 'SIGKILL', stdio: ['ignore', 'ignore', 'pipe', 'pipe', 'pipe'], timeout: 20000 },
   )
   let diagnostics = ''

@@ -21,6 +21,7 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 3
     outputs:
+      base: ${{ steps.diff.outputs.base }}
       changed: ${{ steps.diff.outputs.changed }}
 
     steps:
@@ -51,6 +52,10 @@ jobs:
           fi
           if git cat-file -e "$BASE^{commit}" 2>/dev/null; then
             node .github/changes.ts "$BASE" HEAD >> "$GITHUB_OUTPUT"
+            # Compare only revisions that implement the same benchmark protocol.
+            if [[ $GITHUB_EVENT_NAME == pull_request ]] && git cat-file -e "$BASE:bench/execution.mjs"; then
+              echo "base=$BASE" >> "$GITHUB_OUTPUT"
+            fi
           else
             echo 'changed=true' >> "$GITHUB_OUTPUT"
           fi
@@ -114,13 +119,14 @@ jobs:
 
   # Build both revisions for baseline x86-64. The timing runner can have a different CPU.
   metric-tools:
-    name: Build metrics
+    name: Build metrics (${{ matrix.revision }})
     needs: changes
     if: needs.changes.outputs.changed == 'true'
     runs-on: ubuntu-24.04
+    strategy:
+      matrix:
+        revision: ${{ fromJSON(needs.changes.outputs.base && '["head","base"]' || '["head"]') }}
     timeout-minutes: 5
-    outputs:
-      base: ${{ steps.build.outputs.base }}
 
     steps:
       - name: Clone repository
@@ -134,37 +140,30 @@ jobs:
           cache: metric-tools
 
       - name: Build programs
-        id: build
         env:
-          BASE: ${{ github.event.pull_request.base.sha }}
+          BASE: ${{ needs.changes.outputs.base }}
         run: |
-          build() {
-            "$ZIG" build --build-file metrics.zig metric-tools -j4 -Doptimize=ReleaseSafe \
-              -Dwasm-opt="$WASM_OPT" \
-              -p "$RUNNER_TEMP/programs/$(git rev-parse HEAD)"
-          }
-          build
-          # Only compare revisions that implement the same benchmark protocol.
-          if [[ -n $BASE ]] && git cat-file -e "$BASE:bench/execution.mjs"; then
+          if [[ ${{ matrix.revision }} == base ]]; then
             git worktree add --detach "$RUNNER_TEMP/base" "$BASE"
             # Apply the same CPU policy to the base revision's own build graph.
             cp metrics.zig "$RUNNER_TEMP/base/"
-            (cd "$RUNNER_TEMP/base" && build)
-            echo "base=$BASE" >> "$GITHUB_OUTPUT"
+            cd "$RUNNER_TEMP/base"
           fi
-          tar -C "$RUNNER_TEMP/programs" -cf programs.tar .
+          "$ZIG" build --build-file metrics.zig metric-tools -j4 -Doptimize=ReleaseSafe \
+            -Dwasm-opt="$WASM_OPT" -p "$RUNNER_TEMP/programs/$(git rev-parse HEAD)"
+          tar -C "$RUNNER_TEMP/programs" -cf "$GITHUB_WORKSPACE/programs-${{ matrix.revision }}.tar" .
 
       - name: Upload programs
         uses: actions/upload-artifact@v4
         with:
-          name: metric-tools
-          path: programs.tar
+          name: metric-tools-${{ matrix.revision }}
+          path: programs-${{ matrix.revision }}.tar
           retention-days: 1
 
   # A fresh Node process per workload adds 704 launches to an eight-pair comparison.
   wasm-processes:
     name: Wasm process metrics
-    needs: metric-tools
+    needs: [changes, metric-tools]
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     permissions:
@@ -179,15 +178,16 @@ jobs:
       - name: Download programs
         uses: actions/download-artifact@v4
         with:
-          name: metric-tools
+          pattern: metric-tools-*
+          merge-multiple: true
 
       - name: Measure isolated workloads in Uphill order
         env:
-          BASE: ${{ needs.metric-tools.outputs.base }}
+          BASE: ${{ needs.changes.outputs.base }}
           METRIC_PASS: isolated
         run: |
           mkdir programs samples
-          tar -C programs -xf programs.tar
+          for file in programs-*.tar; do tar -C programs -xf "$file"; done
           measure() {
             bin="programs/$1/bin"
             "programs/$GITHUB_SHA/bin/cell-metrics" --zembed "$bin/zembed-cell" \
@@ -293,6 +293,9 @@ jobs:
           BASE: ${{ github.event.pull_request.base.sha }}
         run: |
           export PATH="$(dirname "$ZIG"):$PATH"
+          # Clippy needs metadata for both revisions. The Rust job builds and links the library.
+          mkdir -p "${CARGO_HOME:-$HOME/.cargo}"
+          printf '\n[target.x86_64-unknown-linux-gnu.zembed]\nrustc-link-lib = ["static=zembed"]\n' >> "${CARGO_HOME:-$HOME/.cargo}/config.toml"
           yq -i 'del(.cells, .benchmarks, .files, .os, .wasm)' .agents/uphill/uphill.yaml
           npx --yes uphill@0.0.14 --compare "$BASE"
           cat .uphill/comment.md >> "$GITHUB_STEP_SUMMARY"
@@ -351,7 +354,8 @@ jobs:
       - name: Download programs
         uses: actions/download-artifact@v4
         with:
-          name: metric-tools
+          pattern: metric-tools-*
+          merge-multiple: true
           path: ${{ runner.temp }}
 
       - name: Download Wasm process samples
@@ -363,7 +367,9 @@ jobs:
       - name: Prepare Uphill
         run: |
           mkdir "$RUNNER_TEMP/programs"
-          tar -C "$RUNNER_TEMP/programs" -xf "$RUNNER_TEMP/programs.tar"
+          for file in "$RUNNER_TEMP"/programs-*.tar; do
+            tar -C "$RUNNER_TEMP/programs" -xf "$file"
+          done
           if [[ $GITHUB_EVENT_NAME == pull_request ]]; then
             yq -i 'pick(["timeout", "cells", "benchmarks", "files", "wasm"])' .agents/uphill/uphill.yaml
           else
@@ -389,7 +395,7 @@ jobs:
           METRIC_TOOLS: ${{ runner.temp }}/programs
         with:
           args: ${{ github.event_name == 'push' && '--update --note' || '' }}
-          compare: ${{ needs.metric-tools.outputs.base }}
+          compare: ${{ needs.changes.outputs.base }}
           publish: true
 
       - name: Push notes
