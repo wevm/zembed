@@ -8,10 +8,10 @@ A positive `slice` returns control to the host after a fixed amount of interpret
 
 ```js
 // Sum the integers from 1 through 10,000.
-import { Os } from 'zembed'
+import { Sandbox } from 'zembed'
 
-await using os = await Os.create()
-const sum = os.js.spawn({
+await using sandbox = await Sandbox.create()
+const sum = sandbox.js.spawn({
   limits: { slice: 1001, maxChecks: 100 },
   source: `
     let n = 0
@@ -32,7 +32,7 @@ try {
 
 ```zig
 // Each call advances the same loop.
-var sum = try os.js.spawn(.{
+var sum = try sandbox.js.spawn(.{
     .limits = .{ .slice = 1001, .max_checks = 100 },
     .source = "let n=0; for(let i=1;i<=10000;i++) n+=i; text(n)",
 });
@@ -43,7 +43,7 @@ std.debug.print("{s}\n", .{sum.state().events[0].output.text});
 
 ```rust
 // Drain the output once, after the last slice.
-let mut sum = os.js.spawn(
+let mut sum = sandbox.js.spawn(
     zembed::SpawnOptions::from("let n=0; for(let i=1;i<=10000;i++) n+=i; text(n)")
         .slice(1001)
         .max_checks(100),

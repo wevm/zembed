@@ -13,8 +13,12 @@ test('the HTML, directory and full manual share every chapter in reading order',
   const full = await (await fetch(`${origin}/llms-full.txt`)).text()
   const ids = [...html.matchAll(/<section id="([\w-]+)"/g)].map((match) => match[1])
   assert.deepEqual(ids.slice(0, 4), ['install', 'why', 'faq', 'benchmarks'])
-  assert.match(full, /Os\.create\(/)
-  assert.doesNotMatch(full, /Runtime\.create\(/)
+  assert.match(full, /Sandbox\.create\(/)
+  assert.match(full, /sandbox\.market\.price\(\)/)
+  assert.match(full, /sandbox\.fs\.writeText\(/)
+  assert.match(full, /reader\.revoke\(\)/)
+  assert.ok(ids.includes('migration'))
+  assert.doesNotMatch(full, /(?:Os|Runtime)\.create\(|javascript\(\{\s*tools\b/)
   assert.equal(new Set(ids).size, ids.length)
   const titles = [...html.matchAll(/<h2>([^<]+)<\/h2>/g)].map((match) => match[1])
   const labels = [...html.matchAll(/<\/span>([^<]+)<\/a>/g)].map((match) => match[1])
@@ -41,6 +45,9 @@ test('the HTML, directory and full manual share every chapter in reading order',
     const chapter = await response.text()
     assert.match(chapter, /^# /)
     assert.doesNotMatch(chapter, /\]\(#/)
+    for (const link of chapter.matchAll(/\]\(([^)]+)\)/g)) {
+      if (link[1]!.startsWith(`${origin}/docs/`)) assert.ok(paths.includes(link[1]!), link[1])
+    }
     const start = full.indexOf(chapter, offset)
     assert.ok(start >= offset, path)
     offset = start + chapter.length

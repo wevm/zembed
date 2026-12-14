@@ -12,16 +12,16 @@ The snapshot describes the cell. Only the application can establish whether an e
 
 ```js
 // Save the session while a request is pending.
-import { Os } from 'zembed'
+import { Sandbox } from 'zembed'
 
-await using os = await Os.create()
-const session = os.js.session.create()
+await using sandbox = await Sandbox.create()
+const session = sandbox.js.session.create()
 const turn = session.spawn({ source: 'await tools.approve()' })
 const id = turn.state.pending[0].id
 const snapshot = session.snapshot()
 session.close()
 
-const restored = os.js.session.restore({ snapshot })
+const restored = sandbox.js.session.restore({ snapshot })
 try {
   const active = restored.current
   if (active?.state.pending[0]?.id !== id) throw Error('Mismatched call')
@@ -36,14 +36,14 @@ try {
 var bytes: std.Io.Writer.Allocating = .init(init.gpa);
 defer bytes.deinit();
 const id = save: {
-    var session = try os.js.session.create(.{});
+    var session = try sandbox.js.session.create(.{});
     defer session.deinit();
     var turn = try session.spawn(.{ .source = "await tools.approve()" });
     defer turn.deinit();
     try turn.snapshot(&bytes.writer);
     break :save turn.state().pending[0].id;
 };
-var restored = try os.js.session.restoreScoped(bytes.written(), .{ .read = &.{} });
+var restored = try sandbox.js.session.restoreScoped(bytes.written(), .{ .read = &.{} });
 defer restored.deinit();
 var active = restored.current() orelse return error.MissingTurn;
 defer active.deinit();
@@ -54,7 +54,7 @@ std.debug.assert(active.state().status == .failed);
 
 ```rust
 // With the web feature, pass grants after the limits.
-let mut session = os.js.new_session()?;
+let mut session = sandbox.js.new_session()?;
 let mut turn = session.spawn("await tools.approve()")?;
 let id = turn.state().pending.first().ok_or("Missing call")?.id();
 let bytes = turn.snapshot()?;
@@ -62,7 +62,7 @@ drop(turn);
 drop(session);
 let mut grants = zembed::Grants::default();
 grants.read = Some(vec![]);
-let mut restored = os.js.session().restore_scoped(&bytes, zembed::Limits::default(), grants)?;
+let mut restored = sandbox.js.session().restore_scoped(&bytes, zembed::Limits::default(), grants)?;
 let mut active = restored.current().ok_or("Missing turn")?;
 assert_eq!(active.state().pending.first().map(zembed::Call::id), Some(id));
 assert_eq!(active.reject(id, "Declined")?.status, zembed::Status::Failed);

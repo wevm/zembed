@@ -5,7 +5,7 @@
   </picture>
 </h1>
 
-<p align="center">An embeddable OS for agent harnesses.</p>
+<p align="center">An embeddable sandbox for agent harnesses.</p>
 
 <p align="center">
   <a href="https://wevm.github.io/zembed/uphill/main/"><img alt="Uphill score" src="https://wevm.github.io/zembed/uphill/main/badges/score.svg"></a>
@@ -17,9 +17,11 @@
 
 ## Overview
 
-Zembed is a lightweight OS for agent harnesses. The harness creates an `Os` in Zig, Rust or TypeScript, chooses its [programs](#programs) and sets permissions and resource limits. The agent writes scripts that use the tools the harness exposes.
+Zembed runs JavaScript and erasable TypeScript inside a TypeScript, Zig or Rust application. By default, each sandbox starts with a private `/work` directory and no access to host files.
 
-For example, the [JavaScript](#javascript) program powers **Code Mode**. The agent writes a script that calls tools the harness provides, combines their results and returns only what the model needs.
+In **Code Mode**, an agent writes a script that combines several calls and returns only the result the model needs. The application registers [actions](#usage), [limits each task](#scope-a-task-and-set-limits) and decides when to [resume a session](#save-and-restore-a-session).
+
+Before upgrading, finish pending cells on the old build. The new guest image rejects old cell snapshots. Follow the [migration guide](site/src/content/migration.md).
 
 ## Quick Prompt
 
@@ -29,19 +31,34 @@ Read https://github.com/wevm/zembed#readme, then show me how to let an agent run
 
 ## Usage
 
-The harness registers a `price` tool. The script calls it and emits the total for two items, `42`.
+Run [one script](bindings/ts/examples/hello.ts) in a fresh sandbox. `text` sends `42` back to the harness.
+
+```ts
+import { Sandbox } from 'zembed'
+
+await using sandbox = await Sandbox.create()
+const result = await sandbox.js.exec({ source: 'text(6 * 7)' })
+console.log(result.status, result.output)
+```
+
+### Register an action
+
+The harness registers a `market.price` action. The script calls it and emits the total for two items, `42`.
 
 **[TypeScript](bindings/ts/examples/os.ts)**
 
 ```ts
-import { Os } from 'zembed'
-import { javascript } from 'zembed/programs'
+import { Sandbox } from 'zembed'
+import { program } from 'zembed/programs'
 
-await using os = await Os.create({
-  programs: [javascript({ tools: { price: () => 21 } })],
+await using sandbox = await Sandbox.create({
+  programs: [program({ name: 'market', actions: { price: () => 21 } })],
 })
 
-const result = await os.js.exec({ source: 'text(2 * await tools.price())' })
+console.log(await sandbox.market.price()) // 21
+const result = await sandbox.js.exec({
+  source: 'const n: number = await sandbox.market.price(); text(2 * n)',
+})
 console.log(result.output)
 ```
 
@@ -52,33 +69,34 @@ const std = @import("std");
 const sdk = @import("sdk");
 
 pub fn main(init: std.process.Init) !void {
-    var os = try sdk.Os.create(init.gpa, init.io, .{
-        .programs = &.{sdk.javascript(.{ .tools = &.{"price"}, .tool = price })},
+    var sandbox = try sdk.Sandbox.create(init.gpa, init.io, .{
+        .programs = &.{sdk.program(.{
+            .name = "market",
+            .actions = &.{.{ .name = "price", .run = price }},
+        })},
     });
-    defer os.deinit();
+    defer sandbox.deinit();
 
-    var result = try os.js.exec(.{ .source = "text(2 * await tools.price())" });
+    var result = try sandbox.js.exec(.{ .source = "text(2 * await sandbox.market.price())" });
     defer result.deinit();
     std.debug.print("{s}\n", .{result.output[0].text});
 }
 
-fn price(_: ?*anyopaque, _: std.Io, _: sdk.Call) std.Io.Cancelable!sdk.Answer {
+fn price(_: ?*anyopaque, _: std.Io, _: sdk.Invocation) std.Io.Cancelable!sdk.Answer {
     return .{ .value = "21" };
 }
 ```
 
-**[Rust](bindings/rust/examples/os.rs)**
+**[Rust](bindings/rust/examples/sandbox.rs)**
 
-```rust
-use zembed::{Os, json};
-
-let os = Os::with_tool("price", |_, _| async { Ok(json!(21)) })?;
-let result = os.js.exec("text(2 * await tools.price())").await?;
+```sh
+# Run the same calculation from the repository root.
+cargo run --example sandbox
 ```
 
 ## Installation
 
-The three SDKs share one [release](https://github.com/wevm/zembed/releases). The [TypeScript examples](bindings/ts/examples/os.ts) use `await using` (Node.js 24+). [Zig](examples/os.zig) and [Rust](bindings/rust/examples/os.rs) require Zig 0.17.1 on `PATH`.
+The three SDKs share one [release](https://github.com/wevm/zembed/releases). The [TypeScript examples](bindings/ts/examples/os.ts) use `await using` (Node.js 24+). [Zig](examples/hello.zig) and [Rust](bindings/rust/examples/sandbox.rs) require Zig 0.17.1 on `PATH`.
 
 ```sh
 # TypeScript.
@@ -91,137 +109,131 @@ zig fetch --save git+https://github.com/wevm/zembed.git
 cargo add --git https://github.com/wevm/zembed zembed
 ```
 
-In Rust, start with `let os = Os::new()?` and call `os.js.exec("text(42)").await?`.
-Use [`os.js.new_session()`](bindings/rust/examples/session.rs) to keep bindings across turns.
+In Rust, start with `let sandbox = Sandbox::new()?` and call `sandbox.js.exec("text(42)").await?`.
+Use [`sandbox.js.new_session()`](bindings/rust/examples/session.rs) to keep bindings across turns.
 
 ## Programs
 
-`Os.create()` installs every shipped [program](specs/core/001-kernel/README.md#program-admission): JavaScript and a private filesystem. It grants no guest tools or host file access. Each explicit registration replaces its matching default. Duplicate registrations fail.
+`Sandbox.create()` installs JavaScript and a private filesystem. Explicit registrations add custom programs or replace matching defaults. Duplicate registrations fail.
 
-To install only the listed programs, use [`zembed/lite`](bindings/ts/examples/files.ts), [Zig `Os.createLite`](examples/files.zig) or [Rust `Os::create_lite`](bindings/rust/examples/files.rs). Lite starts empty. On either entry, `scope({ programs: [] })` disables all programs.
+To install only the listed programs, use [`zembed/lite`](bindings/ts/examples/files.ts), [Zig `Sandbox.createLite`](examples/files.zig) or [Rust `Sandbox::create_lite`](bindings/rust/examples/files.rs). Lite starts empty. On either entry, `scope({ programs: [] })` disables all programs.
 
-| Program | Register | Description | Status |
-| :--- | :--- | :--- | :---: |
-| [JavaScript](#javascript) | `javascript` | An embedded JavaScript interpreter with [Code Mode](#usage) and resumable sessions. | ✅ |
-| [Shell](#shell) | `sh` | An embedded shell with pipes, redirection and Unix utilities. | 🔜 |
-| [Python](#python) | `python` | An embedded Python interpreter with a subset of the standard library. | 🔜 |
-| [Commands](#commands) | `command` | Host functions with command names, arguments, standard streams and exit codes. | 🔜 |
-| [Filesystem](#filesystem) | `fs` | A private filesystem with byte ranges, versioned text edits and optional storage. | ✅ |
+| Program | Register | What it does |
+| :--- | :--- | :--- |
+| [JavaScript](#javascript) | `javascript` | Runs a fresh script or keeps a session across turns. |
+| [Filesystem](#filesystem) | `fs` | Shares private files across runs and supports guarded edits. |
+| [Custom](#usage) | `program` | Exposes named host actions to scripts and the application. |
 
-### JavaScript
+### Scope a task and set limits
 
-In [Code Mode](#usage), JavaScript calls the tools the harness registers. Each `os.js.exec` starts a fresh [cell](specs/javascript/018-cells/). [`os.js.session.create()`](bindings/ts/examples/basic.ts) keeps variables across turns, while `os.js.spawn` and `os.js.restore` let the harness drive a cell manually.
+Keep the owner in the application. Pass a [view](site/src/content/permissions.md) to each task. A view can remove programs, restrict private paths or lower the fuel and memory ceilings.
 
 ```ts
-// Run with the default programs and no host tools.
-import { Os } from 'zembed'
+import { Sandbox } from 'zembed'
 
-await using os = await Os.create()
-const result = await os.js.exec({ source: 'text(6 * 7)' })
-console.log(result.output)
-```
-
-Within [one cell](examples/os.zig), views of a `SharedArrayBuffer` share bytes.
-`Atomics.waitAsync` can wake on a later job. Cells do not share memory with each other.
-The Web and Node images also run [WebAssembly modules](src/lib/README.md) as guest JavaScript.
-The optional [Intl and Temporal image](src/lib/intl/README.md) adds locale data, calendars and time zones.
-
-#### Custom images
-
-[Defer a script](site/src/content/images.md) to keep its data outside the initial heap.
-The [ledger](examples/image.js) loads [settlement code](examples/settle.js) after a tool replies.
-
-#### Session events
-
-Register listeners once for all `session.exec` turns. The [TypeScript](bindings/ts/examples/basic.ts), [Zig](examples/sdk.zig) and [Rust](bindings/rust/examples/events.rs) drivers notify listeners in registration order before tools run. Only tool handlers supply answers.
-
-In TypeScript, `on` and `addEventListener` return an unsubscribe function. Alternatively, pass the same event name and function to `off` or `removeEventListener`.
-
-```ts
-// Observe two turns, then detach.
-import { Os } from 'zembed'
-
-await using os = await Os.create()
-const session = os.js.session.create()
-const unsubscribe = session.on('text', (event) => console.log(event.text))
+await using sandbox = await Sandbox.create({ files: { '/work/price': '21' } })
+const view = sandbox.scope({
+  programs: ['js', 'fs'],
+  permissions: { read: ['/work/price'], write: [] },
+  limits: { fuel: 100_000, memoryBytes: 8 << 20 },
+})
 try {
-  await session.exec({ source: 'store("n", 41)' })
-  await session.exec({ source: 'text(load("n") + 1)' })
+  console.log(view.capabilities)
+  const result = await view.js.exec({
+    source: `
+      const price = await sandbox.fs.readText({ path: 'price' })
+      text(2 * Number(price.text))
+    `,
+  })
+  console.log(result.status, result.output)
 } finally {
-  unsubscribe()
-  session.close()
+  view.revoke()
 }
 ```
 
-### Shell
+`capabilities` reports `limits`, languages and custom programs. With `fs`, it also reports `cwd` and private file `permissions`. `view.revoke()` expires the view and all its descendants. The owner and sibling views remain usable.
 
-[Zembed’s shell](specs/shell/000-overview/) will include its own parser, builtins and utilities such as `cat`, `grep` and `sort`. It will run without host executables.
+Fuel measures interpreter work, not elapsed time. Use an [abort signal](site/src/content/cancellation.md) for a deadline. The sandbox has 256 concurrent handler slots. A handler runs with host authority and must validate its input.
 
-```ts
-import { Os } from 'zembed'
-import { sh } from 'zembed/programs'
+### JavaScript
 
-await using os = await Os.create({ programs: [sh()] })
+Fresh runs accept erasable TypeScript by default. Register `javascript({ typescript: false })` for JavaScript alone. Manual cells and session turns default to JavaScript and take `language: 'ts'` for TypeScript.
 
-const result = await os.sh.exec({ source: 'echo hello > message.txt && cat message.txt' })
-console.log(result.stdout)
-```
-
-### Python
-
-[Zembed’s Python interpreter](specs/python/000-overview/) will run natively and in WebAssembly without a host Python installation. It will share the machine’s workspace with other programs.
+In [Code Mode](#usage), JavaScript calls the programs the harness registers. Each `sandbox.js.exec` starts a fresh cell. [`sandbox.js.session.create()`](bindings/ts/examples/basic.ts) keeps variables across turns, while `sandbox.js.spawn` and `sandbox.js.restore` let the harness drive a cell manually.
 
 ```ts
-import { Os } from 'zembed'
-import { python } from 'zembed/programs'
+import { Sandbox } from 'zembed'
 
-await using os = await Os.create({ programs: [python()] })
-
-const result = await os.py.exec({ source: 'print(sum([19, 23]))' })
-console.log(result.stdout)
+await using sandbox = await Sandbox.create()
+const result = await sandbox.js.exec({ source: 'text(6 * 7)' })
+console.log(result.output)
 ```
 
-### Commands
+### Save and restore a session
 
-`command()` will register a host function as a named command. [Direct calls](specs/core/001-kernel/README.md#direct-commands) and shell pipelines will share the same command registry. Zembed never searches the host’s `PATH`.
+Use a [session](site/src/content/sessions.md) when a later turn needs a variable from an earlier turn. Save a snapshot before closing the session. The restored turn prints `42`.
 
 ```ts
-import { Os } from 'zembed'
-import { command } from 'zembed/programs'
+import { Sandbox } from 'zembed'
 
-await using os = await Os.create({
-  programs: [
-    command({
-      name: 'greet',
-      async run(call) {
-        await call.stdout('Hello!\n')
-        return 0
-      },
-    }),
-  ],
-})
-
-const result = await os.command.exec({ name: 'greet' })
-console.log(result.stdout)
+await using sandbox = await Sandbox.create()
+const session = sandbox.js.session.create()
+const snapshot = await (async () => {
+  try {
+    await session.exec({ source: 'globalThis.count = 41' })
+    return session.snapshot()
+  } finally {
+    session.close()
+  }
+})()
+const resumed = sandbox.js.session.restore({ snapshot })
+try {
+  console.log((await resumed.exec({ source: 'text(++count)' })).output)
+} finally {
+  resumed.close()
+}
 ```
+
+### Settle a pending call
+
+Use `spawn` for manual approval. A guest call through `tools` waits for the application instead of dispatching a registered action. Check the pending operation and input before calling `resolve` or `reject` with its ID.
+
+```ts
+import { Sandbox } from 'zembed'
+
+await using sandbox = await Sandbox.create()
+const cell = sandbox.js.spawn({ source: 'text(await tools.approve(42))' })
+try {
+  const call = cell.state.pending[0]
+  if (call?.type !== 'tool' || call.name !== 'approve') throw Error('Unexpected call')
+  const state = call.input === 42
+    ? cell.resolve({ id: call.id, value: true })
+    : cell.reject({ id: call.id, message: 'Declined' })
+  console.log(state.status, state.events)
+} finally {
+  cell.close()
+}
+```
+
+The guest emits `true`. For an external write, [record the outcome](site/src/content/recovery.md) before delivering it. A snapshot alone cannot establish whether a service committed a write.
 
 ### Filesystem
 
-The [filesystem program](specs/core/002-volume/README.md#file-surfaces) exposes a private `/work` to the harness without an interpreter. Views share files until the owner closes. The tree never touches host files or enters JavaScript snapshots.
+The filesystem program exposes a private `/work` to the harness without starting the interpreter. Views share files until the owner closes. The tree never touches host files or enters JavaScript snapshots.
 
 `readText` returns a file reference that identifies the path, volume version and byte range. If a peer writes anywhere on the volume, `edit` returns `conflict` without writing. The [TypeScript](bindings/ts/examples/files.ts), [Zig](examples/files.zig) and [Rust](bindings/rust/examples/files.rs) examples use this guard.
 
 ```ts
-import { Os } from 'zembed/lite'
+import { Sandbox } from 'zembed/lite'
 import { fs } from 'zembed/programs'
 
-await using os = await Os.create({
+await using sandbox = await Sandbox.create({
   files: { '/work/price.txt': '19' },
   programs: [fs()],
 })
 
-const { file } = await os.fs.readText({ path: 'price.txt' })
-const result = await os.fs.edit({ file, oldText: '19', newText: '21' })
+const { file } = await sandbox.fs.readText({ path: 'price.txt' })
+const result = await sandbox.fs.edit({ file, oldText: '19', newText: '21' })
 console.log(result.status)
 ```
 
@@ -231,23 +243,23 @@ Pass a [store](site/src/content/stores.md) to keep `/work` and edit receipts acr
 
 ```ts
 import * as assert from 'node:assert/strict'
-import { Os } from 'zembed'
+import { Sandbox } from 'zembed'
 import { memory } from 'zembed/stores'
 
 const store = memory()
-await using os = await Os.create({ files: { '/work/log': 'A' }, store })
-const { file } = await os.fs.readText({ path: 'log' })
+await using sandbox = await Sandbox.create({ files: { '/work/log': 'A' }, store })
+const { file } = await sandbox.fs.readText({ path: 'log' })
 const request = { sequence: 1, stream: 'review' }
-const first = await os.fs.edit({ file, newText: 'B', oldText: 'A', request })
+const first = await sandbox.fs.edit({ file, newText: 'B', oldText: 'A', request })
 
-await using next = await Os.restore({ store })
+await using next = await Sandbox.restore({ store })
 await next.fs.appendFile({ data: 'C', path: 'log' })
 const retry = await next.fs.edit({ file, newText: 'B', oldText: 'A', request })
 assert.deepEqual(retry, first)
 assert.equal((await next.fs.readText({ path: 'log' })).text, 'BC')
 ```
 
-`Os.restore` claims the existing files and stops the old owner from writing. The [TypeScript](bindings/ts/examples/store.ts), [Zig](examples/store.zig) and [Rust](bindings/rust/examples/store.rs) examples repeat the original edit after a later append. The retry returns the saved result and leaves `BC` intact.
+`Sandbox.restore` claims the existing files and stops the old owner from writing. The [TypeScript](bindings/ts/examples/store.ts), [Zig](examples/store.zig) and [Rust](bindings/rust/examples/store.rs) examples repeat the original edit after a later append. The retry returns the saved result and leaves `BC` intact.
 
 ## Comparison
 
@@ -265,17 +277,6 @@ assert.equal((await next.fs.readText({ path: 'log' })).text, 'BC')
 | Object graph serialization | ✅ | ✅ | ✅ | ✅ |
 
 ¹ djs can restore a [same-build memory image](https://github.com/earendil-works/djs/blob/21eda41a/crates/djs-core/src/vm/mod.rs) mid-loop. Its durable snapshots require an idle point. zembed resumes mid-loop without recompiling the script on compatible hosts.
-
-#### Engine design
-
-| Design | zembed | djs | Ibex | QuickJS-NG |
-| :--- | :--- | :--- | :--- | :--- |
-| Implementation | Zig | Rust | Rust and C | C |
-| Interpreter | [Frame-relative register windows](src/registers.zig) | Stack | [Registers](https://github.com/expo/ibex/blob/d1f0cea/crates/ibex-vm/src/dispatch.c) | Stack |
-| Garbage collection | [Mark and compact](src/gc.zig) | Mark and compact | [Generational](https://github.com/expo/ibex/blob/d1f0cea/crates/ibex-heap/src/gc.rs) | Reference counting with cycle collection |
-| Execution limits | Pause or fail | Return to host | Pause | Throw on interrupt |
-
-Each instruction names its operands through a fixed window in its frame. Native and Wasm use the same windows, including across a pause. The [collector](src/liveness.zig) drops references in locals that no continuation reads.
 
 #### Performance
 

@@ -1,6 +1,6 @@
 # Files and network
 
-Set `sandbox` on the JavaScript program for manual cells and sessions. A fresh `os.js.exec` does not inherit these grants. In the TypeScript SDK, pass `sandbox: {}` at creation to remove file and network access from one session.
+Set `sandbox` on the JavaScript program for manual cells and sessions. These grants govern host resources, not the [private filesystem](#programs). A fresh `sandbox.js.exec` does not inherit these grants. In the TypeScript SDK, pass `sandbox: {}` at creation to remove host file and network access from one session.
 
 In a Node image, supply `sandbox.fs.provider` for synchronous file requests. Define `read` and `write` separately as lists of absolute guest paths. Keep the provider bound to the intended workspace.
 
@@ -12,18 +12,18 @@ In a Node image, supply `sandbox.fs.provider` for synchronous file requests. Def
 
 Check resolved targets, including symlinks and both ends of a rename. Finish a mutation before returning. The guest’s private files do not grant access to files on the host.
 
-In Zig and Rust, `Sandbox` supplies the workspace callback, `cwd`, environment values and path lists. Omitted fields in `Grants` inherit access. Use empty lists to remove names or paths, and false to disable individual data sources.
+In Zig and Rust, the JavaScript program’s `sandbox` field supplies the workspace callback, `cwd`, environment values and path lists. Omitted fields in `Grants` inherit access. Use empty lists to remove names or paths, and false to disable individual data sources.
 
-For simple HTTPS GET requests, the TypeScript SDK accepts exact hostnames in `sandbox.net.allow` on Web and Node images. The driver checks each redirect and omits ambient credentials. Native SDKs use an explicit [tool](#tools) for network access.
+For simple HTTPS GET requests, the TypeScript SDK accepts exact hostnames in `sandbox.net.allow` on Web and Node images. The driver checks each redirect and omits ambient credentials. Native SDKs use an explicit [custom program](#programs) for network access.
 
 **Example: expose one read-only file.** The provider returns the base64 encoding of `42` for `/work/count` and no other path.
 
 ```js
 // No host directory or write grant is necessary.
-import { Os } from 'zembed'
+import { Sandbox } from 'zembed'
 import { javascript } from 'zembed/programs'
 
-await using os = await Os.create({
+await using sandbox = await Sandbox.create({
   programs: [javascript({ lib: ['node'], sandbox: { fs: {
     read: ['/work/count'],
     provider(request) {
@@ -33,7 +33,7 @@ await using os = await Os.create({
     },
   } } })],
 })
-const cell = os.js.spawn({
+const cell = sandbox.js.spawn({
   source: `text(require('fs').readFileSync('/work/count', 'utf8'))`,
 })
 try {
@@ -57,13 +57,13 @@ const File = struct {
         return true;
     }
 };
-var os = try sdk.Os.create(init.gpa, init.io, .{
+var sandbox = try sdk.Sandbox.create(init.gpa, init.io, .{
     .programs = &.{sdk.javascript(.{ .sandbox = .{
         .fs = File.read, .read = &.{"/work/count"},
     } })},
 });
-defer os.deinit();
-var cell = try os.js.spawn(.{
+defer sandbox.deinit();
+var cell = try sandbox.js.spawn(.{
     .source = "text(require('fs').readFileSync('/work/count', 'utf8'))",
 });
 defer cell.deinit();
@@ -72,7 +72,7 @@ std.debug.print("{s}\n", .{cell.state().events[0].output.text});
 
 ```rust
 // Enable the node feature for require('fs').
-let mut program = os::JavaScriptOptions::default();
+let mut program = sandbox::JavaScriptOptions::default();
 program.sandbox.read = vec!["/work/count".into()];
 program.sandbox.fs = Some(std::sync::Arc::new(|req| {
     if req.get("op")? != "read" || req.get("path")? != "/work/count" {
@@ -80,8 +80,8 @@ program.sandbox.fs = Some(std::sync::Arc::new(|req| {
     }
     Some(zembed::json!({"kind":"file", "data":"NDI="}))
 }));
-let os = Os::with_program(program)?;
-let cell = os.js.spawn("text(require('fs').readFileSync('/work/count', 'utf8'))")?;
+let sandbox = Sandbox::with_program(program)?;
+let cell = sandbox.js.spawn("text(require('fs').readFileSync('/work/count', 'utf8'))")?;
 assert_eq!(cell.state().events, [zembed::Event::Output(
     zembed::Output::Text("42".into())
 )]);

@@ -1,4 +1,4 @@
-# Persistent sessions
+# Keep a session across turns
 
 A session keeps one JavaScript environment, or realm, across turns. Each turn has its own output and budget.
 
@@ -10,10 +10,10 @@ Save the session while idle, paused or waiting. After restore, resume the `curre
 
 ```js
 // Each turn has its own output.
-import { Os } from 'zembed'
+import { Sandbox } from 'zembed'
 
-await using os = await Os.create()
-const session = os.js.session.create()
+await using sandbox = await Sandbox.create()
+const session = sandbox.js.session.create()
 try {
   await session.exec({ source: 'globalThis.n = 41' })
   console.log((await session.exec({ source: 'text(++n)' })).output)
@@ -24,7 +24,7 @@ try {
 
 ```zig
 // Both modules use one session.
-var session = try os.js.session.create(.{});
+var session = try sandbox.js.session.create(.{});
 defer session.deinit();
 var first = try session.exec(.{ .source = "globalThis.n = 41" });
 defer first.deinit();
@@ -35,7 +35,7 @@ std.debug.print("{s}\n", .{second.output[0].text});
 
 ```rust
 // Both modules use one session.
-let mut session = os.js.new_session()?;
+let mut session = sandbox.js.new_session()?;
 for source in ["globalThis.n = 41", "text(++n)"] {
     let result = session.exec(source).await?;
     assert_eq!(result.status, zembed::Status::Done);
@@ -48,10 +48,10 @@ The first turn emits nothing. The second increments `n` and emits `42`.
 
 ```js
 // Save a function and the variable it captures.
-import { Os } from 'zembed'
+import { Sandbox } from 'zembed'
 
-await using os = await Os.create()
-const session = os.js.session.create()
+await using sandbox = await Sandbox.create()
+const session = sandbox.js.session.create()
 const snapshot = await (async () => {
   try {
     const first = await session.exec({
@@ -63,7 +63,7 @@ const snapshot = await (async () => {
     session.close()
   }
 })()
-const resumed = os.js.session.restore({ snapshot })
+const resumed = sandbox.js.session.restore({ snapshot })
 try {
   console.log((await resumed.exec({ source: 'text(next())' })).output)
 } finally {
@@ -76,7 +76,7 @@ try {
 var bytes: std.Io.Writer.Allocating = .init(init.gpa);
 defer bytes.deinit();
 {
-    var session = try os.js.session.create(.{});
+    var session = try sandbox.js.session.create(.{});
     defer session.deinit();
     var first = try session.exec(.{
         .source = "let n = 41; globalThis.next = () => ++n",
@@ -84,7 +84,7 @@ defer bytes.deinit();
     defer first.deinit();
     try session.snapshot(&bytes.writer);
 }
-var resumed = try os.js.session.restore(bytes.written());
+var resumed = try sandbox.js.session.restore(bytes.written());
 defer resumed.deinit();
 var result = try resumed.exec(.{ .source = "text(next())" });
 defer result.deinit();
@@ -93,11 +93,11 @@ std.debug.print("{s}\n", .{result.output[0].text});
 
 ```rust
 // An idle checkpoint needs no pending answer.
-let mut session = os.js.new_session()?;
+let mut session = sandbox.js.new_session()?;
 session.exec("let n = 41; globalThis.next = () => ++n").await?;
 let bytes = session.snapshot()?;
 drop(session);
-let mut resumed = os.js.session().restore(&bytes)?;
+let mut resumed = sandbox.js.session().restore(&bytes)?;
 assert!(resumed.current().is_none());
 let result = resumed.exec("text(next())").await?;
 assert_eq!(result.output, [zembed::Output::Text("42".into())]);

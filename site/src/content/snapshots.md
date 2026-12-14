@@ -2,18 +2,17 @@
 
 `cell.snapshot()` copies a paused or waiting computation into an independent byte array. The snapshot retains pending promises, variables, the stack and the remaining budget. Closing the original cell does not invalidate the copy.
 
-`allTools` supplies metadata to `ALL_TOOLS`. It grants no permissions. Authorize each manual request before dispatch.
+Authorize each manual request before dispatch.
 
 **Example: save a pending lookup.**
 
 ```js
 // Save the cell before the lookup returns.
-import { Os } from 'zembed'
+import { Sandbox } from 'zembed'
 
-await using os = await Os.create()
-const cell = os.js.spawn({
-  allTools: ['lookup'],
-  source: `text(await tools[ALL_TOOLS[0]]('Ada'))`,
+await using sandbox = await Sandbox.create()
+const cell = sandbox.js.spawn({
+  source: `text(await tools.lookup('Ada'))`,
 })
 const snapshot = (() => {
   try {
@@ -30,9 +29,8 @@ console.log(snapshot.byteLength)
 
 ```zig
 // Capture the wait in a host buffer.
-var cell = try os.js.spawn(.{
-    .all_tools = "[\"lookup\"]",
-    .source = "text(await tools[ALL_TOOLS[0]]('Ada'))",
+var cell = try sandbox.js.spawn(.{
+    .source = "text(await tools.lookup('Ada'))",
 });
 defer cell.deinit();
 var bytes: std.Io.Writer.Allocating = .init(init.gpa);
@@ -42,11 +40,8 @@ std.debug.print("{d}\n", .{bytes.written().len});
 ```
 
 ```rust
-// Use serde_json with the raw_value feature for metadata.
-let names = serde_json::value::to_raw_value(&["lookup"])?;
-let mut cell = os.js.spawn(
-    zembed::SpawnOptions::from("text(await tools[ALL_TOOLS[0]]('Ada'))").all_tools(&names),
-)?;
+// Save the request without answering it.
+let mut cell = sandbox.js.spawn("text(await tools.lookup('Ada'))")?;
 assert_eq!(cell.state().status, zembed::Status::Waiting);
 let bytes = cell.snapshot()?;
 assert!(!bytes.is_empty());

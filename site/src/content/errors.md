@@ -1,6 +1,6 @@
 # Receipts and errors
 
-A fresh run returns an `Os.Result` receipt. Check `status` before using the output. A guest can emit text and then throw an exception.
+A fresh run returns a `Sandbox.Result` receipt. Check `status` before using the output. A guest can emit text and then throw an exception.
 
 |Status|Meaning|
 |---|---|
@@ -9,7 +9,7 @@ A fresh run returns an `Os.Result` receipt. Check `status` before using the outp
 |`limited`|Check `limit` for `fuel`, `memoryBytes`, `operations` or `outputBytes`.|
 |`cancelled`|The host aborted the request or closed the owner.|
 
-A request that cannot start throws `Os.HostError` instead. Check `code` for a closed owner (`closed`), a forbidden grant (`denied`), invalid ceilings (`limit`) or malformed options (`unsupported`).
+A request that cannot start throws `Sandbox.HostError` instead. Check `code` for a closed owner (`closed`), a forbidden grant (`denied`), invalid ceilings (`limit`) or malformed options (`unsupported`).
 
 Session turns return `done` or `failed`. A failed turn includes `error.message` and sometimes `error.stack`. Cell operations can also throw `Errors.HostError` with these codes.
 
@@ -36,10 +36,10 @@ If a run reports `The cell waits without a pending call.`, the promise has no ex
 
 ```js
 // Inspect a guest exception without losing output.
-import { Os } from 'zembed'
+import { Sandbox } from 'zembed'
 
-await using os = await Os.create()
-const failure = await os.js.exec({
+await using sandbox = await Sandbox.create()
+const failure = await sandbox.js.exec({
   source: `text('before'); throw Error('bad input')`,
 })
 if (failure.status === 'failed')
@@ -48,7 +48,7 @@ if (failure.status === 'failed')
 
 ```zig
 // The receipt owns partial output until deinit.
-var failure = try os.js.exec(.{
+var failure = try sandbox.js.exec(.{
     .source = "text('before'); throw Error('bad input')",
 });
 defer failure.deinit();
@@ -58,8 +58,8 @@ std.debug.assert(std.mem.eql(u8, failure.output[0].text, "before"));
 
 ```rust
 // A guest exception still produces a receipt.
-let failure = os.js.exec("text('before'); throw Error('bad input')").await?;
-assert_eq!(failure.status, os::Outcome::Failed(os::Reason::Guest));
+let failure = sandbox.js.exec("text('before'); throw Error('bad input')").await?;
+assert_eq!(failure.status, sandbox::Outcome::Failed(sandbox::Reason::Guest));
 assert_eq!(failure.output, [zembed::Output::Text("before".into())]);
 ```
 

@@ -22,20 +22,20 @@ The final `output` array contains only text and images. `stored` contains this t
 
 ```js
 // Listen to events in the order the cell emits them.
-import { Os } from 'zembed'
-import { javascript } from 'zembed/programs'
+import { Sandbox } from 'zembed'
+import { program } from 'zembed/programs'
 
-await using os = await Os.create({
-  programs: [javascript({ tools: { echo: input => input } })],
+await using sandbox = await Sandbox.create({
+  programs: [program({ name: 'data', actions: { echo: input => input } })],
 })
-const session = os.js.session.create()
+const session = sandbox.js.session.create()
 const unsubscribe = session.on('tool', event => console.log(event.name))
 const print = event => console.log(event.text)
 session.addEventListener('text', print)
 try {
   const pair = await session.exec({
     source: `text(await Promise.all([
-      tools.echo(6), tools.echo(14)
+      sandbox.data.echo(6), sandbox.data.echo(14)
     ]))`,
   })
   console.log(pair.output)
@@ -52,23 +52,23 @@ const Host = struct {
     fn observe(_: ?*anyopaque, event: sdk.Event) void {
         std.debug.print("{s}\n", .{@tagName(event)});
     }
-    fn echo(_: ?*anyopaque, _: std.Io, call: sdk.Call) std.Io.Cancelable!sdk.Answer {
-        if (!std.mem.eql(u8, call.tool, "echo")) return .{ .message = "Denied" };
+    fn echo(_: ?*anyopaque, _: std.Io, call: sdk.Invocation) std.Io.Cancelable!sdk.Answer {
         return .{ .value = call.input };
     }
 };
-var os = try sdk.Os.create(init.gpa, init.io, .{
-    .programs = &.{sdk.javascript(.{
-        .tools = &.{"echo"}, .tool = Host.echo,
+var sandbox = try sdk.Sandbox.create(init.gpa, init.io, .{
+    .programs = &.{sdk.program(.{
+        .name = "data",
+        .actions = &.{.{ .name = "echo", .run = Host.echo }},
     })},
 });
-defer os.deinit();
-var session = try os.js.session.create(.{});
+defer sandbox.deinit();
+var session = try sandbox.js.session.create(.{});
 defer session.deinit();
 const id = try session.on(.all, null, Host.observe);
 defer session.off(id);
 var pair = try session.exec(.{
-    .source = "text(await Promise.all([tools.echo(6), tools.echo(14)]))",
+    .source = "text(await Promise.all([sandbox.data.echo(6), sandbox.data.echo(14)]))",
 });
 defer pair.deinit();
 std.debug.print("{s}\n", .{pair.output[0].text});
@@ -77,10 +77,12 @@ std.debug.print("{s}\n", .{pair.output[0].text});
 ```rust
 // Observe a turn through its event handler.
 use zembed::ExecOptions;
-let os = Os::with_tool("echo", |_, input| async move { Ok(input) })?;
-let mut session = os.js.new_session()?;
+let sandbox = Sandbox::with_program(
+    sandbox::program("data").action("echo", |_, input| async move { Ok(input) }),
+)?;
+let mut session = sandbox.js.new_session()?;
 let pair = session.exec(
-    ExecOptions::from("text(await Promise.all([tools.echo(6), tools.echo(14)]))")
+    ExecOptions::from("text(await Promise.all([sandbox.data.echo(6), sandbox.data.echo(14)]))")
         .on_event(|event| {
             use std::io::Write;
             let _ = writeln!(std::io::stderr(), "{event:?}");
@@ -95,8 +97,8 @@ In Rust, keep the subscription guard across turns. Session listeners own their c
 
 ```rust
 // Drop the guard to stop observing future events.
-let os = zembed::Os::new()?;
-let mut session = os.js.new_session()?;
+let sandbox = zembed::Sandbox::new()?;
+let mut session = sandbox.js.new_session()?;
 let subscription = session.on(zembed::EventKind::Text, |event| {
     use std::io::Write;
     let _ = writeln!(std::io::stderr(), "{event:?}");

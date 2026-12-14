@@ -4,7 +4,7 @@
     <rect x="19" y="40" width="332" height="68"/>
     <rect x="37" y="75" width="216" height="30" stroke="#974424" fill="#974424" fill-opacity=".06"/>
   </g>
-  <text x="18" y="27">Owner · machine ceiling</text>
+  <text x="18" y="27">Owner · sandbox ceiling</text>
   <text x="36" y="63">View · inherited or lower</text>
   <text x="52" y="95" fill="#974424">Run · one request</text>
 </svg>
