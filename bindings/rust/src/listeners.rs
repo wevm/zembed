@@ -1,6 +1,41 @@
 //! Session-local notifications. Neither endpoint keeps the other alive.
-use crate::{Event, EventHandler};
+use crate::{Call, Event, EventHandler, Output};
 use std::sync::{Arc, Mutex, Weak};
+
+/// Select the effects a session listener observes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum EventKind {
+    /// Every effect, including calls before dispatch.
+    All,
+    /// Image output.
+    Image,
+    /// Storage write.
+    Store,
+    /// Text output.
+    Text,
+    /// Timer request.
+    Timer,
+    /// Timer cancellation.
+    TimerCleared,
+    /// Tool request.
+    Tool,
+    /// Explicit yield.
+    Yield,
+}
+
+impl From<&Event> for EventKind {
+    fn from(event: &Event) -> Self {
+        match event {
+            Event::Call(Call::Timer { .. }) => Self::Timer,
+            Event::Call(Call::Tool { .. }) => Self::Tool,
+            Event::Cleared(_) => Self::TimerCleared,
+            Event::Output(Output::Image { .. }) => Self::Image,
+            Event::Output(Output::Text(_)) => Self::Text,
+            Event::Store { .. } => Self::Store,
+            Event::Yield => Self::Yield,
+        }
+    }
+}
 
 type Slot = Mutex<Option<EventHandler<'static>>>;
 
@@ -24,19 +59,23 @@ impl Drop for Subscription {
 }
 
 #[derive(Default)]
-pub(crate) struct Listeners(Vec<Arc<Slot>>);
+pub(crate) struct Listeners(Vec<(EventKind, Arc<Slot>)>);
 
 impl Listeners {
-    pub(crate) fn add(&mut self, handler: EventHandler<'static>) -> Subscription {
-        self.0.retain(|slot| Arc::weak_count(slot) != 0);
+    pub(crate) fn add(&mut self, kind: EventKind, handler: EventHandler<'static>) -> Subscription {
+        self.0.retain(|(_, slot)| Arc::weak_count(slot) != 0);
         let slot = Arc::new(Mutex::new(Some(handler)));
         let guard = Subscription(Arc::downgrade(&slot));
-        self.0.push(slot);
+        self.0.push((kind, slot));
         guard
     }
 
     pub(crate) fn emit(&mut self, event: &Event) {
-        self.0.retain(|slot| {
+        let kind = EventKind::from(event);
+        self.0.retain(|(filter, slot)| {
+            if *filter != EventKind::All && *filter != kind {
+                return Arc::weak_count(slot) != 0;
+            }
             // Never hold a lock across user code: a listener can drop its own guard.
             let lock = || {
                 slot.lock()

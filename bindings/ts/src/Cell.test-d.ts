@@ -8,6 +8,17 @@ declare const os: Os.Os
 const session = os.js.session.create()
 expectTypeOf(session).toEqualTypeOf<Session>()
 expectTypeOf(session.current).toEqualTypeOf<Cell | undefined>()
+session.on('text', (item) => {
+  expectTypeOf(item.text).toEqualTypeOf<string>()
+  // @ts-expect-error Text events never carry a tool argument.
+  void item.input
+})
+session.addEventListener('tool', (item) => expectTypeOf(item.input).toEqualTypeOf<Json>())
+session.on('event', (item) => expectTypeOf(item).toEqualTypeOf<CellEvent>())
+// @ts-expect-error Unknown event names are not cell effects.
+session.on('message', () => {})
+// @ts-expect-error A text listener cannot handle timer events.
+session.off('timer', (item: Extract<CellEvent, { type: 'text' }>) => void item.text)
 // @ts-expect-error Heap size belongs to the session.
 session.spawn({ source: '', limits: { memoryBytes: 1 << 20 } })
 // @ts-expect-error Only automatic execution accepts tools.

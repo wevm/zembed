@@ -1,8 +1,10 @@
 # Events
 
-Use `session.listen` to observe every `session.exec` turn. The driver notifies listeners synchronously in registration order, then calls the existing `onEvent` or `on_event` hook. A tool still needs a handler that returns its answer.
+Use `session.on` to observe a specific effect across `session.exec` turns. The driver notifies listeners synchronously in registration order, then calls the existing `onEvent` or `on_event` hook. A tool still needs a handler that returns its answer.
 
-Each registration is independent. Removal takes effect immediately, and new listeners start with the next event. Session teardown releases listeners. Snapshots omit them. Manual turns expose events through their state instead.
+In JavaScript, `on` and `addEventListener` return an unsubscribe function. Both share one registration per event name and function. Call the returned function or pass the same name and function to `off` or `removeEventListener`.
+
+To observe every effect, use `'event'` in JavaScript, `.all` in Zig or `EventKind::All` in Rust. Removal takes effect immediately. Additions start with the next event. Session teardown releases listeners. Snapshots omit them. Manual turns expose events through their state instead.
 
 The final `output` array contains only text and images. `stored` contains this turn’s writes.
 
@@ -27,7 +29,9 @@ await using os = await Os.create({
   programs: [javascript({ tools: { echo: input => input } })],
 })
 const session = os.js.session.create()
-const unsubscribe = session.listen(event => console.log(event.type))
+const unsubscribe = session.on('tool', event => console.log(event.name))
+const print = event => console.log(event.text)
+session.addEventListener('text', print)
 try {
   const pair = await session.exec({
     source: `text(await Promise.all([
@@ -37,6 +41,7 @@ try {
   console.log(pair.output)
 } finally {
   unsubscribe()
+  session.removeEventListener('text', print)
   session.close()
 }
 ```
@@ -60,8 +65,8 @@ var os = try sdk.Os.create(init.gpa, init.io, .{
 defer os.deinit();
 var session = try os.js.session.create(.{});
 defer session.deinit();
-const id = try session.listen(null, Host.observe);
-defer session.unlisten(id);
+const id = try session.on(.all, null, Host.observe);
+defer session.off(id);
 var pair = try session.exec(.{
     .source = "text(await Promise.all([tools.echo(6), tools.echo(14)]))",
 });
@@ -100,7 +105,7 @@ In Rust, keep the subscription guard across turns. Session listeners own their c
 use zembed::{ExecOptions, TurnOptions};
 let os = Os::create(os::Create::default())?;
 let mut session = os.js.session().create(Default::default())?;
-let subscription = session.listen(|event| {
+let subscription = session.on(zembed::EventKind::Text, |event| {
     use std::io::Write;
     let _ = writeln!(std::io::stderr(), "{event:?}");
 });

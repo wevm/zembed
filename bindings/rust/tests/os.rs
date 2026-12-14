@@ -396,7 +396,7 @@ fn turn(source: &str) -> TurnOptions<'_> {
 fn session_listeners_detach_and_release_captures() -> Result<(), Box<dyn std::error::Error>> {
     let os = Os::create(os::Create::default())?;
     let mut session = os.js.session().create(SessionOptions::default())?;
-    let (send, recv) = std::sync::mpsc::sync_channel(7);
+    let (send, recv) = std::sync::mpsc::sync_channel(6);
     let observe = |tag| {
         let send = send.clone();
         move |event: &Event| {
@@ -406,8 +406,8 @@ fn session_listeners_detach_and_release_captures() -> Result<(), Box<dyn std::er
             );
         }
     };
-    let first = session.listen(observe('a'));
-    let second = session.listen(observe('b'));
+    let first = session.on(zembed::EventKind::Text, observe('a'));
+    let second = session.on(zembed::EventKind::All, observe('b'));
     wait(session.exec(ExecOptions {
         spawn: turn("store('x', 1); text(2)"),
         on_event: Some(Box::new(observe('c'))),
@@ -423,7 +423,6 @@ fn session_listeners_detach_and_release_captures() -> Result<(), Box<dyn std::er
     assert_eq!(
         recv.try_iter().collect::<Vec<_>>(),
         [
-            ('a', false),
             ('b', false),
             ('c', false),
             ('a', true),

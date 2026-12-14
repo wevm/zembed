@@ -9,7 +9,7 @@ mod run;
 mod sandbox;
 mod session;
 
-pub use listeners::Subscription;
+pub use listeners::{EventKind, Subscription};
 #[cfg(all(target_arch = "wasm32", target_os = "unknown"))]
 pub use native::WasmHost;
 pub use os::Os;

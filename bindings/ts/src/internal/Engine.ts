@@ -222,28 +222,49 @@ function turn(owner: Owner, options: { input: spawn.Options; finish: () => void 
 }
 
 function observe(handle: Owner, signal: AbortSignal) {
-  type Listener = (event: CellEvent) => void
-  const listeners = new Map<number, Listener>()
+  type Entry = {
+    listener: (event: CellEvent) => void
+    name: CellEvent['type'] | 'event'
+  }
+  const listeners = new Map<number, Entry>()
   let nextId = 0
   const clear = () => listeners.clear()
 
+  function find(name: Entry['name'], listener: unknown) {
+    for (const [id, entry] of listeners)
+      if (entry.name === name && entry.listener === listener) return id
+    return undefined
+  }
+
+  const addEventListener: Session['addEventListener'] = (name, listener) => {
+    handle.live()
+    const id = find(name, listener) ?? nextId++
+    if (!listeners.has(id)) {
+      if (!listeners.size) signal.addEventListener('abort', clear, { once: true })
+      // The dispatch check below narrows the event to the registered type.
+      listeners.set(id, { listener: listener as Entry['listener'], name })
+    }
+    return () => remove(id)
+  }
+
+  function remove(id: number) {
+    listeners.delete(id)
+    if (!listeners.size) signal.removeEventListener('abort', clear)
+  }
+
+  const removeEventListener: Session['removeEventListener'] = (name, listener) => {
+    const id = find(name, listener)
+    if (id !== undefined) remove(id)
+  }
+
   return {
+    addEventListener,
     emit(event: CellEvent) {
       // Map iteration skips removals but also visits additions without this boundary.
       const end = nextId
-      for (const [id, listener] of listeners) {
+      for (const [id, { listener, name }] of listeners) {
         if (id >= end) break
-        listener(event)
-      }
-    },
-    listen(listener: Listener) {
-      handle.live()
-      const id = nextId++
-      if (!listeners.size) signal.addEventListener('abort', clear, { once: true })
-      listeners.set(id, listener)
-      return () => {
-        listeners.delete(id)
-        if (!listeners.size) signal.removeEventListener('abort', clear)
+        if (name === 'event' || name === event.type) listener(event)
       }
     },
     // Cancelling a waiting turn closes the handle without calling session.close().
@@ -255,12 +276,13 @@ function observe(handle: Owner, signal: AbortSignal) {
         handle.close()
       },
     },
+    removeEventListener,
   }
 }
 
 function session(handle: Owner, options: { defaults: Policy.Defaults; phase?: number }): Session {
   const { defaults, phase } = options
-  const { emit, listen, owner } = observe(handle, defaults.signal)
+  const { addEventListener, emit, owner, removeEventListener } = observe(handle, defaults.signal)
   const { exclusive, wasm } = owner
   let current: Cell | undefined
   let driving = false
@@ -290,6 +312,7 @@ function session(handle: Owner, options: { defaults: Policy.Defaults; phase?: nu
   }
 
   return {
+    addEventListener,
     close: () =>
       exclusive(() => {
         if (driving) busy()
@@ -315,7 +338,9 @@ function session(handle: Owner, options: { defaults: Policy.Defaults; phase?: nu
         driving = false
       }
     },
-    listen,
+    off: removeEventListener,
+    on: addEventListener,
+    removeEventListener,
     snapshot: () => exclusive(() => snapshot(wasm, manual())),
     spawn: (input) => exclusive(() => spawn(prepare(input))),
   }

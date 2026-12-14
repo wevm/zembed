@@ -101,6 +101,8 @@ console.log(result.output)
 
 Register listeners once for all `session.exec` turns. The [TypeScript](bindings/ts/examples/basic.ts), [Zig](examples/sdk.zig) and [Rust](bindings/rust/examples/events.rs) drivers notify listeners in registration order before tools run. Only tool handlers supply answers.
 
+In TypeScript, `on` and `addEventListener` return an unsubscribe function. Alternatively, pass the same event name and function to `off` or `removeEventListener`.
+
 ```ts
 // Observe two turns, then detach.
 import { Os } from 'zembed'
@@ -108,7 +110,7 @@ import { javascript } from 'zembed/programs'
 
 await using os = await Os.create({ programs: [javascript()] })
 const session = os.js.session.create()
-const unsubscribe = session.listen((event) => console.log(event.type))
+const unsubscribe = session.on('text', (event) => console.log(event.text))
 try {
   await session.exec({ source: 'store("n", 41)' })
   await session.exec({ source: 'text(load("n") + 1)' })

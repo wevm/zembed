@@ -204,20 +204,32 @@ type Turn = Pick<spawn.Options, 'language' | 'source'> & {
   limits?: Omit<Limits, 'memoryBytes'>
 }
 
+type ListenerAction<Result> = <Name extends CellEvent['type'] | 'event'>(
+  name: Name,
+  listener: (event: Name extends 'event' ? CellEvent : Extract<CellEvent, { type: Name }>) => void,
+) => Result
+
 /** A persistent realm. Restore an earlier checkpoint after abandonment or a hard failure. */
 export type Session = {
+  /** Alias for `on`. Returns the same kind of unsubscribe function. */
+  addEventListener: ListenerAction<() => void>
   /** Discard the realm and invalidate its turn. Idempotent. */
   close(): void
   /** Active manual or restored turn, or undefined when idle. */
   readonly current: Cell | undefined
   /** Drive one turn exclusively, with the registered tools unless narrowed. */
   exec(options: Turn & Pick<exec.Options, 'onEvent' | 'signal' | 'tools'>): Promise<Result>
+  /** Remove the matching name and function, if present. */
+  off: ListenerAction<void>
   /**
-   * Observe each exec event synchronously in registration order, before `onEvent` and tools.
-   * Return an idempotent unsubscribe function. Additions start with the next event.
-   * Closing the session or machine removes all listeners. Snapshots omit them.
+   * Observe an exec effect by type or use `event` for all effects.
+   * Return an idempotent unsubscribe function for this registration only.
+   * Each name and function pair runs once in registration order before `onEvent` and tools.
+   * Additions start with the next event. Closing clears listeners. Snapshots omit them.
    */
-  listen(listener: (event: CellEvent) => void): () => void
+  on: ListenerAction<() => void>
+  /** Alias for `off`. */
+  removeEventListener: ListenerAction<void>
   /** Copy the realm while idle, paused or waiting. */
   snapshot(): Uint8Array
   /** Begin a manual turn. Another turn must wait until this one ends. */

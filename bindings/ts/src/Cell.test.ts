@@ -5,7 +5,15 @@
 import * as Sync from 'node:fs'
 import * as Fs from 'node:fs/promises'
 import * as Host from 'node:os'
-import { type Cell, type FileRequest, type Json, Os, type Sandbox, type Session } from 'zembed'
+import {
+  type Cell,
+  type CellEvent,
+  type FileRequest,
+  type Json,
+  Os,
+  type Sandbox,
+  type Session,
+} from 'zembed'
 import { javascript } from 'zembed/programs'
 
 // Each case owns its realm, even when several cases share an image and host policy.
@@ -586,12 +594,17 @@ describe('sessions', () => {
       ],
     })
     const session = os.js.session.create()
-    const first = session.listen((event) => log.push(`first:${event.type}`))
-    const second = session.listen((event) => {
+    const first = (event: CellEvent) => log.push(`first:${event.type}`)
+    const second = (event: CellEvent) => {
       log.push(`second:${event.type}`)
-      second()
-      session.listen((next) => log.push(`late:${next.type}`))
-    })
+      session.off('event', second)
+      session.on('event', (next) => log.push(`late:${next.type}`))
+    }
+    const stop = session.on('event', first)
+    const stopText = session.on('text', (event) => log.push(`text:${event.text}`))
+    session.addEventListener('event', first)
+    session.addEventListener('event', second)
+    session.addEventListener('tool', (event) => log.push(`tool:${event.name}`))
     try {
       expect(
         await session.exec({
@@ -599,9 +612,14 @@ describe('sessions', () => {
           source: 'text(await tools.echo(42))',
         }),
       ).toStrictEqual({ output: [{ text: '42', type: 'text' }], status: 'done', stored: {} })
-      first()
-      first()
+      session.removeEventListener('event', first)
+      const detach = session.addEventListener('event', first)
+      stop()
       await session.exec({ source: 'store("x", 1)' })
+      detach()
+      detach()
+      stopText()
+      await session.exec({ source: 'text(2)' })
       const restored = os.js.session.restore({ snapshot: session.snapshot() })
       try {
         await restored.exec({ source: 'text(1)' })
@@ -611,18 +629,22 @@ describe('sessions', () => {
       expect(log).toStrictEqual([
         'first:tool',
         'second:tool',
+        'tool:echo',
         'turn:tool',
         'dispatch',
         'first:text',
+        'text:42',
         'late:text',
         'turn:text',
         'late:store',
+        'first:store',
+        'late:text',
       ])
     } finally {
       session.close()
     }
-    second()
-    expect(() => session.listen(() => {})).toThrow('closed')
+    session.removeEventListener('event', second)
+    expect(() => session.on('text', first)).toThrow('closed')
   })
 
   test('keeps a closure and storage across languages, waits and idle checkpoints', async () => {

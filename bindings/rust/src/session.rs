@@ -153,8 +153,12 @@ pub struct Session<'r> {
 impl Session<'_> {
     /// Observe exec events in registration order before the turn hook and tools.
     /// Drop the guard to detach. Snapshots omit listeners and the session owns their captures.
-    pub fn listen(&mut self, listener: impl FnMut(&Event) + Send + 'static) -> crate::Subscription {
-        self.listeners.add(Box::new(listener))
+    pub fn on(
+        &mut self,
+        kind: crate::EventKind,
+        listener: impl FnMut(&Event) + Send + 'static,
+    ) -> crate::Subscription {
+        self.listeners.add(kind, Box::new(listener))
     }
 
     /// Drive one turn with the runtime's tools. `stored` contains only this turn's writes.

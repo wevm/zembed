@@ -84,15 +84,16 @@ fn events(os: sdk.Os) !void {
     defer session.deinit();
 
     // Listen to the call and its output without replacing the echo tool.
-    const id = try session.listen(&log, Log.first);
-    _ = try session.listen(&log, Log.second);
+    const id = try session.on(.text, &log, Log.first);
+    const all = try session.on(.all, &log, Log.second);
+    defer session.off(all);
     var pair = try session.exec(.{ .source = "text(await tools.echo(42))" });
     defer pair.deinit();
-    session.unlisten(id);
-    session.unlisten(id);
+    session.off(id);
+    session.off(id);
     var next = try session.exec(.{ .source = "text(1)" });
     defer next.deinit();
-    if (!std.mem.eql(u8, log.bytes[0..log.len], "ABabb")) return error.Unexpected;
+    if (!std.mem.eql(u8, log.bytes[0..log.len], "Babb")) return error.Unexpected;
 }
 
 fn sessions(os: sdk.Os, init: std.process.Init) !void {

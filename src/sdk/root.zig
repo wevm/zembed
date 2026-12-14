@@ -257,12 +257,27 @@ pub const Call = struct {
 };
 pub const Image = struct { data_url: []const u8, detail: []const u8 };
 pub const Output = union(enum) { text: []const u8, image: Image };
+/// Select all session effects or one kind of call, output or state change.
+pub const EventKind = enum { all, image, store, text, timer, timer_cleared, tool, yield };
 pub const Event = union(enum) {
     call: Call,
     output: Output,
     store: Stored,
     cleared: u32,
     yield,
+
+    fn kind(event: Event) EventKind {
+        return switch (event) {
+            .call => |call| if (call.timer_ms != null) .timer else .tool,
+            .output => |item| switch (item) {
+                .image => .image,
+                .text => .text,
+            },
+            .store => .store,
+            .cleared => .timer_cleared,
+            .yield => .yield,
+        };
+    }
 };
 /// The full diagnostic includes the message and guest frames when the VM supplies them.
 pub const Failure = struct {
@@ -506,14 +521,16 @@ pub const Session = struct {
 
     const Listener = struct {
         id: u64,
+        kind: EventKind,
         context: ?*anyopaque,
         notify: *const fn (?*anyopaque, Event) void,
     };
 
     /// Observe exec events in registration order before the host hook and tools.
-    /// Borrow context until unlisten or deinit. Event slices last only for the call.
-    pub fn listen(
+    /// Borrow context until off or deinit. Event slices last only for the call.
+    pub fn on(
         self: *Session,
+        kind: EventKind,
         context: ?*anyopaque,
         notify: *const fn (?*anyopaque, Event) void,
     ) Error!u64 {
@@ -523,6 +540,7 @@ pub const Session = struct {
         const id = self.next_id;
         try self.listeners.append(self.cell.runtime.allocator, .{
             .id = id,
+            .kind = kind,
             .context = context,
             .notify = notify,
         });
@@ -531,7 +549,7 @@ pub const Session = struct {
     }
 
     /// Remove one registration on this session, even during delivery. Ignore stale ids.
-    pub fn unlisten(self: *Session, id: u64) void {
+    pub fn off(self: *Session, id: u64) void {
         for (self.listeners.items, 0..) |listener, i| {
             if (listener.id != id) continue;
             _ = self.listeners.orderedRemove(i);
@@ -543,11 +561,13 @@ pub const Session = struct {
     fn emit(self: *Session, event: Event) void {
         // A listener may remove itself or append a listener for the next event.
         const end = self.next_id;
+        const kind = event.kind();
         self.cursor = 0;
         while (self.cursor < self.listeners.items.len) {
             const listener = self.listeners.items[self.cursor];
             if (listener.id >= end) break;
             self.cursor += 1;
+            if (listener.kind != .all and listener.kind != kind) continue;
             listener.notify(listener.context, event);
         }
     }
