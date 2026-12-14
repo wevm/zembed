@@ -450,7 +450,11 @@ describe('request', () => {
     const child = Child.spawn(
       process.execPath,
       ['--import', './scripts/resolve.ts', 'test/NetworkChild.ts', file, String(endpoint.port)],
-      { timeout: 4000 },
+      {
+        // Raw Node offsets differ from Vitest's transformed modules. Isolate crash artifacts.
+        env: { NODE_V8_COVERAGE: process.env.NODE_V8_COVERAGE ? directory.path : '' },
+        timeout: 4000,
+      },
     )
     endpoint.server.once('request', () => child.kill('SIGKILL'))
     expect(await once(child, 'exit')).toStrictEqual([null, 'SIGKILL'])

@@ -303,7 +303,12 @@ describe('restore', () => {
       const child = Child.spawnSync(
         process.execPath,
         ['--import', './scripts/resolve.ts', 'test/RecoveryKill.ts', path, cut],
-        { encoding: 'utf8', timeout: 5000 },
+        {
+          encoding: 'utf8',
+          // Raw Node offsets differ from Vitest's transformed modules. Isolate crash artifacts.
+          env: { NODE_V8_COVERAGE: process.env.NODE_V8_COVERAGE ? dir : '' },
+          timeout: 5000,
+        },
       )
       expect(child.signal, child.stderr).toBe('SIGKILL')
       using db = new Sqlite.DatabaseSync(path)
