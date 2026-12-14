@@ -77,6 +77,7 @@ impl Os {
             owner,
             base: Version {
                 machine: Arc::downgrade(&self.fs.shared),
+                incarnation: self.fs.incarnation,
                 revision: snapshot.revision,
             },
             snapshot: Mutex::new(Some(snapshot.data)),
@@ -103,6 +104,7 @@ impl Os {
                 0 => Ok(Apply::Committed {
                     version: Version {
                         machine: changes.base.machine.clone(),
+                        incarnation: changes.base.incarnation,
                         revision: reply.revision,
                     },
                 }),

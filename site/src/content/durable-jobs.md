@@ -20,7 +20,7 @@ const decoder = new TextDecoder()
 console.log(decoder.decode((await os.getJob('copy')).stdout)) // A
 await os.suspend()
 
-const next = await Os.restore({ grants: 3, store })
+const next = await Os.restoreStored({ grants: 3, store })
 console.log(decoder.decode((await next.wait('copy')).stdout)) // AB
 db.close()
 ```
@@ -42,7 +42,7 @@ await parent.spawn({ id: 'copy', name: 'pipe', stdin: Uint8Array.of(65, 66) })
 for (let i = 0; i < 5; i++) await parent.step()
 const child = await parent.fork({ id: 'branch', fuel: 6, grants: 3 })
 await child.suspend()
-const next = await Os.restore({ id: 'branch', grants: 3, store })
+const next = await Os.restoreStored({ id: 'branch', grants: 3, store })
 console.log(await next.wait('copy')) // Limited at six units with A.
 console.log(await parent.wait('copy')) // Exited at twelve units with AB.
 ```
@@ -53,7 +53,7 @@ The host must authorize both machine IDs and cap the number of branches. Each br
 
 Use a persistent SQLite file instead of `:memory:`. Reserve the connection for the adapter. Keep the same tenant and machine ID across restarts. The machine ID defaults to `default`.
 
-After a crash, authorize replacement separately before passing `takeover: true` to `Os.restore`. A lost reservation still costs one fuel unit. A lower ceiling never refunds work. If an admission reply disappears, call `getJob` with the original job ID instead of repeating `spawn`.
+After a crash, authorize replacement separately before passing `takeover: true` to `Os.restoreStored`. A lost reservation still costs one fuel unit. A lower ceiling never refunds work. If an admission reply disappears, call `getJob` with the original job ID instead of repeating `spawn`.
 
 Discard the old owner after release, a failed publication or `ownership-lost`. Never restore a backup over a live store. A custom store must authenticate its tenant, protect checkpoint integrity and atomically compare and replace one head with a fresh token.
 
@@ -61,7 +61,7 @@ Discard the old owner after release, a failed publication or `ownership-lost`. N
 
 Installing programs grants no host authority. Stored jobs cannot open host files, read the environment, contact the network or dispatch callbacks. The store itself belongs to the host. Never pass the store or takeover policy to guest code.
 
-Do not substitute a shell, private fork, mounted workspace or JavaScript cell for this registry. These require separate continuations and explicit resource grants. An existing cell still needs its own effect journal.
+`Os.restore` claims [private files](#stores) and edit receipts, not a job checkpoint. Use `Os.restoreStored` for a stored job. An existing JavaScript cell still needs its own effect journal.
 
 The [Zig](https://github.com/wevm/zembed/blob/main/examples/recovery.zig), [Rust](https://github.com/wevm/zembed/blob/main/bindings/rust/examples/recovery.rs) and [TypeScript](https://github.com/wevm/zembed/blob/main/bindings/ts/examples/recovery.ts) examples exchange the same checkpoint. `create` writes the released head to stdout. `resume` reads it from stdin and prints `AB`.
 

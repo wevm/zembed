@@ -73,7 +73,7 @@ fn rust(b: *Build, toolchain: *Step) void {
     const build = command(b, &.{
         "cargo", "build", "--locked", "--release", "--target", target,
     });
-    for ([_][]const u8{ "cell", "files", "fork", "jobs", "mounts", "network" }) |name| {
+    for ([_][]const u8{ "cell", "files", "fork", "jobs", "mounts", "network", "store" }) |name| {
         native.dependOn(&command(b, &.{ "cargo", "run", "--locked", "--example", name }).step);
         build.addArgs(&.{ "--example", name });
     }
@@ -179,6 +179,13 @@ fn hosts(b: *Build, wasm_opt: []const u8, toolchain: *Step) void {
     crash.step.dependOn(&build.step);
     const crashes = b.step("test:crash", "Check Code Mode recovery and private file isolation");
     crashes.dependOn(&crash.step);
+    const recovery = command(b, &.{ "node", "tests/sdk/store.ts" });
+    recovery.step.dependOn(&build.step);
+    recovery.step.dependOn(&b.top_level_steps.get("sdk-store").?.step);
+    const peer = command(b, &.{ "cargo", "build", "--locked", "--features", "sqlite", "--example", "store_parity" });
+    peer.step.dependOn(toolchain);
+    recovery.step.dependOn(&peer.step);
+    crashes.dependOn(&recovery.step);
     const isolation = command(b, &.{
         "node", "--import", "./bindings/ts/scripts/resolve.ts", "specs/core/003-files/dst/crash.ts",
     });

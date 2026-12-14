@@ -4,15 +4,15 @@ How much state must a store replace atomically after a one-byte edit? A checkpoi
 the new workspace with the execution state and receipts that produced it. Most file data
 remains unchanged.
 
-In the SQLite prototype, a crash before commit leaves the old head intact.
+Use one transaction for a small change. For a large change, stage bulk data first.
+In both cases, a crash before the final commit leaves the old head intact.
 
 ```text
 One byte changes: A -> B                       Reopen after a crash
                                                --------------------
-Stage new page, leaf and root ----------------> token 1: A, no receipt
-               |
-               v
     +-- one transaction --+
+    | insert page, leaf   |
+    | and root            |-------------------> token 1: A, no receipt
     | replace head        |
     |   (before witness) -+-------------------> token 1: A, no receipt
     | record winner at 1  |
@@ -29,13 +29,33 @@ A single serialized machine makes replacement easy but charges every small edit 
 unchanged bytes. Independent mutable rows permit cheap changes but can leave a new file length
 beside old data. A transaction over every object also ties every driver to one database.
 
-The proposed store stages immutable blocks under their digests. A small record, the head,
-identifies the selected roots and the job state. One transaction checks the previous token
-and installs the new head. A crash before that decision can strand blocks without publishing them.
+The store keeps immutable blocks under their digests. A small record, the head, selects the
+roots. A local database can insert the last batch in the transaction that checks the previous
+token and installs the head. A separate object service must finish the upload first.
 
 This design moves work to reclamation. Keep old blocks while a checkpoint, branch or open
 file can still reach them. Revisit the split for tiny machines if hashing and retaining
 references costs more than replacing the whole record.
+
+## Save progress without exposing an unfinished edit
+
+Suppose a job edits `A` to `B`, then waits on a tool. A proposed job checkpoint selects two
+roots. Readers still see `A`. The continuation sees `B`. On normal exit the driver publishes
+`B` with the terminal receipt. If cancellation wins, it retains `A` with that receipt.
+
+An idle edit needs only the published root and its own receipt. A later claim changes the
+owner, not the file version. A retry can still refer to the original volume and revision.
+Look up the authorized request before rejecting a stale revision.
+
+An in-memory owner can overwrite its exclusive page. A stored owner must isolate the candidate
+until the store acknowledges publication. Otherwise a refused commit can expose bytes that the
+next owner cannot recover. A short read cannot establish the integrity of the other root.
+
+## Keep transfers independent of edits
+
+Start with separate pages. A pack groups adjacent pages for transfer. A changed page can
+replace one reference without a chain of deltas. Even one surviving reference keeps the
+entire pack alive. Revisit packs only if faster restores pay for retained bytes and repacking.
 
 ## The current head cannot identify an earlier winner
 
@@ -61,6 +81,12 @@ from publishing its private root. Only the destination can prevent that driver f
 an already accepted write. The [handoff paper](../../004-handoff/research/) covers the resulting pause.
 
 ## Evidence
+
+### Commit count and read density
+
+The [publication study](evidence/publication.md) compares five layouts. With the same WAL
+volume, one transaction reduced median preparation and publication from 615 to 413 µs.
+Packs won all 14 paired reads at 12 changes per group, but only two at 31.
 
 ### A small edit and an interrupted publication
 

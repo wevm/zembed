@@ -41,14 +41,14 @@ fn released_pipeline_keeps_its_charge_and_receipt() -> Result<(), Error> {
     assert_eq!(machine.step(), Err(Error::OwnershipLost));
     assert_eq!(machine.get_job("copy"), Err(Error::OwnershipLost));
     assert_eq!(
-        Os::restore(&store, Options::default(), Claim::Released).err(),
+        Os::restore_stored(&store, Options::default(), Claim::Released).err(),
         Some(Error::PermissionDenied)
     );
 
-    let mut owner = Os::restore(&store, options, Claim::Released)?;
+    let mut owner = Os::restore_stored(&store, options, Claim::Released)?;
     assert_eq!(owner.get_job("copy")?, checkpoint);
     assert_eq!(
-        Os::restore(&store, options, Claim::Released).err(),
+        Os::restore_stored(&store, options, Claim::Released).err(),
         Some(Error::Busy)
     );
     let receipt = owner.wait("copy")?;
@@ -57,10 +57,10 @@ fn released_pipeline_keeps_its_charge_and_receipt() -> Result<(), Error> {
     assert!(receipt.fuel > checkpoint.fuel);
     assert_eq!(owner.wait("copy")?, receipt);
     assert_eq!(owner.spawn(COPY), Err(Error::Busy));
-    let mut reader = Os::restore(&store, options, Claim::Released)?;
+    let mut reader = Os::restore_stored(&store, options, Claim::Released)?;
     assert_eq!(owner.get_job("copy"), Err(Error::OwnershipLost));
     assert_eq!(reader.wait("copy")?, receipt);
-    let mut next = Os::restore(&store, options, Claim::Released)?;
+    let mut next = Os::restore_stored(&store, options, Claim::Released)?;
     assert_eq!(reader.wait("copy"), Err(Error::OwnershipLost));
     assert_eq!(next.wait("copy")?, receipt);
     Ok(())
@@ -76,7 +76,7 @@ fn takeover_fences_old_publications_and_retains_cancellation() -> Result<(), Err
     };
     let mut stale = Os::create_stored(&store, options)?;
     assert_eq!(
-        Os::restore(&store, Options::default(), Claim::Takeover).err(),
+        Os::restore_stored(&store, Options::default(), Claim::Takeover).err(),
         Some(Error::NotFound)
     );
     assert_eq!(stale.spawn(COPY), Err(Error::PermissionDenied));
@@ -84,7 +84,7 @@ fn takeover_fences_old_publications_and_retains_cancellation() -> Result<(), Err
         name: "cat",
         ..COPY
     })?;
-    let mut owner = Os::restore(&store, options, Claim::Takeover)?;
+    let mut owner = Os::restore_stored(&store, options, Claim::Takeover)?;
     assert_eq!(stale.step(), Err(Error::OwnershipLost));
     assert_eq!(stale.wait("copy"), Err(Error::OwnershipLost));
     owner.cancel()?;
@@ -129,7 +129,7 @@ fn scope_survives_wider_requests_and_restore() -> Result<(), Error> {
     machine.step()?;
     machine.suspend()?;
     assert_eq!(
-        Os::restore(
+        Os::restore_stored(
             &store,
             Options {
                 grants: 0,
@@ -140,7 +140,7 @@ fn scope_survives_wider_requests_and_restore() -> Result<(), Error> {
         .err(),
         Some(Error::PermissionDenied)
     );
-    let mut resumed = Os::restore(&store, options, Claim::Released)?;
+    let mut resumed = Os::restore_stored(&store, options, Claim::Released)?;
     let receipt = resumed.wait("copy")?;
     assert_eq!(receipt.status, Status::Limited);
     assert_eq!(receipt.fuel, 2);
@@ -264,7 +264,7 @@ fn rejected_restrictions_do_not_publish() -> Result<(), Error> {
 fn fork_fences_a_replaced_owner_even_with_identical_bytes() -> Result<(), Error> {
     let store = MemoryStore::default();
     let mut stale = Os::create_stored(&store, Options::default())?;
-    let mut owner = Os::restore(&store, Options::default(), Claim::Takeover)?;
+    let mut owner = Os::restore_stored(&store, Options::default(), Claim::Takeover)?;
     let options = Options {
         id: "child",
         ..Options::default()
@@ -272,7 +272,7 @@ fn fork_fences_a_replaced_owner_even_with_identical_bytes() -> Result<(), Error>
     assert_eq!(stale.fork(options).err(), Some(Error::OwnershipLost));
     assert_eq!(store.load("child")?, None);
     let mut child = owner.fork(options)?;
-    let _next = Os::restore(&store, options, Claim::Takeover)?;
+    let _next = Os::restore_stored(&store, options, Claim::Takeover)?;
     assert_eq!(
         child.scope(Scope { grants: 0, fuel: 1 }),
         Err(Error::OwnershipLost)
@@ -315,10 +315,10 @@ fn lost_reservation_consumes_the_last_fuel() -> Result<(), Error> {
     assert_eq!(machine.step(), Err(Error::Storage));
     assert_eq!(machine.get_job("copy"), Err(Error::OwnershipLost));
     assert_eq!(
-        Os::restore(&store, options, Claim::Released).err(),
+        Os::restore_stored(&store, options, Claim::Released).err(),
         Some(Error::Busy)
     );
-    let mut owner = Os::restore(
+    let mut owner = Os::restore_stored(
         &store,
         Options {
             fuel: 100,
@@ -381,7 +381,7 @@ fn invalid_names_commands_and_heads_do_not_publish() -> Result<(), Error> {
         Exchange::Stored(1)
     );
     assert_eq!(
-        Os::restore(&bad, options, Claim::Takeover).err(),
+        Os::restore_stored(&bad, options, Claim::Takeover).err(),
         Some(Error::Storage)
     );
     assert_eq!(bad.load(machine.id())?.ok_or(Error::NotFound)?.token, 1);

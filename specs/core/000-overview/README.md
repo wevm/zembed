@@ -19,7 +19,8 @@ Each `os.js.exec` starts a fresh cell. A scope or run can remove names and lower
 limits. Closing the owner cancels active runs and invalidates its views.
 
 The harness can seed `/work`, narrow read and write roots and edit observed lines across views.
-The tree lives in memory for one owner. Installing `fs()` grants no JavaScript callbacks.
+By default the tree lives for one owner. A [store](../005-store/README.md) keeps private files
+and edit receipts across owners. Installing `fs()` grants no JavaScript callbacks.
 
 Only the owner can create [sessions](../001-kernel/README.md#javascript-sessions) or drive
 manual cells through `os.js`. A cell snapshot records the JavaScript computation alone.

@@ -276,6 +276,22 @@ describe('edit', () => {
     expect((await os.fs.readText({ path, startLine: 6004 })).lineCount).toBe(0)
   })
 
+  test('replaces only exact matches after a long shared prefix', async () => {
+    // Both suffixes have fingerprint 68336635 in base 16777619 modulo 2^32.
+    const prefix = 'a'.repeat(7333)
+    const oldText = prefix + '1220lnd'
+    const keep = 'a'.repeat(131072) + '12i6ueu'
+    await using os = await Os.create({
+      files: { '/work/log': `${keep}:${oldText}:${oldText}` },
+      programs: [fs()],
+    })
+    const { file } = await os.fs.readText({ path: 'log' })
+    if (!file.whole) throw Error('Expected the whole file.')
+    const result = await os.fs.edit({ file, newText: '雪', oldText, replaceAll: true })
+    expect(result.status).toBe('committed')
+    expect((await os.fs.readText({ path: 'log' })).text).toBe(`${keep}:雪:雪`)
+  })
+
   test('checks machine identity, freshness, range and coverage before changing bytes', async () => {
     const path = 'a'
     await using os = await Os.create({ files: { '/work/a': 'aaa\naaa' }, programs: [fs()] })

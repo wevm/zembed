@@ -5,6 +5,7 @@ pub mod mount;
 pub mod net;
 pub mod python;
 pub mod shell;
+pub use crate::native::Store;
 use crate::{
     Call, Cell, Error, Event, ExecOptions, Language, Output, Status, Tool, ToolError, Value, native,
 };
@@ -22,7 +23,7 @@ use std::{
 /// Register each program once. Only JavaScript installs guest callbacks.
 pub struct Program(ProgramKind);
 
-type InstallFiles = fn(Arc<Shared>, Create) -> Result<files::Files, HostError>;
+type InstallFiles = fn(Arc<Shared>, Create, bool) -> Result<files::Files, HostError>;
 
 enum ProgramKind {
     Command(String, jobs::Dispatch),
@@ -142,6 +143,11 @@ pub struct Limits {
 pub struct Create {
     /// One-hop transport and durable journal. No ambient transport.
     pub net: Option<Arc<dyn net::Host>>,
+    /// Host-owned storage for private files and edit receipts.
+    /// Stored machines require `fs` and support only optional JavaScript alongside it.
+    pub store: Option<Store>,
+    /// Machine name within the store. Defaults to `default` for stored owners.
+    pub id: Option<String>,
     /// Explicit registrations replace matching defaults. Lite installs only these programs.
     pub programs: Vec<Program>,
     /// Seed absolute paths under /work in order. Duplicate paths fail creation.
@@ -309,6 +315,22 @@ pub struct Receipt {
 /// Failure to admit or drive a run.
 #[derive(Debug, PartialEq, Eq)]
 pub enum HostError {
+    /// Create found a stored machine under this name.
+    AlreadyExists,
+    /// A stored object failed authentication or validation.
+    Corrupt,
+    /// A request skipped a sequence number.
+    Gap,
+    /// The saved request names different inputs.
+    Mismatch,
+    /// The store no longer selects this owner.
+    OwnershipLost,
+    /// A subsequent request replaced this receipt.
+    Retired,
+    /// The store refused the operation.
+    Storage,
+    /// The driver cannot establish whether publication succeeded.
+    Uncertain,
     /// Owner has closed.
     Closed,
     /// Missing or expanded permission.
@@ -605,6 +627,8 @@ impl Shared {
 
 /// Machine owner. Views share its tool registry and lifetime.
 pub struct Os {
+    /// The selected machine name, absent without a store.
+    pub id: Option<String>,
     /// The owner can also drive cells and persistent sessions.
     pub js: JavaScript,
 }
@@ -675,7 +699,14 @@ impl Os {
     /// # Errors
     /// Rejects empty tool names and invalid ceilings.
     pub fn create(options: Create) -> Result<Self, HostError> {
-        Self::install::<true>(options)
+        Self::install::<true>(options, false)
+    }
+
+    /// Claim private files and edit receipts. JavaScript starts fresh.
+    /// # Errors
+    /// Refuses missing, damaged or differently scoped machines.
+    pub fn restore(options: Create) -> Result<Self, HostError> {
+        Self::install::<true>(options, true)
     }
 
     /// Install only explicit programs. An empty list grants neither files nor JavaScript.
@@ -683,10 +714,29 @@ impl Os {
     /// # Errors
     /// Rejects duplicate programs, invalid grants and file options without a private volume.
     pub fn create_lite(options: Create) -> Result<Self, HostError> {
-        Self::install::<false>(options)
+        Self::install::<false>(options, false)
     }
 
-    fn install<const DEFAULTS: bool>(mut options: Create) -> Result<Self, HostError> {
+    /// Claim a stored volume with explicit programs only.
+    /// # Errors
+    /// Requires a store, a filesystem and the original grants.
+    pub fn restore_lite(options: Create) -> Result<Self, HostError> {
+        Self::install::<false>(options, true)
+    }
+
+    fn install<const DEFAULTS: bool>(
+        mut options: Create,
+        restore: bool,
+    ) -> Result<Self, HostError> {
+        if (restore && !options.files.is_empty())
+            || (options.store.is_none() && (restore || options.id.is_some()))
+        {
+            return Err(HostError::Unsupported);
+        }
+        let id = options
+            .store
+            .as_ref()
+            .map(|_| options.id.get_or_insert_with(|| "default".into()).clone());
         let mut commands = BTreeMap::new();
         let mut names = Vec::new();
         let mut js = None;
@@ -726,6 +776,21 @@ impl Os {
         }
         if DEFAULTS {
             files.get_or_insert(files::Files::install);
+        }
+        // Only the private file grants participate in the authenticated storage binding.
+        if id.is_some()
+            && (files.is_none()
+                || py
+                || shell.is_some()
+                || !commands.is_empty()
+                || options.mount.is_some()
+                || options.net.is_some()
+                || options
+                    .permissions
+                    .as_ref()
+                    .is_some_and(|p| !p.net.is_empty()))
+        {
+            return Err(HostError::Unsupported);
         }
         let mount = options.mount.take();
         if let Some(registration) = &mount {
@@ -782,12 +847,12 @@ impl Os {
                 .collect(),
             active: Mutex::default(),
         });
-        let fs = if let Some(install) = files.or(shell) {
-            install(Arc::clone(&shared), options)?
-        } else {
-            files::Files::disabled(Arc::clone(&shared))
+        let fs = match files.or(shell) {
+            Some(install) => install(Arc::clone(&shared), options, restore)?,
+            None => files::Files::disabled(Arc::clone(&shared)),
         };
         Ok(Self {
+            id,
             js: JavaScript {
                 view: View::new(fs, grants, mount.map(Arc::new)),
                 limits,

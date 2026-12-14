@@ -12,8 +12,9 @@ import type {
   Scan,
 } from '../Files.js'
 import type { Changes, Entry, Owner } from '../Forks.js'
-import { HostError, type Limits } from '../Os.js'
+import { HostError, type Limits, type Store } from '../Os.js'
 import type { Inspection, Reason, Shell } from '../Shell.js'
+import type * as Stored from './Stored.js'
 import * as Wasm from './Wasm.js'
 
 const encoder = new TextEncoder()
@@ -46,16 +47,24 @@ const op = {
   diff: 42,
   apply: 43,
 } as const
-const errors = [
-  'denied',
-  'limit',
-  'invalid-path',
-  'invalid-range',
-  'invalid-text',
-  'unsupported',
-  'not-found',
-  'syntax',
-] as const
+const errors: Readonly<Record<number, HostError['code']>> = {
+  4: 'denied',
+  5: 'limit',
+  6: 'invalid-path',
+  7: 'invalid-range',
+  8: 'invalid-text',
+  9: 'unsupported',
+  10: 'not-found',
+  11: 'syntax',
+  32: 'already-exists',
+  33: 'corrupt',
+  34: 'gap',
+  35: 'mismatch',
+  36: 'ownership-lost',
+  37: 'retired',
+  38: 'storage',
+  39: 'uncertain',
+}
 
 type Exports = {
   memory: WebAssembly.Memory
@@ -74,6 +83,7 @@ type Request = {
   a?: Bytes
   b?: Bytes
   file?: File
+  retry?: { sequence: number; stream: string } | undefined
   revision?: number
   start?: number
   end?: number
@@ -85,6 +95,7 @@ type Machine = {
   input?: Input | undefined
   name?: Uint8Array | undefined
   reply?: Uint32Array | undefined
+  stored?: Stored.Driver
   upload?: Uint8Array | undefined
   wasm: Exports | undefined
 }
@@ -201,6 +212,19 @@ function call(machine: Machine, request: Request) {
   const whole = file ? file.whole : (request.whole ?? false)
   if (typeof whole !== 'boolean') throw new HostError('invalid-range')
   const expected = file ? revisionOf(machine, file.version) : (request.revision ?? 0)
+  const retry = request.retry
+  if (
+    retry !== undefined &&
+    (!retry ||
+      !machine.stored ||
+      typeof retry.stream !== 'string' ||
+      retry.stream.length > 255 ||
+      !Number.isInteger(retry.sequence) ||
+      retry.sequence < 1 ||
+      retry.sequence > max)
+  )
+    throw new HostError('unsupported')
+  const stream = retry && encoder.encode(text(retry.stream))
   const upload =
     typeof a !== 'string' &&
     lengthOf(a) >= 32 << 10 &&
@@ -209,12 +233,13 @@ function call(machine: Machine, request: Request) {
       : undefined
   const { handle, wasm } = machine
   if (!wasm) throw new HostError('closed')
-  const size = (upload ? 0 : capacity(a)) + capacity(b)
+  const size = (upload ? 0 : capacity(a)) + capacity(b) + (stream?.length ?? 0)
   const input = prepare(machine, { access, path, size, wasm })
   const { end: aAt, pathAt, readAt, slab, writeAt } = input
   const ptr = slab.byteOffset
   const bAt = a && !upload ? put(slab, { at: aAt, data: a }) : aAt
   const stop = b ? put(slab, { at: bAt, data: b }) : bAt
+  if (stream) slab.set(stream, stop)
   if (upload) machine.upload = upload
   try {
     const reply =
@@ -238,6 +263,9 @@ function call(machine: Machine, request: Request) {
         ptr + bAt,
         stop - bAt,
         0, // Wasm gathers disjoint runs into the volume's scratch buffer.
+        stream ? ptr + stop : 0,
+        stream?.length ?? 0,
+        retry?.sequence ?? 0,
       ) >>> 0
     if (!machine.reply?.length || machine.reply.byteOffset !== reply)
       machine.reply = new Uint32Array(wasm.memory.buffer, reply, 9)
@@ -247,7 +275,7 @@ function call(machine: Machine, request: Request) {
   const words = machine.reply
   const status = words[0]!
   if (request.op === op.patch && status === 16) return words
-  if (status >= 4) throw new HostError(errors[status - 4] ?? 'unsupported')
+  if (status >= 4) throw new HostError(errors[status] ?? 'unsupported')
   return words
 }
 
@@ -422,7 +450,9 @@ function writes(machine: Machine, access: Access): Writes {
     },
     async edit(options) {
       if (
-        Object.keys(options).some((k) => !['file', 'oldText', 'newText', 'replaceAll'].includes(k))
+        Object.keys(options).some(
+          (k) => !['file', 'oldText', 'newText', 'replaceAll', 'request'].includes(k),
+        )
       )
         throw new HostError('unsupported')
       const { file, replaceAll = false } = options
@@ -430,6 +460,7 @@ function writes(machine: Machine, access: Access): Writes {
       const reply = call(machine, {
         access,
         op: replaceAll ? op.all : op.edit,
+        retry: options.request,
         file,
         path: text(file.path),
         a: text(options.oldText),
@@ -574,7 +605,7 @@ function shellCall(machine: Machine, request: shellCall.Request) {
   if (!wasm.zsh_call) throw new HostError('unsupported')
   const reply = wasm.zsh_call(handle, ptr, input.length) >>> 0
   const words = new Uint32Array(wasm.memory.buffer, reply, 9)
-  if (words[0]) throw new HostError(errors[words[0] - 4] ?? 'unsupported')
+  if (words[0]) throw new HostError(errors[words[0]] ?? 'unsupported')
   try {
     const json = decoder.decode(new Uint8Array(words.buffer, words[7]!, words[5]!))
     return JSON.parse(json) as unknown
@@ -630,8 +661,7 @@ function inspection(value: unknown): Inspection {
   return { commands, missing, reasons, supported }
 }
 
-function narrow(parent: { machine: Machine; access: Access }, options: Options) {
-  const { access, machine } = parent
+function narrow(access: Access, options: Options) {
   const { cwd, permissions } = options
   if (
     permissions !== undefined &&
@@ -641,19 +671,19 @@ function narrow(parent: { machine: Machine; access: Access }, options: Options) 
       Object.keys(permissions).some((k) => k !== 'read' && k !== 'write' && k !== 'net'))
   )
     throw new HostError('unsupported')
-  const next = {
+  return {
     cwd: cwd === undefined ? access.cwd : bytes(text(cwd)),
     read: permissions ? roots(permissions.read) : access.read,
     write: permissions ? roots(permissions.write) : access.write,
   }
-  call(machine, { access, op: op.scope, path: next.cwd, a: next.read, b: next.write })
-  return next
 }
 
 function view(machine: Machine, access: Access): View {
+  const fs = bind(machine, access)
   return {
-    fs: bind(machine, access),
+    fs: machine.stored ? machine.stored.wrap(fs) : fs,
     job(request) {
+      if (machine.stored) throw new HostError('unsupported')
       const { data, kind, path } = request
       try {
         if (kind === 'read') {
@@ -683,9 +713,12 @@ function view(machine: Machine, access: Access): View {
       return wasm.zsh_registered(ptr, input.length) === 1
     },
     scope(options) {
-      return view(machine, narrow({ access, machine }, options))
+      const next = narrow(access, options)
+      call(machine, { access, op: op.scope, path: next.cwd, a: next.read, b: next.write })
+      return view(machine, next)
     },
     shell(grants) {
+      if (machine.stored) throw new HostError('unsupported')
       return {
         async exec(options) {
           const reply = shellCall(machine, { access, execute: true, grants, options })
@@ -819,7 +852,10 @@ export async function create(
   options: Options & {
     files?: Readonly<Record<string, Bytes>>
     module?: WebAssembly.Module
+    claim: boolean
+    id: string | undefined
     shell: boolean
+    store: Store | undefined
   },
 ) {
   if (
@@ -827,20 +863,42 @@ export async function create(
     (!options.files || typeof options.files !== 'object' || Array.isArray(options.files))
   )
     throw new HostError('unsupported')
-  const module =
-    options.module ?? (await Wasm.compile(options.shell ? './zembed-sh.wasm' : './zembed-fs.wasm'))
+  const image = options.store ? './zembed-store.wasm' : './zembed-fs.wasm'
+  const module = options.module ?? (await Wasm.compile(options.shell ? './zembed-sh.wasm' : image))
   const machine = await open(module)
   const root = encoder.encode('/work')
   const initial = { cwd: root, read: root, write: root }
   try {
     for (const [path, a] of Object.entries(options.files ?? {}))
       call(machine, { access: initial, op: op.seed, path, a })
-    const access = narrow({ access: initial, machine }, options)
+    const access = narrow(initial, options)
+    if (options.store) {
+      const stored = await import('./Stored.js')
+      machine.input = undefined
+      machine.stored = await stored.open(machine.wasm!, {
+        access,
+        claim: options.claim,
+        errors,
+        handle: machine.handle,
+        id: options.id!,
+        store: options.store,
+      })
+      machine.binding = machine.stored.binding
+    }
+    call(machine, {
+      access: initial,
+      op: op.scope,
+      path: access.cwd,
+      a: access.read,
+      b: access.write,
+    })
+    if (machine.stored) await machine.stored.publish()
     const reviews = new WeakMap<Changes, Uint8Array>()
     function snapshot() {
       return record(call(machine, { access, op: op.snapshot, path: '' }))
     }
     const apply: Owner['apply'] = async (options) => {
+      if (machine.stored) throw new HostError('unsupported')
       const data = reviews.get(options?.changes)
       if (!machine.wasm) throw new HostError('closed')
       if (!data) return { status: 'conflict' }
@@ -851,8 +909,12 @@ export async function create(
     }
     return {
       apply,
-      close: () => close(machine),
+      async close() {
+        if (machine.stored) await machine.stored.close()
+        close(machine)
+      },
       async fork() {
+        if (machine.stored) throw new HostError('unsupported')
         return branch({ access, module, reviews }, snapshot())
       },
       view: view(machine, access),

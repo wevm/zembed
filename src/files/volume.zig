@@ -6,6 +6,7 @@ const blocks = @import("blocks.zig");
 pub const forks = @import("fork.zig");
 const patch = @import("patch.zig");
 const search = @import("search.zig");
+pub const storage = @import("storage.zig");
 const wasm = @import("builtin").cpu.arch.isWasm();
 const assert = std.debug.assert;
 const Allocator = std.mem.Allocator;
@@ -78,6 +79,17 @@ pub const Reply = struct {
     count: u32 = 0,
     whole: bool = false,
 };
+
+fn join(buf: *[max_path]u8, cwd: Bytes, name: Bytes) Error!Bytes {
+    if (name.len >= max_path or cwd.len >= max_path - name.len) return error.Limit;
+    const len = cwd.len + 1 + name.len;
+    assert(len <= buf.len);
+    assert(len > cwd.len);
+    @memcpy(buf[0..cwd.len], cwd);
+    buf[cwd.len] = '/';
+    @memcpy(buf[cwd.len + 1 .. len], name);
+    return buf[0..len];
+}
 
 fn canonical(path: Bytes) Error!void {
     if (path.len > max_path) return error.Limit;
@@ -211,9 +223,7 @@ pub const Volume = struct {
         } else {
             if (r.a.len == 0) return error.InvalidPath;
             var buf: [max_path]u8 = undefined;
-            const dest = if (r.a[0] == '/') r.a else std.fmt.bufPrint(&buf, "{s}/{s}", .{
-                access.cwd, r.a,
-            }) catch return error.Limit;
+            const dest = if (r.a[0] == '/') r.a else try join(&buf, access.cwd, r.a);
             try canonical(dest);
             // F5. Check the destination before looking up any of its entries.
             if (!allows(access.write, dest)) return error.Denied;
@@ -303,8 +313,7 @@ pub const Volume = struct {
         var buf: [max_path]u8 = undefined;
         while (patch.next(&input) catch return .{ .status = .invalid_patch }) |section| {
             if (staged.items.len == 256) return error.Limit;
-            const name = std.fmt.bufPrint(&buf, "{s}/{s}", .{ path, section.path }) catch
-                return error.Limit;
+            const name = try join(&buf, path, section.path);
             try canonical(name);
             if (!allows(access.write, name)) return error.Denied;
             const entry = self.names.getEntry(name) orelse return .{ .status = .no_match };
@@ -397,10 +406,20 @@ pub const Volume = struct {
 
     /// Reply data lasts until the next call. Names remain valid until volume teardown.
     pub fn apply(self: *Volume, access: Access, r: Request) Error!Reply {
-        switch (r.op) {
+        return self.applyMode(access, r, false);
+    }
+
+    /// The store codec publishes one file per proposal. Never run a tree mutation here.
+    pub fn applyStored(self: *Volume, access: Access, r: Request) Error!Reply {
+        if (@backingInt(r.op) > @backingInt(Operation.overwrite)) return error.Unsupported;
+        return self.applyMode(access, r, true);
+    }
+
+    fn applyMode(self: *Volume, access: Access, r: Request, comptime stored: bool) Error!Reply {
+        if (!stored) switch (r.op) {
             .read_handle, .dup, .close => return self.handle(access, r),
             else => {},
-        }
+        };
         if (r.op == .scope) {
             try subset(access.read, r.a);
             try subset(access.write, r.b);
@@ -420,28 +439,22 @@ pub const Volume = struct {
         }
         // Safe builds fill the whole scratch buffer. Skip it when the path already exists.
         if (std.debug.runtime_safety) {
-            if (!relative) return self.applyPath(access, r, r.path);
+            if (!relative) return self.applyPath(access, r, r.path, stored);
             const last = self.last.name;
             if (last.len == cwd.len + 1 + r.path.len and last[cwd.len] == '/' and
                 std.mem.startsWith(u8, last, cwd) and std.mem.eql(u8, last[cwd.len + 1 ..], r.path))
-                return self.applyPath(access, r, last);
+                return self.applyPath(access, r, last, stored);
         }
         var buf: [max_path]u8 = undefined;
-        const path = if (!relative) r.path else joined: {
-            const len = cwd.len + 1 + r.path.len;
-            @memcpy(buf[0..cwd.len], cwd);
-            buf[cwd.len] = '/';
-            @memcpy(buf[cwd.len + 1 .. len], r.path);
-            break :joined buf[0..len];
-        };
-        return self.applyPath(access, r, path);
+        const path = if (!relative) r.path else try join(&buf, cwd, r.path);
+        return self.applyPath(access, r, path, stored);
     }
 
-    fn applyPath(self: *Volume, access: Access, r: Request, path: Bytes) Error!Reply {
+    fn applyPath(self: *Volume, access: Access, r: Request, path: Bytes, comptime stored: bool) Error!Reply {
         const guarded = r.op == .edit or r.op == .all or r.op == .replace;
         const hit = std.mem.eql(u8, self.last.name, path);
         if (!hit) try canonical(path);
-        if (r.op == .glob or r.op == .grep or r.op == .patch) {
+        if (!stored and (r.op == .glob or r.op == .grep or r.op == .patch)) {
             if (!allows(access.read, path)) return error.Denied;
             if (!self.isDir(path)) return error.NotFound;
             if (r.op == .patch) return self.applyPatch(access, path, r);
@@ -470,7 +483,7 @@ pub const Volume = struct {
         } else null;
         if (reading) {
             const e = entry orelse return error.NotFound;
-            if (r.op == .open) return self.open(e);
+            if (!stored and r.op == .open) return self.open(e);
             var reply = try self.read(&self.files.items[e.slot], r);
             // Only a text observation needs an owned path on the far side of the bridge.
             if (r.op == .text) {
@@ -480,13 +493,13 @@ pub const Volume = struct {
             return reply;
         }
         if (self.revision == std.math.maxInt(u32)) return error.Limit;
-        if (r.op == .rm or r.op == .rename)
+        if (!stored and (r.op == .rm or r.op == .rename))
             return self.move(access, entry orelse return error.NotFound, r);
         if (r.op == .create and !blocks.validText(r.a)) return error.InvalidText;
         const name = if (entry) |e| existing: {
             if (r.op == .seed) return error.InvalidPath;
             if (r.op == .create or r.op == .put) return .{ .status = .conflict };
-            const status = try self.change(&self.files.items[e.slot], r);
+            const status = try self.change(&self.files.items[e.slot], r, stored);
             if (status != .ok) return .{ .status = status };
             break :existing e.name;
         } else missing: {
@@ -519,7 +532,27 @@ pub const Volume = struct {
         };
     }
 
-    fn change(self: *Volume, file: *blocks.File, r: Request) Error!Status {
+    // A receipt is not a grant. Check both rights even when the reference is stale.
+    pub fn authorizeEdit(self: *Volume, access: Access, path: Bytes) Error!Bytes {
+        try canonical(path);
+        if (!allows(access.read, path) or !allows(access.write, path)) return error.Denied;
+        const entry = self.names.getEntry(path) orelse return error.NotFound;
+        if (entry.value_ptr.* == directory) return error.InvalidPath;
+        return entry.key_ptr.*;
+    }
+
+    // An edit on a stored file must detach the changed pages even at equal width.
+    pub fn editStored(self: *Volume, name: Bytes, r: Request) Error!Reply {
+        assert(r.op == .edit or r.op == .all);
+        if (r.revision != self.revision) return .{ .status = .conflict };
+        if (self.revision == std.math.maxInt(u32)) return error.Limit;
+        const status = try self.change(&self.files.items[self.names.get(name).?], r, true);
+        if (status != .ok) return .{ .status = status };
+        self.revision += 1;
+        return .{ .path = name, .revision = self.revision };
+    }
+
+    fn change(self: *Volume, file: *blocks.File, r: Request, comptime stored: bool) Error!Status {
         if (r.op == .append) {
             try file.append(&self.space, r.a);
             return .ok;
@@ -540,22 +573,60 @@ pub const Volume = struct {
         }
         if (r.a.len == 0) return error.InvalidText;
         const window = try file.range(&self.space, r.start, r.end, .borrow);
-        const first = std.mem.find(u8, window, r.a) orelse return .no_match;
+        const first = find(window, r.a) orelse return .no_match;
         const rest = window[first + r.a.len ..];
-        if (std.mem.find(u8, rest, r.a) == null) {
-            const at = r.start + @as(u32, @intCast(first));
-            try file.edit(&self.space, at, r.a, r.b);
+        if (find(rest, r.a) == null) {
+            const at = r.start + first;
+            if (stored) {
+                try file.splice(&self.space, at, at + @as(u32, @intCast(r.a.len)), r.b);
+            } else try file.edit(&self.space, at, r.a, r.b);
             return .ok;
         }
         if (r.op != .all) return .ambiguous;
-        const count: u64 = std.mem.count(u8, window, r.a);
+        var count: u64 = 1;
+        var remaining = rest;
+        while (find(remaining, r.a)) |i| : (count += 1) remaining = remaining[i + r.a.len ..];
         const len = window.len - count * r.a.len + count * r.b.len;
         if (len > max_file) return error.Limit;
         const replacement = try self.space.gpa.alloc(u8, @intCast(len));
         defer self.space.gpa.free(replacement);
-        const replaced = std.mem.replace(u8, window, r.a, r.b, replacement);
-        assert(replaced == count);
+        var out = replacement;
+        remaining = window;
+        while (find(remaining, r.a)) |i| {
+            @memcpy(out[0..i], remaining[0..i]);
+            @memcpy(out[i..][0..r.b.len], r.b);
+            out = out[i + r.b.len ..];
+            remaining = remaining[i + r.a.len ..];
+        }
+        @memcpy(out, remaining);
         try file.overwrite(&self.space, .{ .bytes = replacement });
         return .ok;
     }
 };
+
+// ReleaseSmall compares long common prefixes byte by byte at each candidate.
+// Slide one fingerprint instead. Only exact byte equality can authorize an edit.
+fn find(bytes: Bytes, needle: Bytes) ?u32 {
+    assert(needle.len > 0);
+    assert(bytes.len <= max_file);
+    if (!wasm) return @intCast(std.mem.find(u8, bytes, needle) orelse return null);
+    if (bytes.len < needle.len) return null;
+    if (needle.len == 1)
+        return @intCast(std.mem.findScalar(u8, bytes, needle[0]) orelse return null);
+    const base = 16777619;
+    var power: u32 = 1;
+    var wanted: u32 = 0;
+    var hash: u32 = 0;
+    for (needle, 0..) |byte, i| {
+        wanted = wanted *% base +% byte;
+        hash = hash *% base +% bytes[i];
+        power *%= base;
+    }
+    var i: u32 = 0;
+    while (true) : (i += 1) {
+        const end = i + needle.len;
+        if (hash == wanted and std.mem.eql(u8, bytes[i..end], needle)) return i;
+        if (end == bytes.len) return null;
+        hash = hash *% base +% bytes[end] -% power *% bytes[i];
+    }
+}

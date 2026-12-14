@@ -138,7 +138,7 @@ export function memory(): Store {
  * const os = await Os.createStored({ grants: 1, store })
  * await os.spawn({ id: 'copy', name: 'cat', stdin: Uint8Array.of(65) })
  * await os.suspend()
- * const next = await Os.restore({ grants: 1, store })
+ * const next = await Os.restoreStored({ grants: 1, store })
  * await next.wait('copy')
  * ```
  */

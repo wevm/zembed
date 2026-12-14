@@ -4,19 +4,24 @@
 const std = @import("std");
 const files = @import("files");
 const shell = @import("shell");
+const storage = files.storage;
+const stores = @import("sdk").stores;
 const wasm = @import("builtin").cpu.arch.isWasm();
 const gpa = if (wasm) std.heap.wasm_allocator else std.heap.smp_allocator;
 // The Rust library also targets Wasm. Only the standalone module imports a byte copy.
 const standalone = wasm and @import("root") == @This();
-const with_shell = !standalone or @import("bridge_options").shell;
+const with_shell = !standalone or @import("config").shell;
+const stored = !standalone or @import("config").stored;
 extern "zfs" fn copy(dest: [*]u8, offset: u32, len: u32) void;
 
 const Handle = struct {
     volume: files.Volume,
+    owner: if (standalone) void else ?*stores.Owner = if (standalone) {} else null,
+    image: if (standalone and stored) ?storage.Image else void = if (standalone and stored) null else {},
     input: std.ArrayList(u8) = .empty,
     record: []u8 = &.{},
     output: if (with_shell) []const u8 else void = if (with_shell) "" else {},
-    reply: Result = undefined,
+    reply: Result = .{ .status = 9 },
 
     fn branch(h: *Handle, op: u32, access: files.Access, data: []const u8) files.Error!files.Reply {
         const forks = files.forks;
@@ -54,6 +59,11 @@ export fn zfs_open() ?*Handle {
 }
 
 export fn zfs_close(handle: *Handle) void {
+    if (!standalone) {
+        if (handle.owner) |owner| owner.deinit();
+    } else if (stored) {
+        if (handle.image) |*image| image.deinit();
+    }
     handle.volume.deinit();
     gpa.free(handle.record);
     handle.input.deinit(gpa);
@@ -92,6 +102,8 @@ fn script(handle: *Handle, input: []const u8) shell.Error![]const u8 {
     };
     defer parsed.deinit();
     const s = parsed.value;
+    // The shell writes directly to the tree, outside the store's publication protocol.
+    if (!standalone and handle.owner != null and s.files and s.execute) return error.Unsupported;
     const options: shell.Options = .{
         .source = s.source,
         .tree = if (s.files and s.execute) &handle.volume else null,
@@ -167,9 +179,16 @@ export fn zfs_call(
     b: [*]const u8,
     b_len: u32,
     reserve: if (standalone) ?*const files.Reserve else *const files.Reserve,
+    stream: ?[*]const u8,
+    stream_len: u32,
+    sequence: u32,
 ) *const Result {
-    if (op > @backingInt(files.Operation.overwrite) and op < @backingInt(files.Operation.glob)) {
-        h.reply = .{ .status = 9 };
+    const data = if (!standalone) a[0..a_len] else if (a) |ptr| ptr[0..a_len] else "";
+    const limited = if (standalone) stored else h.owner != null;
+    if (op > @backingInt(files.Operation.overwrite) and
+        (limited or op < @backingInt(files.Operation.glob) or stream != null))
+    {
+        h.reply.status = 9;
         return &h.reply;
     }
     const access: files.Access = .{
@@ -177,34 +196,34 @@ export fn zfs_call(
         .read = read[0..read_len],
         .write = write[0..write_len],
     };
-    const data = if (!standalone) a[0..a_len] else if (a) |ptr| ptr[0..a_len] else "";
-    const result = (if (op > @backingInt(files.Operation.close))
-        h.branch(op, access, data)
+    if (!(standalone and stored) and op > @backingInt(files.Operation.close))
+        return respond(h, h.branch(op, access, data));
+    const request: files.Request = .{
+        .op = @fromBackingInt(op),
+        .revision = revision,
+        .start = start,
+        .end = end,
+        .whole = whole != 0,
+        .path = path[0..path_len],
+        .a = data,
+        .b = b[0..b_len],
+        .upload = if (!wasm) {} else if (standalone and a == null)
+            .{ .len = a_len, .copy = copy }
+        else
+            null,
+        .output = if (standalone) .borrow else .{ .reserve = reserve },
+    };
+    const retry: ?storage.Request = if (stored and stream != null)
+        .{ .stream = stream.?[0..stream_len], .sequence = sequence }
     else
-        h.volume.apply(access, .{
-            .op = @fromBackingInt(op),
-            .revision = revision,
-            .start = start,
-            .end = end,
-            .whole = whole != 0,
-            .path = path[0..path_len],
-            .a = data,
-            .b = b[0..b_len],
-            .upload = if (!wasm) {} else if (standalone and a == null)
-                .{ .len = a_len, .copy = copy }
-            else
-                null,
-            .output = if (standalone) .borrow else .{ .reserve = reserve },
-        })) catch |err| {
-        h.reply = .{ .status = switch (err) {
-            error.Denied => 4,
-            error.Limit, error.OutOfMemory => 5,
-            error.InvalidPath => 6,
-            error.InvalidRange => 7,
-            error.InvalidText => 8,
-            error.Unsupported => 9,
-            error.NotFound => 10,
-        } };
+        null;
+    return respond(h, if (stored) apply(h, access, request, retry) else h.volume.apply(access, request));
+}
+
+fn respond(h: *Handle, response: storage.Error!files.Reply) *const Result {
+    const result = response catch |err| {
+        // Only the status carries meaning on failure.
+        h.reply.status = code(err);
         return &h.reply;
     };
     h.reply = .{
@@ -219,4 +238,141 @@ export fn zfs_call(
         .path = result.path.ptr,
     };
     return &h.reply;
+}
+
+fn apply(h: *Handle, access: files.Access, request: files.Request, retry: ?storage.Request) storage.Error!files.Reply {
+    if (!standalone) {
+        if (h.owner) |owner| return owner.apply(&h.volume, access, request, retry);
+    } else if (stored and request.op != .scope) {
+        if (h.image) |*image| return image.apply(&h.volume, access, request, retry);
+    }
+    if (retry != null) return error.Unsupported;
+    if (standalone) return h.volume.applyStored(access, request);
+    return h.volume.apply(access, request);
+}
+
+fn code(err: storage.Error) u32 {
+    return switch (err) {
+        error.Denied => 4,
+        error.Limit, error.OutOfMemory => 5,
+        error.InvalidPath => 6,
+        error.InvalidRange => 7,
+        error.InvalidText => 8,
+        error.Unsupported => 9,
+        error.NotFound => 10,
+        else => if (!stored) unreachable else switch (err) {
+            error.AlreadyExists => 32,
+            error.Corrupt => 33,
+            error.Gap => 34,
+            error.Mismatch => 35,
+            error.OwnershipLost => 36,
+            error.Retired => 37,
+            error.Storage => 38,
+            error.Uncertain => 39,
+            else => unreachable,
+        },
+    };
+}
+
+comptime {
+    if (!standalone) {
+        @export(&openStore, .{ .name = "zfs_store" });
+        @export(&closeStore, .{ .name = "zfs_store_close" });
+        @export(&attach, .{ .name = "zfs_attach" });
+    } else if (stored) {
+        @export(&begin, .{ .name = "zfs_begin" });
+        @export(&feed, .{ .name = "zfs_feed" });
+        @export(&inspect, .{ .name = "zfs_inspect" });
+        @export(&accept, .{ .name = "zfs_accept" });
+    }
+}
+
+// The Wasm driver supplies the key, nonce, name, grants and optional old head in one slab.
+fn begin(h: *Handle, id: u32, cwd: u32, read: u32, write: u32, restore: u32) callconv(.c) u32 {
+    const in = h.input.items;
+    const start = 48 + id;
+    const at = start + cwd;
+    const end = at + read;
+    h.image = storage.Image.init(gpa, in[0..32].*, in[32..48].*, in[48..start], .{
+        .cwd = in[start..at],
+        .read = in[at..end],
+        .write = in[end..][0..write],
+    }) catch |err| return code(err);
+    if (restore != 0) {
+        h.image.?.begin(in[end + write ..]) catch |err| return code(err);
+    } else h.image.?.create(&h.volume) catch |err| return code(err);
+    return 0;
+}
+
+fn feed(h: *Handle) callconv(.c) u32 {
+    h.image.?.feed(&h.volume, h.input.items) catch |err| return code(err);
+    return 0;
+}
+
+// Reuse the reply layout. The host copies every byte it needs before releasing the borrow.
+fn inspect(h: *Handle, index: u32) callconv(.c) *const Result {
+    const image = &h.image.?;
+    if (index < image.batch.items.len) {
+        const b = &image.batch.items[index];
+        h.reply = .{ .status = 0, .data = b.data.ptr, .len = @intCast(b.data.len), .path = &b.digest };
+    } else h.reply = .{
+        .status = if (image.need != null) 1 else 0,
+        .data = &image.envelope,
+        .len = image.pending,
+        .count = @intCast(image.batch.items.len),
+        .start = storage.max_batch,
+        .path = if (image.need) |*key| key else &image.machine,
+    };
+    return &h.reply;
+}
+
+fn accept(h: *Handle) callconv(.c) void {
+    h.image.?.accept();
+}
+
+extern fn getentropy([*]u8, u32) c_int;
+extern fn zembed_seed() u64;
+
+fn random(bytes: []u8) bool {
+    if (wasm) {
+        for (0..bytes.len / 8) |i| std.mem.writeInt(u64, bytes[i * 8 ..][0..8], zembed_seed(), .little);
+        return true;
+    }
+    if (@import("builtin").os.tag == .linux)
+        return std.os.linux.getrandom(bytes.ptr, bytes.len, 0) == bytes.len;
+    return getentropy(bytes.ptr, @intCast(bytes.len)) == 0;
+}
+
+fn openStore(path: ?[*:0]const u8, key: ?*const storage.Digest, out: **stores.Store) callconv(.c) u32 {
+    var secret: storage.Digest = undefined;
+    if (key) |k| secret = k.* else if (!random(&secret)) return code(error.Storage);
+    const value = if (path) |p| blk: {
+        if (!@import("config").sqlite) return code(error.Unsupported);
+        break :blk stores.sqlite(std.mem.span(p), secret);
+    } else stores.memoryWithKey(gpa, secret);
+    var store = value catch |err| return code(err);
+    out.* = gpa.create(stores.Store) catch {
+        store.deinit();
+        return code(error.Limit);
+    };
+    out.*.* = store;
+    return 0;
+}
+
+fn closeStore(store: *stores.Store) callconv(.c) void {
+    store.deinit();
+    gpa.destroy(store);
+}
+
+fn attach(h: *Handle, store: *stores.Store, id: [*]const u8, len: u32, cwd: [*]const u8, cwd_len: u32, read: [*]const u8, read_len: u32, write: [*]const u8, write_len: u32, restore: u32, machine: *[16]u8) callconv(.c) u32 {
+    var nonce: [16]u8 = undefined;
+    if (!random(&nonce)) return code(error.Storage);
+    h.owner = stores.Owner.open(gpa, store, id[0..len], nonce, .{
+        .cwd = cwd[0..cwd_len],
+        .read = read[0..read_len],
+        .write = write[0..write_len],
+    }, &h.volume, restore != 0) catch |err| return code(err);
+    h.owner.?.publish() catch |err| return code(err);
+    machine.* = h.owner.?.image.machine;
+    return 0;
 }

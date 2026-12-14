@@ -14,6 +14,7 @@ for (const name of [
   'zembed-python.wasm',
   'zembed-recovery.wasm',
   'zembed-sh.wasm',
+  'zembed-store.wasm',
 ]) {
   await Fs.copyFile(
     new URL(`../../../zig-out/bin/${name}`, import.meta.url),

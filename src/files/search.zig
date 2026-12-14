@@ -121,7 +121,10 @@ pub fn scan(tree: anytype, path: Bytes, request: anytype) blocks.Error!bool {
     const results = &tree.results;
     results.reset();
     var prefix_buf: [4097]u8 = undefined;
-    const prefix = std.fmt.bufPrint(&prefix_buf, "{s}/", .{path}) catch unreachable;
+    std.debug.assert(path.len < prefix_buf.len);
+    @memcpy(prefix_buf[0..path.len], path);
+    prefix_buf[path.len] = '/';
+    const prefix = prefix_buf[0 .. path.len + 1];
     const entries = tree.ordered.items;
     var bytes = request.start;
     var fuel: u32 = 64 << 20;

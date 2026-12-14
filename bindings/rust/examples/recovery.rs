@@ -53,7 +53,7 @@ fn resume(bytes: &[u8]) -> Result<Vec<u8>, Error> {
     let Exchange::Stored(_) = store.compare_exchange(options.id, None, bytes)? else {
         return Err(Error::OwnershipLost);
     };
-    let mut machine = Os::restore(&store, options, Claim::Released)?;
+    let mut machine = Os::restore_stored(&store, options, Claim::Released)?;
     let job = machine.wait("copy")?;
     assert_eq!(job.fuel, 12);
     Ok(job.stdout)
@@ -97,7 +97,7 @@ fn restrictions() -> Result<(), Error> {
         ..Options::default()
     };
     let mut stale = denied.fork(options)?;
-    let _owner = Os::restore(&store, options, Claim::Takeover)?;
+    let _owner = Os::restore_stored(&store, options, Claim::Takeover)?;
     assert_eq!(
         stale
             .fork(Options {
@@ -125,7 +125,7 @@ fn main() -> Result<(), Error> {
         return Err(Error::OwnershipLost);
     };
     assert_eq!(
-        Os::restore(
+        Os::restore_stored(
             &store,
             Options {
                 grants: 1,
@@ -136,7 +136,7 @@ fn main() -> Result<(), Error> {
         .err(),
         Some(Error::PermissionDenied)
     );
-    let mut limited = Os::restore(&store, options, Claim::Released)?;
+    let mut limited = Os::restore_stored(&store, options, Claim::Released)?;
     assert_eq!(
         limited.wait("copy")?,
         Job {

@@ -1,7 +1,7 @@
 /** A local storage experiment. No Os engine or network service. @module */
 import * as crypto from 'node:crypto'
-import type * as Os from '../Os.js'
-import type * as Stores from '../stores.js'
+import type * as Os from './Os.js'
+import type * as Stores from './stores.js'
 
 /** SHA-256 of exactly the bytes supplied, encoded as lowercase hex. */
 export function digest(bytes: Uint8Array) {

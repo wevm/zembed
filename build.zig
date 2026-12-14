@@ -360,8 +360,8 @@ pub fn build(b: *std.Build) void {
     b.addNamedLazyPath("zembed-jobs.wasm", jobs_wasm);
     const fs_step = b.step("wasm-fs", "Build the private filesystem with and without shell support");
     wasm_step.dependOn(fs_step);
-    var volumes: [2]std.Build.LazyPath = undefined;
-    for ([_][]const u8{ "zembed-fs", "zembed-sh" }, &volumes, 0..) |name, *image, index| {
+    var volumes: [3]std.Build.LazyPath = undefined;
+    for ([_][]const u8{ "zembed-fs", "zembed-sh", "zembed-store" }, &volumes, 0..) |name, *image, index| {
         const files = b.addExecutable(.{ .name = name, .root_module = b.createModule(.{
             .root_source_file = b.path("src/files/bridge.zig"),
             .target = b.resolveTargetQuery(.{
@@ -375,11 +375,12 @@ pub fn build(b: *std.Build) void {
             .unwind_tables = .none,
         }) });
         files.root_module.addImport("files", wasm_volume);
-        if (index != 0) files.root_module.addImport("shell", wasm_shell);
+        if (index == 1) files.root_module.addImport("shell", wasm_shell);
         files.entry = .disabled;
         const config = b.addOptions();
-        config.addOption(bool, "shell", index != 0);
-        files.root_module.addOptions("bridge_options", config);
+        config.addOption(bool, "shell", index == 1);
+        config.addOption(bool, "stored", index == 2);
+        files.root_module.addOptions("config", config);
         files.rdynamic = true;
         files.stack_size = 128 << 10;
         const shrink = b.addSystemCommand(&.{
@@ -413,6 +414,10 @@ pub fn build(b: *std.Build) void {
     if (!b.isRoot()) return;
 
     const bridge = b.createModule(.{ .root_source_file = b.path("src/files/bridge.zig") });
+    const native_options = b.addOptions();
+    native_options.addOption(bool, "sqlite", b.option(bool, "sqlite", "Link the Rust SQLite adapter") orelse false);
+    bridge.addOptions("config", native_options);
+    bridge.addImport("sdk", sdk);
     bridge.addImport("files", volume);
     bridge.addImport("shell", shell);
     const jobs_bridge = b.createModule(.{ .root_source_file = b.path("src/kernel/bridge.zig") });
@@ -618,7 +623,26 @@ pub fn build(b: *std.Build) void {
     }) });
     test_jobs.dependOn(&parallel(b.addRunArtifact(py_jobs)).step);
     examples.dependOn(test_jobs);
-    for ([_][]const u8{ "evaluate", "cell", "sdk", "os", "files", "forks", "hello", "python", "pylib", "shell", "programs", "jobs", "recovery", "mounts", "network" }) |name| {
+    const stored_host = b.addExecutable(.{ .name = "sdk-store", .root_module = b.createModule(.{
+        .root_source_file = b.path("tests/sdk/store.zig"),
+        .target = target,
+        .optimize = optimize,
+        .link_libc = true,
+        .imports = &.{.{ .name = "sdk", .module = sdk }},
+    }) });
+    stored_host.root_module.linkSystemLibrary("sqlite3", .{});
+    b.step("sdk-store", "Install the SQLite recovery host").dependOn(
+        &b.addInstallArtifact(stored_host, .{}).step,
+    );
+    const store_fuzz = b.addTest(.{ .root_module = b.createModule(.{
+        .root_source_file = b.path("tests/sdk/store_fuzz.zig"),
+        .target = target,
+        .optimize = .ReleaseSafe,
+        .imports = &.{.{ .name = "sdk", .module = sdk }},
+    }) });
+    b.step("fuzz-store", "Fuzz stored file recovery through the Zig SDK").dependOn(&b.addRunArtifact(store_fuzz).step);
+    native_tests.dependOn(&b.addRunArtifact(store_fuzz).step);
+    for ([_][]const u8{ "evaluate", "cell", "sdk", "os", "files", "forks", "hello", "python", "pylib", "shell", "programs", "jobs", "recovery", "mounts", "network", "store" }) |name| {
         const exe = b.addExecutable(.{ .name = b.fmt("example-{s}", .{name}), .root_module = b.createModule(.{ .root_source_file = b.path(b.fmt("examples/{s}.zig", .{name})), .target = target, .optimize = optimize, .imports = &.{ .{ .name = "zembed", .module = zembed }, .{ .name = "cell", .module = cell }, .{ .name = "sdk", .module = sdk } } }) });
         check.dependOn(&exe.step);
         const run = parallel(b.addRunArtifact(exe));
@@ -1140,6 +1164,8 @@ pub fn build(b: *std.Build) void {
     budget_run.addFileArg(volumes[0]);
     budget_run.addArg("sh_wasm_bytes");
     budget_run.addFileArg(volumes[1]);
+    budget_run.addArg("store_wasm_bytes");
+    budget_run.addFileArg(volumes[2]);
     const budget = b.step("budget", "Check the sizes of zembed-cell and zembed-cell.wasm against bench/budgets.zon");
     budget.dependOn(&budget_run.step);
 

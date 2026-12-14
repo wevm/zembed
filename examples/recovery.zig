@@ -17,7 +17,7 @@ pub fn main(init: std.process.Init) !void {
         try branches(init, store);
         try takeover(init, store);
         try checkpoint(init, store);
-        try expectError(error.PermissionDenied, sdk.Os.restore(init.gpa, init.io, .{
+        try expectError(error.PermissionDenied, sdk.Os.restoreStored(init.gpa, init.io, .{
             .store = store,
             .grants = 1,
         }));
@@ -37,7 +37,7 @@ pub fn main(init: std.process.Init) !void {
         try expect(result == .stored);
     } else return error.InvalidCommand;
 
-    var os = try sdk.Os.restore(init.gpa, init.io, .{
+    var os = try sdk.Os.restoreStored(init.gpa, init.io, .{
         .store = store,
         .grants = 3,
     });
@@ -52,7 +52,7 @@ pub fn main(init: std.process.Init) !void {
     try std.Io.File.stdout().writeStreamingAll(init.io, job.stdout);
 }
 
-fn checkpoint(init: std.process.Init, store: sdk.Os.Store) !void {
+fn checkpoint(init: std.process.Init, store: sdk.Os.JobStore) !void {
     var os = try sdk.Os.createStored(init.gpa, init.io, .{
         .store = store,
         .grants = 3,
@@ -69,8 +69,8 @@ fn checkpoint(init: std.process.Init, store: sdk.Os.Store) !void {
     try expectError(error.OwnershipLost, os.wait(.{ .id = "copy", .buffer = &output }));
 }
 
-fn denials(init: std.process.Init, store: sdk.Os.Store) !void {
-    try expectError(error.NotFound, sdk.Os.restore(init.gpa, init.io, .{ .store = store }));
+fn denials(init: std.process.Init, store: sdk.Os.JobStore) !void {
+    try expectError(error.NotFound, sdk.Os.restoreStored(init.gpa, init.io, .{ .store = store }));
     var os = try sdk.Os.createStored(init.gpa, init.io, .{ .store = store, .id = "empty" });
     defer os.deinit();
     try expectError(error.PermissionDenied, os.spawn(.{ .id = "copy", .name = "cat" }));
@@ -86,7 +86,7 @@ fn denials(init: std.process.Init, store: sdk.Os.Store) !void {
     }));
 }
 
-fn narrowing(init: std.process.Init, store: sdk.Os.Store) !void {
+fn narrowing(init: std.process.Init, store: sdk.Os.JobStore) !void {
     var os = try sdk.Os.createStored(init.gpa, init.io, .{
         .store = store,
         .id = "scoped",
@@ -99,12 +99,12 @@ fn narrowing(init: std.process.Init, store: sdk.Os.Store) !void {
     try os.spawn(.{ .id = "copy", .name = "cat", .stdin = "AB" });
     try expectError(error.PermissionDenied, os.scope(.{ .grants = 2, .fuel = 1 }));
     try os.@"suspend"();
-    try expectError(error.PermissionDenied, sdk.Os.restore(init.gpa, init.io, .{
+    try expectError(error.PermissionDenied, sdk.Os.restoreStored(init.gpa, init.io, .{
         .store = store,
         .id = "scoped",
         .grants = 2,
     }));
-    var restored = try sdk.Os.restore(init.gpa, init.io, .{
+    var restored = try sdk.Os.restoreStored(init.gpa, init.io, .{
         .store = store,
         .id = "scoped",
         .grants = 3,
@@ -118,7 +118,7 @@ fn narrowing(init: std.process.Init, store: sdk.Os.Store) !void {
     try expectError(error.Busy, restored.scope(.{ .grants = 3, .fuel = 10 }));
 }
 
-fn branches(init: std.process.Init, store: sdk.Os.Store) !void {
+fn branches(init: std.process.Init, store: sdk.Os.JobStore) !void {
     var parent = try sdk.Os.createStored(init.gpa, init.io, .{
         .store = store,
         .id = "parent",
@@ -145,7 +145,7 @@ fn branches(init: std.process.Init, store: sdk.Os.Store) !void {
     try expect(unchanged.status == .running);
     try expect(unchanged.fuel == 5);
     try equal("A", unchanged.stdout);
-    var current = try sdk.Os.restore(init.gpa, init.io, .{
+    var current = try sdk.Os.restoreStored(init.gpa, init.io, .{
         .store = store,
         .id = "parent",
         .grants = 3,
@@ -153,7 +153,7 @@ fn branches(init: std.process.Init, store: sdk.Os.Store) !void {
     });
     defer current.deinit();
     try expectError(error.OwnershipLost, parent.fork(.{ .id = "stale", .grants = 3, .fuel = 10 }));
-    try expectError(error.NotFound, sdk.Os.restore(init.gpa, init.io, .{
+    try expectError(error.NotFound, sdk.Os.restoreStored(init.gpa, init.io, .{
         .store = store,
         .id = "stale",
         .grants = 3,
@@ -165,7 +165,7 @@ fn branches(init: std.process.Init, store: sdk.Os.Store) !void {
     try equal("AB", finished.stdout);
 }
 
-fn takeover(init: std.process.Init, store: sdk.Os.Store) !void {
+fn takeover(init: std.process.Init, store: sdk.Os.JobStore) !void {
     var original = try sdk.Os.createStored(init.gpa, init.io, .{
         .store = store,
         .id = "live",
@@ -173,12 +173,12 @@ fn takeover(init: std.process.Init, store: sdk.Os.Store) !void {
     });
     defer original.deinit();
     try original.spawn(.{ .id = "copy", .name = "cat", .stdin = "AB" });
-    try expectError(error.Busy, sdk.Os.restore(init.gpa, init.io, .{
+    try expectError(error.Busy, sdk.Os.restoreStored(init.gpa, init.io, .{
         .store = store,
         .id = "live",
         .grants = 1,
     }));
-    var replacement = try sdk.Os.restore(init.gpa, init.io, .{
+    var replacement = try sdk.Os.restoreStored(init.gpa, init.io, .{
         .store = store,
         .id = "live",
         .grants = 1,
@@ -188,7 +188,7 @@ fn takeover(init: std.process.Init, store: sdk.Os.Store) !void {
     try expectError(error.OwnershipLost, original.step());
     var output: [2]u8 = undefined;
     try expectError(error.OwnershipLost, original.getJob(.{ .id = "copy", .buffer = &output }));
-    var current = try sdk.Os.restore(init.gpa, init.io, .{
+    var current = try sdk.Os.restoreStored(init.gpa, init.io, .{
         .store = store,
         .id = "live",
         .grants = 1,
@@ -198,7 +198,7 @@ fn takeover(init: std.process.Init, store: sdk.Os.Store) !void {
     // A takeover can publish identical bytes. The fresh token alone fences the reader.
     try expectError(error.OwnershipLost, replacement.getJob(.{ .id = "copy", .buffer = &output }));
     try current.cancel();
-    var receipt = try sdk.Os.restore(init.gpa, init.io, .{
+    var receipt = try sdk.Os.restoreStored(init.gpa, init.io, .{
         .store = store,
         .id = "live",
         .grants = 1,

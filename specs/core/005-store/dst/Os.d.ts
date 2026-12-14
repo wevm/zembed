@@ -1,4 +1,4 @@
-/** Proposed machine storage contract. Live providers retain their files. @module */
+/** Single-block contract for the SQLite experiments only. @module */
 
 /** Storage fields of Os.create and Os.restore, with or without live mounts. */
 export type StoredOptions = {

@@ -1,5 +1,5 @@
 //! Publish a single portable job through a host store. Stored owners expose no live host programs.
-//! Rust uses `Os::create_stored` because `Os::create` returns the in-memory JavaScript owner.
+//! `Os::create_stored` and `Os::restore_stored` distinguish jobs from private file storage.
 use crate::{Os, native};
 use std::{collections::BTreeMap, fmt, sync::Mutex};
 
@@ -247,7 +247,7 @@ impl Os {
     ///
     /// # Errors
     /// Rejects an absent, incompatible or busy head and any failed publication.
-    pub fn restore<'a>(
+    pub fn restore_stored<'a>(
         store: &'a dyn Store,
         options: Options<'a>,
         claim: Claim,

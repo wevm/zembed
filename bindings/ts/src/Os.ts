@@ -25,7 +25,7 @@ import type {
 } from './programs/index.js'
 import type { Shell } from './Shell.js'
 
-export { createStored, restore } from './Recovery.js'
+export { createStored, restore as restoreStored } from './Recovery.js'
 
 /** Effective grants for this view. */
 export type Capabilities = {
@@ -80,6 +80,8 @@ export type Os<name extends Name = Defaults> = View<name> & {
   [Symbol.asyncDispose](): Promise<void>
   /** Stop active runs and invalidate all views. Safe to call again. */
   close(): Promise<void>
+  /** The stored machine name, absent on a volatile machine. */
+  readonly id?: string
 } & Pick<{ readonly js: Cells }, Extract<name, 'js'>> &
   ('fs' extends name ? Owner : {})
 
@@ -574,7 +576,7 @@ export declare namespace createLite {
   type Options<P extends Programs = Programs> = Pick<create.Options, 'host' | 'limits'> &
     (P extends readonly [] ? { programs?: P } : { programs: P & Valid<P> }) &
     ('fs' extends Namespace<P[number]> ? FileOptions : {}) &
-    ('sh' extends Namespace<P[number]> ? Omit<FileOptions, 'mounts'> : {}) &
+    ('sh' extends Namespace<P[number]> ? Pick<FileOptions, 'cwd' | 'files'> : {}) &
     (Extract<Namespace<P[number]>, 'command' | 'fs'> extends never
       ? { permissions?: Pick<Permissions, 'net'> }
       : Pick<FileOptions, 'permissions'>)
@@ -627,10 +629,86 @@ function registry(programs: Programs, includeDefaults: boolean) {
   return { commands, fs, js, py, sh, shellIndex }
 }
 
-async function install(options: create.Options, includeDefaults: boolean) {
-  keys(options, ['cwd', 'files', 'host', 'limits', 'mounts', 'permissions', 'programs'])
+/**
+ * Verify and claim private files and edit receipts. JavaScript starts fresh.
+ * @example
+ * ```ts
+ * import { Os } from 'zembed'
+ * import { memory } from 'zembed/stores'
+ * const store = memory()
+ * await using os = await Os.create({ files: { '/work/log': 'A' }, store })
+ * await using next = await Os.restore({ store })
+ * await next.fs.readText({ path: 'log' })
+ * ```
+ */
+export async function restore(options: restore.Options): Promise<Os> {
+  return (await install(options, true, true)) as Os
+}
+
+/** Restore never seeds files or creates a missing machine. */
+export declare namespace restore {
+  /** Use the same grants and initial directory as at creation. */
+  type Options = Omit<
+    create.Options<readonly (Filesystem | JavaScript)[]>,
+    'files' | 'host' | 'mounts'
+  > & { store: Store }
+}
+
+/**
+ * Claim an existing machine with an explicit filesystem registration.
+ * @example
+ * ```ts
+ * import { Os } from 'zembed/lite'
+ * import { fs } from 'zembed/programs'
+ * import { memory } from 'zembed/stores'
+ * const store = memory()
+ * await using os = await Os.create({ programs: [fs()], store })
+ * await using next = await Os.restore({ programs: [fs()], store })
+ * ```
+ */
+export function restoreLite<
+  const P extends
+    | readonly [Filesystem]
+    | readonly [Filesystem, JavaScript]
+    | readonly [JavaScript, Filesystem],
+>(options: restore.Options & { programs: P }): Promise<Os<P[number]['name']>>
+export function restoreLite(options: restore.Options) {
+  return install(options, false, true)
+}
+
+async function install(options: create.Options, includeDefaults: boolean, claim = false) {
+  keys(options, [
+    'cwd',
+    'files',
+    'host',
+    'id',
+    'limits',
+    'mounts',
+    'permissions',
+    'programs',
+    'store',
+  ])
+  const { store, id = store ? 'default' : undefined } = options
+  if (
+    (claim && options.files !== undefined) ||
+    (!store && (claim || 'id' in options || 'store' in options))
+  )
+    throw new HostError('unsupported')
   const { programs = [] } = options
   const { commands, fs, js, py, sh, shellIndex } = registry(programs, includeDefaults)
+  if (store) {
+    // Only the filesystem queue can publish a stored proposal and its receipts.
+    if (
+      !fs ||
+      sh ||
+      py ||
+      commands.size ||
+      options.host !== undefined ||
+      options.mounts !== undefined
+    )
+      throw new HostError('unsupported')
+    if (options.permissions !== undefined) keys(options.permissions, ['read', 'write'])
+  }
   if (js) keys(js, ['cells', 'name', 'tools'])
   if (py) keys(py, ['module', 'name'])
   if (sh) keys(sh, ['name'])
@@ -692,7 +770,9 @@ async function install(options: create.Options, includeDefaults: boolean) {
     if (roots.length !== 1 || roots[0] !== '/w') throw new HostError('unsupported')
     grants.mount = registration(mounts['/w'])
   }
-  const input = (fs || sh) && structuredClone({ ...access, host: undefined, programs: undefined })
+  const input =
+    (fs || sh) &&
+    structuredClone({ ...access, host: undefined, programs: undefined, store: undefined })
   const image = py?.module
   if (grants.mount) machine.guard = await Live.create()
   if (js) machine.engine = await openEngine(machine, js, grants)
@@ -706,14 +786,17 @@ async function install(options: create.Options, includeDefaults: boolean) {
       await import('./internal/Net.js')
     ).create(host, machine.controller.signal)
   const volume =
-    input && (await (await import('./internal/Files.js')).create({ ...input, ...fs, shell: !!sh }))
+    input &&
+    (await (
+      await import('./internal/Files.js')
+    ).create({ ...input, ...fs, claim, id, shell: !!sh, store }))
   if (volume) grants.files = volume.view
   if (sh && volume) {
     try {
       for (const name of commands.keys())
         if (volume.view.registered(name)) throw new HostError('unsupported')
     } catch (error) {
-      volume.close()
+      await volume.close()
       throw error
     }
   }
@@ -722,12 +805,12 @@ async function install(options: create.Options, includeDefaults: boolean) {
     machine.engine = undefined
     machine.guard?.close()
     delete machine.network
-    volume?.close()
     machine.controller.abort()
-    await machine.jobs?.close()
+    await Promise.all([machine.jobs?.close(), volume?.close()])
   }
   return {
     ...root,
+    ...(id === undefined ? {} : { id }),
     [Symbol.asyncDispose]: close,
     close,
     ...(fs && volume && forks(volume, grants.limits)),
@@ -803,11 +886,42 @@ function cells(machine: Machine, grants: Grants): Cells {
   }
 }
 
+/** Immutable content addressed by SHA-256. */
+export type Block = {
+  /** Owned bytes. */
+  data: Uint8Array
+  /** Raw 32-byte digest. */
+  digest: Uint8Array
+}
+
+/** One trusted tenant. Never pass this capability to a guest. */
+export type Store = {
+  /** Atomically publish the final batch, head and witness only from the expected token. */
+  compareExchange(options: {
+    blocks: readonly Block[]
+    expected: string | null
+    head: Uint8Array
+    id: string
+  }): Promise<
+    { status: 'stored'; token: string } | { status: 'conflict' | 'replayed' | 'uncertain' }
+  >
+  /** Host-managed 32-byte authentication key. Keep it outside the database. */
+  readonly key: Uint8Array
+  /** Return a consistent owned pair. Null means absent. */
+  load(id: string): Promise<{ head: Uint8Array; token: string } | null>
+  /** Return owned bytes or fail without synthesizing missing data. */
+  readBlock(options: { digest: Uint8Array; id: string }): Promise<Uint8Array>
+  /** Stage immutable blocks durably before returning. */
+  writeBlocks(options: { blocks: readonly Block[]; id: string }): Promise<void>
+}
+
 type FileOptions = {
   /** Initial directory. @default '/work' */
   cwd?: string
   /** Seed absolute paths under /work, including their parent directories. */
   files?: Readonly<Record<string, Bytes>>
+  /** Select a stored machine by name. @default 'default' */
+  id?: string
   /** Register exactly one live root. Private file permissions never grant access. */
   mounts?: {
     /** Worker, binding and grants for the live workspace. */
@@ -815,6 +929,8 @@ type FileOptions = {
   }
   /** File access defaults to private reads and writes. List `/tmp` for job scratch access. */
   permissions?: Permissions
+  /** Keep files and edit receipts. Only fs and fresh JavaScript support a store. */
+  store?: Store
 }
 
 /** Creation options. */
@@ -834,17 +950,24 @@ export declare namespace create {
 export class HostError extends Error {
   /** Stable rejection code. */
   readonly code:
+    | 'already-exists'
     | 'cancelled'
     | 'closed'
     | 'conflict'
+    | 'corrupt'
     | 'denied'
+    | 'gap'
     | 'invalid'
     | 'invalid-path'
     | 'invalid-range'
     | 'invalid-text'
     | 'limit'
+    | 'mismatch'
     | 'not-found'
+    | 'ownership-lost'
     | 'redirect'
+    | 'retired'
+    | 'storage'
     | 'syntax'
     | 'timeout'
     | 'transport'

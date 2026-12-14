@@ -34,7 +34,7 @@ export function command(options: Command): Command {
 
 /** The private filesystem requires no interpreter. */
 export type Filesystem = {
-  /** Optional precompiled zembed-fs.wasm, or zembed-sh.wasm when installing sh. */
+  /** Optional precompiled zembed-fs.wasm, zembed-sh.wasm for sh or zembed-store.wasm for storage. */
   readonly module?: WebAssembly.Module
   /** Direct workspace namespace. */
   readonly name: 'fs'

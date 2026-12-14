@@ -9,6 +9,7 @@
     .typed_wasm_bytes = 882_000,
     // Private files include scans, patches, handles and frozen review publication.
     .fs_wasm_bytes = 41_000,
+    .store_wasm_bytes = 39_000,
     // Shell machines share a single volume with their linked utilities.
     .sh_wasm_bytes = 285_000,
 }

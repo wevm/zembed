@@ -30,7 +30,7 @@ if (process.argv[2] === 'create') {
   const head = bytes.subarray(0, length)
   const result = await store.compareExchange({ expected: null, head, id: 'default' })
   if (result.status !== 'stored') throw new Error('Cannot install head.')
-  const os = await Os.restore(options)
+  const os = await Os.restoreStored(options)
   const job = await os.wait('copy')
   if (job.status !== 'exited') throw new Error(job.status)
   Assert.equal(job.fuel, 12)

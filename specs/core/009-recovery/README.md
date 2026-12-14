@@ -8,6 +8,8 @@ A driver can stop between a pipe read and the next write. Recreating the command
 
 ## Design
 
+`Os.createStored` creates a job owner. `Os.restoreStored` claims its checkpoint. The separate [private file store](../005-store/README.md) uses `Os.restore` for files and edit receipts.
+
 The stored owner accepts one top-level job and retains its terminal receipt. `cat` copies finite input. `pipe` connects two copies through a bounded kernel FIFO. The downstream reader consumes one byte before it requests the remainder.
 
 ```text

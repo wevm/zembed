@@ -15,6 +15,7 @@ const planner = @import("network");
 const wire = @import("net_kernel");
 const NetworkJob = wire.Driver(kernel, *const Os.Network);
 pub const Net = @import("net.zig");
+pub const stores = @import("stores.zig");
 const assert = std.debug.assert;
 const Allocator = std.mem.Allocator;
 const Io = std.Io;
@@ -1184,6 +1185,7 @@ pub fn network(name: []const u8) Os.Program {
 /// Close requests cancellation. Await active calls before deinit, which invalidates all borrows.
 pub const Os = struct {
     owner: *Shared,
+    id: ?[]const u8,
     js: *const JavaScript,
     fs: *const Files,
     sh: *const Shell,
@@ -1191,7 +1193,8 @@ pub const Os = struct {
     net: *const Network,
     capabilities: Capabilities,
 
-    pub const Store = recovery.Store;
+    pub const Store = stores.Store;
+    pub const JobStore = recovery.Store;
     pub const MemoryStore = recovery.MemoryStore;
     pub const StoredOwner = recovery.Owner;
 
@@ -1205,7 +1208,11 @@ pub const Os = struct {
     }
 
     /// Claim a stored machine under current grants. Only explicit takeover replaces a live owner.
-    pub fn restore(gpa: Allocator, io: Io, options: StoredOwner.Restore) recovery.Error!StoredOwner {
+    pub fn restoreStored(
+        gpa: Allocator,
+        io: Io,
+        options: StoredOwner.Restore,
+    ) recovery.Error!StoredOwner {
         return StoredOwner.open(gpa, io, .{
             .store = options.store,
             .id = options.id,
@@ -1215,7 +1222,7 @@ pub const Os = struct {
     }
 
     const Names = []const []const u8;
-    const Admission = Error || volume.Error || kernel.Error;
+    const Admission = Error || volume.storage.Error || kernel.Error;
     const Shared = struct {
         allocator: Allocator,
         arena: Arena,
@@ -1227,6 +1234,7 @@ pub const Os = struct {
         has_js: bool,
         commands: []const kernel.Program,
         tree: ?volume.Volume = null,
+        stored: ?*stores.Owner = null,
         identity: [16]u8 = @splat(0),
         mutex: Io.Mutex = .init,
         closed: Io.Event = .unset,
@@ -1276,6 +1284,9 @@ pub const Os = struct {
     };
     pub const Create = struct {
         mount: ?Mount.Options = null,
+        /// The host owns the store. Only private files and edit receipts survive restore.
+        store: ?*Store = null,
+        id: ?[]const u8 = null,
         programs: []const Program = &.{},
         net: ?Net.Host = null,
         files: []const Seed = &.{},
@@ -1326,12 +1337,21 @@ pub const Os = struct {
 
     /// The allocator and I/O implementation must outlive this owner and all active runs.
     pub fn create(gpa: Allocator, io: Io, options: Create) Admission!Os {
-        return install(gpa, io, options, true);
+        return install(gpa, io, options, true, false);
+    }
+
+    /// Claim a stored private volume. JavaScript starts fresh, without replaying any work.
+    pub fn restore(gpa: Allocator, io: Io, options: Create) Admission!Os {
+        return install(gpa, io, options, true, true);
     }
 
     /// Install only explicit programs. An empty list grants neither files nor JavaScript.
     pub fn createLite(gpa: Allocator, io: Io, options: Create) Admission!Os {
-        return install(gpa, io, options, false);
+        return install(gpa, io, options, false, false);
+    }
+
+    pub fn restoreLite(gpa: Allocator, io: Io, options: Create) Admission!Os {
+        return install(gpa, io, options, false, true);
     }
 
     fn freeze(shared: *Shared, programs: []const Program, has_shell: bool) Admission!Names {
@@ -1371,7 +1391,21 @@ pub const Os = struct {
         return names;
     }
 
-    fn install(gpa: Allocator, io: Io, options: Create, defaults: bool) Admission!Os {
+    fn install(gpa: Allocator, io: Io, options: Create, defaults: bool, claim: bool) Admission!Os {
+        if (claim and options.files.len != 0) return error.Unsupported;
+        if ((claim or options.id != null) and options.store == null) return error.Unsupported;
+        // Only private files and fresh JavaScript belong to the authenticated file owner.
+        if (options.store != null) {
+            if (options.mount != null or options.net != null) return error.Unsupported;
+            for (options.programs) |entry| switch (entry) {
+                .fs, .js => {},
+                else => return error.Unsupported,
+            };
+            if (options.permissions) |p| {
+                if (p.net.len != 0 or contains(p.read, "/tmp") or contains(p.write, "/tmp"))
+                    return error.Unsupported;
+            }
+        }
         var js: ?JavaScriptOptions = null;
         var files = false;
         var has_py = false;
@@ -1397,7 +1431,7 @@ pub const Os = struct {
         }
         const workspace = files or has_shell;
         if (!workspace and options.files.len != 0) return error.Unsupported;
-        if (!files and options.mount != null) return error.Unsupported;
+        if (!files and (options.mount != null or options.store != null)) return error.Unsupported;
         const program = js orelse JavaScriptOptions{};
         try validate(program.tools);
         if (program.tools.len != 0 and program.tool == null) return error.Unsupported;
@@ -1415,6 +1449,8 @@ pub const Os = struct {
         };
         errdefer shared.arena.deinit();
         errdefer if (shared.tree) |*tree| tree.deinit();
+        var stored: ?*stores.Owner = null;
+        errdefer if (stored) |store| store.deinit();
         if (workspace) {
             io.random(&shared.identity);
             shared.tree = .init(gpa);
@@ -1423,6 +1459,25 @@ pub const Os = struct {
                 .path = seed.path,
                 .a = seed.data,
             });
+            if (options.store) |store| {
+                var read: [volume.max_roots]u8 = undefined;
+                var write: [volume.max_roots]u8 = undefined;
+                var access: volume.Access = .{ .cwd = options.cwd orelse "/work" };
+                if (options.permissions) |p| {
+                    access.read = try Policy.roots(&read, p.read);
+                    access.write = try Policy.roots(&write, p.write);
+                }
+                stored = try stores.Owner.open(
+                    gpa,
+                    store,
+                    options.id orelse "default",
+                    shared.identity,
+                    access,
+                    &shared.tree.?,
+                    claim,
+                );
+                shared.identity = stored.?.image.machine;
+            }
         }
         const arena = shared.arena.allocator();
         const hosts = if (options.permissions) |p| p.net else &.{};
@@ -1459,7 +1514,10 @@ pub const Os = struct {
             .permissions = options.permissions,
         });
         shared.js = configure(root.js, program);
+        if (stored) |store| try store.publish();
+        shared.stored = stored;
         return .{
+            .id = if (shared.stored) |store| store.id else null,
             .js = &shared.js,
             .fs = root.fs,
             .sh = root.sh,
@@ -1564,6 +1622,7 @@ pub const Os = struct {
         defer shared.mutex.unlock(shared.io);
         if (shared.closed.isSet()) return error.Closed;
         if (!policy.files) return error.Denied;
+        if (shared.stored != null) return error.Unsupported;
         const base = try volume.forks.encode(&shared.tree.?, policy.access, null);
         errdefer gpa.free(base);
         var machine = try createLite(gpa, shared.io, .{
@@ -1596,7 +1655,7 @@ pub const Os = struct {
         if (shared.closed.isSet()) return error.Closed;
         const policy = self.fs.policy();
         if (!policy.files) return error.Denied;
-        if (shared.active.first != null) return error.Unsupported;
+        if (shared.stored != null or shared.active.first != null) return error.Unsupported;
         return forks.publish(&shared.tree.?, policy.access, shared.identity, options.changes);
     }
 
@@ -1619,6 +1678,7 @@ pub const Os = struct {
         self.close();
         assert(shared.active.first == null);
         assert(shared.active.last == null);
+        if (shared.stored) |store| store.deinit();
         if (shared.tree) |*tree| tree.deinit();
         shared.arena.deinit();
         shared.allocator.destroy(shared);
@@ -1768,6 +1828,9 @@ pub const Os = struct {
             if (options.permissions) |p| {
                 child.limits.scratch_read = contains(p.read, "/tmp");
                 child.limits.scratch_write = contains(p.write, "/tmp");
+                if (self.shared.stored != null and
+                    (child.limits.scratch_read or child.limits.scratch_write))
+                    return error.Unsupported;
                 if (child.limits.scratch_read and !self.limits.scratch_read) return error.Denied;
                 if (child.limits.scratch_write and !self.limits.scratch_write) return error.Denied;
             }
@@ -1778,6 +1841,7 @@ pub const Os = struct {
             self.shared.mutex.lockUncancelable(self.shared.io);
             defer self.shared.mutex.unlock(self.shared.io);
             var narrowed = try self.narrow(options);
+            if (self.shared.stored) |store| try store.current();
             if (options.programs) |names| {
                 const commands = try gpa.alloc([]const u8, names.len);
                 var count: u32 = 0;
@@ -2143,6 +2207,7 @@ pub const Os = struct {
         };
         pub const Edit = struct {
             file: File,
+            request: ?volume.storage.Request = null,
             old_text: []const u8,
             new_text: []const u8,
             replace_all: bool = false,
@@ -2191,20 +2256,36 @@ pub const Os = struct {
             return @ptrCast(@alignCast(self));
         }
 
-        fn call(self: *const Files, request: volume.Request) Admission!volume.Reply {
+        fn call(
+            self: *const Files,
+            request: volume.Request,
+            retry: ?volume.storage.Request,
+        ) Admission!volume.Reply {
             const owner = self.policy().shared;
             owner.mutex.lockUncancelable(owner.io);
             defer owner.mutex.unlock(owner.io);
-            return self.locked(request);
+            return self.locked(request, retry);
         }
 
-        fn locked(self: *const Files, request: volume.Request) Admission!volume.Reply {
+        fn locked(
+            self: *const Files,
+            request: volume.Request,
+            retry: ?volume.storage.Request,
+        ) Admission!volume.Reply {
             const p = self.policy();
             const owner = p.shared;
             if (owner.closed.isSet()) return error.Closed;
             if (!p.files) return error.Denied;
-            assert(p.shared.tree != null);
-            return p.shared.tree.?.apply(p.access, request);
+            assert(owner.tree != null);
+            // The authenticated catalog covers only single-file commits, never live handles.
+            if (owner.stored) |store| switch (request.op) {
+                .read, .text, .append, .create, .replace, .edit, .all, .put, .overwrite => {
+                    return store.apply(&owner.tree.?, p.access, request, retry);
+                },
+                else => return error.Unsupported,
+            };
+            if (retry != null) return error.Unsupported;
+            return owner.tree.?.apply(p.access, request);
         }
 
         // The volume produces complete records. Its scratch expires on the next call.
@@ -2240,7 +2321,7 @@ pub const Os = struct {
                 .revision = options.max_entries,
                 .start = options.max_bytes,
                 .end = options.max_results,
-            });
+            }, null);
             assert(reply.count <= options.max_results);
             const paths = try options.arena.alloc([]const u8, reply.count);
             var records: Records = .{ .bytes = reply.data };
@@ -2261,7 +2342,7 @@ pub const Os = struct {
                 .revision = options.max_entries,
                 .start = options.max_bytes,
                 .end = options.max_results,
-            });
+            }, null);
             assert(reply.count <= options.max_results);
             const matches = try options.arena.alloc(Match, reply.count);
             var records: Records = .{ .bytes = reply.data };
@@ -2293,7 +2374,7 @@ pub const Os = struct {
                 else
                     0,
                 .a = options.patch,
-            });
+            }, null);
             switch (reply.status) {
                 .conflict => return .conflict,
                 .invalid_patch => return .invalid_patch,
@@ -2311,16 +2392,16 @@ pub const Os = struct {
         }
 
         pub fn rename(self: *const Files, options: Rename) Admission!void {
-            _ = try self.call(.{ .op = .rename, .path = options.path, .a = options.to });
+            _ = try self.call(.{ .op = .rename, .path = options.path, .a = options.to }, null);
         }
 
         pub fn rm(self: *const Files, options: Path) Admission!void {
-            _ = try self.call(.{ .op = .rm, .path = options.path });
+            _ = try self.call(.{ .op = .rm, .path = options.path }, null);
         }
 
         /// The handle borrows this view until close. Close each open and each dup separately.
         pub fn open(self: *const Files, options: Path) Admission!Handle {
-            const reply = try self.call(.{ .op = .open, .path = options.path });
+            const reply = try self.call(.{ .op = .open, .path = options.path }, null);
             assert(reply.count != 0);
             return .{ .view = self, .id = @fromBackingInt(reply.count) };
         }
@@ -2342,7 +2423,7 @@ pub const Os = struct {
                     .start = @intCast(@min(options.offset orelse 0, volume.max_file)),
                     .end = @intCast(@min(options.buffer.len, volume.max_file)),
                     .output = .{ .buffer = options.buffer },
-                });
+                }, null);
                 assert(reply.data.len <= options.buffer.len);
                 return reply.data;
             }
@@ -2353,7 +2434,7 @@ pub const Os = struct {
                     .op = .dup,
                     .path = "",
                     .revision = @backingInt(self.id),
-                });
+                }, null);
                 assert(reply.count != 0);
                 assert(reply.count != @backingInt(self.id));
                 return .{ .view = self.view, .id = @fromBackingInt(reply.count) };
@@ -2364,7 +2445,7 @@ pub const Os = struct {
                     .op = .close,
                     .path = "",
                     .revision = @backingInt(self.id),
-                });
+                }, null);
             }
         };
 
@@ -2376,7 +2457,7 @@ pub const Os = struct {
                 .start = @intCast(@min(options.offset, volume.max_file)),
                 .end = @intCast(@min(options.buffer.len, volume.max_file)),
                 .output = .{ .buffer = options.buffer },
-            });
+            }, null);
             return reply.data;
         }
 
@@ -2388,7 +2469,7 @@ pub const Os = struct {
                 .start = options.start_line,
                 .end = options.line_count,
                 .output = .{ .buffer = options.buffer },
-            });
+            }, null);
             return .{
                 .file = .{
                     .path = reply.path,
@@ -2406,7 +2487,12 @@ pub const Os = struct {
             };
         }
 
-        fn change(self: *const Files, input: volume.Request, file: ?File) Admission!Commit {
+        fn change(
+            self: *const Files,
+            input: volume.Request,
+            file: ?File,
+            retry: ?volume.storage.Request,
+        ) Admission!Commit {
             const identity = self.policy().shared.identity;
             var request = input;
             if (file) |f| {
@@ -2416,7 +2502,7 @@ pub const Os = struct {
                 request.end = f.end_byte;
                 request.whole = f.whole;
             }
-            const reply = try self.call(request);
+            const reply = try self.call(request, retry);
             return switch (reply.status) {
                 .ok => .{ .committed = .{
                     .paths = .{reply.path},
@@ -2430,7 +2516,7 @@ pub const Os = struct {
         }
 
         pub fn appendFile(self: *const Files, options: Seed) Admission!Commit {
-            return self.change(.{ .op = .append, .path = options.path, .a = options.data }, null);
+            return self.change(.{ .op = .append, .path = options.path, .a = options.data }, null, null);
         }
 
         pub fn writeFile(self: *const Files, options: Write) Admission!Commit {
@@ -2438,7 +2524,7 @@ pub const Os = struct {
                 .op = if (options.mode == .create) .put else .overwrite,
                 .path = options.path,
                 .a = options.data,
-            }, null);
+            }, null, null);
         }
 
         pub fn writeText(self: *const Files, options: WriteText) Admission!Commit {
@@ -2447,12 +2533,12 @@ pub const Os = struct {
                     .op = .create,
                     .path = path,
                     .a = options.text,
-                }, null),
+                }, null, null),
                 .file => |file| self.change(.{
                     .op = .replace,
                     .path = file.path,
                     .a = options.text,
-                }, file),
+                }, file, null),
             };
         }
 
@@ -2462,7 +2548,7 @@ pub const Os = struct {
                 .path = options.file.path,
                 .a = options.old_text,
                 .b = options.new_text,
-            }, options.file);
+            }, options.file, options.request);
         }
     };
 
@@ -2589,11 +2675,11 @@ pub const Os = struct {
                 .start = 1,
                 .end = std.math.maxInt(u32),
             };
-            const reply = try files.locked(input);
+            const reply = try files.locked(input, null);
             if (reply.status == .conflict) {
                 assert(input.op == .put);
                 input.op = .overwrite;
-                _ = try files.locked(input);
+                _ = try files.locked(input, null);
             }
             return .{ .ok = reply.data };
         }

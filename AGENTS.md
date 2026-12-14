@@ -23,8 +23,8 @@ zig build sim -Dseed=N             # replay one seed with its trace
 zig build sim -Dfull               # the full seeds
 zig build tidy                     # layering, purity, banned and deprecated APIs, zig fmt, prose
 zig build trace                    # every law has an invariant, a mutation, and a test
-zig build wasm                     # zembed-cell.wasm and zembed-fs.wasm through wasm-opt -Oz
-zig build wasm-fs                  # the private filesystem alone, without a JavaScript image
+zig build wasm                     # cell, private files and store images through wasm-opt -Oz
+zig build wasm-fs                  # volatile and stored private files without a JavaScript image
 zig build bench-files -Doptimize=ReleaseSafe   # warm private file operations through the Zig SDK
 zig build budget                   # the sizes of zembed-cell and the wasm against bench/budgets.zon
 zig build spec lab -Dtla2tools=$JAR -Djava=$(which java)   # TLC verdict tables and the lab walks
@@ -34,6 +34,7 @@ zig build mutants                  # plant each packet's bugs in a copy of the t
 zig build proofs -Dlean=$(which lean)   # the Lean proof, its planted bugs, and the fuel lab
 zig build test262 -Dtest262=PATH   # test262 over djs's active set, against tests/test262/zembed-failures.txt
 zig build fuzz-snapshot --fuzz=10K # search the snapshot reader past its checksum
+zig build fuzz-store --fuzz=10K    # search private file recovery past its authentication tag
 zig build unicode -Ducd=DIR        # src/unicode.bin from the Unicode 17.0.0 database files in DIR
 zig build cell-metrics -Dcell-metrics-djs=PATH -Dcell-metrics-ibex=PATH   # metric lines for Uphill and bench/README.md
 zig build cell-memory -Dcells=10000 # Linux fleet memory through host waits, bursts and recycle
@@ -427,6 +428,7 @@ Apply its writing rules, not its dictionary.
 - **A mutant that does not compile fails its check like a caught one.** Sim check scripts exit 3 when the build fails, and `tools/mutate.zig` counts that as missed.
 - **`zig build --fuzz` exits 0 when a fuzz test fails.** It prints `failed with error.X` and saves the input to `.zig-cache/f/crash`, so a script that runs it checks the output, not the exit code. A planted bug in `a parser` was found in 1,090 runs and the command still exited 0.
 - **The fuzzer searches only the first fuzz test in a test binary.** A binary with three fuzz tests ran 958,507 inputs on the first and none on the others, so `zig build fuzz` builds one binary per test with a name filter.
+- **Use `Smith.bytes` for byte-oriented corpora.** Zig 0.17.1 reads eight corpus bytes for `Smith.value(u8)`. A three-byte seed selected the default branch and missed a damaged authentication tag in `tests/sdk/store_fuzz.zig`.
 - **A comptime-built slice returned from a function reads as undefined at runtime.** `corpusEntry` in `a parser` returns a pointer to a `comptime` array instead, so each corpus entry holds its bytes.
 - **A run step that inherits stdio holds the build runner's stderr lock until it exits.** A `has_side_effects` run with default stdio inherits it (`lib/compiler/Maker/Step/Run.zig`), so every check in `verify` ran one at a time, and Linux CI took 66 minutes. `parallel` in `build.zig` pipes stderr instead, which the runner prints when the step ends after a `failed command:` line, even on success.
 - **`zig build`'s `-j` slots hold run steps that wait.** Replay, the scenarios, and the SDK tests sleep on fixtures and child processes, and each holds a slot, so compiles queue behind them. Zig 0.17.1 runs at most one step fewer than the machine has cores by default (`std.Io.Threaded`), and `verify -j8` took 173 s where the default took 343 s on 4 cores.

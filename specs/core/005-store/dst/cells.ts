@@ -8,7 +8,7 @@ import { DatabaseSync } from 'node:sqlite'
 import * as util from 'node:util'
 import { Os } from '../../../../bindings/ts/dist/index.js'
 import { javascript } from '../../../../bindings/ts/dist/programs/index.js'
-import type { Store as Storage } from '../Os.js'
+import type { Store as Storage } from './Os.js'
 import * as Store from './sqlite.ts'
 
 const source = `

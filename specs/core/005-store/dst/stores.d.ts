@@ -1,4 +1,4 @@
-/** Proposed zembed/stores factories. The host owns the store lifetime. @module */
+/** Prototype factories for the SQLite experiments only. @module */
 import type * as Os from './Os.js'
 
 /** Open a dedicated IndexedDB database. Close the connection after the last owner stops. */
