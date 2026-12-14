@@ -1,10 +1,19 @@
 # Python CLI measurements
 
+The [per-program tables at `7c616a0`](programs.md) compare CPython and Nanocode with the
+[CLI](cli-7c616a0.csv) and [private SDK host](files-7c616a0.csv). The tables separate
+process costs from additional iterations. [Reproduce the run](reproduce.md) or check
+the [executable hashes](binaries.csv).
+
+All 504 samples matched. Zembed led both controls on median CPU, wall and RSS across
+20 CLI rows. One `print(42)` cost 0.223 ms CPU against 11.791 for CPython and 27.007
+for Nanocode. CPython's negative `pin` estimate prevents a per-iteration ranking there.
+
 `run.zig` invokes each executable with `-c SOURCE` on Linux. The same source, stdin bytes and
 expected stdout apply to every engine. Each trial checks the exit code and every stdout byte.
 Errors stay in the CSV and suppress that engine's metrics for the case. Stderr passes through.
 
-## Recorded runs
+## Historical runs
 
 On 2026-12-14 the orb reported Linux 6.1.190+ on an x86_64 Intel Xeon at 2.60 GHz.
 `lscpu` reported four logical CPUs on two cores. `taskset` selected CPU 2. The workload cgroup

@@ -211,17 +211,21 @@ def main():
         machine.update(wasm_bytes=wasm.stat().st_size,
                        wasm_sha256=hashlib.sha256(wasm.read_bytes()).hexdigest(),
                        node=subprocess.check_output([node, '--version'], text=True).strip())
+        order = []
+        subjects = list(prefixes)
         for i in range(options.rounds):
             rng.shuffle(pairs)
             for w, n in pairs:
-                for p in reversed(prefixes) if i % 2 else prefixes:
+                start = (i + programs.index(w) + counts.index(n)) % len(subjects)
+                for p in subjects[start:] + subjects[:start]:
                     key = f'{w}/{n}/{p}'
+                    order.append(key)
                     samples[key].append(sample([measure, *commands[key]], devnull))
                     if options.warm and n == counts[-1]:
                         batch = [*prefixes[p], w, str(options.warm)]
                         warm[f'{w}/{options.warm}/{p}'].append(warm_sample(batch, devnull))
         counters = hardware(commands, devnull)
-    report = dict(machine=machine, rounds=options.rounds, counters=counters,
+    report = dict(machine=machine, rounds=options.rounds, order=order, counters=counters,
                   warm_samples=warm, warm_summary={k: summarize(v) for k, v in warm.items()},
                   summary={k: summarize(v) for k, v in samples.items()}, samples=samples)
     report['uphill'] = list(uphill(report))

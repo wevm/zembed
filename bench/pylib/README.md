@@ -1,5 +1,16 @@
 # Python workload comparison
 
+The [per-program tables at `7c616a0`](programs.md) rank six programs against CPython and
+Nanocode. The two SVG workloads differ in output and storage, so neither counts as a win.
+[Raw samples and execution order](libraries-7c616a0.json) · [Reproduction](../python/reproduce.md).
+
+All 384 samples passed their output checks. Native led both controls on median CPU, wall
+and RSS across 18 comparable rows. Node/Wasm lost all six JSON rows to CPython on all three
+metrics. It also used more RSS than CPython on all six NumPy rows.
+
+Fontconfig reported no writable cache directory during the run. The plot drivers still
+validated their respective outputs. No comparison assumes identical font caches.
+
 Each target runs the same source in a fresh job. The small programs measure startup.
 `--scaled` adds four programs that spend most of their work inside the library.
 
@@ -10,14 +21,14 @@ Each target runs the same source in a fresh job. The small programs measure star
 | pandas | [Three rows](group.py) | [2,048 rows, two labels and two value columns](rows.py) |
 | Matplotlib | [Three points](plot.py) | [384 points in one SVG path](line.py) |
 
-## Native and ahead-of-time Wasm win all eight median comparisons
+## Historical run with ahead-of-time Wasm
 
 The [three paired rounds](round2.json) compare `e470039` with a JSON cursor that dispatches
 on the first byte, accumulates short integers and reserves plain quoted strings once.
 Callgrind counted 11,969,753 then 10,748,913 instructions per ten records jobs.
 
 Each cell reports **cold CPU ms / cold peak RSS KiB / warm CPU µs per job**.
-Warm samples cover jobs 51 through 100. Both native and the optional wasm2c executable
+Warm samples cover jobs 51 through 100. On the six non-plot programs, native and wasm2c
 beat both references on median CPU, wall time and peak RSS for all three process sizes.
 They also won both warm clocks. Plot storage and rendering differ as described below.
 
@@ -196,7 +207,8 @@ build after .
 
 Raw samples include hashes, package versions, CPU, peak RSS, elapsed time,
 nearest-rank p50 and p95, and Uphill inputs. Each round shuffles the workload and
-batch pairs with seed 42 and alternates target order.
+batch pairs with seed 42. The driver rotates the first target for each pair across rounds.
+Historical runs reversed target order on alternate rounds.
 
 One session starts a new process after a cache warmup. Ten and fifty repeat the source
 in fresh globals in one process. Reference modules stay warm. Each Zig job resets its VM.

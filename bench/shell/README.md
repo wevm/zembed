@@ -1,5 +1,13 @@
 # Shell CLI comparison
 
+The [per-program tables at `7c616a0`](programs.md) compare bash, dash and patched psh.
+The [script](serial-7c616a0.jsonl.gz) and [workspace](workspace-7c616a0.jsonl.gz) archives
+include round zero, diagnostics and executable hashes. [Reproduce the run](../python/reproduce.md).
+
+All 4,512 samples matched the driver checks. The probe led on median CPU, wall and RSS
+for 27 serial workloads and three fleet widths. One pipeline took 0.473 ms wall against
+dash at 1.643 ms. Dash occupied 129,736 bytes against 1,201,744 for the probe.
+
 Run from the zembed root on Linux with Zig 0.17.1, GCC 14.2.0, static libc and Python 3.13.5.
 The [probe](../../tools/shell_probe.zig) runs the SDK shell with its private filesystem.
 The driver builds both C measurement parents before sampling.
