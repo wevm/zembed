@@ -3,7 +3,7 @@ import * as assert from 'node:assert/strict'
 import * as child from 'node:child_process'
 import * as fs from 'node:fs'
 import { Os } from '../../bindings/ts/dist/index.js'
-import { javascript, sh } from '../../bindings/ts/dist/programs/index.js'
+import { javascript, python, sh } from '../../bindings/ts/dist/programs/index.js'
 
 // Use real, harmless host inputs. A missing file or environment variable proves nothing.
 process.env.ZEMBED_SAMPLE = 'green'
@@ -31,6 +31,13 @@ shell-sibling=denied
 utility=denied
 shell-fuel=limited
 pipeline=ABC
+py=ABC
+py-files=denied
+py-limits=bounded
+combined=ABCD
+py-drop=denied
+m2=/work/a/log:1-3
+m2-cross=denied
 tool=42
 drop=permission-denied
 regain=denied
@@ -66,11 +73,60 @@ async function pipeline(os: Os.View<'fs' | 'js' | 'sh'>) {
   return new TextDecoder().decode(result.stdout)
 }
 
+async function programs(os: Os.View<'fs' | 'js' | 'py' | 'sh'>) {
+  const read = ['/work/a']
+  const path = '/work/a/log'
+  const sibling = '/work/a2/log'
+  const limits = { fuel: 100_000, memoryBytes: 32 << 20 }
+  const limit = { name: 'Os.HostError', code: 'limit' }
+  const reader = os.scope({ programs: ['fs', 'py'], permissions: { read }, limits }).scope({})
+  const source = "print(open('/work/a/log').read())"
+  await assert.rejects(reader.py.exec({ source, fuel: limits.fuel + 1 }), limit)
+  assert.throws(() => reader.scope({ limits: { memoryBytes: limits.memoryBytes + 1 } }), limit)
+  await assert.rejects(reader.sh.exec({ source: 'cat /work/a/log' }), denied)
+  await assert.rejects(reader.js.exec({ source: 'text(1)' }), denied)
+  const isolated = reader.scope({ programs: ['py'] })
+  assert.throws(() => isolated.scope({ programs: ['fs'] }), denied)
+  const blocked = { code: 1, stdout: '', stderr: 'PermissionError\n' }
+  assert.deepEqual(await isolated.py.exec({ source }), blocked)
+  assert.deepEqual(await reader.py.exec({ source: "print(open('/work/a2/log').read())" }), blocked)
+  assert.deepEqual(await reader.py.exec({
+    source: "with open('/work/a/log', 'a') as f:\n    f.write('X')",
+  }), blocked)
+  const result = await reader.py.exec({ source, fuel: limits.fuel })
+  assert.deepEqual(result, { code: 0, stdout: 'ABC\n', stderr: '' })
+
+  const writer = os.scope({
+    cwd: '/work/a', permissions: { read, write: [path] },
+    programs: ['fs', 'py', 'sh', 'cat'], tools: [],
+  })
+  const append = { source: "with open('log', 'a') as f:\n    f.write('D')" }
+  assert.deepEqual(await writer.py.exec(append), { code: 0, stdout: '', stderr: '' })
+  const cat = await writer.sh.exec({ source: 'cat log' })
+  assert.equal(cat.exitCode, 0)
+  assert.deepEqual(cat.stderr, new Uint8Array())
+  const files = writer.scope({ programs: ['fs'] })
+  await assert.rejects(files.py.exec(append), denied)
+  assert.throws(() => files.scope({ programs: ['py'] }), denied)
+
+  const hits = await writer.fs.grep({ path: '/work/a', text: 'BC' })
+  assert.deepEqual(hits, { matches: [{ path, line: 1, startByte: 1, endByte: 3 }], truncated: false })
+  await assert.rejects(writer.fs.grep({ path: '/work', text: 'BC' }), denied)
+  await assert.rejects(writer.fs.open({ path: sibling }), denied)
+  await assert.rejects(writer.fs.rename({ path: 'log', to: sibling }), denied)
+  await assert.rejects(writer.scope({ permissions: { read } }).fs.rm({ path: 'log' }), denied)
+  assert.equal((await os.fs.readText({ path })).text, 'ABCD')
+  assert.equal((await os.fs.readText({ path: sibling })).text, 'other')
+  return `py=${result.stdout}py-files=denied\npy-limits=bounded\n` +
+    `combined=${new TextDecoder().decode(cat.stdout)}\npy-drop=denied\n` +
+    `m2=${path}:1-3\nm2-cross=denied\n`
+}
+
 async function scopes() {
   let calls = 0
   await using os = await Os.create({
     files: { '/work/a/log': 'A', '/work/a2/log': 'other' },
-    programs: [javascript({ lib: ['node'], tools: { price: () => ++calls * 21 } }), sh()],
+    programs: [javascript({ lib: ['node'], tools: { price: () => ++calls * 21 } }), sh(), python()],
   })
   const path = '/work/a/log'
   const sibling = '/work/a2/log'
@@ -85,10 +141,11 @@ async function scopes() {
   assert.equal((await os.scope(write).fs.appendFile({ path, data: 'B' })).status, 'committed')
   const last = await os.fs.readText({ path })
   const output = await pipeline(os)
+  const combined = await programs(os)
 
   await using branch = await os.fork()
   assert.throws(() => branch.scope({ tools: ['price'] }), denied)
-  for (const program of ['js', 'sh'])
+  for (const program of ['js', 'sh', 'py'])
     assert.throws(() => branch.scope({ programs: [program] }), denied)
 
   const view = os.scope({ tools: ['price'] })
@@ -114,7 +171,7 @@ async function scopes() {
   assert.deepEqual(await fresh.js.exec({ source: network }), refused)
   return `read=${first.text}\nwrite=denied\nempty=denied\nwiden=denied\nsibling=denied\n` +
     `append=${last.text}\nshell-write=denied\nshell-sibling=denied\nutility=denied\n` +
-    `shell-fuel=limited\npipeline=${output}\ntool=42\ndrop=permission-denied\n` +
+    `shell-fuel=limited\npipeline=${output}\n${combined}tool=42\ndrop=permission-denied\n` +
     `regain=denied\nfuel=limited\n` +
     `ambient=${text.text}\nnetwork=permission-denied\n`
 }
@@ -190,4 +247,5 @@ for (const [from, start] of Object.entries(hosts)) {
     assert.equal(Buffer.from(result).toString(), resumed, `${from} to ${to}`)
   }
 }
-process.stdout.write(`Differential (3): 24 rows per SDK, 9 snapshot pairs, 2 grants per pair.\n`)
+const rows = (expected + jobs + forks).trimEnd().split('\n').length
+process.stdout.write(`Differential (3): ${rows} rows per SDK, 9 snapshot pairs, 2 grants per pair.\n`)

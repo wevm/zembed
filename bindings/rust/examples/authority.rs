@@ -3,6 +3,8 @@
 mod forks;
 #[path = "authority/jobs.rs"]
 mod jobs;
+#[path = "authority/python.rs"]
+mod python;
 
 use os::{
     HostError, Scope,
@@ -44,18 +46,19 @@ fn main() -> Result<()> {
     });
     let owner = Os::create(
         os::Create::default()
-            .programs(vec![program.into(), os::sh()])
+            .programs(vec![program.into(), os::sh(), os::python()])
             .files(vec![
                 ("/work/a/log".into(), b"A".to_vec()),
                 ("/work/a2/log".into(), b"other".to_vec()),
             ]),
     )?;
     files(&owner, &mut out)?;
+    python::check(&owner, &mut out)?;
 
     let grant = || Scope::default().tools(vec!["price".into()]);
     let branch = owner.fork()?;
     assert!(matches!(branch.scope(grant()), Err(HostError::Denied)));
-    for name in ["js", "sh"] {
+    for name in ["js", "sh", "py"] {
         let scope = Scope {
             programs: Some(vec![name.into()]),
             ..Scope::default()
