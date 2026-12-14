@@ -23,7 +23,7 @@ const parallel =
 const counter = "store('v',(load('v') || 0)+1)";
 const yielding = "text('before'); yield_control(); text('after'); store('v',42)";
 
-const Row = struct {
+pub const Row = struct {
     name: []const u8,
     source: []const u8,
     cells: u32 = 1,
@@ -56,11 +56,12 @@ pub const soak = [_]Row{
     .{ .name = "soak-tools", .source = serial, .cells = 1000, .expect = 707264 },
 };
 
-const Sample = struct { cpu_ms: f64, rss_mib: f64 };
+const Sample = struct { cpu_ms: f64, rss_bytes: f64, wall_ms: f64 };
 
 pub fn run(io: std.Io, argv: []const []const u8, row: Row) !Sample {
     assert(row.cells > 0);
     assert(row.cells <= 50000);
+    const start = std.Io.Timestamp.now(io, .awake);
     var child = try std.process.spawn(io, .{
         .argv = argv,
         .stdin = .pipe,
@@ -78,12 +79,14 @@ pub fn run(io: std.Io, argv: []const []const u8, row: Row) !Sample {
     child.stdin = null;
     if (try reader.interface.takeDelimiter('\n') != null) return error.ExtraReply;
     const term = try child.wait(io);
+    const wall = std.Io.Timestamp.now(io, .awake).nanoseconds - start.nanoseconds;
     if (term != .exited or term.exited != 0) return error.CellFailed;
     const rss = child.resource_usage_statistics.getMaxRss() orelse return error.MissingPeakRss;
     if (rss == 0) return error.MissingUsage;
     return .{
         .cpu_ms = try cpuMs(child),
-        .rss_mib = @as(f64, @floatFromInt(rss)) / (1 << 20),
+        .rss_bytes = @floatFromInt(rss),
+        .wall_ms = @as(f64, @floatFromInt(wall)) / 1e6,
     };
 }
 

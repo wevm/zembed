@@ -50,7 +50,7 @@ The [session driver](sessions.zig) keeps one process per sample. It checks every
 
 ## Read the data
 
-- [Samples](samples.csv) and [long sessions](soak.csv): child user plus system CPU and peak RSS from `rusage`, including startup and exit. Script wall time runs from spawn to exit. Empty wall fields mean the session driver measures CPU and RSS only.
+- [Samples](samples.csv) and [long sessions](soak.csv): child user plus system CPU and peak RSS from `rusage`, including startup and exit. Wall time runs from spawn to exit. Older samples omit session wall time.
 - [Traces](trace.csv): one run per engine and workload. The [observer](trace.py) reads `/proc/PID/smaps_rollup` for current RSS and `/proc/PID/stat` for cumulative CPU in 10 ms ticks. RSS includes shared pages and the allocator.
 - [Time series](plot.py): elapsed seconds since the host released the start barrier. The observer targets 5 ms between active samples and 10 ms during idle. Samples can miss short peaks. Event times mark receipt on a pipe, not pause durations.
 - [Script distributions](results.md): each engine ranks its own 29 medians from lowest to highest. Equal ranks can represent different scripts. The scale charts compare the same scripts at each workload size. Snapshot charts use run number, not elapsed time, on the horizontal axis.

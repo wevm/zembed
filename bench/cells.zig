@@ -212,7 +212,16 @@ pub fn main(init: std.process.Init) !void {
     const writer = &lines.writer;
     var ctx: Ctx = .{ .io = io, .arena = arena, .dir = dir, .rounds = rounds, .out = writer };
     if (execution) |module| {
-        try executionMetrics(&ctx, engines.items[0], module, snap);
+        if (rounds != 1) usage();
+        const host = try writeScratch(&ctx, "execution.mjs", @embedFile("execution.mjs"));
+        const argv = [_][]const u8{ "node", "--no-warnings", host, module };
+        // CI measures the isolated processes on a separate runner within the job budget.
+        const pass = init.environ_map.get("METRIC_PASS") orelse "all";
+        if (!std.mem.eql(u8, pass, "isolated")) {
+            try nativeMetrics(&ctx, engines.items[0], snap);
+            try wasmRow(&ctx, &(argv ++ .{ "shared", snap_cell, snap_text }), null);
+        }
+        if (!std.mem.eql(u8, pass, "shared")) try isolatedMetrics(&ctx, argv);
         return emit(io, init.environ_map, lines.written());
     }
     if (markdown) {
@@ -326,31 +335,65 @@ fn printTable(io: std.Io, text: []const u8) !void {
 const tracked = [_]Workload{startup} ++ workloads;
 const scripts = tracked ++ suite.extra;
 
-// Cells owns native startup, the seven CPU scripts and thaw. Uphill repeats each run.
-fn executionMetrics(ctx: *Ctx, engine: Engine, module: []const u8, snap: []const u8) !void {
+// Keep the historical scores. The process metrics also cover rows that Cells scores.
+fn nativeMetrics(ctx: *Ctx, engine: Engine, snap: []const u8) !void {
     assert(ctx.rounds == 1);
     assert(engine.file_args == null);
-    for (&suite.extra) |*w| {
+    for (&scripts, 0..) |*w, i| {
         const got = try runEngine(ctx, engine, &.{w.source});
         if (!check(engine, w.name, got, w.expect)) return error.WrongResult;
-        try ctx.out.print("native {s} {d:.3}ms\n", .{ w.name, got.wall_ms });
+        if (i >= tracked.len) try ctx.out.print("native {s} {d:.3}ms\n", .{ w.name, got.wall_ms });
+        try processMetrics(ctx.out, "native", w.name, got.wall_ms, got.rss_bytes);
     }
     for (sessions.rows) |row| {
         const got = try sessions.run(ctx.io, &.{engine.path}, row);
         try ctx.out.print("native {s} {d:.3}ms\n", .{ row.name, got.cpu_ms });
+        try processMetrics(ctx.out, "native", row.name, got.wall_ms, got.rss_bytes);
     }
-    const snapshot = try measureSnapZembed(ctx, snap);
-    try ctx.out.print("native snapshot-write {d:.3}ms\n", .{snapshot.write_ms.?});
-    try wasmMetrics(ctx, module);
+    const source = try writeScratch(ctx, "snap.js", snap_cell);
+    const image = try std.fs.path.join(ctx.arena, &.{ ctx.dir, "zembed.snapshot" });
+    const pair = try snapshotRound(ctx, snap, source, image);
+    try ctx.out.print("native snapshot-write {d:.3}ms\n", .{pair.write.wall_ms});
+    const write = pair.write;
+    try processMetrics(ctx.out, "native", "snapshot-write", write.wall_ms, write.rss_bytes);
+    try processMetrics(ctx.out, "native", "snapshot-thaw", pair.thaw.wall_ms, pair.thaw.rss_bytes);
 }
 
-// Keep one reactor per round. A fresh Node process per row repeats V8 tiering 42 times.
-fn wasmMetrics(ctx: *Ctx, module: []const u8) !void {
+fn isolatedMetrics(ctx: *Ctx, argv: [4][]const u8) !void {
+    for (&scripts) |*w| try wasmRow(ctx, &argv, .{ .script = w });
+    for (sessions.rows) |row| try wasmRow(ctx, &argv, .{ .session = row });
+    const file = try std.fs.path.join(ctx.arena, &.{ ctx.dir, "wasm.snapshot" });
+    try wasmRow(ctx, &(argv ++ .{ "write", file, snap_cell }), .{ .snapshot = "snapshot-write" });
+    try wasmRow(ctx, &(argv ++ .{ "thaw", file, snap_text }), .{ .snapshot = "snapshot-thaw" });
+}
+
+fn processMetrics(
+    out: *std.Io.Writer,
+    host: []const u8,
+    name: []const u8,
+    ms: f64,
+    rss: f64,
+) !void {
+    if (ms <= 0 or rss <= 0) return error.MissingUsage;
+    try out.print("{s}-wall {s} {d:.3}ms\n", .{ host, name, ms });
+    try out.print("{s}-rss {s} {d:.0}B\n", .{ host, name, rss });
+}
+
+const WasmRow = union(enum) {
+    script: *const Workload,
+    session: sessions.Row,
+    snapshot: []const u8,
+};
+
+// Peak RSS belongs to a process. A shared reactor would charge earlier peaks to later rows.
+fn wasmRow(ctx: *Ctx, argv: []const []const u8, row: ?WasmRow) !void {
+    const start = nowNs(ctx.io);
     var child = try std.process.spawn(ctx.io, .{
-        .argv = &.{ "node", "--no-warnings", "bench/execution.mjs", module, snap_cell, snap_text },
+        .argv = argv,
         .stdin = .pipe,
         .stdout = .pipe,
         .stderr = .inherit,
+        .request_resource_usage_statistics = true,
     });
     defer child.kill(ctx.io);
     var input: [8192]u8 = undefined;
@@ -359,18 +402,28 @@ fn wasmMetrics(ctx: *Ctx, module: []const u8) !void {
     var writer = child.stdin.?.writerStreaming(ctx.io, &output);
     const in = &reader.interface;
     const out = &writer.interface;
-    for (&scripts) |*w| {
-        const text = try runCell(ctx, in, out, w.source, 0);
-        if (!std.mem.eql(u8, text, w.expect)) return error.WrongResult;
-        try out.writeAll("\n");
-        try out.flush();
-        try wasmTime(ctx, in, w.name);
+    if (row) |single| {
+        const name = try driveRow(ctx, in, out, single);
+        child.stdin.?.close(ctx.io);
+        child.stdin = null;
+        if (try in.takeDelimiter('\n') != null) return error.ExtraReply;
+        const term = try child.wait(ctx.io);
+        const wall = nowNs(ctx.io) - start;
+        if (term != .exited or term.exited != 0) return error.CellFailed;
+        const rss = child.resource_usage_statistics.getMaxRss() orelse return error.MissingPeakRss;
+        const ms = @as(f64, @floatFromInt(wall)) / 1e6;
+        return processMetrics(ctx.out, "wasm", name, ms, @floatFromInt(rss));
     }
-    for (sessions.rows) |row| {
-        try sessions.drive(in, out, row);
+    // Preserve the original execution series with one shared reactor per round.
+    for (0..scripts.len + sessions.rows.len) |i| {
+        const workload: WasmRow = if (i < scripts.len)
+            .{ .script = &scripts[i] }
+        else
+            .{ .session = sessions.rows[i - scripts.len] };
+        const name = try driveRow(ctx, in, out, workload);
         try out.writeAll("\n");
         try out.flush();
-        try wasmTime(ctx, in, row.name);
+        try wasmTime(ctx, in, name);
     }
     child.stdin.?.close(ctx.io);
     child.stdin = null;
@@ -379,6 +432,21 @@ fn wasmMetrics(ctx: *Ctx, module: []const u8) !void {
     if (try in.takeDelimiter('\n') != null) return error.ExtraReply;
     const term = try child.wait(ctx.io);
     if (term != .exited or term.exited != 0) return error.CellFailed;
+}
+
+fn driveRow(ctx: *Ctx, in: *std.Io.Reader, out: *std.Io.Writer, row: WasmRow) ![]const u8 {
+    return switch (row) {
+        .script => |w| blk: {
+            const text = try runCell(ctx, in, out, w.source, 0);
+            if (!std.mem.eql(u8, text, w.expect)) return error.WrongResult;
+            break :blk w.name;
+        },
+        .session => |session| blk: {
+            try sessions.drive(in, out, session);
+            break :blk session.name;
+        },
+        .snapshot => |label| label,
+    };
 }
 
 fn wasmTime(ctx: *Ctx, in: *std.Io.Reader, name: []const u8) !void {
@@ -423,14 +491,16 @@ fn sweep(ctx: *Ctx, engine: Engine) !void {
                     });
                 } else {
                     const got = try sessions.run(ctx.io, argv, rows[i - scripts.len]);
-                    try ctx.out.print("ok,{d:.3},{d:.6}\n", .{ got.cpu_ms, got.rss_mib });
+                    try ctx.out.print("ok,{d:.3},{d:.6}\n", .{
+                        got.cpu_ms, got.rss_bytes / (1 << 20),
+                    });
                 }
             }
         }
     }
 }
 
-const Snapshot = struct { size: u64, ms: f64, write_ms: ?f64 = null };
+const Snapshot = struct { size: u64, ms: f64 };
 
 /// Compare the lowest competing median with zembed before rounding either value.
 fn readmeRow(out: *std.Io.Writer, label: []const u8, values: []const f64, unit: []const u8) !void {
@@ -566,10 +636,12 @@ fn compareSessions(
                     return err;
                 };
                 cpu[i * ctx.rounds + round] = got.cpu_ms;
-                rss[i * ctx.rounds + round] = got.rss_mib;
-                if (ctx.samples) |csv| try csv.print("{s},{s},{d},{d},{d:.3},{d:.6},\n", .{
-                    row.name,  if (i == 0) "zembed" else "baseline", round + 1,
-                    row.cells, got.cpu_ms,                           got.rss_mib,
+                const peak = got.rss_bytes / (1 << 20);
+                rss[i * ctx.rounds + round] = peak;
+                if (ctx.samples) |csv| try csv.print("{s},{s},{d},{d},{d:.3},{d:.6},{d:.3}\n", .{
+                    row.name,    if (i == 0) "zembed" else "baseline", round + 1,
+                    row.cells,   got.cpu_ms,                           peak,
+                    got.wall_ms,
                 });
             }
         }
@@ -663,21 +735,31 @@ fn measureSnapZembed(ctx: *Ctx, snap: []const u8) !Snapshot {
     const source = try writeScratch(ctx, "snap.js", snap_cell);
     const image = try std.fs.path.join(ctx.arena, &.{ ctx.dir, "zembed.snapshot" });
     const walls = try ctx.arena.alloc(f64, ctx.rounds);
-    const writes = try ctx.arena.alloc(f64, ctx.rounds);
-    for (walls, writes, 1..) |*w, *write, round| {
-        const wrote = try runArgv(ctx, &.{ snap, "write", source, image });
-        if (!wrote.ok) return error.SnapshotFailed;
-        write.* = wrote.wall_ms;
-        const got = try runArgv(ctx, &.{ snap, "resume", image });
-        const text = reportText(ctx.arena, got.stdout) orelse "";
-        if (!got.ok or !std.mem.eql(u8, text, snap_text)) {
-            std.debug.print("cell-metrics: zembed: thaw printed {s}\n", .{got.stdout});
-            return error.WrongResult;
-        }
-        w.* = got.wall_ms;
-        if (ctx.samples) |csv| try snapshotSamples(csv, "zembed", round, wrote, got);
+    for (walls, 1..) |*w, round| {
+        const pair = try snapshotRound(ctx, snap, source, image);
+        w.* = pair.thaw.wall_ms;
+        if (ctx.samples) |csv| try snapshotSamples(csv, "zembed", round, pair.write, pair.thaw);
     }
-    return .{ .size = try fileSize(ctx, image), .ms = median(walls), .write_ms = median(writes) };
+    return .{ .size = try fileSize(ctx, image), .ms = median(walls) };
+}
+
+const SnapshotRound = struct { write: Plain, thaw: Plain };
+
+fn snapshotRound(
+    ctx: *Ctx,
+    snap: []const u8,
+    source: []const u8,
+    image: []const u8,
+) !SnapshotRound {
+    const wrote = try runArgv(ctx, &.{ snap, "write", source, image });
+    if (!wrote.ok) return error.SnapshotFailed;
+    const got = try runArgv(ctx, &.{ snap, "resume", image });
+    const text = reportText(ctx.arena, got.stdout) orelse "";
+    if (!got.ok or !std.mem.eql(u8, text, snap_text)) {
+        std.debug.print("cell-metrics: zembed: thaw printed {s}\n", .{got.stdout});
+        return error.WrongResult;
+    }
+    return .{ .write = wrote, .thaw = got };
 }
 
 /// `snapshot-size` and `thaw` on djs: `djs run --snapshot-after 1`, then spawn to exit of

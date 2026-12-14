@@ -59,12 +59,21 @@ cells:
 
 benchmarks:
   title: "Benchmarks"
-  description: "Time each checked script, session and snapshot against its own target. Cells owns native startup, CPU scripts and thaw."
+  description: "Compare peak RSS, wall time and execution for each script, session and snapshot on native and Wasm hosts."
   run: |
     set -e
     if [ -n "$METRIC_TOOLS" ]; then
-      bin="$METRIC_TOOLS/$(git rev-parse HEAD)/bin"
-      "$bin/cell-metrics" --zembed "$bin/zembed-cell" --snap "$bin/cell-snap" --execution "$bin/zembed-cell.wasm"
+      revision=$(git rev-parse HEAD)
+      bin="$METRIC_TOOLS/$revision/bin"
+      driver="${METRIC_DRIVER:-$bin/cell-metrics}"
+      if [ -n "$METRIC_SAMPLES" ]; then
+        # Consume exactly one isolated sample per round, in pair order.
+        set -- "$METRIC_SAMPLES/$revision-"*
+        cat "$1" >> "$UPHILL_METRICS"
+        rm "$1"
+        export METRIC_PASS=shared
+      fi
+      "$driver" --zembed "$bin/zembed-cell" --snap "$bin/cell-snap" --execution "$bin/zembed-cell.wasm"
     else
       "${ZIG:-zig}" build bench-metrics -j4 -Dwasm-opt="${WASM_OPT:-wasm-opt}"
     fi
@@ -74,6 +83,25 @@ benchmarks:
   wasm-exec:
     title: "Wasm execution"
     description: "Run each workload in the shipped Wasm cell within its budget. Exclude Node startup and host waits."
+  # Compare process costs in pairs without scoring the same elapsed time twice.
+  native-wall:
+    title: "Native wall time"
+    weight: 0
+    description: "Bound native time from spawn to exit, including session waits and snapshot I/O."
+  native-rss:
+    title: "Native peak RSS"
+    varies: true
+    weight: 0
+    description: "Keep the peak resident memory of each native workload small."
+  wasm-wall:
+    title: "Wasm wall time"
+    weight: 0
+    description: "Bound Wasm time from spawn to exit, including Node startup, compilation and host waits."
+  wasm-rss:
+    title: "Wasm peak RSS"
+    varies: true
+    weight: 0
+    description: "Keep each Wasm workload's peak resident memory small, including its Node host."
 
 wasm:
   title: "Wasm"
