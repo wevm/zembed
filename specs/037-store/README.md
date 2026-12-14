@@ -16,35 +16,9 @@ cannot authorize a second send.
 across owners. With a store, `Os.create` and `Os.restore` select `default` within its tenant
 unless the host specifies `id`. The owner exposes the resolved name as read-only `os.id`.
 
-```ts
-// Proposed TypeScript API. Hand off a machine in a dedicated local database.
-import { DatabaseSync } from 'node:sqlite'
-import { Os } from 'zembed'
-import { javascript } from 'zembed/programs'
-import { sqlite } from 'zembed/stores'
-
-using db = new DatabaseSync('agent.db')
-const os = await Os.create({ store: sqlite(db), programs: [javascript()] })
-try {
-  await os.spawn({ id: 'run-8', command: 'js', args: ['-e', 'text(6 * 7)'] })
-  await os.suspend()
-} finally {
-  await os.close()
-}
-
-// The next owner can also open the same file in another process.
-const next = await Os.restore({ store: sqlite(db), programs: [javascript()] })
-try {
-  const job = await next.getJob({ id: 'run-8' })
-  console.log((await job.wait()).output)
-} finally {
-  await next.close()
-}
-```
-
-To share a store, pass `id: 'project-42'` on both calls. Each machine has its own `/work`,
-jobs and receipts. `run-8` identifies one job. Supply the job ID before submission if the
-caller must find that job after a lost reply.
+Each machine in a shared store has its own `/work`, jobs and receipts. Use the same machine ID
+for creation and restore. To recover a job after a lost reply, supply its ID to `os.command.spawn`
+and pass that job ID to `os.getJob` on the restored owner.
 
 | Call | Selected machine | Guard |
 | --- | --- | --- |

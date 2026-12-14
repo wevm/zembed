@@ -21,8 +21,8 @@ Host handles and the authority each retains:
 Os.create(options) -> owner  -> close, private fork/apply, stored id/suspend/getJob
                        | scope(options)
                        v
-                      view   -> scope, capabilities, fs, exec, spawn, installed programs and tools
-                       | spawn({ command, args })
+                      view   -> scope, capabilities, fs, command, installed programs and tools
+                       | command.spawn({ name, args })
                        v
                       job    -> id, stdin, wait, cancel
 ```
@@ -54,43 +54,11 @@ store. Omit it to select `default`.
 `cwd` defaults to `/work`. Nanocode chooses `/w` for its worker. That path has no special
 meaning to the kernel.
 
-```ts
-// Proposed API. The host supplies a machine store and a live workspace adapter.
-import { Os } from 'zembed'
-import { files } from 'zembed/tools'
-
-function createMachine(store: Os.Store, workspace: Os.Volume) {
-  return Os.create({
-    store,
-    mounts: { '/w': workspace },
-    cwd: '/w',
-    permissions: { read: ['/w', '/work'], write: ['/work'] },
-    tools: [files()],
-  })
-}
-```
-
 ### Authority
 
 Registration grants access. The harness installs programs and supplies each interpreter's
 guest tools once. A host callback runs with the host's authority and must enforce its own
 policy. A host API such as `os.files` does not install a guest callback.
-
-```ts
-// Give JavaScript one lookup, then remove it from a view.
-import { Os } from 'zembed'
-import { javascript } from 'zembed/programs'
-
-const os = await Os.create({ programs: [javascript({ tools: { price: () => 21 } })] })
-try {
-  const result = await os.js.exec({ source: 'text(2 * await tools.price())' })
-  console.log(result.output) // [{ type: 'text', text: '42' }]
-  const view = os.scope({ programs: ['js'], tools: [] })
-  await view.js.exec({ source: 'text(6 * 7)' })
-} finally {
-  await os.close()
-}
-```
 
 On a scope or run, `programs` and `tools` select names from the parent. Omit either list to
 inherit it. Pass `[]` to disable only that category. Reject widening, duplicate names and
@@ -117,13 +85,14 @@ prefix, fall back after dispatch or reroute a denial. Check dynamic command name
 
 ### Program admission
 
-`os.exec({ command: 'cat', args: ['names.txt'] })` passes arguments literally. `os.spawn` takes
-the same command and returns a job. Only a shell parses shell syntax. Reject duplicate
-registrations, empty command names and missing top-level programs before effects.
+`os.command.exec({ name, args })` passes arguments literally.
+`os.command.spawn` takes the same command and returns a job. Only a shell parses shell syntax.
+Reject duplicate registrations, empty command names and missing top-level programs before effects.
 
 Each installed interpreter exposes its own namespace. Pass source to `os.js.exec`,
-`os.psh.exec` or `os.python.exec`. Check the same program identity for source and command
-aliases. Registration determines which methods exist. A scope can restrict their use.
+`os.psh.exec` or `os.python.exec`. Use `os.command` for both host commands and names that
+interpreters register. Check the same program identity for source and command aliases.
+Registration determines which methods exist. A scope can restrict their use.
 
 Freeze one registry per owner. Bind each command and language to a program and its image identity.
 Resolve names against that registry, never the host's `PATH`. Check each utility against
@@ -134,7 +103,7 @@ Resolve names against that registry, never the host's `PATH`. Check each utility
 | `javascript()` | `os.js`, `js -e <source>`, optional `ts` | Each cell uses the caller's files, budget and named guest tools. |
 | `psh()` | `psh`, `cat`, `sort` and other declared utilities | Use the kernel's files, pipes and child requests. Builtins need not be direct commands. |
 | `python()` | `python3`, source `python` | Load RustPython and its data separately. Advertise supported modules. |
-| `command()` | Host name | A trusted handler receives scoped streams, files, arguments and a stop signal. |
+| `command({ name, run })` | `os.command.exec({ name, args })` | A trusted handler receives scoped streams, files, arguments and a stop signal. |
 
 No pack promises GNU Bash, GNU utilities, CPython or native extension compatibility.
 Keep the interpreter and its libraries outside the kernel. A host command runs with the host's
@@ -160,37 +129,16 @@ Never block the Wasm driver on its own event loop.
 ### JavaScript sessions
 
 `os.js.exec({ source })` starts fresh. `os.js.session.create()` keeps one JavaScript realm
-across [sequential turns](../018-cells/README.md#session-turns). Both paths share the machine's
-files. Other programs share neither the realm nor its globals.
-
-```ts
-// Proposed API. Restore a JavaScript binding without rewinding the workspace.
-import { Os } from 'zembed'
-import { javascript } from 'zembed/programs'
-
-const os = await Os.create({ programs: [javascript()] })
-try {
-  const session = os.js.session.create()
-  await session.exec({ source: 'globalThis.count = 40' })
-  const snapshot = session.snapshot()
-  session.close()
-
-  const resumed = os.js.session.restore({ snapshot })
-  const result = await resumed.exec({ source: 'text(globalThis.count + 2)' })
-  console.log(result.output) // [{ type: 'text', text: '42' }]
-  resumed.close()
-} finally {
-  await os.close()
-}
-```
+across [sequential turns](../018-cells/README.md#session-turns) of `session.exec({ source })`.
+Both paths share the machine's files. Other programs share neither the realm nor its globals.
 
 `os.js.spawn` and `session.spawn` return a manual cell. The caller inspects `state`, calls
 `proceed` on a pause and settles a pending call with `resolve` or `reject`. `os.js.restore`
 resumes an independent cell. Use `os.js.session.restore` for a session snapshot.
 
-Snapshot a session while idle, paused or waiting. Restore exposes an unfinished turn through
-`session.current` without dispatch. Reject another turn with `busy` until the current one ends.
-Closing the session invalidates its turn. Closing the owner invalidates every session.
+`session.snapshot()` captures an idle, paused or waiting session. Restore exposes an unfinished
+turn through `session.current` without dispatch. Reject another turn with `busy` until it ends.
+`session.close()` invalidates its turn. Closing the owner invalidates every session.
 
 A snapshot grants no authority. Match program and tool identities before resuming. Intersect
 each saved list with the current scope and apply the tighter limits. Never replace providers
@@ -240,7 +188,8 @@ until delivery. Advance by the acknowledged count once and offer only the remain
 An empty request completes immediately. A wait consumes no bytes. Reject a successful zero
 count for a nonempty write or a count larger than the offer. A yield retains no guest pointer.
 
-`os.exec` means `os.spawn` followed by `wait`. Input defaults to EOF. Only jobs accept a pipe.
+`os.command.exec` means `os.command.spawn` followed by `wait`.
+Input defaults to EOF. Only jobs accept a pipe.
 `stdin.end()` sends EOF. Drain both output streams even without a listener. Sequence byte and
 guest output events per job. Streamed events do not certify publication.
 

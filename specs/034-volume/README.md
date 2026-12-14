@@ -88,17 +88,9 @@ an atomic patch. Do not expose raw writable views to an agent restricted to guar
 
 ### Direct private edits
 
-For a recoverable edit on an idle stored machine, the host supplies a request identity
-before submission. The machine ID selects the workspace. A separate stream and sequence
-identify the request across owners. Neither grants access.
-
-```ts
-// Proposed API. The caller saves the input and sequence before the first attempt.
-await os.files.edit({
-  path: '/work/log', oldText: 'A', newText: 'X', ifVersion: first.version,
-  request: { stream: 'editor', sequence: 1 },
-})
-```
+For a recoverable edit on an idle stored machine, the host saves the input and request identity
+before submission. The machine ID selects the workspace. The `request` field of `os.files.edit`
+identifies the request across owners by `stream` and `sequence`. Neither grants access.
 
 Authorize the caller and target before disclosing any result. Match the [private receipt][slot]
 before checking the current file revision. On an exact retry, return the original result
