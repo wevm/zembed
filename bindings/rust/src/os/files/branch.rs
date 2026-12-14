@@ -44,7 +44,7 @@ pub enum Apply {
 }
 
 impl Os {
-    /// Pin the current private files and grants without copying the host registry.
+    /// Pin private files and ceilings without copying host registrations or live mounts.
     /// # Errors
     /// Rejects closed owners, insufficient file rights and snapshots over 16 MiB.
     pub fn fork(&self) -> Result<Branch, HostError> {
@@ -57,7 +57,9 @@ impl Os {
             limits: Limits {
                 fuel: Some(self.js.grants.fuel),
                 memory_bytes: Some(self.js.grants.memory),
-                ..Limits::default()
+                pipe_bytes: Some(self.js.grants.jobs.pipe),
+                output_bytes: Some(self.js.grants.jobs.output),
+                io_bytes: Some(self.js.grants.jobs.io.into()),
             },
             ..Create::default()
         })?;

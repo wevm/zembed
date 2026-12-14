@@ -9,7 +9,9 @@ import * as Driver from './internal/Driver.js'
 import * as Engine from './internal/Engine.js'
 import type * as Volume from './internal/Files.js'
 import type * as Jobs from './internal/Jobs.js'
+import * as Live from './internal/Mount.js'
 import * as Policy from './internal/Policy.js'
+import * as Mount from './Mount.js'
 import type { Command, Filesystem, JavaScript, Shell as ShellProgram } from './programs/index.js'
 import type { Shell } from './Shell.js'
 
@@ -24,7 +26,7 @@ export type Capabilities = {
 }
 
 /** One fresh JavaScript module. */
-export type Exec = Omit<Scope, 'cwd' | 'permissions'> & {
+export type Exec = Omit<Scope, 'cwd' | 'mount' | 'permissions'> & {
   /** Cancel before starting, between slices or during a tool wait. */
   signal?: AbortSignal
   /** Module source with optional top-level await. */
@@ -75,6 +77,8 @@ export type Scope = {
   cwd?: string
   /** Inherit omitted ceilings individually. */
   limits?: Limits
+  /** Replace live grants without expanding them or changing the worker. */
+  mount?: Mount.Grants
   /** Replace file grants. An empty object denies all file access. */
   permissions?: Permissions
   /** Keep only these programs, including shell utilities. Omit to inherit or pass `[]` for none. */
@@ -113,18 +117,26 @@ type Namespaces = {
 }
 
 /** A view holds no owner operations. */
-export type View<name extends Name = Defaults> = Pick<Namespaces, name> & {
-  /** Effective authority, independent of mutable caller input. */
-  readonly capabilities: Capabilities
-  /** Return a narrower view or throw `HostError` on expansion. */
-  scope(options: Scope): View<name>
-}
+export type View<name extends Name = Defaults> = Pick<Namespaces, name> &
+  Pick<
+    {
+      /** Claim the live workspace for this view. A new claim fences all earlier sessions. */
+      mount(): Promise<Mount.Session>
+    },
+    'fs' extends name ? 'mount' : never
+  > & {
+    /** Effective authority, independent of mutable caller input. */
+    readonly capabilities: Capabilities
+    /** Return a narrower view or throw `HostError` on expansion. */
+    scope(options: Scope): View<name>
+  }
 
 type Grants = {
   capabilities: Capabilities
   files?: Volume.View
   fs: boolean
   limits: Required<Limits>
+  mount?: Mount.Options
   readTmp: boolean
   shell?: readonly string[] | null
   writeTmp: boolean
@@ -133,6 +145,7 @@ type Machine = {
   controller: AbortController
   engine: Awaited<ReturnType<typeof Engine.create>> | undefined
   fs: boolean
+  guard?: Awaited<ReturnType<typeof Live.create>>
   jobs?: Awaited<ReturnType<typeof Jobs.create>>
   tools: Readonly<Record<string, Tool>>
 }
@@ -228,8 +241,39 @@ function restrict(base: Grants, options: Scope): Grants {
   return next
 }
 
+function rights(input: Mount.Grants, base?: Mount.Grants) {
+  keys(input, ['maxBytes', 'read', 'write'])
+  const { maxBytes, read = false, write = false } = input
+  if (typeof read !== 'boolean' || typeof write !== 'boolean') throw new HostError('unsupported')
+  if (base && ((read && !base.read) || (write && !base.write))) throw new HostError('denied')
+  if (!Number.isInteger(maxBytes) || maxBytes <= 0 || maxBytes > (base?.maxBytes ?? 16 << 20))
+    throw new HostError('limit')
+  return Object.freeze({ maxBytes, read, write })
+}
+
+function registration(options: Mount.Options) {
+  keys(options, ['binding', 'grants', 'worker'])
+  const { binding, grants, worker } = options
+  keys(binding, ['incarnation', 'provider', 'tenant', 'workspace'])
+  const { incarnation, provider, tenant, workspace } = binding
+  if (
+    [incarnation, provider, tenant, workspace].some(
+      (v) => typeof v !== 'string' || !v || !v.isWellFormed(),
+    ) ||
+    !worker ||
+    [worker.binding, worker.claim, worker.execute].some((fn) => typeof fn !== 'function')
+  )
+    throw new HostError('unsupported')
+  return {
+    binding: Object.freeze({ incarnation, provider, tenant, workspace }),
+    grants: rights(grants),
+    worker,
+  }
+}
+
 type Installed = Partial<Namespaces> & {
   capabilities: Capabilities
+  mount?(): Promise<Mount.Session>
   scope(options: Scope): Installed
 }
 
@@ -237,9 +281,22 @@ function view(machine: Machine, grants: Grants): Installed {
   return {
     capabilities: grants.capabilities,
     ...(machine.jobs && {
-      command: machine.jobs.view(grants.capabilities.commands ?? [], grants),
+      command: machine.jobs.view(grants.capabilities.commands ?? [], {
+        limits: grants.limits,
+        readTmp: grants.readTmp,
+        writeTmp: grants.writeTmp,
+      }),
     }),
-    ...(machine.fs && grants.files && { fs: grants.files.fs }),
+    ...(machine.fs &&
+      grants.files && {
+        fs: grants.files.fs,
+        async mount() {
+          if (machine.controller.signal.aborted) throw new Mount.MountError('closed')
+          if (!grants.mount || !machine.guard) throw new Mount.MountError('denied')
+          const { check } = machine.guard
+          return Live.claim(grants.mount, { check, signal: machine.controller.signal })
+        },
+      }),
     ...(machine.engine && {
       js: {
         exec: async (options: Exec) => {
@@ -261,7 +318,7 @@ function view(machine: Machine, grants: Grants): Installed {
     scope(options) {
       if (machine.controller.signal.aborted) throw new HostError('closed')
       keys(options, [
-        ...(machine.fs ? ['cwd'] : []),
+        ...(machine.fs ? ['cwd', 'mount'] : []),
         ...(machine.fs || machine.jobs ? ['permissions'] : []),
         'limits',
         'programs',
@@ -269,6 +326,11 @@ function view(machine: Machine, grants: Grants): Installed {
       ])
       const next = restrict(grants, options)
       const access = workspace(options, next)
+      if (!next.fs) delete next.mount
+      if (options.mount !== undefined) {
+        if (!next.mount) throw new HostError('denied')
+        next.mount = { ...next.mount, grants: rights(options.mount, next.mount.grants) }
+      }
       if (grants.files) {
         if (
           !grants.fs &&
@@ -414,7 +476,7 @@ function registry(programs: Programs, includeDefaults: boolean) {
 }
 
 async function install(options: create.Options, includeDefaults: boolean) {
-  keys(options, ['cwd', 'files', 'limits', 'permissions', 'programs'])
+  keys(options, ['cwd', 'files', 'limits', 'mounts', 'permissions', 'programs'])
   const { programs = [] } = options
   const { commands, fs, js, sh } = registry(programs, includeDefaults)
   if (js) keys(js, ['cells', 'name', 'tools'])
@@ -451,8 +513,16 @@ async function install(options: create.Options, includeDefaults: boolean) {
   )
   const machine: Machine = { controller: new AbortController(), engine: undefined, fs: !!fs, tools }
   // Snapshot grants and seed bytes before any program can suspend creation.
-  const access = workspace(options, grants)
+  const { mounts, ...access } = workspace(options, grants)
+  if (mounts !== undefined) {
+    if (!mounts || typeof mounts !== 'object' || Array.isArray(mounts))
+      throw new HostError('unsupported')
+    const roots = Reflect.ownKeys(mounts)
+    if (roots.length !== 1 || roots[0] !== '/w') throw new HostError('unsupported')
+    grants.mount = registration(mounts['/w'])
+  }
   const input = (fs || sh) && structuredClone({ ...access, programs: undefined })
+  if (grants.mount) machine.guard = await Live.create()
   if (js) machine.engine = await openEngine(machine, js, grants)
   if (commands.size) machine.jobs = await (await import('./internal/Jobs.js')).create(commands)
   const volume = input && (await (await import('./internal/Files.js')).create({ ...input, ...fs }))
@@ -460,6 +530,7 @@ async function install(options: create.Options, includeDefaults: boolean) {
   const root = view(machine, grants)
   async function close() {
     machine.engine = undefined
+    machine.guard?.close()
     volume?.close()
     machine.controller.abort()
     await machine.jobs?.close()
@@ -545,6 +616,11 @@ type FileOptions = {
   cwd?: string
   /** Seed absolute paths under /work, including their parent directories. */
   files?: Readonly<Record<string, Bytes>>
+  /** Register exactly one live root. Private file permissions never grant access. */
+  mounts?: {
+    /** Worker, binding and grants for the live workspace. */
+    readonly '/w': Mount.Options
+  }
   /** File access defaults to private reads and writes. List `/tmp` for job scratch access. */
   permissions?: Permissions
 }

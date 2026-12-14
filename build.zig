@@ -65,6 +65,9 @@ const packets = [_]Packet{
     .{ .name = "forks", .dir = "specs/core/007-forks", .labs = &.{
         .{ .config = "forks", .args = &.{} },
     }, .module = "src/files/fork_plan.zig" },
+    .{ .name = "mounts", .dir = "specs/core/008-mounts", .labs = &.{
+        .{ .config = "mounts", .args = &.{} },
+    }, .module = "src/mount/recovery.zig" },
     // Each graph records its own pipe capacity.
     .{ .name = "jobpipes", .dir = "specs/core/006-jobs", .labs = &.{
         .{ .config = "jobpipes", .args = &.{} },
@@ -195,6 +198,7 @@ pub fn build(b: *std.Build) void {
             .{ .name = "files", .module = volume },
             .{ .name = "python_vm", .module = b.createModule(.{ .root_source_file = b.path("src/python/root.zig") }) },
             .{ .name = "shell", .module = shell },
+            .{ .name = "mount", .module = b.createModule(.{ .root_source_file = b.path("src/mount/root.zig") }) },
             .{ .name = "kernel", .module = kernel },
         },
     });
@@ -252,6 +256,23 @@ pub fn build(b: *std.Build) void {
     fs_step.dependOn(&b.addInstallBinFile(fs_wasm, "zembed-fs.wasm").step);
     wasm_step.dependOn(fs_step);
     b.addNamedLazyPath("zembed-fs.wasm", fs_wasm);
+    const guard = b.addExecutable(.{ .name = "zembed-mount", .root_module = b.createModule(.{
+        .root_source_file = b.path("src/mount/bridge.zig"),
+        .target = files.root_module.resolved_target.?,
+        .optimize = .ReleaseSmall,
+        .single_threaded = true,
+        .strip = true,
+        .unwind_tables = .none,
+    }) });
+    guard.entry = .disabled;
+    guard.rdynamic = true;
+    guard.stack_size = 128 << 10;
+    const optimize_guard = b.addSystemCommand(&.{ wasm_opt, "-Oz", "--converge", "--strip-debug", "--strip-producers", "--all-features", "--disable-custom-descriptors" });
+    optimize_guard.addArtifactArg(guard);
+    optimize_guard.addArg("-o");
+    const guard_wasm = optimize_guard.addOutputFileArg("zembed-mount.wasm");
+    fs_step.dependOn(&b.addInstallBinFile(guard_wasm, "zembed-mount.wasm").step);
+    b.addNamedLazyPath("zembed-mount.wasm", guard_wasm);
     const python = b.addExecutable(.{ .name = "zembed-python", .root_module = b.createModule(.{
         .root_source_file = b.path("src/python/main.zig"),
         .target = target,
@@ -322,6 +343,9 @@ pub fn build(b: *std.Build) void {
                 .{ .name = "backend", .module = cell },
                 .{ .name = "fs_bridge", .module = bridge },
                 .{ .name = "jobs_bridge", .module = jobs_bridge },
+                .{ .name = "mount_bridge", .module = b.createModule(.{
+                    .root_source_file = b.path("src/mount/bridge.zig"),
+                }) },
             },
         }),
     });
@@ -338,18 +362,20 @@ pub fn build(b: *std.Build) void {
     const hosts = b.step("test-hosts", "Check migration, wasm fleets and typed cells");
     const native_tests = b.step("test-native", "Run corpora, module graphs and benchmark smoke tests");
 
-    const sdk_parity = b.addExecutable(.{
-        .name = "sdk-parity",
-        .root_module = b.createModule(.{
-            .root_source_file = b.path("tests/sdk/parity.zig"),
-            .target = target,
-            .optimize = optimize,
-            .imports = &.{.{ .name = "sdk", .module = sdk }},
-        }),
-    });
-    b.step("sdk-parity", "Install the Zig SDK transcript host").dependOn(
-        &b.addInstallArtifact(sdk_parity, .{}).step,
-    );
+    inline for (.{ "sdk-parity", "mount-transfer" }, .{ "parity", "mount-transfer" }) |name, file| {
+        const driver = b.addExecutable(.{
+            .name = name,
+            .root_module = b.createModule(.{
+                .root_source_file = b.path("tests/sdk/" ++ file ++ ".zig"),
+                .target = target,
+                .optimize = optimize,
+                .imports = &.{.{ .name = "sdk", .module = sdk }},
+            }),
+        });
+        b.step(name, "Install the Zig SDK transcript host").dependOn(
+            &b.addInstallArtifact(driver, .{}).step,
+        );
+    }
 
     const file_bench = b.addExecutable(.{ .name = "bench-files", .root_module = b.createModule(.{
         .root_source_file = b.path("bench/files.zig"),
@@ -400,13 +426,18 @@ pub fn build(b: *std.Build) void {
     }) });
     test_jobs.dependOn(&parallel(b.addRunArtifact(schedules)).step);
     examples.dependOn(test_jobs);
-    for ([_][]const u8{ "evaluate", "cell", "sdk", "os", "files", "forks", "hello", "python", "shell", "programs", "jobs" }) |name| {
+    for ([_][]const u8{ "evaluate", "cell", "sdk", "os", "files", "forks", "hello", "python", "shell", "programs", "jobs", "mounts" }) |name| {
         const exe = b.addExecutable(.{ .name = b.fmt("example-{s}", .{name}), .root_module = b.createModule(.{ .root_source_file = b.path(b.fmt("examples/{s}.zig", .{name})), .target = target, .optimize = optimize, .imports = &.{ .{ .name = "zembed", .module = zembed }, .{ .name = "cell", .module = cell }, .{ .name = "sdk", .module = sdk } } }) });
         check.dependOn(&exe.step);
         const run = parallel(b.addRunArtifact(exe));
         examples.dependOn(&run.step);
         if (std.mem.eql(u8, name, "shell")) shell_tests.dependOn(&run.step);
         if (std.mem.eql(u8, name, "programs")) programs.dependOn(&run.step);
+        if (std.mem.eql(u8, name, "mounts")) {
+            b.step("mounts", "Install the live mount transcript host").dependOn(
+                &b.addInstallArtifact(exe, .{}).step,
+            );
+        }
         if (std.mem.eql(u8, name, "jobs")) {
             b.step("jobs-example", "Install the job transcript host").dependOn(
                 &b.addInstallArtifact(exe, .{}).step,
@@ -702,6 +733,19 @@ pub fn build(b: *std.Build) void {
             .table = "specs/javascript/032-sandbox/lean/mutations.json",
             .name = "proofs-sandbox",
             .check = &.{ "specs/javascript/018-cells/lean/proofs_check.sh", lean_exe, "specs/javascript/032-sandbox/lean/Sandbox.lean" },
+            .after = &.{},
+            .shard = mutate_shard,
+        });
+        _ = plantAll(b, .{
+            .step = proofs,
+            .exe = mutate_exe,
+            .table = "specs/core/008-mounts/lean/proofs.mutations.json",
+            .name = "proofs-mounts",
+            .check = &.{
+                "specs/javascript/018-cells/lean/proofs_check.sh",
+                lean_exe,
+                "specs/core/008-mounts/lean/Mounts.lean",
+            },
             .after = &.{},
             .shard = mutate_shard,
         });

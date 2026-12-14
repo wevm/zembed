@@ -12,6 +12,35 @@ use zembed::{
     SpawnOptions, State, Status, TurnLimits, TurnOptions, json, os,
 };
 
+#[path = "../examples/mounts/worker.rs"]
+mod mounted;
+
+#[test]
+fn mount_grants_no_guest_tools() -> Result<(), os::HostError> {
+    use os::mount::{Grants, Mount, Worker};
+    let worker = Arc::new(mounted::Workspace::default());
+    let os = Os::create(os::Create {
+        mount: Some(Mount {
+            binding: worker.binding(),
+            grants: Grants {
+                read: true,
+                write: true,
+                max_bytes: 16,
+            },
+            worker,
+        }),
+        ..Default::default()
+    })?;
+    for name in ["mount", "fetch", "env", "exec"] {
+        let source = format!("await tools.{name}('/w/log')");
+        assert_eq!(
+            wait(os.js.exec(source.as_str()))?.status,
+            os::Outcome::Failed(os::Reason::PermissionDenied)
+        );
+    }
+    Ok(())
+}
+
 #[test]
 fn machine_program_defaults() -> Result<(), os::HostError> {
     for owner in [

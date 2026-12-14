@@ -235,6 +235,14 @@ impl Job<'_> {
             }
             let action = match handle.next()? {
                 native::Frame::Terminal(bytes) => return Reader(bytes).receipt(),
+                native::Frame::File(bytes) => {
+                    // The kernel handles /tmp. Jobs have no authority over external files.
+                    let mut frame = Reader(bytes);
+                    let slot = frame.word()?;
+                    let id = frame.word()?;
+                    handle.deny_file(slot, id)?;
+                    continue;
+                }
                 native::Frame::Poll(bytes, state) => {
                     let ctx = Reader(bytes).context(state)?;
                     let run = self.commands.shared.commands.get(ctx.name).ok_or(INVALID)?;

@@ -1,0 +1,261 @@
+//! A live /w workspace. Only its worker owns files, epochs and durable receipts.
+use super::{HostError, Shared, View, native};
+use std::{fmt, sync::Arc};
+
+/// Identity that must survive handoff unchanged.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Binding {
+    /// Authenticated tenant.
+    pub tenant: String,
+    /// Stable provider name.
+    pub provider: String,
+    /// Workspace within this tenant and provider.
+    pub workspace: String,
+    /// Distinguish a new workspace that reuses a name.
+    pub incarnation: String,
+}
+
+/// An immutable ceiling for one view.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Grants {
+    /// Permit reads and receipt delivery.
+    pub read: bool,
+    /// Permit mutations with read access.
+    pub write: bool,
+    /// Bound each input and result separately, from one byte through 16 MiB.
+    pub max_bytes: u32,
+}
+
+impl Grants {
+    /// Start with no authority.
+    pub const fn new(max_bytes: u32) -> Self {
+        Self {
+            read: false,
+            write: false,
+            max_bytes,
+        }
+    }
+
+    /// Check an effect against this ceiling before worker lookup or dispatch.
+    ///
+    /// # Errors
+    /// Reject invalid paths, operations, revisions, ids, sizes and missing permissions.
+    pub fn check(self, request: &Request) -> Result<(), Error> {
+        if request.id.is_empty() || request.expected_revision == Some(0) {
+            return Err(Error::Invalid);
+        }
+        if request.bytes.len() > self.max_bytes as usize {
+            return Err(Error::Limit);
+        }
+        native::mount_check(request, self)
+    }
+}
+
+/// Operation codes match the shared Zig guard.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[repr(u32)]
+pub enum Op {
+    /// Observe a file and its revision.
+    Read = 0,
+    /// Add a suffix to the current file.
+    Append = 1,
+    /// Commit only at the caller's observed revision.
+    Replace = 2,
+}
+
+/// One immutable effect. Resume with all fields unchanged.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Request {
+    /// Stable per-file effect identifier within the binding.
+    pub id: String,
+    /// Canonical absolute file name below /w.
+    pub path: String,
+    /// Operation to perform.
+    pub op: Op,
+    /// Empty for reads, suffix for append, whole file for replace.
+    pub bytes: Vec<u8>,
+    /// Nonzero revision for replacement.
+    pub expected_revision: Option<u32>,
+}
+
+/// Original file bytes and revision at the effect, not at replay time.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Reply {
+    /// Whole file after the operation.
+    pub bytes: Vec<u8>,
+    /// Worker revision, never zero.
+    pub revision: u32,
+}
+
+/// Admission, dispatch and recovery failures.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Error {
+    /// The worker rejected its binding inside the transaction.
+    Binding,
+    /// Owner closed this view.
+    Closed,
+    /// Missing permission or a different workspace at admission or delivery.
+    Denied,
+    /// Invalid request or worker response.
+    Invalid,
+    /// Input or receipt exceeds its ceiling.
+    Limit,
+    /// Unsupported operation.
+    Unsupported,
+    /// Stale revision or reuse of an effect id with different input.
+    Conflict,
+    /// Another claim superseded this epoch.
+    Fenced,
+    /// An intent exists without a definite outcome. Never repeat the effect.
+    Uncertain,
+    /// The file does not exist.
+    NotFound,
+    /// Worker unavailable.
+    Unavailable,
+}
+
+impl fmt::Display for Error {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{self:?}")
+    }
+}
+
+impl std::error::Error for Error {}
+
+/// The worker enforces its own policy atomically, including at receipt lookup and publication.
+/// Host checks do not protect against concurrent rebinds or claims inside the worker.
+pub trait Worker: Send + Sync {
+    /// Report the current authenticated workspace identity.
+    fn binding(&self) -> Binding;
+
+    /// Bind the grants to a fresh nonzero epoch and fence previous claims.
+    ///
+    /// # Errors
+    /// Reject another binding or unauthorized grants without changing the epoch.
+    fn claim(&self, expected: &Binding, grants: Grants) -> Result<u32, Error>;
+
+    /// Check the binding, epoch and grants before lookup or mutation. Journal the entire
+    /// request under its binding and id. Return the exact saved reply across epochs.
+    ///
+    /// # Errors
+    /// Fence stale epochs even on replay. Reject changed requests and stale replacements.
+    /// Report an intent without a receipt as [`Error::Uncertain`] without applying it again.
+    fn execute(&self, epoch: u32, request: &Request) -> Result<Reply, Error>;
+}
+
+/// Explicit host registration. Installing `fs` alone grants no access to /w.
+#[derive(Clone)]
+pub struct Mount {
+    /// Expected workspace, independent of the worker's current binding.
+    pub binding: Binding,
+    /// Maximum authority for the machine.
+    pub grants: Grants,
+    /// Existing authority, shared across owners.
+    pub worker: Arc<dyn Worker>,
+}
+
+impl Mount {
+    pub(super) fn validate(&self) -> Result<(), HostError> {
+        let b = &self.binding;
+        if [&b.tenant, &b.provider, &b.workspace, &b.incarnation]
+            .into_iter()
+            .any(String::is_empty)
+        {
+            return Err(HostError::Unsupported);
+        }
+        if !(1..=16 << 20).contains(&self.grants.max_bytes) {
+            return Err(HostError::Limit);
+        }
+        Ok(())
+    }
+
+    pub(super) fn narrow(&self, grants: Grants) -> Result<Self, HostError> {
+        if grants.read && !self.grants.read || grants.write && !self.grants.write {
+            return Err(HostError::Denied);
+        }
+        if !(1..=self.grants.max_bytes).contains(&grants.max_bytes) {
+            return Err(HostError::Limit);
+        }
+        Ok(Self {
+            grants,
+            ..self.clone()
+        })
+    }
+
+    fn check(&self, shared: &Shared) -> Result<(), Error> {
+        if shared.lock().closed {
+            return Err(Error::Closed);
+        }
+        if !self.grants.read || self.binding != self.worker.binding() {
+            return Err(Error::Denied);
+        }
+        if shared.lock().closed {
+            return Err(Error::Closed);
+        }
+        Ok(())
+    }
+}
+
+impl View {
+    /// Claim the live workspace for this view. A new claim fences earlier sessions.
+    ///
+    /// # Errors
+    /// Reject closed views, missing authority, changed bindings and failed claims.
+    pub fn mount(&self) -> Result<Session<'_>, Error> {
+        let shared = &self.owner;
+        if shared.lock().closed {
+            return Err(Error::Closed);
+        }
+        let mount = self.mount.as_deref().ok_or(Error::Denied)?;
+        mount.check(shared)?;
+        let epoch = mount.worker.claim(&mount.binding, mount.grants)?;
+        mount.check(shared)?;
+        if epoch == 0 {
+            return Err(Error::Invalid);
+        }
+        Ok(Session {
+            mount,
+            shared,
+            epoch,
+        })
+    }
+}
+
+/// One claim borrowed from the view that authorized it.
+pub struct Session<'a> {
+    mount: &'a Mount,
+    shared: &'a Shared,
+    epoch: u32,
+}
+
+impl Session<'_> {
+    /// Execute one effect without automatic retries or a private-volume fallback.
+    ///
+    /// # Errors
+    /// Reject invalid or unauthorized requests and receipts. Propagate worker failures.
+    pub fn execute(&self, request: &Request) -> Result<Reply, Error> {
+        self.mount.check(self.shared)?;
+        self.mount.grants.check(request)?;
+        let result = self.mount.worker.execute(self.epoch, request);
+        self.mount.check(self.shared)?;
+        let reply = result?;
+        if reply.bytes.len() > self.mount.grants.max_bytes as usize {
+            return Err(Error::Limit);
+        }
+        if reply.revision == 0 {
+            return Err(Error::Invalid);
+        }
+        Ok(reply)
+    }
+
+    /// Execute in order. Resume by passing the same requests with stable per-file ids.
+    ///
+    /// # Errors
+    /// Stop at the first failure. The worker retains earlier receipts without rollback.
+    pub fn bulk(&self, requests: &[Request]) -> Result<Vec<Reply>, Error> {
+        requests
+            .iter()
+            .map(|request| self.execute(request))
+            .collect()
+    }
+}

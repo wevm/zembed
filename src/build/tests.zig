@@ -73,7 +73,7 @@ fn rust(b: *Build, toolchain: *Step) void {
     const build = command(b, &.{
         "cargo", "build", "--locked", "--release", "--target", target,
     });
-    for ([_][]const u8{ "cell", "files", "fork", "jobs" }) |name| {
+    for ([_][]const u8{ "cell", "files", "fork", "jobs", "mounts" }) |name| {
         native.dependOn(&command(b, &.{ "cargo", "run", "--locked", "--example", name }).step);
         build.addArgs(&.{ "--example", name });
     }
@@ -81,7 +81,7 @@ fn rust(b: *Build, toolchain: *Step) void {
     build.step.dependOn(&install.step);
     const wasm = command(b, &.{ "node", "tests/sdk/rust.ts" });
     wasm.step.dependOn(&build.step);
-    b.step("test:rust:wasm", "Run the Rust cell and private files on Wasm").dependOn(&wasm.step);
+    b.step("test:rust:wasm", "Run Rust cells, files and mounts on Wasm").dependOn(&wasm.step);
 }
 
 fn hosts(b: *Build, wasm_opt: []const u8, toolchain: *Step) void {
@@ -120,11 +120,22 @@ fn hosts(b: *Build, wasm_opt: []const u8, toolchain: *Step) void {
     const parity = command(b, &.{ "node", "tests/sdk/parity.ts" });
     parity.step.dependOn(&build.step);
     parity.step.dependOn(&b.top_level_steps.get("sdk-parity").?.step);
-    const driver = command(b, &.{ "cargo", "build", "--locked", "--example", "parity", "--example", "fork", "--example", "jobs" });
+    const driver = command(b, &.{ "cargo", "build", "--locked", "--example", "parity", "--example", "fork", "--example", "jobs", "--example", "mounts", "--example", "mount_transfer" });
     driver.step.dependOn(toolchain);
     parity.step.dependOn(&driver.step);
     parity.step.dependOn(&b.top_level_steps.get("jobs-example").?.step);
-    b.step("test:sdk:conformance", "Exchange snapshots across three SDKs").dependOn(&parity.step);
+    const mounts = command(b, &.{ "node", "tests/sdk/mounts.ts" });
+    mounts.step.dependOn(&build.step);
+    mounts.step.dependOn(&driver.step);
+    mounts.step.dependOn(&b.top_level_steps.get("mounts").?.step);
+    const conformance = b.step("test:sdk:conformance", "Compare three SDKs and exchange snapshots");
+    conformance.dependOn(&parity.step);
+    const transfer = command(b, &.{
+        "node", "--import", "./bindings/ts/scripts/resolve.ts", "tests/sdk/mount-transfer.ts",
+    });
+    transfer.step.dependOn(&mounts.step);
+    transfer.step.dependOn(&b.top_level_steps.get("mount-transfer").?.step);
+    conformance.dependOn(&transfer.step);
     const crash = command(b, &.{ "node", "tests/sdk/crash.ts" });
     crash.step.dependOn(&build.step);
     b.step("test:crash", "Recover Code Mode calls across process kills").dependOn(&crash.step);

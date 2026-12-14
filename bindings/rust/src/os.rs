@@ -1,6 +1,7 @@
-//! Scoped commands, JavaScript, shell and private files. Dropping the owner closes its views.
+//! Scoped commands, JavaScript, shell, private files and live mounts. Drop closes all views.
 pub mod files;
 pub mod jobs;
+pub mod mount;
 pub mod shell;
 use crate::{
     Call, Cell, Error, Event, ExecOptions, Language, Output, Status, Tool, ToolError, Value, native,
@@ -120,6 +121,8 @@ pub struct Create {
     pub cwd: Option<String>,
     /// Private reads and writes by default. Explicit grants must list `/tmp` for job scratch.
     pub permissions: Option<files::Permissions>,
+    /// Optional live worker for /w. Private permissions never grant mount access.
+    pub mount: Option<mount::Mount>,
     /// Initial ceilings.
     pub limits: Limits,
 }
@@ -154,6 +157,8 @@ pub struct Scope {
     pub cwd: Option<String>,
     /// Restrict the private roots. Empty grants deny all file access.
     pub permissions: Option<files::Permissions>,
+    /// Restrict the live worker independently of private roots.
+    pub mount: Option<mount::Grants>,
     /// Keep only these programs.
     pub programs: Option<Vec<String>>,
     /// Keep only these host tools.
@@ -649,6 +654,13 @@ impl Os {
         if DEFAULTS {
             files.get_or_insert(files::Files::install);
         }
+        let mount = options.mount.take();
+        if let Some(registration) = &mount {
+            if files.is_none() {
+                return Err(HostError::Unsupported);
+            }
+            registration.validate()?;
+        }
         let mut languages = Vec::new();
         if DEFAULTS || js.is_some() {
             languages.push("js".into());
@@ -689,7 +701,7 @@ impl Os {
         };
         Ok(Self {
             js: JavaScript {
-                view: View::new(fs, Scoped { shared, grants }),
+                view: View::new(fs, Scoped { shared, grants }, mount.map(Arc::new)),
                 limits,
                 storage_bytes: program.storage_bytes,
                 #[cfg(feature = "web")]
@@ -735,13 +747,18 @@ pub struct View {
     pub js: Scoped,
     /// Scoped shell interpreter. Requires explicit [`sh`] registration.
     pub sh: shell::Shell,
+    // Keep the live worker out of the grants that commands and interpreters clone.
+    mount: Option<Arc<mount::Mount>>,
+    owner: Arc<Shared>,
 }
 
 impl View {
-    fn new(fs: files::Files, js: Scoped) -> Self {
+    fn new(fs: files::Files, js: Scoped, mount: Option<Arc<mount::Mount>>) -> Self {
         Self {
             command: jobs::Commands::new(&js.shared, &js.grants),
             sh: shell::Shell::new(&js, &fs),
+            owner: Arc::clone(&js.shared),
+            mount,
             fs,
             js,
         }
@@ -761,7 +778,8 @@ impl View {
             return Err(HostError::Closed);
         }
         // Public view fields can move. Never pair one volume with another owner's roots.
-        if !Arc::ptr_eq(&self.js.shared, &self.fs.shared) {
+        if !Arc::ptr_eq(&self.owner, &self.fs.shared) || !Arc::ptr_eq(&self.owner, &self.js.shared)
+        {
             return Err(HostError::Denied);
         }
         let Scope {
@@ -775,6 +793,11 @@ impl View {
             limits: options.limits,
             ..Scope::default()
         })?;
+        let mut mount = self.mount.clone().filter(|_| grants.files);
+        if let Some(requested) = options.mount {
+            let parent = mount.as_ref().ok_or(HostError::Denied)?;
+            mount = Some(Arc::new(parent.narrow(requested)?));
+        }
         if !self.js.shared.commands.is_empty() {
             grants
                 .jobs
@@ -786,6 +809,7 @@ impl View {
                 shared: Arc::clone(&self.js.shared),
                 grants,
             },
+            mount,
         ))
     }
 }
