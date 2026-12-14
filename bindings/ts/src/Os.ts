@@ -9,6 +9,8 @@ import type * as Volume from './internal/Files.js'
 import * as Policy from './internal/Policy.js'
 import type { Filesystem, JavaScript } from './programs/index.js'
 
+export { createStored, restore } from './Recovery.js'
+
 /** Effective grants for this view. */
 export type Capabilities = {
   /** Names of the host calls available to this view. */

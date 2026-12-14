@@ -6,6 +6,34 @@ use std::{
     process::Command,
 };
 
+fn recovery(out: &std::path::Path) -> io::Result<()> {
+    let mut zig = Command::new("zig");
+    zig.current_dir("../..").arg("build-obj");
+    if env::var("TARGET").as_deref() == Ok("wasm32-unknown-unknown") {
+        zig.args(["-target", "wasm32-freestanding", "-OReleaseSmall"]);
+    } else {
+        zig.args(["-OReleaseSafe", "-fPIC"]);
+    }
+    let object = out.join("recovery.o");
+    let status = zig
+        .args([
+            "--dep",
+            "kernel",
+            "-Mroot=src/recovery/bridge.zig",
+            "-Mkernel=src/kernel/root.zig",
+        ])
+        .arg(format!("-femit-bin={}", object.display()))
+        .status()?;
+    assert!(status.success(), "zig build-obj recovery failed");
+    let status = Command::new("zig")
+        .args(["ar", "rcs"])
+        .arg(out.join("librecovery.a"))
+        .arg(object)
+        .status()?;
+    assert!(status.success(), "zig ar recovery failed");
+    Ok(())
+}
+
 fn main() -> io::Result<()> {
     // A dependent crate's build script owns its image even outside its workspace.
     if cfg!(feature = "external-image") {
@@ -64,10 +92,12 @@ fn main() -> io::Result<()> {
     }
     let status = zig.arg("--prefix").arg(&out).status()?;
     assert!(status.success(), "zig build rust failed");
+    recovery(&out.join("lib"))?;
     writeln!(
         stdout,
         "cargo:rustc-link-search=native={}",
         out.join("lib").display()
     )?;
+    writeln!(stdout, "cargo:rustc-link-lib=static=recovery")?;
     writeln!(stdout, "cargo:rustc-link-lib=static=zembed")
 }

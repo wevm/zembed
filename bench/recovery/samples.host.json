@@ -1,0 +1,48 @@
+{
+  "time": "2026-12-14T11:36:20.240Z",
+  "cpu": "Intel(R) Xeon(R) Processor @ 2.60GHz",
+  "kernel": "6.1.190+",
+  "arch": "x64",
+  "affinity": "2",
+  "eventSources": [
+    "breakpoint",
+    "msr",
+    "software",
+    "tracepoint",
+    "uprobe"
+  ],
+  "fs": "ext2/ext3",
+  "node": "v26.13.1",
+  "sqlite": "3.54.1",
+  "zig": "0.17.1",
+  "binaryen": "wasm-opt version 133 (version_133)",
+  "inputSha256": "c71d239df91726fc519c6eb72d318ec65820627232b2f796219e87dcf35d0ab4",
+  "perf": "ENOENT",
+  "rounds": 20,
+  "binaries": [
+    {
+      "name": "copy.so",
+      "size": 201952,
+      "gzip": 83201,
+      "sha256": "3be1f06f083045c71399ee1dfe42a2884e462f43c8b458658fc6e5ece179e85c"
+    },
+    {
+      "name": "zembed.so",
+      "size": 227312,
+      "gzip": 97515,
+      "sha256": "4f6f6ae1c20e26d02ef08c0d63c3acb2b17d738cff24b145bb5553fd99215cc9"
+    },
+    {
+      "name": "copy.wasm",
+      "size": 473,
+      "gzip": 345,
+      "sha256": "1374b7afdd7bff0be785bfa6df7d3fac07cda54462d81b68268af0be1b8182dc"
+    },
+    {
+      "name": "zembed.wasm",
+      "size": 17250,
+      "gzip": 7544,
+      "sha256": "37b7e9d4962dba26a0c6e151a69f47553b4b102db7253947c1f2d85b07990390"
+    }
+  ]
+}

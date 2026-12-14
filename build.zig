@@ -45,8 +45,11 @@ const Lab = struct {
     deep: bool = false,
 };
 
+const Model = struct { name: []const u8, dir: []const u8 };
+const recovery_model = Model{ .name = "recovery", .dir = "specs/core/009-recovery" };
+
 // A model precedes its core. Move its entry to packets when the lab can walk real code.
-const models = [_]struct { name: []const u8, dir: []const u8 }{
+const models = [_]Model{
     .{ .name = "kernel", .dir = "specs/core/001-kernel" },
     .{ .name = "volume", .dir = "specs/core/002-volume" },
     .{ .name = "files", .dir = "specs/core/003-files" },
@@ -55,6 +58,9 @@ const models = [_]struct { name: []const u8, dir: []const u8 }{
 };
 
 const packets = [_]Packet{
+    .{ .name = recovery_model.name, .dir = recovery_model.dir, .labs = &.{
+        .{ .config = "recovery", .args = &.{} },
+    }, .module = "src/recovery/protocol.zig" },
     // The arguments are each config's `Budget` and `Slice`.
     .{ .name = "cellrun", .dir = "specs/javascript/018-cells", .labs = &.{
         .{ .config = "cellrun-lab", .args = &.{ "3", "1" } },
@@ -161,6 +167,13 @@ pub fn build(b: *std.Build) void {
             .{ .name = "cellrun", .module = b.createModule(.{ .root_source_file = b.path("src/cell/cellrun.zig"), .target = target, .optimize = optimize }) },
         },
     });
+    const recovery = b.createModule(.{
+        .root_source_file = b.path("src/recovery/bridge.zig"),
+        .target = target,
+        .optimize = optimize,
+    });
+    const jobs = b.createModule(.{ .root_source_file = b.path("src/kernel/root.zig") });
+    recovery.addImport("kernel", jobs);
     const sdk = b.addModule("sdk", .{
         .root_source_file = b.path("src/sdk/root.zig"),
         .target = target,
@@ -168,6 +181,7 @@ pub fn build(b: *std.Build) void {
         .imports = &.{
             .{ .name = "backend", .module = cell },
             .{ .name = "files", .module = b.createModule(.{ .root_source_file = b.path("src/files/volume.zig") }) },
+            .{ .name = "recovery", .module = recovery },
         },
     });
     const zembed_cell = b.addExecutable(.{ .name = "zembed-cell", .root_module = b.createModule(.{ .root_source_file = b.path("src/cell/main.zig"), .target = target, .optimize = optimize, .imports = &.{.{ .name = "backend", .module = cell }} }) });
@@ -216,6 +230,27 @@ pub fn build(b: *std.Build) void {
     const fs_step = b.step("wasm-fs", "Build the standalone private filesystem");
     fs_step.dependOn(&b.addInstallBinFile(fs_wasm, "zembed-fs.wasm").step);
     wasm_step.dependOn(fs_step);
+    const durable = b.addExecutable(.{ .name = "zembed-recovery", .root_module = b.createModule(.{
+        .root_source_file = b.path("src/recovery/bridge.zig"),
+        .target = b.resolveTargetQuery(.{ .cpu_arch = .wasm32, .os_tag = .freestanding }),
+        .optimize = .ReleaseSmall,
+        .single_threaded = true,
+        .strip = true,
+        .unwind_tables = .none,
+    }) });
+    durable.root_module.addImport("kernel", b.createModule(.{ .root_source_file = b.path("src/kernel/root.zig") }));
+    durable.entry = .disabled;
+    durable.rdynamic = true;
+    durable.stack_size = 128 << 10;
+    const compress = b.addSystemCommand(&.{
+        wasm_opt, "-Oz", "--strip-debug", "--strip-producers", "--all-features",
+    });
+    compress.addArtifactArg(durable);
+    compress.addArg("-o");
+    const recovery_wasm = compress.addOutputFileArg("zembed-recovery.wasm");
+    const recovery_step = b.step("wasm-recovery", "Build portable job recovery");
+    recovery_step.dependOn(&b.addInstallBinFile(recovery_wasm, "zembed-recovery.wasm").step);
+    wasm_step.dependOn(recovery_step);
     b.addNamedLazyPath("zembed-fs.wasm", fs_wasm);
     // A consumer installs the module under its own name: `dependency.namedLazyPath("zembed-cell.wasm")`.
     b.addNamedLazyPath("zembed-cell.wasm", cell_wasm);
@@ -276,9 +311,12 @@ pub fn build(b: *std.Build) void {
 
     // Each program in examples/, built against the public modules and run.
     const examples = b.step("examples", "Build and run each example");
-    for ([_][]const u8{ "evaluate", "cell", "sdk", "os", "files", "hello" }) |name| {
+    for ([_][]const u8{ "evaluate", "cell", "sdk", "os", "files", "hello", "recovery" }) |name| {
         const exe = b.addExecutable(.{ .name = b.fmt("example-{s}", .{name}), .root_module = b.createModule(.{ .root_source_file = b.path(b.fmt("examples/{s}.zig", .{name})), .target = target, .optimize = optimize, .imports = &.{ .{ .name = "zembed", .module = zembed }, .{ .name = "cell", .module = cell }, .{ .name = "sdk", .module = sdk } } }) });
         check.dependOn(&exe.step);
+        if (std.mem.eql(u8, name, "recovery")) {
+            b.step("example-recovery", "Install the recovery example").dependOn(&b.addInstallArtifact(exe, .{}).step);
+        }
         examples.dependOn(&parallel(b.addRunArtifact(exe)).step);
     }
 
@@ -542,7 +580,8 @@ pub fn build(b: *std.Build) void {
     // with the Zig core (tests/labs/fuel_lab.zig).
     const proofs = b.step("proofs", "Check the Lean proofs, require each planted bug to break one, and compare the model with the core");
     if (b.option([]const u8, "lean", "Lean 4 for the proofs step")) |lean_exe| {
-        for (models) |model| {
+        const core_proofs = models ++ .{recovery_model};
+        for (core_proofs) |model| {
             const file = b.fmt("{s}/lean/{s}.lean", .{ model.dir, capitalized(b, model.name) });
             _ = plantAll(b, .{
                 .step = proofs,
@@ -596,6 +635,18 @@ pub fn build(b: *std.Build) void {
     // A seed alone replays one run with its trace. Without either, it runs `gate_seeds`, or `seeds`
     // with `-Dfull`. Its planted bugs join `mutate` as `sim-zembed`.
     const sim_step = b.step("sim", "Run the deterministic simulation over a range of seeds");
+    const cuts = b.addExecutable(.{ .name = "recovery-cuts", .root_module = b.createModule(.{
+        .root_source_file = b.path("tests/sim/recovery.zig"),
+        .target = target,
+        .optimize = optimize,
+        .imports = &.{
+            .{ .name = "recovery", .module = recovery },
+            .{ .name = "kernel", .module = jobs },
+        },
+    }) });
+    const run_cuts = parallel(b.addRunArtifact(cuts));
+    sim_step.dependOn(&run_cuts.step);
+    b.step("sim-recovery", "Cut every durable job transition").dependOn(&run_cuts.step);
     const sim_seed = b.option(u64, "seed", "First simulation seed (default 0)");
     const sim_seeds = b.option(u64, "seeds", "Seeds to run (default the simulation's, or 1 with -Dseed)");
     const sim_shard = parseShard(b.option([]const u8, "sim-shard", "Run only part I of N of the seeds, as I/N (default 0/1)") orelse "0/1");
