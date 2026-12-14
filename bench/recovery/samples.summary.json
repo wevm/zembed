@@ -1,0 +1,866 @@
+[
+  {
+    "subject": "copy-native",
+    "n": 1,
+    "phase": "save",
+    "ok": 20,
+    "errors": 0,
+    "skipped": 0,
+    "wallMs": [
+      3.03713,
+      7.60247
+    ],
+    "cpuMs": [
+      1.304,
+      1.694
+    ],
+    "processMs": [
+      39.064819,
+      54.734554
+    ],
+    "peakBytes": [
+      53223424,
+      53239808
+    ],
+    "writes": [
+      5,
+      5
+    ],
+    "retained": [
+      4098,
+      4098
+    ],
+    "dbBytes": [
+      16384,
+      16384
+    ]
+  },
+  {
+    "subject": "copy-native",
+    "n": 1,
+    "phase": "resume",
+    "ok": 20,
+    "errors": 0,
+    "skipped": 0,
+    "wallMs": [
+      12.855688,
+      31.681735
+    ],
+    "cpuMs": [
+      3.637,
+      5.097
+    ],
+    "processMs": [
+      47.955756,
+      76.489398
+    ],
+    "peakBytes": [
+      53260288,
+      53297152
+    ],
+    "writes": [
+      23,
+      23
+    ],
+    "retained": [
+      4098,
+      4098
+    ],
+    "dbBytes": [
+      16384,
+      16384
+    ]
+  },
+  {
+    "subject": "copy-native",
+    "n": 10,
+    "phase": "save",
+    "ok": 20,
+    "errors": 0,
+    "skipped": 0,
+    "wallMs": [
+      23.41622,
+      33.407929
+    ],
+    "cpuMs": [
+      5.469,
+      9.953
+    ],
+    "processMs": [
+      63.53714,
+      101.180027
+    ],
+    "peakBytes": [
+      53227520,
+      53243904
+    ],
+    "writes": [
+      50,
+      50
+    ],
+    "retained": [
+      40980,
+      40980
+    ],
+    "dbBytes": [
+      61440,
+      61440
+    ]
+  },
+  {
+    "subject": "copy-native",
+    "n": 10,
+    "phase": "resume",
+    "ok": 20,
+    "errors": 0,
+    "skipped": 0,
+    "wallMs": [
+      95.038778,
+      183.177234
+    ],
+    "cpuMs": [
+      21.242,
+      39.462
+    ],
+    "processMs": [
+      132.867501,
+      290.157762
+    ],
+    "peakBytes": [
+      55070720,
+      55570432
+    ],
+    "writes": [
+      230,
+      230
+    ],
+    "retained": [
+      40980,
+      40980
+    ],
+    "dbBytes": [
+      61440,
+      61440
+    ]
+  },
+  {
+    "subject": "copy-native",
+    "n": 50,
+    "phase": "save",
+    "ok": 20,
+    "errors": 0,
+    "skipped": 0,
+    "wallMs": [
+      109.588958,
+      137.295486
+    ],
+    "cpuMs": [
+      23.989,
+      34.719
+    ],
+    "processMs": [
+      152.565129,
+      208.050122
+    ],
+    "peakBytes": [
+      54640640,
+      54874112
+    ],
+    "writes": [
+      250,
+      250
+    ],
+    "retained": [
+      204900,
+      204900
+    ],
+    "dbBytes": [
+      245760,
+      245760
+    ]
+  },
+  {
+    "subject": "copy-native",
+    "n": 50,
+    "phase": "resume",
+    "ok": 20,
+    "errors": 0,
+    "skipped": 0,
+    "wallMs": [
+      456.086,
+      576.276403
+    ],
+    "cpuMs": [
+      91.135,
+      127.049
+    ],
+    "processMs": [
+      492.634074,
+      662.395701
+    ],
+    "peakBytes": [
+      59695104,
+      60268544
+    ],
+    "writes": [
+      1150,
+      1150
+    ],
+    "retained": [
+      204900,
+      204900
+    ],
+    "dbBytes": [
+      245760,
+      245760
+    ]
+  },
+  {
+    "subject": "zembed-native",
+    "n": 1,
+    "phase": "save",
+    "ok": 20,
+    "errors": 0,
+    "skipped": 0,
+    "wallMs": [
+      3.575376,
+      4.887635
+    ],
+    "cpuMs": [
+      1.631,
+      1.99
+    ],
+    "processMs": [
+      39.620772,
+      75.162776
+    ],
+    "peakBytes": [
+      53555200,
+      53608448
+    ],
+    "writes": [
+      5,
+      5
+    ],
+    "retained": [
+      4313,
+      4313
+    ],
+    "dbBytes": [
+      16384,
+      16384
+    ]
+  },
+  {
+    "subject": "zembed-native",
+    "n": 1,
+    "phase": "resume",
+    "ok": 20,
+    "errors": 0,
+    "skipped": 0,
+    "wallMs": [
+      14.196432,
+      26.941757
+    ],
+    "cpuMs": [
+      4.645,
+      6.474
+    ],
+    "processMs": [
+      47.590756,
+      91.667898
+    ],
+    "peakBytes": [
+      53387264,
+      53407744
+    ],
+    "writes": [
+      23,
+      23
+    ],
+    "retained": [
+      4313,
+      4313
+    ],
+    "dbBytes": [
+      16384,
+      16384
+    ]
+  },
+  {
+    "subject": "zembed-native",
+    "n": 10,
+    "phase": "save",
+    "ok": 20,
+    "errors": 0,
+    "skipped": 0,
+    "wallMs": [
+      24.960804,
+      42.612203
+    ],
+    "cpuMs": [
+      7.402,
+      13.999
+    ],
+    "processMs": [
+      59.557013,
+      116.521601
+    ],
+    "peakBytes": [
+      53735424,
+      53751808
+    ],
+    "writes": [
+      50,
+      50
+    ],
+    "retained": [
+      43130,
+      43130
+    ],
+    "dbBytes": [
+      61440,
+      61440
+    ]
+  },
+  {
+    "subject": "zembed-native",
+    "n": 10,
+    "phase": "resume",
+    "ok": 20,
+    "errors": 0,
+    "skipped": 0,
+    "wallMs": [
+      105.937232,
+      181.40714
+    ],
+    "cpuMs": [
+      30.849,
+      49.289
+    ],
+    "processMs": [
+      138.886446,
+      251.991076
+    ],
+    "peakBytes": [
+      55554048,
+      55652352
+    ],
+    "writes": [
+      230,
+      230
+    ],
+    "retained": [
+      43130,
+      43130
+    ],
+    "dbBytes": [
+      61440,
+      61440
+    ]
+  },
+  {
+    "subject": "zembed-native",
+    "n": 50,
+    "phase": "save",
+    "ok": 20,
+    "errors": 0,
+    "skipped": 0,
+    "wallMs": [
+      132.669548,
+      218.226936
+    ],
+    "cpuMs": [
+      40.081,
+      60.391
+    ],
+    "processMs": [
+      181.676119,
+      269.338704
+    ],
+    "peakBytes": [
+      55312384,
+      55836672
+    ],
+    "writes": [
+      250,
+      250
+    ],
+    "retained": [
+      215650,
+      215650
+    ],
+    "dbBytes": [
+      245760,
+      245760
+    ]
+  },
+  {
+    "subject": "zembed-native",
+    "n": 50,
+    "phase": "resume",
+    "ok": 20,
+    "errors": 0,
+    "skipped": 0,
+    "wallMs": [
+      555.221393,
+      740.715848
+    ],
+    "cpuMs": [
+      152.05,
+      195.829
+    ],
+    "processMs": [
+      594.757897,
+      819.913109
+    ],
+    "peakBytes": [
+      59686912,
+      59957248
+    ],
+    "writes": [
+      1150,
+      1150
+    ],
+    "retained": [
+      215650,
+      215650
+    ],
+    "dbBytes": [
+      245760,
+      245760
+    ]
+  },
+  {
+    "subject": "copy-wasm",
+    "n": 1,
+    "phase": "save",
+    "ok": 20,
+    "errors": 0,
+    "skipped": 0,
+    "wallMs": [
+      2.734715,
+      4.129858
+    ],
+    "cpuMs": [
+      0.93,
+      1.382
+    ],
+    "processMs": [
+      37.673974,
+      49.628271
+    ],
+    "peakBytes": [
+      53575680,
+      53592064
+    ],
+    "writes": [
+      5,
+      5
+    ],
+    "retained": [
+      4098,
+      4098
+    ],
+    "dbBytes": [
+      16384,
+      16384
+    ]
+  },
+  {
+    "subject": "copy-wasm",
+    "n": 1,
+    "phase": "resume",
+    "ok": 20,
+    "errors": 0,
+    "skipped": 0,
+    "wallMs": [
+      10.546495,
+      14.840851
+    ],
+    "cpuMs": [
+      2.506,
+      3.9
+    ],
+    "processMs": [
+      41.416703,
+      69.643357
+    ],
+    "peakBytes": [
+      53587968,
+      53604352
+    ],
+    "writes": [
+      23,
+      23
+    ],
+    "retained": [
+      4098,
+      4098
+    ],
+    "dbBytes": [
+      16384,
+      16384
+    ]
+  },
+  {
+    "subject": "copy-wasm",
+    "n": 10,
+    "phase": "save",
+    "ok": 20,
+    "errors": 0,
+    "skipped": 0,
+    "wallMs": [
+      21.603458,
+      29.73549
+    ],
+    "cpuMs": [
+      4.394,
+      6.519
+    ],
+    "processMs": [
+      58.15278,
+      145.471623
+    ],
+    "peakBytes": [
+      53575680,
+      53592064
+    ],
+    "writes": [
+      50,
+      50
+    ],
+    "retained": [
+      40980,
+      40980
+    ],
+    "dbBytes": [
+      61440,
+      61440
+    ]
+  },
+  {
+    "subject": "copy-wasm",
+    "n": 10,
+    "phase": "resume",
+    "ok": 20,
+    "errors": 0,
+    "skipped": 0,
+    "wallMs": [
+      96.649107,
+      140.593026
+    ],
+    "cpuMs": [
+      19.236,
+      33.376
+    ],
+    "processMs": [
+      128.361942,
+      186.759498
+    ],
+    "peakBytes": [
+      55660544,
+      55894016
+    ],
+    "writes": [
+      230,
+      230
+    ],
+    "retained": [
+      40980,
+      40980
+    ],
+    "dbBytes": [
+      61440,
+      61440
+    ]
+  },
+  {
+    "subject": "copy-wasm",
+    "n": 50,
+    "phase": "save",
+    "ok": 20,
+    "errors": 0,
+    "skipped": 0,
+    "wallMs": [
+      108.384794,
+      164.642235
+    ],
+    "cpuMs": [
+      20.821,
+      43.358
+    ],
+    "processMs": [
+      153.113629,
+      228.400815
+    ],
+    "peakBytes": [
+      55152640,
+      55599104
+    ],
+    "writes": [
+      250,
+      250
+    ],
+    "retained": [
+      204900,
+      204900
+    ],
+    "dbBytes": [
+      245760,
+      245760
+    ]
+  },
+  {
+    "subject": "copy-wasm",
+    "n": 50,
+    "phase": "resume",
+    "ok": 20,
+    "errors": 0,
+    "skipped": 0,
+    "wallMs": [
+      442.942004,
+      581.439421
+    ],
+    "cpuMs": [
+      92.14,
+      143.945
+    ],
+    "processMs": [
+      476.140087,
+      715.576793
+    ],
+    "peakBytes": [
+      63975424,
+      64077824
+    ],
+    "writes": [
+      1150,
+      1150
+    ],
+    "retained": [
+      204900,
+      204900
+    ],
+    "dbBytes": [
+      245760,
+      245760
+    ]
+  },
+  {
+    "subject": "zembed-wasm",
+    "n": 1,
+    "phase": "save",
+    "ok": 20,
+    "errors": 0,
+    "skipped": 0,
+    "wallMs": [
+      7.523532,
+      8.296029
+    ],
+    "cpuMs": [
+      5.549,
+      6.065
+    ],
+    "processMs": [
+      42.620397,
+      50.105348
+    ],
+    "peakBytes": [
+      60080128,
+      60096512
+    ],
+    "writes": [
+      5,
+      5
+    ],
+    "retained": [
+      4313,
+      4313
+    ],
+    "dbBytes": [
+      16384,
+      16384
+    ]
+  },
+  {
+    "subject": "zembed-wasm",
+    "n": 1,
+    "phase": "resume",
+    "ok": 20,
+    "errors": 0,
+    "skipped": 0,
+    "wallMs": [
+      18.137559,
+      27.914547
+    ],
+    "cpuMs": [
+      8.852,
+      11.484
+    ],
+    "processMs": [
+      49.496235,
+      68.510741
+    ],
+    "peakBytes": [
+      59572224,
+      59756544
+    ],
+    "writes": [
+      23,
+      23
+    ],
+    "retained": [
+      4313,
+      4313
+    ],
+    "dbBytes": [
+      16384,
+      16384
+    ]
+  },
+  {
+    "subject": "zembed-wasm",
+    "n": 10,
+    "phase": "save",
+    "ok": 20,
+    "errors": 0,
+    "skipped": 0,
+    "wallMs": [
+      28.224454,
+      39.475001
+    ],
+    "cpuMs": [
+      10.671,
+      14.835
+    ],
+    "processMs": [
+      64.477796,
+      118.096241
+    ],
+    "peakBytes": [
+      60080128,
+      60096512
+    ],
+    "writes": [
+      50,
+      50
+    ],
+    "retained": [
+      43130,
+      43130
+    ],
+    "dbBytes": [
+      61440,
+      61440
+    ]
+  },
+  {
+    "subject": "zembed-wasm",
+    "n": 10,
+    "phase": "resume",
+    "ok": 20,
+    "errors": 0,
+    "skipped": 0,
+    "wallMs": [
+      121.970884,
+      183.732836
+    ],
+    "cpuMs": [
+      39.596,
+      60.015
+    ],
+    "processMs": [
+      153.326596,
+      240.19885
+    ],
+    "peakBytes": [
+      61546496,
+      61624320
+    ],
+    "writes": [
+      230,
+      230
+    ],
+    "retained": [
+      43130,
+      43130
+    ],
+    "dbBytes": [
+      61440,
+      61440
+    ]
+  },
+  {
+    "subject": "zembed-wasm",
+    "n": 50,
+    "phase": "save",
+    "ok": 20,
+    "errors": 0,
+    "skipped": 0,
+    "wallMs": [
+      113.634964,
+      184.503753
+    ],
+    "cpuMs": [
+      34.183,
+      54.874
+    ],
+    "processMs": [
+      155.444714,
+      253.266198
+    ],
+    "peakBytes": [
+      61190144,
+      61227008
+    ],
+    "writes": [
+      250,
+      250
+    ],
+    "retained": [
+      215650,
+      215650
+    ],
+    "dbBytes": [
+      245760,
+      245760
+    ]
+  },
+  {
+    "subject": "zembed-wasm",
+    "n": 50,
+    "phase": "resume",
+    "ok": 20,
+    "errors": 0,
+    "skipped": 0,
+    "wallMs": [
+      580.263392,
+      688.506379
+    ],
+    "cpuMs": [
+      171.706,
+      218.886
+    ],
+    "processMs": [
+      614.204396,
+      851.546084
+    ],
+    "peakBytes": [
+      65429504,
+      66105344
+    ],
+    "writes": [
+      1150,
+      1150
+    ],
+    "retained": [
+      215650,
+      215650
+    ],
+    "dbBytes": [
+      245760,
+      245760
+    ]
+  }
+]

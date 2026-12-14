@@ -77,6 +77,7 @@ fn rust(b: *Build, toolchain: *Step) void {
         native.dependOn(&command(b, &.{ "cargo", "run", "--locked", "--example", name }).step);
         build.addArgs(&.{ "--example", name });
     }
+    build.addArgs(&.{ "--example", "recovery" });
     for (native.dependencies.items) |check| check.dependOn(toolchain);
     build.step.dependOn(&install.step);
     const wasm = command(b, &.{ "node", "tests/sdk/rust.ts" });
@@ -121,6 +122,12 @@ fn hosts(b: *Build, wasm_opt: []const u8, toolchain: *Step) void {
     parity.step.dependOn(&build.step);
     parity.step.dependOn(&b.top_level_steps.get("sdk-parity").?.step);
     const driver = command(b, &.{ "cargo", "build", "--locked", "--example", "parity", "--example", "files", "--example", "fork", "--example", "jobs" });
+    driver.addArgs(&.{ "--example", "recovery" });
+    const durable = command(b, &.{ "node", "specs/core/009-recovery/dst/transfer.ts" });
+    durable.step.dependOn(&build.step);
+    durable.step.dependOn(&driver.step);
+    durable.step.dependOn(&b.top_level_steps.get("example-recovery").?.step);
+    parity.step.dependOn(&durable.step);
     driver.step.dependOn(toolchain);
     parity.step.dependOn(&driver.step);
     parity.step.dependOn(&b.top_level_steps.get("jobs-example").?.step);

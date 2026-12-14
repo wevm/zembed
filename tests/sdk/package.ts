@@ -1,5 +1,6 @@
 /** @module Run the public examples from an installed tarball. */
 import * as child from 'node:child_process'
+import { strictEqual } from 'node:assert'
 import * as fs from 'node:fs'
 import * as os from 'node:os'
 import * as path from 'node:path'
@@ -43,3 +44,10 @@ run('bindings/ts/examples/files.ts')
 run('bindings/ts/examples/fork.ts')
 run('bindings/ts/examples/patch.ts')
 run('tests/sdk/os.ts')
+
+// A durable job needs only its own image, in both processes.
+const example = path.join(consumer.path, 'recovery.ts')
+fs.copyFileSync('bindings/ts/examples/recovery.ts', example)
+const input = child.execFileSync(process.execPath, [example, 'create'], { timeout: 10000 })
+const output = child.execFileSync(process.execPath, [example, 'resume'], { input, timeout: 10000 })
+strictEqual(output.toString(), 'AB')

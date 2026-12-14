@@ -3,6 +3,7 @@
 mod listeners;
 mod native;
 pub mod os;
+pub mod recovery;
 mod report;
 mod run;
 #[cfg(feature = "web")]

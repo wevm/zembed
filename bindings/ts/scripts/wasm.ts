@@ -6,7 +6,13 @@ import * as Fs from 'node:fs/promises'
 
 const destination = new URL('../src/internal/', import.meta.url)
 await Fs.mkdir(destination, { recursive: true })
-for (const name of ['zembed-fs.wasm', 'zembed-jobs.wasm', 'zembed-python.wasm', 'zembed-sh.wasm']) {
+for (const name of [
+  'zembed-fs.wasm',
+  'zembed-jobs.wasm',
+  'zembed-python.wasm',
+  'zembed-recovery.wasm',
+  'zembed-sh.wasm',
+]) {
   await Fs.copyFile(
     new URL(`../../../zig-out/bin/${name}`, import.meta.url),
     new URL(name, destination),
