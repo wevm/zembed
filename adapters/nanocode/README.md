@@ -19,6 +19,13 @@ Use a local filesystem with exclusive directory locks, atomic rename and file an
 sync. The adapter holds the lock from epoch validation through receipt publication. Run it
 on a blocking worker. It cannot coordinate independent journals or fence other Nanocode clients.
 
+`Op::Create` checks absence in the manifest that supplies the batch base. The store must
+compare that base atomically at commit. Any existing entry or stale base causes `Conflict`,
+even if another path changed. The worker never retries create as append.
+
+Both journals replay the saved success or conflict without another manifest lookup. If the
+commit acknowledgement disappears before the worker records a result, replay returns `Uncertain`.
+
 ## Runtime handoff
 
 Keep one [handoff](../../bench/mounts/sim/stack.rs) per private runtime. Its factory must

@@ -18,7 +18,9 @@ node --import ./bindings/ts/scripts/resolve.ts bindings/ts/examples/mount.ts
 
 Each `os.mount()` claims a new epoch. Retain the session for subsequent calls. A claim from another view, even a read-only view, fences that session. Removing `fs` removes access to the mount. Private file permissions and mount grants are separate.
 
-`execute` takes an effect ID and a canonical path such as `/w/log`. Read returns bytes and a revision. Replace requires that revision. Append extends the latest file. Both mutations return contents, so both need read and write. `maxBytes` bounds each input and reply, up to 16 MiB.
+`execute` takes an effect ID and a canonical path such as `/w/log`. Read returns bytes and a revision. Replace requires that revision. Append extends the latest file. All mutations return contents and need read and write. `maxBytes` bounds each input and reply, up to 16 MiB.
+
+Create takes whole file bytes without a revision. A worker must opt in with `supportsCreate` (`supports_create` in Zig and Rust) or the SDK rejects create as `unsupported`. Check absence atomically at publication. An existing path, even an empty file, causes `conflict`. Replay the saved outcome before checking presence.
 
 ### Recover a reply
 

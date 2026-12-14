@@ -44,6 +44,8 @@ fn binding() -> Binding {
 struct Interleave {
     store: MemStore,
     after_blob: AtomicBool,
+    peer_create: AtomicBool,
+    offline: AtomicBool,
     lose_ack: AtomicBool,
     block_claim: std::sync::OnceLock<PathBuf>,
     lose_result: std::sync::OnceLock<Arc<MemoryGates>>,
@@ -52,6 +54,9 @@ struct Interleave {
 
 impl Store for Interleave {
     fn load<'a>(&'a self, name: &'a str) -> StoreFuture<'a, Result<Manifest, Failure>> {
+        if self.offline.load(Ordering::SeqCst) {
+            return Box::pin(async { Err(Failure::Backend("offline".into())) });
+        }
         self.store.load(name)
     }
 
@@ -94,6 +99,22 @@ impl Store for Interleave {
         batch: &'a Batch,
     ) -> StoreFuture<'a, Result<u64, Failure>> {
         Box::pin(async move {
+            if self.peer_create.swap(false, Ordering::SeqCst) {
+                assert_eq!(batch.change().base, 0);
+                let head = self.store.load(name).await?;
+                let peer = Blob::new(b"B".to_vec().into());
+                let put = nanocode_workspace_fs::Op::Put {
+                    path: "file".into(),
+                    digest: *peer.digest(),
+                    size: 1,
+                    mode: 0o644,
+                    mtime_ns: 1,
+                };
+                let change = head.apply(0, &[put], &CAPS)?;
+                let winner =
+                    Batch::new(change, |_| Some(peer.clone())).map_err(Failure::Missing)?;
+                assert_eq!(self.store.commit(name, &winner).await?, 1);
+            }
             let version = self.store.commit(name, batch).await?;
             if version == 1
                 && let Some(path) = self.block_claim.get()
@@ -320,6 +341,61 @@ fn delayed_read_and_stale_edit() -> Result<(), Error> {
 }
 
 #[test]
+fn create_conflict_survives_takeover_without_another_lookup() -> Result<(), Error> {
+    for gates in [None, Some(Arc::default())] {
+        let host = Host::configured("race", gates, 128 << 20)?;
+        let create = Request {
+            op: Op::Create,
+            ..append("create", b"A")
+        };
+        let lookup = read("lookup");
+        assert_eq!(host.os()?.mount()?.execute(&lookup), Err(Error::NotFound));
+        host.data.peer_create.store(true, Ordering::SeqCst);
+        assert_eq!(host.os()?.mount()?.execute(&create), Err(Error::Conflict));
+        host.check(b"B", 1)?;
+        host.data.offline.store(true, Ordering::SeqCst);
+        assert_eq!(host.os()?.mount()?.execute(&lookup), Err(Error::NotFound));
+        assert_eq!(host.os()?.mount()?.execute(&create), Err(Error::Conflict));
+        host.data.offline.store(false, Ordering::SeqCst);
+        assert_eq!(host.os()?.mount()?.execute(&read("now"))?, reply(b"B", 1));
+        let other = Request {
+            id: "other".into(),
+            ..create
+        };
+        assert_eq!(host.os()?.mount()?.execute(&other), Err(Error::Conflict));
+        host.check(b"B", 1)?;
+    }
+    Ok(())
+}
+
+#[test]
+fn create_receipt_precedes_presence_after_restart() -> Result<(), Error> {
+    for gates in [None, Some(Arc::default())] {
+        let host = Host::configured("created", gates, 128 << 20)?;
+        let create = Request {
+            op: Op::Create,
+            ..append("empty", b"")
+        };
+        let os = host.os()?;
+        let session = os.mount()?;
+        assert_eq!(session.execute(&create)?, reply(b"", 1));
+        let other = Request {
+            op: Op::Create,
+            ..append("other", b"A")
+        };
+        assert_eq!(session.execute(&other), Err(Error::Conflict));
+        assert_eq!(session.execute(&append("peer", b"B"))?, reply(b"B", 2));
+        let restored = host.os()?;
+        let next = restored.mount()?;
+        assert_eq!(session.execute(&create), Err(Error::Fenced));
+        assert_eq!(next.execute(&create)?, reply(b"", 1));
+        assert_eq!(next.execute(&append("empty", b"")), Err(Error::Conflict));
+        host.check(b"B", 2)?;
+    }
+    Ok(())
+}
+
+#[test]
 fn delayed_append_rebuilds_suffix() -> Result<(), Error> {
     let host = Host::new("append")?;
     let os = host.os()?;
@@ -390,15 +466,21 @@ fn bulk_replays_prefix_without_dispatch() -> Result<(), Error> {
 
 #[test]
 fn ambiguous_commit_blocks_bulk_suffix() -> Result<(), Error> {
-    let host = Host::new("lost")?;
-    check_lost(&host)?;
-    let gated = Host::configured("lost-gated", Some(Arc::default()), 128 << 20)?;
-    check_lost(&gated)
+    for op in [Op::Append, Op::Create] {
+        check_lost(&Host::new("lost")?, op)?;
+        let gated = Host::configured("lost-gated", Some(Arc::default()), 128 << 20)?;
+        check_lost(&gated, op)?;
+    }
+    Ok(())
 }
 
-fn check_lost(host: &Host) -> Result<(), Error> {
+fn check_lost(host: &Host, op: Op) -> Result<(), Error> {
     host.data.lose_ack.store(true, Ordering::SeqCst);
-    let batch = [append("lost", b"A"), append("next", b"B")];
+    let first = Request {
+        op,
+        ..append("lost", b"A")
+    };
+    let batch = [first, append("next", b"B")];
     assert_eq!(host.os()?.mount()?.bulk(&batch), Err(Error::Uncertain));
     assert_eq!(host.os()?.mount()?.bulk(&batch), Err(Error::Uncertain));
     assert_eq!(

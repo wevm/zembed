@@ -342,7 +342,9 @@ Reuse a buffer with `await handle.readInto({ buffer, offset: 0n })`. The count e
 
 ### Live mounts
 
-`os.mount()` claims a live `/w` workspace through a worker with its own grants and journal. A new claim fences the previous session. The [TypeScript](bindings/ts/examples/mount.ts), [Zig](examples/mounts.zig) and [Rust](bindings/rust/examples/mounts.rs) examples recover an append receipt after a peer writes.
+`os.mount()` claims a live `/w` workspace through a worker with its own grants and journal. A new claim fences the previous session. The [TypeScript](bindings/ts/examples/mount.ts), [Zig](examples/mounts.zig) and [Rust](bindings/rust/examples/mounts.rs) examples recover a create receipt after a peer writes.
+
+Use `create` without a revision to publish a whole file only if absent. If a peer creates it first, the worker returns `conflict`. Workers without atomic create support return `unsupported`.
 
 ```zig
         var worker = Worker{};
