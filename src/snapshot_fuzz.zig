@@ -219,8 +219,8 @@ test "fuzz: an edited snapshot with a fresh checksum is refused or reads as a so
     try testing.expect(space.vm.fp >= 2);
     const edited = try gpa.alloc(u8, snapshot.len);
     defer gpa.free(edited);
-    // Keep the checksum valid while breaking a resume point or its register map.
-    for (0..3) |fault| {
+    // Check the first unknown opcode as well as the largest byte, with a valid checksum.
+    for (0..4) |fault| {
         try js.snapshot.read(&space.vm, space.buffers, snapshot);
         const frame = space.vm.frame();
         const h = &space.vm.heap;
@@ -230,6 +230,7 @@ test "fuzz: an edited snapshot with a fresh checksum is refused or reads as a so
         switch (fault) {
             0 => frame.pc = len,
             1 => bytes[len] ^= 1,
+            2 => bytes[0] = @typeInfo(@import("bytecode.zig").Op).@"enum".field_names.len,
             else => bytes[0] = 255,
         }
         var w: std.Io.Writer.Allocating = .init(gpa);
