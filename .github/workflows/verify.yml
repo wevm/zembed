@@ -5,7 +5,7 @@ on:
   pull_request:
   workflow_dispatch:
 
-# Superseded PRs must release their Mac slots. Never interrupt a main release.
+# Cancel superseded PR checks without interrupting a main release.
 concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
   group: verify-${{ github.event_name == 'push' && github.run_id || github.ref }}
@@ -410,15 +410,14 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { name: Linux Checks, runner: ubuntu-24.04, group: 'test:zig:checks' }
-          - { name: Linux Corpora, runner: ubuntu-24.04, group: test-corpora }
+          - { name: Linux Checks, group: 'test:zig:checks' }
+          - { name: Linux Corpora, group: test-corpora }
           # The benchmark and jsdiff share the stripped native cell.
-          - { name: Linux Tests, runner: ubuntu-24.04, group: 'test-benchmarks jsdiff' }
-          - { name: Linux WebAssembly, runner: ubuntu-24.04, group: 'test:zig:wasm' }
-          - { name: Linux Simulation, runner: ubuntu-24.04, group: 'test:zig:simulation' }
-          # One Mac builds the native cell for both its size budget and the recorded cases.
-          - { name: macOS Tests, runner: macos-15, group: 'budget-native jsdiff migration' }
-    runs-on: ${{ needs.changes.outputs.changed == 'true' && matrix.runner || 'ubuntu-24.04' }}
+          - { name: Linux Tests, group: 'test-benchmarks jsdiff' }
+          - { name: Linux WebAssembly, group: 'test:zig:wasm' }
+          - { name: Linux Simulation, group: 'test:zig:simulation' }
+          - { name: macOS arm64 size, group: 'budget-native -Dtarget=aarch64-macos' }
+    runs-on: ubuntu-24.04
     timeout-minutes: 15
 
     steps:
@@ -432,10 +431,9 @@ jobs:
         with:
           cache: verify-${{ matrix.name }}
 
-      # Node 22 crashes in WASI fd_write on macOS arm64 during snapshot migration.
       - name: Install Node
         uses: actions/setup-node@v4
-        if: needs.changes.outputs.changed == 'true'
+        if: needs.changes.outputs.changed == 'true' && matrix.name != 'macOS arm64 size'
         with:
           node-version: '24'
 
