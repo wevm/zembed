@@ -8,9 +8,8 @@ import * as Module from 'node:module'
 import * as Os from 'node:os'
 import * as Path from 'node:path'
 import * as Stream from 'node:stream'
-import * as Url from 'node:url'
 
-const storeUrl = Url.pathToFileURL(Module.createRequire(import.meta.url).resolve('zembed/stores'))
+const storeUrl = new URL('../src/stores/IndexedDb.ts', import.meta.url)
 
 type Script = { url: string; functions: readonly unknown[] }
 type Response = {
@@ -54,14 +53,17 @@ function connect(child: Child.ChildProcess) {
   }
 }
 
-async function exercise(child: Child.ChildProcess, server: Http.Server) {
+type Run = { phases: readonly ('seed' | 'reload' | 'reopen' | 'restart')[]; server: Http.Server }
+
+async function exercise(child: Child.ChildProcess, options: Run) {
+  const { phases, server } = options
   const address = server.address()
   if (!address || typeof address === 'string') throw new Error('missing-port')
   const url = `http://127.0.0.1:${address.port}/`
   const send = connect(child)
   let targetId: string | undefined
 
-  for (const phase of ['seed', 'reload', 'reopen']) {
+  for (const phase of phases) {
     if (phase !== 'reload') {
       if (targetId) {
         await send('Inspector.enable')
@@ -77,7 +79,7 @@ async function exercise(child: Child.ChildProcess, server: Http.Server) {
     }
     const completion = Events.once(server, 'result')
     if (phase === 'reload') await send('Page.reload')
-    else await send('Page.navigate', { url: phase === 'seed' ? url : `${url}reopen` })
+    else await send('Page.navigate', { url: phase === 'seed' ? url : `${url}${phase}` })
     const [text] = await completion
     expect(text).toMatch(new RegExp(`^PASS ${phase}:`))
     process.stdout.write(`${text}\n`)
@@ -101,10 +103,10 @@ async function serve() {
   let phase = 'seed'
   const server = Http.createServer((request, response) => {
     const path = request.url ?? ''
-    if (path === '/' || path === '/reopen') {
+    if (path === '/' || path === '/reopen' || path === '/restart') {
       response.setHeader('Content-Type', 'text/html')
       // Give each page a fresh script ID. Chrome otherwise loses block counts on reload.
-      if (path === '/reopen') phase = 'reopen'
+      if (path !== '/') phase = path.slice(1)
       response.end(`<script type="importmap">{"imports":{
           "zembed/lite":"/sdk/lite/index.js",
           "zembed/programs":"/sdk/programs/index.js",
@@ -150,9 +152,7 @@ function asset(response: Http.ServerResponse, file: string) {
   })
 }
 
-test('indexedDb survives reload and resolves only committed writes', async () => {
-  const profile = await Fs.mkdtemp(Path.join(Os.tmpdir(), 'zembed-chrome-'))
-  const server = await serve()
+async function runChrome(profile: string, options: Run) {
   const chrome =
     process.env.CHROME ??
     (process.platform === 'darwin'
@@ -161,7 +161,7 @@ test('indexedDb survives reload and resolves only committed writes', async () =>
   const child = Child.spawn(
     chrome,
     ['--headless', '--no-first-run', '--remote-debugging-pipe', `--user-data-dir=${profile}`],
-    { stdio: ['ignore', 'ignore', 'pipe', 'pipe', 'pipe'], timeout: 20000 },
+    { killSignal: 'SIGKILL', stdio: ['ignore', 'ignore', 'pipe', 'pipe', 'pipe'], timeout: 20000 },
   )
   let diagnostics = ''
   child.stderr?.on('data', (chunk) => {
@@ -170,16 +170,28 @@ test('indexedDb survives reload and resolves only committed writes', async () =>
   const closed = Events.once(child, 'close')
   try {
     await Promise.race([
-      exercise(child, server),
+      exercise(child, options),
       closed.then(() => {
         throw new Error(diagnostics)
       }),
     ])
   } finally {
-    server.close()
-    server.closeAllConnections()
-    child.kill()
+    // A clean shutdown could flush writes that the page reported as committed.
+    child.kill('SIGKILL')
     await closed.catch(() => undefined)
+  }
+}
+
+test('indexedDb survives reload, renderer crash and browser restart', async () => {
+  const profile = await Fs.mkdtemp(Path.join(Os.tmpdir(), 'zembed-chrome-'))
+  let server: Http.Server | undefined
+  try {
+    server = await serve()
+    await runChrome(profile, { phases: ['seed', 'reload', 'reopen'], server })
+    await runChrome(profile, { phases: ['restart'], server })
+  } finally {
+    server?.close()
+    server?.closeAllConnections()
     await Fs.rm(profile, { force: true, maxRetries: 3, recursive: true })
   }
-}, 30000)
+}, 50000)

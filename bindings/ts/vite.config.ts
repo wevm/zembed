@@ -35,7 +35,7 @@ export default defineConfig({
       include: ['src/**/*.ts'],
       provider: 'v8',
       reporter: ['text', 'json-summary'],
-      thresholds: { ...thresholds, 'src/stores/index.ts': thresholds },
+      thresholds: { ...thresholds, 'src/stores/IndexedDb.ts': thresholds },
     },
     globals: true,
     include: ['src/**/*.test.ts', 'test/**/*.test.ts'],
