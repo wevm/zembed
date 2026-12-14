@@ -24,10 +24,14 @@ Cells on each JavaScript engine: startup, CPU on fixed workloads, memory, nested
 
 ## Benchmarks
 
-Time each checked script, session and snapshot against its own target. Cells owns native startup, CPU scripts and thaw.
+Compare peak RSS, wall time and execution for each script, session and snapshot on native and Wasm hosts.
 
 - Keep native elapsed time and session CPU within each workload's budget.
 - Run each workload in the shipped Wasm cell within its budget. Exclude Node startup and host waits.
+- Bound native time from spawn to exit, including session waits and snapshot I/O.
+- Keep the peak resident memory of each native workload small.
+- Bound Wasm time from spawn to exit, including Node startup, compilation and host waits.
+- Keep each Wasm workload's peak resident memory small, including its Node host.
 
 ## Wasm
 

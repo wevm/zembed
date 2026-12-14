@@ -239,6 +239,59 @@ jobs:
           path: programs.tar
           retention-days: 1
 
+  # A fresh Node process per workload adds 704 launches to an eight-pair comparison.
+  wasm-processes:
+    name: Wasm process metrics
+    needs: metric-tools
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: read
+
+    steps:
+      - name: Install Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+
+      - name: Download programs
+        uses: actions/download-artifact@v4
+        with:
+          name: metric-tools
+
+      - name: Measure isolated workloads in Uphill order
+        env:
+          BASE: ${{ needs.metric-tools.outputs.base }}
+          METRIC_PASS: isolated
+        run: |
+          mkdir programs samples
+          tar -C programs -xf programs.tar
+          measure() {
+            bin="programs/$1/bin"
+            "programs/$GITHUB_SHA/bin/cell-metrics" --zembed "$bin/zembed-cell" \
+              --snap "$bin/cell-snap" --execution "$bin/zembed-cell.wasm" > "samples/$1-$2"
+          }
+          if [[ -n $BASE ]]; then
+            for i in {1..8}; do
+              if (( i % 2 )); then
+                measure "$GITHUB_SHA" "$i"
+                measure "$BASE" "$i"
+              else
+                measure "$BASE" "$i"
+                measure "$GITHUB_SHA" "$i"
+              fi
+            done
+          else
+            for i in {1..5}; do measure "$GITHUB_SHA" "$i"; done
+          fi
+
+      - name: Upload samples
+        uses: actions/upload-artifact@v4
+        with:
+          name: wasm-samples
+          path: samples/
+          retention-days: 1
+
   # PRs time eight pairs. Run the source packs on another runner while the tools build.
   source-metrics:
     name: Source metrics
@@ -290,7 +343,7 @@ jobs:
   # Uphill publishes trends without blocking releases.
   metrics:
     name: Metrics
-    needs: [changes, metric-tools]
+    needs: [changes, metric-tools, wasm-processes]
     if: needs.changes.outputs.changed == 'true'
     # One run per ref pushes notes and gh-pages at a time.
     concurrency:
@@ -337,6 +390,12 @@ jobs:
           name: metric-tools
           path: ${{ runner.temp }}
 
+      - name: Download Wasm process samples
+        uses: actions/download-artifact@v4
+        with:
+          name: wasm-samples
+          path: ${{ runner.temp }}/samples
+
       - name: Prepare Uphill
         run: |
           mkdir "$RUNNER_TEMP/programs"
@@ -359,6 +418,9 @@ jobs:
       - name: Run Uphill
         uses: wevm/uphill@v0.0.14
         env:
+          # Both revisions run the same workloads and Node host against their own engines.
+          METRIC_DRIVER: ${{ runner.temp }}/programs/${{ github.sha }}/bin/cell-metrics
+          METRIC_SAMPLES: ${{ runner.temp }}/samples
           METRIC_TOOLS: ${{ runner.temp }}/programs
         with:
           args: ${{ github.event_name == 'push' && '--update --note' || '' }}

@@ -132,11 +132,15 @@ PSS counts shared pages once. In a separate Wasm run with 512 cells, Node used 1
 
 Cells keeps its 15 series, including native startup, seven CPU scripts, thaw and the gzip download. Benchmarks adds the remaining 35 native times and all 44 Wasm times. Wasm counts raw bytes after optimization for both shipped modules.
 
-Native scripts and snapshot writes include process startup. Sessions report child CPU. One Wasm instance per round times starts, resolutions, snapshot writes and thaws without Node startup or pipe waits. Both hosts check the same results. The three soak cases stay opt-in.
+Native execution covers elapsed time for scripts and snapshot writes, and child CPU for sessions. Wasm execution times starts, resolutions, snapshot writes and thaws without Node startup or pipe waits. Both hosts check the same results. The three soak cases stay opt-in.
 
-Uphill compares each item in eight alternating pairs, even when the category score stays flat. The advisory CI check flags slower benchmarks at 20% or more with agreement in at least seven pairs. It flags any increase over a bundle baseline.
+Each host reports wall time from spawn to exit and peak RSS for all 44 workloads. Each workload runs in a fresh process, including separate processes for snapshot write and thaw. Both Wasm process metrics include Node. The separate Wasm execution series retains one shared reactor per round.
 
-The PR comment covers Cells, Benchmarks and Wasm. The Source metrics job compares the other categories and uploads its report separately. Main records all categories in one note.
+Uphill compares each item in eight alternating pairs. The four process metrics carry zero weight to avoid scoring elapsed time twice. CI flags time or RSS increases of at least 20% with agreement in seven pairs, missing measurements and any bundle growth.
+
+The PR comment covers Cells, Benchmarks and Wasm. Open Benchmarks in the HTML report and expand a metric for individual workloads. The Source metrics job compares the other categories and uploads its report separately. Main records all categories in one note.
+
+CI runs isolated Wasm processes on a separate runner. It alternates revisions in Uphill's order and appends one sample per revision per round. Both revisions use the same benchmark driver and their own engines.
 
 ```sh
 # Compare two revisions with the benchmark driver, then check the individual changes.
