@@ -217,14 +217,29 @@ fn records(input: Str, end: u8) u32 {
 
 fn sliceEnds(ctx: c.Context, o: *const Options, tail: bool) c.Error!void {
     const n = o.value('n', o.value('c', "10"));
-    const size: u32 = if (o.flags['c']) @intCast(ctx.stdin.len) else records(ctx.stdin, o.end);
-    var offset = o.width;
-    if (tail and n[0] == '+') offset -|= 1 else if (tail or n[0] == '-') offset = size -| offset;
-    var it = Lines{ .rest = ctx.stdin, .end = o.end };
-    if (o.flags['c']) it.rest = ctx.stdin[@min(size, offset)..] else {
-        for (0..@min(size, offset)) |_| _ = it.next();
+    const backwards = if (tail) n[0] != '+' else n[0] == '-';
+    const count = if (tail and !backwards) o.width -| 1 else o.width;
+    const input = ctx.stdin;
+    var at: u32 = if (backwards) @intCast(input.len) else 0;
+    if (o.flags['c']) {
+        at = if (backwards) at -| count else @intCast(@min(input.len, count));
+    } else if (backwards) {
+        // The last byte belongs to the last record, even if it is a delimiter.
+        for (0..count) |_| {
+            if (at == 0) break;
+            const prev = mem.findScalarLast(u8, input[0 .. at - 1], o.end) orelse {
+                at = 0;
+                break;
+            };
+            at = @intCast(prev + 1);
+        }
+    } else {
+        var it = Lines{ .rest = input, .end = o.end };
+        for (0..count) |_| _ = it.next() orelse break;
+        at = @intCast(input.len - it.rest.len);
     }
-    try ctx.out.writeAll(if (tail) it.rest else ctx.stdin[0 .. ctx.stdin.len - it.rest.len]);
+    std.debug.assert(at <= input.len);
+    try ctx.out.writeAll(if (tail) input[at..] else input[0..at]);
 }
 
 const Key = struct {
@@ -329,6 +344,49 @@ fn less(o: *const Options, a: Str, b: Str) bool {
     return compare(o, a, b) == .lt;
 }
 
+// A column needs 256 buckets. Use radix passes only with at least as many rows.
+fn fixedSort(ctx: c.Context, end: u8, rows: []Str) c.Error!bool {
+    const input = ctx.stdin;
+    if (rows.len < 256 or input.len % rows.len != 0) return false;
+    const width: u32 = @intCast(input.len / rows.len);
+    // Cap passes at two per merge level. Long records favor early comparison exits.
+    if (width > 2 * @as(u32, std.math.log2_int(u32, @intCast(rows.len)))) return false;
+    // The exact record count rules out any other separators between these ends.
+    var pos = width - 1;
+    while (pos < input.len) : (pos += width) if (input[pos] != end) return false;
+
+    // Two arrays of byte offsets fit in the slice table even on wasm32.
+    const offsets: []u32 = mem.bytesAsSlice(u32, mem.sliceAsBytes(rows));
+    var from = offsets[0..rows.len];
+    var to = offsets[rows.len..][0..rows.len];
+    for (from, 0..) |*offset, i| offset.* = @intCast(i * width);
+    var col = width - 1;
+    while (col != 0) {
+        col -= 1;
+        pos = col + width;
+        while (pos < input.len and input[pos] == input[col]) : (pos += width) {}
+        if (pos >= input.len) continue;
+        var next: [256]u32 = @splat(0);
+        pos = col;
+        while (pos < input.len) : (pos += width) next[input[pos]] += 1;
+        var total: u32 = 0;
+        for (&next) |*count| {
+            const n = count.*;
+            count.* = total;
+            total += n;
+        }
+        std.debug.assert(total == rows.len);
+        for (from) |offset| {
+            const index = &next[input[offset + col]];
+            to[index.*] = offset;
+            index.* += 1;
+        }
+        mem.swap([]u32, &from, &to);
+    }
+    for (from) |offset| try ctx.out.writeAll(input[offset..][0..width]);
+    return true;
+}
+
 fn sort(ctx: c.Context, o: *const Options) c.Error!u8 {
     var it = Lines{ .rest = ctx.stdin, .end = o.end };
     if (o.flags['C']) {
@@ -342,6 +400,8 @@ fn sort(ctx: c.Context, o: *const Options) c.Error!u8 {
     }
     const rows = try ctx.allocator.alloc(Str, records(ctx.stdin, o.end));
     defer ctx.allocator.free(rows);
+    const custom = o.flags['k'] or o.flags['b'] or o.flags['n'] or o.flags['f'] or o.flags['r'];
+    if (!custom and !o.flags['u'] and try fixedSort(ctx, o.end, rows)) return 0;
     for (rows) |*row| row.* = it.next().?;
     std.debug.assert(it.rest.len == 0);
     mem.sort(Str, rows, o, less);
@@ -388,14 +448,20 @@ fn unique(ctx: c.Context, o: *const Options) c.Error!void {
 }
 
 fn counts(ctx: c.Context, o: *const Options) c.Error!void {
+    var n: u32 = 0;
+    for ("lwmcL") |ch| {
+        if (o.flags[ch]) n += 1;
+    }
     var column: u32 = 0;
     var longest: u32 = 0;
     var words: u32 = 0;
     var inside = false;
-    for (ctx.stdin) |ch| {
+    if (n == 0 or o.flags['w']) for (ctx.stdin) |ch| {
         const word = !std.ascii.isWhitespace(ch);
         if (word and !inside) words += 1;
         inside = word;
+    };
+    if (o.flags['L']) for (ctx.stdin) |ch| {
         switch (ch) {
             '\r', '\n', 12 => column = 0,
             '\t' => column += 8 - column % 8,
@@ -404,17 +470,13 @@ fn counts(ctx: c.Context, o: *const Options) c.Error!void {
             },
         }
         longest = @max(longest, column);
-    }
+    };
     const chars = if (o.flags['m'])
         std.unicode.utf8CountCodepoints(ctx.stdin) catch ctx.stdin.len
     else
         0;
-    const lines = mem.countScalar(u8, ctx.stdin, '\n');
+    const lines = if (n == 0 or o.flags['l']) mem.countScalar(u8, ctx.stdin, '\n') else 0;
     const values = [_]u64{ lines, words, chars, ctx.stdin.len, longest };
-    var n: u32 = 0;
-    for ("lwmcL") |ch| {
-        if (o.flags[ch]) n += 1;
-    }
     const width = if (n == 1) 1 else if (ctx.input_name != null)
         std.fmt.count("{d}", .{ctx.stdin.len})
     else
