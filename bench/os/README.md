@@ -1,6 +1,6 @@
 # A saved answer and a fresh read
 
-The [Zig SDK worker](native.zig) runs [the example](../../examples/programs.zig) itself. Each adapter checks `11\n31\n` after `jq` and numeric sort, then `42` after Python appends the sum. A peer appends `B` before JavaScript resumes. Only `42/42B` passes.
+The [Zig SDK worker](native.zig) runs [the checked workload](../../tests/sdk/examples/programs.zig) itself. Each adapter checks `11\n31\n` after `jq` and numeric sort, then `42` after Python appends the sum. A peer appends `B` before JavaScript resumes. Only `42/42B` passes.
 
 The cell stops at `calculate`. The host keeps the private volume and receipt in memory and restores the cell from bytes. This checks a lost cell, not process loss, persistent recovery or transfer between SDKs.
 

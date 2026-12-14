@@ -312,6 +312,7 @@ Citation keys:
 - **Reply order.** When a host checkpoints queued results, save their delivery order and cursor with the cell. Sorting by call ID can change the winner of `Promise.race` and the next tool call, even when every call receives the right value.
 - **One comparison.** Drive the public APIs with the same cell sources, limits and host replies. Compare each stop, output, pending call and stored value. Name any normalization and explain why it preserves the contract. Test snapshot transfer across hosts, not just round trips on one host.
 - **Examples.** Pair each shared feature with runnable examples in `examples/`, `bindings/ts/examples/` and `bindings/rust/examples/`. Show the call through `Os` in the README. Copy whole lines from the examples.
+- **Example scope.** Show one useful operation and print its result. Keep assertions, failure cases and parity drivers in tests. The Zig transcripts live in `tests/sdk/examples/`.
 - **Uphill.** Apply the language rules in `.agents/uphill/rules.md` to their own bindings. Run `npx --yes uphill@0.0.14` from the root with Bun, Cargo, Clippy and rustfmt available. The TypeScript pack reads the Git index. The Rust pack requires a root Cargo workspace with `bindings/rust` as a member.
 
 ```sh
@@ -381,7 +382,8 @@ Apply its writing rules, not its dictionary.
 - **Research diagrams.** Open each research paper and supporting study with a concrete ASCII diagram after the problem statement. In the paper, trace one example through the design before `## Evidence`. In a study, show the experiment and its control. Label the decision, what changes and the observable result. Distinguish proposals and rejected paths from current behavior.
 - **Diagram review.** Use a `text` fence, spaces and at most 76 columns. Read the diagram without the surrounding prose. Check arrow alignment, values and outcomes against the cited source.
 - **Evidence.** Put sources, experiments and measurements under `## Evidence` at the end of the paper. Link longer studies in `research/evidence/` from that section. Cite primary sources and revisions. Include the workload, controls, results, limits and reproduction steps. Distinguish prototypes from SDK behavior.
-- `README.md` opens with Overview, Quick Prompt, Usage, Installation, Programs and Comparison. Copy Usage from `bindings/ts/examples/os.ts` starting at the imports. Put one install command per SDK in Installation. Group comparisons by program.
+- `README.md` opens with Overview, Quick Prompt, Usage, Installation, Programs and Comparison. Copy Usage from `bindings/ts/examples/os.ts` starting at the imports. Put one install command per SDK in Installation.
+- **Benchmarks.** Link to `bench/README.md` from the root. Group performance tables by program, with cases in rows and competitors in columns. Link detailed results instead of repeating them.
 - **Programs.** Define each program in the README table. Mention Code Mode for JavaScript. List bare export names under Register. Reserve calls and use cases for examples. Mark implemented APIs with ✅ and proposed APIs with 🔜.
 - **Usage examples.** Each TypeScript example must stand alone. Include imports, `await using os = await Os.create({ ... })` with inline options and the program or tool call. Copy each `zig` block verbatim from a program in `examples/`.
 - Keep a paragraph to one topic. In a record, at most six sentences. In a guide or README, two or three sentences and at most 50 words.

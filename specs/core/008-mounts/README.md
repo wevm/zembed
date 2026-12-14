@@ -63,7 +63,7 @@ A private receipt cannot fence an external commit. An unconditional append after
 
 The [Lean model](lean/Mounts.lean) proves that a successful retry preserves every peer append. A fresh create commits exactly on absence at the lookup revision. Replay preserves live bytes for every confirmed prefix. No accepted chain of scopes widens either right or the byte cap.
 
-These claims assume authenticated observations and exact journal matches. The [model](tla/Mounts.tla) covers all 288 observations, not the host's transaction implementation. The [lab](../../../tests/labs/mounts_lab.zig) walks 576 edges. The [Zig example](../../../examples/mounts.zig) crosses three peer positions with three delivery cuts and checks the resulting bytes and revision.
+These claims assume authenticated observations and exact journal matches. The [model](tla/Mounts.tla) covers all 288 observations, not the host's transaction implementation. The [lab](../../../tests/labs/mounts_lab.zig) walks 576 edges. The [Zig test](../../../tests/sdk/examples/mounts.zig) crosses three peer positions with three delivery cuts and checks the resulting bytes and revision.
 
 ```sh
 # Run the decision lab and the integration mutations separately.

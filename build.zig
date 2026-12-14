@@ -551,7 +551,7 @@ pub fn build(b: *std.Build) void {
     );
 
     const workload = b.createModule(.{
-        .root_source_file = b.path("examples/programs.zig"),
+        .root_source_file = b.path("tests/sdk/examples/programs.zig"),
         .imports = &.{.{ .name = "sdk", .module = sdk }},
     });
     const os_bench = b.addExecutable(.{ .name = "bench-os", .root_module = b.createModule(.{
@@ -571,15 +571,6 @@ pub fn build(b: *std.Build) void {
         .root_source_file = b.path("src/utils/root.zig"),
         .target = target,
         .optimize = optimize,
-    });
-    const utility_example = b.addExecutable(.{
-        .name = "example-utils",
-        .root_module = b.createModule(.{
-            .root_source_file = b.path("examples/utils.zig"),
-            .target = target,
-            .optimize = optimize,
-            .imports = &.{.{ .name = "utils", .module = utils }},
-        }),
     });
     const test_utils = b.step("test-utils", "Exercise utility input and output limits");
     const utility_sim = b.addExecutable(.{ .name = "utility-jobs", .root_module = b.createModule(.{
@@ -605,7 +596,6 @@ pub fn build(b: *std.Build) void {
         },
     }) });
     test_utils.dependOn(&parallel(b.addRunArtifact(process_sim)).step);
-    test_utils.dependOn(&parallel(b.addRunArtifact(utility_example)).step);
     const transfer = b.addSystemCommand(&.{"node"});
     transfer.addFileArg(b.path("tests/sim/utility_cut.ts"));
     for ([_]bool{ false, true }) |freestanding| {
@@ -637,7 +627,6 @@ pub fn build(b: *std.Build) void {
     }
     test_utils.dependOn(&transfer.step);
     examples.dependOn(test_utils);
-    check.dependOn(&utility_example.step);
     const shell_tests = b.step("test:shell", "Run private shell transcripts");
     const shell_cuts = b.addExecutable(.{ .name = "shell-cuts", .root_module = b.createModule(.{
         .root_source_file = b.path("tests/sim/shell.zig"),
@@ -739,11 +728,46 @@ pub fn build(b: *std.Build) void {
     }) });
     b.step("fuzz-store", "Fuzz stored file recovery through the Zig SDK").dependOn(&b.addRunArtifact(store_fuzz).step);
     native_tests.dependOn(&b.addRunArtifact(store_fuzz).step);
-    for ([_][]const u8{ "evaluate", "cell", "sdk", "os", "files", "forks", "hello", "python", "pylib", "shell", "programs", "jobs", "recovery", "mounts", "network", "store" }) |name| {
-        const exe = b.addExecutable(.{ .name = b.fmt("example-{s}", .{name}), .root_module = b.createModule(.{ .root_source_file = b.path(b.fmt("examples/{s}.zig", .{name})), .target = target, .optimize = optimize, .imports = &.{ .{ .name = "zembed", .module = zembed }, .{ .name = "cell", .module = cell }, .{ .name = "sdk", .module = sdk } } }) });
+    const transcripts = [_][]const u8{
+        "sdk",  "os",       "files",  "forks",   "python", "pylib", "shell", "programs",
+        "jobs", "recovery", "mounts", "network", "store",  "utils",
+    };
+    const imports = [_]std.Build.Module.Import{
+        .{ .name = "zembed", .module = zembed },
+        .{ .name = "cell", .module = cell },
+        .{ .name = "sdk", .module = sdk },
+        .{ .name = "utils", .module = utils },
+    };
+    for (transcripts ++ [_][]const u8{ "evaluate", "cell", "hello" }) |name| {
+        const demo = b.addExecutable(.{
+            .name = b.fmt("demo-{s}", .{name}),
+            .root_module = b.createModule(.{
+                .root_source_file = b.path(b.fmt("examples/{s}.zig", .{name})),
+                .target = target,
+                .optimize = optimize,
+                .imports = &imports,
+            }),
+        });
+        check.dependOn(&demo.step);
+        const run = parallel(b.addRunArtifact(demo));
+        examples.dependOn(&run.step);
+        b.step(demo.name, b.fmt("Run examples/{s}.zig", .{name})).dependOn(&run.step);
+    }
+    // The parity drivers consume the original executable names and exact stdout.
+    for (transcripts) |name| {
+        const exe = b.addExecutable(.{
+            .name = b.fmt("example-{s}", .{name}),
+            .root_module = b.createModule(.{
+                .root_source_file = b.path(b.fmt("tests/sdk/examples/{s}.zig", .{name})),
+                .target = target,
+                .optimize = optimize,
+                .imports = &imports,
+            }),
+        });
         check.dependOn(&exe.step);
         const run = parallel(b.addRunArtifact(exe));
         examples.dependOn(&run.step);
+        if (std.mem.eql(u8, name, "utils")) test_utils.dependOn(&run.step);
         if (std.mem.eql(u8, name, "shell")) shell_tests.dependOn(&run.step);
         if (std.mem.eql(u8, name, "programs")) programs.dependOn(&run.step);
         if (std.mem.eql(u8, name, "files"))

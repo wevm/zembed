@@ -72,7 +72,7 @@ and a stale conflict after both parent writes and revocation.
 
 The [lab](../../../tests/labs/forks_lab.zig) calls the real decision function on every apply
 edge. It supplies abstract bytes and rights. The model mutation substitutes live bytes.
-The Zig mutation refuses a valid review. The [SDK example](../../../examples/forks.zig)
+The Zig mutation refuses a valid review. The [SDK test](../../../tests/sdk/examples/forks.zig)
 checks the actual review bytes.
 
 The model excludes multiple records, identity checks, decoding, allocation failures and

@@ -40,14 +40,14 @@ options, empty names, NUL, leading hyphens except stdin, and duplicate operands 
 
 ### Private jobs and shell commands
 
-The [direct jobs](../../../examples/jobs.zig) use the same private volume operations as the shell.
+The [direct jobs](../../../tests/sdk/examples/jobs.zig) use the same private volume operations as the shell.
 The driver checks grants at each request. A rename checks both paths under one volume lock.
 Neither `mv` nor `rm -f` applies to `/tmp` or a mount.
 
 If cancellation interrupts a pending rename or removal, the job reports `uncertain`.
 A pending directory listing has no effect, so cancellation reports `cancelled`.
 
-The [shell](../../../examples/shell.zig) uses the private volume instead of target buffers.
+The [shell](../../../tests/sdk/examples/shell.zig) uses the private volume instead of target buffers.
 It requires `fs` and literal paths. Admission checks both endpoints before any command runs.
 Workspace commands cannot use pipelines or mounted files, including through redirects.
 

@@ -164,13 +164,13 @@ pub fn main(init: std.process.Init) !void {
                 }
             else if (std.mem.eql(u8, kind, "example"))
                 .{
-                    .file = try arena.print("examples/{s}.zig", .{name}),
+                    .file = try arena.print("tests/sdk/examples/{s}.zig", .{name}),
                     .holds = "pub fn main(",
                     .runs = if (std.mem.eql(u8, name, "utils")) "test-utils" else "examples",
                 }
             else if (std.mem.eql(u8, kind, "shell"))
                 .{
-                    .file = "examples/shell.zig",
+                    .file = "tests/sdk/examples/shell.zig",
                     .holds = try arena.print("try {s}(os);", .{name}),
                     .runs = "test:shell",
                 }

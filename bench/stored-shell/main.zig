@@ -1,4 +1,4 @@
-//! Compare cold and warm scoped shells over the serialized worker from examples/mounts.zig.
+//! Compare cold and warm scoped shells over the serialized worker from tests/sdk/examples/mounts.zig.
 const std = @import("std");
 const sdk = @import("sdk");
 const Trace = @import("Trace.zig");

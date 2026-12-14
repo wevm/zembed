@@ -17,7 +17,7 @@ Rejected control              +-- rerun script -> 42B42/42B42
 ## The host owns dispatch and recovery
 
 The [gate](../../../../../tests/sdk/transfer.ts) extends the
-[in-process example](../../../../../examples/programs.zig). JavaScript requests one calculation.
+[in-process example](../../../../../tests/sdk/examples/programs.zig). JavaScript requests one calculation.
 The [Zig](../../../../../tests/sdk/transfer-worker.zig),
 [Rust](../../../../../tests/sdk/transfer-rust/src/bin/transfer-worker.rs) and
 [TypeScript](../../../../../tests/sdk/transfer-worker.ts) workers run the same

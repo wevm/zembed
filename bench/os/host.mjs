@@ -1,4 +1,4 @@
-/** @module Run the trusted, fixed examples/programs.zig workload on a Linux host. */
+/** @module Run the trusted, fixed tests/sdk/examples/programs.zig workload on a Linux host. */
 import * as assert from 'node:assert/strict'
 import * as child from 'node:child_process'
 import * as fs from 'node:fs'

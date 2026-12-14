@@ -2,7 +2,9 @@
 
 [JavaScript](#javascript) · [Shell](#shell) · [Python](#python) · [Commands](#commands) · [Network](#network) · [Filesystem](#filesystem)
 
-Each row compares medians on Linux x86-64. **Zembed vs best** divides the lowest competing median by zembed’s before rounding. Above 1× favors zembed. N/A means no comparable result.
+Each row compares Linux x86-64 medians. **Zembed vs best** divides the lowest competing median by zembed’s before rounding. Above 1× favors zembed. N/A means no comparable result.
+
+Shell, Python, command and network timings report CPU time. Filesystem timings report elapsed time per operation.
 
 ## JavaScript
 

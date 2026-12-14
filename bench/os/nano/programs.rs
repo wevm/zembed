@@ -1,4 +1,4 @@
-//! Run examples/programs.zig on nanocode's workspace worker and its embedded djs.
+//! Run tests/sdk/examples/programs.zig on nanocode's workspace worker and its embedded djs.
 use djs_embed::{CallId, HostFn, Instance, Snapshot, Source, Step, Value};
 use nanocode_shell::{HostInfo, Identity, Limits, NoCommands};
 use nanocode_sync::block_on;

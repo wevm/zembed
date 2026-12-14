@@ -135,14 +135,14 @@ const result = await os.js.exec({ source: `text(await tools.greet('Ada'))` })
 console.log(result.output) // [{ type: 'text', text: 'Hello, Ada!' }]
 ```
 
-Within [one cell](examples/os.zig), views of a `SharedArrayBuffer` share bytes.
+Within [one cell](tests/sdk/examples/os.zig), views of a `SharedArrayBuffer` share bytes.
 `Atomics.waitAsync` can wake on a later job. Cells do not share memory with each other.
 The Web and Node images also run [WebAssembly modules](src/lib/README.md) as guest JavaScript.
 The optional [Intl and Temporal image](src/lib/intl/README.md) adds locale data, calendars and time zones.
 
 #### Session events
 
-Register listeners once for all `session.exec` turns. The [TypeScript](bindings/ts/examples/basic.ts), [Zig](examples/sdk.zig) and [Rust](bindings/rust/examples/events.rs) drivers notify listeners in registration order before tools run. Only tool handlers supply answers.
+Register listeners once for all `session.exec` turns. The [TypeScript](bindings/ts/examples/basic.ts), [Zig](tests/sdk/examples/sdk.zig) and [Rust](bindings/rust/examples/events.rs) drivers notify listeners in registration order before tools run. Only tool handlers supply answers.
 
 In TypeScript, `on` and `addEventListener` return an unsubscribe function. Alternatively, pass the same event name and function to `off` or `removeEventListener`.
 
@@ -173,7 +173,7 @@ With `fs()` and a [live mount](specs/core/008-mounts/), `printf A >> /w/log; cat
 `ls /w` needs `read` and `list`. It returns sorted visible names within the mount limit and 64 KiB.
 `rm -f /w/log` needs `read`, `write` and `remove`. The worker checks the observed revision before removal.
 
-For [stored shell lists](specs/shell/009-recovery/), call `view.sh.advance({ job, source, store })` until it returns a result. The [TypeScript](bindings/ts/examples/shell-checkpoint.ts), [Zig](examples/mounts.zig) and [Rust](bindings/rust/examples/shell_transfer.rs) examples use a checkpoint store and the worker's exact journal.
+For [stored shell lists](specs/shell/009-recovery/), call `view.sh.advance({ job, source, store })` until it returns a result. The [TypeScript](bindings/ts/examples/shell-checkpoint.ts), [Zig](tests/sdk/shell-transfer.zig) and [Rust](bindings/rust/examples/shell_transfer.rs) drivers use a checkpoint store and the worker's exact journal.
 
 ```ts
 import { Os } from 'zembed/lite'
@@ -214,8 +214,8 @@ Without `python()`, the shell reports both names as unsupported. If the scope ex
 neither pipelines nor redirection and cannot resume after interruption.
 
 With `fs` and a mount, shell Python shares the list's `/w` claim. Direct Python calls
-retain private files only. The [Zig](examples/mounts.zig), [Rust](bindings/rust/examples/mounts.rs)
-and [TypeScript](bindings/ts/examples/mount.ts) examples run `python -c "open('/w/log','w').write('ab')"`
+retain private files only. The [Zig](tests/sdk/examples/mounts.zig), [Rust](bindings/rust/examples/mounts.rs)
+and [TypeScript](bindings/ts/examples/mount.ts) drivers run `python -c "open('/w/log','w').write('ab')"`
 and check a concurrent create.
 
 ### Python
@@ -293,19 +293,23 @@ console.log(`${result.stdout.length} bytes, stderr: ${note}, exit: ${result.code
 Network jobs require a live transport, an exact host grant and a host journal for each request and redirect. The [TypeScript](bindings/ts/examples/network.ts), [Zig](examples/network.zig) and [Rust](bindings/rust/examples/network.rs) examples bind `local.test` without contacting a public service.
 
 ```zig
+    var local = Local{ .arena = init.arena.allocator() };
     var os = try sdk.Os.createLite(init.gpa, init.io, .{
-        .net = host,
+        .net = local.host(),
         .programs = &.{sdk.network("curl")},
         .permissions = .{ .net = &.{"local.test"} },
     });
     defer os.deinit();
-    const request: sdk.Os.Command.Request = .{
+
+    const job = try os.command.spawn(.{
         .name = "curl",
-        .network_id = "cancel",
-        .args = &.{"https://local.test/hold"},
-    };
-    const job = try os.command.spawn(request);
+        .network_id = "greeting",
+        .args = &.{"https://local.test/"},
+    });
     defer job.deinit();
+
+    const result = job.wait();
+    try Io.File.stdout().writeStreamingAll(init.io, result.stdout);
 ```
 
 ### Durable jobs
@@ -318,14 +322,23 @@ Network jobs require a live transport, an exact host grant and a host journal fo
         .grants = 3,
     });
     defer os.deinit();
+
     try os.spawn(.{ .id = "copy", .name = "pipe", .stdin = "AB" });
     for (0..5) |_| try os.step();
+
     var output: [2]u8 = undefined;
     const job = try os.getJob(.{ .id = "copy", .buffer = &output });
-    try expect(job.status == .running);
-    try expect(job.fuel == 5);
-    try equal("A", job.stdout);
+    std.debug.print("Before suspend: {s}\n", .{job.stdout});
     try os.@"suspend"();
+
+    var next = try sdk.Os.restoreStored(init.gpa, init.io, .{
+        .store = store,
+        .grants = 3,
+    });
+    defer next.deinit();
+
+    const result = try next.wait(.{ .id = "copy", .buffer = &output });
+    std.debug.print("After restore: {s}\n", .{result.stdout});
 ```
 
 `Os.restoreStored` resumes one [stored job](specs/core/009-recovery/README.md) from a checkpoint. The store supplies bytes, not grants. Grant `4` permits scalar Python and `8` permits a restricted shell pipeline. Neither permits host access.
@@ -349,7 +362,7 @@ if (job.status !== 'exited') throw new Error(job.status)
 console.log(new TextDecoder().decode(job.stdout)) // hi
 ```
 
-The [TypeScript](bindings/ts/examples/recovery.ts), [Zig](examples/recovery.zig) and [Rust](bindings/rust/examples/recovery.rs) examples exchange the same checkpoint.
+The [Zig example](examples/recovery.zig) transfers ownership in memory. The [transfer test](tests/sdk/transfer.ts) exchanges checkpoints across Zig, TypeScript and Rust.
 
 Grant `16` records one JavaScript call or a batch of two to eight calls without granting tool access. The host checks the snapshot and requests before `acceptEffect` or `acceptBatch`. Deliver a complete batch in receipt order. Never resend an accepted call.
 
@@ -387,13 +400,26 @@ Reuse a buffer with `await handle.readInto({ buffer, offset: 0n })`. The count e
 Use `create` without a revision to publish a whole file only if absent. If a peer creates it first, the worker returns `conflict`. Workers without atomic create support return `unsupported`.
 
 ```zig
-        var worker = Worker{};
-        var os = try sdk.Os.createLite(init.gpa, init.io, .{
-            .programs = &.{sdk.fs()},
-            .mount = .{ .binding = original, .worker = worker.adapter(), .grants = writer },
-        });
-        defer os.deinit();
-        const first = try os.mount();
+    var log = Log{ .arena = init.arena.allocator() };
+    var os = try sdk.Os.createLite(init.gpa, init.io, .{
+        .programs = &.{ sdk.fs(), sdk.sh() },
+        .mount = .{
+            .binding = Log.workspace,
+            .worker = log.worker(),
+            .grants = .{ .read = true, .write = true, .max_bytes = 64 },
+        },
+    });
+    defer os.deinit();
+
+    const create: Mount.Request = .{
+        .id = "start",
+        .op = .create,
+        .path = "/w/log",
+        .bytes = "AB",
+    };
+    var buffer: [64]u8 = undefined;
+    const first = try os.mount();
+    _ = try first.execute(create, &buffer);
 ```
 
 ### Private branches

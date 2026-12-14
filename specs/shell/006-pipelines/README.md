@@ -37,7 +37,7 @@ requires space for a whole result instead of one pipe per edge.
 
 ## Verification
 
-The [SDK example](../../../examples/shell.zig) compares input with output through two
+The [SDK test](../../../tests/sdk/examples/shell.zig) compares input with output through two
 `cat` stages across 32 payloads, including 4,095, 4,096 and 4,097 bytes. This checks
 transfer around the pipe capacity, not all schedules.
 

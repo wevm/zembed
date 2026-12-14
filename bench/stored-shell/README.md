@@ -28,7 +28,7 @@ Cold starts before owner creation. Warm times the fourth batch on the same owner
 Every batch starts with an empty file, journal and store. Timing includes output checks and
 release but excludes owner and store teardown. Peak RSS includes warmups.
 
-The worker follows `examples/mounts.zig` and checks the append and read records against
+The worker follows `tests/sdk/examples/mounts.zig` and checks the append and read records against
 the cumulative file and revision. Each durable job loads and publishes five heads through
 `MemoryStore`. The worker checks each request ID against the intent after heads two and four.
 Live uses independent IDs and no checkpoints.
