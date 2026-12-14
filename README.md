@@ -242,6 +242,8 @@ console.log(result.status)
 
 The [patch example](bindings/ts/examples/patch.ts) finds a price with `grep` and guards `applyPatch` with the file version. A failed hunk leaves all files unchanged. An open handle keeps its bytes across rename and unlink.
 
+Reuse a buffer with `await handle.readInto({ buffer, offset: 0n })`. The count excludes the untouched tail. Omit `offset` to advance the shared cursor. The [Zig](examples/files.zig) and [Rust](bindings/rust/examples/files.rs) examples use the same contract.
+
 ### Private branches
 
 `fork` copies the private files and their access rules. `diff` freezes the review, and `apply` rejects a parent that changed even if its bytes match again. The [TypeScript](bindings/ts/examples/fork.ts), [Zig](examples/forks.zig) and [Rust](bindings/rust/examples/fork.rs) examples publish the earlier edit.

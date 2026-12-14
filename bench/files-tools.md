@@ -92,30 +92,71 @@ The memory control covers only reads, since it stores just one file.
 threads. `seeded_bytes` records RSS after setup, `rss_bytes` after the batch and `peak_bytes`
 the process high-water mark through that batch. RSS includes Node, setup and earlier workloads.
 
+## Reuse removes one result allocation per read
+
+On `7e0d00c` plus the SDK change, caller buffers beat owned Wasm results in all 72 paired
+batches. The [576 samples](files-read-into.csv) cover 12 rounds on CPU 2, Linux x86-64,
+Node 26.13.1 and Zig 0.17.1 ReleaseSafe. The nine sources total 485,703 bytes.
+
+Each process keeps 1, 10 or 50 owners live. Each batch opens one handle per owner and reads
+500 ranges in total, 32,768,000 bytes. A full comparison warms each offset before timing.
+Each row below reports median wall µs / CPU µs per read and process peak RSS in decimal MB.
+
+| Isolated handle | 1 owner | 10 owners | 50 owners |
+| --- | --- | --- | --- |
+| Wasm owned | 46.19 / 46.23 / 158.55 | 52.98 / 53.02 / 164.43 | 36.81 / 36.85 / 195.51 |
+| Wasm reuse | 19.43 / 19.44 / 94.65 | 18.34 / 18.38 / 103.28 | 19.28 / 19.32 / 157.20 |
+| Node reuse | 16.88 / 16.89 / 89.68 | 20.61 / 20.64 / 90.00 | 26.91 / 26.99 / 90.49 |
+| JS copy | 2.34 / 2.37 / 89.52 | 4.36 / 4.39 / 89.58 | 8.10 / 8.13 / 96.85 |
+| Zig slice | 1.87 / 1.87 / 1.72 | 2.05 / 2.05 / 7.23 | 2.80 / 2.73 / 31.88 |
+| Zig count | 1.84 / 1.84 / 1.72 | 2.01 / 2.00 / 7.23 | 2.61 / 2.61 / 31.88 |
+| Linux | 2.75 / 2.75 / 1.30 | 3.01 / 3.01 / 1.30 | 4.50 / 4.46 / 1.31 |
+| Native copy | 1.68 / 1.68 / 1.79 | 1.76 / 1.76 / 6.25 | 2.27 / 2.27 / 26.24 |
+
+The copy controls estimate the cost of moving these bytes through cache. Linux RSS excludes
+the page cache. Native peak comes from GNU time and live RSS from smaps. Their accounting
+differs on small processes. Both Zig APIs already use caller memory.
+
+Node wins at one isolated owner. Using the typed array intrinsic instead of constructing a
+second destination view cut the observed Wasm median from 22.09 to 19.43 µs. That leaves
+a gap. Wasm won 25 of 36 isolated pairs against Node and 31 of 36 after whole-file reads.
+
+With the earlier study's whole-file workload first, one-owner Wasm fell from 41.86 to
+12.64 µs against Node reuse at 16.48 µs. At 50 owners the earlier allocations dominated
+peak RSS, 216.52 MB owned and 217.07 MB with reuse. Do not infer a general RSS win.
+
+The filesystem image stayed byte-identical at 40,933 bytes. TypeScript's unminified internal
+Files.js grew from 27,269 to 28,263 bytes with the same compiler. No allocator change.
+
+```sh
+# After the SDK build, run each mode in a fresh process. Rotate the order each round.
+for mode in owned reuse warm-owned warm-reuse; do
+  for backend in zembed node memory; do
+    taskset -c 2 node bench/files-tools.ts sample "$backend" 1 1 "$mode"
+  done
+done
+```
+
 ## Run the native controls
 
-Use Zig 0.17.1 on Linux x86-64 and the nine sources from `3ea5347`. The worker checks
+Use Zig 0.17.1 on Linux x86-64 and the nine sources from `7e0d00c`. The worker checks
 their digest. Use the build's generated realm module for the SDK import graph. This
 files-only program never opens an interpreter.
 
 ```sh
-# Find the image module from the stock benchmark's own compile command.
-image=$(zig build bench-files --verbose 2>&1 |
-  sed -n 's/.*-Mroot=bench\/files.zig .* -Mrealm_image=\([^ ]*\).*/\1/p' | head -1)
-test -f "$image"
+# Reuse the SDK graph from the stock benchmark's compile command.
 mkdir -p zig-out/bin
-zig build-exe -OReleaseSafe -fstrip --dep sdk -Mroot=bench/files-tools-native.zig \
-  -OReleaseSafe -fstrip --dep backend --dep files -Msdk=src/sdk/root.zig \
-  -OReleaseSafe -fstrip --dep js --dep realm_image --dep cellrun -Mbackend=src/cell/cell.zig \
-  -OReleaseSafe -fstrip -Mfiles=src/files/volume.zig -OReleaseSafe -fstrip -Mjs=src/zembed.zig \
-  -OReleaseSafe -fstrip -Mrealm_image="$image" -OReleaseSafe -fstrip -Mcellrun=src/cell/cellrun.zig \
-  -femit-bin=zig-out/bin/files-tools-native
+zig build bench-files -Doptimize=ReleaseSafe --verbose 2>&1 |
+  grep 'Mroot=bench/files.zig' | head -1 |
+  sed -E 's/^info\(verbose\): //;s@-Mroot=bench/files.zig@-Mroot=bench/files-tools-native.zig@;
+    s/-Osafe/-Osafe -fstrip/g;s@ --listen=-@ -femit-bin=zig-out/bin/files-tools-native@' | sh
 
 # Rotate the order each round. Each command runs a new process.
 for owners in 1 10 50; do
   for backend in zembed linux memory; do
     taskset -c 2 zig-out/bin/files-tools-native "$backend" "$owners"
   done
+  taskset -c 2 zig-out/bin/files-tools-native zembed "$owners" into
 done
 ```
 

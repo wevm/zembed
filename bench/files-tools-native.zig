@@ -49,7 +49,7 @@ const Owner = union(enum) {
         }
     }
 
-    fn reads(self: *Owner, io: Io, source: []const u8, count: u32, warm: bool) !void {
+    fn reads(self: *Owner, io: Io, source: []const u8, count: u32, warm: bool, into: bool) !void {
         std.debug.assert(source.len > length);
         std.debug.assert(count > 0);
         const handle = if (self.* == .zembed)
@@ -67,8 +67,11 @@ const Owner = union(enum) {
                 .linux => if (try fd.?.readPositionalAll(io, &buf, at) != length)
                     return error.Short,
                 .zembed => {
-                    const data = try handle.?.read(.{ .buffer = &buf, .offset = at });
-                    if (data.len != length) return error.Short;
+                    const size = if (into)
+                        try handle.?.readInto(.{ .buffer = &buf, .offset = at })
+                    else
+                        (try handle.?.read(.{ .buffer = &buf, .offset = at })).len;
+                    if (size != length) return error.Short;
                 },
             }
             std.mem.doNotOptimizeAway(&buf);
@@ -122,10 +125,11 @@ pub fn main(init: std.process.Init) !void {
         hash.update(file.data);
     }
     const digest = std.fmt.bytesToHex(hash.finalResult(), .lower);
-    const expected = "4ba045c3634d6cce9e99f4fd20297e7cd4a32aee03421a920b74949d760ccde4";
+    const expected = "47da245a46e19e1212c7c2572c2b3919683de7bd36754f126105de73e2b1ab00";
     if (!std.mem.eql(u8, &digest, expected)) return error.Corpus;
     // Probe slab boundaries without changing the offset schedule or the virtual paths.
-    if (args.len == 4) {
+    const into = args.len == 4 and std.mem.eql(u8, args[3], "into");
+    if (args.len == 4 and !into) {
         const pages = try std.fmt.parseInt(u32, args[3], 10);
         if (pages < 25 or pages > 2048) return error.Pages;
         const data = try arena.alloc(u8, pages * 4096);
@@ -148,9 +152,9 @@ pub fn main(init: std.process.Init) !void {
     const seeded = Clock.now(init.io);
     defer for (fleet) |*owner| owner.close(init);
     const live = try rss(init.io);
-    for (fleet) |*owner| try owner.reads(init.io, files[7].data, 500 / n, true);
+    for (fleet) |*owner| try owner.reads(init.io, files[7].data, 500 / n, true, into);
     const warm = Clock.now(init.io);
-    for (fleet) |*owner| try owner.reads(init.io, files[7].data, 500 / n, false);
+    for (fleet) |*owner| try owner.reads(init.io, files[7].data, 500 / n, false, into);
     const end = Clock.now(init.io);
     var buf: [512]u8 = undefined;
     const row = try std.fmt.bufPrint(&buf, "{s},{d},{d},{d},{d},{d},{d},{d},{d}\n", .{

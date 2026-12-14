@@ -27,7 +27,9 @@ try {
   })
   if (result.status !== 'committed') throw Error(result.status)
   await os.fs.rm({ path: file.path })
-  console.log(new TextDecoder().decode(await handle.read({ length: 2 }))) // 21
+  const buffer = new Uint8Array(2)
+  const count = await handle.readInto({ buffer })
+  console.log(new TextDecoder().decode(buffer.subarray(0, count))) // 21
 } finally {
   await handle.close()
 }
@@ -38,5 +40,7 @@ try {
 `applyPatch` accepts unified diffs for existing files. Use one section per file. A malformed patch returns `invalid-patch`, mismatched lines return `no-match` and a stale version returns `conflict`. None changes any file. Review fresh text before retrying.
 
 Keep the owner and broader handles out of restricted callbacks. Each handle retains its original read grant across `rename` and `rm`. `dup` shares the next byte position. Pass `offset` for a positional read. Close each duplicate separately.
+
+Reuse the same buffer across calls to `readInto`. Only the first `count` bytes change. Zero means an empty buffer or end of file. Use `read` in TypeScript or Rust for a separate owned copy. Zig's `read` returns the filled slice of the caller's buffer.
 
 Use explicit [workspace grants](#workspace) for host resources. A private version cannot authorize a host operation or survive owner loss.

@@ -65,7 +65,7 @@ fn checkRemoval(init: std.process.Init) !void {
     const fresh = try os.fs.open(.{ .path = "a" });
     defer fresh.close() catch unreachable;
     try denied(error.NotFound, handle.read(.{ .buffer = &buf }));
-    try equal("Z", try fresh.read(.{ .buffer = &buf }));
+    try equal("Z", buf[0..try fresh.readInto(.{ .buffer = &buf })]);
     var next = try os.fork();
     defer next.deinit();
     _ = try next.fs.appendFile(.{ .path = "d/new", .data = "N" });

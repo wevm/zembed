@@ -373,6 +373,16 @@ function handle(machine: Machine, options: { access: Access; id: number }): Hand
   const { access, id } = options
   if (!id) throw new HostError('unsupported')
   const request = { access, path: '', revision: id }
+  function read(length: number, offset: bigint | undefined) {
+    return call(machine, {
+      ...request,
+      op: op.readHandle,
+      start: offset === undefined ? 0 : offsetOf(offset),
+      end: index(length),
+      whole: offset !== undefined,
+    })
+  }
+
   return {
     async close() {
       call(machine, { ...request, op: op.close })
@@ -382,15 +392,27 @@ function handle(machine: Machine, options: { access: Access; id: number }): Hand
       return handle(machine, { access, id: reply[3]! })
     },
     async read(options) {
-      const { length, offset } = options
-      const reply = call(machine, {
-        ...request,
-        op: op.readHandle,
-        start: offset === undefined ? 0 : offsetOf(offset),
-        end: index(length),
-        whole: offset !== undefined,
-      })
-      return copy(reply)
+      return copy(read(options.length, options.offset))
+    },
+    async readInto(options) {
+      // Resolve both getters and validate the destination before advancing the cursor.
+      const { buffer, offset } = options
+      const prototype = Uint8Array.prototype
+      if (Reflect.get(prototype, Symbol.toStringTag, buffer) !== 'Uint8Array')
+        throw new HostError('invalid-range')
+      const length = Reflect.get(prototype, 'byteLength', buffer)
+      if (!length) {
+        // Detached and out-of-bounds views report zero too. The intrinsic rejects both.
+        try {
+          prototype.values.call(buffer)
+        } catch {
+          throw new HostError('invalid-range')
+        }
+      }
+      const reply = read(length, offset)
+      const count = reply[5]!
+      if (count) prototype.set.call(buffer, new Uint8Array(reply.buffer, reply[7]!, count))
+      return count
     },
   }
 }

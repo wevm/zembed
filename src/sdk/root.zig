@@ -2334,6 +2334,11 @@ pub const Os = struct {
 
             /// The buffer sets the length and owns the result. An offset leaves the cursor alone.
             pub fn read(self: Handle, options: Range) Admission![]const u8 {
+                return options.buffer[0..try self.readInto(options)];
+            }
+
+            /// Return the number of bytes copied. Preserve the tail and any positional cursor.
+            pub fn readInto(self: Handle, options: Range) Admission!u32 {
                 const reply = try self.view.call(.{
                     .op = .read_handle,
                     .path = "",
@@ -2344,7 +2349,7 @@ pub const Os = struct {
                     .output = .{ .buffer = options.buffer },
                 });
                 assert(reply.data.len <= options.buffer.len);
-                return reply.data;
+                return @intCast(reply.data.len);
             }
 
             /// The new handle shares the original cursor but has an independent lifetime.

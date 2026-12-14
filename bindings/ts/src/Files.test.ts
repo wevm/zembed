@@ -94,6 +94,33 @@ describe('applyPatch', () => {
 })
 
 describe('open', () => {
+  test('fills only the requested view across slabs without lending storage', async () => {
+    const start = 48 * 4096 - 2
+    const data = new Uint8Array(start + 5)
+    data.set([11, 22, 33, 44, 55], start)
+    await using os = await Os.create({ files: { '/work/a': data }, programs: [fs()] })
+    const file = await os.fs.open({ path: 'a' })
+    const offset = BigInt(start)
+    const owned = await file.read({ length: 5, offset })
+    const bytes = new Uint8Array(9).fill(99)
+    const buffer = bytes.subarray(1, 8)
+    // A caller method must not intercept a view of private Wasm memory.
+    Object.defineProperties(buffer, {
+      byteLength: { value: 1 },
+      set: {
+        value: () => {
+          throw Error('Caller set')
+        },
+      },
+    })
+    expect(await file.readInto({ buffer, offset })).toBe(5)
+    expect([...bytes]).toStrictEqual([99, 11, 22, 33, 44, 55, 99, 99, 99])
+    buffer.fill(0)
+    expect([...owned]).toStrictEqual([11, 22, 33, 44, 55])
+    expect(await os.fs.readFile({ path: 'a' })).toStrictEqual(data)
+    await file.close()
+  })
+
   test('shares a cursor across duplicates but not positional reads or another owner', async () => {
     await using os = await Os.create({ files: { '/work/a': 'abc' }, programs: [fs()] })
     await using other = await Os.create({ files: { '/work/a': 'xyz' }, programs: [fs()] })
@@ -101,6 +128,21 @@ describe('open', () => {
     const file = await view.fs.open({ path: 'a' })
     const peer = await other.fs.open({ path: 'a' })
     const dup = await file.dup()
+    const buffer = new Uint8Array(3).fill(42)
+    const detached = new Uint8Array(1)
+    detached.buffer.transfer()
+    const invalid = new Os.HostError('invalid-range')
+    const resizable = new ArrayBuffer(4, { maxByteLength: 8 })
+    const stale = new Uint8Array(resizable, 2)
+    resizable.resize(1)
+    await expect(file.readInto({ buffer: stale })).rejects.toThrow(invalid)
+    // @ts-expect-error Only byte views can receive data.
+    await expect(file.readInto({ buffer: new Uint16Array(1) })).rejects.toThrow(invalid)
+    await expect(file.readInto({ buffer: detached })).rejects.toThrow(invalid)
+    await expect(file.readInto({ buffer, offset: -1n })).rejects.toThrow(invalid)
+    expect(await file.readInto({ buffer: buffer.subarray(0, 0) })).toBe(0)
+    expect(await dup.readInto({ buffer, offset: 2n })).toBe(1)
+    expect([...buffer]).toStrictEqual([99, 42, 42])
     expect(await file.read({ length: 1 })).toStrictEqual(new Uint8Array([97]))
     expect(await dup.read({ length: 1, offset: 0n })).toStrictEqual(new Uint8Array([97]))
     expect(await dup.read({ length: 1, offset: 2n ** 54n })).toStrictEqual(new Uint8Array())
@@ -108,7 +150,10 @@ describe('open', () => {
     await peer.close()
     await file.close()
     await expect(file.read({ length: 1 })).rejects.toThrow(new Os.HostError('not-found'))
-    expect(await dup.read({ length: 3 })).toStrictEqual(new Uint8Array([98, 99]))
+    await expect(file.readInto({ buffer })).rejects.toThrow(new Os.HostError('not-found'))
+    expect(await dup.readInto({ buffer })).toBe(2)
+    expect(await dup.readInto({ buffer })).toBe(0)
+    expect([...buffer]).toStrictEqual([98, 99, 42])
     await dup.close()
   })
 

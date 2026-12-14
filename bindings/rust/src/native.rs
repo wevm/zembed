@@ -338,13 +338,24 @@ struct Reserve {
     allocate: unsafe extern "C" fn(*mut c_void, u32) -> *mut u8,
 }
 
+enum Output<'a> {
+    Owned(&'a mut Vec<u8>),
+    Borrowed(&'a mut [u8]),
+}
+
 unsafe extern "C" fn reserve(context: *mut c_void, len: u32) -> *mut u8 {
-    // SAFETY: Volume::call lends its empty result exclusively for the duration of zfs_call.
-    let data = unsafe { &mut *context.cast::<Vec<u8>>() };
-    if data.try_reserve_exact(len as usize).is_err() {
-        return ptr::null_mut();
+    // SAFETY: Volume::invoke lends its output exclusively until zfs_call returns.
+    let output = unsafe { &mut *context.cast::<Output<'_>>() };
+    match output {
+        Output::Owned(data) => {
+            if data.try_reserve_exact(len as usize).is_err() {
+                return ptr::null_mut();
+            }
+            data.as_mut_ptr()
+        }
+        Output::Borrowed(buffer) if len as usize <= buffer.len() => buffer.as_mut_ptr(),
+        Output::Borrowed(_) => ptr::null_mut(),
     }
-    data.as_mut_ptr()
 }
 
 // SAFETY: The pointer and length pairs match src/net/bridge.zig.
@@ -491,9 +502,13 @@ impl Volume {
         Ok(unsafe { slice::from_raw_parts(raw.data, raw.len as usize) })
     }
 
-    pub(crate) fn call(&mut self, access: &Access, r: Request<'_>) -> Result<Reply, HostError> {
+    fn invoke(
+        &mut self,
+        access: &Access,
+        r: Request<'_>,
+        mut output: Output<'_>,
+    ) -> Result<&RawReply, HostError> {
         let len = |s: &[u8]| u32::try_from(s.len()).map_err(|_overflow| HostError::Limit);
-        let mut data = Vec::new();
         // SAFETY: All six slices live across the call. The exclusive handle owns the reply
         // through the copies below. The allocator and its context never escape this call.
         let raw = unsafe {
@@ -517,7 +532,7 @@ impl Volume {
                 r.b.as_ptr(),
                 len(r.b)?,
                 &Reserve {
-                    context: ptr::from_mut(&mut data).cast(),
+                    context: ptr::from_mut(&mut output).cast(),
                     allocate: reserve,
                 },
             )
@@ -525,6 +540,33 @@ impl Volume {
         if raw.status > 3 && raw.status != 16 {
             return Err(raw.error());
         }
+        Ok(raw)
+    }
+
+    pub(crate) fn read_into(
+        &mut self,
+        access: &Access,
+        r: Request<'_>,
+        buffer: &mut [u8],
+    ) -> Result<u32, HostError> {
+        let raw = self.invoke(access, r, Output::Borrowed(buffer))?;
+        let dest = buffer
+            .get_mut(..raw.len as usize)
+            .ok_or(HostError::Driver(Error::InvalidReport))?;
+        if !dest.is_empty() && raw.data != dest.as_ptr() {
+            if raw.data.is_null() {
+                return Err(HostError::Driver(Error::InvalidReport));
+            }
+            // SAFETY: Split reads already filled dest. A contiguous span borrows dest.len()
+            // initialized bytes from the locked volume, disjoint from the caller's slice.
+            dest.copy_from_slice(unsafe { slice::from_raw_parts(raw.data, dest.len()) });
+        }
+        Ok(raw.len)
+    }
+
+    pub(crate) fn call(&mut self, access: &Access, r: Request<'_>) -> Result<Reply, HostError> {
+        let mut data = Vec::new();
+        let raw = self.invoke(access, r, Output::Owned(&mut data))?;
         if data.capacity() > 0 {
             debug_assert_eq!(data.as_ptr(), raw.data);
             debug_assert!(raw.len as usize <= data.capacity());

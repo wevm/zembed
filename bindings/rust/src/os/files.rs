@@ -211,17 +211,33 @@ impl<'a> Handle<'a> {
     /// # Errors
     /// Rejects closed owners and exhausted capacity.
     pub fn read(&self, length: u32, offset: Option<u64>) -> Result<Vec<u8>, HostError> {
-        Ok(self
-            .files
-            .call(Request {
-                op: 22,
-                revision: self.id.ok_or(HostError::Closed)?.get(),
-                start: u32::try_from(offset.unwrap_or(0)).unwrap_or(u32::MAX),
-                whole: offset.is_some(),
-                end: length,
-                ..Request::default()
-            })?
-            .data)
+        Ok(self.files.call(self.read_request(length, offset)?)?.data)
+    }
+
+    /// Fill the start of `buffer` and return the byte count, or zero at EOF.
+    /// A short read leaves the tail unchanged. Only `None` advances the shared cursor.
+    /// # Errors
+    /// Rejects closed owners and buffers longer than `u32::MAX` bytes.
+    pub fn read_into(&self, buffer: &mut [u8], offset: Option<u64>) -> Result<u32, HostError> {
+        let length = u32::try_from(buffer.len()).map_err(|_overflow| HostError::Limit)?;
+        let request = self.read_request(length, offset)?;
+        self.files
+            .with_volume(|volume, access| volume.read_into(access, request, buffer))
+    }
+
+    fn read_request(
+        &self,
+        length: u32,
+        offset: Option<u64>,
+    ) -> Result<Request<'static>, HostError> {
+        Ok(Request {
+            op: 22,
+            revision: self.id.ok_or(HostError::Closed)?.get(),
+            start: u32::try_from(offset.unwrap_or(0)).unwrap_or(u32::MAX),
+            whole: offset.is_some(),
+            end: length,
+            ..Request::default()
+        })
     }
 
     /// Open another descriptor with the same file and cursor.
