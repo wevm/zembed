@@ -142,7 +142,7 @@ const Process = struct {
     path: [4096]u8 = undefined,
     state: [size]u8 align(8) = undefined,
 
-    fn open(p: *Process, program: u32, args: []const Bytes, def: *const Program, spans: bool) void {
+    fn open(p: *Process, program: u32, args: []const Bytes, clear: u32, spans: bool) void {
         assert(p.phase == .free);
         assert(args.len <= p.ends.len);
         p.generation +%= 1;
@@ -167,7 +167,7 @@ const Process = struct {
         p.kind = .read;
         p.id = null;
         p.response = null;
-        @memset(p.state[0..def.stateBytes(@intCast(args.len))], 0);
+        @memset(p.state[0..clear], 0);
         var end: u32 = 0;
         for (args) |arg| {
             @memcpy(p.argv[end..][0..arg.len], arg);
@@ -214,6 +214,25 @@ pub const Job = struct {
     child: Stage = undefined,
     child_args: [128]Bytes = undefined,
 
+    /// One caller-owned job slot. Keep it at a stable address from first use onward.
+    /// Static storage lets the OS supply untouched pages on demand, including the root state.
+    pub const Storage = struct {
+        bytes: [@sizeOf(Job)]u8 align(@alignOf(Job)) = @splat(0),
+        pool: ?std.heap.FixedBufferAllocator = null,
+
+        /// Borrows the slot until Job.deinit. A second live job returns OutOfMemory.
+        pub fn open(
+            self: *Storage,
+            programs: []const Program,
+            request: Request,
+            limits: Limits,
+        ) Error!*Job {
+            const fresh = self.pool == null;
+            if (fresh) self.pool = .init(&self.bytes);
+            return create(self.pool.?.allocator(), programs, request, limits, fresh);
+        }
+    };
+
     /// Borrows the immutable registry and host until deinit. Copies argv and stdin.
     pub fn init(
         gpa: std.mem.Allocator,
@@ -221,20 +240,45 @@ pub const Job = struct {
         request: Request,
         limits: Limits,
     ) Error!*Job {
+        return create(gpa, programs, request, limits, false);
+    }
+
+    fn validate(programs: []const Program, request: Request, limits: Limits) Error!void {
         // Reserve the same space on native and Wasm, including the private exchange buffer.
         comptime assert(@sizeOf(Job) <= 4608 << 10);
         if (limits.memory_bytes < 5 << 20 or request.stdin.len > size) return error.Limit;
         if (limits.pipe_bytes == 0 or limits.pipe_bytes > 4096) return error.Invalid;
         if (limits.output_bytes > size or programs.len > 1024) return error.Limit;
         if (limits.portable and (request.host != null or request.clock != null)) return error.Denied;
+        // A clear bit rules out duplicates. Collisions still require full name equality.
+        var seen: std.StaticBitSet(1024) = .empty;
         for (programs, 0..) |program, i| {
             if (program.state_bytes > size or program.stateBytes(0) > program.state_bytes)
                 return error.Limit;
             if (program.name.len == 0) return error.Invalid;
+            if (native) {
+                const first: u32 = program.name[0];
+                const last: u32 = program.name[program.name.len - 1];
+                const key = (first * 31 + last * 7 + (program.name.len & 1023)) & 1023;
+                if (!seen.isSet(key)) {
+                    seen.set(key);
+                    continue;
+                }
+            }
             for (programs[0..i]) |other| {
                 if (std.mem.eql(u8, program.name, other.name)) return error.Invalid;
             }
         }
+    }
+
+    fn create(
+        gpa: std.mem.Allocator,
+        programs: []const Program,
+        request: Request,
+        limits: Limits,
+        fresh: bool,
+    ) Error!*Job {
+        try validate(programs, request, limits);
         // Allocator.create poisons every page in safe builds, including all inactive slots.
         const storage = gpa.rawAlloc(@sizeOf(Job), .of(Job), @returnAddress()) orelse
             return error.OutOfMemory;
@@ -270,7 +314,8 @@ pub const Job = struct {
             p.generation = 0;
         }
         const index = try job.resolve(.{ .name = request.name, .args = request.args }, true);
-        image.processes[0].open(index, request.args, &programs[index], image.spans());
+        const clear = if (fresh) 0 else programs[index].stateBytes(@intCast(request.args.len));
+        image.processes[0].open(index, request.args, clear, image.spans());
         return job;
     }
 
@@ -333,7 +378,8 @@ pub const Job = struct {
                 p.phase = .free;
                 p.generation = 0;
             }
-            p.open(indices[i], stage.args, &self.programs[indices[i]], image.spans());
+            const clear = self.programs[indices[i]].stateBytes(@intCast(stage.args.len));
+            p.open(indices[i], stage.args, clear, image.spans());
             p.parent = parent;
             p.last = i + 1 == n;
             p.reader = if (i == 0) owner.reader else reserved[i - 1];

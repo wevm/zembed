@@ -3,11 +3,15 @@
 ## Fresh processes
 
 [Results](results.md) compare all 87 direct jobs with host commands and 66 with BusyBox.
-Zembed beat BusyBox on CPU for `sort` and `sed`, but lost for `cat` and `sha256sum`.
+Zembed won 45 CPU comparisons, lost 20 and tied one. It won 61 peak RSS comparisons and lost five.
 Startup dominates short calls. These numbers describe whole commands, not filter throughput.
 
+The [baseline](baseline.csv) won 18 CPU comparisons and one peak RSS comparison against BusyBox.
+Both runs use the same static launcher. Run `python3 bench/utils/report.py < bench/utils/baseline.csv`
+to inspect the original medians.
+
 [Raw samples](programs.csv) cover the union of `utility_jobs.names` and `utils.names` at
-`7c616a0`. The driver runs a fresh kernel job for each direct name, including aliases.
+`7c616a0` with the kernel storage changes here. The driver runs a fresh job for each direct name.
 It serves file requests in an isolated fixture directory and uses the monotonic clock.
 
 The other 18 names call `utils.run` with explicit grants. The host commits edits to real files.
@@ -28,14 +32,18 @@ The runner requires `/usr/bin/busybox` with the applets in [programs.py](program
 # Build the stripped driver and a small Linux measurement parent from the repository root.
 set -eu
 out=$(mktemp -d)
-cc -O2 -Wall -Werror bench/utils/measure.c -o "$out/measure"
-zig build-exe -O ReleaseSafe -fstrip --dep kernel --dep utils --dep utility_jobs \
-  -Mroot=bench/utils/command.zig -O ReleaseSafe --dep kernel --dep utils \
-  -Mutility_jobs=src/utils/jobs.zig -O ReleaseSafe -Mkernel=src/kernel/root.zig \
-  -O ReleaseSafe -Mutils=src/utils/root.zig -femit-bin="$out/zutil"
+zig cc -target x86_64-linux-musl -Os -s -static -Wall -Werror bench/utils/measure.c -o "$out/measure"
+for side in command standard; do
+  zig build-exe -O ReleaseSafe -fstrip -fsingle-threaded -fno-unwind-tables \
+    --dep kernel --dep utils --dep utility_jobs -Mroot=bench/utils/$side.zig \
+    -O ReleaseSafe --dep kernel --dep utils -Mutility_jobs=src/utils/jobs.zig \
+    -O ReleaseSafe -Mkernel=src/kernel/root.zig -O ReleaseSafe -Mutils=src/utils/root.zig \
+    -femit-bin="$out/$side"
+done
 
 # Pin one idle CPU. Replace the samples only after every comparison passes.
-taskset -c 2 python3 -B bench/utils/programs.py "$out/zutil" "$out/measure" > "$out/raw.csv"
+taskset -c 2 python3 -B bench/utils/programs.py \
+  "$out/command" "$out/measure" "$out/standard" > "$out/raw.csv"
 python3 -B bench/utils/report.py < "$out/raw.csv" > "$out/results.md"
 cp "$out/raw.csv" bench/utils/programs.csv
 cp "$out/results.md" bench/utils/results.md
@@ -50,6 +58,18 @@ files for stdin and stdout. Fixture setup and validation fall outside that inter
 `wait4` reports user plus system CPU at microsecond resolution and peak RSS in KiB.
 CPU includes children the command reaps. RSS counts the largest process, not the process tree.
 Bytes count the complete driver, multicall binary or command file once per row.
+
+The child inherits a memory floor from the launcher before exec. An exit-only program reported
+776 KiB under dynamic glibc and 36 KiB under static musl. Use the same static launcher for both
+sides of a comparison. The CSV also records minor page faults.
+
+The separate `standard` control uses `std.process.Init` with the same registry, job slot and loop.
+The minimal entry uses synchronous I/O, page allocation and no alternate signal stack.
+`strace -c` counted 4 system calls for `true` versus 17 for the control outside the timed runs.
+
+Both drivers reserve one zero-filled `Job.Storage` slot. The kernel skips the first root state
+clear only in a new slot. Reuse clears the program state. Peak RSS counts resident pages,
+not the full address range of the slot.
 
 File sizes exclude shared libraries, script interpreters and helper commands.
 `gunzip`, `zcat`, `which` and `shasum` use scripts here. Never sum rows to estimate an install.

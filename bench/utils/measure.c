@@ -34,6 +34,6 @@ int main(int argc, char **argv) {
     long long wall = ns() - start;
     long long cpu = (usage.ru_utime.tv_sec + usage.ru_stime.tv_sec) * 1000000LL
         + usage.ru_utime.tv_usec + usage.ru_stime.tv_usec;
-    printf("%d %lld %lld %ld\n", WIFEXITED(status) ? WEXITSTATUS(status) : -WTERMSIG(status),
-           wall, cpu * 1000, usage.ru_maxrss);
+    printf("%d %lld %lld %ld %ld\n", WIFEXITED(status) ? WEXITSTATUS(status) : -WTERMSIG(status),
+           wall, cpu * 1000, usage.ru_maxrss, usage.ru_minflt);
 }

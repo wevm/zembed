@@ -22,17 +22,18 @@ def load():
         cores.add(row['core'])
         name, subject = row['name'], row['subject']
         order = ['host', 'busybox', 'zembed'] if name in busy else ['host', 'zembed']
+        order.append('standard')
         batch = samples[name][subject]
         turn = int(row['round'])
         if len(batch) != turn or int(row['slot']) != (order.index(subject) - turn) % len(order):
             raise ValueError(('rotation', row))
-        if min(int(row[m]) for m in metrics) <= 0:
+        if min(int(row[m]) for m in (*metrics, 'minor_faults')) <= 0:
             raise ValueError(row)
         batch.append(row)
     if samples.keys() != commands.keys() or len(cores) != 1:
         raise ValueError('incomplete matrix or mixed CPUs')
     for name, group in samples.items():
-        if len(group) != 2 + (name in busy) or any(len(b) != 12 for b in group.values()):
+        if len(group) != 3 + (name in busy) or any(len(b) != 12 for b in group.values()):
             raise ValueError(('missing samples', name))
     return samples
 
@@ -44,9 +45,9 @@ def table(samples, names, title):
     for name in sorted(names):
         group = samples[name]
         values = {s: [median(int(row[m]) for row in batch) for m in metrics]
-                  for s, batch in group.items()}
+                  for s, batch in group.items() if s != 'standard'}
         if name not in facts:
-            for subject in group.keys() - {'zembed'}:
+            for subject in values.keys() - {'zembed'}:
                 winners[subject].append([a - b for a, b in zip(values['zembed'], values[subject])])
         best = [min(column) for column in zip(*values.values())]
         for subject in ('zembed', 'host', 'busybox'):
@@ -86,3 +87,15 @@ print()
 table(samples, samples.keys() - jobs - facts, 'Library calls outside the job registry')
 print()
 table(samples, facts, 'Supplied facts versus host discovery (unequal work)')
+print('\n## Entrypoint control\n')
+print('Standard uses `std.process.Init`. The last pair takes the median of the job medians.\n')
+print('| Job | Entry | CPU µs | Wall µs | Peak KiB | File bytes | Minor faults |')
+print('| --- | --- | ---: | ---: | ---: | ---: | ---: |')
+for label in ('true', 'cat', 'sort', 'All jobs'):
+    for subject in ('zembed', 'standard'):
+        names = jobs if label == 'All jobs' else [label]
+        batches = [samples[name][subject] for name in names]
+        values = [median(median(int(row[m]) for row in batch) for batch in batches)
+                  for m in (*metrics, 'minor_faults')]
+        cells = [f'{v / 1000:.1f}' if i < 2 else f'{v:,g}' for i, v in enumerate(values)]
+        print(f'| {label} | {subject} | ' + ' | '.join(cells) + ' |')

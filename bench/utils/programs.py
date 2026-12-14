@@ -147,13 +147,14 @@ def measure(name, subject, command, source, files):
                 check_files(name, files)
         finally:
             os.chdir(home)
-    code, wall, cpu, rss = map(int, result.stdout.split())
+    code, wall, cpu, rss, faults = map(int, result.stdout.split())
     expected = int(name in ('false', 'cmp', 'diff'))
     if name == 'yes':
-        expected = 125 if subject == 'zembed' else -signal.SIGXFSZ
-    if code != expected or result.stderr or min(wall, cpu, rss) <= 0:
+        expected = 125 if subject in ('zembed', 'standard') else -signal.SIGXFSZ
+    if code != expected or result.stderr or min(wall, cpu, rss, faults) <= 0:
         raise ValueError((command, result.stdout, result.stderr[:300]))
-    return normalize(name, subject, data), (code, wall, cpu, rss, Path(command[0]).stat().st_size)
+    stats = code, wall, cpu, rss, Path(command[0]).stat().st_size, faults
+    return normalize(name, subject, data), stats
 
 
 def commands(name, args, host):
@@ -164,11 +165,14 @@ def commands(name, args, host):
     if name in busy:
         yield 'busybox', ['/usr/bin/busybox', name, *args]
     yield 'zembed', [str(driver), name, *args]
+    yield 'standard', [str(standard), name, *args]
 
 
 def run():
     core, = os.sched_getaffinity(0)
     registry = subprocess.run([driver], capture_output=True, check=True, text=True).stderr
+    if subprocess.run([standard], capture_output=True, check=True, text=True).stderr != registry:
+        raise ValueError('different entrypoint registries')
     kinds = {name: kind for kind, name in map(str.split, registry.splitlines())}
     aliases = {'md5': ['md5sum'], 'gtimeout': ['timeout'], 'egrep': ['grep', '-E'],
                'fgrep': ['grep', '-F']}
@@ -180,7 +184,7 @@ def run():
     files = fixtures()
     writer = csv.writer(sys.stdout, lineterminator='\n')
     writer.writerow('core round slot kind name subject executable stdin_bytes status wall_ns '
-                    'cpu_ns rss_kib bytes'.split())
+                    'cpu_ns rss_kib bytes minor_faults'.split())
     expected = {}
     for turn in range(-1, 12):
         for name, args, data, host in tasks:
@@ -201,5 +205,5 @@ def run():
 
 
 if __name__ == '__main__':
-    driver, launcher = (Path(arg).resolve(strict=True) for arg in sys.argv[1:])
+    driver, launcher, standard = (Path(arg).resolve(strict=True) for arg in sys.argv[1:])
     run()

@@ -5,13 +5,18 @@
 
 ## OS programs
 
-The [per-program tables](programs.md) compare private files, shell, Python and its libraries
-with alternatives on each workload. They count unique wins and ties for CPU, elapsed time and peak RSS.
-The tables use the recorded samples. The quick CI check below measures the candidate alone.
+The [shell](shell/programs.md), [Python CLI](python/programs.md) and [library](pylib/programs.md)
+tables compare median CPU, elapsed time and peak RSS for each program on one core.
+Native led all three measures on 30 shell, 20 Python CLI and 18 library workloads.
+Dash was smaller. CPython beat Node/Wasm on all six JSON workloads.
+
+The [reproduction guide](python/reproduce.md) lists the commands and data sources.
+The [historical tables](programs.md) include private files against Node.
+The quick CI check below measures the candidate alone.
 
 The [utility tables](utils/results.md) compare 87 jobs with host commands and 66 with BusyBox.
-Zembed used less CPU than all 87 host commands. BusyBox used less CPU in 48 cases and less
-peak memory in 65. Each [sample](utils/programs.csv) includes process startup.
+Zembed used less CPU than all 87 host commands. BusyBox used less CPU in 20 cases and less
+peak memory in five. One CPU median tied. Each [sample](utils/programs.csv) includes startup.
 
 | Workload | Alternatives | Result |
 | --- | --- | --- |

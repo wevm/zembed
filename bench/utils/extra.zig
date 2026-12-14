@@ -9,9 +9,10 @@ fn eq(a: Bytes, b: Bytes) bool {
     return std.mem.eql(u8, a, b);
 }
 
-fn listing(init: std.process.Init, name: Bytes, options: utils.Options) !utils.Result {
-    const io = init.io;
-    const arena = init.arena.allocator();
+fn listing(io: std.Io, gpa: std.mem.Allocator, name: Bytes, options: utils.Options) !utils.Result {
+    var pool = std.heap.ArenaAllocator.init(gpa);
+    defer pool.deinit();
+    const arena = pool.allocator();
     var dir = try cwd.openDir(io, ".", .{ .iterate = true });
     defer dir.close(io);
     var walker = try dir.walk(arena);
@@ -111,7 +112,8 @@ fn patch(io: std.Io, options: utils.Options) !utils.Result {
     return result;
 }
 
-pub fn run(init: std.process.Init, args: []const Bytes, input: Bytes) !u8 {
+// Keep the registry-only scratch and metadata off the stack of kernel jobs.
+pub noinline fn run(io: std.Io, gpa: std.mem.Allocator, args: []const Bytes, input: Bytes) !u8 {
     assert(args.len > 0);
     const name = args[0];
     var out: [16384]u8 = undefined;
@@ -127,7 +129,7 @@ pub fn run(init: std.process.Init, args: []const Bytes, input: Bytes) !u8 {
     var entropy: [4096]u8 = undefined;
     if (eq(name, "uuidgen") or eq(name, "shuf")) {
         const bytes = if (eq(name, "uuidgen")) entropy[0..16] else &entropy;
-        try init.io.randomSecure(bytes);
+        try io.randomSecure(bytes);
         options.entropy = bytes;
     }
     var fact: [1]utils.Entry = undefined;
@@ -141,17 +143,17 @@ pub fn run(init: std.process.Init, args: []const Bytes, input: Bytes) !u8 {
     }
     if (eq(name, "which")) options.commands = &.{ "/usr/bin/wc", "/usr/bin/cat", "/usr/bin/sort" };
     const result = if (eq(name, "tree") or eq(name, "fd"))
-        try listing(init, name, options)
+        try listing(io, gpa, name, options)
     else if (eq(name, "patch"))
-        try patch(init.io, options)
+        try patch(io, options)
     else if (eq(name, "chmod") or eq(name, "ln") or eq(name, "mkdir") or
         eq(name, "mktemp") or eq(name, "readlink") or eq(name, "rmdir"))
-        try metadata(init.io, name, options)
+        try metadata(io, name, options)
     else
         try utils.run(name, options);
     assert(result.stdout.len <= out.len);
     assert(result.stderr.len <= err.len);
-    try std.Io.File.stdout().writeStreamingAll(init.io, result.stdout);
-    try std.Io.File.stderr().writeStreamingAll(init.io, result.stderr);
+    try std.Io.File.stdout().writeStreamingAll(io, result.stdout);
+    try std.Io.File.stderr().writeStreamingAll(io, result.stderr);
     return result.status;
 }

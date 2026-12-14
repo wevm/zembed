@@ -268,13 +268,17 @@ fn files(gpa: std.mem.Allocator) !void {
         try expect(job.complete(0, read.id, .{ .ok = "10\n3" }));
         try std.testing.expectEqualStrings("3\n10\n", job.wait().stdout);
     }
+    const slot = try gpa.create(kernel.Job.Storage);
+    defer gpa.destroy(slot);
+    slot.* = .{};
     for ([_]bool{ false, true }) |confirmed| {
-        const job = try kernel.Job.init(gpa, &programs, .{
+        const job = try slot.open(&programs, .{
             .name = "tee",
             .args = &.{ "-a", "log" },
             .stdin = "B",
         }, .{});
         defer job.deinit();
+        try std.testing.expectError(error.OutOfMemory, slot.open(&programs, .{ .name = "cat" }, .{}));
         for (0..8) |_| {
             if (!job.step()) break;
         } else return error.Stalled;
