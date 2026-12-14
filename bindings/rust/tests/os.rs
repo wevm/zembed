@@ -37,6 +37,186 @@ fn machine_program_defaults() -> Result<(), os::HostError> {
 }
 
 #[test]
+fn shell_registration() -> Result<(), os::HostError> {
+    use os::HostError::{Denied, Unsupported};
+    assert_eq!(Os::new()?.sh.inspect("echo A"), Err(Denied));
+    assert!(matches!(
+        Os::create_lite(os::Create::default().programs(vec![os::sh(), os::sh()])),
+        Err(Unsupported)
+    ));
+    let os = Os::create_lite(os::Create::default().programs(vec![os::sh()]))?;
+    assert_eq!(os.capabilities().languages, ["sh"]);
+    assert!(matches!(os.js.spawn("text(1)"), Err(Error::Denied)));
+    assert_eq!(wait(os.js.exec("text(1)")), Err(Denied));
+    assert_eq!(os.sh.exec("printf A")?.stdout, b"A");
+    assert_eq!(
+        os.sh.exec("env; exit 7")?,
+        os::shell::Output {
+            stdout: vec![],
+            stderr: vec![],
+            exit_code: 7,
+        }
+    );
+    assert_eq!(os.sh.exec("printf A >> log"), Err(Denied));
+    let view = os.scope(os::Scope::default())?;
+    os.close();
+    assert_eq!(view.sh.exec("printf A"), Err(os::HostError::Closed));
+    Ok(())
+}
+
+#[test]
+fn shell_inspection() -> Result<(), os::HostError> {
+    use os::shell::{Inspection, Reason, Source};
+    let os = Os::with_program(os::sh())?;
+    assert_eq!(os.capabilities().languages, ["js", "sh"]);
+    os.fs.append_file(b"log", b"before")?;
+    let source = "printf A >> log; cargo build";
+    assert_eq!(
+        os.sh.inspect(Source { source })?,
+        Inspection {
+            commands: vec!["printf".into(), "cargo".into()],
+            missing: vec!["cargo".into()],
+            reasons: vec![Reason {
+                code: "missing".into(),
+                offset: 17,
+            }],
+            supported: false,
+        }
+    );
+    assert_eq!(os.fs.read_file(b"log", None)?, b"before");
+    for source in [
+        "echo \"$(cargo build)\"",
+        "timeout 5 cargo build",
+        "sh -c 'cargo build'",
+    ] {
+        let result = os.sh.inspect(source)?;
+        assert_eq!(result.missing, ["cargo"]);
+        assert!(!result.supported);
+    }
+    assert_eq!(os.sh.inspect("echo \0"), Err(os::HostError::InvalidText));
+    assert_eq!(os.sh.inspect("echo '"), Err(os::HostError::Syntax));
+    assert_eq!(os.sh.exec(source), Err(os::HostError::Unsupported));
+    assert_eq!(os.fs.read_file(b"log", None)?, b"before");
+    Ok(())
+}
+
+#[test]
+fn shell_scopes() -> Result<(), os::HostError> {
+    use os::HostError::{Denied, Limit};
+    let os = Os::with_program(os::sh())?;
+    assert!(matches!(
+        os.scope(os::Scope {
+            programs: Some(vec!["sh".into(), "cargo".into()]),
+            ..Default::default()
+        }),
+        Err(Denied)
+    ));
+    let view = os.scope(os::Scope {
+        programs: Some(vec!["sh".into(), "printf".into()]),
+        ..Default::default()
+    })?;
+    let child = view.scope(os::Scope::default().tools(vec![]))?;
+    assert_eq!(child.sh.exec("printf A")?.stdout, b"A");
+    assert_eq!(child.sh.exec("printf A > log"), Err(Denied));
+    assert_eq!(child.sh.exec("cat"), Err(Denied));
+    assert!(matches!(
+        child.scope(os::Scope {
+            programs: Some(vec!["sh".into(), "cat".into()]),
+            ..Default::default()
+        }),
+        Err(Denied)
+    ));
+    let bare = child.scope(os::Scope {
+        programs: Some(vec!["sh".into()]),
+        ..Default::default()
+    })?;
+    assert_eq!(
+        bare.sh.inspect("printf A")?,
+        os::shell::Inspection {
+            commands: vec!["printf".into()],
+            missing: vec![],
+            reasons: vec![os::shell::Reason {
+                code: "denied".into(),
+                offset: 0,
+            }],
+            supported: false,
+        }
+    );
+    assert_eq!(bare.sh.exec("printf A"), Err(Denied));
+    let disabled = os.scope(os::Scope {
+        programs: Some(vec!["js".into()]),
+        ..Default::default()
+    })?;
+    assert_eq!(disabled.sh.inspect("echo A"), Err(Denied));
+    let tiny = os.scope(os::Scope::default().fuel(1))?;
+    assert_eq!(tiny.sh.exec("printf hi"), Err(Limit));
+    Ok(())
+}
+
+#[test]
+fn shell_pipeline() -> Result<(), os::HostError> {
+    let os = Os::with_program(os::sh())?;
+    let view = os.scope(os::Scope {
+        programs: Some(["fs", "sh", "cat", "printf"].map(String::from).into()),
+        ..Default::default()
+    })?;
+    let source = "printf 'A\\0B' | cat > log; printf C > other | cat";
+    assert!(view.sh.inspect(source)?.supported);
+    assert_eq!(
+        view.sh.exec(source)?,
+        os::shell::Output {
+            stdout: vec![],
+            stderr: vec![],
+            exit_code: 0,
+        }
+    );
+    assert_eq!(os.fs.read_file(b"log", None)?, b"A\0B");
+    assert_eq!(os.fs.read_file(b"other", None)?, b"C");
+    Ok(())
+}
+
+#[test]
+fn shell_private_files() -> Result<(), os::HostError> {
+    use os::{HostError::Denied, files::Permissions, shell::Output};
+    let os = Os::create_lite(
+        os::Create::default()
+            .programs(vec![os::fs(), os::sh()])
+            .files(vec![("/work/src/log".into(), b"before".to_vec())]),
+    )?;
+    let view = os.scope(os::Scope {
+        cwd: Some("/work/src".into()),
+        permissions: Some(Permissions {
+            read: vec!["/work/other".into(), "/work/src/log".into()],
+            write: vec!["/work/src/log".into()],
+        }),
+        ..Default::default()
+    })?;
+    let file = view.fs.read_text("log", None)?.file;
+    let output = view.sh.exec("printf A >> log; cat log")?;
+    assert_eq!(os.fs.read_file(b"src/log", None)?, b"beforeA");
+    assert_eq!(
+        view.fs.edit(&file, "before", "B", false)?,
+        os::files::Commit::Conflict
+    );
+    assert_eq!(
+        output,
+        Output {
+            stdout: b"beforeA".to_vec(),
+            stderr: vec![],
+            exit_code: 0,
+        }
+    );
+    assert_eq!(view.sh.exec("printf X > other"), Err(Denied));
+    assert_eq!(view.sh.exec("cat Cargo.toml"), Err(Denied));
+    assert_eq!(os.sh.exec("cat /etc/hosts"), Err(Denied));
+    assert_eq!(
+        os.sh.exec("/bin/echo host"),
+        Err(os::HostError::Unsupported)
+    );
+    Ok(())
+}
+
+#[test]
 fn private_volume_transcript() -> Result<(), os::HostError> {
     use os::files::{Commit, Permissions, Target};
     let os = Os::create_lite(os::Create {

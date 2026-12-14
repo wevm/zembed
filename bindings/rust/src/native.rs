@@ -27,6 +27,21 @@ struct RawReply {
     path: *const u8,
 }
 
+impl RawReply {
+    fn error(&self) -> HostError {
+        match self.status {
+            4 => HostError::Denied,
+            5 => HostError::Limit,
+            6 => HostError::InvalidPath,
+            7 => HostError::InvalidRange,
+            8 => HostError::InvalidText,
+            10 => HostError::NotFound,
+            11 => HostError::Syntax,
+            _ => HostError::Unsupported,
+        }
+    }
+}
+
 #[repr(C)]
 struct Reserve {
     context: *mut c_void,
@@ -46,6 +61,8 @@ unsafe extern "C" fn reserve(context: *mut c_void, len: u32) -> *mut u8 {
 unsafe extern "C" {
     fn zfs_open() -> *mut c_void;
     fn zfs_close(handle: *mut c_void);
+    fn zsh_registered(ptr: *const u8, len: u32) -> u32;
+    fn zsh_call(handle: *mut c_void, ptr: *const u8, len: u32) -> *const RawReply;
     fn zfs_call(
         handle: *mut c_void,
         op: u32,
@@ -67,6 +84,14 @@ unsafe extern "C" {
         b_len: u32,
         output: *const Reserve,
     ) -> *const RawReply;
+}
+
+pub(crate) fn shell_registered(name: &str) -> bool {
+    let Ok(len) = u32::try_from(name.len()) else {
+        return false;
+    };
+    // SAFETY: The registry only reads the borrowed UTF-8 bytes during this call.
+    unsafe { zsh_registered(name.as_ptr(), len) == 1 }
 }
 
 pub(crate) struct Volume(*mut c_void);
@@ -102,6 +127,20 @@ impl Volume {
         Ok(Self(handle))
     }
 
+    pub(crate) fn shell(&mut self, request: &[u8]) -> Result<&[u8], HostError> {
+        let len = u32::try_from(request.len()).map_err(|_overflow| HostError::Limit)?;
+        // SAFETY: The exclusive handle owns the reply. The input lives through the call.
+        let raw = unsafe { &*zsh_call(self.0, request.as_ptr(), len) };
+        if raw.status != 0 {
+            return Err(raw.error());
+        }
+        if raw.len == 0 || raw.data.is_null() || raw.len as usize > isize::MAX as usize {
+            return Err(HostError::Driver(Error::InvalidReport));
+        }
+        // SAFETY: The volume owns len initialized bytes until the next exclusive call.
+        Ok(unsafe { slice::from_raw_parts(raw.data, raw.len as usize) })
+    }
+
     pub(crate) fn call(&mut self, access: &Access, r: Request<'_>) -> Result<Reply, HostError> {
         let len = |s: &[u8]| u32::try_from(s.len()).map_err(|_overflow| HostError::Limit);
         let mut data = Vec::new();
@@ -133,15 +172,8 @@ impl Volume {
                 },
             )
         };
-        match raw.status {
-            0..=3 => {}
-            4 => return Err(HostError::Denied),
-            5 => return Err(HostError::Limit),
-            6 => return Err(HostError::InvalidPath),
-            7 => return Err(HostError::InvalidRange),
-            8 => return Err(HostError::InvalidText),
-            10 => return Err(HostError::NotFound),
-            _ => return Err(HostError::Unsupported),
+        if raw.status > 3 {
+            return Err(raw.error());
         }
         if data.capacity() > 0 {
             debug_assert_eq!(data.as_ptr(), raw.data);

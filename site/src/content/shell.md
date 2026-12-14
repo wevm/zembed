@@ -1,0 +1,45 @@
+# Shell
+
+Register `sh()` to run a shell script without starting a host process. Add `fs()` to
+share private files with direct file calls. The shell never searches the host's `PATH`
+or imports its environment.
+
+```js
+// Inspect the whole script before appending to a private file.
+import { Os } from 'zembed/lite'
+import { fs, sh } from 'zembed/programs'
+
+await using os = await Os.create({ programs: [fs(), sh()] })
+const source = 'printf A >> log; cat log'
+const inspection = await os.sh.inspect({ source })
+if (inspection.supported) {
+  const result = await os.sh.exec({ source })
+  console.log(result.exitCode, new TextDecoder().decode(result.stdout))
+} else console.log(inspection.reasons)
+```
+
+This prints `0 A`. `inspect` lists literal `commands`, distinct `missing` names and
+`reasons` with UTF-8 byte offsets. It checks even branches that execution skips, without
+expanding arguments or opening files.
+
+## Script syntax
+
+Separate commands with newlines or `;`. Use `&&` for success, `||` for failure and `|`
+to pipe stdout into the next command. The last stage sets pipeline status.
+
+Standalone assignments set local variables. `$name`, `${name}` and `$?` expand inside
+double-quoted `printf` values. Use literal command names and redirect paths. Globs,
+command substitution and background jobs lack support.
+
+## Scope and results
+
+For this script, `os.scope({ programs: ['sh', 'fs', 'printf', 'cat'] })` retains the
+interpreter, file access and both commands. The view's directory and path grants still
+apply. `supported` does not guarantee a successful file operation.
+
+`exec` returns `stdout` and `stderr` as byte arrays, even for a nonzero `exitCode`.
+Invalid syntax, denial and exhausted limits reject the call. Source and each captured
+stream have separate 64 KiB ceilings.
+
+Each call starts with fresh variables. A runtime error can leave earlier writes in the
+private volume. The shell has no resume operation, and repeating an append can duplicate data.

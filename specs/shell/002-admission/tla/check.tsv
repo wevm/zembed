@@ -1,0 +1,10 @@
+# spec	config	expect
+Admission	admission	-
+Admission	admission-lab	-
+Admission	admission-mutation-run-inspect	InspectOnly
+Admission	admission-mutation-miss-denial	DenialWins
+Admission	admission-mutation-run-unknown	RejectUnsupported
+Admission	admission-mutation-block	DispatchGate
+Admission	admission-mutation-early	DispatchGate
+Admission	admission-witness-dispatch	WitnessDispatch
+Admission	admission-witness-mixed	WitnessMixed

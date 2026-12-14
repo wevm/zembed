@@ -2,7 +2,8 @@
 //! Rust supplies a result allocator and non-null slices, even for empty input. Only the
 //! standalone Wasm module accepts a null input pointer to request a direct byte upload.
 const std = @import("std");
-const files = @import("volume.zig");
+const files = @import("files");
+const shell = @import("shell");
 const wasm = @import("builtin").cpu.arch.isWasm();
 const gpa = if (wasm) std.heap.wasm_allocator else std.heap.smp_allocator;
 // The Rust library also targets Wasm. Only the standalone module imports a byte copy.
@@ -12,6 +13,7 @@ extern "zfs" fn copy(dest: [*]u8, offset: u32, len: u32) void;
 const Handle = struct {
     volume: files.Volume,
     input: std.ArrayList(u8) = .empty,
+    output: []const u8 = "",
     reply: Result = undefined,
 };
 
@@ -36,7 +38,80 @@ export fn zfs_open() ?*Handle {
 export fn zfs_close(handle: *Handle) void {
     handle.volume.deinit();
     handle.input.deinit(gpa);
+    gpa.free(handle.output);
     gpa.destroy(handle);
+}
+
+export fn zsh_registered(ptr: [*]const u8, len: u32) u32 {
+    return @intFromBool(shell.registered(ptr[0..len]));
+}
+
+const Script = struct {
+    source: []const u8,
+    execute: bool,
+    cwd: []const u8,
+    read: []const u8,
+    write: []const u8,
+    files: bool,
+    programs: ?[]const []const u8,
+    fuel: u64,
+    memory: u32,
+};
+
+fn script(handle: *Handle, input: []const u8) shell.Error![]const u8 {
+    if (input.len > 512 << 10) return error.Limit;
+    const parsed = std.json.parseFromSlice(Script, gpa, input, .{}) catch |err| switch (err) {
+        error.OutOfMemory => return error.OutOfMemory,
+        else => return error.InvalidText,
+    };
+    defer parsed.deinit();
+    const s = parsed.value;
+    const options: shell.Options = .{
+        .source = s.source,
+        .tree = if (s.files and s.execute) &handle.volume else null,
+        .access = .{ .cwd = s.cwd, .read = s.read, .write = s.write },
+        .fuel = s.fuel,
+        .memory = s.memory,
+        .programs = s.programs,
+    };
+    if (s.execute) {
+        var result = try shell.run(gpa, options, true);
+        defer result.deinit();
+        return std.json.Stringify.valueAlloc(gpa, .{
+            .stdout = result.stdout,
+            .stderr = result.stderr,
+            .exitCode = result.exit_code,
+        }, .{ .emit_strings_as_arrays = true });
+    }
+    var report = try shell.run(gpa, options, false);
+    defer report.deinit();
+    return std.json.Stringify.valueAlloc(gpa, .{
+        .commands = report.commands,
+        .missing = report.missing,
+        .reasons = report.reasons,
+        .supported = report.supported,
+    }, .{});
+}
+
+// The host copies the borrowed reply before another call or close.
+export fn zsh_call(handle: *Handle, ptr: [*]const u8, len: u32) *const Result {
+    gpa.free(handle.output);
+    handle.output = "";
+    handle.output = script(handle, ptr[0..len]) catch |err| {
+        handle.reply = .{ .status = switch (err) {
+            error.Denied => 4,
+            error.Limit, error.OutOfMemory => 5,
+            error.InvalidPath => 6,
+            error.InvalidRange => 7,
+            error.InvalidText => 8,
+            error.Unsupported, error.Missing => 9,
+            error.NotFound => 10,
+            error.Syntax => 11,
+        } };
+        return &handle.reply;
+    };
+    handle.reply = .{ .status = 0, .len = @intCast(handle.output.len), .data = handle.output.ptr };
+    return &handle.reply;
 }
 
 // The Wasm host encodes into one reusable slab. Native callers lend their own slices.

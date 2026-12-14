@@ -1,0 +1,41 @@
+{
+  "file": "src/shell/admission.zig",
+  "code": [
+    {
+      "id": "run_inspect",
+      "breaks": "A1",
+      "find": "if (!execute) return .inspect;",
+      "replace": "if (!execute) return .dispatch;",
+      "check": ["test:shell"]
+    },
+    {
+      "id": "miss_denial",
+      "breaks": "A2",
+      "find": "if (denied) return .deny;",
+      "replace": "if (denied and supported) return .deny;",
+      "check": ["test:shell"]
+    },
+    {
+      "id": "run_unknown",
+      "breaks": "A3",
+      "find": "if (!supported) return .reject;",
+      "replace": "if (!supported) return .dispatch;",
+      "check": ["test:shell"]
+    },
+    {
+      "id": "block",
+      "breaks": "A4",
+      "find": "return .dispatch;",
+      "replace": "return .reject;",
+      "check": ["test:shell"]
+    },
+    {
+      "id": "early",
+      "breaks": "A4",
+      "file": "src/shell/root.zig",
+      "find": "try scan.walk(commands);",
+      "replace": "try scan.walk(if (execute) commands[0..@min(1, commands.len)] else commands);",
+      "check": ["test:shell"]
+    }
+  ]
+}
