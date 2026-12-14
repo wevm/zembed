@@ -497,7 +497,7 @@ function narrow(parent: { machine: Machine; access: Access }, options: Options) 
     (!permissions ||
       typeof permissions !== 'object' ||
       Array.isArray(permissions) ||
-      Object.keys(permissions).some((k) => k !== 'read' && k !== 'write'))
+      Object.keys(permissions).some((k) => k !== 'read' && k !== 'write' && k !== 'net'))
   )
     throw new HostError('unsupported')
   const next = {

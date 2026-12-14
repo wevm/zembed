@@ -2,6 +2,8 @@
 //! All integers use little endian. Strings and byte vectors start with a u32 length.
 const std = @import("std");
 const kernel = @import("kernel");
+const network = @import("net_kernel");
+const Network = network.Driver(kernel, void);
 const utils = @import("utils");
 const utility_jobs = @import("utility_jobs");
 const wasm = @import("builtin").cpu.arch.isWasm();
@@ -13,6 +15,7 @@ const Handle = struct {
     job: ?*kernel.Job,
     file_slot: ?u32,
     dispatched: bool,
+    network_cap: u32,
     limits: kernel.Limits,
     buffer: [256 << 10]u8,
     names: [65536]u8,
@@ -97,6 +100,7 @@ export fn jobs_new(fuel: f64, memory_bytes: u32) ?*Handle {
     if (memory_bytes < @sizeOf(Handle) + @sizeOf(kernel.Job)) return null;
     const handle = gpa.create(Handle) catch return null;
     handle.job = null;
+    handle.network_cap = 0;
     handle.file_slot = null;
     handle.dispatched = false;
     handle.limits = .{ .fuel = @intFromFloat(fuel), .memory_bytes = memory_bytes };
@@ -143,6 +147,10 @@ export fn jobs_start(handle: *Handle, len: u32) u32 {
                 .{ .name = owned, .run = utility_jobs.poll, .portable = true }
             else
                 return 2,
+            4 => if (network.supports(owned))
+                .{ .name = owned, .run = Network.run, .portable = false }
+            else
+                return 2,
             else => return 1,
         };
         names = names[name.len..];
@@ -180,6 +188,24 @@ export fn jobs_next(handle: *Handle) u32 {
         }
         var ctx = job.next() orelse break;
         const program = job.programs[job.image.processes[ctx.slot].program];
+        if (program.run == Network.run) {
+            const input = Network.prepare(job, &ctx) catch {
+                job.stop(.limited);
+                break;
+            } orelse continue;
+            // One job identity covers one exchange, including across pipeline stages.
+            if (handle.network_cap != 0) {
+                job.stop(.limited);
+                break;
+            }
+            handle.network_cap = input.cap;
+            w.word(input.cap);
+            w.bytes(ctx.name);
+            w.word(@intCast(ctx.args.len));
+            for (ctx.args) |arg| w.bytes(arg);
+            w.bytes(input.stdin);
+            return 5;
+        }
         if (program.run != external) {
             const action = program.run(&ctx);
             job.submit(action, ctx.used);
@@ -229,8 +255,18 @@ export fn jobs_reply(handle: *Handle, len: u32) void {
     const job = handle.job orelse return;
     if (len > handle.buffer.len) return job.submit(.fail, 1);
     var r = Reader{ .rest = handle.buffer[0..len] };
-    const action = r.action(handle) catch return job.submit(.fail, 1);
     const slot = job.active orelse return;
+    if (job.programs[job.image.processes[slot].program].run == Network.run) {
+        const tag = r.word() catch return job.submit(.fail, 1);
+        if (tag == 9) return job.stop(.limited);
+        if (tag == 10) return job.stop(.uncertain);
+        if (tag != 8) return job.submit(.fail, 1);
+        const status = r.word() catch return job.submit(.fail, 1);
+        const body = r.bytes() catch return job.submit(.fail, 1);
+        if (r.rest.len != 0 or body.len > handle.network_cap) return job.stop(.limited);
+        return Network.finish(job, status, body);
+    }
+    const action = r.action(handle) catch return job.submit(.fail, 1);
     job.submit(if (r.rest.len == 0) action else .fail, 1);
     if (job.pending(slot) != null) handle.file_slot = slot;
 }

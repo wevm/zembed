@@ -3,14 +3,22 @@
 import type { Cells, Output, Tool } from './Cell.js'
 import type { Commands } from './Command.js'
 import * as Errors from './Errors.js'
-import type { Bytes, Files, Permissions } from './Files.js'
+import type { Bytes, Files, Permissions as FilePermissions } from './Files.js'
 import type { Branch, Owner } from './Forks.js'
 import * as Driver from './internal/Driver.js'
 import * as Engine from './internal/Engine.js'
 import type * as Volume from './internal/Files.js'
 import type * as Jobs from './internal/Jobs.js'
+import type * as Network from './internal/Net.js'
 import * as Policy from './internal/Policy.js'
-import type { Command, Filesystem, JavaScript, Shell as ShellProgram } from './programs/index.js'
+import type * as Net from './Net.js'
+import type {
+  Command,
+  Filesystem,
+  JavaScript,
+  Network as Utility,
+  Shell as ShellProgram,
+} from './programs/index.js'
 import type { Shell } from './Shell.js'
 
 /** Effective grants for this view. */
@@ -21,10 +29,19 @@ export type Capabilities = {
   readonly hostTools: readonly string[]
   /** Interpreters this view can run. */
   readonly languages: readonly ('js' | 'sh')[]
+  /** Effective hosts and methods for this view. */
+  readonly net: Net.Capabilities
 }
 
 /** One fresh JavaScript module. */
 export type Exec = Omit<Scope, 'cwd' | 'permissions'> & {
+  /**
+   * Enable `tools.fetch(url)` for GET only on this fresh run. It returns response bytes as numbers.
+   * Grant one exchange within ten seconds. Supply up to 240 printable ASCII characters.
+   * Exclude double quotes and backslashes. Never reuse an identifier for another run.
+   * The journal identifies each call by `JSON.stringify([networkId, callId])`.
+   */
+  networkId?: string
   /** Cancel before starting, between slices or during a tool wait. */
   signal?: AbortSignal
   /** Module source with optional top-level await. */
@@ -43,6 +60,8 @@ export type Limits = {
   ioBytes?: number
   /** Job memory or guest heap. JavaScript requires at least 2 MiB. @default 67108864 */
   memoryBytes?: number
+  /** Absolute ceiling on fresh HTTPS hops across this owner's views, up to 2^32-1. @default 1024 */
+  networkRequests?: number
   /** Bytes to retain per command output stream. @default 65536 */
   outputBytes?: number
   /** Capacity of each pipe in a job, in bytes. @default 4096 */
@@ -57,6 +76,12 @@ export type Os<name extends Name = Defaults> = View<name> & {
   close(): Promise<void>
 } & Pick<{ readonly js: Cells }, Extract<name, 'js'>> &
   ('fs' extends name ? Owner : {})
+
+/** Omitted fields in an explicit object grant nothing. */
+export type Permissions = FilePermissions & {
+  /** Exact lowercase HTTPS hostnames. @default [] */
+  net?: readonly string[]
+}
 
 /** Terminal receipt. No diagnostic text determines the status. */
 export type Result = {
@@ -75,7 +100,7 @@ export type Scope = {
   cwd?: string
   /** Inherit omitted ceilings individually. */
   limits?: Limits
-  /** Replace file grants. An empty object denies all file access. */
+  /** Replace file and network grants. An empty object denies both. */
   permissions?: Permissions
   /** Keep only these programs, including shell utilities. Omit to inherit or pass `[]` for none. */
   programs?: readonly string[]
@@ -90,9 +115,10 @@ type Builtins =
   | readonly [Filesystem, ...Remaining<JavaScript, ShellProgram>]
   | readonly [JavaScript, ...Remaining<Filesystem, ShellProgram>]
   | readonly [ShellProgram, ...Remaining<Filesystem, JavaScript>]
-type Programs = readonly (Command | Filesystem | JavaScript | ShellProgram)[]
-type Valid<P extends Programs> = Extract<P[number], Command> extends never ? Builtins : Programs
-type Namespace<T> = T extends Command
+type Programs = readonly (Command | Filesystem | JavaScript | ShellProgram | Utility)[]
+type Valid<P extends Programs> =
+  Extract<P[number], Command | Utility> extends never ? Builtins : Programs
+type Namespace<T> = T extends Command | Utility
   ? 'command'
   : T extends { name: infer N extends Name }
     ? N
@@ -116,6 +142,8 @@ type Namespaces = {
 export type View<name extends Name = Defaults> = Pick<Namespaces, name> & {
   /** Effective authority, independent of mutable caller input. */
   readonly capabilities: Capabilities
+  /** Send bounded requests through the owner's explicit transport only. */
+  readonly net: Net.Net
   /** Return a narrower view or throw `HostError` on expansion. */
   scope(options: Scope): View<name>
 }
@@ -134,6 +162,7 @@ type Machine = {
   engine: Awaited<ReturnType<typeof Engine.create>> | undefined
   fs: boolean
   jobs?: Awaited<ReturnType<typeof Jobs.create>>
+  network?: Awaited<ReturnType<typeof Network.create>>
   tools: Readonly<Record<string, Tool>>
 }
 
@@ -147,7 +176,7 @@ function keys(input: object, allowed: readonly string[]) {
     throw new HostError('unsupported')
 }
 
-function names(input: readonly string[], allowed: (name: string) => boolean) {
+function names<T extends string>(input: readonly T[], allowed: (name: T) => boolean) {
   if (!Array.isArray(input)) throw new HostError('unsupported')
   const grant = [...input]
   if (
@@ -162,7 +191,7 @@ function names(input: readonly string[], allowed: (name: string) => boolean) {
 // A command's /tmp belongs to its job, never to the workspace volume.
 function workspace<T extends { permissions?: Permissions }>(options: T, grants: Grants): T {
   if (options.permissions === undefined || !grants.capabilities.commands) return options
-  keys(options.permissions, ['read', 'write'])
+  keys(options.permissions, ['read', 'write', 'net'])
   const { read = [], write = [] } = options.permissions
   if (!Array.isArray(read) || !Array.isArray(write)) throw new HostError('unsupported')
   const readTmp = read.includes('/tmp')
@@ -179,11 +208,34 @@ function workspace<T extends { permissions?: Permissions }>(options: T, grants: 
   return { ...options, permissions }
 }
 
+function network(hosts: readonly string[], methods: readonly Net.Method[]): Net.Capabilities {
+  if (hosts.length > 256) throw new HostError('limit')
+  for (const host of hosts) {
+    if (
+      host.length > 253 ||
+      !/(?:^|\.)[a-z][^.]*$/.test(host) ||
+      host.split('.').some((label) => !/^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/.test(label))
+    )
+      throw new HostError('unsupported')
+  }
+  return Object.freeze({ hosts, methods: hosts.length ? methods : Object.freeze([]) })
+}
+
 function restrict(base: Grants, options: Scope): Grants {
-  const { limits, programs, tools } = options
+  const { limits, permissions, programs, tools } = options
   const next = { ...base }
-  if (programs !== undefined || tools !== undefined) {
-    const { commands, hostTools, languages } = base.capabilities
+  if (programs !== undefined || tools !== undefined || permissions !== undefined) {
+    const { commands, hostTools, languages, net } = base.capabilities
+    if (permissions !== undefined)
+      keys(permissions, base.fs || commands ? ['read', 'write', 'net'] : ['net'])
+    const hosts =
+      permissions === undefined
+        ? net.hosts
+        : names(permissions.net === undefined ? [] : permissions.net, (name) =>
+            net.hosts.includes(name),
+          )
+    const callbacks =
+      tools === undefined ? hostTools : names(tools, (name) => hostTools.includes(name))
     const utility = (name: string) =>
       languages.includes('sh') && (base.shell?.includes(name) ?? base.files!.registered(name))
     const selected =
@@ -205,14 +257,25 @@ function restrict(base: Grants, options: Scope): Grants {
           ? Object.freeze(commands.filter((name) => selected.includes(name)))
           : commands,
       }),
-      hostTools: tools === undefined ? hostTools : names(tools, (name) => hostTools.includes(name)),
+      hostTools:
+        !hosts.length && net.methods.includes('GET')
+          ? Object.freeze(callbacks.filter((name) => name !== 'fetch'))
+          : callbacks,
       languages: selected
         ? Object.freeze(languages.filter((name) => selected.includes(name)))
         : languages,
+      net: hosts === net.hosts ? net : network(hosts, net.methods),
     })
   }
   if (limits === undefined) return next
-  const fields = ['fuel', 'ioBytes', 'memoryBytes', 'outputBytes', 'pipeBytes'] as const
+  const fields = [
+    'fuel',
+    'ioBytes',
+    'memoryBytes',
+    'networkRequests',
+    'outputBytes',
+    'pipeBytes',
+  ] as const
   keys(limits, fields)
   next.limits = { ...base.limits }
   for (const field of fields) {
@@ -230,24 +293,47 @@ function restrict(base: Grants, options: Scope): Grants {
 
 type Installed = Partial<Namespaces> & {
   capabilities: Capabilities
+  net: Net.Net
   scope(options: Scope): Installed
 }
 
+function transport(machine: Machine, grants: Grants): Net.Net {
+  return Object.freeze<Net.Net>({
+    async request(options) {
+      if (machine.controller.signal.aborted) throw new HostError('closed')
+      const access = grants.capabilities.net
+      if (!access.hosts.length) throw new HostError('denied')
+      if (!grants.limits.networkRequests || !grants.limits.ioBytes) throw new HostError('limit')
+      if (!machine.network) throw new HostError('unsupported')
+      return machine.network.request(grants, options)
+    },
+  })
+}
+
 function view(machine: Machine, grants: Grants): Installed {
+  const net = transport(machine, grants)
   return {
     capabilities: grants.capabilities,
     ...(machine.jobs && {
-      command: machine.jobs.view(grants.capabilities.commands ?? [], grants),
+      command: machine.jobs.view({ ...grants, net }),
     }),
     ...(machine.fs && grants.files && { fs: grants.files.fs }),
+    net,
     ...(machine.engine && {
       js: {
         exec: async (options: Exec) => {
           if (!machine.engine) throw new HostError('closed')
-          keys(options, ['limits', 'programs', 'signal', 'source', 'tools'])
+          keys(options, ['limits', 'networkId', 'programs', 'signal', 'source', 'tools'])
           if (typeof options.source !== 'string') throw new HostError('unsupported')
+          const { networkId } = options
+          if (networkId !== undefined && typeof networkId !== 'string')
+            throw new HostError('invalid')
+          const run = restrict(grants, options)
           return exec(machine, {
-            ...restrict(grants, options),
+            ...run,
+            fetch: networkId
+              ? machine.network?.guest(transport(machine, run), networkId)
+              : undefined,
             source: options.source,
             signal: options.signal,
           })
@@ -260,21 +346,11 @@ function view(machine: Machine, grants: Grants): Installed {
       }),
     scope(options) {
       if (machine.controller.signal.aborted) throw new HostError('closed')
-      keys(options, [
-        ...(machine.fs ? ['cwd'] : []),
-        ...(machine.fs || machine.jobs ? ['permissions'] : []),
-        'limits',
-        'programs',
-        'tools',
-      ])
+      keys(options, [...(machine.fs ? ['cwd'] : []), 'permissions', 'limits', 'programs', 'tools'])
       const next = restrict(grants, options)
       const access = workspace(options, next)
       if (grants.files) {
-        if (
-          !grants.fs &&
-          (options.cwd !== undefined || (!machine.jobs && options.permissions !== undefined))
-        )
-          throw new HostError('denied')
+        if (!grants.fs && options.cwd !== undefined) throw new HostError('denied')
         const files = grants.files.scope(access)
         next.files = next.fs ? files : files.scope({ permissions: {} })
       }
@@ -285,7 +361,7 @@ function view(machine: Machine, grants: Grants): Installed {
 
 async function exec(
   machine: Machine,
-  options: Grants & { source: string; signal: AbortSignal | undefined },
+  options: Grants & { fetch: Tool | undefined; source: string; signal: AbortSignal | undefined },
 ): Promise<Result> {
   const { controller, engine, tools } = machine
   const { capabilities, limits, source } = options
@@ -306,14 +382,16 @@ async function exec(
           // Check the whole batch before the driver dispatches even its first call.
           if (
             event.type === 'timer' ||
-            (event.type === 'tool' && !capabilities.hostTools.includes(event.name))
+            (event.type === 'tool' &&
+              (!capabilities.hostTools.includes(event.name) ||
+                (event.name === 'fetch' && !options.fetch && !Object.hasOwn(tools, 'fetch'))))
           )
             throw new HostError('denied')
         },
         onLimit,
         signal,
         source,
-        tools,
+        tools: options.fetch ? { ...tools, fetch: options.fetch } : tools,
       },
     )
     if (limit) return { limit, output, status: 'limited' }
@@ -372,21 +450,30 @@ export function createLite(options: create.Options = {}) {
 /** Explicit registration options. */
 export declare namespace createLite {
   /** File options require a filesystem registration. */
-  type Options<P extends Programs = Programs> = Pick<create.Options, 'limits'> &
+  type Options<P extends Programs = Programs> = Pick<create.Options, 'host' | 'limits'> &
     (P extends readonly [] ? { programs?: P } : { programs: P & Valid<P> }) &
-    ('fs' extends Namespace<P[number]> ? FileOptions : {}) &
-    ('command' extends Namespace<P[number]> ? Pick<FileOptions, 'permissions'> : {})
+    ('fs' extends Namespace<P[number]>
+      ? FileOptions
+      : 'command' extends Namespace<P[number]>
+        ? Pick<FileOptions, 'permissions'>
+        : { permissions?: Pick<Permissions, 'net'> })
 }
 
 function registry(programs: Programs, includeDefaults: boolean) {
   if (!Array.isArray(programs)) throw new HostError('unsupported')
-  const commands = new Map<string, Command['run']>()
+  const commands = new Map<string, Command['run'] | 'network'>()
   let fs: Filesystem | undefined
   let js: JavaScript | undefined
   let sh: ShellProgram | undefined
   for (const program of programs) {
     if (!program || typeof program !== 'object') throw new HostError('unsupported')
-    if ('run' in program) {
+    if ('kind' in program) {
+      keys(program, ['kind', 'name'])
+      const { kind, name } = program
+      if (kind !== 'network' || !['curl', 'git', 'wget'].includes(name) || commands.has(name))
+        throw new HostError('unsupported')
+      commands.set(name, kind)
+    } else if ('run' in program) {
       keys(program, ['name', 'run'])
       const { name, run } = program
       if (
@@ -414,14 +501,30 @@ function registry(programs: Programs, includeDefaults: boolean) {
 }
 
 async function install(options: create.Options, includeDefaults: boolean) {
-  keys(options, ['cwd', 'files', 'limits', 'permissions', 'programs'])
+  keys(options, ['cwd', 'files', 'host', 'limits', 'permissions', 'programs'])
   const { programs = [] } = options
   const { commands, fs, js, sh } = registry(programs, includeDefaults)
   if (js) keys(js, ['cells', 'name', 'tools'])
   if (sh) keys(sh, ['name'])
   if (fs) keys(fs, ['module', 'name'])
-  else keys(options, commands.size ? ['limits', 'permissions', 'programs'] : ['limits', 'programs'])
+  else {
+    keys(options, ['host', 'limits', 'permissions', 'programs'])
+    if (!commands.size && options.permissions !== undefined) keys(options.permissions, ['net'])
+  }
+  const hosts = options.permissions?.net === undefined ? [] : options.permissions.net
+  const host = options.host && {
+    ...options.host,
+    methods: names(options.host.methods, (method) =>
+      ['GET', 'HEAD', 'POST', 'PUT'].includes(method),
+    ),
+  }
+  const net = network(
+    names(hosts, () => true),
+    host?.methods ?? Object.freeze([]),
+  )
   const tools = { ...js?.tools }
+  const guest = js && net.methods.includes('GET')
+  if (host && Object.hasOwn(tools, 'fetch')) throw new HostError('unsupported')
   for (const [name, handler] of Object.entries(tools)) {
     if (!name || typeof handler !== 'function') throw new HostError('unsupported')
   }
@@ -432,14 +535,16 @@ async function install(options: create.Options, includeDefaults: boolean) {
     {
       capabilities: Object.freeze({
         ...(commands.size && { commands: Object.freeze([...commands.keys()]) }),
-        hostTools: Object.freeze(Object.keys(tools)),
+        hostTools: Object.freeze(guest ? [...Object.keys(tools), 'fetch'] : Object.keys(tools)),
         languages: Object.freeze(languages),
+        net,
       }),
       fs: !!fs,
       limits: {
         fuel: 10_000_000_000,
         ioBytes: 64 << 20,
         memoryBytes: 64 << 20,
+        networkRequests: options.limits?.networkRequests === undefined ? 1024 : 0xffffffff,
         outputBytes: 65536,
         pipeBytes: 4096,
       },
@@ -452,14 +557,19 @@ async function install(options: create.Options, includeDefaults: boolean) {
   const machine: Machine = { controller: new AbortController(), engine: undefined, fs: !!fs, tools }
   // Snapshot grants and seed bytes before any program can suspend creation.
   const access = workspace(options, grants)
-  const input = (fs || sh) && structuredClone({ ...access, programs: undefined })
+  const input = (fs || sh) && structuredClone({ ...access, host: undefined, programs: undefined })
   if (js) machine.engine = await openEngine(machine, js, grants)
   if (commands.size) machine.jobs = await (await import('./internal/Jobs.js')).create(commands)
+  if (host)
+    machine.network = await (
+      await import('./internal/Net.js')
+    ).create(host, machine.controller.signal)
   const volume = input && (await (await import('./internal/Files.js')).create({ ...input, ...fs }))
   if (volume) grants.files = volume.view
   const root = view(machine, grants)
   async function close() {
     machine.engine = undefined
+    delete machine.network
     volume?.close()
     machine.controller.abort()
     await machine.jobs?.close()
@@ -485,10 +595,11 @@ function forks(volume: Awaited<ReturnType<typeof Volume.create>>, limits: Requir
           capabilities: Object.freeze({
             hostTools: Object.freeze([]),
             languages: Object.freeze([]),
+            net: network(Object.freeze([]), []),
           }),
           files: branch.view,
           fs: true,
-          limits,
+          limits: { ...limits, networkRequests: 0 },
           readTmp: false,
           writeTmp: false,
         },
@@ -553,6 +664,8 @@ type FileOptions = {
 export declare namespace create {
   /** Register each program at most once. */
   type Options<P extends Programs = Programs> = FileOptions & {
+    /** Install one explicit HTTPS transport and durable journal. Grants no access by itself. */
+    host?: Net.Host
     /** Set ceilings for every run on this machine. */
     limits?: Limits
     /** Replace matching defaults and grant registered host calls. @default [] */
@@ -564,14 +677,21 @@ export declare namespace create {
 export class HostError extends Error {
   /** Stable rejection code. */
   readonly code:
+    | 'cancelled'
     | 'closed'
+    | 'conflict'
     | 'denied'
+    | 'invalid'
     | 'invalid-path'
     | 'invalid-range'
     | 'invalid-text'
     | 'limit'
     | 'not-found'
+    | 'redirect'
     | 'syntax'
+    | 'timeout'
+    | 'transport'
+    | 'uncertain'
     | 'unsupported'
   /** Error class identifier. */
   override readonly name = 'Os.HostError'

@@ -9,13 +9,16 @@ import type {
   Options,
   Result,
 } from '../Command.js'
-import { HostError, type Limits } from '../Os.js'
+import type { Net } from '../Net.js'
+import { type Capabilities, HostError, type Limits } from '../Os.js'
 import type { Command } from '../programs/index.js'
+import * as Policy from './Policy.js'
 import * as Wasm from './Wasm.js'
 
 type Exports = {
   jobs_buffer(handle: number): number
   jobs_cancel(handle: number): void
+  jobs_complete(handle: number, slot: number, id: number, tag: number, len: number): number
   jobs_free(handle: number): void
   jobs_limits(
     handle: number,
@@ -32,9 +35,20 @@ type Exports = {
   jobs_state(handle: number): number
   memory: WebAssembly.Memory
 }
-type Policy = { limits: Required<Limits>; readTmp: boolean; writeTmp: boolean }
-type Registry = ReadonlyMap<string, Command['run']>
-type Run = { cancelled: boolean; handle: number; wasm: Exports }
+type Grants = {
+  capabilities: Capabilities
+  limits: Required<Limits>
+  net: Net
+  readTmp: boolean
+  writeTmp: boolean
+}
+type Registry = ReadonlyMap<string, Command['run'] | 'network'>
+type Run = {
+  controller: AbortController
+  exchange?: { deadline: number; id: string; net: Net }
+  handle: number
+  wasm: Exports
+}
 
 const decoder = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true })
 const encoder = new TextEncoder()
@@ -200,7 +214,7 @@ function poll(run: Run, commands: Registry) {
   }
   try {
     const handler = commands.get(name)
-    if (!handler) throw new HostError('denied')
+    if (typeof handler !== 'function') throw new HostError('denied')
     const action = handler(context)
     new Uint8Array(run.wasm.memory.buffer, pointer, 65536).set(state)
     return reply(run, action)
@@ -212,9 +226,10 @@ function poll(run: Run, commands: Registry) {
 
 function start(
   run: Run,
-  options: { allowed: readonly string[]; input: Invocation; policy: Policy; stdin: Uint8Array },
+  options: { commands: Registry; input: Invocation; policy: Grants; stdin: Uint8Array },
 ) {
-  const { allowed, input, policy, stdin } = options
+  const { commands, input, policy, stdin } = options
+  const allowed = policy.capabilities.commands ?? []
   const { ioBytes, outputBytes, pipeBytes } = policy.limits
   if (
     run.wasm.jobs_limits(
@@ -230,7 +245,7 @@ function start(
   const out = writer(run)
   out.word(allowed.length)
   for (const name of allowed) {
-    out.word(0)
+    out.word(commands.get(name) === 'network' ? 4 : 0)
     out.text(name)
   }
   out.invocation(input)
@@ -241,18 +256,56 @@ function start(
   if (status !== 0) throw new HostError('unsupported')
 }
 
+async function exchange(run: Run) {
+  const access = run.exchange
+  if (!access) return reply(run, { type: 'fail' })
+  delete run.exchange
+  const { bytes, text, word } = reader(run)
+  const maxBodyBytes = word()
+  const argv = [text()]
+  for (let left = word(); left > 0; left--) argv.push(text())
+  try {
+    const response = await access.net.request({
+      argv,
+      deadline: access.deadline,
+      id: access.id,
+      maxRequestBytes: maxBodyBytes,
+      maxResponseBytes: maxBodyBytes,
+      signal: run.controller.signal,
+      stdin: bytes().slice(),
+    })
+    // Another job may grow memory while the exchange waits.
+    const out = writer(run)
+    out.word(8)
+    out.word(response.status)
+    out.bytes(response.body)
+    return out.length()
+  } catch (error) {
+    const out = writer(run)
+    if (error instanceof HostError && error.code === 'limit') out.word(9)
+    else if (error instanceof HostError && error.code === 'uncertain') out.word(10)
+    else out.word(1)
+    return out.length()
+  }
+}
+
 async function drive(run: Run, commands: Registry) {
   const { handle, wasm } = run
   // Let the caller cancel before the first callback, then yield between bounded slices.
   await Promise.resolve()
   let nextYield = performance.now() + 8
-  while (!run.cancelled) {
+  while (!run.controller.signal.aborted) {
     const status = wasm.jobs_next(handle)
     if (status === 0) return receipt(run)
-    if (status !== 1) throw new HostError('unsupported')
-    const length = poll(run, commands)
-    if (run.cancelled) break
-    wasm.jobs_reply(handle, length)
+    if (status === 1 || status === 5) {
+      const length = status === 5 ? await exchange(run) : poll(run, commands)
+      if (run.controller.signal.aborted) break
+      wasm.jobs_reply(handle, length)
+    } else if (status === 3) {
+      // The scheduler owns /tmp. No host filesystem serves other paths.
+      const { word } = reader(run)
+      if (wasm.jobs_complete(handle, word(), word(), 3, 0)) throw new HostError('unsupported')
+    } else if (status !== 4) throw new HostError('unsupported')
     if (performance.now() >= nextYield) {
       await new Promise<void>((resolve) => setTimeout(resolve, 0))
       nextYield = performance.now() + 8
@@ -278,7 +331,7 @@ function track(run: Run | undefined, options: { active: Set<Job>; commands: Regi
   }
   const job = Object.freeze({
     cancel() {
-      if (run) run.cancelled = true
+      run?.controller.abort()
       return wait()
     },
     wait,
@@ -294,25 +347,33 @@ export async function create(commands: Registry) {
   let wasm: Exports | undefined = (await WebAssembly.instantiate(module))
     .exports as unknown as Exports
 
-  function view(allowed: readonly string[], policy: Policy): Commands {
-    const { limits } = policy
+  function view(policy: Grants): Commands {
+    const { capabilities, limits, net } = policy
     function spawn(input: Options): Job {
       if (!wasm) throw new HostError('closed')
       if (
         !input ||
         typeof input !== 'object' ||
-        Object.keys(input).some((key) => !['args', 'name', 'stdin'].includes(key))
+        Object.keys(input).some((key) => !['args', 'name', 'networkId', 'stdin'].includes(key))
       )
         throw new HostError('unsupported')
-      const { args = [], name, stdin = new Uint8Array() } = input
+      const { args = [], name, networkId, stdin = new Uint8Array() } = input
       if (!name || typeof name !== 'string') throw new HostError('unsupported')
       if (!commands.has(name)) throw new HostError('not-found')
-      if (!allowed.includes(name)) throw new HostError('denied')
+      if (!capabilities.commands?.includes(name)) throw new HostError('denied')
+      const enabled = Policy.networkId(networkId) && capabilities.net.methods.length > 0
+      if (!enabled && commands.get(name) === 'network') throw new HostError('denied')
+      const controller = new AbortController()
+      const access = enabled && {
+        deadline: performance.now() + 10000,
+        id: JSON.stringify([networkId, 'net']),
+        net,
+      }
       const handle = wasm.jobs_new(limits.fuel, limits.memoryBytes)
       if (!handle) throw new HostError('limit')
-      const run = { cancelled: false, handle, wasm }
+      const run: Run = { controller, ...(access && { exchange: access }), handle, wasm }
       try {
-        start(run, { allowed, input: { args, name }, policy, stdin })
+        start(run, { commands, input: { args, name }, policy, stdin })
       } catch (error) {
         run.wasm.jobs_free(handle)
         throw error

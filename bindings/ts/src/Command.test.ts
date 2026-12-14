@@ -39,7 +39,12 @@ describe('command', () => {
     const owner = Os.create({ programs })
     programs[0] = pipe
     await using os = await owner
-    expect(os.capabilities).toStrictEqual({ commands: ['cat'], hostTools: [], languages: ['js'] })
+    expect(os.capabilities).toStrictEqual({
+      commands: ['cat'],
+      hostTools: [],
+      languages: ['js'],
+      net: { hosts: [], methods: [] },
+    })
     expect(await os.js.exec({ source: 'await tools.cat()' })).toStrictEqual({
       output: [],
       reason: 'permission-denied',

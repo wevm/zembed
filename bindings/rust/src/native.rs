@@ -30,13 +30,21 @@ unsafe extern "C" {
     fn jobs_next(handle: *mut c_void) -> u32;
     fn jobs_state(handle: *mut c_void) -> *mut u8;
     fn jobs_reply(handle: *mut c_void, len: u32);
+    fn jobs_complete(handle: *mut c_void, slot: u32, id: u32, tag: u32, len: u32) -> u32;
     fn jobs_cancel(handle: *mut c_void);
     fn jobs_free(handle: *mut c_void);
 }
 
 pub(crate) struct Job(*mut c_void);
 
+// SAFETY: The job owns its buffers and has no thread-local state. Only exclusive borrows
+// can advance or release it. The native bridge uses the thread-safe SMP allocator.
+unsafe impl Send for Job {}
+
 pub(crate) enum Frame<'a> {
+    File(&'a [u8]),
+    Yield,
+    Network(&'a [u8]),
     Poll(&'a [u8], &'a mut [u8]),
     Terminal(&'a [u8]),
 }
@@ -107,6 +115,9 @@ impl Job {
         // SAFETY: Exclusive access prevents a frame from surviving the next poll.
         match unsafe { jobs_next(self.0) } {
             0 => Ok(Frame::Terminal(self.buffer())),
+            3 => Ok(Frame::File(self.buffer())),
+            4 => Ok(Frame::Yield),
+            5 => Ok(Frame::Network(self.buffer())),
             1 => {
                 // SAFETY: The job has an active poll and no other borrowed frame.
                 let ptr = unsafe { jobs_state(self.0) };
@@ -120,6 +131,14 @@ impl Job {
             }
             _ => Err(HostError::Driver(Error::InvalidReport)),
         }
+    }
+
+    pub(crate) fn deny_file(&mut self, slot: u32, id: u32) -> Result<(), HostError> {
+        // SAFETY: The live handle owns the pending file request. Denial carries no bytes.
+        if unsafe { jobs_complete(self.0, slot, id, 3, 0) } != 0 {
+            return Err(HostError::Driver(Error::InvalidReport));
+        }
+        Ok(())
     }
 
     pub(crate) fn reply(&mut self, len: u32) -> Result<(), HostError> {
@@ -178,6 +197,28 @@ unsafe extern "C" fn reserve(context: *mut c_void, len: u32) -> *mut u8 {
         return ptr::null_mut();
     }
     data.as_mut_ptr()
+}
+
+// SAFETY: The pointer and length pairs match src/net/bridge.zig.
+unsafe extern "C" {
+    fn znet_plan(input: *const u8, len: u32, out: *mut u8, cap: u32) -> u32;
+}
+
+pub(crate) fn plan(input: &[u8]) -> Option<Vec<u8>> {
+    let len = u32::try_from(input.len()).ok()?;
+    if len > 4 << 20 {
+        return None;
+    }
+    // A relative location can expand the original URL. Reserve space for the plan fields too.
+    let cap = (len * 2 + 65536).min(4 << 20);
+    let mut out = vec![0; cap as usize];
+    // SAFETY: Both slices stay live and disjoint. Zig writes at most cap bytes and retains none.
+    let used = unsafe { znet_plan(input.as_ptr(), len, out.as_mut_ptr(), cap) };
+    if !(1..=cap).contains(&used) {
+        return None;
+    }
+    out.truncate(used as usize);
+    Some(out)
 }
 
 // SAFETY: Scalar arguments and the repr(C) reply match src/files/bridge.zig.
@@ -338,6 +379,11 @@ pub struct WasmHost {
 
 #[cfg(all(target_arch = "wasm32", target_os = "unknown"))]
 static HOST: std::sync::OnceLock<WasmHost> = std::sync::OnceLock::new();
+
+#[cfg(all(target_arch = "wasm32", target_os = "unknown"))]
+pub(crate) fn monotonic() -> Option<std::time::Duration> {
+    std::time::Duration::try_from_secs_f64((HOST.get()?.monotonic_ms)() / 1000.0).ok()
+}
 
 #[cfg(all(target_arch = "wasm32", target_os = "unknown"))]
 impl WasmHost {

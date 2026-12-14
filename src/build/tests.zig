@@ -73,7 +73,7 @@ fn rust(b: *Build, toolchain: *Step) void {
     const build = command(b, &.{
         "cargo", "build", "--locked", "--release", "--target", target,
     });
-    for ([_][]const u8{ "cell", "files", "fork", "jobs" }) |name| {
+    for ([_][]const u8{ "cell", "files", "fork", "jobs", "network" }) |name| {
         native.dependOn(&command(b, &.{ "cargo", "run", "--locked", "--example", name }).step);
         build.addArgs(&.{ "--example", name });
     }
@@ -81,7 +81,7 @@ fn rust(b: *Build, toolchain: *Step) void {
     build.step.dependOn(&install.step);
     const wasm = command(b, &.{ "node", "tests/sdk/rust.ts" });
     wasm.step.dependOn(&build.step);
-    b.step("test:rust:wasm", "Run the Rust cell and private files on Wasm").dependOn(&wasm.step);
+    b.step("test:rust:wasm", "Run the Rust examples on Wasm").dependOn(&wasm.step);
 }
 
 fn hosts(b: *Build, wasm_opt: []const u8, toolchain: *Step) void {
@@ -127,7 +127,11 @@ fn hosts(b: *Build, wasm_opt: []const u8, toolchain: *Step) void {
     b.step("test:sdk:conformance", "Exchange snapshots across three SDKs").dependOn(&parity.step);
     const crash = command(b, &.{ "node", "tests/sdk/crash.ts" });
     crash.step.dependOn(&build.step);
-    b.step("test:crash", "Recover Code Mode calls across process kills").dependOn(&crash.step);
+    const network = command(b, &.{ "node", "--import", "./bindings/ts/scripts/resolve.ts", "tests/network/crash.ts" });
+    network.step.dependOn(&build.step);
+    const recovery = b.step("test:crash", "Recover Code Mode calls and POSTs across process kills");
+    recovery.dependOn(&crash.step);
+    recovery.dependOn(&network.step);
 
     const sim = b.step("test:sdk:simulation", "Simulate volumes, handoff and storage");
     const types = b.addSystemCommand(&.{ ts ++ "/node_modules/.bin/tsc", "-p", store });

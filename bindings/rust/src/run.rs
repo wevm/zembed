@@ -210,7 +210,12 @@ impl Shared {
             {
                 return Err(Error::Timer);
             }
-            work.dispatch(&cell.state.pending, self, options.allowed_tools.as_deref());
+            work.dispatch(
+                &cell.state.pending,
+                self,
+                options.allowed_tools.as_deref(),
+                machine.as_deref(),
+            );
             let (id, reply) = poll_fn(|cx| work.poll(cx)).await?;
             match reply {
                 Ok(value) => cell.resolve(id, value)?,
@@ -224,6 +229,7 @@ type Reply = (u32, Result<Value, ToolError>);
 
 #[derive(Default)]
 struct Work<'a> {
+    fetch_used: bool,
     tools: BTreeMap<u32, ToolFuture<'a>>,
     ready: VecDeque<Reply>,
     timers: BTreeMap<u32, Instant>,
@@ -231,7 +237,13 @@ struct Work<'a> {
 }
 
 impl<'a> Work<'a> {
-    fn dispatch(&mut self, pending: &[Call], shared: &Shared, allowed: Option<&[String]>) {
+    fn dispatch(
+        &mut self,
+        pending: &[Call],
+        shared: &Shared,
+        allowed: Option<&[String]>,
+        machine: Option<&crate::os::Run<'_>>,
+    ) {
         self.timers
             .retain(|id, _| pending.iter().any(|call| call.id() == *id));
         let now = std::cell::LazyCell::new(Instant::now);
@@ -254,6 +266,20 @@ impl<'a> Work<'a> {
                         };
                         if allowed.is_some_and(|names| !names.contains(name)) {
                             return missing();
+                        }
+                        if name == "fetch" {
+                            if let Some((net, run, deadline)) =
+                                machine.and_then(|m| m.fetch.as_ref())
+                            {
+                                // Reserve before polling so concurrent calls share one attempt.
+                                if std::mem::replace(&mut self.fetch_used, true) {
+                                    return Box::pin(std::future::ready(Err("limit".into())));
+                                }
+                                let Ok(key) = serde_json::to_string(&(run, id)) else {
+                                    return missing();
+                                };
+                                return net.guest(key, input, *deadline);
+                            }
                         }
                         // Hold the lock only to construct the future, never while polling it.
                         let Some(mut tool) = shared.tools.get(name).and_then(|t| t.lock().ok())
@@ -306,7 +332,7 @@ impl<'a> Work<'a> {
 }
 
 /// One lazy sleeper per run, not one thread per timeout. Drop the sender to interrupt sleep.
-fn alarm() -> std::io::Result<SyncSender<(Instant, Waker)>> {
+pub(crate) fn alarm() -> std::io::Result<SyncSender<(Instant, Waker)>> {
     let (tx, rx) = sync_channel::<(Instant, Waker)>(1);
     thread::Builder::new().spawn(move || {
         while let Ok((mut due, mut waker)) = rx.recv() {

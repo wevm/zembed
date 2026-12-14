@@ -290,7 +290,7 @@ pub const Job = struct {
         parent.phase = .ready;
     }
 
-    fn stop(self: *Job, status: Status) void {
+    pub fn stop(self: *Job, status: Status) void {
         if (self.image.status != null) return;
         self.image.status = status;
         for (&self.image.processes) |*p| {
@@ -300,7 +300,7 @@ pub const Job = struct {
         self.active = null;
     }
 
-    fn charge(self: *Job, n: u32) bool {
+    pub fn charge(self: *Job, n: u32) bool {
         const im = &self.image;
         assert(im.transferred <= im.limits.io_bytes);
         if (n > im.limits.io_bytes - im.transferred) {

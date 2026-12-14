@@ -78,6 +78,12 @@ export type Job = {
 
 /** Input ends after the supplied bytes. */
 export type Options = Invocation & {
+  /**
+   * Permit one HTTPS exchange across this job and its descendants within ten seconds of spawn.
+   * Supply 1 to 240 printable ASCII characters except double quotes and backslashes.
+   * Never reuse an identity for a different job. The journal key is `[networkId, "net"]` as JSON.
+   */
+  networkId?: string
   /** Initial input. @default Empty */
   stdin?: Uint8Array
 }

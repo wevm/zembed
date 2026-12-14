@@ -32,6 +32,7 @@ fn bytes_and_continuation() -> Result<(), HostError> {
         name: "copy",
         args: &["$HOME", "a b", "λ"],
         stdin: &[255, 0, 10],
+        network_id: None,
     })?;
     let expected = Receipt {
         status: Status::Exited(127),
@@ -335,6 +336,7 @@ fn scratch_is_private_to_one_job() -> Result<(), HostError> {
         permissions: Some(Permissions {
             read: vec!["/tmp".into()],
             write: vec![],
+            net: vec![],
         }),
         ..os::Scope::default()
     })?;
@@ -355,7 +357,8 @@ fn scratch_is_private_to_one_job() -> Result<(), HostError> {
         bare.scope(os::Scope {
             permissions: Some(Permissions {
                 read: vec!["/tmp".into()],
-                write: vec![]
+                write: vec![],
+                net: vec![],
             }),
             ..os::Scope::default()
         }),

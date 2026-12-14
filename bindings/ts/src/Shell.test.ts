@@ -9,7 +9,11 @@ describe('create', () => {
   test('rejects duplicate registration and closes all views', async () => {
     await using owner = await Os.create({ programs: [sh(), fs()] })
     const view = owner.scope({ programs: ['sh', 'printf'] })
-    expect(view.capabilities).toStrictEqual({ hostTools: [], languages: ['sh'] })
+    expect(view.capabilities).toStrictEqual({
+      hostTools: [],
+      languages: ['sh'],
+      net: { hosts: [], methods: [] },
+    })
     await expect(view.sh.exec({ source: 'printf A > log' })).rejects.toThrow(denied)
     await owner.close()
     await expect(view.sh.exec({ source: 'printf A' })).rejects.toThrow(new Os.HostError('closed'))
