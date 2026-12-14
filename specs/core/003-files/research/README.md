@@ -103,6 +103,7 @@ allocation, permission checks, interrupted reads and recovery.
 
 ### Index and memory costs
 
+- [Native file tools](evidence/native-tools.md) separate owner setup, page residency and handle copies.
 - [Native storage](evidence/native-storage.md) compares the private SDKs with LatticeDB, Wasmer and `vfs` on the same bytes.
 - [Index depth](evidence/file-index.md) compares front and scattered edits in flat and two-level indexes.
 - [Wasm capacity](evidence/wasm-memory.md) separates resident data from input and output buffers.

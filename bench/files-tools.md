@@ -1,5 +1,8 @@
 # Measure private file tools
 
+The [native follow-up](../specs/core/003-files/research/evidence/native-tools.md) separates
+volume costs from the cost of the Wasm host. It also tests three allocation strategies.
+
 ## Searches and edits win, cold starts and handle reads lose
 
 On Linux x86-64 (Intel Xeon at 2.60 GHz), twelve rounds produced 648 checked batches.
@@ -88,3 +91,42 @@ The memory control covers only reads, since it stores just one file.
 `wall_ns` and `cpu_us` cover the timed batch only. CPU sums user and system time across process
 threads. `seeded_bytes` records RSS after setup, `rss_bytes` after the batch and `peak_bytes`
 the process high-water mark through that batch. RSS includes Node, setup and earlier workloads.
+
+## Run the native controls
+
+Use Zig 0.17.1 on Linux x86-64 and the nine sources from `3ea5347`. The worker checks
+their digest. Use the build's generated realm module for the SDK import graph. This
+files-only program never opens an interpreter.
+
+```sh
+# Find the image module from the stock benchmark's own compile command.
+image=$(zig build bench-files --verbose 2>&1 |
+  sed -n 's/.*-Mroot=bench\/files.zig .* -Mrealm_image=\([^ ]*\).*/\1/p' | head -1)
+test -f "$image"
+mkdir -p zig-out/bin
+zig build-exe -OReleaseSafe -fstrip --dep sdk -Mroot=bench/files-tools-native.zig \
+  -OReleaseSafe -fstrip --dep backend --dep files -Msdk=src/sdk/root.zig \
+  -OReleaseSafe -fstrip --dep js --dep realm_image --dep cellrun -Mbackend=src/cell/cell.zig \
+  -OReleaseSafe -fstrip -Mfiles=src/files/volume.zig -OReleaseSafe -fstrip -Mjs=src/zembed.zig \
+  -OReleaseSafe -fstrip -Mrealm_image="$image" -OReleaseSafe -fstrip -Mcellrun=src/cell/cellrun.zig \
+  -femit-bin=zig-out/bin/files-tools-native
+
+# Rotate the order each round. Each command runs a new process.
+for owners in 1 10 50; do
+  for backend in zembed linux memory; do
+    taskset -c 2 zig-out/bin/files-tools-native "$backend" "$owners"
+  done
+done
+```
+
+Each row contains backend, owners, setup wall and CPU ns, read wall and CPU ns, then three
+RSS samples in bytes: before setup, after setup and after reads. Prefix the round number.
+Divide setup by owners and reads by 500. The worker reads RSS from `/proc/self/smaps_rollup`.
+
+For the size sweep append a page count from 25 through 2,048. This repeats the bytes of
+`run.zig` to fill that many 4 KiB pages and empties the other files. Prefix the page count
+before the round. Zero in a CSV means the original corpus, with no extra argument.
+
+Build each prototype in a separate checkout at `3ea5347`. Point `-Mfiles` at its
+`src/files/volume.zig` and use a distinct output path. Run that binary with `zembed`
+and label the CSV row with its variant. The study lists each change and round count.
