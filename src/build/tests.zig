@@ -247,12 +247,17 @@ pub fn javascript(b: *Build, exe: *Step.Compile) void {
     const shard = b.option([]const u8, "test262-shard", "Run part I of N of test262, as I/N");
     const local = b.step("test262", "Run test262 from a local checkout");
     const js = b.step("test:js", "Run JavaScript conformance against pinned test262");
-    const pin = b.addRunArtifact(exe);
-    pin.setCwd(b.path("."));
-    pin.has_side_effects = true;
-    pin.expectExitCode(0);
-    pin.addArgs(&.{ "--pin", path orelse "vendor/test262" });
-    b.step("test262-pin", "Record both test262 path selections from a checkout").dependOn(&pin.step);
+    for ([_][]const u8{ "upstream", "pin", "apply" }) |mode| {
+        const pin = b.addRunArtifact(exe);
+        pin.setCwd(b.path("."));
+        pin.has_side_effects = true;
+        pin.expectExitCode(0);
+        pin.addArg(b.fmt("--{s}", .{mode}));
+        if (std.mem.eql(u8, mode, "pin")) pin.addArg(path orelse "vendor/test262");
+        pin.addPassthruArgs();
+        const name = b.fmt("test262-{s}", .{mode});
+        b.step(name, "Compare, record or apply the Test262 pin").dependOn(&pin.step);
+    }
     for ([_]*Step{ local, js }) |parent| {
         const run = b.addRunArtifact(exe);
         run.setCwd(b.path("."));

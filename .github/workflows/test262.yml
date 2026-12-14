@@ -23,16 +23,14 @@ jobs:
         with:
           persist-credentials: false
 
+      - name: Install tools
+        uses: ./.github/actions/tools
+        with:
+          cache: test262
+
       - name: Compare revisions
         id: upstream
-        run: |
-          current=$(awk '$1 == "test262" {print $3}' oracle.lock)
-          latest=$(git ls-remote --exit-code https://github.com/tc39/test262.git HEAD | cut -f1)
-          [[ $current =~ ^[a-f0-9]{40}$ && $latest =~ ^[a-f0-9]{40}$ ]]
-          echo "Test262: $current → $latest" >> "$GITHUB_STEP_SUMMARY"
-          if [[ $current != "$latest" ]]; then
-            echo "revision=$latest" >> "$GITHUB_OUTPUT"
-          fi
+        run: '"$ZIG" build test262-upstream -- "$GITHUB_OUTPUT"'
 
       - name: Clone Test262
         uses: actions/checkout@v4
@@ -43,18 +41,11 @@ jobs:
           ref: ${{ steps.upstream.outputs.revision }}
           repository: tc39/test262
 
-      - name: Install tools
-        uses: ./.github/actions/tools
-        if: steps.upstream.outputs.revision
-        with:
-          cache: test262
-
       - name: Verify vectors
         id: pin
         if: steps.upstream.outputs.revision
         run: |
-          "$ZIG" build test262-pin
-          awk '{print $2 "=" $1}' tests/test262/selection.sha256 >> "$GITHUB_OUTPUT"
+          "$ZIG" build test262-pin -- "$GITHUB_OUTPUT"
           "$ZIG" build test262 jsdiff jsmod
 
   propose:
@@ -65,20 +56,24 @@ jobs:
       contents: write
       pull-requests: write
     runs-on: ubuntu-24.04
-    timeout-minutes: 5
+    timeout-minutes: 10
     steps:
       - name: Clone repository
         uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Install tools
+        uses: ./.github/actions/tools
+        with:
+          cache: test262
 
       - name: Update pins
         env:
           ACTIVE: ${{ needs.check.outputs.active }}
           ALL: ${{ needs.check.outputs.all }}
           REVISION: ${{ needs.check.outputs.revision }}
-        run: |
-          [[ $REVISION =~ ^[a-f0-9]{40}$ && $ACTIVE =~ ^[a-f0-9]{64}$ && $ALL =~ ^[a-f0-9]{64}$ ]]
-          sed -Ei "/^test262[[:space:]]/s/[0-9a-f]{40}/$REVISION/" oracle.lock
-          printf '%s  active\n%s  all\n' "$ACTIVE" "$ALL" > tests/test262/selection.sha256
+        run: '"$ZIG" build test262-apply -- "$REVISION" "$ACTIVE" "$ALL"'
 
       - name: Propose update
         uses: peter-evans/create-pull-request@271a8d0340265f705b14b6d32b9829c1cb33d45e # v7.0.8

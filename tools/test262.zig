@@ -22,7 +22,9 @@
 //!
 //! `--all` runs each file once, including djs's exclusions. It never updates the active list.
 //! test262 ROOT EXPECTED [--all | --update] [--only PREFIX] [--jobs N] [--shard I/N]
-//! test262 --pin ROOT
+//! test262 --upstream OUTPUT
+//! test262 --pin ROOT [OUTPUT]
+//! test262 --apply REVISION ACTIVE ALL
 //! test262 --worker ROOT LIST OUT
 //! test262 --test ROOT TEST
 const std = @import("std");
@@ -115,14 +117,23 @@ const Meta = struct {
 pub fn main(init: std.process.Init) !void {
     const arena = init.arena.allocator();
     const args = try init.minimal.args.toSlice(arena);
-    if (args.len == 3 and std.mem.eql(u8, args[1], "--pin")) {
+    if (args.len == 3 and std.mem.eql(u8, args[1], "--upstream")) return upstream(init, args[2]);
+    if (args.len == 5 and std.mem.eql(u8, args[1], "--apply")) return applyPin(init, args[2..]);
+    if ((args.len == 3 or args.len == 4) and std.mem.eql(u8, args[1], "--pin")) {
         const implied = try impliedFeatures(init.io, arena, args[2]);
         var lines: std.ArrayList(u8) = .empty;
+        var outputs: std.ArrayList(u8) = .empty;
         for ([_]bool{ false, true }) |all| {
             const options: Options = .{ .root = args[2], .expected = "", .self = args[0], .all = all };
             const paths = try activeTests(init.io, arena, options, implied);
             if (paths.items.len == 0) return error.EmptySelection;
-            try lines.appendSlice(arena, try selection(arena, paths.items, all));
+            const line = try selection(arena, paths.items, all);
+            try lines.appendSlice(arena, line);
+            const key = if (all) "all" else "active";
+            try outputs.print(arena, "{s}={s}\n", .{ key, line[0..64] });
+        }
+        if (args.len == 4) {
+            try std.Io.Dir.cwd().writeFile(init.io, .{ .sub_path = args[3], .data = outputs.items });
         }
         return std.Io.Dir.cwd().writeFile(init.io, .{ .sub_path = manifest, .data = lines.items });
     }
@@ -215,6 +226,61 @@ fn drive(io: std.Io, arena: std.mem.Allocator, options: Options) !bool {
 }
 
 const manifest = "tests/test262/selection.sha256";
+
+fn checkHex(value: []const u8, length: u32) !void {
+    if (value.len != length) return error.InvalidPin;
+    for (value) |c| switch (c) {
+        '0'...'9', 'a'...'f' => {},
+        else => return error.InvalidPin,
+    };
+}
+
+fn revision(lock: []u8) ![]u8 {
+    var lines = std.mem.tokenizeScalar(u8, lock, '\n');
+    while (lines.next()) |line| {
+        var row = std.mem.tokenizeAny(u8, line, " \t");
+        if (!std.mem.eql(u8, row.next() orelse continue, "test262")) continue;
+        _ = row.next() orelse return error.InvalidPin;
+        const sha = row.next() orelse return error.InvalidPin;
+        try checkHex(sha, 40);
+        const start = @intFromPtr(sha.ptr) - @intFromPtr(lock.ptr);
+        return lock[start..][0..40];
+    }
+    return error.MissingPin;
+}
+
+fn upstream(init: std.process.Init, output: []const u8) !void {
+    const arena = init.arena.allocator();
+    const cwd = std.Io.Dir.cwd();
+    const lock = try cwd.readFileAlloc(init.io, "oracle.lock", arena, .limited(64 << 10));
+    const current = try revision(lock);
+    const result = try std.process.run(arena, init.io, .{
+        .argv = &.{ "git", "ls-remote", "--exit-code", "https://github.com/tc39/test262.git", "HEAD" },
+        .stdout_limit = .limited(1024),
+    });
+    if (!result.term.success()) return error.UpstreamUnavailable;
+    const latest = std.mem.sliceTo(result.stdout, '\t');
+    try checkHex(latest, 40);
+    std.debug.print("Test262: {s} -> {s}\n", .{ current, latest });
+    if (!std.mem.eql(u8, current, latest)) {
+        const data = try arena.print("revision={s}\n", .{latest});
+        try cwd.writeFile(init.io, .{ .sub_path = output, .data = data });
+    }
+}
+
+/// The write job receives only the three digests from the read-only test job.
+fn applyPin(init: std.process.Init, values: []const []const u8) !void {
+    const arena = init.arena.allocator();
+    const cwd = std.Io.Dir.cwd();
+    try checkHex(values[0], 40);
+    try checkHex(values[1], 64);
+    try checkHex(values[2], 64);
+    const lock = try cwd.readFileAlloc(init.io, "oracle.lock", arena, .limited(64 << 10));
+    @memcpy(try revision(lock), values[0]);
+    const data = try arena.print("{s}  active\n{s}  all\n", .{ values[1], values[2] });
+    try cwd.writeFile(init.io, .{ .sub_path = manifest, .data = data });
+    try cwd.writeFile(init.io, .{ .sub_path = "oracle.lock", .data = lock });
+}
 
 /// Pin the sorted paths before sharding. Equal counts can hide a missing test.
 fn selection(arena: std.mem.Allocator, paths: []const []const u8, all: bool) ![]const u8 {
