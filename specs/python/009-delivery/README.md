@@ -23,7 +23,7 @@ An unmatched or unsolicited reply returns `Stale`. All errors preserve both fiel
 
 ## Laws and invariants
 
-The D laws cover delivery transitions. Status: pending jxom approval.
+The D laws cover delivery transitions. jxom approved D1–D4 on 14 December 2026.
 
 - **D1. A pending request blocks another issue.** Inv `Exclusive`. Mutation `spec:overwrite`, `code:overwrite`. Test `lab:python`.
 - **D2. IDs increase by one until exhaustion.** Inv `Fresh`. Mutation `spec:wrap`, `code:wrap`. Test `lab:python`.

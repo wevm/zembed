@@ -51,7 +51,7 @@ The fork model checks the decision gate. SQLite process cuts and browser aborts 
 
 ## Laws and invariants
 
-Status: pending jxom approval. R names review safety laws for one valid nonempty record.
+jxom approved R1–R3 on 14 December 2026. R names review safety laws for one valid nonempty record.
 The model assumes one owner, enough space and a parent revision that can advance.
 
 - **R1. Stale reviews conflict even after a return to the base bytes.** Inv `Fresh`. Mutation `spec:aba`, `code:aba`. Test `example:forks`.

@@ -104,6 +104,8 @@ Both operations intersect grants and cap total fuel at the lower ceiling. They r
 
 ## Laws and invariants
 
+jxom approved R5–R7 and the clarification to R3 on 14 December 2026.
+
 R denotes a rule of the job protocol. The model assumes linearizable storage, fresh tokens and host authorization. Progress requires a live driver and successful store calls.
 
 - **R1. Only spawn starts a job. Only a ready owner can reserve, and only a reservation permits a checkpoint.** Inv `Reservation`. Mutation `spec:drop_checkpoint`, `code:drop_checkpoint`. Test `sim:recovery`.

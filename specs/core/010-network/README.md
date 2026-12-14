@@ -35,7 +35,7 @@ if the process dies before dispatch. Saving an outcome only replaces a matching 
 
 ## Laws and invariants
 
-Status: pending jxom approval.
+jxom approved N1–N5 on 14 December 2026.
 
 - **N1. Owners send at most once per key.** Inv `Once`. Mutation `spec:split`, `code:retry`. Test `sim:../../specs/core/010-network/dst/run`.
 - **N2. Only a fresh claim authorizes dispatch.** Inv `FreshOnly`. Mutation `spec:drop`, `code:drop`. Test `sim:../../specs/core/010-network/dst/run`.

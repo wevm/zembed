@@ -27,7 +27,7 @@ The decision grants no permission for a later request.
 
 ## Laws and invariants
 
-The A laws describe admission. Status: pending jxom approval.
+The A laws describe admission. jxom approved A1–A4 on 14 December 2026.
 
 - **A1. Inspection returns only the report.** Inv `InspectOnly`. Mutation `spec:run_inspect`, `code:run_inspect`. Test `shell:admission`.
 - **A2. Denial wins over lack of support on execution.** Inv `DenialWins`. Mutation `spec:miss_denial`, `code:miss_denial`. Test `shell:admission`.

@@ -14,7 +14,7 @@ calls [`advance`](../../../src/utils/cursor.zig). The cursor cannot recover an u
 
 ## Laws and invariants
 
-Status: pending jxom approval.
+jxom approved W1–W3 on 14 December 2026.
 
 - **W1. The cursor never skips a byte.** Inv `NoSkip`. Mutation `spec:whole`, `code:whole`. Test `example:utils`.
 - **W2. The cursor never repeats a byte.** Inv `NoRepeat`. Mutation `spec:restart`, `code:restart`. Test `example:utils`.

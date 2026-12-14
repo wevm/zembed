@@ -51,7 +51,7 @@ M denotes one worker decision on an authorized request. Progress requires a resp
 - **M7. Reject a fresh replacement on a stale revision.** Inv `ReplacementConflicts`. Mutation `spec:overwrite`, `code:overwrite`. Test `example:mounts`.
 - **M8. Commit a fresh append or replacement at the current revision.** Inv `FreshCommits`. Mutation `spec:stall`, `code:stall`. Test `example:mounts`.
 
-Status: pending jxom approval.
+jxom approved M9 and the clarifications to M5 and M8 on 14 December 2026.
 
 - **M9. A fresh create conflicts on a present path or stale revision and commits otherwise.** Inv `CreateExclusive`. Mutation `spec:clobber`, `code:clobber`. Test `example:mounts`.
 
