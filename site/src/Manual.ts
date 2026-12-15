@@ -1,7 +1,7 @@
 /** Shared metadata for the browser and agent representations. @module */
 export const description =
-  'Embed a sandbox for agents in an application. It runs whatever code an agent writes, with ' +
-  'the files, tools and hosts the application grants, under hard limits on memory and computation.'
+  'Embed a sandbox for agents in an application. It runs any code an agent writes, within the ' +
+  'files, tools and limits the application grants.'
 
 /** The repository that owns the manual. */
 export const repository = 'https://github.com/wevm/zembed'
