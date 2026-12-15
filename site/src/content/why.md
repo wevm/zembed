@@ -26,13 +26,13 @@ await using sandbox = await Sandbox.create({
   ],
 })
 
-// [!code highlight:4]
+// [!code highlight:5]
 const quote = await sandbox.js.exec(`
   const price = await sandbox.shop.price()
   const taxRate = await sandbox.shop.taxRate()
   text(price * (1 + taxRate))
 `)
-console.log(quote.output)
+console.log(quote.output) // [{ text: '42', type: 'text' }]
 ```
 
 ```zig
@@ -57,14 +57,14 @@ var sandbox = try sdk.Sandbox.create(init.gpa, init.io, .{
 });
 defer sandbox.deinit();
 
-// [!code highlight:4]
+// [!code highlight:5]
 var quote = try sandbox.js.exec(
     \\const price = await sandbox.shop.price()
     \\const taxRate = await sandbox.shop.taxRate()
     \\text(price * (1 + taxRate))
 , .{});
 defer quote.deinit();
-std.debug.print("{s}\n", .{quote.output[0].text});
+std.debug.print("{s}\n", .{quote.output[0].text}); // 42
 ```
 
 ```rust
@@ -79,13 +79,17 @@ let sandbox = Sandbox::with_tool(
         }),
 )?;
 
-// [!code highlight:4]
-let source = "
+// [!code highlight:10]
+let quote = sandbox
+    .js
+    .exec(
+        "
     const price = await sandbox.shop.price()
     const taxRate = await sandbox.shop.taxRate()
     text(price * (1 + taxRate))
-";
-let quote = sandbox.js.exec(source).await?;
+",
+    )
+    .await?;
 assert_eq!(quote.output, [zembed::Output::Text("42".into())]);
 ```
 

@@ -34,7 +34,7 @@ await fs.writeText('notes.txt', 'unrelated')
 // [!code highlight:2]
 const first = await fs.edit(file, { oldText: '21', newText: '24' })
 const second = await fs.edit(file, { oldText: '24', newText: '30' })
-console.log(first.status, second.status)
+console.log(first.status, second.status) // committed conflict
 ```
 
 ```zig
@@ -68,6 +68,7 @@ const second = try fs.edit(.{
     .new_text = "30",
 });
 std.debug.print("{t} {t}\n", .{ first, second });
+// committed conflict
 ```
 
 ```rust

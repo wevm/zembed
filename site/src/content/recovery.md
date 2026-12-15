@@ -14,28 +14,32 @@ A harness can survive a worker crash between a tool call and its answer. A [snap
 import { Sandbox } from 'zembed'
 
 await using sandbox = await Sandbox.create()
-const source = `await tools.refund('order 1042')`
 const session = sandbox.js.session.create()
-const turn = session.spawn(source)
+const turn = session.spawn(`await tools.refund('order 1042')`)
 const id = turn.state.pending[0]!.id
 const snapshot = session.snapshot()
 session.close()
 
 const restored = sandbox.js.session.restore({ snapshot }) // [!code highlight]
-const active = restored.current!
-const state = active.reject({ id, message: 'Declined' }) // [!code highlight]
-console.log(state.status)
+// [!code highlight:4]
+const state = restored.current!.reject({
+  id,
+  message: 'Declined',
+})
+console.log(state.status) // failed
 ```
 
 ```zig
 // Save a session at a wait, then answer the restored turn.
 var bytes: std.Io.Writer.Allocating = .init(init.gpa);
 defer bytes.deinit();
-const source = "await tools.refund('order 1042')";
 const id = save: {
     var session = try sandbox.js.session.create(.{});
     defer session.deinit();
-    var turn = try session.spawn(source, .{});
+    var turn = try session.spawn(
+        "await tools.refund('order 1042')",
+        .{},
+    );
     defer turn.deinit();
     try turn.snapshot(&bytes.writer);
     break :save turn.state().pending[0].id;
@@ -47,14 +51,13 @@ var active = restored.current() orelse return error.MissingTurn;
 defer active.deinit();
 
 try active.reject(.{ .id = id, .message = "Declined" }); // [!code highlight]
-std.debug.print("{t}\n", .{active.state().status});
+std.debug.print("{t}\n", .{active.state().status}); // failed
 ```
 
 ```rust
 // Save a session at a wait, then answer the restored turn.
-let source = "await tools.refund('order 1042')";
 let mut session = sandbox.js.new_session()?;
-let mut turn = session.spawn(source)?;
+let mut turn = session.spawn("await tools.refund('order 1042')")?;
 let id = turn.state().pending[0].id();
 let bytes = turn.snapshot()?;
 drop(turn);

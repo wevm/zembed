@@ -18,9 +18,11 @@ await using sandbox = await Sandbox.create()
 const saved = { currency: 'EUR', invoices: 41 }
 const session = sandbox.js.session.create({ stored: saved }) // [!code highlight]
 
-const source = `store('invoices', load('invoices') + 1)`
-const turn = await session.exec(source)
+const turn = await session.exec(
+  `store('invoices', load('invoices') + 1)`,
+)
 console.log({ ...saved, ...turn.stored }) // [!code highlight]
+// { currency: 'EUR', invoices: 42 }
 ```
 
 ```zig
@@ -32,12 +34,15 @@ var session = try sandbox.js.session.create(.{ .stored = &.{
 } });
 defer session.deinit();
 
-const source = "store('invoices', load('invoices') + 1)";
-var turn = try session.exec(source, .{});
+var turn = try session.exec(
+    "store('invoices', load('invoices') + 1)",
+    .{},
+);
 defer turn.deinit();
 
 const write = turn.stored[0]; // [!code highlight]
 std.debug.print("{s}={s}\n", .{ write.key, write.value });
+// invoices=42
 ```
 
 ```rust
@@ -47,14 +52,18 @@ let mut saved = Stored::from([
     ("currency".into(), json!("EUR")),
     ("invoices".into(), json!(41)),
 ]);
-let options = SessionOptions::default().stored(saved.clone()); // [!code highlight]
-let mut session = sandbox.js.session().create(options)?;
+// [!code highlight:4]
+let mut session = sandbox
+    .js
+    .session()
+    .create(SessionOptions::default().stored(saved.clone()))?;
 
-let source = "store('invoices', load('invoices') + 1)";
-let turn = session.exec(source).await?;
+let turn = session
+    .exec("store('invoices', load('invoices') + 1)")
+    .await?;
 
 saved.extend(turn.stored); // [!code highlight]
-println!("{}", json!(saved));
+println!("{}", json!(saved)); // {"currency":"EUR","invoices":42}
 ```
 
 The turn writes only `invoices`, so the merged values hold `invoices: 42` and keep `currency: "EUR"`. Zig prints that single write, `invoices=42`. Replacing the store with the turn's writes would lose `currency`.

@@ -22,12 +22,14 @@ The TypeScript host takes tsconfig `lib` names in `javascript({ lib })`. Zig and
 import { Sandbox } from 'zembed'
 import { javascript } from 'zembed/tools'
 
-const tools = [javascript({ lib: ['web'] })] // [!code highlight]
-await using sandbox = await Sandbox.create({ tools })
+await using sandbox = await Sandbox.create({
+  tools: [javascript({ lib: ['web'] })], // [!code highlight]
+})
 
-const source = `text(new TextEncoder().encode('café').length)`
-const result = await sandbox.js.exec(source)
-console.log(result.output)
+const result = await sandbox.js.exec(
+  "text(new TextEncoder().encode('café').length)",
+)
+console.log(result.output) // [{ text: '5', type: 'text' }]
 ```
 
 ```zig
@@ -38,11 +40,13 @@ var sandbox = try sdk.Sandbox.create(init.gpa, init.io, .{
 });
 defer sandbox.deinit();
 
-const source = "text(new TextEncoder().encode('café').length)";
-var result = try sandbox.js.exec(source, .{});
+var result = try sandbox.js.exec(
+    "text(new TextEncoder().encode('café').length)",
+    .{},
+);
 defer result.deinit();
 
-std.debug.print("{s}\n", .{result.output[0].text});
+std.debug.print("{s}\n", .{result.output[0].text}); // 5
 ```
 
 ```rust
@@ -53,8 +57,10 @@ let sandbox = Sandbox::with_tool(sandbox::JavaScriptOptions {
     ..Default::default()
 })?;
 
-let source = "text(new TextEncoder().encode('café').length)";
-let result = sandbox.js.exec(source).await?;
+let result = sandbox
+    .js
+    .exec("text(new TextEncoder().encode('café').length)")
+    .await?;
 
 assert_eq!(result.output, [zembed::Output::Text("5".into())]);
 ```
@@ -80,6 +86,7 @@ const result = await sandbox.js.exec(`
   text([release, process.env.STAGE])
 `)
 console.log(result.output)
+// [{ text: '["1.4.2","production"]', type: 'text' }]
 ```
 
 ```zig
@@ -100,6 +107,7 @@ var result = try sandbox.js.exec(
 defer result.deinit();
 
 std.debug.print("{s}\n", .{result.output[0].text});
+// ["1.4.2","production"]
 ```
 
 ```rust
@@ -118,15 +126,21 @@ let sandbox = Sandbox::create(sandbox::Create {
     ..Default::default()
 })?;
 
-let source = "
+let result = sandbox
+    .js
+    .exec(
+        "
     import { readFile } from 'node:fs/promises'
     const release = await readFile('release.txt', 'utf8')
     text([release, process.env.STAGE])
-";
-let result = sandbox.js.exec(source).await?;
+",
+    )
+    .await?;
 
-let expected = r#"["1.4.2","production"]"#;
-assert_eq!(result.output, [zembed::Output::Text(expected.into())]);
+assert_eq!(
+    result.output,
+    [zembed::Output::Text(r#"["1.4.2","production"]"#.into())]
+);
 ```
 
 The run emits `["1.4.2","production"]`. The file comes from the virtual filesystem and the variable from `env`, never from the host process.

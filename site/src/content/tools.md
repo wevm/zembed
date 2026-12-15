@@ -28,11 +28,14 @@ await using sandbox = await Sandbox.create({
   tools: [tool({ name: 'market', actions: { price: () => 21 } })],
 })
 
-console.log(await sandbox.market.price()) // [!code highlight]
+// [!code highlight:1]
+console.log(await sandbox.market.price()) // 21
 
-const quote = 'text(2 * await sandbox.market.price())' // [!code highlight]
-const result = await sandbox.js.exec(quote)
-console.log(result.output)
+// [!code highlight:3]
+const result = await sandbox.js.exec(
+  'text(2 * await sandbox.market.price())',
+)
+console.log(result.output) // [{ text: '42', type: 'text' }]
 ```
 
 ```zig
@@ -51,12 +54,15 @@ var sandbox = try sdk.Sandbox.create(init.gpa, init.io, .{
 defer sandbox.deinit();
 
 const answer = try sandbox.invoke(.{ .name = "market.price" }); // [!code highlight]
-std.debug.print("{s}\n", .{answer.value});
+std.debug.print("{s}\n", .{answer.value}); // 21
 
-const quote = "text(2 * await sandbox.market.price())"; // [!code highlight]
-var result = try sandbox.js.exec(quote, .{});
+// [!code highlight:4]
+var result = try sandbox.js.exec(
+    "text(2 * await sandbox.market.price())",
+    .{},
+);
 defer result.deinit();
-std.debug.print("{s}\n", .{result.output[0].text});
+std.debug.print("{s}\n", .{result.output[0].text}); // 42
 ```
 
 ```rust
@@ -68,12 +74,16 @@ let sandbox = Sandbox::with_tool(
         }),
 )?;
 
-let input = zembed::json!(null);
-let price = sandbox.invoke("market.price", input).await?; // [!code highlight]
+// [!code highlight:2]
+let price =
+    sandbox.invoke("market.price", zembed::json!(null)).await?;
 assert_eq!(price, zembed::json!(21));
 
-let quote = "text(2 * await sandbox.market.price())"; // [!code highlight]
-let result = sandbox.js.exec(quote).await?;
+// [!code highlight:4]
+let result = sandbox
+    .js
+    .exec("text(2 * await sandbox.market.price())")
+    .await?;
 assert_eq!(result.output, [zembed::Output::Text("42".into())]);
 ```
 

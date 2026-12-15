@@ -53,16 +53,16 @@ If a run reports `The cell waits without a pending call.`, a promise has nothing
 import { Sandbox } from 'zembed'
 
 await using sandbox = await Sandbox.create()
-const source = `
+
+const result = await sandbox.js.exec(`
   text('Checked 2 of 3 items')
   throw Error('No price for lamp')
-`
-
-const result = await sandbox.js.exec(source)
+`)
 
 // [!code highlight:2]
 if (result.status === 'failed')
   console.log(result.output, result.error.message)
+// [{ text: 'Checked 2 of 3 items', type: 'text' }] Error: No price for lamp
 ```
 
 ```zig
@@ -70,33 +70,39 @@ if (result.status === 'failed')
 // The diagnostics own the message and output until deinit.
 var diag: sdk.Diagnostics = .init(init.gpa);
 defer diag.deinit();
-const source =
+
+try std.testing.expectError(error.Failed, sandbox.js.exec(
     \\text('Checked 2 of 3 items')
     \\throw Error('No price for lamp')
-;
+, .{ .diagnostics = &diag }));
 
-const run = sandbox.js.exec(source, .{ .diagnostics = &diag });
-try std.testing.expectError(error.Failed, run);
-
-// [!code highlight:2]
-const progress = diag.output[0].text;
-const message = diag.failure.?.message;
-std.debug.print("{s}\n{s}\n", .{ progress, message });
+// [!code highlight:4]
+std.debug.print("{s}\n{s}\n", .{
+    diag.output[0].text,
+    diag.failure.?.message,
+});
+// Checked 2 of 3 items
+// Error: No price for lamp
 ```
 
 ```rust
 // Run a script that reports progress, then throws.
-let source = "
+let failure = sandbox
+    .js
+    .exec(
+        "
     text('Checked 2 of 3 items')
     throw Error('No price for lamp')
-";
+",
+    )
+    .await
+    .unwrap_err();
 
-let failure = sandbox.js.exec(source).await.unwrap_err();
-
-let progress =
-    [zembed::Output::Text("Checked 2 of 3 items".into())];
-// [!code highlight:5]
-assert_eq!(failure.output(), progress);
+// [!code highlight:9]
+assert_eq!(
+    failure.output(),
+    [zembed::Output::Text("Checked 2 of 3 items".into())]
+);
 assert_eq!(
     failure.to_string(),
     "run failed: Error: No price for lamp"

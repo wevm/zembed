@@ -16,24 +16,32 @@ import { Sandbox } from 'zembed'
 
 await using sandbox = await Sandbox.create()
 
-const source = 'const price: number = 21; text(price * 2)' // [!code highlight]
-const result = await sandbox.js.exec(source)
-console.log(result.output)
+// [!code highlight:3]
+const result = await sandbox.js.exec(
+  'const price: number = 21; text(price * 2)',
+)
+console.log(result.output) // [{ text: '42', type: 'text' }]
 ```
 
 ```zig
 // Fresh runs accept type annotations by default.
-const source = "const price: number = 21; text(price * 2)"; // [!code highlight]
-var result = try sandbox.js.exec(source, .{});
+// [!code highlight:4]
+var result = try sandbox.js.exec(
+    "const price: number = 21; text(price * 2)",
+    .{},
+);
 defer result.deinit();
 
-std.debug.print("{s}\n", .{result.output[0].text});
+std.debug.print("{s}\n", .{result.output[0].text}); // 42
 ```
 
 ```rust
 // Fresh runs accept type annotations by default.
-let source = "const price: number = 21; text(price * 2)"; // [!code highlight]
-let result = sandbox.js.exec(source).await?;
+// [!code highlight:4]
+let result = sandbox
+    .js
+    .exec("const price: number = 21; text(price * 2)")
+    .await?;
 
 assert_eq!(result.output, [zembed::Output::Text("42".into())]);
 ```
@@ -49,10 +57,13 @@ import { Sandbox } from 'zembed'
 await using sandbox = await Sandbox.create()
 const session = sandbox.js.session.create()
 
-const define = 'globalThis.quote = (units: number) => units * 21'
-await session.exec(define, { language: 'ts' }) // [!code highlight]
+// [!code highlight:4]
+await session.exec(
+  'globalThis.quote = (units: number) => units * 21',
+  { language: 'ts' },
+)
 const next = await session.exec('text(quote(2))')
-console.log(next.output)
+console.log(next.output) // [{ text: '42', type: 'text' }]
 ```
 
 ```zig
@@ -60,13 +71,16 @@ console.log(next.output)
 var session = try sandbox.js.session.create(.{});
 defer session.deinit();
 
-const define = "globalThis.quote = (units: number) => units * 21";
-var first = try session.exec(define, .{ .language = .ts }); // [!code highlight]
+// [!code highlight:4]
+var first = try session.exec(
+    "globalThis.quote = (units: number) => units * 21",
+    .{ .language = .ts },
+);
 defer first.deinit();
 var next = try session.exec("text(quote(2))", .{});
 defer next.deinit();
 
-std.debug.print("{s}\n", .{next.output[0].text});
+std.debug.print("{s}\n", .{next.output[0].text}); // 42
 ```
 
 ```rust
@@ -74,9 +88,13 @@ std.debug.print("{s}\n", .{next.output[0].text});
 use zembed::{ExecOptions, Language};
 let mut session = sandbox.js.new_session()?;
 
-let define = "globalThis.quote = (units: number) => units * 21";
-let typed = ExecOptions::default().language(Language::Ts); // [!code highlight]
-session.exec_with(define, typed).await?;
+// [!code highlight:6]
+session
+    .exec_with(
+        "globalThis.quote = (units: number) => units * 21",
+        ExecOptions::default().language(Language::Ts),
+    )
+    .await?;
 let next = session.exec("text(quote(2))").await?;
 
 assert_eq!(next.output, [zembed::Output::Text("42".into())]);

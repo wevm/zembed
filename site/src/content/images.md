@@ -13,26 +13,29 @@ A custom image runs trusted setup code once, so every cell starts with shared he
 import { Image, Sandbox } from 'zembed'
 import { javascript } from 'zembed/tools'
 
-const money = `globalThis.money = (cents) =>
-  '$' + (cents / 100).toFixed(2)`
-const image = await Image.build({ scripts: [money] }) // [!code highlight]
+// [!code highlight:6]
+const image = await Image.build({
+  scripts: [
+    `globalThis.money = (cents) =>
+  '$' + (cents / 100).toFixed(2)`,
+  ],
+})
 
 await using sandbox = await Sandbox.create({
   tools: [javascript({ image })], // [!code highlight]
 })
 const result = await sandbox.js.exec('text(money(4200))')
-console.log(result.output)
+console.log(result.output) // [{ text: '$42.00', type: 'text' }]
 ```
 
 ```zig
 // Setup runs once. Each cell starts from its result.
-const money =
-    \\globalThis.money = (cents) =>
-    \\  '$' + (cents / 100).toFixed(2)
-;
-// [!code highlight:3]
+// [!code highlight:6]
 const image = try sdk.images.build(init.gpa, .{
-    .scripts = &.{money},
+    .scripts = &.{
+        \\globalThis.money = (cents) =>
+        \\  '$' + (cents / 100).toFixed(2)
+    },
 });
 defer init.gpa.free(image);
 
@@ -43,17 +46,19 @@ defer sandbox.deinit();
 var result = try sandbox.js.exec("text(money(4200))", .{});
 defer result.deinit();
 
-std.debug.print("{s}\n", .{result.output[0].text});
+std.debug.print("{s}\n", .{result.output[0].text}); // $42.00
 ```
 
 ```rust
 // Setup runs once. Each cell starts from its result.
 use zembed::image;
-let money = "globalThis.money = (cents) =>
-    '$' + (cents / 100).toFixed(2)";
-// [!code highlight:4]
+// [!code highlight:8]
 let bytes = image::build(&image::BuildOptions {
-    scripts: vec![money.into()],
+    scripts: vec![
+        "globalThis.money = (cents) =>
+    '$' + (cents / 100).toFixed(2)"
+            .into(),
+    ],
     ..Default::default()
 })?;
 
@@ -105,14 +110,15 @@ import { readFile } from 'node:fs/promises'
 import { Sandbox } from 'zembed'
 import { javascript } from 'zembed/tools'
 
-const bytes = await readFile('zig-out/ledger/bin/zembed-cell.wasm')
-const module = await WebAssembly.compile(bytes)
+const module = await WebAssembly.compile(
+  await readFile('zig-out/ledger/bin/zembed-cell.wasm'),
+)
 await using sandbox = await Sandbox.create({
   tools: [javascript({ module })],
 })
 
 const result = await sandbox.js.exec('text(ledger.add(7))') // [!code highlight]
-console.log(result.output)
+console.log(result.output) // [{ text: '12', type: 'text' }]
 ```
 
 ```zig
@@ -120,7 +126,7 @@ console.log(result.output)
 var result = try sandbox.js.exec("text(ledger.add(7))", .{}); // [!code highlight]
 defer result.deinit();
 
-std.debug.print("{s}\n", .{result.output[0].text});
+std.debug.print("{s}\n", .{result.output[0].text}); // 12
 ```
 
 ```rust

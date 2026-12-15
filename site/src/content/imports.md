@@ -24,14 +24,15 @@ await using sandbox = await Sandbox.create({
   tools: [tool({ name: 'market', actions: { price: () => 21 } })],
 })
 
-const source = `
+// [!code highlight:6]
+const result = await sandbox.js.exec(`
   import { fs, market } from 'zembed'
   await fs.writeFile('price.txt', String(await market.price()))
   const price = await fs.readFile('price.txt', 'utf8')
   text([market === sandbox.market, price])
-`
-const result = await sandbox.js.exec(source) // [!code highlight]
+`)
 console.log(result.output)
+// [{ text: '[true,"21"]', type: 'text' }]
 ```
 
 ```zig
@@ -49,15 +50,15 @@ var sandbox = try sdk.Sandbox.create(init.gpa, init.io, .{
 });
 defer sandbox.deinit();
 
-const source =
+// [!code highlight:6]
+var result = try sandbox.js.exec(
     \\import { fs, market } from 'zembed'
     \\await fs.writeFile('price.txt', String(await market.price()))
     \\const price = await fs.readFile('price.txt', 'utf8')
     \\text([market === sandbox.market, price])
-;
-var result = try sandbox.js.exec(source, .{}); // [!code highlight]
+, .{});
 defer result.deinit();
-std.debug.print("{s}\n", .{result.output[0].text});
+std.debug.print("{s}\n", .{result.output[0].text}); // [true,"21"]
 ```
 
 ```rust
@@ -69,15 +70,22 @@ let sandbox = Sandbox::with_tool(
         }),
 )?;
 
-let source = "
+// [!code highlight:11]
+let result = sandbox
+    .js
+    .exec(
+        "
     import { fs, market } from 'zembed'
     await fs.writeFile('price.txt', String(await market.price()))
     const price = await fs.readFile('price.txt', 'utf8')
     text([market === sandbox.market, price])
-";
-let result = sandbox.js.exec(source).await?; // [!code highlight]
-let expected = zembed::Output::Text(r#"[true,"21"]"#.into());
-assert_eq!(result.output, [expected]);
+",
+    )
+    .await?;
+assert_eq!(
+    result.output,
+    [zembed::Output::Text(r#"[true,"21"]"#.into())]
+);
 ```
 
 The script prints `[true,"21"]`. The file stays in `/work` for the host and later runs.

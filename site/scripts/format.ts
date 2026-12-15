@@ -52,6 +52,32 @@ function format(language: string, code: string, style: (typeof styles)[keyof typ
   return code
 }
 
+const notation = /\/\/ \[!code highlight(?::(\d+))?\]/
+
+/** Returns the first highlight whose lines leave a bracket or a template literal open. */
+function unclosed(code: string) {
+  const lines = code.split('\n')
+  for (const [index, line] of lines.entries()) {
+    const match = notation.exec(line)
+    if (!match) continue
+    const start = line.trimStart().startsWith('// [!code') ? index + 1 : index
+    const covered = lines
+      .slice(start, start + Number(match[1] ?? 1))
+      // Zig multiline string lines and quoted strings hold guest code, not brackets.
+      .filter((entry) => !entry.trimStart().startsWith('\\\\'))
+      .map((entry) => entry.replace(notation, '').replace(/'[^'\n]*'|"[^"\n]*"/g, ''))
+      .join('\n')
+    const depth = [...covered].reduce((sum, char) => {
+      if ('([{'.includes(char)) return sum + 1
+      if (')]}'.includes(char)) return sum - 1
+      return sum
+    }, 0)
+    const ticks = [...covered].filter((char) => char === '`').length
+    if (depth !== 0 || ticks % 2 !== 0) return `'${line.trim().slice(0, 40)}'`
+  }
+  return undefined
+}
+
 const failures: string[] = []
 // The README shows the same examples as the manual, so it follows the same format.
 const files = [
@@ -71,6 +97,9 @@ for (const file of files) {
       failures.push(`${path.relative(site, file)}: ${language} example does not parse`)
       return fence
     }
+    const open = unclosed(formatted)
+    if (open !== undefined)
+      failures.push(`${path.relative(site, file)}: highlight stops inside a statement at ${open}`)
     return `\`\`\`${language}\n${formatted}\n\`\`\``
   })
   if (output === source) continue

@@ -24,8 +24,11 @@ await using sandbox = await Sandbox.create({
 })
 
 const { file } = await sandbox.fs.readText('status.md')
-const request = { sequence: 1, stream: 'review' }
-const edit = { newText: 'final', oldText: 'draft', request }
+const edit = {
+  newText: 'final',
+  oldText: 'draft',
+  request: { sequence: 1, stream: 'review' },
+}
 await sandbox.fs.edit(file, edit)
 
 // [!code highlight:3]
@@ -34,7 +37,7 @@ await next.fs.appendFile('status.md', ' (approved)')
 const retry = await next.fs.edit(file, edit)
 
 const { text } = await next.fs.readText('status.md')
-console.log(retry.status, text)
+console.log(retry.status, text) // committed final (approved)
 ```
 
 ```zig
@@ -73,6 +76,7 @@ const retry = try next.fs.edit(edit);
 
 const text = (try next.fs.readText(status)).text;
 std.debug.print("{s} {s}\n", .{ @tagName(retry), text });
+// committed final (approved)
 ```
 
 ```rust
@@ -144,16 +148,19 @@ import { sqlite } from 'zembed/stores'
 
 using db = new DatabaseSync('project.db')
 // STORE_KEY holds 64 hex digits.
-const key = Buffer.from(process.env.STORE_KEY ?? '', 'hex')
-const store = sqlite(db, { key })
+const store = sqlite(db, {
+  key: Buffer.from(process.env.STORE_KEY ?? '', 'hex'),
+})
 
-const files = { '/work/status': 'ready' }
 await using sandbox =
   process.argv[2] === 'create'
-    ? await Sandbox.create({ files, store })
+    ? await Sandbox.create({
+        files: { '/work/status': 'ready' },
+        store,
+      })
     : await Sandbox.restore({ store }) // [!code highlight]
 
-console.log((await sandbox.fs.readText('status')).text)
+console.log((await sandbox.fs.readText('status')).text) // ready
 ```
 
 ```zig
@@ -176,7 +183,7 @@ const status = try sandbox.fs.readText(.{
     .path = "status",
     .buffer = &buf,
 });
-std.debug.print("{s}\n", .{status.text});
+std.debug.print("{s}\n", .{status.text}); // ready
 ```
 
 ```rust
@@ -198,7 +205,7 @@ let sandbox = if create {
     })?
 };
 
-println!("{}", sandbox.fs.read_text("status", None)?.text);
+println!("{}", sandbox.fs.read_text("status", None)?.text); // ready
 ```
 
 Both stores keep old blocks, so long-lived SQLite sandboxes need disk monitoring. Run synchronous database calls off the main event loop.

@@ -21,51 +21,56 @@ A session shares one context across all its turns. A [snapshot](#snapshots) keep
 import { Sandbox } from 'zembed'
 
 await using sandbox = await Sandbox.create()
-const source = `
+
+// [!code highlight:8]
+const cell = sandbox.js.spawn(
+  `
   import * as cell from 'zembed:cell'
   const { customer, items } = cell.context
   text(customer + ' has ' + items.length + ' items')
-`
-
-const context = { customer: 'Ada', items: ['tea', 'scones'] }
-const cell = sandbox.js.spawn(source, { context }) // [!code highlight]
+`,
+  { context: { customer: 'Ada', items: ['tea', 'scones'] } },
+)
 
 console.log(cell.state.status, cell.state.events)
+// ok [{ text: 'Ada has 2 items', type: 'text' }]
 ```
 
 ```zig
 // The source stays fixed. Only the context changes between cells.
-const source =
+// [!code highlight:7]
+var cell = try sandbox.js.spawn(
     \\import * as cell from 'zembed:cell'
     \\const { customer, items } = cell.context
     \\text(customer + ' has ' + items.length + ' items')
-;
-
-const context =
+, .{ .context =
     \\{"customer":"Ada","items":["tea","scones"]}
-;
-var cell = try sandbox.js.spawn(source, .{ .context = context }); // [!code highlight]
+});
 defer cell.deinit();
 
 std.debug.print("{s}\n", .{cell.state().events[0].output.text});
+// Ada has 2 items
 ```
 
 ```rust
 // The source stays fixed. Only the context changes between cells.
-use zembed::{SpawnOptions, json};
-let source = "
+use zembed::{Event, Output, SpawnOptions, json};
+// [!code highlight:10]
+let cell = sandbox.js.spawn_with(
+    "
     import * as cell from 'zembed:cell'
     const { customer, items } = cell.context
     text(customer + ' has ' + items.length + ' items')
-";
+    ",
+    SpawnOptions::default().context(
+        json!({"customer": "Ada", "items": ["tea", "scones"]}),
+    ),
+)?;
 
-let context =
-    json!({"customer": "Ada", "items": ["tea", "scones"]});
-let options = SpawnOptions::default().context(context); // [!code highlight]
-let cell = sandbox.js.spawn_with(source, options)?;
-
-let output = zembed::Output::Text("Ada has 2 items".into());
-assert_eq!(cell.state().events, [zembed::Event::Output(output)]);
+assert_eq!(
+    cell.state().events,
+    [Event::Output(Output::Text("Ada has 2 items".into()))]
+);
 ```
 
 The cell ends with `ok` and emits `Ada has 2 items`.

@@ -25,9 +25,12 @@ import { readFile } from 'node:fs/promises'
 import { Sandbox } from 'zembed/lite'
 import { javascript } from 'zembed/tools'
 
-const url = import.meta.resolve('zembed/zembed-cell-ts.wasm')
-const bytes = await readFile(new URL(url))
-const module = await WebAssembly.compile(bytes) // [!code highlight]
+// [!code highlight:5]
+const module = await WebAssembly.compile(
+  await readFile(
+    new URL(import.meta.resolve('zembed/zembed-cell-ts.wasm')),
+  ),
+)
 
 await using sandbox = await Sandbox.create({
   tools: [javascript({ module, typescript: true })], // [!code highlight]
@@ -38,6 +41,7 @@ const result = await sandbox.js.exec(`
 `)
 
 console.log(result.output, sandbox.capabilities.permissions)
+// [{ text: '42', type: 'text' }] undefined
 ```
 
 The run prints `42`. The lite sandbox has no filesystem, so `permissions` is `undefined`.

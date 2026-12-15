@@ -26,6 +26,7 @@ const result = await sandbox.js.exec(`
   text(new Intl.DateTimeFormat('en-US', style).format(due))
 `)
 console.log(result.output)
+// [{ text: 'January 14, 2027', type: 'text' }]
 ```
 
 ```zig
@@ -45,6 +46,7 @@ var result = try sandbox.js.exec(
 defer result.deinit();
 
 std.debug.print("{s}\n", .{result.output[0].text});
+// January 14, 2027
 ```
 
 ```rust
@@ -56,16 +58,22 @@ let sandbox = Sandbox::with_tool(sandbox::JavaScriptOptions {
     ..Default::default()
 })?;
 
-let source = "
+let result = sandbox
+    .js
+    .exec(
+        "
     const issued = Temporal.PlainDate.from('2026-12-15')
     const due = issued.add({ days: 30 })
     const style = { dateStyle: 'long' }
     text(new Intl.DateTimeFormat('en-US', style).format(due))
-";
-let result = sandbox.js.exec(source).await?;
+",
+    )
+    .await?;
 
-let expected = "January 14, 2027";
-assert_eq!(result.output, [zembed::Output::Text(expected.into())]);
+assert_eq!(
+    result.output,
+    [zembed::Output::Text("January 14, 2027".into())]
+);
 ```
 
 The run emits `January 14, 2027`.

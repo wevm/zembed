@@ -20,44 +20,47 @@ Fresh runs take an exact positive fuel count. Manual cells and sessions need at 
 import { Sandbox } from 'zembed'
 
 await using sandbox = await Sandbox.create()
-const source = `
+
+// [!code highlight:7]
+const result = await sandbox.js.exec(
+  `
   let ready = false
   while (!ready) {}
-`
+`,
+  { limits: { fuel: 100_000 } },
+)
 
-const limits = { fuel: 100_000 }
-const result = await sandbox.js.exec(source, { limits }) // [!code highlight]
-
-if (result.status === 'limited') console.log(result.limit)
+if (result.status === 'limited') console.log(result.limit) // fuel
 ```
 
 ```zig
 // Cap one run's fuel and stop a loop that never awaits.
 var diag: sdk.Diagnostics = .init(init.gpa);
 defer diag.deinit();
-const source =
+
+try std.testing.expectError(error.Limited, sandbox.js.exec(
     \\let ready = false
     \\while (!ready) {}
-;
-
-const run = sandbox.js.exec(source, .{
+, .{
     .limits = .{ .fuel = 100_000 }, // [!code highlight]
     .diagnostics = &diag,
-});
-
-try std.testing.expectError(error.Limited, run);
-std.debug.print("{s}\n", .{@tagName(diag.limit.?)});
+}));
+std.debug.print("{s}\n", .{@tagName(diag.limit.?)}); // fuel
 ```
 
 ```rust
 // Cap one run's fuel and stop a loop that never awaits.
-let source = "
+// [!code highlight:10]
+let result = sandbox
+    .js
+    .exec_with(
+        "
     let ready = false
     while (!ready) {}
-";
-
-let limits = sandbox::Exec::default().fuel(100_000);
-let result = sandbox.js.exec_with(source, limits).await; // [!code highlight]
+",
+        sandbox::Exec::default().fuel(100_000),
+    )
+    .await;
 
 assert_eq!(result.unwrap_err().to_string(), "run limited: fuel");
 ```

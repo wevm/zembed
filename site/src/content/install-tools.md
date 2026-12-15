@@ -34,12 +34,12 @@ await using sandbox = await Sandbox.create({ tools: [fs()] }) // [!code highligh
 await sandbox.fs.writeText('todo.txt', 'ship docs')
 const todo = await sandbox.fs.readFile('todo.txt', 'utf8')
 
-console.log(sandbox.capabilities.languages, todo)
+console.log(sandbox.capabilities.languages, todo) // [] ship docs
 ```
 
 ```zig
 // Install only the filesystem from the lite entry point.
-var sandbox = try sdk.Sandbox.createLite(init.gpa, init.io, .{ // [!code highlight]
+var sandbox = try sdk.Sandbox.createLite(init.gpa, init.io, .{ // [!code highlight:3]
     .tools = &.{sdk.fs(.{})},
 });
 defer sandbox.deinit();
@@ -54,19 +54,24 @@ const todo = try sandbox.fs.readFile(.{
     .buffer = &buf,
 });
 
-const languages = sandbox.capabilities.languages.len;
-std.debug.print("{d} {s}\n", .{ languages, todo });
+std.debug.print("{d} {s}\n", .{
+    sandbox.capabilities.languages.len,
+    todo,
+});
+// 0 ship docs
 ```
 
 ```rust
 // Install only the filesystem from the lite entry point.
-// [!code highlight]
+// [!code highlight:3]
 let sandbox = Sandbox::create_lite(
     sandbox::Create::default().tools(vec![sandbox::fs()]),
 )?;
 
-let todo = sandbox::files::Target::Path("todo.txt");
-sandbox.fs.write_text(todo, "ship docs")?;
+sandbox.fs.write_text(
+    sandbox::files::Target::Path("todo.txt"),
+    "ship docs",
+)?;
 
 assert!(sandbox.capabilities().languages.is_empty());
 assert_eq!(sandbox.fs.read_file(b"todo.txt", None)?, b"ship docs");
@@ -88,13 +93,12 @@ await using sandbox = await Sandbox.create({
   ],
 })
 
-const source = `
+await sandbox.js.exec(`
   const price = await sandbox.market.price()
   require('node:fs').writeFileSync('price.txt', String(price))
-`
-await sandbox.js.exec(source)
+`)
 
-console.log(await sandbox.fs.readFile('price.txt', 'utf8'))
+console.log(await sandbox.fs.readFile('price.txt', 'utf8')) // 21
 ```
 
 ```zig
@@ -127,7 +131,7 @@ const price = try sandbox.fs.readFile(.{
     .path = "price.txt",
     .buffer = &buf,
 });
-std.debug.print("{s}\n", .{price});
+std.debug.print("{s}\n", .{price}); // 21
 ```
 
 ```rust
@@ -135,7 +139,7 @@ std.debug.print("{s}\n", .{price});
 // Enable the node feature.
 let sandbox =
     Sandbox::create(sandbox::Create::default().tools(vec![
-        // [!code highlight:8]
+        // [!code highlight:9]
         sandbox::JavaScriptOptions {
             lib: vec![sandbox::Library::Node],
             ..Default::default()
@@ -147,11 +151,15 @@ let sandbox =
             }),
     ]))?;
 
-let source = "
+sandbox
+    .js
+    .exec(
+        "
     const price = await sandbox.market.price()
     require('node:fs').writeFileSync('price.txt', String(price))
-";
-sandbox.js.exec(source).await?;
+",
+    )
+    .await?;
 
 assert_eq!(sandbox.fs.read_file(b"price.txt", None)?, b"21");
 ```

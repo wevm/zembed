@@ -8,7 +8,7 @@ The three SDKs share one release. TypeScript needs Node.js 23.6 or later, and No
 # TypeScript.
 npm install zembed
 
-# Zig. Then import the dependency's `sdk` module into the executable.
+# Zig. Then import its `sdk` module into the executable.
 zig fetch --save git+https://github.com/wevm/zembed.git
 
 # Rust.
@@ -23,10 +23,12 @@ import { Sandbox } from 'zembed'
 
 await using sandbox = await Sandbox.create()
 
-const source =
-  'const prices = [12, 30]; text(prices[0] + prices[1])'
-const result = await sandbox.js.exec(source) // [!code highlight]
+// [!code highlight:3]
+const result = await sandbox.js.exec(
+  'const prices = [12, 30]; text(prices[0] + prices[1])',
+)
 console.log(result.status, result.output)
+// ok [{ text: '42', type: 'text' }]
 ```
 
 ```zig
@@ -38,10 +40,13 @@ pub fn main(init: std.process.Init) !void {
     var sandbox = try sdk.Sandbox.create(init.gpa, init.io, .{});
     defer sandbox.deinit();
 
-    const source = "const prices = [12, 30]; text(prices[0] + prices[1])";
-    var result = try sandbox.js.exec(source, .{}); // [!code highlight]
+    // [!code highlight:4]
+    var result = try sandbox.js.exec(
+        "const prices = [12, 30]; text(prices[0] + prices[1])",
+        .{},
+    );
     defer result.deinit();
-    std.debug.print("{s}\n", .{result.output[0].text});
+    std.debug.print("{s}\n", .{result.output[0].text}); // 42
 }
 ```
 
@@ -52,9 +57,13 @@ use zembed::{Sandbox, sandbox};
 async fn run() -> Result<(), Box<dyn std::error::Error>> {
     let sandbox = Sandbox::new()?;
 
-    let source =
-        "const prices = [12, 30]; text(prices[0] + prices[1])";
-    let result = sandbox.js.exec(source).await?; // [!code highlight]
+    // [!code highlight:6]
+    let result = sandbox
+        .js
+        .exec(
+            "const prices = [12, 30]; text(prices[0] + prices[1])",
+        )
+        .await?;
     assert_eq!(result.output, [zembed::Output::Text("42".into())]);
     Ok(())
 }

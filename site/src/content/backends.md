@@ -85,9 +85,10 @@ await sandbox.js.exec(`
 `)
 
 const total = entries.get('/report/total.txt') as Uint8Array // [!code highlight]
-console.log(new TextDecoder().decode(total))
+console.log(new TextDecoder().decode(total)) // 4200
 entries.set('/report/total.txt', new TextEncoder().encode('3900'))
 console.log(await sandbox.fs.readFile('report/total.txt', 'utf8'))
+// 3900
 ```
 
 ```zig
@@ -250,14 +251,14 @@ var run = try sandbox.js.exec(
 defer run.deinit();
 
 const total = "/report/total.txt";
-std.debug.print("{s}\n", .{memory.files.get(total).?.?}); // [!code highlight]
+std.debug.print("{s}\n", .{memory.files.get(total).?.?}); // 4200 // [!code highlight]
 try memory.put(total, try init.gpa.dupe(u8, "3900"));
 var buffer: [8]u8 = undefined;
 const data = try sandbox.fs.readFile(.{
     .path = "report/total.txt",
     .buffer = &buffer,
 });
-std.debug.print("{s}\n", .{data});
+std.debug.print("{s}\n", .{data}); // 3900
 ```
 
 ```rust
@@ -379,18 +380,21 @@ impl Backend for Memory {
 }
 
 let storage = Arc::new(Memory::default());
-let backend: Arc<dyn Backend> = storage.clone();
 let sandbox = Sandbox::with_tool(sandbox::FsOptions {
-    backend: Some(backend), // [!code highlight]
+    backend: Some(storage.clone()), // [!code highlight]
     ..Default::default()
 })?;
 
-let source = "
+sandbox
+    .js
+    .exec(
+        "
     await sandbox.fs.mkdir('report')
     const cents = 1999 + 2201
     await sandbox.fs.writeFile('report/total.txt', String(cents))
-";
-sandbox.js.exec(source).await?;
+        ",
+    )
+    .await?;
 
 let total = "/report/total.txt";
 assert_eq!(storage.map()[total], Some(b"4200".to_vec())); // [!code highlight]

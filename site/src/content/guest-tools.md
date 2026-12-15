@@ -24,14 +24,14 @@ import { Sandbox } from 'zembed'
 
 await using sandbox = await Sandbox.create()
 
-const source = `
+// [!code highlight:6]
+const result = await sandbox.js.exec(`
   const child = 'await sandbox.fs.writeFile("price.txt", "21")'
   await sandbox.js.exec(child)
   const price = await sandbox.fs.readFile('price.txt', 'utf8')
   text(2 * Number(price))
-`
-const result = await sandbox.js.exec(source) // [!code highlight]
-console.log(result.output)
+`)
+console.log(result.output) // [{ text: '42', type: 'text' }]
 ```
 
 ```zig
@@ -39,28 +39,33 @@ console.log(result.output)
 var sandbox = try sdk.Sandbox.create(init.gpa, init.io, .{});
 defer sandbox.deinit();
 
-const source =
+// [!code highlight:6]
+var result = try sandbox.js.exec(
     \\const child = 'await sandbox.fs.writeFile("price.txt", "21")'
     \\await sandbox.js.exec(child)
     \\const price = await sandbox.fs.readFile('price.txt', 'utf8')
     \\text(2 * Number(price))
-;
-var result = try sandbox.js.exec(source, .{}); // [!code highlight]
+, .{});
 defer result.deinit();
-std.debug.print("{s}\n", .{result.output[0].text});
+std.debug.print("{s}\n", .{result.output[0].text}); // 42
 ```
 
 ```rust
 // Run a child script, then read the file it wrote.
 let sandbox = Sandbox::new()?;
 
-let source = r#"
+// [!code highlight:11]
+let result = sandbox
+    .js
+    .exec(
+        r#"
     const child = 'await sandbox.fs.writeFile("price.txt", "21")'
     await sandbox.js.exec(child)
     const price = await sandbox.fs.readFile('price.txt', 'utf8')
     text(2 * Number(price))
-"#;
-let result = sandbox.js.exec(source).await?; // [!code highlight]
+"#,
+    )
+    .await?;
 assert_eq!(result.output, [zembed::Output::Text("42".into())]);
 ```
 
@@ -77,11 +82,15 @@ await using sandbox = await Sandbox.create({
   tools: [tool({ name: 'market', actions: { price: () => 21 } })],
 })
 
-const source = "text('start'); text(await sandbox.market.price())"
-const result = await sandbox.js.exec(source, { tools: ['js'] }) // [!code highlight]
+// [!code highlight:4]
+const result = await sandbox.js.exec(
+  "text('start'); text(await sandbox.market.price())",
+  { tools: ['js'] },
+)
 
 if (result.status === 'denied')
   console.log(result.tool, result.output)
+// market.price [{ text: 'start', type: 'text' }]
 ```
 
 ```zig
@@ -101,15 +110,15 @@ defer sandbox.deinit();
 var diag: sdk.Diagnostics = .init(init.gpa);
 defer diag.deinit();
 
-const source = "text('start'); text(await sandbox.market.price())";
-const options: sdk.Sandbox.Exec = .{
-    .tools = &.{"js"}, // [!code highlight]
-    .diagnostics = &diag,
-};
-const run = sandbox.js.exec(source, options);
-
-try std.testing.expectError(error.Denied, run);
+try std.testing.expectError(error.Denied, sandbox.js.exec(
+    "text('start'); text(await sandbox.market.price())",
+    .{
+        .tools = &.{"js"}, // [!code highlight]
+        .diagnostics = &diag,
+    },
+));
 std.debug.print("{s} {s}\n", .{ diag.tool.?, diag.output[0].text });
+// market.price start
 ```
 
 ```rust
@@ -121,9 +130,14 @@ let sandbox = Sandbox::with_tool(
         }),
 )?;
 
-let source = "text('start'); text(await sandbox.market.price())";
-let only_js = sandbox::Exec::default().tools(vec!["js".into()]);
-let result = sandbox.js.exec_with(source, only_js).await; // [!code highlight]
+// [!code highlight:7]
+let result = sandbox
+    .js
+    .exec_with(
+        "text('start'); text(await sandbox.market.price())",
+        sandbox::Exec::default().tools(vec!["js".into()]),
+    )
+    .await;
 
 assert_eq!(
     result,

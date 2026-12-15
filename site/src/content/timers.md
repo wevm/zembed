@@ -20,7 +20,7 @@ const result = await session.exec(`
   await new Promise((resolve) => setTimeout(resolve, 10))
   text('retrying')
 `)
-console.log(result.output)
+console.log(result.output) // [{ text: 'retrying', type: 'text' }]
 ```
 
 ```zig
@@ -35,19 +35,22 @@ var result = try session.exec(
 , .{});
 defer result.deinit();
 
-std.debug.print("{s}\n", .{result.output[0].text});
+std.debug.print("{s}\n", .{result.output[0].text}); // retrying
 ```
 
 ```rust
 // Back off for 10 ms, then report the retry.
 let mut session = sandbox.js.new_session()?;
 
-// [!code highlight:5]
-let source = "
-    await new Promise((resolve) => setTimeout(resolve, 10))
-    text('retrying')
-";
-let result = session.exec(source).await?;
+// [!code highlight:8]
+let result = session
+    .exec(
+        "
+        await new Promise((resolve) => setTimeout(resolve, 10))
+        text('retrying')
+        ",
+    )
+    .await?;
 
 assert_eq!(
     result.output,

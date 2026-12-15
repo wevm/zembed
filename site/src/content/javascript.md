@@ -16,27 +16,37 @@ import { Sandbox } from 'zembed'
 
 await using sandbox = await Sandbox.create()
 
-const source = 'text({ units: 2, total: 2 * 21 })' // [!code highlight]
-const result = await sandbox.js.exec(source)
+// [!code highlight:3]
+const result = await sandbox.js.exec(
+  'text({ units: 2, total: 2 * 21 })',
+)
 console.log(result.status, result.output)
+// ok [{ text: '{"units":2,"total":42}', type: 'text' }]
 ```
 
 ```zig
 // Send a quote back to the host as JSON.
-const source = "text({ units: 2, total: 2 * 21 })"; // [!code highlight]
-var result = try sandbox.js.exec(source, .{});
+// [!code highlight:4]
+var result = try sandbox.js.exec(
+    "text({ units: 2, total: 2 * 21 })",
+    .{},
+);
 defer result.deinit();
 
 std.debug.print("{s}\n", .{result.output[0].text});
+// {"units":2,"total":42}
 ```
 
 ```rust
 // Send a quote back to the host as JSON.
-let source = "text({ units: 2, total: 2 * 21 })"; // [!code highlight]
-let result = sandbox.js.exec(source).await?;
+// [!code highlight:2]
+let result =
+    sandbox.js.exec("text({ units: 2, total: 2 * 21 })").await?;
 
-let quote = r#"{"units":2,"total":42}"#;
-assert_eq!(result.output, [zembed::Output::Text(quote.into())]);
+assert_eq!(
+    result.output,
+    [zembed::Output::Text(r#"{"units":2,"total":42}"#.into())]
+);
 ```
 
 The run ends with `ok` and one text item, `{"units":2,"total":42}`.
@@ -55,6 +65,14 @@ const result = await sandbox.js.exec(`
   text('Sales by month')
 `)
 console.log(result.output)
+// [
+//   {
+//     dataUrl: 'data:image/png;base64,iVBORw0KGgo=',
+//     detail: 'low',
+//     type: 'image'
+//   },
+//   { text: 'Sales by month', type: 'text' }
+// ]
 ```
 
 ```zig
@@ -66,26 +84,36 @@ var result = try sandbox.js.exec(
 , .{});
 defer result.deinit();
 
-const chart = result.output[0].image;
-const caption = result.output[1].text;
-std.debug.print("{s} {s}\n", .{ chart.detail, caption });
+std.debug.print("{s} {s}\n", .{
+    result.output[0].image.detail,
+    result.output[1].text,
+});
+// low Sales by month
 ```
 
 ```rust
 // Emit a chart, then its caption.
-// [!code highlight:5]
-let source = "
+// [!code highlight:9]
+let result = sandbox
+    .js
+    .exec(
+        "
     image('data:image/png;base64,iVBORw0KGgo=', 'low')
     text('Sales by month')
-";
-let result = sandbox.js.exec(source).await?;
+",
+    )
+    .await?;
 
-let chart = zembed::Output::Image {
-    data_url: "data:image/png;base64,iVBORw0KGgo=".into(),
-    detail: "low".into(),
-};
-let caption = zembed::Output::Text("Sales by month".into());
-assert_eq!(result.output, [chart, caption]);
+assert_eq!(
+    result.output,
+    [
+        zembed::Output::Image {
+            data_url: "data:image/png;base64,iVBORw0KGgo=".into(),
+            detail: "low".into(),
+        },
+        zembed::Output::Text("Sales by month".into()),
+    ]
+);
 ```
 
 The output holds the chart with detail `low`, then the caption `Sales by month`.
@@ -100,7 +128,7 @@ await using sandbox = await Sandbox.create()
 
 await sandbox.js.exec("globalThis.cart = ['tea']")
 const next = await sandbox.js.exec('text(typeof cart)') // [!code highlight]
-console.log(next.output)
+console.log(next.output) // [{ text: 'undefined', type: 'text' }]
 ```
 
 ```zig
@@ -110,7 +138,7 @@ defer first.deinit();
 var next = try sandbox.js.exec("text(typeof cart)", .{}); // [!code highlight]
 defer next.deinit();
 
-std.debug.print("{s}\n", .{next.output[0].text});
+std.debug.print("{s}\n", .{next.output[0].text}); // undefined
 ```
 
 ```rust
@@ -118,8 +146,7 @@ std.debug.print("{s}\n", .{next.output[0].text});
 sandbox.js.exec("globalThis.cart = ['tea']").await?;
 let next = sandbox.js.exec("text(typeof cart)").await?; // [!code highlight]
 
-let expected = zembed::Output::Text("undefined".into());
-assert_eq!(next.output, [expected]);
+assert_eq!(next.output, [zembed::Output::Text("undefined".into())]);
 ```
 
 The second run emits `undefined`. Use a [session](#sessions) to keep globals across turns.

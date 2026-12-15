@@ -19,8 +19,9 @@ The TypeScript `restore` takes `limits` and Rust `restore_with_limits` takes `Li
 import { Sandbox } from 'zembed'
 
 await using sandbox = await Sandbox.create()
-const source = `text(await tools.approve('refund 1042'))`
-const original = sandbox.js.spawn(source)
+const original = sandbox.js.spawn(
+  `text(await tools.approve('refund 1042'))`,
+)
 const snapshot = original.snapshot() // [!code highlight]
 original.close()
 
@@ -29,15 +30,18 @@ const call = resumed.state.pending[0]!
 
 const state = resumed.resolve({ id: call.id, value: 'approved' })
 console.log(state.status, state.events)
+// ok [{ text: 'approved', type: 'text' }]
 ```
 
 ```zig
 // Save a waiting cell, close it, and answer its call after restore.
 var bytes: std.Io.Writer.Allocating = .init(init.gpa);
 defer bytes.deinit();
-const source = "text(await tools.approve('refund 1042'))";
 {
-    var original = try sandbox.js.spawn(source, .{});
+    var original = try sandbox.js.spawn(
+        "text(await tools.approve('refund 1042'))",
+        .{},
+    );
     defer original.deinit();
     try original.snapshot(&bytes.writer); // [!code highlight]
 }
@@ -48,13 +52,15 @@ const call = resumed.state().pending[0];
 
 try resumed.resolve(.{ .id = call.id, .value = "\"approved\"" });
 std.debug.print("{s}\n", .{resumed.state().events[0].output.text});
+// approved
 ```
 
 ```rust
 // Save a waiting cell, close it, and answer its call after restore.
 use zembed::{Event, Output};
-let source = "text(await tools.approve('refund 1042'))";
-let mut original = sandbox.js.spawn(source)?;
+let mut original = sandbox
+    .js
+    .spawn("text(await tools.approve('refund 1042'))")?;
 let bytes = original.snapshot()?; // [!code highlight]
 drop(original);
 
@@ -62,8 +68,10 @@ let mut resumed = sandbox.js.restore(&bytes)?; // [!code highlight]
 let id = resumed.state().pending[0].id();
 
 let state = resumed.resolve(id, "approved")?;
-let output = Output::Text("approved".into());
-assert_eq!(state.events, [Event::Output(output)]);
+assert_eq!(
+    state.events,
+    [Event::Output(Output::Text("approved".into()))]
+);
 ```
 
 The restored cell still waits on `approve`. After the answer it emits `approved` and ends with `ok`.

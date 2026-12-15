@@ -16,17 +16,20 @@ For a repeatable recovery, keep each observation in the application's journal an
 // Replay the recorded time and draw, then stamp a receipt.
 import { Sandbox } from 'zembed'
 
-const clock = { monotonic: () => 0, wall: () => 1_767_225_600_000 }
-const random = {
-  bytes: (length: number) => new Uint8Array(length),
-  number: () => 0.25,
-}
-await using sandbox = await Sandbox.create({ clock, random }) // [!code highlight]
+// [!code highlight:7]
+await using sandbox = await Sandbox.create({
+  clock: { monotonic: () => 0, wall: () => 1_767_225_600_000 },
+  random: {
+    bytes: (length: number) => new Uint8Array(length),
+    number: () => 0.25,
+  },
+})
 
 const result = await sandbox.js.exec(
   'text([new Date().toISOString(), Math.random()])',
 )
 console.log(result.output)
+// [{ text: '["2026-01-01T00:00:00.000Z",0.25]', type: 'text' }]
 ```
 
 ```zig
@@ -53,10 +56,13 @@ var sandbox = try sdk.Sandbox.create(init.gpa, init.io, .{
 });
 defer sandbox.deinit();
 
-const source = "text([new Date().toISOString(), Math.random()])";
-var result = try sandbox.js.exec(source, .{});
+var result = try sandbox.js.exec(
+    "text([new Date().toISOString(), Math.random()])",
+    .{},
+);
 defer result.deinit();
 std.debug.print("{s}\n", .{result.output[0].text});
+// ["2026-01-01T00:00:00.000Z",0.25]
 ```
 
 ```rust
@@ -78,10 +84,16 @@ let sandbox = Sandbox::create(sandbox::Create {
     ..Default::default()
 })?;
 
-let source = "text([new Date().toISOString(), Math.random()])";
-let result = sandbox.js.exec(source).await?;
-let receipt = r#"["2026-01-01T00:00:00.000Z",0.25]"#;
-assert_eq!(result.output, [zembed::Output::Text(receipt.into())]);
+let result = sandbox
+    .js
+    .exec("text([new Date().toISOString(), Math.random()])")
+    .await?;
+assert_eq!(
+    result.output,
+    [zembed::Output::Text(
+        r#"["2026-01-01T00:00:00.000Z",0.25]"#.into()
+    )]
+);
 ```
 
 The script prints `["2026-01-01T00:00:00.000Z",0.25]`. A manual cell, a session turn and a nested `sandbox.js.exec` print the same.

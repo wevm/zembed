@@ -21,11 +21,12 @@ await using sandbox = await Sandbox.create({
 })
 
 const view = sandbox.scope({ permissions: { env: ['REGION'] } }) // [!code highlight]
-const source =
-  'text([process.env.REGION, process.env.API_KEY ?? null])'
-const result = await view.js.exec(source)
+const result = await view.js.exec(
+  'text([process.env.REGION, process.env.API_KEY ?? null])',
+)
 
 console.log(result.output)
+// [{ text: '["eu-west-1",null]', type: 'text' }]
 ```
 
 ```zig
@@ -44,11 +45,14 @@ defer sandbox.deinit();
 const view = try sandbox.scope(.{
     .permissions = .{ .env = &.{"REGION"} },
 });
-const source = "text([process.env.REGION, process.env.API_KEY ?? null])";
-var result = try view.js.exec(source, .{});
+var result = try view.js.exec(
+    "text([process.env.REGION, process.env.API_KEY ?? null])",
+    .{},
+);
 defer result.deinit();
 
 std.debug.print("{s}\n", .{result.output[0].text});
+// ["eu-west-1",null]
 ```
 
 ```rust
@@ -77,12 +81,15 @@ let view = sandbox.scope(sandbox::Scope {
     }),
     ..Default::default()
 })?;
-let source =
-    "text([process.env.REGION, process.env.API_KEY ?? null])";
-let result = view.js.exec(source).await?;
+let result = view
+    .js
+    .exec("text([process.env.REGION, process.env.API_KEY ?? null])")
+    .await?;
 
-let expected = zembed::Output::Text(r#"["eu-west-1",null]"#.into());
-assert_eq!(result.output, [expected]);
+assert_eq!(
+    result.output,
+    [zembed::Output::Text(r#"["eu-west-1",null]"#.into())]
+);
 ```
 
 The script prints `["eu-west-1",null]`, so the key never reaches it.

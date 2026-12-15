@@ -38,7 +38,7 @@ await sandbox.fs.writeText('todo.txt', 'ship v2') // [!code highlight]
 const { text } = await sandbox.fs.readText('todo.txt')
 const path = await sandbox.fs.realpath('todo.txt') // [!code highlight]
 
-console.log(text, path)
+console.log(text, path) // ship v2 /work/todo.txt
 ```
 
 ```zig
@@ -59,18 +59,23 @@ const todo = try sandbox.fs.readText(.{
 const path = try sandbox.fs.realpath(.{ .path = "todo.txt" }); // [!code highlight]
 
 std.debug.print("{s} {s}\n", .{ todo.text, path });
+// ship v2 /work/todo.txt
 ```
 
 ```rust
 // Relative paths start in /work.
 let sandbox = Sandbox::new()?;
-let target = sandbox::files::Target::Path("todo.txt");
 
-sandbox.fs.write_text(target, "ship v2")?; // [!code highlight]
+// [!code highlight:4]
+sandbox.fs.write_text(
+    sandbox::files::Target::Path("todo.txt"),
+    "ship v2",
+)?;
 let todo = sandbox.fs.read_text("todo.txt", None)?;
 let path = sandbox.fs.realpath(b"todo.txt")?; // [!code highlight]
 
 println!("{} {}", todo.text, String::from_utf8_lossy(&path));
+// ship v2 /work/todo.txt
 ```
 
 The host reads `ship v2` back from `/work/todo.txt`.
@@ -91,7 +96,7 @@ await sandbox.js.exec(`
 `)
 
 const [match] = await sandbox.fs.glob('**/*.txt')
-console.log(await sandbox.fs.readFile(match!, 'utf8'))
+console.log(await sandbox.fs.readFile(match!, 'utf8')) // 4200
 ```
 
 ```zig
@@ -117,20 +122,24 @@ const total = try sandbox.fs.readFile(.{
     .path = matches.next().?,
     .buffer = &buffer,
 });
-std.debug.print("{s}\n", .{total});
+std.debug.print("{s}\n", .{total}); // 4200
 ```
 
 ```rust
 // The script and the host share one virtual filesystem.
 let sandbox = Sandbox::new()?;
 
-// [!code highlight:6]
-let source = "
+// [!code highlight:10]
+sandbox
+    .js
+    .exec(
+        "
     await sandbox.fs.mkdir('report')
     const cents = 1999 + 2201
     await sandbox.fs.writeFile('report/total.txt', String(cents))
-";
-sandbox.js.exec(source).await?;
+        ",
+    )
+    .await?;
 
 let matches = sandbox.fs.glob(b"**/*.txt")?;
 let total = sandbox.fs.read_file_utf8(&matches[0])?;

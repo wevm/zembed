@@ -25,31 +25,37 @@ Inspect `cell.state` after every step. `events` lists the new effects since the 
 import { Sandbox } from 'zembed'
 
 await using sandbox = await Sandbox.create()
-const source = `text(await tools.market.price('ACME') * 2)`
-const cell = sandbox.js.spawn(source)
+const cell = sandbox.js.spawn(
+  `text(await tools.market.price('ACME') * 2)`,
+)
 const call = cell.state.pending[0]!
 
 const state = cell.resolve({ id: call.id, value: 21 }) // [!code highlight]
 console.log(state.status, state.events)
+// ok [{ text: '42', type: 'text' }]
 cell.close()
 ```
 
 ```zig
 // Read the pending call, then supply its answer.
-const source = "text(await tools.market.price('ACME') * 2)";
-var cell = try sandbox.js.spawn(source, .{});
+var cell = try sandbox.js.spawn(
+    "text(await tools.market.price('ACME') * 2)",
+    .{},
+);
 defer cell.deinit();
 const call = cell.state().pending[0];
 
 try cell.resolve(.{ .id = call.id, .value = "21" }); // [!code highlight]
 std.debug.print("{s}\n", .{cell.state().events[0].output.text});
+// 42
 ```
 
 ```rust
 // Read the pending call, then supply its answer.
 use zembed::{Event, Output};
-let source = "text(await tools.market.price('ACME') * 2)";
-let mut cell = sandbox.js.spawn(source)?;
+let mut cell = sandbox
+    .js
+    .spawn("text(await tools.market.price('ACME') * 2)")?;
 let id = cell.state().pending[0].id();
 
 let state = cell.resolve(id, 21)?; // [!code highlight]
@@ -79,6 +85,7 @@ const call = cell.state.pending[0]!
 
 const state = cell.reject({ id: call.id, message: 'CRM offline' }) // [!code highlight]
 console.log(state.status, state.events)
+// ok [{ text: 'CRM offline', type: 'text' }]
 cell.close()
 ```
 
@@ -96,19 +103,21 @@ const call = cell.state().pending[0];
 
 try cell.reject(.{ .id = call.id, .message = "CRM offline" }); // [!code highlight]
 std.debug.print("{s}\n", .{cell.state().events[0].output.text});
+// CRM offline
 ```
 
 ```rust
 // Reject the pending call with a message for the guest.
 use zembed::{Event, Output};
-let source = "
+let mut cell = sandbox.js.spawn(
+    "
     try {
       await tools.customers.find('Ada')
     } catch (error) {
       text(error.message)
     }
-";
-let mut cell = sandbox.js.spawn(source)?;
+    ",
+)?;
 let id = cell.state().pending[0].id();
 
 let state = cell.reject(id, "CRM offline")?; // [!code highlight]

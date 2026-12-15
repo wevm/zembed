@@ -20,6 +20,7 @@ await using sandbox = await Sandbox.create({
 
 const worker = sandbox.scope({ limits: { fuel: 100_000 } }) // [!code highlight]
 console.log(worker.capabilities.limits)
+// { fuel: 100000, memoryBytes: 8388608 }
 ```
 
 ```zig
@@ -36,6 +37,7 @@ const worker = try sandbox.scope(.{
 const limits = worker.capabilities.limits;
 
 std.debug.print("{d} {d}\n", .{ limits.fuel, limits.memory_bytes });
+// 100000 8388608
 ```
 
 ```rust
@@ -44,10 +46,12 @@ let sandbox = Sandbox::create(
     sandbox::Create::default().memory_bytes(8 << 20),
 )?;
 
-let scope = sandbox::Scope::default().fuel(100_000);
-let worker = sandbox.scope(scope)?; // [!code highlight]
+// [!code highlight:2]
+let worker =
+    sandbox.scope(sandbox::Scope::default().fuel(100_000))?;
 
 println!("{:?}", worker.capabilities().limits);
+// Limits { fuel: Some(100000), memory_bytes: Some(8388608) }
 ```
 
 Each of the worker's runs gets at most 100,000 fuel units and the owner's 8 MiB heap.

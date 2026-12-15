@@ -18,7 +18,10 @@ Each cell accepts at most 256 handles and 8 MiB of names and data. Untaken handl
 import { Sandbox } from 'zembed'
 
 await using sandbox = await Sandbox.create()
-const source = `
+
+// [!code highlight:12]
+const cell = sandbox.js.spawn(
+  `
   import * as cell from 'zembed:cell'
   const orders = cell.bytes.take('orders.csv')
   try {
@@ -26,18 +29,18 @@ const source = `
   } catch (error) {
     text(orders.length + ' ' + error.name)
   }
-`
-
-const csv = new TextEncoder().encode('Ada,42\n')
-const bytes = { 'orders.csv': csv }
-const cell = sandbox.js.spawn(source, { bytes }) // [!code highlight]
+`,
+  { bytes: { 'orders.csv': new TextEncoder().encode('Ada,42\n') } },
+)
 
 console.log(cell.state.events)
+// [{ text: '7 TypeError', type: 'text' }]
 ```
 
 ```zig
 // The script takes the handle once, and a second take throws.
-const source =
+// [!code highlight:11]
+var cell = try sandbox.js.spawn(
     \\import * as cell from 'zembed:cell'
     \\const orders = cell.bytes.take('orders.csv')
     \\try {
@@ -45,19 +48,21 @@ const source =
     \\} catch (error) {
     \\  text(orders.length + ' ' + error.name)
     \\}
-;
-
-const csv: sdk.Bytes = .{ .name = "orders.csv", .data = "Ada,42\n" };
-var cell = try sandbox.js.spawn(source, .{ .bytes = &.{csv} }); // [!code highlight]
+, .{ .bytes = &.{
+    .{ .name = "orders.csv", .data = "Ada,42\n" },
+} });
 defer cell.deinit();
 
 std.debug.print("{s}\n", .{cell.state().events[0].output.text});
+// 7 TypeError
 ```
 
 ```rust
 // The script takes the handle once, and a second take throws.
-use zembed::SpawnOptions;
-let source = "
+use zembed::{Event, Output, SpawnOptions};
+// [!code highlight:12]
+let cell = sandbox.js.spawn_with(
+    "
     import * as cell from 'zembed:cell'
     const orders = cell.bytes.take('orders.csv')
     try {
@@ -65,14 +70,14 @@ let source = "
     } catch (error) {
       text(orders.length + ' ' + error.name)
     }
-";
+    ",
+    SpawnOptions::default().bytes("orders.csv", b"Ada,42\n"),
+)?;
 
-let csv = b"Ada,42\n";
-let options = SpawnOptions::default().bytes("orders.csv", csv); // [!code highlight]
-let cell = sandbox.js.spawn_with(source, options)?;
-
-let output = zembed::Output::Text("7 TypeError".into());
-assert_eq!(cell.state().events, [zembed::Event::Output(output)]);
+assert_eq!(
+    cell.state().events,
+    [Event::Output(Output::Text("7 TypeError".into()))]
+);
 ```
 
 The script prints `7 TypeError`: the seven bytes of the file, then the error from the second take.

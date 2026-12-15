@@ -29,7 +29,7 @@ use zembed::{Output, Sandbox, json, sandbox};
 
 async fn quote() -> Result<(), Box<dyn std::error::Error>> {
     let sandbox = Sandbox::with_tool(
-        // [!code highlight:3]
+        // [!code highlight:4]
         sandbox::tool("market")
             .action("price", |_, _: zembed::Value| async {
                 Ok(json!(40))
@@ -39,14 +39,18 @@ async fn quote() -> Result<(), Box<dyn std::error::Error>> {
             }),
     )?;
 
-    let source = "
+    let run = sandbox
+        .js
+        .exec(
+            "
         const [price, shipping] = await Promise.all([
           sandbox.market.price(),
           sandbox.market.shipping(),
         ])
         text(price + shipping)
-    ";
-    let run = sandbox.js.exec(source).await?;
+    ",
+        )
+        .await?;
 
     assert_eq!(run.output, [Output::Text("42".into())]);
     sandbox.close();

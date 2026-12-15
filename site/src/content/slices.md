@@ -15,52 +15,57 @@ A pause carries no events. The final events arrive at the next `waiting` or term
 import { Sandbox } from 'zembed'
 
 await using sandbox = await Sandbox.create()
-const source = `
+const sum = sandbox.js.spawn(
+  `
   let total = 0
   for (let i = 1; i <= 10000; i++) total += i
   text(total)
-`
-const limits = { maxChecks: 100, slice: 1001 } // [!code highlight]
-const sum = sandbox.js.spawn(source, { limits })
+`,
+  { limits: { maxChecks: 100, slice: 1001 } }, // [!code highlight]
+)
 
 let state = sum.state
 while (state.status === 'paused') state = sum.proceed() // [!code highlight]
 console.log(state.status, state.events)
+// ok [{ text: '50005000', type: 'text' }]
 ```
 
 ```zig
 // Sum the integers from 1 through 10,000 in slices of 1,001 fuel.
-const source =
+var sum = try sandbox.js.spawn(
     \\let total = 0
     \\for (let i = 1; i <= 10000; i++) total += i
     \\text(total)
-;
-var sum = try sandbox.js.spawn(source, .{
+, .{
     .limits = .{ .slice = 1001, .max_checks = 100 }, // [!code highlight]
 });
 defer sum.deinit();
 
 while (sum.state().status == .paused) try sum.proceed(); // [!code highlight]
 std.debug.print("{s}\n", .{sum.state().events[0].output.text});
+// 50005000
 ```
 
 ```rust
 // Sum the integers from 1 through 10,000 in slices of 1,001 fuel.
 use zembed::{Event, Output, SpawnOptions, Status};
-let source = "
+let mut sum = sandbox.js.spawn_with(
+    "
     let total = 0
     for (let i = 1; i <= 10000; i++) total += i
     text(total)
-";
-let options = SpawnOptions::default().slice(1001).max_checks(100); // [!code highlight]
-let mut sum = sandbox.js.spawn_with(source, options)?;
+    ",
+    SpawnOptions::default().slice(1001).max_checks(100), // [!code highlight]
+)?;
 
 // [!code highlight:3]
 while sum.state().status == Status::Paused {
     sum.proceed()?;
 }
-let output = Output::Text("50005000".into());
-assert_eq!(sum.state().events, [Event::Output(output)]);
+assert_eq!(
+    sum.state().events,
+    [Event::Output(Output::Text("50005000".into()))]
+);
 ```
 
 After the last slice the cell ends with `ok` and emits `50005000`, the sum of the integers from 1 through 10,000.

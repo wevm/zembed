@@ -27,11 +27,12 @@ await using sandbox = await Sandbox.create({
 })
 
 const worker = sandbox.scope({ tools: ['js'] }) // [!code highlight]
-const source =
-  'const prices = [12, 30]; text(prices[0] + prices[1])'
-const result = await worker.js.exec(source)
+const result = await worker.js.exec(
+  'const prices = [12, 30]; text(prices[0] + prices[1])',
+)
 
 console.log(result.status, result.output)
+// ok [{ text: '42', type: 'text' }]
 ```
 
 ```zig
@@ -46,11 +47,13 @@ var sandbox = try sdk.Sandbox.create(init.gpa, init.io, .{
 defer sandbox.deinit();
 
 const worker = try sandbox.scope(.{ .tools = &.{"js"} }); // [!code highlight]
-const source = "const prices = [12, 30]; text(prices[0] + prices[1])";
-var result = try worker.js.exec(source, .{});
+var result = try worker.js.exec(
+    "const prices = [12, 30]; text(prices[0] + prices[1])",
+    .{},
+);
 defer result.deinit();
 
-std.debug.print("{s}\n", .{result.output[0].text});
+std.debug.print("{s}\n", .{result.output[0].text}); // 42
 ```
 
 ```rust
@@ -68,10 +71,13 @@ let sandbox = Sandbox::create(sandbox::Create {
     ..Default::default()
 })?;
 
-let scope = sandbox::Scope::default().tools(vec!["js".into()]);
-let worker = sandbox.scope(scope)?; // [!code highlight]
-let source = "const prices = [12, 30]; text(prices[0] + prices[1])";
-let result = worker.js.exec(source).await?;
+// [!code highlight:2]
+let worker = sandbox
+    .scope(sandbox::Scope::default().tools(vec!["js".into()]))?;
+let result = worker
+    .js
+    .exec("const prices = [12, 30]; text(prices[0] + prices[1])")
+    .await?;
 
 assert_eq!(result.output, [zembed::Output::Text("42".into())]);
 ```

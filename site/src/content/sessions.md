@@ -20,9 +20,11 @@ await using sandbox = await Sandbox.create()
 const session = sandbox.js.session.create()
 
 await session.exec(`globalThis.cart = ['tea']`) // [!code highlight]
-const checkout = `cart.push('jam'); text(cart.join(' + '))`
-const receipt = await session.exec(checkout) // [!code highlight]
-console.log(receipt.output)
+// [!code highlight:3]
+const receipt = await session.exec(
+  `cart.push('jam'); text(cart.join(' + '))`,
+)
+console.log(receipt.output) // [{ text: 'tea + jam', type: 'text' }]
 ```
 
 ```zig
@@ -32,11 +34,14 @@ defer session.deinit();
 
 var first = try session.exec("globalThis.cart = ['tea']", .{}); // [!code highlight]
 defer first.deinit();
-const checkout = "cart.push('jam'); text(cart.join(' + '))";
-var receipt = try session.exec(checkout, .{}); // [!code highlight]
+// [!code highlight:4]
+var receipt = try session.exec(
+    "cart.push('jam'); text(cart.join(' + '))",
+    .{},
+);
 defer receipt.deinit();
 
-std.debug.print("{s}\n", .{receipt.output[0].text});
+std.debug.print("{s}\n", .{receipt.output[0].text}); // tea + jam
 ```
 
 ```rust
@@ -44,8 +49,10 @@ std.debug.print("{s}\n", .{receipt.output[0].text});
 let mut session = sandbox.js.new_session()?;
 
 session.exec("globalThis.cart = ['tea']").await?; // [!code highlight]
-let checkout = "cart.push('jam'); text(cart.join(' + '))";
-let receipt = session.exec(checkout).await?; // [!code highlight]
+// [!code highlight:3]
+let receipt = session
+    .exec("cart.push('jam'); text(cart.join(' + '))")
+    .await?;
 
 assert_eq!(
     receipt.output,
@@ -62,26 +69,29 @@ The second turn finds the cart intact and emits `tea + jam`.
 import { Sandbox } from 'zembed'
 
 await using sandbox = await Sandbox.create()
-const source = 'let last = 41; globalThis.nextTicket = () => ++last'
 const session = sandbox.js.session.create()
-await session.exec(source)
+await session.exec(
+  'let last = 41; globalThis.nextTicket = () => ++last',
+)
 const snapshot = session.snapshot() // [!code highlight]
 session.close()
 
 const resumed = sandbox.js.session.restore({ snapshot }) // [!code highlight]
 const ticket = await resumed.exec('text(nextTicket())')
-console.log(ticket.output)
+console.log(ticket.output) // [{ text: '42', type: 'text' }]
 ```
 
 ```zig
 // Snapshot a closure and its counter, then restore them.
 var bytes: std.Io.Writer.Allocating = .init(init.gpa);
 defer bytes.deinit();
-const source = "let last = 41; globalThis.nextTicket = () => ++last";
 {
     var session = try sandbox.js.session.create(.{});
     defer session.deinit();
-    var first = try session.exec(source, .{});
+    var first = try session.exec(
+        "let last = 41; globalThis.nextTicket = () => ++last",
+        .{},
+    );
     defer first.deinit();
     try session.snapshot(&bytes.writer); // [!code highlight]
 }
@@ -91,14 +101,15 @@ defer resumed.deinit();
 var ticket = try resumed.exec("text(nextTicket())", .{});
 defer ticket.deinit();
 
-std.debug.print("{s}\n", .{ticket.output[0].text});
+std.debug.print("{s}\n", .{ticket.output[0].text}); // 42
 ```
 
 ```rust
 // Snapshot a closure and its counter, then restore them.
-let source = "let last = 41; globalThis.nextTicket = () => ++last";
 let mut session = sandbox.js.new_session()?;
-session.exec(source).await?;
+session
+    .exec("let last = 41; globalThis.nextTicket = () => ++last")
+    .await?;
 let bytes = session.snapshot()?; // [!code highlight]
 drop(session);
 

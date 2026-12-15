@@ -21,10 +21,14 @@ await using sandbox = await Sandbox.create({
   tools: [tool({ name: 'market', actions: { price: () => 21 } })],
 })
 
-const source = 'text(await sandbox.market.price())'
-const result = await sandbox.js.exec(source, { tools: ['js'] }) // [!code highlight]
+// [!code highlight:4]
+const result = await sandbox.js.exec(
+  'text(await sandbox.market.price())',
+  { tools: ['js'] },
+)
 
 if (result.status === 'denied') console.log(result.tool)
+// market.price
 ```
 
 ```zig
@@ -44,14 +48,14 @@ defer sandbox.deinit();
 var diag: sdk.Diagnostics = .init(init.gpa);
 defer diag.deinit();
 
-const source = "text(await sandbox.market.price())";
-const run = sandbox.js.exec(source, .{
-    .tools = &.{"js"}, // [!code highlight]
-    .diagnostics = &diag,
-});
-
-try std.testing.expectError(error.Denied, run);
-std.debug.print("{s}\n", .{diag.tool.?});
+try std.testing.expectError(error.Denied, sandbox.js.exec(
+    "text(await sandbox.market.price())",
+    .{
+        .tools = &.{"js"}, // [!code highlight]
+        .diagnostics = &diag,
+    },
+));
+std.debug.print("{s}\n", .{diag.tool.?}); // market.price
 ```
 
 ```rust
@@ -63,9 +67,14 @@ let sandbox = Sandbox::with_tool(
         }),
 )?;
 
-let only_js = sandbox::Exec::default().tools(vec!["js".into()]); // [!code highlight]
-let source = "text(await sandbox.market.price())";
-let result = sandbox.js.exec_with(source, only_js).await;
+// [!code highlight:7]
+let result = sandbox
+    .js
+    .exec_with(
+        "text(await sandbox.market.price())",
+        sandbox::Exec::default().tools(vec!["js".into()]),
+    )
+    .await;
 
 assert_eq!(
     result.unwrap_err().to_string(),
@@ -90,6 +99,7 @@ try {
   subtask.scope({})
 } catch (error) {
   if (error instanceof Sandbox.HostError) console.log(error.code)
+  // closed
 }
 ```
 
@@ -104,14 +114,16 @@ try std.testing.expectError(error.Closed, subtask.scope(.{}));
 
 ```rust
 // Revoke a task's view, then use its subtask's view.
-let tools = sandbox::Scope::default().tools(vec!["js".into()]);
-let task = sandbox.scope(tools)?;
+let task = sandbox
+    .scope(sandbox::Scope::default().tools(vec!["js".into()]))?;
 let subtask =
     task.scope(sandbox::Scope::default().fuel(100_000))?;
 
 task.revoke(); // [!code highlight]
-let after = subtask.scope(sandbox::Scope::default());
-assert!(matches!(after, Err(sandbox::HostError::Closed)));
+assert!(matches!(
+    subtask.scope(sandbox::Scope::default()),
+    Err(sandbox::HostError::Closed)
+));
 ```
 
 The subtask's view fails with `closed`.

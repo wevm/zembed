@@ -35,7 +35,7 @@ await sandbox.js.exec(`
   await sandbox.fs.writeFile('total', String(2 * Number(price)))
 `)
 
-console.log(await sandbox.fs.readFile('total', 'utf8'))
+console.log(await sandbox.fs.readFile('total', 'utf8')) // 42
 ```
 
 ```zig
@@ -59,7 +59,7 @@ const total = try sandbox.fs.readFile(.{
     .path = "total",
     .buffer = &buf,
 });
-std.debug.print("{s}\n", .{total});
+std.debug.print("{s}\n", .{total}); // 42
 ```
 
 ```rust
@@ -76,13 +76,17 @@ let sandbox = Sandbox::create(
         .files(vec![("/work/price".into(), b"21".to_vec())]),
 )?;
 
-// [!code highlight:6]
-let source = "
+// [!code highlight:10]
+sandbox
+    .js
+    .exec(
+        "
     import { readFile } from 'node:fs/promises'
     const price = await readFile('price', 'utf8')
     await sandbox.fs.writeFile('total', String(2 * Number(price)))
-";
-sandbox.js.exec(source).await?;
+        ",
+    )
+    .await?;
 
 assert_eq!(sandbox.fs.read_file(b"total", None)?, b"42");
 ```

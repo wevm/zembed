@@ -23,6 +23,8 @@ const cell = sandbox.js.spawn(`
   text('done')
 `)
 console.log(cell.state.events)
+// [{ data: { percent: 50 }, name: 'progress', type: 'message' },
+//   { text: 'done', type: 'text' }]
 ```
 
 ```zig
@@ -37,27 +39,36 @@ defer cell.deinit();
 
 const events = cell.state().events;
 const message = events[0].message;
-const done = events[1].output.text;
-std.debug.print("{s} {s} {s}\n", .{ message.name, message.data, done });
+std.debug.print("{s} {s} {s}\n", .{
+    message.name,
+    message.data,
+    events[1].output.text,
+});
+// progress {"percent":50} done
 ```
 
 ```rust
 // The host reads the message beside the output.
 use zembed::{Event, Output, json};
-// [!code highlight:6]
-let source = "
+// [!code highlight:7]
+let cell = sandbox.js.spawn(
+    "
     import * as cell from 'zembed:cell'
     cell.emit('progress', { percent: 50 })
     text('done')
-";
-let cell = sandbox.js.spawn(source)?;
+    ",
+)?;
 
-let message = Event::Message {
-    name: "progress".into(),
-    data: json!({ "percent": 50 }),
-};
-let done = Event::Output(Output::Text("done".into()));
-assert_eq!(cell.state().events, [message, done]);
+assert_eq!(
+    cell.state().events,
+    [
+        Event::Message {
+            name: "progress".into(),
+            data: json!({ "percent": 50 }),
+        },
+        Event::Output(Output::Text("done".into())),
+    ]
+);
 ```
 
 The events hold the `progress` message with `{"percent":50}`, then the text `done`.
@@ -80,6 +91,7 @@ const result = await session.exec(`
   text('done')
 `)
 console.log(percents, result.output)
+// [25, 50, 100] [{ text: 'done', type: 'text' }]
 ```
 
 ```zig
@@ -110,6 +122,7 @@ defer result.deinit();
 
 const percents = progress.percents[0..progress.count];
 std.debug.print("{any} {s}\n", .{ percents, result.output[0].text });
+// { 25, 50, 100 } done
 ```
 
 ```rust
@@ -126,16 +139,21 @@ let _subscription = session.on(EventKind::Message, move |event| {
         seen.lock().unwrap().push(data.clone());
     }
 });
-let source = "
-    import * as cell from 'zembed:cell'
-    for (const percent of [25, 50, 100])
-      cell.emit('progress', percent)
-    text('done')
-";
-let result = session.exec(source).await?;
+let result = session
+    .exec(
+        "
+        import * as cell from 'zembed:cell'
+        for (const percent of [25, 50, 100])
+          cell.emit('progress', percent)
+        text('done')
+        ",
+    )
+    .await?;
 
-let expected = [json!(25), json!(50), json!(100)];
-assert_eq!(*percents.lock().unwrap(), expected);
+assert_eq!(
+    *percents.lock().unwrap(),
+    [json!(25), json!(50), json!(100)]
+);
 assert_eq!(result.output, [Output::Text("done".into())]);
 ```
 

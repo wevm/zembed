@@ -28,24 +28,30 @@ import { Sandbox } from 'zembed'
 import { action, tool } from 'zembed/tools'
 import { z } from 'zod'
 
-const quote = action({
-  input: z.number().int().nonnegative(), // [!code highlight]
-  run: (units) => units * 21,
-})
 await using sandbox = await Sandbox.create({
-  tools: [tool({ name: 'market', actions: { quote } })],
+  tools: [
+    tool({
+      name: 'market',
+      actions: {
+        quote: action({
+          input: z.number().int().nonnegative(), // [!code highlight]
+          run: (units) => units * 21,
+        }),
+      },
+    }),
+  ],
 })
 
-const source = `
+const result = await sandbox.js.exec(`
   text(await sandbox.market.quote(2))
   try {
     await sandbox.market.quote('two')
   } catch {
     text('rejected')
   }
-`
-const result = await sandbox.js.exec(source)
+`)
 console.log(result.output)
+// [{ text: '42', type: 'text' }, { text: 'rejected', type: 'text' }]
 ```
 
 ```zig
@@ -76,8 +82,8 @@ var result = try sandbox.js.exec(
     \\}
 , .{});
 defer result.deinit();
-std.debug.print("{s}\n", .{result.output[0].text});
-std.debug.print("{s}\n", .{result.output[1].text});
+std.debug.print("{s}\n", .{result.output[0].text}); // 42
+std.debug.print("{s}\n", .{result.output[1].text}); // rejected
 ```
 
 ```rust
@@ -87,15 +93,19 @@ let sandbox = Sandbox::with_tool(sandbox::tool("market").action(
     |_, units: u64| async move { Ok(zembed::json!(units * 21)) }, // [!code highlight]
 ))?;
 
-let source = "
+let result = sandbox
+    .js
+    .exec(
+        "
     text(await sandbox.market.quote(2))
     try {
       await sandbox.market.quote('two')
     } catch {
       text('rejected')
     }
-";
-let result = sandbox.js.exec(source).await?;
+",
+    )
+    .await?;
 assert_eq!(
     result.output,
     [
@@ -114,7 +124,6 @@ The script prints `42`, then `rejected`. The handler never sees the string.
 import { Sandbox } from 'zembed'
 import { tool } from 'zembed/tools'
 
-const source = 'text(2 * await sandbox.market.price())'
 await using sandbox = await Sandbox.create({
   tools: [
     tool({
@@ -122,7 +131,10 @@ await using sandbox = await Sandbox.create({
       actions: {
         price: () => 21,
         async bundle(_, invocation) {
-          const result = await invocation.sandbox.js.exec(source) // [!code highlight]
+          // [!code highlight:3]
+          const result = await invocation.sandbox.js.exec(
+            'text(2 * await sandbox.market.price())',
+          )
           const [item] = result.output
           return item?.type === 'text' ? Number(item.text) : null
         },
@@ -131,7 +143,7 @@ await using sandbox = await Sandbox.create({
   ],
 })
 
-console.log(await sandbox.market.bundle())
+console.log(await sandbox.market.bundle()) // 42
 ```
 
 ```zig
@@ -145,8 +157,10 @@ const Market = struct {
 
     fn bundle(context: ?*anyopaque, _: std.Io, call: sdk.Invocation) std.Io.Cancelable!sdk.Answer {
         const market: *@This() = @ptrCast(@alignCast(context.?));
-        const source = "text(2 * await sandbox.market.price())";
-        var result = call.sandbox.js.exec(source, .{}) catch |err| { // [!code highlight]
+        var result = call.sandbox.js.exec( // [!code highlight:7]
+            "text(2 * await sandbox.market.price())",
+            .{},
+        ) catch |err| {
             if (err == error.Canceled) return error.Canceled;
             return .{ .message = @errorName(err) };
         };
@@ -176,7 +190,7 @@ var sandbox = try sdk.Sandbox.create(init.gpa, init.io, .{
 defer sandbox.deinit();
 
 const answer = try sandbox.invoke(.{ .name = "market.bundle" });
-std.debug.print("{s}\n", .{answer.value});
+std.debug.print("{s}\n", .{answer.value}); // 42
 ```
 
 ```rust
@@ -187,9 +201,14 @@ let sandbox = Sandbox::with_tool(
             Ok(zembed::json!(21))
         })
         .action("bundle", |call, _: zembed::Value| async move {
-            let source = "text(2 * await sandbox.market.price())";
-            let run = call.sandbox.js.exec(source).await; // [!code highlight]
-            let output = run.map_err(|e| e.to_string())?.output;
+            // [!code highlight:7]
+            let output = call
+                .sandbox
+                .js
+                .exec("text(2 * await sandbox.market.price())")
+                .await
+                .map_err(|e| e.to_string())?
+                .output;
             match output.first() {
                 Some(zembed::Output::Text(text)) => {
                     Ok(zembed::json!(text.parse::<u64>().ok()))
@@ -201,8 +220,8 @@ let sandbox = Sandbox::with_tool(
         }),
 )?;
 
-let input = zembed::json!(null);
-let bundle = sandbox.invoke("market.bundle", input).await?;
+let bundle =
+    sandbox.invoke("market.bundle", zembed::json!(null)).await?;
 assert_eq!(bundle, zembed::json!(42));
 ```
 
@@ -227,12 +246,11 @@ await using sandbox = await Sandbox.create({
   ],
 })
 
-const source = `
+const result = await sandbox.js.exec(`
   const coffee = sandbox.ledger.record('coffee')
   text([coffee, sandbox.ledger.record('tea')].join())
-`
-const result = await sandbox.js.exec(source)
-console.log(result.output)
+`)
+console.log(result.output) // [{ text: '0,1', type: 'text' }]
 ```
 
 ```zig
@@ -269,7 +287,7 @@ var result = try sandbox.js.exec(
     \\text([coffee, sandbox.ledger.record('tea')].join())
 , .{});
 defer result.deinit();
-std.debug.print("{s}\n", .{result.output[0].text});
+std.debug.print("{s}\n", .{result.output[0].text}); // 0,1
 ```
 
 ```rust
@@ -277,7 +295,7 @@ std.debug.print("{s}\n", .{result.output[0].text});
 // Enable the web or node feature.
 let entries = std::sync::Mutex::new(Vec::<String>::new());
 let sandbox = Sandbox::with_tool(
-    // [!code highlight]
+    // [!code highlight:9]
     sandbox::tool("ledger").sync_action(
         "record",
         move |item: String| {
@@ -289,13 +307,16 @@ let sandbox = Sandbox::with_tool(
     ),
 )?;
 
-let source = "
+let result = sandbox
+    .js
+    .exec(
+        "
     const coffee = sandbox.ledger.record('coffee')
     text([coffee, sandbox.ledger.record('tea')].join())
-";
-let result = sandbox.js.exec(source).await?;
-let expected = zembed::Output::Text("0,1".into());
-assert_eq!(result.output, [expected]);
+",
+    )
+    .await?;
+assert_eq!(result.output, [zembed::Output::Text("0,1".into())]);
 ```
 
 The script prints `0,1`, the entry numbers of `coffee` and `tea`. A throw, a promise or an invalid value raises `Tool failed` in the guest. A session turn that names its tools keeps only those sync tools. Manual cells receive none, and a Rust tool cannot mix sync and async actions.

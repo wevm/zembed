@@ -23,6 +23,7 @@ stop.abort()
 
 const next = await sandbox.js.exec("text('ready')")
 console.log((await stuck).status, next.output)
+// cancelled [{ text: 'ready', type: 'text' }]
 ```
 
 ```zig
@@ -30,22 +31,27 @@ console.log((await stuck).status, next.output)
 var stuck = try init.io.concurrent(sdk.Sandbox.JavaScript.exec, .{
     sandbox.js, "while (true) {}", .{},
 });
-if (stuck.cancel(init.io)) |finished| { // [!code highlight]
+if (stuck.cancel(init.io)) |finished| { // [!code highlight:4]
     var result = finished;
     result.deinit();
 } else |err| if (err != error.Canceled) return err;
 
 var next = try sandbox.js.exec("text('ready')", .{});
 defer next.deinit();
-std.debug.print("{s}\n", .{next.output[0].text});
+std.debug.print("{s}\n", .{next.output[0].text}); // ready
 ```
 
 ```rust
 // Cancel a stuck run, then start the next one.
 // A ready future cancels the run at its first check.
-let ready = std::future::ready(());
-let stop = sandbox::Exec::default().cancel(ready); // [!code highlight]
-let stuck = sandbox.js.exec_with("while (true) {}", stop).await;
+// [!code highlight:7]
+let stuck = sandbox
+    .js
+    .exec_with(
+        "while (true) {}",
+        sandbox::Exec::default().cancel(std::future::ready(())),
+    )
+    .await;
 
 let next = sandbox.js.exec("text('ready')").await?;
 assert!(matches!(stuck, Err(zembed::RunError::Cancelled { .. })));

@@ -3,6 +3,12 @@ import { style } from 'zyzz'
 import { fontFace, global } from 'zyzz/web'
 
 fontFace({ fontFamily: 'Plex', fontDisplay: 'swap', src: 'url("/book.ttf.woff2")' })
+fontFace({
+  fontFamily: 'Plex',
+  fontDisplay: 'swap',
+  fontWeight: 700,
+  src: 'url("/bold.woff2")',
+})
 fontFace({ fontFamily: 'Mono', fontDisplay: 'swap', src: 'url("/mono.woff2")' })
 
 /** The mobile index sits after the introduction, before the chapters. */
@@ -74,7 +80,13 @@ global({
     font: '12px Mono', padding: '4px 0 9px', color: '#66665e', marginBottom: '-1px',
   },
   '[role=tab][aria-selected=true]': { color: '#974424', borderBottom: '2px solid' },
-  '.example:has([role=tablist])': { position: 'relative' },
+  '.example': { position: 'relative' },
+  '.example:not(:has([role=tablist])) > button': {
+    position: 'absolute',
+    top: '12px',
+    right: '14px',
+    zIndex: 1,
+  },
   '.example:has([role=tablist]) > button': { position: 'absolute', top: 0, right: 0 },
   'pre[role=tabpanel]': { marginTop: 0, borderTopLeftRadius: 0, borderTopRightRadius: 0 },
   'section img': { display: 'block', width: '100%', margin: '22px 0 6px' },

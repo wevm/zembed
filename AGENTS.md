@@ -406,12 +406,14 @@ These rules govern the code blocks in `site/src/content`. Shiki highlights them 
 - **Masterpiece.** Give each example one idea and a task a real application performs, such as a price lookup, a file edit or a restored call. Use real names, never `foo`, `x` or `test`. Show the result with one print or one assertion, not a chain of checks.
 - **Composition.** The three tabs show the same task in the same order, with the same names where each language allows. The highlighted lines are the subject of the piece.
 - **Inline tools.** Define each tool inside the sandbox creator: `Sandbox.create({ tools: [tool({ ... })] })`, `.tools = &.{sdk.tool(.{ ... })}` and `Sandbox::with_tool(sandbox::tool(...))`. Never bind a tool to its own const first. Zig action functions and context structs stay outside, since the language needs them.
+- **No dangling consts.** Write a value that is used once at its use: `sandbox.js.exec('text(6 * 7)')`, not `const source = 'text(6 * 7)'` followed by `exec(source)`. Bind a name only for a value used twice, a result the example reads, or state a closure captures.
 
 - **Tabs.** Give each example adjacent `ts`, `zig` and `rust` fences. Only an SDK's own page shows one language.
 - **Concise.** Show only what the example teaches. Leave out checks, helpers and options it does not need. Keep each tab under about 40 lines.
 - **Spacing.** Separate setup, the call and the result with one blank line each. Keep related lines together, without a blank line after every statement.
 - **Format.** Run `pnpm format` in `site/`. It formats `ts` with oxfmt, `zig` with `zig fmt` and `rust` with rustfmt, in the manual at 68 columns and in the root `README.md` at 100. `pnpm check:format` fails on an unformatted example.
-- **Highlight.** Mark the lines the example teaches with `// [!code highlight]`, or `// [!code highlight:N]` on its own line for the next N lines. Mark one name with `// [!code word:name]`. Highlight a few lines per tab, never the whole example. Never place a notation inside a string, a template literal or a Zig `\\` line.
+- **Output.** Follow every print with its exact output as a trailing comment, such as `console.log(result.output) // [{ type: 'text', text: '42' }]`. Copy the value from a run. Put it on the next line when it passes 68 columns.
+- **Highlight.** Mark the lines the example teaches with `// [!code highlight]`, or `// [!code highlight:N]` on its own line for the next N lines. A range covers the whole statement, through its closing bracket. Mark one name with `// [!code word:name]`. Highlight a few lines per tab, never the whole example. Never place a notation inside a string, a template literal or a Zig `\\` line.
 - **Comments.** Open each tab with one comment that states the step. Add a comment inside only for a fact the code cannot show. Never repeat what a line says.
 - **Run each tab.** Every tab compiles and prints the output the prose states. Copied code and served Markdown drop the notations (`Manual.plain`).
 

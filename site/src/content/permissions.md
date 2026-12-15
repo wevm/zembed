@@ -38,6 +38,7 @@ const result = await sandbox.js.exec(`
   }
 `)
 console.log(result.status, result.output)
+// ok [{ text: 'notes.txt refused', type: 'text' }]
 ```
 
 ```zig
@@ -60,6 +61,7 @@ var result = try sandbox.js.exec(
 , .{});
 defer result.deinit();
 std.debug.print("{s}\n", .{result.output[0].text});
+// notes.txt refused
 ```
 
 ```rust
@@ -73,17 +75,23 @@ let sandbox = Sandbox::create(sandbox::Create {
     ..Default::default()
 })?;
 
-let source = "
+let result = sandbox
+    .js
+    .exec(
+        "
     await sandbox.fs.writeFile('report.txt', 'Sales up 4%')
     try {
       await sandbox.fs.writeFile('notes.txt', 'draft')
     } catch {
       text('notes.txt refused')
     }
-";
-let result = sandbox.js.exec(source).await?;
-let refused = zembed::Output::Text("notes.txt refused".into());
-assert_eq!(result.output, [refused]);
+",
+    )
+    .await?;
+assert_eq!(
+    result.output,
+    [zembed::Output::Text("notes.txt refused".into())]
+);
 ```
 
 The report write succeeds, and the script catches the refused notes write and prints `notes.txt refused`.
@@ -110,6 +118,7 @@ try {
   })
 } catch (error) {
   if (error instanceof Sandbox.HostError) console.log(error.code)
+  // denied
 }
 ```
 
@@ -126,10 +135,9 @@ const pricing = try sandbox.scope(.{
     .permissions = .{ .net = &.{"prices.example.com"} },
 });
 // [!code highlight:3]
-const images = pricing.scope(.{
+try std.testing.expectError(error.Denied, pricing.scope(.{
     .permissions = .{ .net = &.{"images.example.com"} },
-});
-try std.testing.expectError(error.Denied, images);
+}));
 ```
 
 ```rust
@@ -150,12 +158,14 @@ let pricing = sandbox.scope(sandbox::Scope {
     permissions: Some(hosts(&["prices.example.com"])),
     ..Default::default()
 })?;
-// [!code highlight:4]
-let images = pricing.scope(sandbox::Scope {
-    permissions: Some(hosts(&["images.example.com"])),
-    ..Default::default()
-});
-assert!(matches!(images, Err(sandbox::HostError::Denied)));
+assert!(matches!(
+    // [!code highlight:4]
+    pricing.scope(sandbox::Scope {
+        permissions: Some(hosts(&["images.example.com"])),
+        ..Default::default()
+    }),
+    Err(sandbox::HostError::Denied)
+));
 ```
 
 The wider scope fails with `denied`, since the pricing view no longer holds `images.example.com`.

@@ -52,7 +52,7 @@ var result = try sandbox.js.exec(
     \\await sandbox.ledger.record('desk')
 , .{});
 defer result.deinit();
-std.debug.print("{d} orders\n", .{ledger.orders});
+std.debug.print("{d} orders\n", .{ledger.orders}); // 2 orders
 ```
 
 The host prints `2 orders`, one for each call the script made.
