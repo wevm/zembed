@@ -14,7 +14,7 @@ A handler runs with the host's authority, outside the sandbox. Its input is JSON
 
 The invocation's `sandbox` is a scoped view with the caller's grants, not the owner. It expires when the handler returns. TypeScript's `signal` aborts when the caller stops or the action returns. Zig handlers observe cancellation through `io`, and Rust drops the handler's future.
 
-A script never sees host exceptions. In TypeScript, any throw reaches the guest as `Tool failed`. Zig and Rust send their message verbatim, so leave private host details out of it. A direct host call receives the original error.
+A script never sees host exceptions. In TypeScript, any throw reaches the guest as `Tool failed`. Zig and Rust send a handler's message verbatim, so leave private host details out of it. Their other host errors reach the guest as `Tool failed`, and a refusal as `Denied`. A direct host call receives the original error.
 
 A [scope](#permissions) grants a whole tool, never one action. Put actions that need different grants in separate tools, such as `catalog` for reads and `orders` for writes.
 

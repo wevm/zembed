@@ -40,8 +40,8 @@ test "guest: lists, copies, moves and removes private files" {
         \\await fs.rm({ path: 'missing', force: true })
         \\text(JSON.stringify([found, names, typed, exclusive, stat, real, gone]))
     , "[[\"copy/sub/x.txt\",\"dir/sub/x.txt\"],[\"y.txt\"]," ++
-        "[{\"name\":\"sub\",\"type\":\"directory\"}],\"Exists\",{\"size\":2,\"type\":\"file\"}," ++
-        "\"/work/dir\",\"NotFound\"]");
+        "[{\"name\":\"sub\",\"type\":\"directory\"}],\"Tool failed\",{\"size\":2,\"type\":\"file\"}," ++
+        "\"/work/dir\",\"Tool failed\"]");
 }
 
 test "guest: reads and writes with flags, encodings, ranges and observations" {
@@ -60,7 +60,7 @@ test "guest: reads and writes with flags, encodings, ranges and observations" {
         \\const created = await fs.writeFile({ path: 'b', data: 'y', flag: 'w', mode: 'create' })
         \\  .then(() => 'written', e => e.message)
         \\text(JSON.stringify([again, Array.from(bytes), range, created]))
-    , "[\"Exists\",[97,98,99,100],\"bc\",\"Exists\"]");
+    , "[\"Tool failed\",[97,98,99,100],\"bc\",\"Tool failed\"]");
     try host.expectRun(box.js,
         \\const fs = sandbox.fs
         \\const first = await fs.writeText({ path: 'n', text: 'one\ntwo\n' })
@@ -78,7 +78,7 @@ test "guest: reads and writes with flags, encodings, ranges and observations" {
         \\  stale.status, none.status, all.status, forged.status, both,
         \\  await fs.readFile({ path: 'n', encoding: 'utf-8' })]))
     , "[\"committed\",\"one\\ntwo\\n\",\"two\\n\",2,\"committed\",\"conflict\",\"no-match\"," ++
-        "\"committed\",\"conflict\",\"InvalidJson\",\"onE\\nthrEE\\n\"]");
+        "\"committed\",\"conflict\",\"Tool failed\",\"onE\\nthrEE\\n\"]");
 }
 
 test "guest: decodes invalid UTF-8 as replacement characters like Node" {
@@ -100,7 +100,8 @@ test "guest: decodes invalid UTF-8 as replacement characters like Node" {
     defer diag.deinit();
     const listed = box.js.exec("await sandbox.fs.readdir({ path: '.' })", .{ .diagnostics = &diag });
     try expectExecError(error.Failed, listed);
-    try expectEqualStrings("InvalidText", diag.failure.?.message[std.mem.indexOf(u8, diag.failure.?.message, "InvalidText").?..]);
+    const failed = "Error: Tool failed";
+    try expectEqualStrings(failed, diag.failure.?.message[0..failed.len]);
 }
 
 test "guest: refuses reads past the view's memory and malformed requests" {
@@ -116,7 +117,7 @@ test "guest: refuses reads past the view's memory and malformed requests" {
         try host.expectRun(
             view.js,
             "text(await sandbox.fs.readFile({ path: 'big' }).then(() => 'read', e => e.message))",
-            "Limit",
+            "Tool failed",
         );
     }
     try host.expectRun(box.js,
@@ -124,7 +125,7 @@ test "guest: refuses reads past the view's memory and malformed requests" {
         \\for (const input of [{}, { path: 1 }, { path: 'big', encoding: 'latin1' }])
         \\  results.push(await sandbox.fs.readFile(input).then(() => 'read', e => e.message))
         \\text(results.join())
-    , "MissingField,UnexpectedToken,InvalidEnumTag");
+    , "Tool failed,Tool failed,Tool failed");
 }
 
 test "node: serves fs and fs/promises from the private volume and follows the turn's grant" {

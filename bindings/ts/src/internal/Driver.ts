@@ -164,7 +164,15 @@ export async function run(
     return { ...end, output, stored: Object.fromEntries(stored) } as Result
   }
   const slice = limits?.slice ?? 0
-  const cell = spawn(slice || 10_000)
+  // An oversized first report stops the run as one after a wait does.
+  const cell = (() => {
+    try {
+      return spawn(slice || 10_000)
+    } catch (error) {
+      if (error instanceof Errors.HostError && error.code === 'report-limit') return 'outputBytes'
+      throw error
+    }
+  })()
   if (typeof cell === 'string') return stop({ status: 'limited', limit: cell })
   let work: ReturnType<typeof queue> | undefined
   let nextYield = performance.now() + 4

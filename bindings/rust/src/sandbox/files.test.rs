@@ -568,10 +568,11 @@ fn guest_file_requests_are_validated_before_the_volume() -> Result<(), Box<dyn s
         text(JSON.stringify(seen))
     ",
     ))?;
-    let failed = "E:Unsupported";
+    // Only a denial keeps its name. Every other failure, parse errors included, reads alike.
+    let failed = "E:Tool failed";
     let expected = json!([
         failed, failed, failed, failed, failed, "ell", [111], failed, failed, null, failed,
-        failed, "E:Exists", "E:NotFound", null, null, failed, null, null, null, "y", null,
+        failed, failed, failed, null, null, failed, null, null, null, "y", null,
         ["a", "b", "c", "d", "e"], null, {"size": 3, "type": "file"}, "committed"
     ]);
     assert_eq!(run.output, [Output::Text(expected.to_string())]);
@@ -643,46 +644,46 @@ const GUEST_ACTIONS: &str = r"
 fn guest_file_actions_match_the_rust_api() -> Result<(), Box<dyn std::error::Error>> {
     let owner = Sandbox::new()?;
     let run = wait(owner.js.exec(GUEST_ACTIONS))?;
-    let unsupported = "E:Unsupported";
+    let failed = "E:Tool failed";
     let expected = json!([
         ["d/x"],
         ["x"],
         "/work/d/x",
         null,
-        "E:NotFound",
+        failed,
         true,
         null,
-        "E:Exists",
+        failed,
         null,
-        "E:Exists",
-        "E:IsDirectory",
-        "E:Exists",
+        failed,
+        failed,
+        failed,
         null,
         null,
         null,
         "zz!",
-        "E:IsDirectory",
-        "E:NotEmpty",
-        "E:NotFound",
+        failed,
+        failed,
+        failed,
         null,
         null,
         null,
         null,
-        "E:limit",
-        unsupported,
-        unsupported,
+        failed,
+        failed,
+        failed,
         ["xx", 2, 1, false, 3, 5],
-        unsupported,
-        unsupported,
+        failed,
+        failed,
         "conflict",
-        unsupported,
+        failed,
         "ambiguous",
         "no-match",
-        unsupported,
-        unsupported,
-        unsupported,
-        unsupported,
-        unsupported,
+        failed,
+        failed,
+        failed,
+        failed,
+        failed,
         "committed",
         "y\ny"
     ]);
@@ -696,7 +697,7 @@ fn guest_file_actions_match_the_rust_api() -> Result<(), Box<dyn std::error::Err
             () => sandbox.fs.readdir('.', { withFileTypes: true })])
           text(await f().catch((e) => e.message))",
     ))?;
-    assert_eq!(names.output, vec![Output::Text("InvalidPath".into()); 3]);
+    assert_eq!(names.output, vec![Output::Text("Tool failed".into()); 3]);
     Ok(())
 }
 
@@ -1142,46 +1143,17 @@ const GUEST_ERRORS: &str = r"
 ";
 
 #[test]
-fn guest_file_errors_keep_their_kind() -> Result<(), Box<dyn std::error::Error>> {
+fn guest_file_errors_hide_all_but_a_denial() -> Result<(), Box<dyn std::error::Error>> {
     let owner = Sandbox::create(sandbox::Create::default().files(vec![
         ("/work/f".into(), b"x".to_vec()),
         ("/work/d/e".into(), b"e".to_vec()),
     ]))?;
     let run = wait(owner.js.exec(GUEST_ERRORS))?;
-    let u = "Unsupported";
+    // The guest reads only a denial by name, as in the TypeScript host.
+    let u = "Tool failed";
     let expected = json!([
-        u,
-        u,
-        u,
-        u,
-        u,
-        u,
-        u,
-        u,
-        "IsDirectory",
-        "NotFound",
-        u,
-        u,
-        u,
-        "NotFound",
-        "NotFound",
-        "NotFound",
-        "NotDirectory",
-        "NotDirectory",
-        "Denied",
-        "NotFound",
-        "NotFound",
-        "Exists",
-        u,
-        "NotFound",
-        u,
-        u,
-        u,
-        u,
-        u,
-        "NotFound",
-        u,
-        u
+        u, u, u, u, u, u, u, u, u, u, u, u, u, u, u, u, u, u, "Denied", u, u, u, u, u, u, u, u, u,
+        u, u, u, u
     ]);
     assert_eq!(run.output, [Output::Text(expected.to_string())]);
     assert_eq!(owner.fs.read_file_utf8(b"f")?, "x");

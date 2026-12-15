@@ -983,6 +983,16 @@ test "spawn: validates inputs, limits and storage before the cell starts" {
     })} });
     defer box.deinit();
     try expectError(error.OutOfMemory, box.js.spawn("", .{ .limits = .{ .memory_bytes = (1 << 20) - 1 } }));
+    // An automatic run whose heap cannot hold the Intl realm stops at its heap limit.
+    if (config.intl) {
+        var small_heap = sdk.Diagnostics.init(gpa);
+        defer small_heap.deinit();
+        try expectExecError(error.Limited, box.js.exec("text(1)", .{
+            .limits = .{ .memory_bytes = 2 << 20 },
+            .diagnostics = &small_heap,
+        }));
+        try expectEqual(sdk.Limit.memory_bytes, small_heap.limit.?);
+    }
     try expectError(error.InvalidJson, box.js.spawn("", .{ .stored = &.{.{ .key = "a", .value = "{" }} }));
     try expectError(error.InvalidJson, box.js.spawn("", .{ .stored = &.{.{ .key = "\xff", .value = "1" }} }));
     try expectError(error.InvalidJson, box.js.spawn("", .{ .all_tools = "[" }));
@@ -1377,6 +1387,12 @@ test "sessions: bounds reports and reports a host hook's cancellation" {
     const big = "try { await tools.none() } catch {} text('x'.repeat(8192))";
     try expectExecError(error.Limited, session.exec(big, .{ .diagnostics = &diag }));
     try expectEqual(sdk.Limit.output_bytes, diag.limit.?);
+    // The first report of a turn stops at the same limit.
+    var first = try box.js.session.create(.{});
+    defer first.deinit();
+    const oversized = first.exec("text('x'.repeat(8192))", .{ .diagnostics = &diag });
+    try expectExecError(error.Limited, oversized);
+    try expectEqual(sdk.Limit.output_bytes, diag.limit.?);
     try expectError(error.ReportLimit, box.js.spawn("text('x'.repeat(8192))", .{}));
     var cancel = try Sandbox.create(gpa, io, .{ .tools = &.{sdk.javascript(.{ .on_event = Refuse.hook })} });
     defer cancel.deinit();
@@ -1501,4 +1517,19 @@ test "zembed:cell: hands each byte handle to one cell once" {
     var fresh = try box.js.exec(size, .{ .bytes = &.{.{ .name = "x", .data = "abc" }} });
     defer fresh.deinit();
     try host.expectOnly(fresh, "3");
+}
+
+test "exec: keeps the output written before a fuel stop" {
+    var box = try Sandbox.create(gpa, io, .{});
+    defer box.deinit();
+    var diag = sdk.Diagnostics.init(gpa);
+    defer diag.deinit();
+    try expectExecError(error.Limited, box.js.exec("text('a'); await 0; text('b'); for (;;) {}", .{
+        .limits = .{ .fuel = 50_000 },
+        .diagnostics = &diag,
+    }));
+    try expectEqual(sdk.Limit.fuel, diag.limit.?);
+    try expectEqual(2, diag.output.len);
+    try expectEqualStrings("a", diag.output[0].text);
+    try expectEqualStrings("b", diag.output[1].text);
 }

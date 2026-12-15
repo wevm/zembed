@@ -1171,6 +1171,60 @@ fn an_invalid_timer_is_a_host_error_at_every_level() -> Result<(), Box<dyn std::
     let guest = wait(owner.js.exec(
         "text(await sandbox.js.exec('setTimeout(() => {}, 4294967296)').catch((e) => e.message))",
     ))?;
-    assert_eq!(guest.output, [Output::Text("Driver(TimerLimit)".into())]);
+    // The guest reads the driver failure as a tool failure without its private name.
+    assert_eq!(guest.output, [Output::Text("Tool failed".into())]);
+    Ok(())
+}
+
+#[test]
+fn guest_tool_failures_name_only_a_denial() -> Result<(), Box<dyn std::error::Error>> {
+    // The guest contract names a denial, passes a handler's message through and hides the rest.
+    let owner = Sandbox::create(sandbox::Create {
+        files: vec![("/work/m".into(), b"m".to_vec())],
+        tools: vec![
+            sandbox::fs(),
+            sandbox::javascript(),
+            sandbox::tool("market").action("fail", |_, _| async {
+                Err("NotFound: kept verbatim".into())
+            }),
+        ],
+        ..Default::default()
+    })?;
+    let probe = "const m = (f) => f().then(() => 'ok', (e) => e.message)
+        text(JSON.stringify([await m(() => sandbox.fs.readFile('missing')),
+          await m(() => sandbox.fs.truncate('m', 16777217)),
+          await m(() => sandbox.fs.readFile({ path: 'm', range: { offset: -1, length: 1 } })),
+          await m(() => sandbox.market.fail(1)), await m(() => sandbox.fs.readFile('m'))]))";
+    let run = wait(owner.js.exec(probe))?;
+    let failed = "Tool failed";
+    let expected = json!([failed, failed, failed, "NotFound: kept verbatim", "ok"]);
+    assert_eq!(run.output, [Output::Text(expected.to_string())]);
+    // The host keeps each kind that the guest reads as one message.
+    let truncate = json!({"path": "m", "length": 16_777_217});
+    assert_eq!(
+        wait(owner.invoke("fs.truncate", truncate)),
+        Err(sandbox::HostError::Limit)
+    );
+    assert_eq!(
+        wait(owner.invoke("fs.readFile", json!({"path": "missing"}))),
+        Err(sandbox::HostError::NotFound)
+    );
+    let reader = owner.scope(sandbox::Scope {
+        permissions: Some(sandbox::files::Permissions {
+            read: Some(vec![]),
+            write: Some(vec![]),
+            ..Default::default()
+        }),
+        ..Default::default()
+    })?;
+    let denied = wait(reader.js.exec(probe))?;
+    let expected = json!([
+        "Denied",
+        "Denied",
+        failed,
+        "NotFound: kept verbatim",
+        "Denied"
+    ]);
+    assert_eq!(denied.output, [Output::Text(expected.to_string())]);
     Ok(())
 }

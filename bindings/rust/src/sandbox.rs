@@ -1376,7 +1376,19 @@ impl Scoped {
                 }
             }
         } else {
-            native::Handle::isolated(grants.memory, grants.fuel, self.shared.image.clone())?
+            // Admission bounds memory and fuel, so opening fails only when the heap cannot
+            // hold the image. That stops the run at its heap limit, as a child's does.
+            match native::Handle::isolated(grants.memory, grants.fuel, self.shared.image.clone()) {
+                Ok(handle) => handle,
+                Err(Error::Open) => {
+                    return Err(RunError::Limited {
+                        limit: Limit::MemoryBytes,
+                        output: vec![],
+                        stored: crate::Stored::new(),
+                    });
+                }
+                Err(other) => return Err(other.into()),
+            }
         };
         handle.journal(self.shared.journal.as_ref());
         let names = grants.names();
@@ -1649,10 +1661,11 @@ impl Driver {
         }
         let action = self.action(name, id, input.clone());
         Box::pin(async move {
+            // A guest reads a denial by name. Other host errors can carry private detail.
             let reply = action.await.map_err(|error| match error {
                 HostError::Action(reason) => reason,
-                HostError::Limit => "limit".into(),
-                other => other.to_string().into(),
+                HostError::Denied => "Denied".into(),
+                _ => "Tool failed".into(),
             })?;
             match reply {
                 Reply::Wire(raw) => Ok(raw),

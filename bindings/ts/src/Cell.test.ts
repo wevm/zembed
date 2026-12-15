@@ -601,6 +601,31 @@ describe('exec', () => {
     })
   })
 
+  test('stops a first report past 16 MiB at the same output limit', async () => {
+    await using sandbox = await Sandbox.create()
+    const source = `text('x'.repeat(17 << 20))`
+    const limited = { limit: 'outputBytes', output: [], status: 'limited', stored: {} }
+    expect(await sandbox.js.exec(source)).toStrictEqual(limited)
+    expect(await sandbox.js.session.create().exec(source)).toStrictEqual(limited)
+  })
+
+  test('keeps the output written before a fuel stop', async () => {
+    await using sandbox = await Sandbox.create()
+    expect(
+      await sandbox.js.exec(`text('a'); await 0; text('b'); for (;;) {}`, {
+        limits: { fuel: 50_000 },
+      }),
+    ).toStrictEqual({
+      limit: 'fuel',
+      output: [
+        { text: 'a', type: 'text' },
+        { text: 'b', type: 'text' },
+      ],
+      status: 'limited',
+      stored: {},
+    })
+  })
+
   test('reads a throwing clock or random source as zero', async () => {
     const fail = () => {
       throw new Error('offline')

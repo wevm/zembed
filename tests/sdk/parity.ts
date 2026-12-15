@@ -478,6 +478,28 @@ const nested = [
     expected: '["limited","fuel","42"]',
   },
   {
+    // A fuel stop keeps the output written before it, even in the same step.
+    source: `const child = await sandbox.js.exec("text('a'); await 0; text('b'); for (;;) {}",
+        { limits: { fuel: 50000 } })
+      text(JSON.stringify([child.limit, child.output.map(item => item.text)]))`,
+    expected: '["fuel",["a","b"]]',
+  },
+  {
+    // A first report past 16 MiB stops at the output limit, as one after a wait does.
+    source: `const child = await sandbox.js.exec("text('x'.repeat(17 << 20))")
+      text(JSON.stringify([child.status, child.limit, child.output.length]))`,
+    expected: '["limited","outputBytes",0]',
+  },
+  {
+    // A failed file request hides the host's error name, and a malformed one too.
+    source: `const messages = []
+      for (const f of [() => sandbox.fs.readFile('missing'),
+        () => sandbox.fs.readFile({ path: 'missing', range: { offset: -1 } })])
+        messages.push(await f().then(() => 'read', error => error.message))
+      text(JSON.stringify(messages))`,
+    expected: '["Tool failed","Tool failed"]',
+  },
+  {
     // A live 2 MiB cell leaves less than the minimum heap for its own child.
     source: `const child = await sandbox.js.exec(\`
       const grandchild = await sandbox.js.exec('text(42)')

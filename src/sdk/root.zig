@@ -785,7 +785,15 @@ pub const Session = struct {
             .tools = options.tools,
         });
         if (policy.grants.languages.len == 0) return error.Denied;
-        try self.begin(source, options, true);
+        self.begin(source, options, true) catch |err| switch (err) {
+            // An oversized first report stops the turn as one after a wait does.
+            error.ReportLimit => {
+                self.unavailable = true;
+                return Outcome.stopped(shared.allocator, .{ .limited = .output_bytes })
+                    .finish(options.diagnostics);
+            },
+            else => |other| return other,
+        };
         // The automatic driver owns the session even across host callbacks. On cancellation
         // or a driver failure, only an explicit restore can recover the previous checkpoint.
         self.unavailable = true;
@@ -2733,18 +2741,28 @@ pub const Sandbox = struct {
         fn fresh(self: *Job, source: []const u8) (Admission || Io.Cancelable)!Outcome {
             const shared = self.shared;
             const limits = self.policy.grants.limits;
+            // A heap too small for the image stops the run at its heap limit, as a child does.
+            const heap_limit: Outcome.Ending = .{ .limited = .memory_bytes };
             const raw = if (self.policy.meter != null) raw: {
                 const tree = try self.retainTree();
                 defer tree.release();
                 const opened = backend.Cell.openChild(tree, limits.memory_bytes, limits.fuel);
                 break :raw opened catch |err| switch (err) {
                     error.NoFuel => return .stopped(shared.allocator, .{ .limited = .fuel }),
-                    error.OutOfMemory => return .stopped(shared.allocator, .{
-                        .limited = .memory_bytes,
-                    }),
+                    error.OutOfMemory => return .stopped(shared.allocator, heap_limit),
                     else => |other| return other,
                 };
-            } else try backend.Cell.openIsolated(limits.memory_bytes, limits.fuel, shared.image);
+            } else isolated: {
+                const opened = backend.Cell.openIsolated(
+                    limits.memory_bytes,
+                    limits.fuel,
+                    shared.image,
+                );
+                break :isolated opened catch |err| switch (err) {
+                    error.OutOfMemory => return .stopped(shared.allocator, heap_limit),
+                    else => |other| return other,
+                };
+            };
             var cell = try Cell.init(.{
                 .allocator = shared.allocator,
                 .shared = shared,
@@ -2903,17 +2921,24 @@ pub const Sandbox = struct {
             return answer;
         }
 
+        // A guest reads a denial by name. Other host errors can carry private detail.
+        fn refusal(err: anytype) Answer {
+            const name = @errorName(err);
+            assert(!std.mem.eql(u8, name, "Canceled"));
+            return .{ .message = if (std.mem.eql(u8, name, "Denied")) "Denied" else "Tool failed" };
+        }
+
         fn dispatch(self: *Job, call: Call, owned: *?[]const u8) Io.Cancelable!Answer {
             const route = self.action(call).?;
             if (route == .custom) return self.custom(route.custom, call) catch |err| switch (err) {
                 error.Canceled => return error.Canceled,
-                else => return .{ .message = @errorName(err) },
+                else => return refusal(err),
             };
-            self.shared.acquire(self.policy) catch |err| return .{ .message = @errorName(err) };
+            self.shared.acquire(self.policy) catch |err| return refusal(err);
             defer self.shared.release();
             owned.* = self.builtin(route, call.input) catch |err| switch (err) {
                 error.Canceled => return error.Canceled,
-                else => return .{ .message = @errorName(err) },
+                else => return refusal(err),
             };
             if (!self.charge(owned.*.?.len, false)) {
                 self.shared.allocator.free(owned.*.?);

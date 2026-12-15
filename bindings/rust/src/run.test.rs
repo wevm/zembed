@@ -319,8 +319,8 @@ fn run_errors_expose_their_output_writes_and_cause() -> Result<(), Box<dyn std::
     assert!(failed.source().is_none());
     assert!(failed.to_string().contains("Error: boom"));
     let limited = wait(session.exec_with(
-        // A timer ends the report that holds the text, so the fuel stop keeps it.
-        "text('b'); await new Promise((resolve) => setTimeout(resolve, 0)); for (;;) {}",
+        // The fuel stop keeps the text written in the same slice.
+        "text('b'); for (;;) {}",
         ExecOptions {
             spawn: zembed::TurnOptions {
                 limits: zembed::TurnLimits {
@@ -337,6 +337,18 @@ fn run_errors_expose_their_output_writes_and_cause() -> Result<(), Box<dyn std::
     };
     assert_eq!(limited.output(), [Output::Text("b".into())]);
     assert!(limited.to_string().contains("fuel"));
+    let fresh = wait(sandbox.js.exec_with(
+        "text('c'); for (;;) {}",
+        sandbox::Exec::default().fuel(50_000),
+    ));
+    assert_eq!(
+        fresh,
+        Err(RunError::Limited {
+            limit: sandbox::Limit::Fuel,
+            output: vec![Output::Text("c".into())],
+            stored: zembed::Stored::new(),
+        })
+    );
     let cancelled = RunError::Cancelled { output: vec![] };
     let host = RunError::Host(sandbox::HostError::Denied);
     for error in [&cancelled, &host] {
@@ -349,5 +361,64 @@ fn run_errors_expose_their_output_writes_and_cause() -> Result<(), Box<dyn std::
     assert!(cancelled.to_string().contains("cancel"));
     let action = zembed::ActionError::from("verbatim");
     assert_eq!(action.to_string(), "verbatim");
+    Ok(())
+}
+
+#[test]
+fn a_first_report_over_the_bound_is_an_output_limit() -> Result<(), Box<dyn std::error::Error>> {
+    let sandbox = Sandbox::new()?;
+    // A 17 MiB text exceeds the 16 MiB report bound before any wait ends a report.
+    let source = "text('x'.repeat(17 << 20))";
+    // Report only the stop's kind and size, since the output itself is 17 MiB.
+    let kind = |result: Result<zembed::Run, RunError>| match result {
+        Err(RunError::Limited { limit, output, .. }) => format!("{limit:?} {}", output.len()),
+        Err(other) => format!("{other:?}"),
+        Ok(run) => format!("ok {}", run.output.len()),
+    };
+    assert_eq!(kind(wait(sandbox.js.exec(source))), "OutputBytes 0");
+    let mut session = sandbox.js.new_session()?;
+    assert_eq!(kind(wait(session.exec(source))), "OutputBytes 0");
+    Ok(())
+}
+
+#[test]
+fn a_heap_below_the_image_is_a_memory_limit() -> Result<(), Box<dyn std::error::Error>> {
+    // The setup keeps 4 MiB of text alive, so the image alone outgrows a 2 MiB heap.
+    let image = zembed::image::build(&zembed::image::BuildOptions {
+        scripts: vec!["globalThis.kept = 'x'.repeat(4 << 20) + '!'".into()],
+        ..Default::default()
+    })?;
+    let sandbox = Sandbox::with_tool(sandbox::JavaScriptOptions {
+        image: Some(image.into()),
+        ..Default::default()
+    })?;
+    let exec = |memory_bytes| {
+        wait(sandbox.js.exec_with(
+            "text(kept.length)",
+            sandbox::Exec {
+                limits: sandbox::Limits {
+                    memory_bytes: Some(memory_bytes),
+                    ..Default::default()
+                },
+                ..Default::default()
+            },
+        ))
+    };
+    assert_eq!(
+        exec(2 << 20),
+        Err(RunError::Limited {
+            limit: sandbox::Limit::MemoryBytes,
+            output: vec![],
+            stored: zembed::Stored::new(),
+        })
+    );
+    let run = exec(32 << 20)?;
+    assert_eq!(run.output, [Output::Text("4194305".into())]);
+    // A guest child with the same heap stops at the same limit.
+    let child = wait(sandbox.js.exec(
+        "const c = await sandbox.js.exec('text(1)', { limits: { memoryBytes: 2097152 } })
+        text(c.status + ' ' + c.limit)",
+    ))?;
+    assert_eq!(child.output, [Output::Text("limited memoryBytes".into())]);
     Ok(())
 }

@@ -1130,7 +1130,7 @@ pub const Cell = struct {
     fn stopAt(cell: *Cell, st: cellrun.Stop, outcome: js.Outcome) State {
         const engine = cell.vm;
         switch (st.reason) {
-            .budget => return cell.fail(.fuel),
+            .budget => return cell.failFuel(),
             .unknown_call => {
                 cell.unknown = true;
                 return .waiting;
@@ -1549,6 +1549,17 @@ pub const Cell = struct {
             .memory => .memory,
             else => .none,
         }, "{\"error\":\"" ++ message ++ "\"}");
+    }
+
+    /// Ends a run at its step budget. The report keeps the effects the run made before the stop.
+    fn failFuel(cell: *Cell) State {
+        const text = cell.vm.heap.utf8("the cell ran past its step budget") catch
+            return cell.fail(.fuel);
+        if (!cell.writeReport(Value.string(text))) return cell.fail(.fuel);
+        if (cell.session) cell.run.phase = .failed;
+        cell.limit = .fuel;
+        assert(cell.report_bytes.items.len != 0);
+        return .failed;
     }
 
     fn failure(cell: *Cell, limit: Limit, report_json: []const u8) State {

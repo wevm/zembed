@@ -40,7 +40,7 @@ Manual cells and sessions throw `Errors.HostError` for misuse of their own proto
 |`unsupported-language`|The runtime lacks the TypeScript parser.|
 |`invalid-json`|A value at the host boundary is not JSON.|
 |`out-of-memory`|Live data exceeds the heap.|
-|`report-limit`|The cell emitted too much between two stops.|
+|`report-limit`|A manual cell emitted too much between two stops. An automatic run returns `limited` with `outputBytes` instead.|
 |`timer-limit`|A timer delay or the number of timers is out of range.|
 |`invalid-report`|The bridge and wasm module versions differ.|
 
@@ -107,4 +107,4 @@ The output holds `Checked 2 of 3 items`, and the message is `Error: No price for
 
 > **Diagnostics**
 >
-> A guest never sees the original exception from a host handler. It receives `Tool failed` instead, so the host logs the cause.
+> A guest never sees the original exception from a host handler. It receives `Tool failed` instead, so the host logs the cause. A failed file call reads `Tool failed` in every SDK, except a refusal, which reads `Denied` in Zig and Rust.
